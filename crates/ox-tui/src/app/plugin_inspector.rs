@@ -6,9 +6,8 @@ use crossterm::event::KeyCode;
 use ox_core::plugin::PluginClient;
 use ox_protocol::plugin::{PluginManifest, PluginServiceState, PluginServiceStatus};
 
-use super::{ActiveOverlay, App, OverlayKind, PluginLoadKind, first_line_compact};
+use super::{App, OverlayKind, PluginLoadKind, first_line_compact};
 use crate::input::inspector::{InspectorAction, InspectorItem, InspectorState, InspectorStatus};
-use crate::input::overlay::Overlay;
 
 impl App {
     pub(super) fn build_plugin_inspector_state(&self) -> InspectorState {
@@ -25,24 +24,10 @@ impl App {
     /// Synchronizes an open `/plugin` inspector overlay with the current plugin, service, and
     /// statusline state.
     pub(crate) fn sync_plugin_inspector(&mut self) {
-        let is_plugin_inspector = matches!(
-            self.overlay.as_ref(),
-            Some(ActiveOverlay {
-                overlay: Overlay::Inspector(_),
-                kind: OverlayKind::PluginInspector,
-            })
+        self.sync_inspector(
+            |kind| matches!(kind, OverlayKind::PluginInspector),
+            Self::build_plugin_inspector_items,
         );
-        if !is_plugin_inspector {
-            return;
-        }
-        let (items, banner) = self.build_plugin_inspector_items();
-        if let Some(ActiveOverlay {
-            overlay: Overlay::Inspector(state),
-            kind: OverlayKind::PluginInspector,
-        }) = self.overlay.as_mut()
-        {
-            state.update_items(items, banner);
-        }
     }
 
     pub(crate) fn build_plugin_inspector_items(

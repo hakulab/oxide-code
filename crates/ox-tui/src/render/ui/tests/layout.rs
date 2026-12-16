@@ -45,21 +45,58 @@ fn render_shows_borderless_transcript_prompt_placeholder_and_status_bar() {
 
 #[test]
 fn render_layout_slot_combinations() {
-    use LayoutSlot::{Header, Hints, Input, Statusline, Transcript};
     type SlotCase<'a> = (&'a str, &'a [LayoutSlot], Option<&'a str>);
 
     let cases: &[SlotCase<'_>] = &[
-        ("default", &[Transcript, Input, Statusline], None),
-        ("header_no_cwd", &[Header, Transcript, Input], None),
+        (
+            "default",
+            &[
+                LayoutSlot::Transcript,
+                LayoutSlot::Input,
+                LayoutSlot::Statusline,
+            ],
+            None,
+        ),
+        (
+            "header_no_cwd",
+            &[
+                LayoutSlot::Header,
+                LayoutSlot::Transcript,
+                LayoutSlot::Input,
+            ],
+            None,
+        ),
         (
             "header_cwd_and_hints",
-            &[Header, Transcript, Input, Statusline, Hints],
+            &[
+                LayoutSlot::Header,
+                LayoutSlot::Transcript,
+                LayoutSlot::Input,
+                LayoutSlot::Statusline,
+                LayoutSlot::Hints,
+            ],
             Some("/home/u/src/app"),
         ),
-        ("top_statusline", &[Statusline, Transcript, Input], None),
+        (
+            "top_statusline",
+            &[
+                LayoutSlot::Statusline,
+                LayoutSlot::Transcript,
+                LayoutSlot::Input,
+            ],
+            None,
+        ),
         ("empty", &[], None),
-        ("without_statusline", &[Transcript, Input], None),
-        ("without_transcript", &[Input, Statusline], None),
+        (
+            "without_statusline",
+            &[LayoutSlot::Transcript, LayoutSlot::Input],
+            None,
+        ),
+        (
+            "without_transcript",
+            &[LayoutSlot::Input, LayoutSlot::Statusline],
+            None,
+        ),
     ];
 
     let mut sections: Vec<(&str, String)> = cases
@@ -78,7 +115,7 @@ fn render_layout_slot_combinations() {
         .collect();
 
     let mut cfg = TuiConfig::default();
-    cfg.layout.slots = vec![Transcript, Statusline];
+    cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Statusline];
     let mut app = test_app().with_tui_config(cfg);
     app.open_overlay(Overlay::confirm("Quit", "Exit now?"));
     sections.push(("overlay_without_input", render_snapshot(&app, 90, 14)));

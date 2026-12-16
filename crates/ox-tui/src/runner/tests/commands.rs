@@ -27,7 +27,7 @@ use rustix::process::{Pid, test_kill_process};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::super::{
-    ActiveTurn, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome, PluginReloadOutcome,
+    ActiveTurn, BackgroundEvent, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome, PluginReloadOutcome,
     apply_clipboard_paste_outcome, apply_compact_result, apply_plugin_command_outcome,
     apply_plugin_reload_outcome, copy_and_report_to, format_shell_output, handle_agent_event,
     reload_plugins_in_place, run_local_shell_command, run_local_shell_command_with_cancel,
@@ -419,7 +419,10 @@ async fn spawn_plugin_command_invokes_plugin_and_forwards_outcome() {
         "arg1".into(),
         (104, 25),
     );
-    let outcome = rx.recv().await.expect("plugin command outcome");
+    let BackgroundEvent::PluginCommand(outcome) = rx.recv().await.expect("plugin command outcome")
+    else {
+        panic!("expected BackgroundEvent::PluginCommand");
+    };
     assert_eq!(outcome.plugin, "ox-demo");
     assert_eq!(outcome.command, "ping");
     assert_eq!(outcome.result.expect("command output"), expected);
@@ -628,7 +631,7 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
         app.fullscreen(),
         Some(crate::app::FullscreenMode::PluginView(state))
             if state.active_tab == 1
-                && state.scroll_offset == 0
+                && state.scroll.offset() == 0
                 && state.view.active_filter.as_deref() == Some("all")
     ));
 }
@@ -741,21 +744,20 @@ fn apply_clipboard_paste_outcome_reports_error_in_focused_side_chat() {
 async fn spawn_clipboard_paste_with_forwards_content() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     spawn_clipboard_paste_with(&tx, || Ok(ClipboardContent::Text("clipboard text".into())));
-    assert_eq!(
-        rx.recv().await,
-        Some(Ok(ClipboardContent::Text("clipboard text".into())))
-    );
+    let Some(BackgroundEvent::ClipboardPaste(outcome)) = rx.recv().await else {
+        panic!("expected BackgroundEvent::ClipboardPaste");
+    };
+    assert_eq!(outcome, Ok(ClipboardContent::Text("clipboard text".into())));
 }
 
 #[tokio::test]
 async fn spawn_clipboard_paste_with_forwards_reader_error() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     spawn_clipboard_paste_with(&tx, || Err(anyhow::anyhow!("clipboard unavailable")));
-    let err = rx
-        .recv()
-        .await
-        .expect("error outcome")
-        .expect_err("expected error");
+    let Some(BackgroundEvent::ClipboardPaste(outcome)) = rx.recv().await else {
+        panic!("expected BackgroundEvent::ClipboardPaste");
+    };
+    let err = outcome.expect_err("expected error");
     assert!(err.contains("clipboard unavailable"));
 }
 
@@ -765,11 +767,10 @@ async fn spawn_clipboard_paste_with_reports_reader_panic() {
     spawn_clipboard_paste_with(&tx, || -> anyhow::Result<_> {
         panic!("simulated clipboard panic");
     });
-    let panic_err = rx
-        .recv()
-        .await
-        .expect("panic outcome")
-        .expect_err("expected join error");
+    let Some(BackgroundEvent::ClipboardPaste(outcome)) = rx.recv().await else {
+        panic!("expected BackgroundEvent::ClipboardPaste");
+    };
+    let panic_err = outcome.expect_err("expected join error");
     assert!(panic_err.contains("panicked"));
 }
 
@@ -1335,11 +1336,27 @@ async fn run_loop_model_and_effort_commands_update_state_and_notice_bar() {
     assert_eq!(model_notice.severity, crate::notices::NoticeSeverity::Warn);
     assert!(model_notice.message.contains("Anthropic Bounded"));
     assert!(model_notice.message.contains("xhigh -> medium"));
+    assert!(
+        model_notice.message.contains("session only")
+            && model_notice.message.contains("default_model = \"alt\"")
+            && model_notice.message.contains("config.toml"),
+        "{}",
+        model_notice.message
+    );
 
     let effort_notice = app
         .notices()
         .get("session.effort")
         .expect("effort clamping notice should be recorded");
+    assert!(
+        effort_notice.message.contains("session only")
+            && effort_notice
+                .message
+                .contains("models.alt.reasoning_effort = \"medium\"")
+            && effort_notice.message.contains("config.toml"),
+        "{}",
+        effort_notice.message
+    );
     assert_eq!(effort_notice.severity, crate::notices::NoticeSeverity::Warn);
     assert!(effort_notice.message.contains("medium"));
     assert!(effort_notice.message.contains("clamped from max"));

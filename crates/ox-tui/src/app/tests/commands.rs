@@ -863,3 +863,31 @@ fn shift_tab_and_mode_command_manage_session_mode_and_policy_picker() {
     app.apply_agent_event(AgentEvent::SessionModeChanged(SessionMode::Auto));
     assert_eq!(app.session_mode(), SessionMode::Auto);
 }
+
+#[test]
+fn session_mode_switches_emit_session_only_notices() {
+    let mut app = test_app();
+
+    app.set_session_mode(SessionMode::Plan);
+    let mode_notice = app
+        .notices()
+        .get("session.mode")
+        .expect("session mode notice");
+    assert!(
+        mode_notice.message.contains("Session mode: Plan")
+            && mode_notice.message.contains("(session only)"),
+        "{}",
+        mode_notice.message
+    );
+
+    app.set_session_mode(SessionMode::Yolo);
+    let yolo_notice = app
+        .notices()
+        .get("session.mode.yolo")
+        .expect("yolo mode notice");
+    assert!(
+        yolo_notice.message.contains("(session only)"),
+        "{}",
+        yolo_notice.message
+    );
+}

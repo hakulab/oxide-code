@@ -73,6 +73,34 @@ fn renders_merged_backgrounds_reversed_modifiers_and_underlined_spaces() {
 }
 
 #[test]
+fn renders_crossed_out_and_combined_underlined_text_decoration() {
+    let mut buf = Buffer::empty(Rect::new(0, 0, 12, 1));
+    buf.set_string(
+        0,
+        0,
+        "del",
+        Style::default().add_modifier(Modifier::CROSSED_OUT),
+    );
+    buf.set_string(
+        4,
+        0,
+        "both",
+        Style::default().add_modifier(Modifier::UNDERLINED | Modifier::CROSSED_OUT),
+    );
+
+    let svg = render(&buf, "strike");
+
+    assert!(
+        svg.contains(r#"text-decoration="line-through">del</tspan>"#),
+        "{svg}"
+    );
+    assert!(
+        svg.contains(r#"text-decoration="underline line-through">both</tspan>"#),
+        "{svg}"
+    );
+}
+
+#[test]
 fn resolves_named_ansi_and_indexed_colors() {
     let colors = [
         Color::Black,

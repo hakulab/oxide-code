@@ -126,14 +126,14 @@ fn diff_pane_supports_clickable_files_scope_toggle_keyboard_nav_and_scroll() {
     _ = render_buffer(&app, 120, 14);
     app.handle_mouse(mouse_event(MouseEventKind::ScrollDown, file_col, 10));
     assert!(
-        app.diff_pane().expect("diff").scroll_offset > 0,
+        app.diff_pane().expect("diff").scroll.offset() > 0,
         "mouse wheel down over DiffPane must scroll diff body"
     );
     assert_eq!(app.scroll(), 0, "main transcript scroll must not change");
 
     assert_eq!(app.handle_key(key(KeyCode::Left)), None);
     assert_eq!(app.diff_pane().expect("diff").selected_file, 0);
-    assert_eq!(app.diff_pane().expect("diff").scroll_offset, 0);
+    assert_eq!(app.diff_pane().expect("diff").scroll.offset(), 0);
 
     let (scope_col, scope_row) = find_hit(&app, 120, 14, HitTarget::DiffScopeToggle);
     let action = app.handle_mouse(mouse_event(
@@ -190,6 +190,23 @@ fn narrow_terminal_renders_diff_pane_fullscreen_and_hides_to_header_badge_on_esc
 
     let reopened = app.toggle_diff_pane();
     assert!(matches!(reopened, Some(AppAction::RefreshDiff { .. })));
+    assert!(app.is_diff_pane_open());
+    assert!(app.is_diff_pane_focused());
+}
+
+#[test]
+fn shrinking_from_wide_to_narrow_while_diff_unfocused_refocuses_on_toggle() {
+    let mut app = test_app().with_messages(vec![Message::user("main msg")]);
+    _ = app.open_diff_pane(true);
+    app.set_diff_snapshot(sample_snapshot(DiffScope::WorkingTree));
+
+    _ = render_buffer(&app, 120, 20);
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(!app.is_diff_pane_focused());
+
+    _ = render_buffer(&app, 80, 20);
+    let action = app.toggle_diff_pane();
+    assert!(matches!(action, Some(AppAction::RefreshDiff { .. })));
     assert!(app.is_diff_pane_open());
     assert!(app.is_diff_pane_focused());
 }

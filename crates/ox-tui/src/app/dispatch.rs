@@ -253,7 +253,7 @@ impl App {
             }
             FocusTarget::Overlay => {
                 self.clear_pending_quit();
-                return self.complete_overlay(OverlayOutcome::Dismissed, now);
+                return self.complete_overlay(&OverlayOutcome::Dismissed, now);
             }
             FocusTarget::Normal(NormalFocus::SideChat) => {
                 self.clear_pending_quit();
@@ -378,17 +378,23 @@ impl App {
             return None;
         };
         if let OverlayOutcome::Copied(text) = outcome {
-            self.last_overlay_outcome = Some(OverlayOutcome::Copied(text.clone()));
+            #[cfg(test)]
+            {
+                self.last_overlay_outcome = Some(OverlayOutcome::Copied(text.clone()));
+            }
             return Some(AppAction::CopyToClipboard(text));
         }
         if let OverlayOutcome::InspectorAction { action_id, item_id } = outcome {
-            self.last_overlay_outcome = Some(OverlayOutcome::InspectorAction {
-                action_id,
-                item_id: item_id.clone(),
-            });
+            #[cfg(test)]
+            {
+                self.last_overlay_outcome = Some(OverlayOutcome::InspectorAction {
+                    action_id,
+                    item_id: item_id.clone(),
+                });
+            }
             return self.handle_inspector_action(action_id, item_id.as_deref());
         }
-        self.complete_overlay(outcome, now)
+        self.complete_overlay(&outcome, now)
     }
 
     fn handle_inspector_action(
@@ -464,16 +470,16 @@ impl App {
 
     pub(super) fn complete_overlay(
         &mut self,
-        outcome: OverlayOutcome,
+        outcome: &OverlayOutcome,
         now: Instant,
     ) -> Option<AppAction> {
         self.last_click = None;
         let kind = self.overlay.take()?.kind;
-        let palette_target = match &outcome {
+        let palette_target = match outcome {
             OverlayOutcome::PaletteSelected(target) => Some(target.clone()),
             _ => None,
         };
-        let action = match (kind, &outcome) {
+        let action = match (kind, outcome) {
             (OverlayKind::ReverseSearch, OverlayOutcome::Selected { value, .. }) => {
                 self.set_input(value.clone());
                 None
@@ -528,7 +534,10 @@ impl App {
             }
             _ => None,
         };
-        self.last_overlay_outcome = Some(outcome);
+        #[cfg(test)]
+        {
+            self.last_overlay_outcome = Some(outcome.clone());
+        }
         let result = if action.is_some() {
             action
         } else if let Some(target) = palette_target {

@@ -210,7 +210,11 @@ fn collect_text_runs(buffer: &Buffer, row: u16, canvas: CanvasPalette) -> Vec<Te
         let style = RunStyle {
             fg: resolved_cell_fg(cell.fg, cell.bg, cell.modifier, canvas),
             modifier: cell.modifier
-                & (Modifier::BOLD | Modifier::ITALIC | Modifier::UNDERLINED | Modifier::DIM),
+                & (Modifier::BOLD
+                    | Modifier::ITALIC
+                    | Modifier::UNDERLINED
+                    | Modifier::CROSSED_OUT
+                    | Modifier::DIM),
         };
         if let Some(last) = runs.last_mut()
             && last.style == style
@@ -233,7 +237,11 @@ fn collect_text_runs(buffer: &Buffer, row: u16, canvas: CanvasPalette) -> Vec<Te
 
 fn write_text_row(svg: &mut String, row: u16, runs: Vec<TextRun>) {
     let has_visible_text = runs.iter().any(|run| {
-        !run.text.trim().is_empty() || run.style.modifier.contains(Modifier::UNDERLINED)
+        !run.text.trim().is_empty()
+            || run
+                .style
+                .modifier
+                .intersects(Modifier::UNDERLINED | Modifier::CROSSED_OUT)
     });
     if !has_visible_text {
         return;
@@ -242,7 +250,11 @@ fn write_text_row(svg: &mut String, row: u16, runs: Vec<TextRun>) {
     let y = TITLE_BAR_H + PAD_Y + u32::from(row) * CELL_H + BASELINE_OFFSET;
     _ = write!(svg, r#"      <text y="{y}" xml:space="preserve">"#);
     for run in runs {
-        if run.text.trim().is_empty() && !run.style.modifier.contains(Modifier::UNDERLINED) {
+        let has_decoration = run
+            .style
+            .modifier
+            .intersects(Modifier::UNDERLINED | Modifier::CROSSED_OUT);
+        if run.text.trim().is_empty() && !has_decoration {
             continue;
         }
         let fg = run.style.fg;
@@ -259,8 +271,14 @@ fn write_text_row(svg: &mut String, row: u16, runs: Vec<TextRun>) {
         if run.style.modifier.contains(Modifier::ITALIC) {
             _ = write!(svg, r#" font-style="italic""#);
         }
-        if run.style.modifier.contains(Modifier::UNDERLINED) {
-            _ = write!(svg, r#" text-decoration="underline""#);
+        match (
+            run.style.modifier.contains(Modifier::UNDERLINED),
+            run.style.modifier.contains(Modifier::CROSSED_OUT),
+        ) {
+            (true, true) => _ = write!(svg, r#" text-decoration="underline line-through""#),
+            (true, false) => _ = write!(svg, r#" text-decoration="underline""#),
+            (false, true) => _ = write!(svg, r#" text-decoration="line-through""#),
+            (false, false) => {}
         }
         if run.style.modifier.contains(Modifier::DIM) {
             _ = write!(svg, r#" fill-opacity="0.6""#);

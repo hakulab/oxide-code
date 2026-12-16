@@ -602,7 +602,7 @@ fn render_preview_pane(
     };
 
     let Some(row) = selected else {
-        view.state.preview_scroll.set(0);
+        _ = view.state.preview_scroll.record_viewport(0, 0);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "No session selected.",
@@ -636,8 +636,10 @@ fn render_preview_pane(
     let wrapped = wrap_lines(&lines, usize::from(inner.width));
     let max_scroll = wrapped.len().saturating_sub(usize::from(inner.height));
     let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
-    let clamped = view.state.preview_scroll.get().min(max_scroll_u16);
-    view.state.preview_scroll.set(clamped);
+    let clamped = view
+        .state
+        .preview_scroll
+        .record_viewport(inner.height, max_scroll_u16);
 
     frame.render_widget(Paragraph::new(wrapped).scroll((clamped, 0)), inner);
 }

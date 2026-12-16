@@ -52,10 +52,10 @@ use self::events::message_text;
 pub use self::resume::ResumeRow;
 pub(crate) use self::resume::with_session_store;
 pub use self::side_chat::SideChatState;
-pub use self::state::ScrollState;
 use self::state::{
     ActivityState, ComposerState, SessionMeta, StatuslineState, TranscriptState, UsageState,
 };
+pub use self::state::{ScrollState, TopScrollState};
 use self::tasks::BackgroundTaskStripState;
 pub use self::tasks::{
     BackgroundTaskRecord, MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES,
@@ -75,9 +75,11 @@ pub use self::types::{
 use crate::doctor::DoctorRunner;
 use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::CommandRegistry;
-use crate::input::inspector::InspectorStatus;
+use crate::input::inspector::{InspectorItem, InspectorStatus};
 use crate::input::keymap::{CommandId, Keymap};
-use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
+#[cfg(test)]
+use crate::input::overlay::OverlayOutcome;
+use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget};
 use crate::input::trigger::ActiveTrigger;
 use crate::notices::{Notice, NoticeAction, NoticeCenter, NoticeSeverity};
 use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
@@ -96,6 +98,7 @@ const PLUGIN_SERVICE_NOTICE_PREFIX: &str = "plugin.service.";
 pub(crate) const MODEL_SWITCH_NOTICE_KEY: &str = "session.model";
 pub(crate) const EFFORT_SWITCH_NOTICE_KEY: &str = "session.effort";
 pub(crate) const MODEL_NOTICE_TTL: Duration = Duration::from_secs(4);
+const SESSION_SWITCH_NOTICE_TTL: Duration = Duration::from_secs(8);
 const SESSION_MODE_NOTICE_KEY: &str = "session.mode";
 pub(crate) const YOLO_MODE_NOTICE_KEY: &str = "session.mode.yolo";
 
@@ -161,6 +164,7 @@ pub struct App {
     diff_pane: DiffPaneState,
     normal_focus: NormalFocus,
     plugin_view_generation: u64,
+    #[cfg(test)]
     last_overlay_outcome: Option<OverlayOutcome>,
     tasks: BackgroundTaskStripState,
     notices: NoticeCenter,
@@ -221,6 +225,7 @@ impl App {
             diff_pane: DiffPaneState::default(),
             normal_focus: NormalFocus::Composer,
             plugin_view_generation: 0,
+            #[cfg(test)]
             last_overlay_outcome: None,
             tasks: BackgroundTaskStripState::default(),
             notices: NoticeCenter::new(),
@@ -313,31 +318,51 @@ impl App {
         self.session.session_mode
     }
 
-    /// Updates the active [`SessionMode`] and queues a mode-switch notice.
+    /// Updates the active [`SessionMode`] and queues a session-only mode-switch notice.
     pub fn set_session_mode(&mut self, mode: SessionMode) {
         self.session.session_mode = mode;
         if mode == SessionMode::Yolo {
             self.notices.remove(SESSION_MODE_NOTICE_KEY);
-            self.notices.upsert(
-                Notice::new(
-                    YOLO_MODE_NOTICE_KEY,
-                    NoticeSeverity::Error,
-                    "YOLO mode active — all permission checks bypassed",
-                )
-                .with_action_hint("Shift+Tab or /mode")
-                .queued_for(MODEL_NOTICE_TTL),
+            self.notify_session_only_switch(
+                YOLO_MODE_NOTICE_KEY,
+                NoticeSeverity::Error,
+                "YOLO mode active, all permission checks bypassed",
+                None,
+                Some("Shift+Tab or /mode"),
             );
         } else {
             self.notices.remove(YOLO_MODE_NOTICE_KEY);
-            self.notices.upsert(
-                Notice::new(
-                    SESSION_MODE_NOTICE_KEY,
-                    NoticeSeverity::Info,
-                    format!("Session mode: {}", mode.display_name()),
-                )
-                .queued_for(MODEL_NOTICE_TTL),
+            self.notify_session_only_switch(
+                SESSION_MODE_NOTICE_KEY,
+                NoticeSeverity::Info,
+                format!("Session mode: {}", mode.display_name()),
+                None,
+                None,
             );
         }
+    }
+
+    /// Queues a `NoticeBar` toast reminding the user that a runtime switch applies to the current
+    /// session only, optionally showing the `config.toml` key/value to persist it.
+    pub(crate) fn notify_session_only_switch(
+        &mut self,
+        key: &'static str,
+        severity: NoticeSeverity,
+        summary: impl fmt::Display,
+        persist_setting: Option<(&str, &str)>,
+        action_hint: Option<&'static str>,
+    ) {
+        let message = match persist_setting {
+            Some((config_key, value)) => {
+                format!("{summary} (session only, set {config_key} = \"{value}\" in config.toml)")
+            }
+            None => format!("{summary} (session only)"),
+        };
+        let mut notice = Notice::new(key, severity, message).queued_for(SESSION_SWITCH_NOTICE_TTL);
+        if let Some(hint) = action_hint {
+            notice = notice.with_action_hint(hint);
+        }
+        self.notices.upsert(notice);
     }
 
     #[must_use]
@@ -1761,6 +1786,32 @@ impl App {
         self.replace_overlay(Some(ActiveOverlay { overlay, kind }));
     }
 
+    fn sync_inspector(
+        &mut self,
+        matches_kind: impl Fn(&OverlayKind) -> bool,
+        build: impl FnOnce(&Self) -> (Vec<InspectorItem>, Option<(InspectorStatus, String)>),
+    ) {
+        let active = matches!(
+            self.overlay.as_ref(),
+            Some(ActiveOverlay {
+                overlay: Overlay::Inspector(_),
+                kind,
+            }) if matches_kind(kind)
+        );
+        if !active {
+            return;
+        }
+        let (items, banner) = build(self);
+        if let Some(ActiveOverlay {
+            overlay: Overlay::Inspector(state),
+            kind,
+        }) = self.overlay.as_mut()
+            && matches_kind(kind)
+        {
+            state.update_items(items, banner);
+        }
+    }
+
     pub(super) fn clear_overlay(&mut self) {
         self.replace_overlay(None);
     }
@@ -1807,6 +1858,7 @@ impl App {
         self.open_overlay(Overlay::palette("Command Palette", entries));
     }
 
+    #[cfg(test)]
     pub const fn last_overlay_outcome(&self) -> Option<&OverlayOutcome> {
         self.last_overlay_outcome.as_ref()
     }

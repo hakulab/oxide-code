@@ -423,7 +423,7 @@ impl App {
                     _ => Some(OverlayOutcome::Dismissed),
                 };
 
-                outcome.and_then(|outcome| self.complete_overlay(outcome, now))
+                outcome.and_then(|outcome| self.complete_overlay(&outcome, now))
             }
 
             _ => None,

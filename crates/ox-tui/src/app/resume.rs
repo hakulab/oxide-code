@@ -11,7 +11,10 @@ use ox_core::session::{
 };
 
 use super::events::messages_to_transcript_entries;
-use super::{App, AppAction, FullscreenMode, ResumePreviewTarget, ResumeState, TranscriptEntry};
+use super::{
+    App, AppAction, FullscreenMode, ResumePreviewTarget, ResumeState, TopScrollState,
+    TranscriptEntry,
+};
 use crate::input::overlay::{clamp_move, handle_text_cursor_key};
 
 const RESUME_PREVIEW_LIMIT: usize = 12;
@@ -79,7 +82,7 @@ impl ResumeState {
             cached_epochs: HashMap::new(),
             preview_target: None,
             preview_entries: Vec::new(),
-            preview_scroll: Cell::new(0),
+            preview_scroll: TopScrollState::new(),
             list_page_size: Cell::new(DEFAULT_RESUME_PAGE_SIZE),
             confirm_delete: None,
             renaming: None,
@@ -711,7 +714,7 @@ impl ResumeState {
         if preview_deleted {
             self.preview_target = None;
             self.preview_entries.clear();
-            self.preview_scroll.set(0);
+            self.preview_scroll.reset();
         }
         self.refresh_preview(cwd, store);
     }
@@ -743,13 +746,7 @@ impl ResumeState {
     }
 
     pub(super) fn scroll_preview(&self, lines: u16, up: bool) {
-        let current = self.preview_scroll.get();
-        let next = if up {
-            current.saturating_sub(lines)
-        } else {
-            current.saturating_add(lines)
-        };
-        self.preview_scroll.set(next);
+        self.preview_scroll.scroll_by(lines, up);
     }
 
     fn refresh_preview(&mut self, cwd: Option<&str>, store: Option<&Arc<Mutex<SessionStore>>>) {
@@ -770,7 +767,7 @@ impl ResumeState {
 
         self.preview_target.clone_from(&selected_target);
         self.preview_entries.clear();
-        self.preview_scroll.set(0);
+        self.preview_scroll.reset();
 
         let (Some(target), Some(store)) = (selected_target, store) else {
             return;

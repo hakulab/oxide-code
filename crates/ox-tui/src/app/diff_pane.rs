@@ -6,14 +6,13 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::dispatch::ChordStep;
-use super::{App, AppAction, FocusTarget, NormalFocus};
+use super::{App, AppAction, FocusTarget, NormalFocus, TopScrollState};
 use crate::diff::{DiffFile, DiffScope, DiffSnapshot};
 use crate::input::keymap::CommandId;
 use crate::notices::{Notice, NoticeSeverity};
 
 const DIFF_PANE_NOTICE_KEY: &str = "diff.pane";
 const DIFF_NOTICE_TTL: Duration = Duration::from_secs(4);
-const DEFAULT_DIFF_PAGE_STEP: u16 = 10;
 
 #[derive(Debug, Default)]
 pub struct DiffPaneState {
@@ -22,10 +21,7 @@ pub struct DiffPaneState {
     pub error: Option<String>,
     pub loading: bool,
     pub selected_file: usize,
-    /// Top-anchored vertical scroll offset in lines (`0` = top).
-    pub scroll_offset: u16,
-    pub(crate) max_scroll: Cell<u16>,
-    pub(crate) viewport_height: Cell<u16>,
+    pub scroll: TopScrollState,
     pub(crate) last_render_wide: Cell<bool>,
     /// Monotonic generation incremented on each refresh to drop stale results.
     pub generation: u64,
@@ -45,7 +41,7 @@ impl DiffPaneState {
         self.snapshot.as_ref().map_or(0, |snap| snap.files.len())
     }
 
-    /// Resets `scroll_offset` when the selected file changes.
+    /// Resets scroll offset when the selected file changes.
     pub fn select_file(&mut self, index: usize) -> bool {
         let count = self.file_count();
         if count == 0 || index >= count {
@@ -53,7 +49,7 @@ impl DiffPaneState {
         }
         if self.selected_file != index {
             self.selected_file = index;
-            self.scroll_offset = 0;
+            self.scroll.reset();
         }
         true
     }
@@ -72,26 +68,20 @@ impl DiffPaneState {
         self.select_file(next)
     }
 
-    pub fn scroll_by(&mut self, lines: u16, up: bool) {
-        let max = self.max_scroll.get();
-        if up {
-            self.scroll_offset = self.scroll_offset.saturating_sub(lines);
-        } else {
-            self.scroll_offset = self.scroll_offset.saturating_add(lines).min(max);
-        }
+    pub fn scroll_by(&self, lines: u16, up: bool) {
+        self.scroll.scroll_by(lines, up);
     }
 
-    pub fn scroll_to_top(&mut self) {
-        self.scroll_offset = 0;
+    pub fn scroll_to_top(&self) {
+        self.scroll.scroll_to_top();
     }
 
-    pub fn scroll_to_bottom(&mut self) {
-        self.scroll_offset = self.max_scroll.get();
+    pub fn scroll_to_bottom(&self) {
+        self.scroll.scroll_to_bottom();
     }
 
-    pub(crate) fn record_viewport(&self, viewport_height: u16, max_scroll: u16) {
-        self.viewport_height.set(viewport_height);
-        self.max_scroll.set(max_scroll);
+    pub(crate) fn record_viewport(&self, viewport_height: u16, max_scroll: u16) -> u16 {
+        self.scroll.record_viewport(viewport_height, max_scroll)
     }
 
     pub(crate) fn record_layout_wide(&self, wide: bool) {
@@ -99,12 +89,7 @@ impl DiffPaneState {
     }
 
     fn page_scroll_step(&self) -> u16 {
-        let vh = self.viewport_height.get();
-        if vh == 0 {
-            DEFAULT_DIFF_PAGE_STEP
-        } else {
-            vh.saturating_sub(2).max(1)
-        }
+        self.scroll.page_scroll_step()
     }
 
     pub(crate) fn begin_refresh(&mut self) -> u64 {
@@ -142,7 +127,7 @@ impl DiffPaneState {
                     != snapshot.files.get(new_selected).map(|f| f.path.as_str());
                 self.selected_file = new_selected;
                 if path_changed {
-                    self.scroll_offset = 0;
+                    self.scroll.reset();
                 }
                 self.snapshot = Some(snapshot);
             }
@@ -150,7 +135,7 @@ impl DiffPaneState {
                 self.error = Some(err);
                 self.snapshot = None;
                 self.selected_file = 0;
-                self.scroll_offset = 0;
+                self.scroll.reset();
             }
         }
         true
@@ -228,7 +213,7 @@ impl App {
     pub fn toggle_diff_scope(&mut self) -> AppAction {
         self.diff_pane.scope = self.diff_pane.scope.toggled();
         self.diff_pane.selected_file = 0;
-        self.diff_pane.scroll_offset = 0;
+        self.diff_pane.scroll.reset();
         self.request_diff_refresh(true)
     }
 
@@ -500,5 +485,19 @@ mod tests {
 
         let defaults = resolve_tui_config(None, None, &toml::Table::new()).expect("defaults");
         assert!(!defaults.layout.diff_pane);
+    }
+
+    #[test]
+    fn upward_scroll_after_shrinking_max_scroll_moves_immediately() {
+        let diff = super::DiffPaneState::default();
+        _ = diff.record_viewport(20, 200);
+        diff.scroll_by(200, false);
+        assert_eq!(diff.scroll.offset(), 200);
+
+        let clamped = diff.record_viewport(20, 10);
+        assert_eq!(clamped, 10);
+
+        diff.scroll_by(1, true);
+        assert_eq!(diff.scroll.offset(), 9);
     }
 }

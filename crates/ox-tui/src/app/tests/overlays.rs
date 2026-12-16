@@ -360,7 +360,9 @@ fn theme_picker_live_previews_reverts_on_esc_and_applies_session_only_on_enter()
     assert_eq!(notice.severity, NoticeSeverity::Info);
     assert!(notice.message.contains("ocean"), "{}", notice.message);
     assert!(
-        notice.message.contains("theme = \"ocean\"") && notice.message.contains("config.toml"),
+        notice.message.contains("session only")
+            && notice.message.contains("theme = \"ocean\"")
+            && notice.message.contains("config.toml"),
         "{}",
         notice.message
     );

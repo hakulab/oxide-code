@@ -83,7 +83,7 @@ pub(super) fn render_diff_pane(
 
     if inner.height == 1 {
         render_diff_header(view, ctx, pane.focused, frame, inner, hits);
-        diff.record_viewport(0, 0);
+        _ = diff.record_viewport(0, 0);
         return;
     }
 
@@ -355,7 +355,7 @@ fn format_file_row(
 
 fn render_diff_body(diff: &DiffPaneState, theme: &Theme, frame: &mut Frame, area: Rect) {
     if area.width == 0 || area.height == 0 {
-        diff.record_viewport(0, 0);
+        _ = diff.record_viewport(0, 0);
         return;
     }
 
@@ -409,8 +409,7 @@ fn render_diff_body(diff: &DiffPaneState, theme: &Theme, frame: &mut Frame, area
     let wrapped = wrap_lines(&raw_lines, usize::from(area.width));
     let total_rows = u16::try_from(wrapped.len()).unwrap_or(u16::MAX);
     let max_scroll = total_rows.saturating_sub(area.height);
-    diff.record_viewport(area.height, max_scroll);
-    let scroll = diff.scroll_offset.min(max_scroll);
+    let scroll = diff.record_viewport(area.height, max_scroll);
 
     frame.render_widget(Paragraph::new(wrapped).scroll((scroll, 0)), area);
 }

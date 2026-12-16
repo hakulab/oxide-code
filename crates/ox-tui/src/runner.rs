@@ -770,66 +770,16 @@ struct DoctorRunOutcome {
     result: std::result::Result<DoctorReport, String>,
 }
 
-struct BackgroundSenders {
-    plugin_cmd: mpsc::UnboundedSender<PluginCommandOutcome>,
-    plugin_load: mpsc::UnboundedSender<PluginLoadOutcome>,
-    plugin_reload_one: mpsc::UnboundedSender<SinglePluginTaskOutcome>,
-    service_restart: mpsc::UnboundedSender<ServiceRestartTaskOutcome>,
-    shell_cmd: mpsc::UnboundedSender<ShellCommandOutcome>,
-    clipboard_paste: mpsc::UnboundedSender<ClipboardPasteOutcome>,
-    task_cancel_notice: mpsc::UnboundedSender<String>,
-    diff_refresh: mpsc::UnboundedSender<DiffRefreshOutcome>,
-    doctor: mpsc::UnboundedSender<DoctorRunOutcome>,
-}
-
-struct BackgroundReceivers {
-    plugin_cmd: mpsc::UnboundedReceiver<PluginCommandOutcome>,
-    plugin_load: mpsc::UnboundedReceiver<PluginLoadOutcome>,
-    plugin_reload_one: mpsc::UnboundedReceiver<SinglePluginTaskOutcome>,
-    service_restart: mpsc::UnboundedReceiver<ServiceRestartTaskOutcome>,
-    shell_cmd: mpsc::UnboundedReceiver<ShellCommandOutcome>,
-    clipboard_paste: mpsc::UnboundedReceiver<ClipboardPasteOutcome>,
-    task_cancel_notice: mpsc::UnboundedReceiver<String>,
-    diff_refresh: mpsc::UnboundedReceiver<DiffRefreshOutcome>,
-    doctor: mpsc::UnboundedReceiver<DoctorRunOutcome>,
-}
-
-impl BackgroundSenders {
-    fn channel() -> (Self, BackgroundReceivers) {
-        let (plugin_cmd_tx, plugin_cmd_rx) = mpsc::unbounded_channel();
-        let (plugin_load_tx, plugin_load_rx) = mpsc::unbounded_channel();
-        let (plugin_reload_one_tx, plugin_reload_one_rx) = mpsc::unbounded_channel();
-        let (service_restart_tx, service_restart_rx) = mpsc::unbounded_channel();
-        let (shell_cmd_tx, shell_cmd_rx) = mpsc::unbounded_channel();
-        let (clipboard_paste_tx, clipboard_paste_rx) = mpsc::unbounded_channel();
-        let (task_cancel_notice_tx, task_cancel_notice_rx) = mpsc::unbounded_channel();
-        let (diff_refresh_tx, diff_refresh_rx) = mpsc::unbounded_channel();
-        let (doctor_tx, doctor_rx) = mpsc::unbounded_channel();
-        (
-            Self {
-                plugin_cmd: plugin_cmd_tx,
-                plugin_load: plugin_load_tx,
-                plugin_reload_one: plugin_reload_one_tx,
-                service_restart: service_restart_tx,
-                shell_cmd: shell_cmd_tx,
-                clipboard_paste: clipboard_paste_tx,
-                task_cancel_notice: task_cancel_notice_tx,
-                diff_refresh: diff_refresh_tx,
-                doctor: doctor_tx,
-            },
-            BackgroundReceivers {
-                plugin_cmd: plugin_cmd_rx,
-                plugin_load: plugin_load_rx,
-                plugin_reload_one: plugin_reload_one_rx,
-                service_restart: service_restart_rx,
-                shell_cmd: shell_cmd_rx,
-                clipboard_paste: clipboard_paste_rx,
-                task_cancel_notice: task_cancel_notice_rx,
-                diff_refresh: diff_refresh_rx,
-                doctor: doctor_rx,
-            },
-        )
-    }
+enum BackgroundEvent {
+    PluginCommand(Box<PluginCommandOutcome>),
+    PluginLoad(PluginLoadOutcome),
+    SinglePluginTask(SinglePluginTaskOutcome),
+    ServiceRestart(ServiceRestartTaskOutcome),
+    ShellCommand(ShellCommandOutcome),
+    ClipboardPaste(ClipboardPasteOutcome),
+    TaskCancelNotice(String),
+    DiffRefresh(DiffRefreshOutcome),
+    Doctor(DoctorRunOutcome),
 }
 
 struct CancelOnDrop(CancellationToken);
@@ -864,14 +814,110 @@ struct LoopContext<'ctx, B: Backend, H: RunnerHost<B>> {
     active_side: &'ctx mut ActiveSideTurn,
     active_plugin_load: &'ctx mut ActivePluginLoad,
     host: &'ctx mut H,
-    background_tx: &'ctx BackgroundSenders,
+    background_tx: &'ctx mpsc::UnboundedSender<BackgroundEvent>,
     shell_cancel: &'ctx CancelOnDrop,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "top-level tokio::select! event loop multiplexing terminal, agent, timer, and plugin channels"
-)]
+struct LoopState {
+    terminal_size: (u16, u16),
+    plugin_view_resize_deadline: Option<Instant>,
+    active_turn: ActiveTurn,
+    active_btw: ActiveBtw,
+    active_side: ActiveSideTurn,
+    active_plugin_load: ActivePluginLoad,
+    shell_cancel: CancelOnDrop,
+    refresher: StatuslineRefresher,
+    background_tx: mpsc::UnboundedSender<BackgroundEvent>,
+    background_rx: mpsc::UnboundedReceiver<BackgroundEvent>,
+    plugin_hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
+    plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<ox_core::plugin::PluginLifecycleEvent>>,
+    plugin_task_event_rx: Option<mpsc::UnboundedReceiver<PluginTaskEvent>>,
+    team_event_rx: Option<mpsc::UnboundedReceiver<TeamEvent>>,
+    permission_rx: Option<crate::permissions::PermissionRequestReceiver>,
+    mailbox_notify: Option<Arc<Notify>>,
+    prompt_wait: PromptWaitTracker,
+    spinner_tick: Option<tokio::time::Interval>,
+    signals_closed: bool,
+    redraw: RedrawState,
+}
+
+impl LoopState {
+    fn new<B: Backend, H: RunnerHost<B>>(
+        initial_size: (u16, u16),
+        app: &mut App,
+        host: &H,
+    ) -> Self {
+        let (background_tx, background_rx) = mpsc::unbounded_channel();
+        let mut active_plugin_load = ActivePluginLoad::default();
+
+        if app.tui_config().layout.diff_pane
+            && initial_size.0 >= WIDE_SPLIT_MIN_WIDTH
+            && app.active_side_pane().is_none()
+            && let AppAction::RefreshDiff {
+                scope,
+                generation,
+                manual,
+            } = app.open_diff_pane(false)
+        {
+            spawn_diff_refresh(app, scope, generation, manual, &background_tx);
+        }
+
+        if app.take_startup_plugin_load() {
+            _ = spawn_plugin_load(
+                app,
+                host,
+                &background_tx,
+                &mut active_plugin_load,
+                PluginLoadKind::Startup,
+            );
+        }
+
+        Self {
+            terminal_size: initial_size,
+            plugin_view_resize_deadline: None,
+            active_turn: ActiveTurn::default(),
+            active_btw: ActiveBtw::default(),
+            active_side: ActiveSideTurn::default(),
+            active_plugin_load,
+            shell_cancel: CancelOnDrop::new(),
+            refresher: StatuslineRefresher::new(),
+            background_tx,
+            background_rx,
+            plugin_hint_rx: app.take_plugin_hint_receiver(),
+            plugin_lifecycle_rx: app.take_plugin_lifecycle_receiver(),
+            plugin_task_event_rx: app.take_plugin_task_event_receiver(),
+            team_event_rx: app.take_team_event_receiver(),
+            permission_rx: app.take_permission_receiver(),
+            mailbox_notify: app.take_mailbox_notify(),
+            prompt_wait: PromptWaitTracker::new(app),
+            spinner_tick: None,
+            signals_closed: false,
+            redraw: RedrawState::default(),
+        }
+    }
+
+    fn context<'a, B: Backend, H: RunnerHost<B>>(
+        &'a mut self,
+        terminal: &'a mut Terminal<B>,
+        app: &'a mut App,
+        host: &'a mut H,
+    ) -> LoopContext<'a, B, H> {
+        LoopContext {
+            terminal,
+            terminal_size: &mut self.terminal_size,
+            plugin_view_resize_deadline: &mut self.plugin_view_resize_deadline,
+            app,
+            active_turn: &mut self.active_turn,
+            active_btw: &mut self.active_btw,
+            active_side: &mut self.active_side,
+            active_plugin_load: &mut self.active_plugin_load,
+            host,
+            background_tx: &self.background_tx,
+            shell_cancel: &self.shell_cancel,
+        }
+    }
+}
+
 async fn run_loop<B, S, Sig, H>(
     terminal: &mut Terminal<B>,
     app: &mut App,
@@ -886,291 +932,300 @@ where
     Sig: Stream<Item = SignalEvent> + Unpin,
     H: RunnerHost<B>,
 {
-    let initial_size = terminal.size()?;
-    let mut terminal_size = (initial_size.width, initial_size.height);
-    let mut plugin_view_resize_deadline: Option<Instant> = None;
-    let mut active_turn = ActiveTurn::default();
-    let mut active_btw = ActiveBtw::default();
-    let mut active_side = ActiveSideTurn::default();
-    let mut active_plugin_load = ActivePluginLoad::default();
-    let shell_cancel = CancelOnDrop::new();
-    let mut refresher = StatuslineRefresher::new();
-    let (background_tx, mut background_rx) = BackgroundSenders::channel();
-    let mut plugin_hint_rx = app.take_plugin_hint_receiver();
-    let mut plugin_lifecycle_rx = app.take_plugin_lifecycle_receiver();
-    let mut plugin_task_event_rx = app.take_plugin_task_event_receiver();
-    let mut team_event_rx = app.take_team_event_receiver();
-    let mut permission_rx = app.take_permission_receiver();
-    let mailbox_notify = app.take_mailbox_notify();
-    let mut prompt_wait = PromptWaitTracker::new(app);
-    let mut spinner_tick: Option<tokio::time::Interval> = None;
-    let mut signals_closed = false;
-
-    let mut redraw = RedrawState::default();
+    let size = terminal.size()?;
+    let mut state = LoopState::new((size.width, size.height), app, &host);
     let redraw_timer = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(redraw_timer);
-
-    if app.tui_config().layout.diff_pane
-        && initial_size.width >= WIDE_SPLIT_MIN_WIDTH
-        && app.active_side_pane().is_none()
-        && let AppAction::RefreshDiff {
-            scope,
-            generation,
-            manual,
-        } = app.open_diff_pane(false)
-    {
-        spawn_diff_refresh(app, scope, generation, manual, &background_tx.diff_refresh);
-    }
-
-    if app.take_startup_plugin_load() {
-        _ = spawn_plugin_load(
-            app,
-            &host,
-            &background_tx.plugin_load,
-            &mut active_plugin_load,
-            PluginLoadKind::Startup,
-        );
-    }
 
     loop {
         prepare_and_render(
             terminal,
             app,
-            &mut refresher,
-            terminal_size.0,
-            &mut spinner_tick,
-            &mut redraw,
+            &mut state.refresher,
+            state.terminal_size.0,
+            &mut state.spinner_tick,
+            &mut state.redraw,
         )?;
         if app.should_quit() {
             break;
         }
-        prompt_wait.sync(app, &mut host);
+        state.prompt_wait.sync(app, &mut host);
 
-        let statusline_debounce = refresher.debounce_deadline();
+        let statusline_debounce = state.refresher.debounce_deadline();
         let notice_deadline = notice_expiry_deadline(app);
         tokio::select! {
-            maybe_signal = signals.next(), if !signals_closed => match maybe_signal {
-                Some(SignalEvent::Terminate) => {
-                    cancel_all_active(
-                        &mut active_turn,
-                        &mut active_btw,
-                        &mut active_side,
-                        &mut active_plugin_load,
-                        &shell_cancel,
-                    );
+            maybe_signal = signals.next(), if !state.signals_closed => {
+                if matches!(handle_signal_event(maybe_signal, terminal, &mut state, &mut host)?, LoopControl::Break) {
                     break;
                 }
-                Some(SignalEvent::Continue) => {
-                    host.on_resume(terminal)?;
-                    let size = terminal.size()?;
-                    terminal_size = (size.width, size.height);
-                    redraw.needs_redraw = true;
-                }
-                None => signals_closed = true,
-            },
+            }
 
             maybe_event = events.next() => {
-                let mut ctx = LoopContext {
-                    terminal,
-                    terminal_size: &mut terminal_size,
-                    plugin_view_resize_deadline: &mut plugin_view_resize_deadline,
-                    app,
-                    active_turn: &mut active_turn,
-                    active_btw: &mut active_btw,
-                    active_side: &mut active_side,
-                    active_plugin_load: &mut active_plugin_load,
-                    host: &mut host,
-                    background_tx: &background_tx,
-                    shell_cancel: &shell_cancel,
-                };
-                if matches!(handle_terminal_event(maybe_event, &mut ctx).await?, LoopControl::Break) {
-                    if redraw.redraw_pending {
-                        draw_synchronized(terminal, app)?;
-                    }
+                if matches!(handle_terminal_select(maybe_event, terminal, app, &mut state, &mut host).await?, LoopControl::Break) {
                     break;
                 }
-                redraw.needs_redraw = true;
             }
 
-            maybe_agent = next_agent_event(&mut active_turn.stream), if active_turn.stream.is_some() => {
-                let immediate = drain_agent_events(
-                    maybe_agent,
-                    app,
-                    &mut active_turn,
-                    &mut host,
-                    &background_tx.diff_refresh,
-                );
-                schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
+            maybe_agent = next_agent_event(&mut state.active_turn.stream), if state.active_turn.stream.is_some() => {
+                let immediate = drain_agent_events(maybe_agent, app, &mut state.active_turn, &mut host, &state.background_tx);
+                schedule_agent_redraw(immediate, &mut state.redraw, redraw_timer.as_mut());
             }
 
-            maybe_btw = next_agent_event(&mut active_btw.stream), if active_btw.stream.is_some() => {
-                let immediate = drain_btw_events(maybe_btw, app, &mut active_btw);
-                schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
+            maybe_btw = next_agent_event(&mut state.active_btw.stream), if state.active_btw.stream.is_some() => {
+                let immediate = drain_btw_events(maybe_btw, app, &mut state.active_btw);
+                schedule_agent_redraw(immediate, &mut state.redraw, redraw_timer.as_mut());
             }
 
-            maybe_side = next_agent_event(&mut active_side.stream), if active_side.stream.is_some() => {
-                let immediate = drain_side_events(maybe_side, app, &mut active_side, &mut host);
-                schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
+            maybe_side = next_agent_event(&mut state.active_side.stream), if state.active_side.stream.is_some() => {
+                let immediate = drain_side_events(maybe_side, app, &mut state.active_side, &mut host);
+                schedule_agent_redraw(immediate, &mut state.redraw, redraw_timer.as_mut());
             }
 
-            () = &mut redraw_timer, if redraw.redraw_pending => {
-                redraw.redraw_pending = false;
-                redraw.needs_redraw = true;
+            () = &mut redraw_timer, if state.redraw.redraw_pending => {
+                state.redraw.redraw_pending = false;
+                state.redraw.needs_redraw = true;
             }
 
-            () = next_spinner_tick(&mut spinner_tick), if spinner_tick.is_some() => {
+            () = next_spinner_tick(&mut state.spinner_tick), if state.spinner_tick.is_some() => {
                 app.tick_spinner();
-                redraw.needs_redraw = true;
+                state.redraw.needs_redraw = true;
             }
 
-            Some(outcome) = background_rx.plugin_cmd.recv() => {
-                apply_plugin_command_outcome(outcome, app, &mut active_turn, &mut host);
-                redraw.needs_redraw = true;
+            Some(event) = state.background_rx.recv() => {
+                handle_background_event(event, app, &mut state, &mut host);
+                state.redraw.needs_redraw = true;
             }
 
-            Some(outcome) = background_rx.plugin_load.recv() => {
-                active_plugin_load.clear();
-                apply_plugin_load_outcome(outcome, app, &mut active_turn, &mut host);
-                redraw.needs_redraw = true;
+            maybe_hint = next_from_rx(&mut state.plugin_hint_rx), if state.plugin_hint_rx.is_some() => {
+                handle_plugin_hint_event(maybe_hint, app, &mut state.plugin_hint_rx);
+                state.redraw.needs_redraw = true;
             }
 
-            Some(outcome) = background_rx.plugin_reload_one.recv() => {
-                apply_single_plugin_task_outcome(outcome, app, &mut host);
-                redraw.needs_redraw = true;
+            maybe_lifecycle = next_from_rx(&mut state.plugin_lifecycle_rx), if state.plugin_lifecycle_rx.is_some() => {
+                handle_optional_event(maybe_lifecycle, &mut state.plugin_lifecycle_rx, &mut state.redraw, |e| app.apply_plugin_lifecycle_event(e));
             }
 
-            Some(outcome) = background_rx.service_restart.recv() => {
-                apply_service_restart_outcome(
-                    outcome,
-                    app,
-                    &mut host,
-                    &background_tx.plugin_reload_one,
-                );
-                redraw.needs_redraw = true;
+            maybe_task = next_from_rx(&mut state.plugin_task_event_rx), if state.plugin_task_event_rx.is_some() => {
+                handle_plugin_task_select(maybe_task, app, &mut state, redraw_timer.as_mut());
             }
 
-            Some(outcome) = background_rx.shell_cmd.recv() => {
-                apply_shell_command_outcome(app, outcome);
-                if app.is_diff_pane_open()
-                    && let AppAction::RefreshDiff {
-                        scope,
-                        generation,
-                        manual,
-                    } = app.request_diff_refresh(false)
-                {
-                    spawn_diff_refresh(app, scope, generation, manual, &background_tx.diff_refresh);
-                }
-                redraw.needs_redraw = true;
+            maybe_team = next_from_rx(&mut state.team_event_rx), if state.team_event_rx.is_some() => {
+                handle_team_select(maybe_team, app, &mut state, redraw_timer.as_mut());
             }
 
-            Some(outcome) = background_rx.clipboard_paste.recv() => {
-                apply_clipboard_paste_outcome(app, outcome);
-                redraw.needs_redraw = true;
+            maybe_permission = next_from_rx(&mut state.permission_rx), if state.permission_rx.is_some() => {
+                handle_optional_event(maybe_permission, &mut state.permission_rx, &mut state.redraw, |req| app.enqueue_permission_request(req));
             }
 
-            Some(notice) = background_rx.task_cancel_notice.recv() => {
-                app.report_task_cancel_error(notice);
-                redraw.needs_redraw = true;
+            () = wait_for_mailbox_notify(state.mailbox_notify.as_deref()), if state.mailbox_notify.is_some() && state.active_turn.stream.is_none() && !app.is_loading_plugins() => {
+                handle_mailbox_notify(app, &mut state.active_turn, &mut host, &mut state.redraw);
             }
 
-            Some(outcome) = background_rx.diff_refresh.recv() => {
-                app.apply_diff_refresh_result(outcome.generation, outcome.manual, outcome.result);
-                redraw.needs_redraw = true;
-            }
-
-            Some(outcome) = background_rx.doctor.recv() => {
-                app.apply_doctor_result(outcome.generation, outcome.result);
-                redraw.needs_redraw = true;
-            }
-
-            maybe_hint = next_from_rx(&mut plugin_hint_rx), if plugin_hint_rx.is_some() => {
-                handle_plugin_hint_event(maybe_hint, app, &mut plugin_hint_rx);
-                redraw.needs_redraw = true;
-            }
-
-            maybe_lifecycle = next_from_rx(&mut plugin_lifecycle_rx), if plugin_lifecycle_rx.is_some() => {
-                match maybe_lifecycle {
-                    Some(event) => {
-                        app.apply_plugin_lifecycle_event(event);
-                        redraw.needs_redraw = true;
-                    }
-                    None => {
-                        plugin_lifecycle_rx = None;
-                    }
-                }
-            }
-
-            maybe_task = next_from_rx(&mut plugin_task_event_rx), if plugin_task_event_rx.is_some() => {
-                if let Some(immediate) = drain_unbounded_events(
-                    maybe_task,
-                    &mut plugin_task_event_rx,
-                    is_immediate_plugin_task_event,
-                    |event| app.apply_plugin_task_event(event),
-                ) {
-                    schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
-                }
-            }
-
-            maybe_team = next_from_rx(&mut team_event_rx), if team_event_rx.is_some() => {
-                if let Some(immediate) = drain_unbounded_events(
-                    maybe_team,
-                    &mut team_event_rx,
-                    is_immediate_team_event,
-                    |event| app.apply_team_event(event),
-                ) {
-                    schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
-                }
-            }
-
-            maybe_permission = next_from_rx(&mut permission_rx), if permission_rx.is_some() => {
-                match maybe_permission {
-                    Some(request) => {
-                        app.enqueue_permission_request(request);
-                        redraw.needs_redraw = true;
-                    }
-                    None => {
-                        permission_rx = None;
-                    }
-                }
-            }
-
-            () = wait_for_mailbox_notify(mailbox_notify.as_deref()), if mailbox_notify.is_some() && active_turn.stream.is_none() && !app.is_loading_plugins() => {
-                if let Some(mailbox) = app.mailbox().cloned() {
-                    let pending = mailbox.drain_inbox(ROOT_PEER_ID);
-                    if !pending.is_empty() {
-                        start_mailbox_turn(app, &pending, &mut active_turn, &mut host);
-                        redraw.needs_redraw = true;
-                    }
-                }
-            }
-
-            Some(lines) = refresher.result_rx.recv(), if refresher.in_flight => {
-                redraw.needs_redraw |= apply_statusline_result(app, &mut refresher, lines);
+            Some(lines) = state.refresher.result_rx.recv(), if state.refresher.in_flight => {
+                state.redraw.needs_redraw |= apply_statusline_result(app, &mut state.refresher, lines);
             }
 
             () = sleep_until_optional(statusline_debounce), if statusline_debounce.is_some() => {
-                refresher.flush_resize_debounce();
+                state.refresher.flush_resize_debounce();
             }
 
-            () = sleep_until_optional(plugin_view_resize_deadline), if plugin_view_resize_deadline.is_some() => {
-                plugin_view_resize_deadline = None;
-                flush_plugin_view_resize_debounce(app, terminal_size, &background_tx.plugin_cmd);
+            () = sleep_until_optional(state.plugin_view_resize_deadline), if state.plugin_view_resize_deadline.is_some() => {
+                state.plugin_view_resize_deadline = None;
+                flush_plugin_view_resize_debounce(app, state.terminal_size, &state.background_tx);
             }
 
             () = sleep_until_optional(notice_deadline.map(|(at, _)| at)), if notice_deadline.is_some() => {
-                let prune_at = notice_deadline
-                    .map_or_else(std::time::Instant::now, |(_, expires_at)| {
-                        std::time::Instant::now().max(expires_at)
-                    });
-                app.expire_pending_quit(prune_at);
-                app.prune_expired_notices(prune_at);
-                redraw.needs_redraw = true;
+                handle_notice_expiry(app, notice_deadline, &mut state.redraw);
             }
         }
     }
 
     app.cancel_pending_permissions();
     Ok(())
+}
+
+async fn handle_terminal_select<B, H>(
+    maybe_event: Option<io::Result<Event>>,
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    state: &mut LoopState,
+    host: &mut H,
+) -> Result<LoopControl>
+where
+    B: SyncOutputBackend,
+    B::Error: Send + Sync + 'static,
+    H: RunnerHost<B>,
+{
+    let control = {
+        let mut ctx = state.context(terminal, app, host);
+        handle_terminal_event(maybe_event, &mut ctx).await?
+    };
+    if matches!(control, LoopControl::Break) {
+        if state.redraw.redraw_pending {
+            draw_synchronized(terminal, app)?;
+        }
+        return Ok(LoopControl::Break);
+    }
+    state.redraw.needs_redraw = true;
+    Ok(LoopControl::Continue)
+}
+
+fn handle_plugin_task_select(
+    maybe_task: Option<PluginTaskEvent>,
+    app: &mut App,
+    state: &mut LoopState,
+    redraw_timer: Pin<&mut tokio::time::Sleep>,
+) {
+    if let Some(immediate) = drain_unbounded_events(
+        maybe_task,
+        &mut state.plugin_task_event_rx,
+        is_immediate_plugin_task_event,
+        |event| app.apply_plugin_task_event(event),
+    ) {
+        schedule_agent_redraw(immediate, &mut state.redraw, redraw_timer);
+    }
+}
+
+fn handle_team_select(
+    maybe_team: Option<TeamEvent>,
+    app: &mut App,
+    state: &mut LoopState,
+    redraw_timer: Pin<&mut tokio::time::Sleep>,
+) {
+    if let Some(immediate) = drain_unbounded_events(
+        maybe_team,
+        &mut state.team_event_rx,
+        is_immediate_team_event,
+        |event| app.apply_team_event(event),
+    ) {
+        schedule_agent_redraw(immediate, &mut state.redraw, redraw_timer);
+    }
+}
+
+fn handle_signal_event<B: Backend, H: RunnerHost<B>>(
+    maybe_signal: Option<SignalEvent>,
+    terminal: &mut Terminal<B>,
+    state: &mut LoopState,
+    host: &mut H,
+) -> Result<LoopControl>
+where
+    B::Error: Send + Sync + 'static,
+{
+    match maybe_signal {
+        Some(SignalEvent::Terminate) => {
+            cancel_all_active(
+                &mut state.active_turn,
+                &mut state.active_btw,
+                &mut state.active_side,
+                &mut state.active_plugin_load,
+                &state.shell_cancel,
+            );
+            Ok(LoopControl::Break)
+        }
+        Some(SignalEvent::Continue) => {
+            host.on_resume(terminal)?;
+            let size = terminal.size()?;
+            state.terminal_size = (size.width, size.height);
+            state.redraw.needs_redraw = true;
+            Ok(LoopControl::Continue)
+        }
+        None => {
+            state.signals_closed = true;
+            Ok(LoopControl::Continue)
+        }
+    }
+}
+
+fn handle_background_event<B: Backend, H: RunnerHost<B>>(
+    event: BackgroundEvent,
+    app: &mut App,
+    state: &mut LoopState,
+    host: &mut H,
+) {
+    match event {
+        BackgroundEvent::PluginCommand(outcome) => {
+            apply_plugin_command_outcome(*outcome, app, &mut state.active_turn, host);
+        }
+        BackgroundEvent::PluginLoad(outcome) => {
+            state.active_plugin_load.clear();
+            apply_plugin_load_outcome(outcome, app, &mut state.active_turn, host);
+        }
+        BackgroundEvent::SinglePluginTask(outcome) => {
+            apply_single_plugin_task_outcome(outcome, app, host);
+        }
+        BackgroundEvent::ServiceRestart(outcome) => {
+            apply_service_restart_outcome(outcome, app, host, &state.background_tx);
+        }
+        BackgroundEvent::ShellCommand(outcome) => {
+            apply_shell_command_outcome(app, outcome);
+            if app.is_diff_pane_open()
+                && let AppAction::RefreshDiff {
+                    scope,
+                    generation,
+                    manual,
+                } = app.request_diff_refresh(false)
+            {
+                spawn_diff_refresh(app, scope, generation, manual, &state.background_tx);
+            }
+        }
+        BackgroundEvent::ClipboardPaste(outcome) => {
+            apply_clipboard_paste_outcome(app, outcome);
+        }
+        BackgroundEvent::TaskCancelNotice(notice) => {
+            app.report_task_cancel_error(notice);
+        }
+        BackgroundEvent::DiffRefresh(outcome) => {
+            app.apply_diff_refresh_result(outcome.generation, outcome.manual, outcome.result);
+        }
+        BackgroundEvent::Doctor(outcome) => {
+            app.apply_doctor_result(outcome.generation, outcome.result);
+        }
+    }
+}
+
+fn handle_optional_event<T>(
+    maybe_event: Option<T>,
+    rx: &mut Option<mpsc::UnboundedReceiver<T>>,
+    redraw: &mut RedrawState,
+    apply: impl FnOnce(T),
+) {
+    match maybe_event {
+        Some(event) => {
+            apply(event);
+            redraw.needs_redraw = true;
+        }
+        None => {
+            *rx = None;
+        }
+    }
+}
+
+fn handle_mailbox_notify<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    active_turn: &mut ActiveTurn,
+    host: &mut H,
+    redraw: &mut RedrawState,
+) {
+    if let Some(mailbox) = app.mailbox().cloned() {
+        let pending = mailbox.drain_inbox(ROOT_PEER_ID);
+        if !pending.is_empty() {
+            start_mailbox_turn(app, &pending, active_turn, host);
+            redraw.needs_redraw = true;
+        }
+    }
+}
+
+fn handle_notice_expiry(
+    app: &mut App,
+    notice_deadline: Option<(Instant, std::time::Instant)>,
+    redraw: &mut RedrawState,
+) {
+    let prune_at = notice_deadline.map_or_else(std::time::Instant::now, |(_, expires_at)| {
+        std::time::Instant::now().max(expires_at)
+    });
+    app.expire_pending_quit(prune_at);
+    app.prune_expired_notices(prune_at);
+    redraw.needs_redraw = true;
 }
 
 struct PromptWaitTracker {
@@ -1274,7 +1329,7 @@ where
 fn flush_plugin_view_resize_debounce(
     app: &mut App,
     terminal_size: (u16, u16),
-    tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
 ) {
     let Some((plugin, command, args, generation)) = app.begin_plugin_view_resize(terminal_size)
     else {
@@ -1391,7 +1446,7 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     active_turn: &mut ActiveTurn,
     host: &mut H,
-    diff_refresh_tx: &mpsc::UnboundedSender<DiffRefreshOutcome>,
+    background_tx: &mpsc::UnboundedSender<BackgroundEvent>,
 ) -> bool {
     let mut compacted = matches!(first, Some(AgentEvent::Compacted { .. }));
     let mut diff_mutated = is_diff_mutating_event(first.as_ref());
@@ -1432,7 +1487,7 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
             manual,
         } = app.request_diff_refresh(false)
     {
-        spawn_diff_refresh(app, scope, generation, manual, diff_refresh_tx);
+        spawn_diff_refresh(app, scope, generation, manual, background_tx);
     }
     if !pending_mail.is_empty() {
         start_mailbox_turn(app, &pending_mail, active_turn, host);

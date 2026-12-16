@@ -373,23 +373,21 @@ fn render_body(
     frame: &mut Frame,
     area: Rect,
 ) -> Option<ScrollSummary> {
-    state.viewport_height.set(area.height);
-
     if area.width == 0 || area.height == 0 {
-        state.max_scroll.set(0);
+        _ = state.scroll.record_viewport(0, 0);
         return None;
     }
 
     let inner = inset_x(area, PLUGIN_VIEW_BODY_PAD_X);
     if inner.width == 0 {
-        state.max_scroll.set(0);
+        _ = state.scroll.record_viewport(area.height, 0);
         return None;
     }
 
     let lines: &[Line<'static>] = state.active_tab().map_or(&[], |tab| tab.lines.as_slice());
 
     if lines.is_empty() {
-        state.max_scroll.set(0);
+        _ = state.scroll.record_viewport(area.height, 0);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "No data available for this tab.",
@@ -403,9 +401,8 @@ fn render_body(
     let viewport_rows = usize::from(inner.height);
     let total_rows = lines.len();
     let max_scroll = u16::try_from(total_rows.saturating_sub(viewport_rows)).unwrap_or(u16::MAX);
-    state.max_scroll.set(max_scroll);
 
-    let effective_scroll = usize::from(state.scroll_offset.min(max_scroll));
+    let effective_scroll = usize::from(state.scroll.record_viewport(area.height, max_scroll));
     let end = effective_scroll
         .saturating_add(viewport_rows)
         .min(total_rows);

@@ -144,21 +144,20 @@ impl App {
     fn apply_theme_session_only(&mut self, name: &str, theme: Theme, config_value: &str) {
         let tui_warning = self.apply_live_theme(theme).err();
         name.clone_into(&mut self.active_theme_name);
-        let (severity, message) = match tui_warning {
+        let (severity, summary) = match tui_warning {
             Some(err) => (
                 NoticeSeverity::Warn,
-                format!(
-                    "Theme: {name} (session only; [tui] overrides skipped: {err}) - persist with theme = \"{config_value}\" in config.toml"
-                ),
+                format!("Theme: {name} ([tui] overrides skipped: {err})"),
             ),
-            None => (
-                NoticeSeverity::Info,
-                format!(
-                    "Theme: {name} (session only) - persist with theme = \"{config_value}\" in config.toml"
-                ),
-            ),
+            None => (NoticeSeverity::Info, format!("Theme: {name}")),
         };
-        self.queue_theme_notice(severity, message);
+        self.notify_session_only_switch(
+            THEME_SWITCH_NOTICE_KEY,
+            severity,
+            summary,
+            Some(("theme", config_value)),
+            None,
+        );
     }
 
     fn queue_theme_notice(&mut self, severity: NoticeSeverity, message: String) {

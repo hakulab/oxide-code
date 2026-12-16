@@ -2,7 +2,7 @@
 
 use crossterm::event::KeyCode;
 
-use super::{ActiveOverlay, App, AppAction, OverlayKind};
+use super::{App, AppAction, OverlayKind};
 use crate::doctor::{DoctorCheckStatus, DoctorReport};
 use crate::input::inspector::{InspectorAction, InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::Overlay;
@@ -72,24 +72,10 @@ impl App {
     }
 
     fn sync_doctor_inspector(&mut self) {
-        let is_doctor_inspector = matches!(
-            self.overlay.as_ref(),
-            Some(ActiveOverlay {
-                overlay: Overlay::Inspector(_),
-                kind: OverlayKind::DoctorInspector,
-            })
+        self.sync_inspector(
+            |kind| matches!(kind, OverlayKind::DoctorInspector),
+            Self::build_doctor_inspector_items,
         );
-        if !is_doctor_inspector {
-            return;
-        }
-        let (items, banner) = self.build_doctor_inspector_items();
-        if let Some(ActiveOverlay {
-            overlay: Overlay::Inspector(state),
-            kind: OverlayKind::DoctorInspector,
-        }) = self.overlay.as_mut()
-        {
-            state.update_items(items, banner);
-        }
     }
 
     fn build_doctor_inspector_items(
