@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
+use super::hint_bar::{HintItem, fit_hint_bar};
 use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_side_pane_frame};
 use super::{fg_only, render_divider};
 use crate::app::{App, DiffPaneState, SidePane};
@@ -333,17 +334,19 @@ fn format_file_row(
         spans.push(Span::styled(" ".repeat(pad), path_style));
     }
     if let Some(add) = stat_add {
-        let mut style = fg_only(theme.diff.added);
-        if is_selected && let Some(bg) = theme.overlay.selected.bg {
-            style = style.bg(bg);
-        }
+        let style = if is_selected {
+            theme.overlay.selected
+        } else {
+            fg_only(theme.diff.added)
+        };
         spans.push(Span::styled(add, style));
     }
     if let Some(del) = stat_del {
-        let mut style = fg_only(theme.diff.removed);
-        if is_selected && let Some(bg) = theme.overlay.selected.bg {
-            style = style.bg(bg);
-        }
+        let style = if is_selected {
+            theme.overlay.selected
+        } else {
+            fg_only(theme.diff.removed)
+        };
         spans.push(Span::styled(del, style));
     }
 
@@ -414,17 +417,33 @@ fn render_diff_body(diff: &DiffPaneState, theme: &Theme, frame: &mut Frame, area
 
 fn render_diff_footer(view: DiffPaneRenderCtx<'_>, theme: &Theme, frame: &mut Frame, area: Rect) {
     let ascii = view.config.glyphs.is_ascii();
-    let text = match (view.wide, ascii) {
-        (true, false) => "←/→ file · Tab scope · r refresh · Esc main",
-        (false, false) => "←/→ file · Tab scope · r refresh · Esc hide · q close",
-        (true, true) => "<-/-> file | Tab scope | r refresh | Esc main",
-        (false, true) => "<-/-> file | Tab scope | r refresh | Esc hide | q close",
+    let file_hint = if ascii { "<-/-> file" } else { "←/→ file" };
+    let wide_items = [
+        HintItem::new(file_hint, 0),
+        HintItem::new("Tab scope", 1),
+        HintItem::new("r refresh", 2),
+        HintItem::new("Esc main", 3),
+    ];
+    let narrow_items = [
+        HintItem::new(file_hint, 0),
+        HintItem::new("Tab scope", 1),
+        HintItem::new("r refresh", 2),
+        HintItem::new("Esc hide", 3),
+        HintItem::new("q close", 4),
+    ];
+    let items: &[HintItem<'_>] = if view.wide {
+        &wide_items
+    } else {
+        &narrow_items
     };
-    let fitted = truncate_to_width(text, usize::from(area.width), ascii);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(fitted, theme.chrome.muted))),
-        area,
+    let line = fit_hint_bar(
+        None,
+        items,
+        theme.chrome.muted,
+        usize::from(area.width),
+        ascii,
     );
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 fn style_diff_line(line: &str, theme: &Theme) -> Line<'static> {

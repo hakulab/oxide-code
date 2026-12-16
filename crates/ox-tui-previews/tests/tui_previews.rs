@@ -149,4 +149,11 @@ fn animated_webp_previews_are_up_to_date() {
                 .any(|(_, svg)| svg.contains("2 more")),
         "expected task-strip preview to show overflow scroll indicators"
     );
+    assert!(
+        task_strip
+            .frames
+            .iter()
+            .any(|(_, svg)| svg.contains("crates/ox-tui/src/app/tasks.rs")),
+        "expected task-strip preview to render the fullscreen task preview frame after Enter"
+    );
 }

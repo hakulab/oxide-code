@@ -160,7 +160,7 @@ Press `Esc` while idle with no overlay or popup open to dismiss the current tip 
 
 Controls the background task strip rendered below the composer, including visible row limit and optional metadata segments appended after each task's status icon and name.
 
-![Vertical background task strip scrolling with overflow hints and opening fullscreen TaskPreview](../../assets/tui/task-strip.webp)
+![Vertical background task strip scrolling with overflow hints and opening fullscreen task preview](../../assets/tui/task-strip.webp)
 
 ```toml
 [tui.tasks]

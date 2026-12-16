@@ -392,28 +392,19 @@ fn build_task_strip_preview(statusline: &mut StatuslineHelper) -> AnimatedPrevie
 }
 
 fn seed_task_strip_tasks(app: &mut App) {
-    let now = Instant::now();
+    let origin = Instant::now();
+    let now = origin + Duration::from_secs(65);
+    app.set_task_clock_override(Some(now));
+
     let anthropic = showcase_model(SHOWCASE_MODEL_ANTHROPIC).display_name();
     let openai = showcase_model(SHOWCASE_MODEL_OPENAI).display_name();
     let google = showcase_model(SHOWCASE_MODEL_GOOGLE).display_name();
 
-    // Offset start timestamps slightly past whole seconds so `format_elapsed_compact` stays
-    // deterministic across render timing variance.
-    let t_reviewer = now
-        .checked_sub(Duration::from_millis(18_200))
-        .unwrap_or(now);
-    let t_tester = now
-        .checked_sub(Duration::from_millis(42_200))
-        .unwrap_or(now);
-    let t_docs = now
-        .checked_sub(Duration::from_millis(11_200))
-        .unwrap_or(now);
-    let t_plugin = now
-        .checked_sub(Duration::from_millis(27_200))
-        .unwrap_or(now);
-    let t_bench = now
-        .checked_sub(Duration::from_millis(65_200))
-        .unwrap_or(now);
+    let t_bench = origin;
+    let t_tester = origin + Duration::from_secs(23);
+    let t_plugin = origin + Duration::from_secs(38);
+    let t_reviewer = origin + Duration::from_secs(47);
+    let t_docs = origin + Duration::from_secs(54);
 
     seed_reviewer_task(app, anthropic, t_reviewer);
 

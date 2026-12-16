@@ -261,6 +261,44 @@ fn diff_pane_styles_triple_plus_minus_hunk_lines_and_omits_clean_for_zero_delta_
     assert_eq!(removed_cell.style().fg, app.theme().diff.removed.fg);
 }
 
+#[test]
+fn diff_pane_selected_stats_use_selected_style_and_footer_drops_trailing_hints() {
+    let mut app = test_app().with_messages(vec![Message::user("hello")]);
+    _ = app.open_diff_pane(true);
+    app.set_diff_snapshot(sample_snapshot(DiffScope::WorkingTree));
+
+    let buf = render_buffer(&app, 104, 20);
+    let split_x = (0..104)
+        .find(|&x| buf[(x, 0)].symbol() == "╭")
+        .expect("diff border");
+
+    let selected_row_y = (0..20)
+        .find(|&y| row_text(&buf, y).contains("ui.rs"))
+        .expect("selected file row");
+    let plus_x = (split_x..104)
+        .find(|&x| buf[(x, selected_row_y)].symbol() == "+")
+        .expect("selected +2 stat");
+    assert_eq!(
+        buf[(plus_x, selected_row_y)].style().fg,
+        app.theme().overlay.selected.fg,
+        "selected file row stats must use high-contrast overlay.selected foreground"
+    );
+
+    let footer_row = (0..20)
+        .map(|y| row_text(&buf, y))
+        .find(|row| row.contains("←/→ file"))
+        .expect("diff pane footer row");
+    let footer_pane = footer_row
+        .split_once('│')
+        .map_or(footer_row.as_str(), |(_, right)| right);
+    assert!(
+        footer_pane.contains("Tab scope")
+            && !footer_pane.contains("...")
+            && !footer_pane.contains("r refresh"),
+        "narrow diff footer should drop trailing hints cleanly without mid-word clipping, got: {footer_pane:?}"
+    );
+}
+
 fn find_hit(app: &App, width: u16, height: u16, target: HitTarget) -> (u16, u16) {
     let hits = app.hit_map().borrow();
     for y in 0..height {
