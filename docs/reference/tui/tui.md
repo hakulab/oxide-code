@@ -12,7 +12,7 @@ sidebar:
 Effective TUI settings resolve from lowest to highest precedence:
 
 1. Built-in [`tui/default.toml`][preset-default]
-2. Active theme `[tui]` defaults (see [Themes][themes-bundled-tui])
+2. Active theme `[tui]` defaults (see [Themes])
 3. Selected `[tui] preset` (built-in preset, bare `tui/<name>.toml` stem, or custom TOML file path)
 4. Explicit user `[tui]` overrides in `config.toml` and `config.d/*.toml`
 
@@ -209,6 +209,5 @@ Running bare `/plugin` (or clicking a plugin notice pill) opens a live scrollabl
 [preset-nerd]: ../../../crates/ox-tui/tui/nerd.toml
 [Statusline]: statusline.md
 [Themes]: themes.md
-[themes-bundled-tui]: themes.md#bundled-tui-defaults
 [tui-dir]: ../../../crates/ox-tui/tui/
 [tui-input-mouse]: #tuiinputmouse

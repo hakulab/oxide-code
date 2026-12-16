@@ -154,7 +154,7 @@ Opened with `/resume`.
 
 ### Task Preview
 
-Opened by clicking a background task chip or pressing `Enter` on a focused chip. Shows live streamed output (128 KiB bounded buffer) alongside state, elapsed duration, description, and kind-specific metadata (profile, model, and turn count for subagents, or task kind and exit code for plugin tasks).
+Open this overlay by clicking a background task chip or pressing `Enter` on a focused chip. It shows live streamed output (128 KiB bounded buffer) alongside state, elapsed duration, description, and kind-specific metadata (profile, model, and turn count for subagents, or task kind and exit code for plugin tasks).
 
 Incoming permission confirmation prompts close the preview automatically so approval dialogs stay visible.
 
