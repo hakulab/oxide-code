@@ -1601,7 +1601,6 @@ mod tests {
             text_turn("from-wire-c-default"),
             text_turn("from-wire-c-profile"),
         ]));
-
         let callback = WorkspaceHostCallback::new(
             dir.path().to_path_buf(),
             Arc::clone(&wire_a) as Arc<dyn Wire>,
@@ -1609,6 +1608,7 @@ mod tests {
             None,
             None,
         );
+
         assert_eq!(
             complete_prompt(&callback, json!({ "prompt": "step 1" })).await,
             "from-wire-a"
@@ -1635,6 +1635,7 @@ mod tests {
                 "fast-b-model",
             )),
         });
+
         assert_eq!(
             complete_prompt(&callback, json!({ "prompt": "step 2" })).await,
             "from-wire-b-default"
@@ -1667,6 +1668,7 @@ mod tests {
                 "session-c-model",
             )),
         });
+
         assert_eq!(
             complete_prompt(&callback, json!({ "prompt": "step 4" })).await,
             "from-wire-c-default"
@@ -1684,46 +1686,6 @@ mod tests {
         assert_eq!(requests_c[0].model, "switched-c-model");
         assert_eq!(requests_c[1].model, "session-c-model");
         assert_eq!(wire_a.recorded_requests().len(), 1);
-    }
-
-    fn test_profile_resolver(
-        wire: &Arc<ScriptedWire>,
-        default_model: &str,
-        profile_name: &str,
-        profile_model: &str,
-    ) -> Arc<dyn ModelResolver> {
-        let profile = AgentProfile {
-            model: Some(profile_model.to_owned()),
-            ..Default::default()
-        };
-        Arc::new(ConfigModelResolver::new(
-            Arc::clone(wire) as Arc<dyn Wire>,
-            None,
-            ResolvedModelTarget {
-                wire: Arc::clone(wire) as Arc<dyn Wire>,
-                model: default_model.to_owned(),
-                provider: None,
-                pricing: None,
-                display_name: None,
-                context_window: None,
-                max_output_tokens: None,
-                reasoning_effort: None,
-            },
-            BTreeMap::new(),
-            BTreeMap::new(),
-            BTreeMap::from([(profile_name.to_owned(), profile)]),
-            ModelCatalog::default(),
-        ))
-    }
-
-    async fn complete_prompt(callback: &WorkspaceHostCallback, params: Value) -> String {
-        let val = callback
-            .handle_request(HOST_METHOD_COMPLETE, params)
-            .await
-            .expect("host/complete should succeed");
-        serde_json::from_value::<HostCompleteResult>(val)
-            .expect("deserialize HostCompleteResult")
-            .content
     }
 
     #[tokio::test]
@@ -2623,6 +2585,46 @@ mod tests {
             .await
             .expect("invoke_tool returns structured result");
         serde_json::from_value(val).expect("deserialize invoke_tool result")
+    }
+
+    async fn complete_prompt(callback: &WorkspaceHostCallback, params: Value) -> String {
+        let val = callback
+            .handle_request(HOST_METHOD_COMPLETE, params)
+            .await
+            .expect("host/complete should succeed");
+        serde_json::from_value::<HostCompleteResult>(val)
+            .expect("deserialize HostCompleteResult")
+            .content
+    }
+
+    fn test_profile_resolver(
+        wire: &Arc<ScriptedWire>,
+        default_model: &str,
+        profile_name: &str,
+        profile_model: &str,
+    ) -> Arc<dyn ModelResolver> {
+        let profile = AgentProfile {
+            model: Some(profile_model.to_owned()),
+            ..Default::default()
+        };
+        Arc::new(ConfigModelResolver::new(
+            Arc::clone(wire) as Arc<dyn Wire>,
+            None,
+            ResolvedModelTarget {
+                wire: Arc::clone(wire) as Arc<dyn Wire>,
+                model: default_model.to_owned(),
+                provider: None,
+                pricing: None,
+                display_name: None,
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: None,
+            },
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::from([(profile_name.to_owned(), profile)]),
+            ModelCatalog::default(),
+        ))
     }
 
     struct StubTool {
