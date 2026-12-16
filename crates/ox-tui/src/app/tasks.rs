@@ -425,15 +425,6 @@ impl BackgroundTaskStripState {
         self.selected_index().and_then(|idx| self.records.get(idx))
     }
 
-    pub(super) fn ensure_valid_selection(&mut self) -> bool {
-        if self.records.is_empty() {
-            self.selected = 0;
-            return false;
-        }
-        self.selected = self.selected.min(self.records.len() - 1);
-        true
-    }
-
     pub(super) fn select_at(&mut self, index: usize) -> bool {
         if index >= self.records.len() {
             return false;
@@ -442,24 +433,17 @@ impl BackgroundTaskStripState {
         true
     }
 
-    pub(super) fn select_prev(&mut self) {
-        let len = self.records.len();
-        if len == 0 {
-            return;
+    pub(super) const fn select_prev(&mut self) -> bool {
+        if self.records.is_empty() || self.selected == 0 {
+            return false;
         }
-        self.selected = if self.selected == 0 {
-            len - 1
-        } else {
-            self.selected - 1
-        };
+        self.selected -= 1;
+        true
     }
 
     pub(super) fn select_next(&mut self) {
-        let len = self.records.len();
-        if len == 0 {
-            return;
-        }
-        self.selected = (self.selected + 1) % len;
+        let last = self.records.len().saturating_sub(1);
+        self.selected = (self.selected + 1).min(last);
     }
 
     pub(super) fn dismiss_selected(&mut self) -> bool {
@@ -669,7 +653,7 @@ impl App {
     }
 
     pub fn focus_task_strip(&mut self) -> bool {
-        if self.tasks.ensure_valid_selection() {
+        if self.tasks.select_at(0) {
             self.normal_focus = NormalFocus::TaskStrip;
             true
         } else {
@@ -837,11 +821,13 @@ impl App {
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match key.code {
-            KeyCode::Left if no_ctrl_alt => {
-                self.tasks.select_prev();
+            KeyCode::Up if no_ctrl_alt => {
+                if !self.tasks.select_prev() {
+                    self.unfocus_task_strip();
+                }
                 None
             }
-            KeyCode::Right if no_ctrl_alt => {
+            KeyCode::Down if no_ctrl_alt => {
                 self.tasks.select_next();
                 None
             }
@@ -849,7 +835,7 @@ impl App {
                 _ = self.open_task_preview_selected();
                 None
             }
-            KeyCode::Up | KeyCode::Esc if no_ctrl_alt => {
+            KeyCode::Esc if no_ctrl_alt => {
                 self.unfocus_task_strip();
                 None
             }

@@ -66,9 +66,9 @@ fn width_only_change_detects_pure_resize() {
     tps_changed.output_tokens_per_sec = Some(42.0);
     assert!(!is_width_only_change(&a, &tps_changed));
 
-    let mut subagents_changed = b.clone();
-    subagents_changed.active_subagents = Some(2);
-    assert!(!is_width_only_change(&a, &subagents_changed));
+    let mut tasks_changed = b.clone();
+    tasks_changed.active_tasks = Some(2);
+    assert!(!is_width_only_change(&a, &tasks_changed));
 
     let mut effort_changed = b;
     effort_changed.reasoning_effort = Some("high".into());

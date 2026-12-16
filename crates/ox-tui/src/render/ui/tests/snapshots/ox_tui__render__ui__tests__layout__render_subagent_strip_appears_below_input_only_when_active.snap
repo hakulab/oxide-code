@@ -10,11 +10,11 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
-
 ────────────────────────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────
-⣾ reviewer 0s: checking diff · tester 0s (waiting)
+  ⣾ reviewer 0s: checking diff
+  tester 0s (waiting)
 
 === compact ===
 Type a prompt below and press Enter to begin (/help for commands).
@@ -24,8 +24,8 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
-
 ────────────────────────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────
-⣽ reviewer 0s · tester 0s (waiting)
+  ⣽ reviewer 0s
+  tester 0s (waiting)

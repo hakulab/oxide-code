@@ -938,13 +938,13 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
     let (_, prompt_row) = find_text(&buf, "Ask anything...");
     let (first_col, strip_row) = find_text(&buf, "reviewer");
     let (second_col, second_row) = find_text(&buf, "tester");
-    assert_eq!(strip_row, second_row);
+    assert_eq!(second_row, strip_row + 1);
     assert!(
         strip_row > prompt_row,
         "task strip row {strip_row} must appear below composer row {prompt_row}"
     );
 
-    assert_eq!(app.handle_mouse(left_click(second_col, strip_row)), None);
+    assert_eq!(app.handle_mouse(left_click(second_col, second_row)), None);
     assert_eq!(app.selected_task_index(), Some(1));
     match app.fullscreen() {
         Some(FullscreenMode::TaskPreview(state)) => {

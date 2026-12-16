@@ -471,6 +471,23 @@ fn resolve_tui_config_deduplicates_task_segments_preserving_order() {
             TaskStripSegment::Model,
         ]
     );
+    assert_eq!(resolved.tasks.max_visible, 5);
+
+    let clamped_table: toml::Table = toml::from_str(indoc! {"
+        [tasks]
+        max_visible = 0
+    "})
+    .expect("zero max_visible table should parse");
+    let clamped = resolve_tui_config(None, None, &clamped_table).expect("resolve clamped tasks");
+    assert_eq!(clamped.tasks.max_visible, 1);
+
+    let custom_table: toml::Table = toml::from_str(indoc! {"
+        [tasks]
+        max_visible = 3
+    "})
+    .expect("custom max_visible table should parse");
+    let custom = resolve_tui_config(None, None, &custom_table).expect("resolve custom tasks");
+    assert_eq!(custom.tasks.max_visible, 3);
 }
 
 fn write_base_preset(dir: &Path) -> PathBuf {

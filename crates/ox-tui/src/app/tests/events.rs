@@ -270,7 +270,7 @@ fn team_events_enforce_preview_bounds_finished_retention_and_active_statusline_c
     )));
     assert_eq!(app.background_tasks().len(), 1);
     assert_eq!(app.active_task_count(), 1);
-    assert_eq!(app.statusline_input(80).active_subagents, Some(1));
+    assert_eq!(app.statusline_input(80).active_tasks, Some(1));
     assert!(app.needs_spinner());
 
     for idx in 0..=(MAX_TASK_PREVIEW_ENTRIES + 20) {
@@ -352,7 +352,7 @@ fn team_events_enforce_preview_bounds_finished_retention_and_active_statusline_c
         .count();
     assert_eq!(finished, MAX_FINISHED_TASKS);
     assert_eq!(app.active_task_count(), 1);
-    assert_eq!(app.statusline_input(80).active_subagents, Some(1));
+    assert_eq!(app.statusline_input(80).active_tasks, Some(1));
     assert!(!app.needs_spinner());
 
     app.apply_team_event(TeamEvent::StateChanged {
@@ -362,7 +362,7 @@ fn team_events_enforce_preview_bounds_finished_retention_and_active_statusline_c
         session_id: None,
     });
     assert_eq!(app.active_task_count(), 0);
-    assert_eq!(app.statusline_input(80).active_subagents, None);
+    assert_eq!(app.statusline_input(80).active_tasks, None);
     assert!(!app.needs_spinner());
 }
 
@@ -446,11 +446,20 @@ fn task_strip_keyboard_focus_navigation_dismiss_and_cancel() {
     assert_eq!(app.handle_key(key(KeyCode::Char('x'))), None);
     assert_eq!(app.background_tasks().len(), 2);
 
-    app.handle_key(key(KeyCode::Right));
+    app.handle_key(key(KeyCode::Down));
     assert_eq!(app.selected_task_index(), Some(1));
-    app.handle_key(key(KeyCode::Right));
+    app.handle_key(key(KeyCode::Down));
+    assert_eq!(app.selected_task_index(), Some(1));
+    app.handle_key(key(KeyCode::Up));
+    assert!(app.is_task_strip_focused());
     assert_eq!(app.selected_task_index(), Some(0));
-    app.handle_key(key(KeyCode::Left));
+    app.handle_key(key(KeyCode::Up));
+    assert!(!app.is_task_strip_focused());
+
+    app.handle_key(key(KeyCode::Down));
+    assert!(app.is_task_strip_focused());
+    assert_eq!(app.selected_task_index(), Some(0));
+    app.handle_key(key(KeyCode::Down));
     assert_eq!(app.selected_task_index(), Some(1));
 
     assert_eq!(app.handle_key(key(KeyCode::Char('k'))), None);

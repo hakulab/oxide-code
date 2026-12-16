@@ -4288,8 +4288,8 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "JSON payload sent to `ox-plugin-statusline` `render` calls and `statusline.command` stdin.",
     "properties": {
-      "active_subagents": {
-        "description": "Number of currently active subagents, omitted when zero.",
+      "active_tasks": {
+        "description": "Number of currently active background tasks, omitted when zero.",
         "format": "uint32",
         "minimum": 0,
         "type": ["integer", "null"]
