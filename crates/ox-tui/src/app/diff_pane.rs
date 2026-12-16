@@ -68,28 +68,8 @@ impl DiffPaneState {
         self.select_file(next)
     }
 
-    pub fn scroll_by(&self, lines: u16, up: bool) {
-        self.scroll.scroll_by(lines, up);
-    }
-
-    pub fn scroll_to_top(&self) {
-        self.scroll.scroll_to_top();
-    }
-
-    pub fn scroll_to_bottom(&self) {
-        self.scroll.scroll_to_bottom();
-    }
-
-    pub(crate) fn record_viewport(&self, viewport_height: u16, max_scroll: u16) -> u16 {
-        self.scroll.record_viewport(viewport_height, max_scroll)
-    }
-
     pub(crate) fn record_layout_wide(&self, wide: bool) {
         self.last_render_wide.set(wide);
-    }
-
-    fn page_scroll_step(&self) -> u16 {
-        self.scroll.page_scroll_step()
     }
 
     pub(crate) fn begin_refresh(&mut self) -> u64 {
@@ -264,7 +244,7 @@ impl App {
     }
 
     pub(super) fn scroll_diff_pane(&mut self, lines: u16, up: bool) {
-        self.diff_pane.scroll_by(lines, up);
+        self.diff_pane.scroll.scroll_by(lines, up);
     }
 
     pub(super) fn handle_diff_pane_interrupt(&mut self) -> Option<AppAction> {
@@ -316,30 +296,30 @@ impl App {
             (KeyCode::Char('r'), KeyModifiers::NONE) => Some(self.request_diff_refresh(true)),
             (KeyCode::Up, KeyModifiers::NONE | KeyModifiers::SHIFT)
             | (KeyCode::Char('k'), KeyModifiers::NONE) => {
-                self.diff_pane.scroll_by(1, true);
+                self.diff_pane.scroll.scroll_by(1, true);
                 None
             }
             (KeyCode::Down, KeyModifiers::NONE | KeyModifiers::SHIFT)
             | (KeyCode::Char('j'), KeyModifiers::NONE) => {
-                self.diff_pane.scroll_by(1, false);
+                self.diff_pane.scroll.scroll_by(1, false);
                 None
             }
             (KeyCode::PageUp, _) => {
-                let step = self.diff_pane.page_scroll_step();
-                self.diff_pane.scroll_by(step, true);
+                let step = self.diff_pane.scroll.page_scroll_step();
+                self.diff_pane.scroll.scroll_by(step, true);
                 None
             }
             (KeyCode::PageDown, _) => {
-                let step = self.diff_pane.page_scroll_step();
-                self.diff_pane.scroll_by(step, false);
+                let step = self.diff_pane.scroll.page_scroll_step();
+                self.diff_pane.scroll.scroll_by(step, false);
                 None
             }
             (KeyCode::Home, _) | (KeyCode::Char('g'), KeyModifiers::NONE) => {
-                self.diff_pane.scroll_to_top();
+                self.diff_pane.scroll.scroll_to_top();
                 None
             }
             (KeyCode::End, _) | (KeyCode::Char('G'), KeyModifiers::SHIFT) => {
-                self.diff_pane.scroll_to_bottom();
+                self.diff_pane.scroll.scroll_to_bottom();
                 None
             }
             _ => None,
@@ -490,14 +470,14 @@ mod tests {
     #[test]
     fn upward_scroll_after_shrinking_max_scroll_moves_immediately() {
         let diff = super::DiffPaneState::default();
-        _ = diff.record_viewport(20, 200);
-        diff.scroll_by(200, false);
+        _ = diff.scroll.record_viewport(20, 200);
+        diff.scroll.scroll_by(200, false);
         assert_eq!(diff.scroll.offset(), 200);
 
-        let clamped = diff.record_viewport(20, 10);
+        let clamped = diff.scroll.record_viewport(20, 10);
         assert_eq!(clamped, 10);
 
-        diff.scroll_by(1, true);
+        diff.scroll.scroll_by(1, true);
         assert_eq!(diff.scroll.offset(), 9);
     }
 }

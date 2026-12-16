@@ -934,3 +934,35 @@ fn session_mode_switches_emit_session_only_notices() {
         yolo_notice.message
     );
 }
+
+#[test]
+fn mode_picker_snapshots_candidates_and_avoids_transcript_double_notice() {
+    let mut app = test_app().with_session_mode(SessionMode::Manual);
+
+    app.open_mode_picker();
+    app.set_permission_classifier(true);
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SetSessionMode(SessionMode::Yolo))
+    );
+    assert_eq!(app.session_mode(), SessionMode::Yolo);
+    assert_eq!(app.entries(), []);
+    assert!(app.notices().get("session.mode.yolo").is_some());
+
+    app.set_input("/mode plan".into());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SetSessionMode(SessionMode::Plan))
+    );
+    assert_eq!(app.session_mode(), SessionMode::Plan);
+    assert_eq!(app.entries(), []);
+    assert!(app.notices().get("session.mode").is_some());
+
+    app.open_mode_picker();
+    app.set_permission_classifier(false);
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.session_mode(), SessionMode::Plan);
+}

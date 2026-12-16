@@ -1732,7 +1732,7 @@ impl App {
 
     pub fn open_mode_picker(&mut self) {
         let current = self.session.session_mode;
-        let modes = SessionMode::available(self.session.has_permission_classifier);
+        let modes = SessionMode::available(self.session.has_permission_classifier).to_vec();
         let selected = modes.iter().position(|&mode| mode == current).unwrap_or(0);
         let items: Vec<String> = modes
             .iter()
@@ -1745,7 +1745,7 @@ impl App {
         let title = format!("Session Mode (current: {})", current.display_name());
         self.open_overlay_with_kind(
             Overlay::select_with_details(title, items, selected, details),
-            OverlayKind::SessionModeSelect,
+            OverlayKind::SessionModeSelect(modes),
         );
     }
 

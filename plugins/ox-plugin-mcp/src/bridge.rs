@@ -197,15 +197,19 @@ impl McpBridge {
 
         let results = join_all(snapshot.into_iter().map(|(name, client)| async move {
             let outcome = client.list_prompts(&name).await;
-            (name, outcome)
+            (name, client, outcome)
         }))
         .await;
 
         let mut guard = bridge.lock().await;
-        for (name, outcome) in results {
+        for (name, client, outcome) in results {
             match outcome {
                 Ok(server_commands) => {
-                    if guard.clients.contains_key(&name) {
+                    if guard
+                        .clients
+                        .get(&name)
+                        .is_some_and(|cur| Arc::ptr_eq(cur, &client))
+                    {
                         guard.commands_by_server.insert(name, server_commands);
                     }
                 }
@@ -596,8 +600,11 @@ fn parse_command_args(raw_args: &str, declared: &[PluginCommandArg]) -> BTreeMap
 
     for token in tokenize_command_args(raw_args) {
         match token {
-            CommandArgToken::Named(key, value) => {
+            CommandArgToken::Named(key, value) if declared.iter().any(|arg| arg.name == key) => {
                 parsed.insert(key, value);
+            }
+            CommandArgToken::Named(key, value) => {
+                positionals.push(format!("{key}={value}"));
             }
             CommandArgToken::Positional(value) => {
                 positionals.push(value);
@@ -605,14 +612,24 @@ fn parse_command_args(raw_args: &str, declared: &[PluginCommandArg]) -> BTreeMap
         }
     }
 
+    let unassigned: Vec<&str> = declared
+        .iter()
+        .map(|arg| arg.name.as_str())
+        .filter(|name| !parsed.contains_key(*name))
+        .collect();
     let mut pos_iter = positionals.into_iter();
-    for arg in declared {
-        if !parsed.contains_key(&arg.name) {
-            let Some(value) = pos_iter.next() else {
-                break;
-            };
-            parsed.insert(arg.name.clone(), value);
+    for (idx, name) in unassigned.iter().enumerate() {
+        if idx + 1 == unassigned.len() {
+            let rest: Vec<String> = pos_iter.collect();
+            if !rest.is_empty() {
+                parsed.insert((*name).to_owned(), rest.join(" "));
+            }
+            break;
         }
+        let Some(value) = pos_iter.next() else {
+            break;
+        };
+        parsed.insert((*name).to_owned(), value);
     }
 
     parsed

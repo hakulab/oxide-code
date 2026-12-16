@@ -60,7 +60,7 @@ Check both user-global and project-local paths (in the user's target workspace, 
 - **Hooks, MCP, and statusline**:
 
   - Map shell hooks to `[[hooks]]` (or `hooks/<name>.toml`) with explicit `timeout_ms` and `on_error`.
-  - Map prompt / agent hooks to `guard.toml`.
+  - Map prompt / agent hooks to `guard.toml` (with optional `[auto_classifier]` for Auto-mode permission classification).
   - Map `.mcp.json` (`mcpServers`) to `.ox/mcp.json` or `$XDG_CONFIG_HOME/ox/mcp.json`.
   - Map statusline scripts to `[statusline]`.
 
@@ -77,7 +77,6 @@ Include unmapped Claude Code features with their tracking issues on `hakulab/oxi
 
 - Claude Code plugin / hook compatibility bridge (`#1459`)
 - OS-level sandboxing (`#133`)
-- Auto-mode permission classifier (`#999`)
 - Pre-edit file snapshots (`#292`)
 - Web search / fetch plugins (`#309`)
 - Remote MCP OAuth 2.1 (`#1494`)

@@ -25,7 +25,7 @@ This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on
 
 ### Predictable TUI, Permissions & Instructions
 
-`ox` keeps terminal input, approvals, compaction, and layered `AGENTS.md` loading explicit and bounded (OS sandboxing[^sandbox] and auto-mode classifier[^auto-mode] planned). This avoids:
+`ox` keeps terminal input, approvals (with an opt-in `[auto_classifier]` preset in [`ox-plugin-guard`][Guard Plugin]), compaction, and layered `AGENTS.md` loading explicit and bounded (OS sandboxing planned[^sandbox]). This avoids:
 
 - [Single `Ctrl+C` instant kills][codex-14708] and [broken macOS clipboard copy][codex-48122]
 - [Stopped mouse-wheel scrolling][codex-36099] and [approval prompts blocking scroll][codex-47865]
@@ -65,8 +65,6 @@ Codex plugins are declarative bundles without a general out-of-process RPC proto
 - **Re-entrant host callbacks**: Plugins invoke `host/complete`, `host/invoke_tool`, `host/ask_permission`, and `host/log` directly without spawning cold nested CLI subprocesses for LLM evaluation or tool reuse.
 - **Predictable lifecycle**: The host forwards opaque `[[plugins]].config` and `env` maps in `initialize`, enforces host-side `timeout_ms`, and sends `$/cancelRequest` and `shutdown` cleanly (see [Building Plugins]).
 
-[^auto-mode]: Planned auto-mode small-model permission classifier, tracked in [#999][Issue 999].
-
 [^desktop-gui]: Planned ACP-backed desktop GUI frontend reusing `ox-core`, tracked in [#1174][Issue 1174].
 
 [^sandbox]: Planned OS-level sandboxing for bash and file tools, tracked in [#133][Issue 133].
@@ -100,7 +98,6 @@ Codex plugins are declarative bundles without a general out-of-process RPC proto
 [hn-50060694]: https://news.ycombinator.com/item?id=50060694
 [Issue 133]: https://github.com/hakulab/oxide-code/issues/133
 [Issue 292]: https://github.com/hakulab/oxide-code/issues/292
-[Issue 999]: https://github.com/hakulab/oxide-code/issues/999
 [Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [migrate-skill]: index.md#migrate-with-an-agent-skill

@@ -521,11 +521,11 @@ impl App {
                 self.restore_theme(*previous);
                 None
             }
-            (OverlayKind::SessionModeSelect, OverlayOutcome::Selected { index, .. }) => {
-                SessionMode::available(self.session.has_permission_classifier)
+            (OverlayKind::SessionModeSelect(modes), OverlayOutcome::Selected { index, .. }) => {
+                modes
                     .get(*index)
                     .copied()
-                    .map(|mode| self.select_session_mode(mode))
+                    .and_then(|mode| self.request_session_mode(mode))
             }
             (OverlayKind::PermissionConfirm, outcome) => {
                 let allowed = matches!(outcome, OverlayOutcome::Confirmed(true));
@@ -809,9 +809,7 @@ impl App {
                     .session
                     .session_mode
                     .next_for_classifier(self.session.has_permission_classifier);
-                self.mark_user_selected_session_mode();
-                self.set_session_mode(next);
-                Some(AppAction::SetSessionMode(next))
+                Some(self.select_session_mode(next))
             }
             other => {
                 self.execute_input_command(other);
@@ -1207,7 +1205,7 @@ impl App {
 
     fn select_session_mode(&mut self, mode: SessionMode) -> AppAction {
         self.mark_user_selected_session_mode();
-        self.apply_session_mode(mode);
+        self.set_session_mode(mode);
         AppAction::SetSessionMode(mode)
     }
 

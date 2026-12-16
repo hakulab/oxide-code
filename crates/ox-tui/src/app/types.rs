@@ -397,7 +397,7 @@ pub(super) enum OverlayKind {
         previous: Box<ThemeRestore>,
         previewed_index: Option<usize>,
     },
-    SessionModeSelect,
+    SessionModeSelect(Vec<SessionMode>),
     PermissionConfirm,
     PluginInspector,
     DoctorInspector,

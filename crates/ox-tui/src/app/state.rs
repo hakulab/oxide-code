@@ -166,6 +166,7 @@ impl TopScrollState {
     }
 
     pub fn clamp(&self, max_scroll: u16) -> u16 {
+        self.max_scroll.set(max_scroll);
         let clamped = self.offset.get().min(max_scroll);
         self.offset.set(clamped);
         clamped
@@ -175,12 +176,13 @@ impl TopScrollState {
     /// effective offset.
     pub fn record_viewport(&self, viewport_height: u16, max_scroll: u16) -> u16 {
         self.viewport_height.set(viewport_height);
-        self.max_scroll.set(max_scroll);
         self.clamp(max_scroll)
     }
 
     pub fn reset(&self) {
         self.offset.set(0);
+        self.max_scroll.set(0);
+        self.viewport_height.set(0);
     }
 
     #[must_use]
@@ -726,5 +728,29 @@ impl ActivityState {
     #[cfg(test)]
     pub(super) const fn set_turn_started_at(&mut self, started_at: Option<Instant>) {
         self.turn_started_at = started_at;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TopScrollState;
+
+    #[test]
+    fn top_scroll_reset_clears_stale_viewport_and_max_scroll() {
+        let scroll = TopScrollState::default();
+        _ = scroll.record_viewport(24, 120);
+        scroll.scroll_by(40, false);
+        assert_eq!(scroll.offset(), 40);
+        assert_eq!(scroll.max_scroll(), 120);
+        assert_eq!(scroll.viewport_height(), 24);
+
+        let clamped = scroll.clamp(15);
+        assert_eq!(clamped, 15);
+        assert_eq!(scroll.max_scroll(), 15);
+
+        scroll.reset();
+        assert_eq!(scroll.offset(), 0);
+        assert_eq!(scroll.max_scroll(), 0);
+        assert_eq!(scroll.viewport_height(), 0);
     }
 }

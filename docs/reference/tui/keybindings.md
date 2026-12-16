@@ -9,27 +9,27 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 
 ## Global and Session
 
-| Key                           | Action Name          | Description                                                                                                                      |
-| ----------------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `Shift+Up`                    | `scroll-up`          | Scroll transcript up by 1 line                                                                                                   |
-| `Shift+Down`                  | `scroll-down`        | Scroll transcript down by 1 line                                                                                                 |
-| `PageUp`                      | `page-up`            | Scroll transcript up by one page                                                                                                 |
-| `PageDown`                    | `page-down`          | Scroll transcript down by one page                                                                                               |
-| `Ctrl+Shift+P`, `Cmd+Shift+P` | `open-palette`       | Open searchable command palette (same as `/palette`)                                                                             |
-| `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`        | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                                            |
-| `Esc Esc`                     | `open-rewind`        | Open fullscreen transcript rewind mode (same as `/rewind`)                                                                       |
-| `Ctrl+L`                      | `clear-screen`       | Redraw the terminal and hide earlier turns while keeping recent turns and history (same as `/clear-screen`)                      |
-| `Ctrl+O`                      | `toggle-expand`      | Toggle expanded thinking blocks and tool call details                                                                            |
-| `Alt+S`                       | `toggle-side-chat`   | Open the concurrent side-chat pane or switch focus between it and main                                                           |
-| `Ctrl+X Ctrl+D`               | `toggle-diff-pane`   | Toggle the right-hand Git diff side pane (same as `/diff`)                                                                       |
-| `Alt+M`                       | `select-model`       | Open the filterable model picker to switch the active model for the current session (same as `/model`)                           |
-| `Alt+T`                       | `cycle-effort`       | Cycle through the active model's supported reasoning effort levels for the current session                                       |
-| `Shift+Tab`                   | `cycle-session-mode` | Cycle the active session mode (`Auto → Plan → Manual → YOLO → Auto`)                                                             |
-| `Esc`                         | `dismiss-overlay`    | Dismiss active overlay, popup, or hint, or return focus to main (hiding narrow drawer without cancelling side chat)              |
-| `Ctrl+Z`                      | `suspend`            | Suspend the TUI to the background (`SIGTSTP`)                                                                                    |
-| `Ctrl+C`                      | `interrupt`          | Dismiss overlay or popup, cancel focused side-chat stream, clear input, or hide pane, or interrupt main turn / double-press exit |
-| `Ctrl+D`                      | `delete-or-eof`      | Delete character at cursor, or press twice within 2s to exit when idle with an empty composer                                    |
-| _(unbound)_                   | `quit`               | Exit the TUI immediately (also available via `/quit`, command palette, or custom `[keybindings]`)                                |
+| Key                           | Action Name          | Description                                                                                                                        |
+| ----------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `Shift+Up`                    | `scroll-up`          | Scroll transcript up by 1 line                                                                                                     |
+| `Shift+Down`                  | `scroll-down`        | Scroll transcript down by 1 line                                                                                                   |
+| `PageUp`                      | `page-up`            | Scroll transcript up by one page                                                                                                   |
+| `PageDown`                    | `page-down`          | Scroll transcript down by one page                                                                                                 |
+| `Ctrl+Shift+P`, `Cmd+Shift+P` | `open-palette`       | Open searchable command palette (same as `/palette`)                                                                               |
+| `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`        | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                                              |
+| `Esc Esc`                     | `open-rewind`        | Open fullscreen transcript rewind mode (same as `/rewind`)                                                                         |
+| `Ctrl+L`                      | `clear-screen`       | Redraw the terminal and hide earlier turns while keeping recent turns and history (same as `/clear-screen`)                        |
+| `Ctrl+O`                      | `toggle-expand`      | Toggle expanded thinking blocks and tool call details                                                                              |
+| `Alt+S`                       | `toggle-side-chat`   | Open the concurrent side-chat pane or switch focus between it and main                                                             |
+| `Ctrl+X Ctrl+D`               | `toggle-diff-pane`   | Toggle the right-hand Git diff side pane (same as `/diff`)                                                                         |
+| `Alt+M`                       | `select-model`       | Open the filterable model picker to switch the active model for the current session (same as `/model`)                             |
+| `Alt+T`                       | `cycle-effort`       | Cycle through the active model's supported reasoning effort levels for the current session                                         |
+| `Shift+Tab`                   | `cycle-session-mode` | Cycle the active session mode (`Auto → Plan → Manual → YOLO → Auto`, with `Auto` available when a permission classifier is active) |
+| `Esc`                         | `dismiss-overlay`    | Dismiss active overlay, popup, or hint, or return focus to main (hiding narrow drawer without cancelling side chat)                |
+| `Ctrl+Z`                      | `suspend`            | Suspend the TUI to the background (`SIGTSTP`)                                                                                      |
+| `Ctrl+C`                      | `interrupt`          | Dismiss overlay or popup, cancel focused side-chat stream, clear input, or hide pane, or interrupt main turn / double-press exit   |
+| `Ctrl+D`                      | `delete-or-eof`      | Delete character at cursor, or press twice within 2s to exit when idle with an empty composer                                      |
+| _(unbound)_                   | `quit`               | Exit the TUI immediately (also available via `/quit`, command palette, or custom `[keybindings]`)                                  |
 
 ## Composer
 
@@ -142,7 +142,7 @@ Inline overlays and trigger completion popups handle their own navigation keys w
 | `Left`, `h`      | Collapse the selected row, or jump to its parent                                               |
 | `r`              | Restart the selected plugin or service when idle (`/plugin`)                                   |
 | `R`              | Reload all configured plugins when idle (`/plugin`) or rerun all diagnostic checks (`/doctor`) |
-| `c`              | Copy the inspector report to the clipboard                                                     |
+| `c`              | Copy the selected item's details to the clipboard                                              |
 | `Esc`, `q`       | Close the inspector overlay                                                                    |
 
 ## Background Task Strip

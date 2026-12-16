@@ -74,13 +74,16 @@ pub struct AutoClassifierConfig {
 }
 
 impl AutoClassifierConfig {
-    /// Validates this preset configuration when enabled.
+    /// Validates this preset configuration.
     pub fn validate(&self) -> Result<()> {
-        if !self.enabled {
-            return Ok(());
-        }
         if self.profile.is_some() && self.model.is_some() {
             bail!("[auto_classifier] cannot specify both `profile` and `model`");
+        }
+        if self.max_tokens == Some(0) {
+            bail!("[auto_classifier] max_tokens must be at least 1");
+        }
+        if self.timeout_ms == Some(0) {
+            bail!("[auto_classifier] timeout_ms must be at least 1");
         }
         if let Some(prompt) = &self.prompt
             && prompt.trim().is_empty()
@@ -262,13 +265,15 @@ impl CompiledGuardConfig {
         &self.rules
     }
 
-    /// Returns `true` when `[auto_classifier]` is enabled or any `PermissionRequest` rule is
-    /// configured.
+    /// Returns `true` when `[auto_classifier]` is enabled or any `PermissionRequest` rule applies
+    /// to [`SessionMode::Auto`].
     #[must_use]
     pub fn has_permission_classifier(&self) -> bool {
-        self.rules
-            .iter()
-            .any(|compiled| compiled.rule.event == HookEvent::PermissionRequest)
+        self.rules.iter().any(|compiled| {
+            compiled.rule.event == HookEvent::PermissionRequest
+                && (compiled.rule.session_modes.is_empty()
+                    || compiled.rule.session_modes.contains(&SessionMode::Auto))
+        })
     }
 
     /// Aggregates subscriptions from the underlying configuration.
@@ -837,5 +842,74 @@ mod tests {
                 .to_string()
                 .contains("cannot specify both `profile` and `model`")
         );
+    }
+
+    #[test]
+    fn has_permission_classifier_requires_auto_mode_coverage() {
+        let manual_only = GuardConfig::from_toml_str(indoc! {r#"
+            [[rules]]
+            name = "manual-only-perm"
+            event = "PermissionRequest"
+            session_modes = ["manual"]
+            prompt = "Check manual permissions."
+        "#})
+        .expect("valid config")
+        .compile()
+        .expect("compile");
+        assert!(!manual_only.has_permission_classifier());
+
+        let auto_scoped = GuardConfig::from_toml_str(indoc! {r#"
+            [[rules]]
+            name = "auto-perm"
+            event = "PermissionRequest"
+            session_modes = ["auto"]
+            prompt = "Check auto permissions."
+        "#})
+        .expect("valid config")
+        .compile()
+        .expect("compile");
+        assert!(auto_scoped.has_permission_classifier());
+    }
+
+    #[test]
+    fn auto_classifier_validates_settings_even_when_disabled() {
+        let cases = [
+            (
+                "conflict_profile_and_model",
+                indoc! {r#"
+                    [auto_classifier]
+                    enabled = false
+                    profile = "fast"
+                    model = "small-model"
+                "#},
+                "cannot specify both `profile` and `model`",
+            ),
+            (
+                "zero_max_tokens",
+                indoc! {"
+                    [auto_classifier]
+                    enabled = false
+                    max_tokens = 0
+                "},
+                "max_tokens must be at least 1",
+            ),
+            (
+                "zero_timeout_ms",
+                indoc! {"
+                    [auto_classifier]
+                    enabled = false
+                    timeout_ms = 0
+                "},
+                "timeout_ms must be at least 1",
+            ),
+        ];
+
+        for (label, toml, expected) in cases {
+            let err = GuardConfig::from_toml_str(toml).expect_err(label);
+            assert!(
+                err.to_string().contains(expected),
+                "case `{label}`: expected `{expected}`, got `{err}`"
+            );
+        }
     }
 }
