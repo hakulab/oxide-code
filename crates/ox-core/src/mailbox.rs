@@ -155,13 +155,6 @@ impl AgentMailbox {
         crate::lock_unpoisoned(&self.inner).bridge = bridge;
     }
 
-    /// Attaches a cross-process [`PeerBridge`] using builder syntax.
-    #[must_use]
-    pub fn with_peer_bridge(self, bridge: Arc<PeerBridge>) -> Self {
-        self.set_peer_bridge(Some(bridge));
-        self
-    }
-
     /// Returns the attached cross-process [`PeerBridge`], if any.
     #[must_use]
     pub fn peer_bridge(&self) -> Option<Arc<PeerBridge>> {

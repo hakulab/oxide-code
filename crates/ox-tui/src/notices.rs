@@ -241,10 +241,6 @@ impl NoticeCenter {
         removed
     }
 
-    pub fn dismiss_primary(&mut self) -> Option<Notice> {
-        self.dismiss_primary_at(Instant::now())
-    }
-
     pub fn dismiss_primary_at(&mut self, now: Instant) -> Option<Notice> {
         let key = self.primary()?.key.clone();
         let idx = self.entries.iter().position(|entry| entry.key == key)?;
