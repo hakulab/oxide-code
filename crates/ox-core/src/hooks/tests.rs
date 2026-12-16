@@ -1267,11 +1267,10 @@ async fn has_permission_classifier_detects_capability_and_permission_hooks() {
         ScriptedReply::Result(json!({})),
     )
     .await;
-    assert!(
-        HookRunner::default()
-            .with_plugins(vec![perm_sub_plugin])
-            .has_permission_classifier()
-    );
+    let sub_runner = HookRunner::default().with_plugins(vec![Arc::clone(&perm_sub_plugin)]);
+    assert!(sub_runner.has_permission_classifier());
+    perm_sub_plugin.mark_unavailable_for_test("plugin crashed");
+    assert!(!sub_runner.has_permission_classifier());
 
     let mut cap_manifest = test_manifest("cap-classifier");
     cap_manifest.capabilities.permission_classifier = true;
@@ -1281,9 +1280,8 @@ async fn has_permission_classifier_detects_capability_and_permission_hooks() {
             .await
             .expect("connect capability classifier plugin"),
     );
-    assert!(
-        HookRunner::default()
-            .with_plugins(vec![cap_plugin])
-            .has_permission_classifier()
-    );
+    let cap_runner = HookRunner::default().with_plugins(vec![Arc::clone(&cap_plugin)]);
+    assert!(cap_runner.has_permission_classifier());
+    cap_plugin.mark_unavailable_for_test("plugin crashed");
+    assert!(!cap_runner.has_permission_classifier());
 }

@@ -1005,3 +1005,57 @@ async fn single_reload_and_service_restart_guards_fallback_and_errors() {
     assert_eq!(app.plugins().len(), 1);
     assert_eq!(app.plugins()[0].manifest().name, "beta");
 }
+
+#[test]
+fn reconcile_session_mode_after_plugin_load_handles_startup_user_override_and_reload_downgrade() {
+    use ox_core::permissions::SessionMode;
+
+    use crate::app::PluginLoadKind;
+    use crate::runner::actions::reconcile_session_mode_after_plugin_load;
+
+    let make_host = |recorded: Arc<Mutex<Vec<SessionMode>>>| TestHost::<TestBackend> {
+        on_set_session_mode: Box::new(move |mode| {
+            recorded.lock().expect("lock recorded").push(mode);
+        }),
+        ..TestHost::default()
+    };
+
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let mut host = make_host(Arc::clone(&recorded));
+    let mut app = App::new(TEST_MODEL).with_permission_classifier(true);
+    assert_eq!(app.session_mode(), SessionMode::Manual);
+    reconcile_session_mode_after_plugin_load(&mut app, &mut host, PluginLoadKind::Startup);
+    assert_eq!(app.session_mode(), SessionMode::Auto);
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec![SessionMode::Auto]
+    );
+
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let mut host = make_host(Arc::clone(&recorded));
+    let mut app = App::new(TEST_MODEL).with_permission_classifier(true);
+    app.set_input("/mode manual".into());
+    _ = app.handle_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    assert!(app.user_selected_session_mode());
+    reconcile_session_mode_after_plugin_load(&mut app, &mut host, PluginLoadKind::Startup);
+    assert_eq!(app.session_mode(), SessionMode::Manual);
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        Vec::<SessionMode>::new()
+    );
+
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let mut host = make_host(Arc::clone(&recorded));
+    let mut app = App::new(TEST_MODEL)
+        .with_permission_classifier(false)
+        .with_session_mode(SessionMode::Auto);
+    reconcile_session_mode_after_plugin_load(&mut app, &mut host, PluginLoadKind::Reload);
+    assert_eq!(app.session_mode(), SessionMode::Manual);
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec![SessionMode::Manual]
+    );
+}

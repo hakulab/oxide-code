@@ -209,12 +209,22 @@ impl HookRunner {
     }
 
     /// Returns `true` when any active plugin advertises `PluginCapabilities::permission_classifier`
-    /// or any command or plugin hook subscribes to [`HookEvent::PermissionRequest`].
+    /// or any command or active plugin hook subscribes to [`HookEvent::PermissionRequest`].
     #[must_use]
     pub fn has_permission_classifier(&self) -> bool {
-        self.has_hooks_for(HookEvent::PermissionRequest)
+        self.hooks
+            .iter()
+            .any(|hook| hook.event == HookEvent::PermissionRequest)
             || self.plugins.iter().any(|plugin| {
-                !plugin.is_unavailable() && plugin.manifest().capabilities.permission_classifier
+                if plugin.is_unavailable() {
+                    return false;
+                }
+                let manifest = plugin.manifest();
+                manifest.capabilities.permission_classifier
+                    || manifest
+                        .hooks
+                        .iter()
+                        .any(|sub| sub.event == HookEvent::PermissionRequest)
             })
     }
 

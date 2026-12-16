@@ -117,6 +117,7 @@ type BoxedApplySinglePlugin<'a> =
 type BoxedApplyServiceRestart<'a> = Box<dyn FnMut(&str) + 'a>;
 type BoxedTerminalHook<'a, B> = Box<dyn FnMut(&mut Terminal<B>) -> anyhow::Result<()> + 'a>;
 type BoxedPromptWait<'a> = Box<dyn FnMut(HookInput) + 'a>;
+type BoxedSetSessionMode<'a> = Box<dyn FnMut(ox_core::permissions::SessionMode) + 'a>;
 
 struct TestHost<'a, B: Backend> {
     start_turn: BoxedStartTurn<'a>,
@@ -136,6 +137,7 @@ struct TestHost<'a, B: Backend> {
     on_suspend: BoxedTerminalHook<'a, B>,
     on_resume: BoxedTerminalHook<'a, B>,
     on_prompt_wait: BoxedPromptWait<'a>,
+    on_set_session_mode: BoxedSetSessionMode<'a>,
 }
 
 impl<B: Backend> Default for TestHost<'_, B> {
@@ -164,6 +166,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
             on_suspend: Box::new(|_| Ok(())),
             on_resume: Box::new(|_| Ok(())),
             on_prompt_wait: Box::new(|_| {}),
+            on_set_session_mode: Box::new(|_| {}),
         }
     }
 }
@@ -270,6 +273,10 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
 
     fn on_prompt_wait(&mut self, input: HookInput) {
         (self.on_prompt_wait)(input);
+    }
+
+    fn set_session_mode(&mut self, mode: ox_core::permissions::SessionMode) {
+        (self.on_set_session_mode)(mode);
     }
 }
 

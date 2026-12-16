@@ -1202,8 +1202,11 @@ pub(super) fn apply_plugin_load_outcome<B, H>(
     }
 }
 
-fn reconcile_session_mode_after_plugin_load<B, H>(app: &mut App, host: &mut H, kind: PluginLoadKind)
-where
+pub(super) fn reconcile_session_mode_after_plugin_load<B, H>(
+    app: &mut App,
+    host: &mut H,
+    kind: PluginLoadKind,
+) where
     B: Backend,
     H: RunnerHost<B>,
 {

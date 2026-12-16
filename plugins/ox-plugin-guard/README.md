@@ -155,7 +155,7 @@ Final response:
 ## Protocol Behavior
 
 - **`initialize`**: Merges rules loaded from `--config <path>` with any inline `config.rules` and `config.auto_classifier`, validates all rules, and returns a `PluginManifest` named `"ox-plugin-guard"` with `capabilities.permission_classifier = true` whenever `[auto_classifier]` is enabled or any `PermissionRequest` rule is configured, along with at most one aggregated `PluginHookSubscription` per `HookEvent`.
-- **`hook/invoke`**: Evaluates matching rules in declaration order, short-circuiting on the first block and returning a [`PluginHookResult`][Plugin Methods].
+- **`hook/invoke`**: Evaluates matching rules in declaration order, short-circuiting on the first block or permission decision (`allow` / `deny` / `ask`) and returning a [`PluginHookResult`][Plugin Methods].
 - **`shutdown`**: Replies `{}` and exits cleanly.
 
 [Command Hooks]: ../../docs/reference/extensions/hooks.md

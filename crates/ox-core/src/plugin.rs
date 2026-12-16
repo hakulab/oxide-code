@@ -385,6 +385,14 @@ impl PluginClient {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn mark_unavailable_for_test(&self, reason: impl Into<String>) {
+        crate::lock_unpoisoned(&self.slot).health = HealthState::Unavailable {
+            attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
+            last_error: reason.into(),
+        };
+    }
+
     /// Returns the last restart failure reason if this plugin is currently marked unavailable.
     pub fn unavailable_reason(&self) -> Option<String> {
         match &crate::lock_unpoisoned(&self.slot).health {
