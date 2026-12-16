@@ -314,8 +314,52 @@ impl App {
     }
 
     #[must_use]
+    pub const fn with_permission_classifier(mut self, available: bool) -> Self {
+        self.session.has_permission_classifier = available;
+        self
+    }
+
+    #[must_use]
+    pub const fn has_permission_classifier(&self) -> bool {
+        self.session.has_permission_classifier
+    }
+
+    pub const fn set_permission_classifier(&mut self, available: bool) {
+        self.session.has_permission_classifier = available;
+    }
+
+    #[must_use]
+    pub const fn user_selected_session_mode(&self) -> bool {
+        self.session.user_selected_session_mode
+    }
+
+    pub(super) const fn mark_user_selected_session_mode(&mut self) {
+        self.session.user_selected_session_mode = true;
+    }
+
+    #[must_use]
     pub const fn session_mode(&self) -> SessionMode {
         self.session.session_mode
+    }
+
+    /// Updates the active [`SessionMode`] without emitting a session-only switch notice.
+    pub fn set_session_mode_silent(&mut self, mode: SessionMode) {
+        self.session.session_mode = mode;
+        if mode != SessionMode::Yolo {
+            self.notices.remove(YOLO_MODE_NOTICE_KEY);
+        }
+    }
+
+    /// Queues a `NoticeBar` warning explaining that `Auto` mode requires an active permission
+    /// classifier.
+    pub(super) fn notify_auto_mode_requires_classifier(&mut self) {
+        let notice = Notice::new(
+            SESSION_MODE_NOTICE_KEY,
+            NoticeSeverity::Warn,
+            "Auto mode requires a permission classifier: enable [auto_classifier] in guard.toml (ox-plugin-guard) or configure a PermissionRequest hook",
+        )
+        .queued_for(SESSION_SWITCH_NOTICE_TTL);
+        self.notices.upsert(notice);
     }
 
     /// Updates the active [`SessionMode`] and queues a session-only mode-switch notice.
@@ -1688,11 +1732,9 @@ impl App {
 
     pub fn open_mode_picker(&mut self) {
         let current = self.session.session_mode;
-        let selected = SessionMode::ALL
-            .iter()
-            .position(|&mode| mode == current)
-            .unwrap_or(0);
-        let items: Vec<String> = SessionMode::ALL
+        let modes = SessionMode::available(self.session.has_permission_classifier);
+        let selected = modes.iter().position(|&mode| mode == current).unwrap_or(0);
+        let items: Vec<String> = modes
             .iter()
             .map(|&mode| {
                 let marker = if mode == current { " (active)" } else { "" };

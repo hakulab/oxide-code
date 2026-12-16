@@ -24,7 +24,8 @@ Both `prompt` and `agent` rules expect a JSON verdict object returned as raw JSO
 
 - When `ok` is `false`, `ox-plugin-guard` short-circuits remaining rules and returns `block: true` with `reason`.
 - When `ok` is `true`, `ox-plugin-guard` accumulates `systemMessage` and `additionalContext` across matching rules in declaration order.
-- When a rule fails with an RPC error, timeout, tool error, or malformed verdict, `ox-plugin-guard` emits a `warn` log via `host/log` and either blocks (`on_error = "block"`) or continues (`on_error = "allow"`).
+- On `PermissionRequest` rules, evaluators return a three-way permission verdict (`{"decision": "allow" | "deny" | "ask", "reason": "..."}`), which emits `hookSpecificOutput.permissionDecision` and short-circuits remaining rules. Legacy `{"ok": false, "reason": "..."}` responses are also accepted as `"deny"`.
+- When a rule fails with an RPC error, timeout, tool error, or malformed verdict, `ox-plugin-guard` emits a `warn` log via `host/log` and blocks (`on_error = "block"`), degrades to interactive confirmation (`on_error = "ask"`, valid on `PermissionRequest` rules), or continues (`on_error = "allow"`).
 
 ## Configuration
 
@@ -62,26 +63,50 @@ Declare rules in `guard.toml` as `[[rules]]` entries (or inline under `[[plugins
 
 ### Rule Schema
 
-| Field              | Type       | Default        | Description                                                                     |
-| ------------------ | ---------- | -------------- | ------------------------------------------------------------------------------- |
-| `name`             | `string`   | None           | Identifier used in warning logs and error messages                              |
-| `event`            | `string`   | Required       | Lifecycle event name (see [Lifecycle Events])                                   |
-| `kind`             | `string`   | `"prompt"`     | Evaluation mode: `"prompt"` (`host/complete`) or `"agent"` (`invoke_subagent`)  |
-| `matchers`         | `string[]` | `[]`           | Tool name filters using exact names or `globset` globs                          |
-| `on_error`         | `string`   | `"allow"`      | Error policy (`"allow"` or `"block"`) applied on RPC, timeout, or parse errors  |
-| `prompt`           | `string`   | Required       | Prompt template rendered with `{{field}}` placeholders from `HookInput`         |
-| `system`           | `string`   | Default prompt | Optional system prompt override (supports `{{field}}` placeholders)             |
-| `profile`          | `string`   | None           | Named model profile from host `[profiles]` (mutually exclusive with `model`)    |
-| `model`            | `string`   | None           | Model key or wire model identifier override (mutually exclusive with `profile`) |
-| `reasoning_effort` | `string`   | None           | Reasoning effort override (see [`reasoning_effort` levels][Configuration])      |
-| `max_tokens`       | `integer`  | None           | Maximum output token limit for `prompt` rules                                   |
-| `allowed_tools`    | `string[]` | None           | Tool allowlist for `agent` rules                                                |
-| `max_turns`        | `integer`  | `5`            | Maximum turn cap for `agent` rules (must be at least `1`)                       |
-| `timeout_ms`       | `integer`  | None           | Per-rule timeout in milliseconds (`0` or omitted leaves execution unbounded)    |
+| Field              | Type       | Default        | Description                                                                                      |
+| ------------------ | ---------- | -------------- | ------------------------------------------------------------------------------------------------ |
+| `name`             | `string`   | None           | Identifier used in warning logs and error messages                                               |
+| `event`            | `string`   | Required       | Lifecycle event name (see [Lifecycle Events])                                                    |
+| `kind`             | `string`   | `"prompt"`     | Evaluation mode: `"prompt"` (`host/complete`) or `"agent"` (`invoke_subagent`)                   |
+| `matchers`         | `string[]` | `[]`           | Tool name filters using exact names or `globset` globs                                           |
+| `session_modes`    | `string[]` | `[]`           | Session mode filters (`"auto"`, `"plan"`, `"manual"`, `"yolo"`). Empty matches all modes         |
+| `mutating_only`    | `boolean`  | `false`        | When `true`, skips tools declared read-only (`tool_read_only == true`)                           |
+| `on_error`         | `string`   | `"allow"`      | Error policy (`"allow"`, `"block"`, or `"ask"` on `PermissionRequest` rules) applied on failures |
+| `prompt`           | `string`   | Required       | Prompt template rendered with `{{field}}` placeholders from `HookInput`                          |
+| `system`           | `string`   | Default prompt | Optional system prompt override (supports `{{field}}` placeholders)                              |
+| `profile`          | `string`   | None           | Named model profile from host `[profiles]` (mutually exclusive with `model`)                     |
+| `model`            | `string`   | None           | Model key or wire model identifier override (mutually exclusive with `profile`)                  |
+| `reasoning_effort` | `string`   | None           | Reasoning effort override (see [`reasoning_effort` levels][Configuration])                       |
+| `max_tokens`       | `integer`  | None           | Maximum output token limit for `prompt` rules                                                    |
+| `allowed_tools`    | `string[]` | None           | Tool allowlist for `agent` rules                                                                 |
+| `max_turns`        | `integer`  | `5`            | Maximum turn cap for `agent` rules (must be at least `1`)                                        |
+| `timeout_ms`       | `integer`  | None           | Per-rule timeout in milliseconds (`0` or omitted leaves execution unbounded)                     |
+
+### Auto-Mode Classifier Preset (`[auto_classifier]`)
+
+Enable the built-in `[auto_classifier]` preset in `guard.toml` (or inline under `[[plugins]].config.auto_classifier`) to unlock `SessionMode::Auto` with a fast small-model classifier:
+
+```toml
+[auto_classifier]
+enabled = true
+profile = "fast"
+```
+
+When `enabled = true`, `ox-plugin-guard` expands `[auto_classifier]` during `initialize` into a curated `PermissionRequest` rule appended after explicit `[[rules]]` entries, with defaults `session_modes = ["auto"]`, `mutating_only = true`, `on_error = "ask"`, `reasoning_effort = "low"`, `max_tokens = 256`, and `timeout_ms = 10000`. Optional overrides accepted in `[auto_classifier]`: `profile` (or `model`), `reasoning_effort`, `max_tokens`, `timeout_ms`, `on_error`, `system`, and `prompt`.
+
+Pair `profile = "fast"` with a fast model profile in `config.toml` (or specify `model = "<fast-model-id>"` directly):
+
+```toml
+[profiles.fast]
+model = "haiku"
+reasoning_effort = "low"
+```
+
+Any explicit `PermissionRequest` rule (or another deterministic rule-based allow / deny list classifier plugin) also unlocks `SessionMode::Auto`.
 
 ### Template Placeholders
 
-`prompt` and `system` support single-pass `{{field}}` expansion from the `HookInput` JSON payload (`event`, `cwd`, `trusted`, `session_id`, `prompt`, `tool_name`, `tool_input`, `tool_output`, `tool_is_error`, `reason`, `trigger`, `custom_instructions`, `turn`, `last_assistant_message`, `stop_block_count`, `wait_kind`, `model`, `provider`, `usage`, `duration_ms`, `ttft_ms`, and `is_error`). Missing recognized fields expand to an empty string, while unrecognized `{{...}}` sequences remain literal.
+`prompt` and `system` support single-pass `{{field}}` expansion from the `HookInput` JSON payload (`event`, `cwd`, `trusted`, `session_id`, `session_mode`, `prompt`, `tool_name`, `tool_input`, `tool_read_only`, `tool_output`, `tool_is_error`, `reason`, `trigger`, `custom_instructions`, `turn`, `last_assistant_message`, `stop_block_count`, `wait_kind`, `model`, `provider`, `usage`, `duration_ms`, `ttft_ms`, and `is_error`). Missing recognized fields expand to an empty string, while unrecognized `{{...}}` sequences remain literal.
 
 ### Prompt Rule Example
 
@@ -129,8 +154,8 @@ Final response:
 
 ## Protocol Behavior
 
-- **`initialize`**: Merges rules loaded from `--config <path>` with any inline `config.rules`, validates all rules, and returns a `PluginManifest` named `"ox-plugin-guard"` with at most one aggregated `PluginHookSubscription` per `HookEvent`.
-- **`hook/invoke`**: Evaluates matching rules in declaration order, short-circuiting on the first block and returning a [`PluginHookResult`][Plugin Methods].
+- **`initialize`**: Merges rules loaded from `--config <path>` with any inline `config.rules` and `config.auto_classifier`, validates all rules, and returns a `PluginManifest` named `"ox-plugin-guard"` with `capabilities.permission_classifier = true` whenever `[auto_classifier]` is enabled or any `PermissionRequest` rule is configured, along with at most one aggregated `PluginHookSubscription` per `HookEvent`.
+- **`hook/invoke`**: Evaluates matching rules in declaration order, short-circuiting on the first block or permission decision (`allow` / `deny` / `ask`) and returning a [`PluginHookResult`][Plugin Methods].
 - **`shutdown`**: Replies `{}` and exits cleanly.
 
 [Command Hooks]: ../../docs/reference/extensions/hooks.md

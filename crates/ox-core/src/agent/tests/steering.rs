@@ -480,6 +480,7 @@ async fn interrupt_during_tool_execution_emits_cancelled_tool_results_and_inject
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
         .tools(tools)
+        .session_mode(super::super::SessionMode::Yolo)
         .build();
 
     let (tx, rx) = steering_channel();
@@ -566,6 +567,7 @@ async fn run_with_steering_and_cancel_redirects_on_interrupt_then_aborts_on_canc
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .tools(tools)
+        .session_mode(super::super::SessionMode::Yolo)
         .build();
 
     let (tx, rx) = steering_channel();
@@ -775,6 +777,7 @@ async fn queued_steering_does_not_interrupt_in_flight_tool_call() {
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .tools(tools)
+        .session_mode(super::super::SessionMode::Yolo)
         .build();
 
     let (tx, rx) = steering_channel();

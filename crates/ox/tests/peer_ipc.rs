@@ -161,7 +161,13 @@ async fn two_ox_processes_discover_and_exchange_peer_messages() {
 }
 
 fn write_named_config(dir: &Path, filename: &str, base_url: &str) -> PathBuf {
-    let default_path = write_mock_config(dir, "anthropic", base_url, "");
+    let extra = indoc::indoc! {r#"
+        [[hooks]]
+        event = "PermissionRequest"
+        matchers = ["send_message"]
+        command = ["sh", "-c", "printf '{\"hookSpecificOutput\":{\"permissionDecision\":\"allow\"}}\n'"]
+    "#};
+    let default_path = write_mock_config(dir, "anthropic", base_url, extra);
     let target = dir.join(filename);
     std::fs::rename(&default_path, &target).expect("rename mock config");
     target

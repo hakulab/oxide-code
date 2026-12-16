@@ -629,6 +629,7 @@ async fn session_cancel_cancels_in_flight_tool_execution() -> Result<()> {
             AgentTestBuilder::new(req.cwd.unwrap_or_else(|| default_cwd.clone()))
                 .turns([tool_call_turn("call_1", "block_forever", json!({}))])
                 .tools(tools)
+                .session_mode(ox_core::permissions::SessionMode::Yolo)
                 .build(),
         ))
     });

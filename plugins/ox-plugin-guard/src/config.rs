@@ -5,11 +5,120 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use ox_protocol::plugin::{HookErrorPolicy, HookEvent, PluginHookSubscription, ReasoningEffort};
+use ox_protocol::plugin::{
+    HookErrorPolicy, HookEvent, PluginHookSubscription, ReasoningEffort, SessionMode,
+};
 use serde::{Deserialize, Serialize};
+
+use crate::render::DEFAULT_AUTO_CLASSIFIER_PROMPT;
 
 /// Default turn cap for [`GuardKind::Agent`] rules when `max_turns` is omitted.
 pub const DEFAULT_AGENT_MAX_TURNS: usize = 5;
+
+/// Default maximum output token budget for the `[auto_classifier]` preset.
+pub const DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS: u32 = 256;
+
+/// Default timeout in milliseconds for the `[auto_classifier]` preset.
+pub const DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS: u64 = 10_000;
+
+/// Failure handling policy for a guard rule.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardErrorPolicy {
+    /// Fail open and continue evaluating remaining rules (default).
+    #[default]
+    Allow,
+    /// Fail closed and block the operation.
+    Block,
+    /// Degrade to `PermissionDecision::Ask` (valid only on [`HookEvent::PermissionRequest`]).
+    Ask,
+}
+
+impl GuardErrorPolicy {
+    /// Converts this guard error policy into the wire [`HookErrorPolicy`] for manifest
+    /// subscriptions.
+    #[must_use]
+    pub const fn to_hook_error_policy(self) -> HookErrorPolicy {
+        match self {
+            Self::Block => HookErrorPolicy::Block,
+            Self::Allow | Self::Ask => HookErrorPolicy::Allow,
+        }
+    }
+}
+
+/// Opt-in `[auto_classifier]` preset configuration that expands into a curated
+/// [`HookEvent::PermissionRequest`] rule for [`SessionMode::Auto`].
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoClassifierConfig {
+    /// Whether the built-in Auto-mode permission classifier preset is enabled.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Optional named model profile resolved from host `[profiles]` (mutually exclusive with
+    /// `model`).
+    pub profile: Option<String>,
+    /// Optional model key or wire model identifier override (mutually exclusive with `profile`).
+    pub model: Option<String>,
+    /// Optional reasoning effort override. Defaults to [`ReasoningEffort::Low`].
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Optional maximum output token limit. Defaults to [`DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS`].
+    pub max_tokens: Option<u32>,
+    /// Optional timeout in milliseconds. Defaults to [`DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS`].
+    pub timeout_ms: Option<u64>,
+    /// Failure handling policy. Defaults to [`GuardErrorPolicy::Ask`].
+    pub on_error: Option<GuardErrorPolicy>,
+    /// Optional system prompt override supporting `{{field}}` placeholders.
+    pub system: Option<String>,
+    /// Optional user prompt template override supporting `{{field}}` placeholders.
+    pub prompt: Option<String>,
+}
+
+impl AutoClassifierConfig {
+    /// Validates this preset configuration when enabled.
+    pub fn validate(&self) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        if self.profile.is_some() && self.model.is_some() {
+            bail!("[auto_classifier] cannot specify both `profile` and `model`");
+        }
+        if let Some(prompt) = &self.prompt
+            && prompt.trim().is_empty()
+        {
+            bail!("[auto_classifier] prompt must not be empty");
+        }
+        Ok(())
+    }
+
+    /// Expands an enabled `[auto_classifier]` preset into a curated [`GuardRule`].
+    #[must_use]
+    pub fn to_guard_rule(&self) -> Option<GuardRule> {
+        if !self.enabled {
+            return None;
+        }
+        Some(GuardRule {
+            name: Some("auto-classifier".to_owned()),
+            event: HookEvent::PermissionRequest,
+            kind: GuardKind::Prompt,
+            matchers: Vec::new(),
+            session_modes: vec![SessionMode::Auto],
+            mutating_only: true,
+            on_error: self.on_error.unwrap_or(GuardErrorPolicy::Ask),
+            prompt: self
+                .prompt
+                .clone()
+                .unwrap_or_else(|| DEFAULT_AUTO_CLASSIFIER_PROMPT.to_owned()),
+            system: self.system.clone(),
+            profile: self.profile.clone(),
+            model: self.model.clone(),
+            reasoning_effort: self.reasoning_effort.or(Some(ReasoningEffort::Low)),
+            max_tokens: self.max_tokens.or(Some(DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS)),
+            allowed_tools: None,
+            max_turns: None,
+            timeout_ms: self.timeout_ms.or(Some(DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS)),
+        })
+    }
+}
 
 /// Execution mode for a guard hook rule.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,9 +145,15 @@ pub struct GuardRule {
     /// Optional tool name filters (exact names or `globset` globs). Empty or `"*"` matches all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub matchers: Vec<String>,
-    /// Failure handling policy. Defaults to [`HookErrorPolicy::Allow`].
+    /// Optional session mode filters. Empty matches all session modes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_modes: Vec<SessionMode>,
+    /// When `true`, skips tools declared read-only (`tool_read_only == Some(true)`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mutating_only: bool,
+    /// Failure handling policy. Defaults to [`GuardErrorPolicy::Allow`].
     #[serde(default)]
-    pub on_error: HookErrorPolicy,
+    pub on_error: GuardErrorPolicy,
     /// Prompt template rendered with `{{field}}` placeholders from `HookInput`.
     pub prompt: String,
     /// Optional system prompt override supporting `{{field}}` placeholders.
@@ -101,9 +216,24 @@ impl CompiledGuardRule {
         Ok(Self { rule, matcher })
     }
 
-    /// Returns `true` when this rule applies to `event` and optional `tool_name`.
-    pub fn matches(&self, event: HookEvent, tool_name: Option<&str>) -> bool {
+    /// Returns `true` when this rule applies to `event`, optional `tool_name`, `session_mode`, and
+    /// `tool_read_only`.
+    pub fn matches(
+        &self,
+        event: HookEvent,
+        tool_name: Option<&str>,
+        session_mode: Option<SessionMode>,
+        tool_read_only: Option<bool>,
+    ) -> bool {
         if self.rule.event != event {
+            return false;
+        }
+        if self.rule.mutating_only && tool_read_only == Some(true) {
+            return false;
+        }
+        if !self.rule.session_modes.is_empty()
+            && !session_mode.is_some_and(|mode| self.rule.session_modes.contains(&mode))
+        {
             return false;
         }
         let Some(matcher) = &self.matcher else {
@@ -126,9 +256,19 @@ impl CompiledGuardConfig {
         &self.config
     }
 
-    /// Returns the precompiled rules in declaration order.
+    /// Returns the precompiled rules in evaluation order (explicit rules followed by the
+    /// expanded `[auto_classifier]` rule when enabled).
     pub fn rules(&self) -> &[CompiledGuardRule] {
         &self.rules
+    }
+
+    /// Returns `true` when `[auto_classifier]` is enabled or any `PermissionRequest` rule is
+    /// configured.
+    #[must_use]
+    pub fn has_permission_classifier(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|compiled| compiled.rule.event == HookEvent::PermissionRequest)
     }
 
     /// Aggregates subscriptions from the underlying configuration.
@@ -144,6 +284,9 @@ pub struct GuardConfig {
     /// Ordered list of guard rules evaluated in declaration order.
     #[serde(default)]
     pub rules: Vec<GuardRule>,
+    /// Optional opt-in Auto-mode permission classifier preset.
+    #[serde(default)]
+    pub auto_classifier: Option<AutoClassifierConfig>,
 }
 
 impl GuardConfig {
@@ -175,6 +318,12 @@ impl GuardConfig {
             if rule.profile.is_some() && rule.model.is_some() {
                 bail!("guard rule `{label}` cannot specify both `profile` and `model`");
             }
+            if rule.on_error == GuardErrorPolicy::Ask && rule.event != HookEvent::PermissionRequest
+            {
+                bail!(
+                    "guard rule `{label}` can only set `on_error = \"ask\"` on `PermissionRequest` rules"
+                );
+            }
             match rule.kind {
                 GuardKind::Prompt => {
                     if rule.allowed_tools.is_some() {
@@ -196,17 +345,35 @@ impl GuardConfig {
                 })?;
             }
         }
+        if let Some(auto_classifier) = &self.auto_classifier {
+            auto_classifier.validate()?;
+        }
         Ok(())
+    }
+
+    /// Returns all effective rules in evaluation order: explicit `[[rules]]` followed by the
+    /// expanded `[auto_classifier]` rule when enabled.
+    #[must_use]
+    pub fn effective_rules(&self) -> Vec<GuardRule> {
+        let mut rules = self.rules.clone();
+        if let Some(rule) = self
+            .auto_classifier
+            .as_ref()
+            .and_then(AutoClassifierConfig::to_guard_rule)
+        {
+            rules.push(rule);
+        }
+        rules
     }
 
     /// Validates this configuration and precompiles each rule's glob matchers once.
     pub fn compile(self) -> Result<CompiledGuardConfig> {
         self.validate()?;
         let rules = self
-            .rules
-            .iter()
+            .effective_rules()
+            .into_iter()
             .enumerate()
-            .map(|(idx, rule)| CompiledGuardRule::compile(rule.clone(), idx))
+            .map(|(idx, rule)| CompiledGuardRule::compile(rule, idx))
             .collect::<Result<Vec<_>>>()?;
         Ok(CompiledGuardConfig {
             config: self,
@@ -229,7 +396,7 @@ impl GuardConfig {
         }
 
         let mut groups: Vec<EventAggregate> = Vec::new();
-        for rule in &self.rules {
+        for rule in self.effective_rules() {
             let agg = if let Some(existing) = groups.iter_mut().find(|g| g.event == rule.event) {
                 existing
             } else {
@@ -244,7 +411,7 @@ impl GuardConfig {
                     .expect("pushed aggregate is present at end of vec")
             };
 
-            if rule.on_error == HookErrorPolicy::Block {
+            if rule.on_error.to_hook_error_policy() == HookErrorPolicy::Block {
                 agg.on_error = HookErrorPolicy::Block;
             }
 
@@ -278,9 +445,12 @@ impl GuardConfig {
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
-    use ox_protocol::plugin::{HookErrorPolicy, HookEvent, ReasoningEffort};
+    use ox_protocol::plugin::{HookErrorPolicy, HookEvent, ReasoningEffort, SessionMode};
 
-    use super::{GuardConfig, GuardKind};
+    use super::{
+        DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS, DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS, GuardConfig,
+        GuardErrorPolicy, GuardKind,
+    };
 
     #[test]
     fn parses_prompt_and_agent_rules_from_toml() {
@@ -316,7 +486,7 @@ mod tests {
         assert_eq!(first.event, HookEvent::PreToolUse);
         assert_eq!(first.kind, GuardKind::Prompt);
         assert_eq!(first.matchers, vec!["bash"]);
-        assert_eq!(first.on_error, HookErrorPolicy::Block);
+        assert_eq!(first.on_error, GuardErrorPolicy::Block);
         assert_eq!(first.profile.as_deref(), Some("fast"));
         assert_eq!(first.model, None);
         assert_eq!(first.reasoning_effort, Some(ReasoningEffort::Low));
@@ -333,7 +503,7 @@ mod tests {
             Some(&["read".to_owned(), "bash".to_owned()][..])
         );
         assert_eq!(second.max_turns, Some(4));
-        assert_eq!(second.on_error, HookErrorPolicy::Allow);
+        assert_eq!(second.on_error, GuardErrorPolicy::Allow);
     }
 
     #[test]
@@ -529,10 +699,133 @@ mod tests {
             .expect("compile matchers");
         let rule = &compiled.rules()[0];
 
-        assert!(rule.matches(HookEvent::PreToolUse, Some("write")));
-        assert!(rule.matches(HookEvent::PreToolUse, Some("mcp__github__push")));
-        assert!(!rule.matches(HookEvent::PreToolUse, Some("read")));
-        assert!(!rule.matches(HookEvent::PreToolUse, None));
-        assert!(!rule.matches(HookEvent::PostToolUse, Some("write")));
+        assert!(rule.matches(HookEvent::PreToolUse, Some("write"), None, None));
+        assert!(rule.matches(HookEvent::PreToolUse, Some("mcp__github__push"), None, None));
+        assert!(!rule.matches(HookEvent::PreToolUse, Some("read"), None, None));
+        assert!(!rule.matches(HookEvent::PreToolUse, None, None, None));
+        assert!(!rule.matches(HookEvent::PostToolUse, Some("write"), None, None));
+    }
+
+    #[test]
+    fn rule_filters_by_session_modes_and_mutating_only() {
+        let toml = indoc! {r#"
+            [[rules]]
+            name = "auto-only-mutating"
+            event = "PermissionRequest"
+            session_modes = ["auto"]
+            mutating_only = true
+            on_error = "ask"
+            prompt = "Classify {{tool_name}}"
+        "#};
+
+        let compiled = GuardConfig::from_toml_str(toml)
+            .expect("valid config")
+            .compile()
+            .expect("compile");
+        assert!(compiled.has_permission_classifier());
+        let rule = &compiled.rules()[0];
+
+        assert!(rule.matches(
+            HookEvent::PermissionRequest,
+            Some("bash"),
+            Some(SessionMode::Auto),
+            Some(false)
+        ));
+        assert!(rule.matches(
+            HookEvent::PermissionRequest,
+            Some("bash"),
+            Some(SessionMode::Auto),
+            None
+        ));
+        assert!(!rule.matches(
+            HookEvent::PermissionRequest,
+            Some("read"),
+            Some(SessionMode::Auto),
+            Some(true)
+        ));
+        assert!(!rule.matches(
+            HookEvent::PermissionRequest,
+            Some("bash"),
+            Some(SessionMode::Manual),
+            Some(false)
+        ));
+        assert!(!rule.matches(
+            HookEvent::PermissionRequest,
+            Some("bash"),
+            None,
+            Some(false)
+        ));
+    }
+
+    #[test]
+    fn auto_classifier_preset_expands_after_explicit_rules_and_validates() {
+        let toml = indoc! {r#"
+            [[rules]]
+            name = "explicit-perm"
+            event = "PermissionRequest"
+            matchers = ["bash"]
+            on_error = "ask"
+            prompt = "Check bash"
+
+            [auto_classifier]
+            enabled = true
+            profile = "fast"
+        "#};
+
+        let compiled = GuardConfig::from_toml_str(toml)
+            .expect("valid config")
+            .compile()
+            .expect("compile");
+        assert!(compiled.has_permission_classifier());
+        assert_eq!(compiled.rules().len(), 2);
+        assert_eq!(
+            compiled.rules()[0].rule.name.as_deref(),
+            Some("explicit-perm")
+        );
+
+        let auto_rule = &compiled.rules()[1].rule;
+        assert_eq!(auto_rule.name.as_deref(), Some("auto-classifier"));
+        assert_eq!(auto_rule.event, HookEvent::PermissionRequest);
+        assert_eq!(auto_rule.session_modes, vec![SessionMode::Auto]);
+        assert!(auto_rule.mutating_only);
+        assert_eq!(auto_rule.on_error, GuardErrorPolicy::Ask);
+        assert_eq!(auto_rule.profile.as_deref(), Some("fast"));
+        assert_eq!(auto_rule.reasoning_effort, Some(ReasoningEffort::Low));
+        assert_eq!(
+            auto_rule.max_tokens,
+            Some(DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS)
+        );
+        assert_eq!(
+            auto_rule.timeout_ms,
+            Some(DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS)
+        );
+
+        let subs = compiled.subscriptions();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].event, HookEvent::PermissionRequest);
+        assert_eq!(subs[0].matchers, Vec::<String>::new());
+
+        let invalid_on_error = GuardConfig::from_toml_str(indoc! {r#"
+            [[rules]]
+            name = "bad-ask"
+            event = "Stop"
+            on_error = "ask"
+            prompt = "Check."
+        "#})
+        .expect_err("ask on_error on non-PermissionRequest should fail");
+        assert!(invalid_on_error.to_string().contains("PermissionRequest"));
+
+        let conflict = GuardConfig::from_toml_str(indoc! {r#"
+            [auto_classifier]
+            enabled = true
+            profile = "fast"
+            model = "small-model"
+        "#})
+        .expect_err("both profile and model should fail");
+        assert!(
+            conflict
+                .to_string()
+                .contains("cannot specify both `profile` and `model`")
+        );
     }
 }

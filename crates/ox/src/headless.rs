@@ -783,6 +783,10 @@ mod tests {
 
         let mut ws = test_workspace(&wire, dir.path());
         ws.runtime.extensions.hooks = hooks;
+        ws.runtime
+            .extensions
+            .hooks
+            .push(allow_all_permission_hook());
         ws.runtime.extensions.plugins = plugins;
         let (stdout, stderr) = run_with_captured_io(&ws, "run plugin", Vec::new(), None).await;
 
@@ -816,6 +820,10 @@ mod tests {
         ]));
 
         let mut ws = test_workspace(&wire, dir.path());
+        ws.runtime
+            .extensions
+            .hooks
+            .push(allow_all_permission_hook());
         ws.runtime.extensions.plugins = plugins;
         let (stdout, _stderr) = run_with_captured_io(&ws, "use plugin", Vec::new(), None).await;
 
@@ -1161,7 +1169,21 @@ mod tests {
             root_finished: Arc::clone(&root_finished),
             bg_finished: Arc::clone(&bg_finished),
         });
-        let ws = test_workspace_with_wire(wire, dir.path());
+        let mut ws = test_workspace_with_wire(wire, dir.path());
+        ws.runtime
+            .extensions
+            .hooks
+            .push(ox_core::hooks::HookConfig {
+                event: ox_core::hooks::HookEvent::PermissionRequest,
+                matchers: vec!["invoke_subagent".into()],
+                command: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow"}}\n'"#.into(),
+                ],
+                timeout_ms: Some(5_000),
+                on_error: ox_core::hooks::HookErrorPolicy::default(),
+            });
 
         let run_handle = tokio::spawn(async move {
             let mut stdout = Vec::new();
@@ -1240,7 +1262,11 @@ mod tests {
         let store = Arc::new(Mutex::new(
             SessionStore::open_in_memory().expect("open in-memory store"),
         ));
-        let ws = test_workspace_with_wire(Arc::new(BackgroundChildWire), dir.path());
+        let mut ws = test_workspace_with_wire(Arc::new(BackgroundChildWire), dir.path());
+        ws.runtime
+            .extensions
+            .hooks
+            .push(allow_all_permission_hook());
 
         let (stdout, _stderr) = run_with_captured_io(
             &ws,
@@ -1312,6 +1338,20 @@ mod tests {
 
     fn test_workspace(wire: &Arc<ScriptedWire>, workdir: &Path) -> WorkspaceRuntime {
         test_workspace_with_wire(Arc::clone(wire) as Arc<dyn Wire>, workdir)
+    }
+
+    fn allow_all_permission_hook() -> HookConfig {
+        HookConfig {
+            event: HookEvent::PermissionRequest,
+            matchers: Vec::new(),
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow"}}\n'"#.into(),
+            ],
+            timeout_ms: Some(5_000),
+            on_error: HookErrorPolicy::default(),
+        }
     }
 
     fn test_workspace_with_wire(wire: Arc<dyn Wire>, workdir: &Path) -> WorkspaceRuntime {

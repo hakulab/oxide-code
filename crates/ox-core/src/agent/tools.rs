@@ -185,7 +185,9 @@ async fn run_pre_tool_hooks(
     }
     let pre_input = HookInput::pre_tool_use(&ctx.runtime.tool_ctx.cwd, name, arguments.clone())
         .with_trusted(ctx.runtime.tool_ctx.trusted)
-        .with_session_id(ctx.session_id());
+        .with_session_id(ctx.session_id())
+        .with_session_mode(ctx.session_mode())
+        .with_tool_read_only(ctx.runtime.tools.is_read_only(name));
     match ctx.runtime.hooks.run(&pre_input).await {
         HookOutcome::Block { reason } => (
             Some(ToolOutput::error(format!("Blocked by hook: {reason}"))),
@@ -284,6 +286,8 @@ async fn run_single_tool(
         )
         .with_trusted(ctx.runtime.tool_ctx.trusted)
         .with_session_id(ctx.session_id())
+        .with_session_mode(ctx.session_mode())
+        .with_tool_read_only(ctx.runtime.tools.is_read_only(name))
         .with_last_assistant_message(state.last_assistant_message.map(str::to_owned))
         .with_duration_ms(duration_ms);
         match ctx.runtime.hooks.run(&post_input).await {
@@ -351,21 +355,23 @@ async fn execute_exit_plan_mode(
         );
     };
 
+    let target_mode =
+        SessionMode::default_for_classifier(ctx.runtime.hooks.has_permission_classifier());
+    let prompt_reason = format!(
+        "Exit Plan mode and switch to {} mode to enable mutating tools?",
+        target_mode.display_name()
+    );
     let request = PermissionRequest::new(EXIT_PLAN_MODE_TOOL_NAME, arguments)
         .with_tool_call_id(Some(tool_call_id))
         .with_summary(summary)
         .with_read_only(Some(true))
-        .with_reason(Some(
-            "Exit Plan mode and switch to Auto mode to enable mutating tools?",
-        ));
+        .with_reason(Some(&prompt_reason));
 
     match handler.check(&request).await {
         PermissionDecision::Allow => {
             if ctx.session_mode() == SessionMode::Plan {
-                ctx.set_session_mode(SessionMode::Auto);
-                _ = ctx
-                    .tx
-                    .send(AgentEvent::SessionModeChanged(SessionMode::Auto));
+                ctx.set_session_mode(target_mode);
+                _ = ctx.tx.send(AgentEvent::SessionModeChanged(target_mode));
             }
             let current = ctx.session_mode().display_name();
             ToolOutput::ok(format!(

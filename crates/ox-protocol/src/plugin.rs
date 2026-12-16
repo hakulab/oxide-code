@@ -189,6 +189,142 @@ pub enum PermissionDecision {
     Ask,
 }
 
+/// Execution and approval posture for an agent session.
+///
+/// Transitions are restricted to direct human input: the model cannot mutate [`SessionMode`]
+/// directly and may only request leaving [`SessionMode::Plan`] via `exit_plan_mode` for user
+/// confirmation.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum SessionMode {
+    /// Classifier-driven posture: delegates mutating tool approvals to active permission
+    /// classifiers and `PermissionRequest` hooks, safely degrading to user confirmation when no
+    /// decisive decision is returned.
+    Auto,
+    /// Read-only planning posture: restricts available tools to `read_only` specs, injects
+    /// planning guidance, and exposes `exit_plan_mode` for user-confirmed handoff.
+    Plan,
+    /// Safe default when no permission classifier is active: allows read-only tools and prompts
+    /// for confirmation before executing mutating tools unless a `PermissionRequest` hook
+    /// explicitly allows or denies them.
+    #[default]
+    Manual,
+    /// Unattended bypass posture: bypasses `PermissionRequest` checks while still running
+    /// `PreToolUse` safety hooks.
+    Yolo,
+}
+
+impl SessionMode {
+    /// All [`SessionMode`] variants in `Shift+Tab` cycle order when a permission classifier is
+    /// active.
+    pub const ALL: &[Self] = &[Self::Auto, Self::Plan, Self::Manual, Self::Yolo];
+
+    /// Available [`SessionMode`] variants in `Shift+Tab` cycle order when no permission classifier
+    /// is active.
+    pub const WITHOUT_CLASSIFIER: &[Self] = &[Self::Manual, Self::Plan, Self::Yolo];
+
+    /// Returns the default [`SessionMode`] for a session given whether a permission classifier is
+    /// active.
+    #[must_use]
+    pub const fn default_for_classifier(has_classifier: bool) -> Self {
+        if has_classifier {
+            Self::Auto
+        } else {
+            Self::Manual
+        }
+    }
+
+    /// Returns the selectable [`SessionMode`] variants in cycle and picker order.
+    #[must_use]
+    pub const fn available(has_classifier: bool) -> &'static [Self] {
+        if has_classifier {
+            Self::ALL
+        } else {
+            Self::WITHOUT_CLASSIFIER
+        }
+    }
+
+    /// Advances to the next mode in [`Self::ALL`] order, wrapping back to the first variant.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Plan,
+            Self::Plan => Self::Manual,
+            Self::Manual => Self::Yolo,
+            Self::Yolo => Self::Auto,
+        }
+    }
+
+    /// Advances to the next selectable mode given whether a permission classifier is active.
+    #[must_use]
+    pub const fn next_for_classifier(self, has_classifier: bool) -> Self {
+        if has_classifier {
+            return self.next();
+        }
+        match self {
+            Self::Manual => Self::Plan,
+            Self::Plan => Self::Yolo,
+            Self::Yolo | Self::Auto => Self::Manual,
+        }
+    }
+
+    /// Returns the lowercase canonical identifier for this mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Plan => "plan",
+            Self::Manual => "manual",
+            Self::Yolo => "yolo",
+        }
+    }
+
+    /// Returns the human-readable display label for this mode.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Plan => "Plan",
+            Self::Manual => "Manual",
+            Self::Yolo => "YOLO",
+        }
+    }
+
+    /// Returns a concise one-line description shown in the `/mode` selector.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Auto => "Permission classifiers and hooks approve, deny, or ask",
+            Self::Plan => "Read-only tools with planning guidance. Confirms before exiting",
+            Self::Manual => "Prompt for confirmation before running non-read-only tools",
+            Self::Yolo => "Bypass permission checks (high-contrast warning active)",
+        }
+    }
+}
+
+impl fmt::Display for SessionMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for SessionMode {
+    type Err = String;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        match input.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "plan" => Ok(Self::Plan),
+            "manual" => Ok(Self::Manual),
+            "yolo" => Ok(Self::Yolo),
+            other => Err(format!(
+                "unknown session mode `{other}`: expected one of auto, plan, manual, yolo"
+            )),
+        }
+    }
+}
+
 /// Policy controlling how hook execution errors are handled on blocking-capable events.
 ///
 /// Honored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`],
@@ -261,6 +397,9 @@ pub struct HookInput {
     /// Active session identifier, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Active session execution and approval posture, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_mode: Option<SessionMode>,
     /// User prompt text, when firing [`HookEvent::UserPromptSubmit`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
@@ -270,6 +409,9 @@ pub struct HookInput {
     /// Tool input arguments, when the event is tool-related.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_input: Option<Value>,
+    /// Whether the invoked tool is declared read-only, when the event is tool-related.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_read_only: Option<bool>,
     /// Tool output content, when firing [`HookEvent::PostToolUse`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_output: Option<String>,
@@ -463,6 +605,20 @@ impl HookInput {
         self
     }
 
+    /// Attaches the active [`SessionMode`] to this hook payload.
+    #[must_use]
+    pub const fn with_session_mode(mut self, session_mode: SessionMode) -> Self {
+        self.session_mode = Some(session_mode);
+        self
+    }
+
+    /// Attaches whether the invoked tool is declared read-only to this hook payload.
+    #[must_use]
+    pub const fn with_tool_read_only(mut self, read_only: Option<bool>) -> Self {
+        self.tool_read_only = read_only;
+        self
+    }
+
     /// Attaches the latest assistant text message to this hook payload.
     #[must_use]
     pub fn with_last_assistant_message(mut self, message: Option<String>) -> Self {
@@ -525,9 +681,11 @@ impl HookInput {
             cwd: cwd.into(),
             trusted: None,
             session_id: None,
+            session_mode: None,
             prompt: None,
             tool_name: None,
             tool_input: None,
+            tool_read_only: None,
             tool_output: None,
             tool_is_error: None,
             reason: None,
@@ -1189,6 +1347,9 @@ pub struct PluginCapabilities {
     /// Whether the plugin implements `service/restart` for individual managed sub-services.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub service_restart: bool,
+    /// Whether the plugin acts as a permission classifier (unlocking [`SessionMode::Auto`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub permission_classifier: bool,
 }
 
 impl PluginCapabilities {
@@ -1199,6 +1360,7 @@ impl PluginCapabilities {
             && !self.dynamic_prompt_sections
             && !self.background_tasks
             && !self.service_restart
+            && !self.permission_classifier
     }
 }
 

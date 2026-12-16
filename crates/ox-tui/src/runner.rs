@@ -1887,6 +1887,7 @@ fn sync_agent_context_metadata(agent: &Agent, app: &mut App) {
     let mut policy = app.mode_policy().clone();
     policy.hooks = summarize_hook_runner(agent.hooks());
     app.set_mode_policy(policy);
+    app.set_permission_classifier(agent.hooks().has_permission_classifier());
 }
 
 fn summarize_hook_runner(hooks: &HookRunner) -> Vec<String> {

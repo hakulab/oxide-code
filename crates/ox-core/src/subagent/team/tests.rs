@@ -50,7 +50,8 @@ async fn teammates_exchange_messages_and_wake_idle_peer() {
         ),
     ])));
 
-    let spawner = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL);
+    let spawner = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_mode_handle(Arc::new(std::sync::RwLock::new(SessionMode::Yolo)));
     let team = TeamHandle::new(spawner);
 
     let mut bob_spec = SpawnSpec::new("wait for tasks", dir.path());
@@ -115,7 +116,8 @@ async fn external_mailbox_send_wakes_waiting_teammate_with_injected_tools() {
         text_turn_with_usage("handled follow-up", 6, 3),
     ]));
 
-    let spawner = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL);
+    let spawner = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_mode_handle(Arc::new(std::sync::RwLock::new(SessionMode::Yolo)));
     let team = TeamHandle::new(spawner);
 
     let mut spec = SpawnSpec::new("start worker", dir.path());
@@ -232,7 +234,8 @@ async fn mid_turn_steering_deduplicates_without_losing_follow_up_mail() {
         Arc::clone(&release),
     ));
 
-    let spawner = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL);
+    let spawner = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_mode_handle(Arc::new(std::sync::RwLock::new(SessionMode::Yolo)));
     let team = TeamHandle::new(spawner);
 
     spawn_teammate(&team, "worker", SpawnSpec::new("start task", dir.path())).unwrap();
@@ -518,7 +521,8 @@ async fn persistent_read_only_and_plan_mode_teammates_retain_send_message() {
             Arc::new(tools),
             TEST_MODEL,
         )
-        .with_session_mode_handle(mode_handle);
+        .with_session_mode_handle(mode_handle)
+        .with_permission_handler(Arc::new(AllowAllPermissions));
         let team = TeamHandle::new(spawner);
 
         let (lead_tx, _lead_rx) = crate::agent::steering_channel();
@@ -590,6 +594,18 @@ fn spawn_teammate(
 }
 
 /// Deterministic multi-peer wire that routes scripted turns by [`Request::system`] peer key.
+struct AllowAllPermissions;
+
+#[async_trait]
+impl crate::agent::PermissionHandler for AllowAllPermissions {
+    async fn check(
+        &self,
+        _request: &crate::permissions::PermissionRequest<'_>,
+    ) -> crate::hooks::PermissionDecision {
+        crate::hooks::PermissionDecision::Allow
+    }
+}
+
 struct RoutingWire {
     queues: Mutex<BTreeMap<String, VecDeque<ScriptedTurn>>>,
     recorded: Mutex<BTreeMap<String, Vec<Request>>>,

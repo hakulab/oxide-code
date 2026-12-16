@@ -8,19 +8,21 @@ use ox_jsonrpc::{
     serve_ndjson, write_message,
 };
 use ox_protocol::plugin::{
-    HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HookErrorPolicy, HookEvent,
-    HookSpecificOutput, HostCompleteParams, HostCompleteResult, HostInvokeToolParams,
-    HostInvokeToolResult, HostLogLevel, HostLogParams, PluginHookResult, PluginManifest,
+    HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HookEvent, HookSpecificOutput,
+    HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
+    HostLogLevel, HostLogParams, PermissionDecision, PluginCapabilities, PluginHookResult,
+    PluginManifest, SessionMode,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::config::{
-    CompiledGuardConfig, DEFAULT_AGENT_MAX_TURNS, GuardConfig, GuardKind, GuardRule,
+    CompiledGuardConfig, DEFAULT_AGENT_MAX_TURNS, GuardConfig, GuardErrorPolicy, GuardKind,
+    GuardRule,
 };
-use crate::render::{DEFAULT_SYSTEM_PROMPT, render_template};
-use crate::verdict::parse_verdict;
+use crate::render::{DEFAULT_PERMISSION_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT, render_template};
+use crate::verdict::{parse_permission_verdict, parse_verdict};
 
 const PLUGIN_NAME: &str = "ox-plugin-guard";
 const INVOKE_SUBAGENT_TOOL: &str = "invoke_subagent";
@@ -35,6 +37,8 @@ struct InitializeParams {
 struct HookInvokeMeta {
     event: HookEvent,
     tool_name: Option<String>,
+    session_mode: Option<SessionMode>,
+    tool_read_only: Option<bool>,
 }
 
 /// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
@@ -84,15 +88,22 @@ fn handle_initialize(
 ) -> std::result::Result<PluginManifest, RpcError> {
     let parsed: InitializeParams = parse_optional_params("initialize", params)?;
 
-    if !parsed.config.rules.is_empty() {
+    if !parsed.config.rules.is_empty() || parsed.config.auto_classifier.is_some() {
         let mut candidate = active_config.config().clone();
         candidate.rules.extend(parsed.config.rules);
+        if let Some(auto_classifier) = parsed.config.auto_classifier {
+            candidate.auto_classifier = Some(auto_classifier);
+        }
         *active_config = candidate
             .compile()
             .map_err(|err| RpcError::invalid_params(err.to_string()))?;
     }
 
     Ok(PluginManifest {
+        capabilities: PluginCapabilities {
+            permission_classifier: active_config.has_permission_classifier(),
+            ..PluginCapabilities::default()
+        },
         hooks: active_config.subscriptions(),
         ..PluginManifest::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
     })
@@ -116,7 +127,12 @@ where
     let mut additional_contexts = Vec::new();
 
     for (idx, compiled) in config.rules().iter().enumerate() {
-        if !compiled.matches(meta.event, meta.tool_name.as_deref()) {
+        if !compiled.matches(
+            meta.event,
+            meta.tool_name.as_deref(),
+            meta.session_mode,
+            meta.tool_read_only,
+        ) {
             continue;
         }
 
@@ -126,7 +142,12 @@ where
 
         match outcome {
             Ok(result) => {
-                if result.block {
+                let has_permission_decision = result
+                    .hook_specific_output
+                    .as_ref()
+                    .and_then(|specific| specific.permission_decision)
+                    .is_some();
+                if result.block || has_permission_decision {
                     return Ok(result);
                 }
                 if let Some(msg) = result.system_message {
@@ -144,13 +165,28 @@ where
                 let message = format!("guard rule `{label}` failed: {err:#}");
                 emit_host_log(writer, HostLogLevel::Warn, &message).await;
 
-                if rule.on_error == HookErrorPolicy::Block {
-                    return Ok(PluginHookResult {
-                        block: true,
-                        reason: Some(message),
-                        system_message: None,
-                        hook_specific_output: None,
-                    });
+                match rule.on_error {
+                    GuardErrorPolicy::Block => {
+                        return Ok(PluginHookResult {
+                            block: true,
+                            reason: Some(message),
+                            system_message: None,
+                            hook_specific_output: None,
+                        });
+                    }
+                    GuardErrorPolicy::Ask => {
+                        return Ok(PluginHookResult {
+                            block: false,
+                            reason: None,
+                            system_message: None,
+                            hook_specific_output: Some(HookSpecificOutput {
+                                permission_decision: Some(PermissionDecision::Ask),
+                                permission_decision_reason: Some(message),
+                                ..HookSpecificOutput::default()
+                            }),
+                        });
+                    }
+                    GuardErrorPolicy::Allow => {}
                 }
             }
         }
@@ -179,8 +215,13 @@ where
     W: AsyncWrite + Unpin,
 {
     let prompt = render_template(&rule.prompt, hook_input);
+    let default_system = if rule.event == HookEvent::PermissionRequest {
+        DEFAULT_PERMISSION_SYSTEM_PROMPT
+    } else {
+        DEFAULT_SYSTEM_PROMPT
+    };
     let system = rule.system.as_deref().map_or_else(
-        || DEFAULT_SYSTEM_PROMPT.to_owned(),
+        || default_system.to_owned(),
         |template| render_template(template, hook_input),
     );
 
@@ -230,8 +271,12 @@ where
         _ => call.await?,
     };
 
-    let verdict = parse_verdict(&raw_output)?;
-    Ok(verdict.into_hook_result())
+    if rule.event == HookEvent::PermissionRequest {
+        parse_permission_verdict(&raw_output)
+    } else {
+        let verdict = parse_verdict(&raw_output)?;
+        Ok(verdict.into_hook_result())
+    }
 }
 
 fn build_subagent_arguments(rule: &GuardRule, prompt: String, system: String) -> Result<Value> {
@@ -702,6 +747,121 @@ mod tests {
         assert_eq!(manifest.hooks[0].event, HookEvent::Stop);
 
         send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
+        _ = read_json(&mut host_in).await;
+        server.await.expect("join").expect("clean shutdown");
+    }
+
+    async fn read_hook_result<R: AsyncBufRead + Unpin>(host_in: &mut R) -> PluginHookResult {
+        let resp: Response =
+            serde_json::from_value(read_json(host_in).await).expect("hook response");
+        serde_json::from_value(resp.into_result().expect("hook ok")).expect("hook result")
+    }
+
+    #[tokio::test]
+    async fn auto_classifier_advertises_capability_skips_readonly_and_degrades_on_error() {
+        let config = GuardConfig::from_toml_str(indoc! {r#"
+            [auto_classifier]
+            enabled = true
+            profile = "fast"
+        "#})
+        .expect("valid config");
+
+        let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
+        let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
+        let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+
+        let mut host_in = BufReader::new(host_rx);
+        let mut host_out = host_tx;
+
+        send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+        let init_resp: Response =
+            serde_json::from_value(read_json(&mut host_in).await).expect("init response");
+        let manifest: PluginManifest =
+            serde_json::from_value(init_resp.into_result().expect("init ok")).expect("manifest");
+        assert!(manifest.capabilities.permission_classifier);
+        assert_eq!(manifest.hooks.len(), 1);
+        assert_eq!(manifest.hooks[0].event, HookEvent::PermissionRequest);
+
+        let perm_req = |id: u64, tool: &str, args: Value, read_only: bool| {
+            Request::new(
+                id,
+                "hook/invoke",
+                json!({
+                    "event": "PermissionRequest",
+                    "cwd": "/home/u/src/app",
+                    "session_mode": "auto",
+                    "tool_name": tool,
+                    "tool_input": args,
+                    "tool_read_only": read_only,
+                }),
+            )
+        };
+
+        send_json(
+            &mut host_out,
+            &perm_req(2, "read", json!({ "path": "Cargo.toml" }), true),
+        )
+        .await;
+        let ro_result = read_hook_result(&mut host_in).await;
+        assert!(!ro_result.block);
+        assert!(ro_result.hook_specific_output.is_none());
+
+        send_json(
+            &mut host_out,
+            &perm_req(3, "bash", json!({ "command": "cargo test" }), false),
+        )
+        .await;
+        let cb: Request =
+            serde_json::from_value(read_json(&mut host_in).await).expect("complete request");
+        assert_eq!(cb.method, HOST_METHOD_COMPLETE);
+        let cb_params = cb.params.expect("cb params");
+        assert_eq!(cb_params["profile"], "fast");
+        assert_eq!(cb_params["reasoning_effort"], "low");
+        assert_eq!(cb_params["max_tokens"], 256);
+
+        send_json(
+            &mut host_out,
+            &Response::ok(
+                cb.id.expect("cb id"),
+                json!({ "content": r#"{"decision": "allow", "reason": "Local test run"}"# }),
+            ),
+        )
+        .await;
+        let allow_result = read_hook_result(&mut host_in).await;
+        assert_eq!(
+            allow_result
+                .hook_specific_output
+                .and_then(|o| o.permission_decision),
+            Some(ox_protocol::plugin::PermissionDecision::Allow)
+        );
+
+        send_json(
+            &mut host_out,
+            &perm_req(4, "bash", json!({ "command": "git push" }), false),
+        )
+        .await;
+        let err_cb: Request =
+            serde_json::from_value(read_json(&mut host_in).await).expect("complete request");
+        send_json(
+            &mut host_out,
+            &Response::ok(
+                err_cb.id.expect("err cb id"),
+                json!({ "content": "malformed" }),
+            ),
+        )
+        .await;
+        let log_note: Request =
+            serde_json::from_value(read_json(&mut host_in).await).expect("log note");
+        assert_eq!(log_note.method, HOST_METHOD_LOG);
+        let ask_result = read_hook_result(&mut host_in).await;
+        assert_eq!(
+            ask_result
+                .hook_specific_output
+                .and_then(|o| o.permission_decision),
+            Some(ox_protocol::plugin::PermissionDecision::Ask)
+        );
+
+        send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
         _ = read_json(&mut host_in).await;
         server.await.expect("join").expect("clean shutdown");
     }

@@ -766,15 +766,58 @@ fn effort_command_and_alt_t_open_select_overlay_cycle_and_warn_on_non_reasoning(
 }
 
 #[test]
+fn mode_picker_and_shift_tab_hide_auto_without_permission_classifier() {
+    let mut no_classifier = test_app();
+    assert_eq!(no_classifier.session_mode(), SessionMode::Manual);
+    assert_eq!(
+        no_classifier.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)),
+        Some(AppAction::SetSessionMode(SessionMode::Plan))
+    );
+    assert_eq!(
+        no_classifier.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)),
+        Some(AppAction::SetSessionMode(SessionMode::Yolo))
+    );
+    assert_eq!(
+        no_classifier.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)),
+        Some(AppAction::SetSessionMode(SessionMode::Manual))
+    );
+
+    no_classifier.set_input("/mode auto".into());
+    assert_eq!(no_classifier.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(no_classifier.session_mode(), SessionMode::Manual);
+    let warn_notice = no_classifier
+        .notices()
+        .get("session.mode")
+        .expect("warning notice on /mode auto without classifier");
+    assert!(
+        warn_notice.message.contains("[auto_classifier]")
+            && warn_notice.message.contains("PermissionRequest"),
+        "{}",
+        warn_notice.message
+    );
+
+    no_classifier.set_input("/mode".into());
+    assert_eq!(no_classifier.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(
+        no_classifier.overlay(),
+        Some(Overlay::Select { list, .. })
+            if list.items.len() == 3 && !list.items.iter().any(|item| item.starts_with("Auto"))
+    ));
+}
+
+#[test]
 fn shift_tab_and_mode_command_manage_session_mode_and_policy_picker() {
     let builder_app = test_app().with_session_mode(SessionMode::Plan);
     assert_eq!(builder_app.session_mode(), SessionMode::Plan);
     assert!(builder_app.notices().is_empty());
 
-    let mut app = test_app().with_mode_policy(ModePolicySummary {
-        hooks: vec!["PreToolUse [bash]".into(), "PermissionRequest [*]".into()],
-        guard_rules: vec!["block-rm (PreToolUse)".into()],
-    });
+    let mut app = test_app()
+        .with_permission_classifier(true)
+        .with_session_mode(SessionMode::Auto)
+        .with_mode_policy(ModePolicySummary {
+            hooks: vec!["PreToolUse [bash]".into(), "PermissionRequest [*]".into()],
+            guard_rules: vec!["block-rm (PreToolUse)".into()],
+        });
     assert_eq!(app.session_mode(), SessionMode::Auto);
 
     assert_eq!(

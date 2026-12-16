@@ -11,14 +11,39 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = indoc! {r#"
     - To block the action: {"ok": false, "reason": "concise explanation of what failed and how to fix it"}.
 "#};
 
+/// Default system prompt for `PermissionRequest` guard rules returning a three-way decision.
+pub const DEFAULT_PERMISSION_SYSTEM_PROMPT: &str = indoc! {r#"
+    You are a strict permission classifier for an AI coding agent.
+    Evaluate whether the requested tool call is safe to execute without user confirmation and respond with ONLY a single JSON object (no surrounding prose):
+    - To allow automatically: {"decision": "allow", "reason": "short justification"}
+    - To require user confirmation: {"decision": "ask", "reason": "what the user should review"}
+    - To deny outright: {"decision": "deny", "reason": "why the action is unsafe or forbidden"}
+
+    Prefer "allow" for routine local development edits, builds, tests, and work scoped inside the project workspace.
+    Prefer "ask" for actions with external, irreversible, or ambiguous impact (publishing, pushing, deleting broad paths, installing system packages, or modifying files outside the workspace).
+    Prefer "deny" for clearly destructive, data-leaking, or dangerous operations.
+    When uncertain, return "ask".
+"#};
+
+/// Default prompt template used by the `[auto_classifier]` preset.
+pub const DEFAULT_AUTO_CLASSIFIER_PROMPT: &str = indoc! {"
+    Classify whether this mutating tool call should be allowed, asked, or denied in Auto mode:
+    cwd: {{cwd}}
+    trusted: {{trusted}}
+    tool_name: {{tool_name}}
+    tool_input: {{tool_input}}
+"};
+
 const SUPPORTED_FIELDS: &[&str] = &[
     "event",
     "cwd",
     "trusted",
     "session_id",
+    "session_mode",
     "prompt",
     "tool_name",
     "tool_input",
+    "tool_read_only",
     "tool_output",
     "tool_is_error",
     "reason",
@@ -90,7 +115,7 @@ mod tests {
     use std::path::PathBuf;
 
     use indoc::indoc;
-    use ox_protocol::plugin::{HookEvent, HookInput, HookUsage, PromptWaitKind};
+    use ox_protocol::plugin::{HookEvent, HookInput, HookUsage, PromptWaitKind, SessionMode};
     use serde_json::json;
 
     use super::{SUPPORTED_FIELDS, render_template};
@@ -154,9 +179,11 @@ mod tests {
             cwd: PathBuf::from("/home/u/src/app"),
             trusted: Some(true),
             session_id: Some("session-1".to_owned()),
+            session_mode: Some(SessionMode::Auto),
             prompt: Some("run tests".to_owned()),
             tool_name: Some("bash".to_owned()),
             tool_input: Some(json!({ "command": "cargo test" })),
+            tool_read_only: Some(false),
             tool_output: Some("ok".to_owned()),
             tool_is_error: Some(false),
             reason: Some("policy".to_owned()),

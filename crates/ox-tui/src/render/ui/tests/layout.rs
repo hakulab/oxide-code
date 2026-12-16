@@ -154,7 +154,9 @@ fn render_aligns_main_surfaces_on_col_0_and_cached_statusline() {
 
     let rule_rows: Vec<&&str> = rows
         .iter()
-        .filter(|r| r.chars().all(|c| c == '─') && r.chars().count() == 80)
+        .filter(|r| {
+            r.trim_end_matches("[MANUAL]").chars().all(|c| c == '─') && r.chars().count() == 80
+        })
         .collect();
     assert_eq!(rule_rows.len(), 2, "full-width top/bottom rules");
 
@@ -415,7 +417,9 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
     let activity_y = find_row(&thinking_screen, "⣾ Thinking... (4s)");
     let input_top_rule_y = rows
         .iter()
-        .position(|r| r.chars().all(|c| c == '─') && r.chars().count() == 80)
+        .position(|r| {
+            r.trim_end_matches("[MANUAL]").chars().all(|c| c == '─') && r.chars().count() == 80
+        })
         .expect("input top border row");
     assert_eq!(activity_y + 1, input_top_rule_y);
     assert_eq!(rows[activity_y].chars().position(|c| c == '⣾'), Some(0));

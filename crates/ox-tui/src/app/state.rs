@@ -209,6 +209,8 @@ pub(super) struct SessionMeta {
     pub(super) plugins: Vec<Arc<PluginClient>>,
     pub(super) skills: Option<Arc<SkillRegistry>>,
     pub(super) session_mode: SessionMode,
+    pub(super) has_permission_classifier: bool,
+    pub(super) user_selected_session_mode: bool,
     pub(super) mode_policy: ModePolicySummary,
 }
 
@@ -228,6 +230,8 @@ impl SessionMeta {
             plugins: Vec::new(),
             skills: None,
             session_mode: SessionMode::default(),
+            has_permission_classifier: false,
+            user_selected_session_mode: false,
             mode_policy: ModePolicySummary::default(),
         }
     }

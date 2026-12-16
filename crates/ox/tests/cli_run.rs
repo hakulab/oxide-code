@@ -22,7 +22,13 @@ use crate::common::{
 #[tokio::test]
 async fn run_text_and_tool_roundtrip() {
     ensure_tools_plugin_built();
-    let harness = CliHarness::new().await;
+    let harness = CliHarness::with_extra_toml(indoc! {r#"
+        [[hooks]]
+        event = "PermissionRequest"
+        matchers = ["write"]
+        command = ["sh", "-c", "printf '{\"hookSpecificOutput\":{\"permissionDecision\":\"allow\"}}\n'"]
+    "#})
+    .await;
 
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_clone = Arc::clone(&calls);

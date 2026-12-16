@@ -107,8 +107,9 @@ async fn nested_subagent_cannot_widen_allowed_tools() {
     );
     base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
 
-    let root_spawner =
-        AgentSpawner::new(wire.clone(), Arc::new(base_tools), TEST_MODEL).with_max_depth(3);
+    let root_spawner = AgentSpawner::new(wire.clone(), Arc::new(base_tools), TEST_MODEL)
+        .with_max_depth(3)
+        .with_session_mode_handle(Arc::new(RwLock::new(SessionMode::Yolo)));
 
     let mut spec = SpawnSpec::new("child task", dir.path());
     spec.allowed_tools = Some(vec![
@@ -550,8 +551,9 @@ async fn read_only_subagent_keeps_only_read_only_tools_and_fails_closed() {
     );
     base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
 
-    let root_spawner =
-        AgentSpawner::new(wire.clone(), Arc::new(base_tools), TEST_MODEL).with_max_depth(3);
+    let root_spawner = AgentSpawner::new(wire.clone(), Arc::new(base_tools), TEST_MODEL)
+        .with_max_depth(3)
+        .with_session_mode_handle(Arc::new(RwLock::new(SessionMode::Yolo)));
 
     let mut spec = SpawnSpec::new("read-only child", dir.path());
     spec.read_only = true;
@@ -596,8 +598,9 @@ async fn nested_grandchild_from_restricted_subagent_cannot_regain_mutating_tools
     );
     base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
 
-    let root_spawner =
-        AgentSpawner::new(wire.clone(), Arc::new(base_tools), TEST_MODEL).with_max_depth(3);
+    let root_spawner = AgentSpawner::new(wire.clone(), Arc::new(base_tools), TEST_MODEL)
+        .with_max_depth(3)
+        .with_session_mode_handle(Arc::new(RwLock::new(SessionMode::Yolo)));
 
     let mut spec = SpawnSpec::new("restricted child", dir.path());
     spec.allowed_tools = Some(vec!["read".into(), INVOKE_SUBAGENT_TOOL_NAME.into()]);
@@ -1686,8 +1689,9 @@ async fn nested_background_subagent_enforces_max_depth() {
     );
     base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
 
-    let root_spawner =
-        AgentSpawner::new(wire.clone(), Arc::new(base_tools), TEST_MODEL).with_max_depth(1);
+    let root_spawner = AgentSpawner::new(wire.clone(), Arc::new(base_tools), TEST_MODEL)
+        .with_max_depth(1)
+        .with_session_mode_handle(Arc::new(RwLock::new(SessionMode::Yolo)));
     let team = Arc::new(TeamHandle::new(root_spawner.clone()));
     let tool = InvokeSubagentTool::with_team(root_spawner, Arc::clone(&team));
 
@@ -1995,19 +1999,19 @@ async fn setup_plugin_agent(
     let placeholder = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL);
     child_base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
 
-    let root_spawner =
-        AgentSpawner::new(wire.clone(), Arc::new(child_base_tools), TEST_MODEL).with_max_depth(3);
+    let mode_handle = Arc::new(RwLock::new(SessionMode::Yolo));
+    let root_spawner = AgentSpawner::new(wire.clone(), Arc::new(child_base_tools), TEST_MODEL)
+        .with_max_depth(3)
+        .with_session_mode_handle(Arc::clone(&mode_handle));
 
     let mut root_tools = ToolRegistry::new();
     register_plugin_tools(&mut root_tools, &client);
     root_tools.register(Arc::new(InvokeSubagentTool::new(root_spawner)));
 
-    let agent = Agent::new(
-        wire,
-        Arc::new(root_tools),
-        ToolContext::new(cwd),
-        AgentConfig::new(TEST_MODEL),
-    );
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.session_mode = SessionMode::Yolo;
+    let agent = Agent::new(wire, Arc::new(root_tools), ToolContext::new(cwd), cfg)
+        .with_session_mode_handle(mode_handle);
     (agent, recorded)
 }
 

@@ -98,7 +98,8 @@ Response:
       "dynamic_commands": true,
       "dynamic_prompt_sections": false,
       "background_tasks": false,
-      "service_restart": false
+      "service_restart": false,
+      "permission_classifier": false
     },
     "tools": [
       {
@@ -184,7 +185,7 @@ During `initialize`, the host resolves a shared protocol version from the plugin
 2. Otherwise, if `supported_protocol_versions` is non-empty, the host selects the highest version present in both lists and rejects startup if the sets are disjoint.
 3. Otherwise, the manifest is treated as a legacy v1 plugin (`[1]`) and accepted whenever the host supports v1.
 
-On version mismatch, `ox-core` terminates the child process and returns `PluginError::IncompatibleProtocol`. Optional plugin capabilities (`capabilities.cancellation`, `capabilities.dynamic_commands`, `capabilities.dynamic_prompt_sections`, `capabilities.background_tasks`, and `capabilities.service_restart`) default to `false` when omitted.
+On version mismatch, `ox-core` terminates the child process and returns `PluginError::IncompatibleProtocol`. Optional plugin capabilities (`capabilities.cancellation`, `capabilities.dynamic_commands`, `capabilities.dynamic_prompt_sections`, `capabilities.background_tasks`, `capabilities.service_restart`, and `capabilities.permission_classifier`) default to `false` when omitted. Setting `capabilities.permission_classifier` to `true` advertises that the plugin acts as a permission classifier and unlocks `SessionMode::Auto`.
 
 ### `shutdown`
 

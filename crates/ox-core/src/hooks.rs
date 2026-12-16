@@ -208,6 +208,26 @@ impl HookRunner {
                 .any(|plugin| plugin.manifest().hooks.iter().any(|sub| sub.event == event))
     }
 
+    /// Returns `true` when any active plugin advertises `PluginCapabilities::permission_classifier`
+    /// or any command or active plugin hook subscribes to [`HookEvent::PermissionRequest`].
+    #[must_use]
+    pub fn has_permission_classifier(&self) -> bool {
+        self.hooks
+            .iter()
+            .any(|hook| hook.event == HookEvent::PermissionRequest)
+            || self.plugins.iter().any(|plugin| {
+                if plugin.is_unavailable() {
+                    return false;
+                }
+                let manifest = plugin.manifest();
+                manifest.capabilities.permission_classifier
+                    || manifest
+                        .hooks
+                        .iter()
+                        .any(|sub| sub.event == HookEvent::PermissionRequest)
+            })
+    }
+
     /// Runs all hooks matching `input` in order (command hooks first, then plugin hooks).
     ///
     /// Short-circuits on the first [`HookOutcome::Block`]. Failing hooks with

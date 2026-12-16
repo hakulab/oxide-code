@@ -79,6 +79,7 @@ async fn lifecycle_hooks_fire_and_inject_context() {
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .tools(stub_file_tools_registry())
         .system("base-system")
+        .session_mode(super::super::SessionMode::Yolo)
         .build()
         .with_hooks(hooks);
 
@@ -146,6 +147,7 @@ async fn pre_tool_use_updates_input_and_post_tool_use_fires() {
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
         .tools(stub_file_tools_registry())
+        .session_mode(super::super::SessionMode::Yolo)
         .build()
         .with_hooks(hooks);
 
@@ -199,6 +201,7 @@ async fn post_tool_use_receives_last_assistant_message_from_same_turn() {
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
         .tools(stub_file_tools_registry())
+        .session_mode(super::super::SessionMode::Yolo)
         .build()
         .with_hooks(hooks);
 
@@ -255,6 +258,7 @@ async fn pre_tool_use_hook_blocks_tool_and_stop_hook_fires() {
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
         .tools(stub_file_tools_registry())
+        .session_mode(super::super::SessionMode::Yolo)
         .build()
         .with_hooks(hooks);
 
@@ -907,6 +911,7 @@ async fn agent_emits_turn_end_and_post_tool_use_telemetry_for_completed_and_fail
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(CountingWriteTool(Arc::new(AtomicUsize::new(0)))));
     let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.session_mode = super::super::SessionMode::Yolo;
     cfg.provider = Some(TEST_PROVIDER.to_owned());
     cfg.pricing = Some(ModelPricing {
         input: 2.0,
@@ -1132,9 +1137,9 @@ async fn plan_mode_filters_tools_injects_guidance_and_gates_exit_plan_mode_on_us
     assert_eq!(approval_calls.load(Ordering::SeqCst), 2);
     assert!(events.iter().any(|ev| matches!(
         ev,
-        AgentEvent::SessionModeChanged(super::super::SessionMode::Auto)
+        AgentEvent::SessionModeChanged(super::super::SessionMode::Manual)
     )));
-    assert_eq!(agent.session_mode(), super::super::SessionMode::Auto);
+    assert_eq!(agent.session_mode(), super::super::SessionMode::Manual);
 
     let turn3_tools: Vec<&str> = requests[2].tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(turn3_tools, vec!["read", "write"]);

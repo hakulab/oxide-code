@@ -1246,3 +1246,42 @@ async fn permission_plugin(
             .expect("connect permission plugin"),
     )
 }
+
+#[tokio::test]
+async fn has_permission_classifier_detects_capability_and_permission_hooks() {
+    assert!(!HookRunner::default().has_permission_classifier());
+
+    let pre_tool_runner = HookRunner::new(vec![sh_hook(HookEvent::PreToolUse, Some("bash"), ":")]);
+    assert!(!pre_tool_runner.has_permission_classifier());
+
+    let perm_cmd_runner = HookRunner::new(vec![sh_hook(
+        HookEvent::PermissionRequest,
+        Some("bash"),
+        ":",
+    )]);
+    assert!(perm_cmd_runner.has_permission_classifier());
+
+    let perm_sub_plugin = permission_plugin(
+        "rule-classifier",
+        HookErrorPolicy::Allow,
+        ScriptedReply::Result(json!({})),
+    )
+    .await;
+    let sub_runner = HookRunner::default().with_plugins(vec![Arc::clone(&perm_sub_plugin)]);
+    assert!(sub_runner.has_permission_classifier());
+    perm_sub_plugin.mark_unavailable_for_test("plugin crashed");
+    assert!(!sub_runner.has_permission_classifier());
+
+    let mut cap_manifest = test_manifest("cap-classifier");
+    cap_manifest.capabilities.permission_classifier = true;
+    let cap_plugin = Arc::new(
+        ScriptedPlugin::new(cap_manifest)
+            .connect()
+            .await
+            .expect("connect capability classifier plugin"),
+    );
+    let cap_runner = HookRunner::default().with_plugins(vec![Arc::clone(&cap_plugin)]);
+    assert!(cap_runner.has_permission_classifier());
+    cap_plugin.mark_unavailable_for_test("plugin crashed");
+    assert!(!cap_runner.has_permission_classifier());
+}
