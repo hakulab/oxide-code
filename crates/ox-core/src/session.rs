@@ -445,6 +445,29 @@ impl SessionStore {
         })
     }
 
+    /// Appends newly produced messages from a turn into `session_id`.
+    ///
+    /// When `compacted` is `true`, skips the currently active persisted prefix (the recorded
+    /// compaction summary and any retained prior messages) instead of `persisted_prefix_len` so
+    /// post-compaction messages are neither dropped nor duplicated.
+    pub fn append_turn_messages(
+        &self,
+        session_id: &str,
+        messages: &[Message],
+        persisted_prefix_len: usize,
+        compacted: bool,
+    ) -> Result<(), SessionError> {
+        let skip = if compacted {
+            self.load_active_messages(session_id)?.len()
+        } else {
+            persisted_prefix_len
+        };
+        for message in messages.iter().skip(skip) {
+            self.append_message(session_id, message)?;
+        }
+        Ok(())
+    }
+
     /// Fetches raw bytes for a content-addressed blob by its lowercase hex SHA-256 digest.
     pub fn get_blob(&self, sha256: &str) -> Result<Option<Vec<u8>>, SessionError> {
         self.conn

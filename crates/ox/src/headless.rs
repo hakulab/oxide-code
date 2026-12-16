@@ -18,9 +18,7 @@ use tokio::sync::mpsc;
 
 use crate::RunArgs;
 use crate::runtime::resolve_default_config_path;
-use crate::sessions::{
-    SessionContext, SessionMode, open_optional_session_store, persist_new_messages, prepare_session,
-};
+use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
 use crate::workspace::{
     AssembleAgentInputs, PluginChannels, WorkspaceRuntime, discover_skills, shutdown_plugins,
     start_peer_session_handle,
@@ -31,7 +29,8 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
         WorkspaceRuntime::resolve(&args.workspace, resolve_default_config_path(), false, false)
             .await?;
     let session_mode = args.session.to_mode();
-    let store = open_optional_session_store(session_mode.as_ref(), args.session.session_db)?;
+    let store =
+        open_optional_session_store(session_mode.as_ref(), args.session.storage.session_db)?;
     let attachments = args
         .attach
         .iter()
@@ -246,18 +245,9 @@ fn persist_run_messages(
     let guard = store
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let skip = if compacted {
-        guard
-            .load_active_messages(session_id)
-            .with_context(|| format!("failed to load active messages for session {session_id}"))?
-            .len()
-    } else {
-        prior_count
-    };
-    if let Some(new_messages) = final_messages.get(skip..) {
-        persist_new_messages(&guard, session_id, new_messages)?;
-    }
-    Ok(())
+    guard
+        .append_turn_messages(session_id, final_messages, prior_count, compacted)
+        .with_context(|| format!("failed to persist messages to session {session_id}"))
 }
 
 async fn render_agent_stream(

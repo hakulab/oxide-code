@@ -756,20 +756,9 @@ impl AgentSpawner {
             return Ok(());
         };
         let store = crate::lock_unpoisoned(store);
-        let skip = if compacted {
-            store
-                .load_active_messages(session_id)
-                .map_err(|err| SpawnError::SessionError(err.to_string()))?
-                .len()
-        } else {
-            prefix_len
-        };
-        for message in messages.iter().skip(skip) {
-            store
-                .append_message(session_id, message)
-                .map_err(|err| SpawnError::SessionError(err.to_string()))?;
-        }
-        Ok(())
+        store
+            .append_turn_messages(session_id, messages, prefix_len, compacted)
+            .map_err(|err| SpawnError::SessionError(err.to_string()))
     }
 
     pub(super) async fn run_subagent_stop_hook(

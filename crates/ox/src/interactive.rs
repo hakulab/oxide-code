@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
-use ox_acp::{AcpSession, AcpSessionRequest};
+use ox_acp::{AcpServerConfig, AcpSession, AcpSessionRequest};
 use ox_core::agent::{Agent, PermissionHandler, steering_channel};
 use ox_core::client::ReasoningEffort;
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
@@ -30,30 +30,40 @@ use crate::runtime::{
     ModelRuntime, RawTuiConfig, resolve_default_config_path, resolve_reasoning_effort,
     resolve_workdir,
 };
-use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
+use crate::sessions::{
+    SessionContext, SessionMode, open_optional_session_store, open_shared_session_store,
+    prepare_session,
+};
 use crate::workspace::{
     AssembleAgentInputs, BuildAgentInputs, PluginApplyInputs, PluginChannels, PreparedSinglePlugin,
     PreparedWorkspacePlugins, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins,
     WorkspaceRuntime, build_tool_registry, collect_plugin_prompt_sections, discover_skills,
     resolve_workspace_trust, shutdown_plugins, start_peer_session_handle,
 };
-use crate::{ChatArgs, WorkspaceArgs};
+use crate::{AcpArgs, ChatArgs};
 
-pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
-    let ws = WorkspaceRuntime::resolve(&acp, resolve_default_config_path(), false, true).await?;
+pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
+    let ws = WorkspaceRuntime::resolve(&acp.workspace, resolve_default_config_path(), false, true)
+        .await?;
+    let session_store = open_shared_session_store(!acp.session.no_session, acp.session.session_db)?;
     let plugins = ws.start_plugins(PluginChannels::default()).await?;
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
     let clients = plugins.clients.clone();
+    let mut server_config = AcpServerConfig::new(attachment_max_bytes);
+    if let Some(store) = &session_store {
+        server_config = server_config.with_session_store(Arc::clone(store));
+    }
     let factory = Arc::new(AcpSessionFactory {
         ws,
         plugins,
-        explicit_system: acp.provider.system,
-        cli_reasoning_effort: acp.provider.reasoning_effort,
-        max_turns: acp.max_turns,
-        trust_flag: acp.trust,
+        session_store,
+        explicit_system: acp.workspace.provider.system,
+        cli_reasoning_effort: acp.workspace.provider.reasoning_effort,
+        max_turns: acp.workspace.max_turns,
+        trust_flag: acp.workspace.trust,
     });
 
-    let result = ox_acp::run_stdio(attachment_max_bytes, move |req| {
+    let result = ox_acp::run_stdio(server_config, move |req| {
         let factory = Arc::clone(&factory);
         async move { factory.create_session(req).await }
     })
@@ -66,6 +76,7 @@ pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
 struct AcpSessionFactory {
     ws: WorkspaceRuntime,
     plugins: WorkspacePlugins,
+    session_store: Option<Arc<Mutex<SessionStore>>>,
     explicit_system: Option<String>,
     cli_reasoning_effort: Option<ReasoningEffort>,
     max_turns: Option<usize>,
@@ -123,7 +134,7 @@ impl AcpSessionFactory {
                 permission_handler: Some(Arc::clone(&permission_handler)),
                 session_mode: Some(self.plugins.host_callback.session_mode_handle()),
                 mailbox: None,
-                session_store: None,
+                session_store: self.session_store.clone(),
                 team: None,
             },
         );
@@ -214,13 +225,13 @@ async fn build_chat_agent(
         config: chat.workspace.provider.config.clone(),
         cwd: Some(ws.workdir.clone()),
         trust: ws.trust == TrustDecision::Allowed,
-        session_db: chat.session.session_db.clone(),
+        session_db: chat.session.storage.session_db.clone(),
         stats_db: None,
         json: false,
     };
     let session_mode = chat.session.to_mode();
     let session_store =
-        open_optional_session_store(session_mode.as_ref(), chat.session.session_db)?;
+        open_optional_session_store(session_mode.as_ref(), chat.session.storage.session_db)?;
     let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel();
     let (lifecycle_tx, lifecycle_rx) = tokio::sync::mpsc::unbounded_channel();
     let (task_event_tx, task_event_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -998,6 +1009,7 @@ mod tests {
                     prompt_sections: Vec::new(),
                     attachment_resolver: None,
                 },
+                session_store: None,
                 explicit_system: Some("BASE_ACP_PROMPT".to_owned()),
                 cli_reasoning_effort: None,
                 max_turns: Some(DEFAULT_MAX_TURNS),
@@ -1058,6 +1070,7 @@ mod tests {
                 prompt_sections: Vec::new(),
                 attachment_resolver: None,
             },
+            session_store: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: Some(DEFAULT_MAX_TURNS),
@@ -1152,6 +1165,7 @@ mod tests {
                 prompt_sections: Vec::new(),
                 attachment_resolver: None,
             },
+            session_store: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: Some(DEFAULT_MAX_TURNS),
@@ -1183,6 +1197,78 @@ mod tests {
         client.finish().await;
     }
 
+    #[tokio::test]
+    async fn acp_session_factory_persists_sessions_loadable_by_chat_resume() {
+        let dir = TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("sessions.db");
+        let store = Arc::new(std::sync::Mutex::new(
+            SessionStore::open(&db_path).expect("open session store"),
+        ));
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn("hello from acp")]));
+        let wire_dyn = Arc::clone(&wire) as Arc<dyn Wire>;
+        let host_callback = Arc::new(WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&wire_dyn),
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        ));
+        let factory = AcpSessionFactory {
+            ws: WorkspaceRuntime {
+                workdir: dir.path().to_path_buf(),
+                trust: TrustDecision::Untrusted,
+                runtime: test_resolved_runtime(),
+                wire: wire_dyn,
+            },
+            plugins: WorkspacePlugins {
+                host_callback,
+                hook_runner: HookRunner::new(Vec::new()),
+                clients: Vec::new(),
+                prompt_sections: Vec::new(),
+                attachment_resolver: None,
+            },
+            session_store: Some(Arc::clone(&store)),
+            explicit_system: None,
+            cli_reasoning_effort: None,
+            max_turns: Some(DEFAULT_MAX_TURNS),
+            trust_flag: false,
+        };
+
+        let mut client = AcpTestClient::spawn(factory);
+        let session_id = client.new_session(1, dir.path()).await;
+        client.prompt(2, &session_id, "hi from acp").await;
+        client.finish().await;
+
+        let resume_mode = SessionArgs {
+            session: Some(session_id.clone()),
+            storage: crate::SessionStorageArgs {
+                session_db: Some(db_path),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .to_mode();
+        let (app, agent, _) = attach_chat_session(
+            App::new(TEST_MODEL),
+            AgentTestBuilder::new(dir.path()).build(),
+            Some(store),
+            resume_mode.as_ref(),
+            TEST_MODEL,
+            dir.path(),
+        )
+        .expect("chat should resume ACP-created session");
+
+        assert_eq!(app.session_id(), Some(session_id.as_str()));
+        assert_eq!(agent.session().map(|(_, id)| id), Some(session_id.as_str()));
+        assert_eq!(
+            app.messages(),
+            &[
+                Message::user("hi from acp"),
+                Message::assistant("hello from acp")
+            ]
+        );
+    }
+
     struct AllowAllPermissionHandler;
 
     #[async_trait::async_trait]
@@ -1206,8 +1292,12 @@ mod tests {
             let factory = Arc::new(factory);
             let (tx, server_rx) = tokio::io::duplex(16 * 1024);
             let (server_tx, client_rx) = tokio::io::duplex(16 * 1024);
+            let mut config = ox_acp::AcpServerConfig::new(1024);
+            if let Some(store) = &factory.session_store {
+                config = config.with_session_store(Arc::clone(store));
+            }
             let server = tokio::spawn(async move {
-                ox_acp::serve_stdio(server_rx, server_tx, 1024, move |req| {
+                ox_acp::serve_stdio(server_rx, server_tx, config, move |req| {
                     let factory = Arc::clone(&factory);
                     async move { factory.create_session(req).await }
                 })
@@ -1548,7 +1638,10 @@ mod tests {
                 },
                 session: SessionArgs {
                     session: Some("missing-session".to_owned()),
-                    session_db: Some(db_path),
+                    storage: crate::SessionStorageArgs {
+                        session_db: Some(db_path),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
             },
@@ -1667,7 +1760,10 @@ mod tests {
         ));
         let resume_mode = SessionArgs {
             session: Some("session-42".to_owned()),
-            session_db: Some(db_path),
+            storage: crate::SessionStorageArgs {
+                session_db: Some(db_path),
+                ..Default::default()
+            },
             ..Default::default()
         }
         .to_mode();
@@ -1853,7 +1949,10 @@ mod tests {
 
     fn ephemeral_session_args() -> SessionArgs {
         SessionArgs {
-            no_session: true,
+            storage: crate::SessionStorageArgs {
+                no_session: true,
+                ..Default::default()
+            },
             ..Default::default()
         }
     }

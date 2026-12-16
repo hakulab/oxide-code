@@ -9,13 +9,14 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use futures_util::stream;
 use insta::assert_json_snapshot;
-use ox_acp::{AcpSession, AcpSessionRequest, serve_stdio};
+use ox_acp::{AcpServerConfig, AcpSession, AcpSessionRequest, serve_stdio};
 use ox_core::agent::{Agent, AgentConfig};
 use ox_core::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire};
 use ox_core::config::{AttachmentsConfig, CompactionConfig};
 use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
-use ox_core::message::{AttachmentSource, ContentBlock, Role};
+use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
 use ox_core::plugin::{PluginManager, PluginManifest};
+use ox_core::session::SessionStore;
 use ox_core::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, error_turn,
     events_turn, text_turn, tool_call_turn,
@@ -1129,7 +1130,7 @@ async fn cancel_drains_session_end_hook_and_closed_stdout_exits_cleanly() -> Res
         serve_stdio(
             server_rx,
             server_tx,
-            AttachmentsConfig::default().max_bytes,
+            AcpServerConfig::new(AttachmentsConfig::default().max_bytes),
             move |_| {
                 let cwd = cwd.clone();
                 async move {
@@ -1375,6 +1376,373 @@ fn redact_session_id(mut value: Value, session_id: &str) -> Value {
     value
 }
 
+#[tokio::test]
+async fn ephemeral_server_rejects_session_load_with_method_not_found() -> Result<()> {
+    let dir = TempDir::new()?;
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("unused")]));
+    let mut harness = TestHarness::spawn_with_wire(wire, dir.path().to_path_buf());
+
+    harness.send_rpc(1, "initialize", None).await?;
+    let init = harness.read().await?;
+    assert_eq!(init["result"]["agentCapabilities"]["loadSession"], false);
+
+    harness
+        .send_rpc(
+            2,
+            "session/load",
+            Some(json!({ "sessionId": "session-1", "cwd": dir.path() })),
+        )
+        .await?;
+    let err = harness.read().await?;
+    assert_eq!(err["id"], 2);
+    assert_eq!(err["error"]["code"], METHOD_NOT_FOUND);
+
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn persistent_server_persists_turns_replays_on_session_load_and_continues() -> Result<()> {
+    let dir = TempDir::new()?;
+    let file = dir.path().join("note.txt");
+    std::fs::write(&file, "hello from disk\n")?;
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+
+    let wire1 = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "read", json!({ "path": "note.txt" })),
+        events_turn([
+            ResponseEvent::ReasoningDelta {
+                text: "checked file".to_owned(),
+                signature: None,
+            },
+            ResponseEvent::TextDelta("first answer".to_owned()),
+            ResponseEvent::Done(StopReason::EndTurn),
+        ]),
+    ]));
+    let mut harness1 = TestHarness::spawn_with_store(
+        Arc::clone(&store),
+        Arc::clone(&wire1) as Arc<dyn Wire>,
+        dir.path().to_path_buf(),
+    );
+
+    harness1.send_rpc(1, "initialize", None).await?;
+    let init = harness1.read().await?;
+    assert_eq!(init["result"]["agentCapabilities"]["loadSession"], true);
+
+    let session_id = harness1.new_session(2).await?;
+    let prompt_blocks = json!([
+        { "type": "text", "text": "read note.txt" },
+        { "type": "image", "data": "aW1n", "mimeType": "image/png" },
+        { "type": "audio", "data": "YXVk", "mimeType": "audio/wav" },
+        {
+            "type": "resource",
+            "resource": { "uri": "file:///doc.pdf", "mimeType": "application/pdf", "blob": "cGRm" }
+        },
+    ]);
+    harness1.send_prompt(3, &session_id, prompt_blocks).await?;
+
+    // Drain tool_call, tool_call_update, agent_thought_chunk, agent_message_chunk, prompt response.
+    for _ in 0..4 {
+        assert_eq!(harness1.read().await?["method"], "session/update");
+    }
+    let done1 = harness1.read().await?;
+    assert_eq!(done1["id"], 3);
+    assert_eq!(done1["result"]["stopReason"], "end_turn");
+    harness1.finish().await?;
+
+    // Verify the session is visible to other frontends (TUI `/resume` and `ox sessions`).
+    {
+        let guard = store.lock().expect("lock store");
+        let sessions = guard.list_sessions()?;
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, session_id);
+        assert_eq!(sessions[0].model, TEST_MODEL);
+        assert_eq!(sessions[0].working_dir, dir.path().display().to_string());
+        assert_eq!(guard.load_hydrated_active_messages(&session_id)?.len(), 4);
+    }
+
+    // Reconnect with a fresh Server sharing the same SessionStore and call session/load.
+    let wire2 = Arc::new(ScriptedWire::from_turns([text_turn("second answer")]));
+    let mut harness2 = TestHarness::spawn_with_store(
+        Arc::clone(&store),
+        Arc::clone(&wire2) as Arc<dyn Wire>,
+        dir.path().to_path_buf(),
+    );
+
+    harness2
+        .send_rpc(1, "session/load", Some(json!({ "sessionId": "missing" })))
+        .await?;
+    assert_eq!(harness2.read().await?["error"]["code"], INVALID_PARAMS);
+
+    let load_params = json!({ "sessionId": session_id, "cwd": dir.path(), "mcpServers": [] });
+    harness2
+        .send_rpc(2, "session/load", Some(load_params))
+        .await?;
+
+    let mut replayed = Vec::new();
+    loop {
+        let frame = harness2.read().await?;
+        if frame.get("id").is_some() {
+            assert_eq!(frame["id"], 2);
+            assert_eq!(frame["result"], json!({}));
+            break;
+        }
+        replayed.push(redact_session_id(frame, &session_id));
+    }
+    assert_replayed_turn_frames(&replayed);
+
+    // Continuing the loaded session forwards the full prior history and persists the new turn.
+    harness2
+        .send_prompt(3, &session_id, json!("follow up"))
+        .await?;
+    assert_eq!(
+        harness2.read().await?["params"]["update"]["content"]["text"],
+        "second answer"
+    );
+    let done2 = harness2.read().await?;
+    assert_eq!(done2["id"], 3);
+    assert_eq!(done2["result"]["stopReason"], "end_turn");
+
+    let recorded = wire2.recorded_requests();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].messages.len(), 5);
+    assert_eq!(recorded[0].messages[4], Message::user("follow up"));
+    assert_eq!(
+        store
+            .lock()
+            .expect("lock store")
+            .load_hydrated_active_messages(&session_id)?
+            .len(),
+        6
+    );
+
+    harness2.finish().await
+}
+
+fn assert_replayed_turn_frames(replayed: &[Value]) {
+    assert_eq!(replayed.len(), 8);
+    assert_eq!(
+        replayed[0]["params"]["update"]["sessionUpdate"],
+        "user_message_chunk"
+    );
+    assert_eq!(
+        replayed[0]["params"]["update"]["content"]["text"],
+        "read note.txt"
+    );
+    assert_eq!(replayed[1]["params"]["update"]["content"]["type"], "image");
+    assert_eq!(replayed[2]["params"]["update"]["content"]["type"], "audio");
+    assert_eq!(
+        replayed[3]["params"]["update"]["content"]["type"],
+        "resource"
+    );
+    assert_eq!(
+        replayed[4]["params"]["update"]["sessionUpdate"],
+        "tool_call"
+    );
+    assert_eq!(replayed[4]["params"]["update"]["title"], "read: note.txt");
+    assert_eq!(
+        replayed[5]["params"]["update"]["sessionUpdate"],
+        "tool_call_update"
+    );
+    assert_eq!(replayed[5]["params"]["update"]["status"], "completed");
+    assert_eq!(replayed[5]["params"]["update"]["title"], "read: note.txt");
+    assert_eq!(
+        replayed[6]["params"]["update"]["sessionUpdate"],
+        "agent_thought_chunk"
+    );
+    assert_eq!(
+        replayed[6]["params"]["update"]["content"]["text"],
+        "checked file"
+    );
+    assert_eq!(
+        replayed[7]["params"]["update"]["sessionUpdate"],
+        "agent_message_chunk"
+    );
+    assert_eq!(
+        replayed[7]["params"]["update"]["content"]["text"],
+        "first answer"
+    );
+}
+
+#[tokio::test]
+async fn session_load_interoperates_with_preexisting_session_store_session() -> Result<()> {
+    let dir = TempDir::new()?;
+    let session_cwd = dir.path().join("tui-project");
+    std::fs::create_dir(&session_cwd)?;
+
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+    {
+        let guard = store.lock().expect("lock store");
+        guard.create_session(
+            "tui-session-1",
+            "Interactive session",
+            TEST_MODEL,
+            &session_cwd.display().to_string(),
+        )?;
+        guard.append_message("tui-session-1", &Message::user("from tui"))?;
+        guard.append_message("tui-session-1", &Message::assistant("tui reply"))?;
+    }
+
+    let seen_dirs = Arc::new(Mutex::new(Vec::new()));
+    let seen_dirs_clone = Arc::clone(&seen_dirs);
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("acp continuation")]));
+    let wire_dyn = Arc::clone(&wire) as Arc<dyn Wire>;
+    let default_cwd = dir.path().to_path_buf();
+
+    let mut harness = TestHarness::spawn_with_config(
+        AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
+            .with_session_store(Arc::clone(&store)),
+        move |req| {
+            seen_dirs_clone
+                .lock()
+                .expect("lock dirs")
+                .push(req.cwd.clone());
+            Ok(AcpSession::new(make_agent(
+                Arc::clone(&wire_dyn),
+                req.cwd.unwrap_or_else(|| default_cwd.clone()),
+            )))
+        },
+    );
+
+    harness
+        .send_rpc(
+            1,
+            "session/load",
+            Some(json!({ "sessionId": "tui-session-1" })),
+        )
+        .await?;
+    let u1 = harness.read().await?;
+    assert_eq!(
+        u1["params"]["update"]["sessionUpdate"],
+        "user_message_chunk"
+    );
+    assert_eq!(u1["params"]["update"]["content"]["text"], "from tui");
+    let u2 = harness.read().await?;
+    assert_eq!(
+        u2["params"]["update"]["sessionUpdate"],
+        "agent_message_chunk"
+    );
+    assert_eq!(u2["params"]["update"]["content"]["text"], "tui reply");
+    let resp = harness.read().await?;
+    assert_eq!(resp["id"], 1);
+    assert_eq!(resp["result"], json!({}));
+
+    assert_eq!(
+        *seen_dirs.lock().expect("lock dirs"),
+        vec![Some(session_cwd)]
+    );
+
+    harness
+        .send_prompt(2, "tui-session-1", json!("next in acp"))
+        .await?;
+    _ = harness.read().await?;
+    let done = harness.read().await?;
+    assert_eq!(done["result"]["stopReason"], "end_turn");
+
+    let persisted = store
+        .lock()
+        .expect("lock store")
+        .load_hydrated_active_messages("tui-session-1")?;
+    assert_eq!(
+        persisted,
+        vec![
+            Message::user("from tui"),
+            Message::assistant("tui reply"),
+            Message::user("next in acp"),
+            Message::assistant("acp continuation"),
+        ]
+    );
+
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn session_cancel_persists_completed_turns_and_submitted_prompt_dropping_partial_stream()
+-> Result<()> {
+    let dir = TempDir::new()?;
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+
+    let (event_tx, event_rx) = tokio::sync::mpsc::channel(8);
+    let wire = Arc::new(TwoPhaseWire {
+        first_reply: Mutex::new(Some("completed reply".to_owned())),
+        second_rx: Mutex::new(Some(event_rx)),
+        third_reply: Mutex::new(Some("after cancel reply".to_owned())),
+    });
+    let mut harness =
+        TestHarness::spawn_with_store(Arc::clone(&store), wire, dir.path().to_path_buf());
+
+    let session_id = harness.new_session(1).await?;
+
+    // Turn 1 completes normally.
+    harness.send_prompt(2, &session_id, json!("turn 1")).await?;
+    _ = harness.read().await?;
+    let done1 = harness.read().await?;
+    assert_eq!(done1["result"]["stopReason"], "end_turn");
+
+    // Turn 2 streams partial text and is cancelled before completion.
+    harness
+        .send_prompt(3, &session_id, json!("turn 2 cancelled"))
+        .await?;
+    event_tx
+        .send(ResponseEvent::TextDelta("partial incomplete".to_owned()))
+        .await?;
+    let chunk = harness.read().await?;
+    assert_eq!(
+        chunk["params"]["update"]["content"]["text"],
+        "partial incomplete"
+    );
+
+    harness.send_cancel(4, &session_id).await?;
+    let cancel_resp = harness.read().await?;
+    assert_eq!(cancel_resp["id"], 4);
+    let prompt_resp = harness.read().await?;
+    assert_eq!(prompt_resp["id"], 3);
+    assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
+
+    // Persisted history matches TUI Esc: completed turn + submitted prompt, no partial assistant chunk.
+    let persisted = store
+        .lock()
+        .expect("lock store")
+        .load_hydrated_active_messages(&session_id)?;
+    assert_eq!(
+        persisted,
+        vec![
+            Message::user("turn 1"),
+            Message::assistant("completed reply"),
+            Message::user("turn 2 cancelled"),
+        ]
+    );
+
+    // Follow-up prompt after cancel appends cleanly without duplicating the prior user prompt.
+    harness
+        .send_prompt(5, &session_id, json!("turn 3 follow up"))
+        .await?;
+    let chunk3 = harness.read().await?;
+    assert_eq!(
+        chunk3["params"]["update"]["content"]["text"],
+        "after cancel reply"
+    );
+    let done3 = harness.read().await?;
+    assert_eq!(done3["id"], 5);
+    assert_eq!(done3["result"]["stopReason"], "end_turn");
+
+    let persisted_after = store
+        .lock()
+        .expect("lock store")
+        .load_hydrated_active_messages(&session_id)?;
+    assert_eq!(
+        persisted_after,
+        vec![
+            Message::user("turn 1"),
+            Message::assistant("completed reply"),
+            Message::user("turn 2 cancelled"),
+            Message::user("turn 3 follow up"),
+            Message::assistant("after cancel reply"),
+        ]
+    );
+
+    harness.finish().await
+}
+
 struct TestHarness {
     client_tx: Option<DuplexStream>,
     client_rx: BufReader<DuplexStream>,
@@ -1389,14 +1757,21 @@ impl TestHarness {
         Self::spawn_with_limit(AttachmentsConfig::default().max_bytes, factory)
     }
 
-    fn spawn_with_limit<F>(attachment_max_bytes: usize, mut factory: F) -> Self
+    fn spawn_with_limit<F>(attachment_max_bytes: usize, factory: F) -> Self
+    where
+        F: FnMut(AcpSessionRequest) -> Result<AcpSession> + Send + 'static,
+    {
+        Self::spawn_with_config(AcpServerConfig::new(attachment_max_bytes), factory)
+    }
+
+    fn spawn_with_config<F>(config: AcpServerConfig, mut factory: F) -> Self
     where
         F: FnMut(AcpSessionRequest) -> Result<AcpSession> + Send + 'static,
     {
         let (client_tx, server_rx) = duplex(16 * 1024);
         let (server_tx, client_rx) = duplex(16 * 1024);
         let server_task = tokio::spawn(async move {
-            serve_stdio(server_rx, server_tx, attachment_max_bytes, move |req| {
+            serve_stdio(server_rx, server_tx, config, move |req| {
                 let res = factory(req);
                 async move { res }
             })
@@ -1407,6 +1782,21 @@ impl TestHarness {
             client_rx: BufReader::new(client_rx),
             server_task,
         }
+    }
+
+    fn spawn_with_store(
+        store: Arc<Mutex<SessionStore>>,
+        wire: Arc<dyn Wire>,
+        default_cwd: PathBuf,
+    ) -> Self {
+        let config =
+            AcpServerConfig::new(AttachmentsConfig::default().max_bytes).with_session_store(store);
+        Self::spawn_with_config(config, move |req| {
+            Ok(AcpSession::new(make_agent(
+                Arc::clone(&wire),
+                req.cwd.unwrap_or_else(|| default_cwd.clone()),
+            )))
+        })
     }
 
     fn spawn_with_wire(wire: Arc<dyn Wire>, default_cwd: PathBuf) -> Self {
@@ -1432,11 +1822,16 @@ impl TestHarness {
         };
         let max_bytes = AttachmentsConfig::default().max_bytes;
         let server_task = tokio::spawn(async move {
-            serve_stdio(counting_rx, server_tx, max_bytes, move |req| {
-                let wire = Arc::clone(&wire);
-                let cwd = req.cwd.unwrap_or_else(|| default_cwd.clone());
-                async move { Ok(AcpSession::new(make_agent(wire, cwd))) }
-            })
+            serve_stdio(
+                counting_rx,
+                server_tx,
+                AcpServerConfig::new(max_bytes),
+                move |req| {
+                    let wire = Arc::clone(&wire);
+                    let cwd = req.cwd.unwrap_or_else(|| default_cwd.clone());
+                    async move { Ok(AcpSession::new(make_agent(wire, cwd))) }
+                },
+            )
             .await
         });
         (
@@ -1612,6 +2007,40 @@ impl Wire for ChannelWire {
             rx.recv().await.map(|ev| (Ok(ev), rx))
         });
         Ok(Box::pin(stream))
+    }
+}
+
+struct TwoPhaseWire {
+    first_reply: Mutex<Option<String>>,
+    second_rx: Mutex<Option<tokio::sync::mpsc::Receiver<ResponseEvent>>>,
+    third_reply: Mutex<Option<String>>,
+}
+
+#[async_trait]
+impl Wire for TwoPhaseWire {
+    async fn stream(&self, _req: Request) -> std::result::Result<EventStream, ClientError> {
+        if let Some(reply) = self.first_reply.lock().expect("lock first").take() {
+            return Ok(Box::pin(stream::iter(vec![
+                Ok(ResponseEvent::TextDelta(reply)),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ])));
+        }
+        if let Some(rx) = self.second_rx.lock().expect("lock second").take() {
+            let stream = stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|ev| (Ok(ev), rx))
+            });
+            return Ok(Box::pin(stream));
+        }
+        let reply = self
+            .third_reply
+            .lock()
+            .expect("lock third")
+            .take()
+            .expect("third turn");
+        Ok(Box::pin(stream::iter(vec![
+            Ok(ResponseEvent::TextDelta(reply)),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ])))
     }
 }
 

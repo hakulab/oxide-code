@@ -398,18 +398,28 @@ impl Agent {
         store: Arc<Mutex<SessionStore>>,
         session_id: impl Into<String>,
     ) -> Self {
+        self.set_session(store, session_id);
+        self
+    }
+
+    /// Attaches or replaces the persistent [`SessionStore`] and active session identifier.
+    pub fn set_session(&mut self, store: Arc<Mutex<SessionStore>>, session_id: impl Into<String>) {
         let id = session_id.into();
         self.runtime.tool_ctx.session_id = Some(id.clone());
         if let Some(shared) = &self.runtime.shared_session_id {
             *shared.write().unwrap_or_else(PoisonError::into_inner) = Some(id.clone());
         }
         self.runtime.session = Some((store, id));
-        self
     }
 
     /// Returns the active [`AgentConfig`] for this agent.
     pub const fn config(&self) -> &AgentConfig {
         &self.config
+    }
+
+    /// Returns the working directory bound to this agent's tool context.
+    pub fn workdir(&self) -> &std::path::Path {
+        &self.runtime.tool_ctx.cwd
     }
 
     /// Returns the [`ToolRegistry`] attached to this agent.

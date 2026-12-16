@@ -55,7 +55,7 @@ Launches the interactive terminal UI. Running `ox` with no subcommand is equival
 
 ### `ox acp`
 
-Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts [Provider][provider-flags] and [Workspace][workspace-flags] flags. See the [ACP] reference for supported methods and streaming notifications.
+Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts [Provider][provider-flags] and [Workspace][workspace-flags] flags, plus `--no-session` and `--session-db <path>` from [Session][session-flags] flags. See the [ACP] reference for supported methods and streaming notifications.
 
 ### `ox run`
 
@@ -120,7 +120,7 @@ ox plugin test <target> [--config <path>] [--timeout-ms <ms>] [--plugin-config <
 
 ## Session Database Path
 
-By default, `ox chat`, `ox run`, and `ox sessions` resolve the SQLite database path in this order:
+By default, `ox acp`, `ox chat`, `ox run`, and `ox sessions` resolve the SQLite database path in this order:
 
 1. `--session-db <path>`
 2. `$XDG_DATA_HOME/ox/sessions.db`
