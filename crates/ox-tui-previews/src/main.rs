@@ -1,10 +1,10 @@
-//! Deterministic intermediate SVG exporter for all `ox-tui` static WebP previews and hero demo.
+//! Deterministic intermediate SVG exporter for all `ox-tui` static and animated WebP previews.
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ox_tui_previews::{demo_frames, preview_scenes};
+use ox_tui_previews::{animated, preview_scenes};
 
 fn main() {
     let out_dir = env::var_os("OX_PREVIEW_TMP_DIR")
@@ -18,7 +18,8 @@ fn main() {
 
 fn export_previews_to(out_dir: &Path) {
     let static_dir = out_dir.join("previews/svg");
-    let demo_dir = out_dir.join("demo/frames");
+    let animated_dir = out_dir.join("animated");
+    let animated_svg_dir = animated_dir.join("svg");
 
     if static_dir.exists() {
         fs::remove_dir_all(&static_dir).expect("old static SVG directory must be removable");
@@ -43,24 +44,37 @@ fn export_previews_to(out_dir: &Path) {
         static_manifest.lines().count()
     );
 
-    if demo_dir.exists() {
-        fs::remove_dir_all(&demo_dir).expect("old demo frame directory must be removable");
+    if animated_dir.exists() {
+        fs::remove_dir_all(&animated_dir).expect("old animated SVG directory must be removable");
     }
-    fs::create_dir_all(&demo_dir).expect("demo frame directory must be creatable");
+    fs::create_dir_all(&animated_svg_dir).expect("animated SVG directory must be creatable");
 
-    let demo = demo_frames::render_demo_frames();
-    for (filename, svg) in &demo.frames {
-        fs::write(demo_dir.join(filename), svg).expect("demo frame SVG must be writable");
+    let animated_previews = animated::render_animated_previews();
+    let mut total_frames = 0usize;
+    for preview in &animated_previews.previews {
+        let preview_dir = animated_svg_dir.join(&preview.rel_stem);
+        fs::create_dir_all(&preview_dir).expect("animated preview frame dir must be creatable");
+        for (filename, svg) in &preview.frames {
+            fs::write(preview_dir.join(filename), svg)
+                .expect("animated preview frame SVG must be writable");
+        }
+        fs::write(preview_dir.join("manifest.txt"), &preview.manifest)
+            .expect("animated preview manifest.txt must be writable");
+        total_frames += preview.frames.len();
     }
-    fs::write(demo_dir.join("manifest.txt"), &demo.manifest)
-        .expect("manifest.txt must be writable");
-    let demo_sha = demo.sha256();
-    fs::write(out_dir.join("ox-demo.sha256"), &demo_sha).expect("ox-demo.sha256 must be writable");
+    fs::write(
+        animated_dir.join("index.txt"),
+        animated_previews.index_manifest(),
+    )
+    .expect("animated index.txt must be writable");
+    let animated_manifest = animated_previews.sha256_manifest();
+    fs::write(out_dir.join("animated-previews.sha256"), &animated_manifest)
+        .expect("animated-previews.sha256 must be writable");
     println!(
-        "Wrote {} demo SVG frames to {} (sha256: {})",
-        demo.frames.len(),
-        demo_dir.display(),
-        demo_sha.trim()
+        "Wrote {} animated previews ({total_frames} SVG frames) to {} ({} checksums)",
+        animated_previews.previews.len(),
+        animated_svg_dir.display(),
+        animated_manifest.lines().count()
     );
 }
 
@@ -72,18 +86,21 @@ mod tests {
     fn export_previews_writes_svg_files_and_manifests() {
         let dir = tempfile::tempdir().expect("tempdir must be creatable");
         let stale_static = dir.path().join("previews/svg/stale.svg");
-        let stale_demo = dir.path().join("demo/frames/stale.svg");
+        let stale_animated = dir.path().join("animated/svg/stale/frame_001.svg");
         fs::create_dir_all(stale_static.parent().expect("stale static parent"))
             .expect("stale static dir must be creatable");
-        fs::create_dir_all(stale_demo.parent().expect("stale demo parent"))
-            .expect("stale demo dir must be creatable");
+        fs::create_dir_all(stale_animated.parent().expect("stale animated parent"))
+            .expect("stale animated dir must be creatable");
         fs::write(&stale_static, "stale").expect("stale static file must be writable");
-        fs::write(&stale_demo, "stale").expect("stale demo file must be writable");
+        fs::write(&stale_animated, "stale").expect("stale animated file must be writable");
 
         export_previews_to(dir.path());
 
         assert!(!stale_static.exists(), "stale static SVG must be cleared");
-        assert!(!stale_demo.exists(), "stale demo SVG must be cleared");
+        assert!(
+            !stale_animated.exists(),
+            "stale animated SVG must be cleared"
+        );
 
         let previews_sha = fs::read_to_string(dir.path().join("previews.sha256"))
             .expect("previews.sha256 must exist");
@@ -99,22 +116,43 @@ mod tests {
             );
         }
 
-        let demo_manifest = fs::read_to_string(dir.path().join("demo/frames/manifest.txt"))
-            .expect("demo manifest.txt must exist");
-        assert_ne!(demo_manifest, "");
-        for line in demo_manifest.lines() {
-            let filename = line
-                .split_whitespace()
+        let animated_index = fs::read_to_string(dir.path().join("animated/index.txt"))
+            .expect("animated index.txt must exist");
+        assert_ne!(animated_index, "");
+        for line in animated_index.lines() {
+            let mut parts = line.split_whitespace();
+            let rel_stem = parts
                 .next()
-                .expect("demo manifest line must contain frame filename");
-            assert!(
-                dir.path().join("demo/frames").join(filename).is_file(),
-                "expected demo frame SVG {filename}"
-            );
+                .expect("animated index line must contain rel_stem");
+            let zoom: u8 = parts
+                .next()
+                .expect("animated index line must contain zoom")
+                .parse()
+                .expect("animated index zoom must parse as u8");
+            assert!(zoom >= 1, "animated zoom must be positive");
+
+            let preview_dir = dir.path().join("animated/svg").join(rel_stem);
+            let frame_manifest = fs::read_to_string(preview_dir.join("manifest.txt"))
+                .expect("animated manifest.txt must exist");
+            assert_ne!(frame_manifest, "");
+            for frame_line in frame_manifest.lines() {
+                let filename = frame_line
+                    .split_whitespace()
+                    .next()
+                    .expect("frame manifest line must contain frame filename");
+                assert!(
+                    preview_dir.join(filename).is_file(),
+                    "expected animated frame SVG {rel_stem}/{filename}"
+                );
+            }
         }
 
-        let demo_sha = fs::read_to_string(dir.path().join("ox-demo.sha256"))
-            .expect("ox-demo.sha256 must exist");
-        assert_eq!(demo_sha.trim().len(), 64);
+        let animated_sha = fs::read_to_string(dir.path().join("animated-previews.sha256"))
+            .expect("animated-previews.sha256 must exist");
+        assert_eq!(
+            animated_sha.lines().count(),
+            animated_index.lines().count(),
+            "animated checksum manifest must match index entries"
+        );
     }
 }

@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 
 use ox_core::catalog::{CatalogModel, ModelCatalog};
 
+pub mod animated;
 pub mod cursor_backend;
 pub mod demo_frames;
 pub mod preview_scenes;

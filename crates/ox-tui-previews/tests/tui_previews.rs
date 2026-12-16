@@ -1,9 +1,9 @@
-//! Deterministic intermediate-SVG SHA-256 parity tests for `ox-tui` WebP previews and hero demo.
+//! Deterministic intermediate-SVG SHA-256 parity tests for `ox-tui` static and animated WebP previews.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ox_tui_previews::{demo_frames, preview_scenes};
+use ox_tui_previews::{animated, preview_scenes};
 
 fn tests_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
@@ -58,13 +58,27 @@ fn static_webp_previews_are_up_to_date() {
 }
 
 #[test]
-fn demo_webp_frames_are_up_to_date() {
-    let demo_dir = workspace_root().join("docs/assets/demo");
-    let demo = demo_frames::render_demo_frames();
-    let actual = demo.sha256();
+fn animated_webp_previews_are_up_to_date() {
+    let assets_dir = workspace_root().join("docs/assets");
+    let animated_previews = animated::render_animated_previews();
 
-    assert_checksum(&tests_dir().join("ox-demo.sha256"), &actual);
+    assert_checksum(
+        &tests_dir().join("animated-previews.sha256"),
+        &animated_previews.sha256_manifest(),
+    );
 
+    for preview in &animated_previews.previews {
+        let webp_path = assets_dir.join(format!("{}.webp", preview.rel_stem));
+        assert!(
+            webp_path.is_file(),
+            "missing rendered animated WebP preview at {}. Run `./scripts/render-previews.nu`",
+            webp_path.display()
+        );
+    }
+
+    let demo = animated_previews
+        .get("demo/ox-demo")
+        .expect("demo/ox-demo animated preview must exist");
     let nerd_frames = [
         "\u{ee06}", "\u{ee07}", "\u{ee08}", "\u{ee09}", "\u{ee0a}", "\u{ee0b}",
     ];
@@ -91,10 +105,55 @@ fn demo_webp_frames_are_up_to_date() {
         "expected elapsed turn seconds to advance from (0s) to (9s) across busy demo frames"
     );
 
-    let webp_path = demo_dir.join("ox-demo.webp");
+    let notice_bar = animated_previews
+        .get("tui/notice-bar")
+        .expect("tui/notice-bar animated preview must exist");
     assert!(
-        webp_path.is_file(),
-        "missing rendered animated demo at {}. Run `./scripts/render-previews.nu`",
-        webp_path.display()
+        notice_bar
+            .frames
+            .iter()
+            .any(|(_, svg)| svg.contains("(+2)"))
+            && notice_bar
+                .frames
+                .iter()
+                .any(|(_, svg)| svg.contains("(+1)"))
+            && notice_bar
+                .frames
+                .iter()
+                .any(|(_, svg)| !svg.contains("ox-plugin-mcp") && !svg.contains("Copied last")),
+        "expected notice-bar preview to animate (+2) -> (+1) -> cleared"
+    );
+
+    let inspector = animated_previews
+        .get("tui/inspector")
+        .expect("tui/inspector animated preview must exist");
+    assert!(
+        inspector
+            .frames
+            .iter()
+            .any(|(_, svg)| svg.contains("permission denied")),
+        "expected inspector preview to expand error diagnostics"
+    );
+
+    let task_strip = animated_previews
+        .get("tui/task-strip")
+        .expect("tui/task-strip animated preview must exist");
+    assert!(
+        task_strip
+            .frames
+            .iter()
+            .any(|(_, svg)| svg.contains("1 more"))
+            && task_strip
+                .frames
+                .iter()
+                .any(|(_, svg)| svg.contains("2 more")),
+        "expected task-strip preview to show overflow scroll indicators"
+    );
+    assert!(
+        task_strip
+            .frames
+            .iter()
+            .any(|(_, svg)| svg.contains("crates/ox-tui/src/app/tasks.rs")),
+        "expected task-strip preview to render the fullscreen task preview frame after Enter"
     );
 }

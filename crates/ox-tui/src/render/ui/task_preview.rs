@@ -62,7 +62,7 @@ pub(super) fn render_task_preview(
         return;
     };
 
-    let now = Instant::now();
+    let now = view.app.task_clock_now();
     render_header(view, record, index, total, now, frame, header_area);
     if let Some(area) = top_divider {
         render_divider(frame, area, view.render.theme.chrome.border, ascii, None);

@@ -1,0 +1,540 @@
+//! Shared deterministic multi-frame SVG generator for animated `ox-tui` WebP previews.
+
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ox_core::agent::AgentEvent;
+use ox_core::client::Usage;
+use ox_core::plugin::PluginTaskEvent;
+use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
+use ox_protocol::display::{DisplayBlock, ToolDisplay};
+use ox_protocol::plugin::TaskStartedParams;
+use ox_tui::{
+    App, DoctorCheck, DoctorCheckStatus, DoctorReport, Notice, NoticeAction, NoticeSeverity,
+};
+use ox_tui_svg::CanvasPalette;
+use serde_json::json;
+use sha2::{Digest as _, Sha256};
+
+use crate::demo_frames;
+use crate::preview_scenes::{
+    CONTEXT_TOKENS_26_PCT, PREVIEW_COLS, apply_completed_turn, base_app, mocha_canvas, mocha_theme,
+    render_app_svg, sha256_hex,
+};
+use crate::statusline_helper::StatuslineHelper;
+use crate::{
+    SHOWCASE_MODEL_ANTHROPIC, SHOWCASE_MODEL_GOOGLE, SHOWCASE_MODEL_OPENAI, showcase_model,
+};
+
+pub(crate) const FEATURE_ANIMATED_ZOOM: u8 = 2;
+pub(crate) const SPINNER_FRAME_MS: u32 = 120;
+
+pub struct AnimatedPreview {
+    /// Relative output path under `docs/assets/`, without `.webp` (for example `"tui/notice-bar"`).
+    pub rel_stem: String,
+    /// Rasterization zoom factor passed to `resvg`.
+    pub zoom: u8,
+    /// `(filename, svg_content)` pairs in playback order.
+    pub frames: Vec<(String, String)>,
+    /// Line-delimited `<filename> <duration_ms>` manifest for WebP assembly.
+    pub manifest: String,
+}
+
+impl AnimatedPreview {
+    /// SHA-256 hex digest over `zoom`, `manifest`, and all `frames`.
+    #[must_use]
+    pub fn sha256_hex(&self) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(b"zoom\0");
+        hasher.update([self.zoom]);
+        hasher.update(b"\0manifest.txt\0");
+        hasher.update(self.manifest.as_bytes());
+        hasher.update(b"\0");
+        for (filename, svg) in &self.frames {
+            hasher.update(filename.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(svg.as_bytes());
+            hasher.update(b"\0");
+        }
+        sha256_hex(&hasher.finalize())
+    }
+}
+
+pub struct AnimatedPreviews {
+    /// Sorted by `rel_stem`.
+    pub previews: Vec<AnimatedPreview>,
+}
+
+impl AnimatedPreviews {
+    #[must_use]
+    pub fn sha256_manifest(&self) -> String {
+        let mut out = String::new();
+        for preview in &self.previews {
+            let hex = preview.sha256_hex();
+            writeln!(out, "{hex}  {}.webp", preview.rel_stem)
+                .expect("manifest line write cannot fail");
+        }
+        out
+    }
+
+    #[must_use]
+    pub fn index_manifest(&self) -> String {
+        let mut out = String::new();
+        for preview in &self.previews {
+            writeln!(out, "{} {}", preview.rel_stem, preview.zoom)
+                .expect("index line write cannot fail");
+        }
+        out
+    }
+
+    #[must_use]
+    pub fn get(&self, rel_stem: &str) -> Option<&AnimatedPreview> {
+        self.previews
+            .iter()
+            .find(|preview| preview.rel_stem == rel_stem)
+    }
+}
+
+pub(crate) struct FrameRecorder<'a> {
+    cols: u16,
+    rows: u16,
+    title: String,
+    canvas: CanvasPalette,
+    frames: Vec<(String, String)>,
+    manifest: String,
+    statusline: &'a mut StatuslineHelper,
+}
+
+impl<'a> FrameRecorder<'a> {
+    pub(crate) fn new(
+        statusline: &'a mut StatuslineHelper,
+        cols: u16,
+        rows: u16,
+        title: impl Into<String>,
+        canvas: CanvasPalette,
+    ) -> Self {
+        Self {
+            cols,
+            rows,
+            title: title.into(),
+            canvas,
+            frames: Vec::new(),
+            manifest: String::new(),
+            statusline,
+        }
+    }
+
+    pub(crate) fn capture(&mut self, app: &mut App, duration_ms: u32) {
+        let index = self.frames.len() + 1;
+        let filename = format!("frame_{index:03}.svg");
+        let svg = render_app_svg(
+            app,
+            self.statusline,
+            self.cols,
+            self.rows,
+            &self.title,
+            self.canvas,
+        );
+        writeln!(self.manifest, "{filename} {duration_ms}").expect("manifest write must succeed");
+        self.frames.push((filename, svg));
+    }
+
+    pub(crate) fn capture_animated(&mut self, app: &mut App, total_ms: u32, elapsed_ms: &mut u32) {
+        assert_eq!(
+            total_ms % SPINNER_FRAME_MS,
+            0,
+            "animated duration {total_ms}ms must be an exact multiple of {SPINNER_FRAME_MS}ms"
+        );
+        let mut remaining = total_ms;
+        while remaining > 0 {
+            let step = remaining.min(SPINNER_FRAME_MS);
+            app.set_elapsed_turn_secs_override(Some(u64::from(*elapsed_ms / 1000)));
+            self.capture(app, step);
+            app.tick_spinner();
+            *elapsed_ms += step;
+            remaining -= step;
+        }
+    }
+
+    pub(crate) fn capture_spinner_ticks(&mut self, app: &mut App, ticks: usize, frame_ms: u32) {
+        for _ in 0..ticks {
+            self.capture(app, frame_ms);
+            app.tick_spinner();
+        }
+    }
+
+    pub(crate) fn finish(self, rel_stem: impl Into<String>, zoom: u8) -> AnimatedPreview {
+        AnimatedPreview {
+            rel_stem: rel_stem.into(),
+            zoom,
+            frames: self.frames,
+            manifest: self.manifest,
+        }
+    }
+}
+
+#[must_use]
+pub fn render_animated_previews() -> AnimatedPreviews {
+    let mut statusline = StatuslineHelper::spawn();
+    let mut previews = vec![
+        demo_frames::render_demo_preview(&mut statusline),
+        build_notice_bar_preview(&mut statusline),
+        build_inspector_preview(&mut statusline),
+        build_task_strip_preview(&mut statusline),
+    ];
+    previews.sort_by(|a, b| a.rel_stem.cmp(&b.rel_stem));
+    AnimatedPreviews { previews }
+}
+
+fn build_notice_bar_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview {
+    let mut recorder = FrameRecorder::new(
+        statusline,
+        PREVIEW_COLS,
+        12,
+        "ox - notice bar",
+        mocha_canvas(),
+    );
+    let mut app = base_app(mocha_theme(), false);
+    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: CONTEXT_TOKENS_26_PCT,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+    }));
+    _ = app.submit_user_message(
+        "Run the workspace test suite and check plugin health.".to_owned(),
+        Vec::new(),
+    );
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_bash_1".to_owned(),
+        name: "bash".to_owned(),
+        arguments: json!({ "command": "cargo test --workspace" }),
+        summary: Some("cargo test --workspace".to_owned()),
+    });
+
+    let base_now = Instant::now();
+    app.notices_mut().upsert_at(
+        Notice::new(
+            "plugin.mcp.down",
+            NoticeSeverity::Error,
+            "ox-plugin-mcp: connection lost",
+        )
+        .with_action(NoticeAction::OpenPluginStatus)
+        .with_default_action_hint()
+        .queued(),
+        base_now,
+    );
+    app.notices_mut().upsert_at(
+        Notice::new(
+            "service.cache.degraded",
+            NoticeSeverity::Warn,
+            "proxy/cache: degraded",
+        )
+        .with_action(NoticeAction::OpenPluginStatus)
+        .with_default_action_hint()
+        .queued(),
+        base_now,
+    );
+    app.notices_mut().upsert_at(
+        Notice::new(
+            "clipboard.copied",
+            NoticeSeverity::Info,
+            "Copied last message to clipboard",
+        )
+        .queued(),
+        base_now,
+    );
+
+    let mut elapsed_ms = 4_000;
+    recorder.capture_animated(&mut app, 1_440, &mut elapsed_ms);
+
+    let after_first = base_now + Duration::from_secs(5);
+    _ = app.prune_expired_notices(after_first);
+    recorder.capture_animated(&mut app, 1_320, &mut elapsed_ms);
+
+    let after_second = after_first + Duration::from_secs(5);
+    _ = app.prune_expired_notices(after_second);
+    recorder.capture_animated(&mut app, 1_200, &mut elapsed_ms);
+
+    let after_third = after_second + Duration::from_secs(5);
+    _ = app.prune_expired_notices(after_third);
+    recorder.capture_animated(&mut app, 1_200, &mut elapsed_ms);
+
+    recorder.finish("tui/notice-bar", FEATURE_ANIMATED_ZOOM)
+}
+
+fn build_inspector_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview {
+    let mut recorder = FrameRecorder::new(
+        statusline,
+        PREVIEW_COLS,
+        22,
+        "ox - /doctor inspector",
+        mocha_canvas(),
+    );
+    let mut app = base_app(mocha_theme(), false);
+    apply_completed_turn(
+        &mut app,
+        "Check environment, plugin, and hook health before releasing.",
+        "Run `/doctor` to inspect offline environment, config, plugin, and hook checks inline.",
+        CONTEXT_TOKENS_26_PCT,
+    );
+
+    _ = app.open_doctor_overlay();
+    app.apply_doctor_result(
+        1,
+        Ok(DoctorReport {
+            checks: vec![
+                DoctorCheck {
+                    name: "environment".to_owned(),
+                    status: DoctorCheckStatus::Pass,
+                    summary: "ox 0.2.0-alpha.6, rustc 1.88.0".to_owned(),
+                    details: vec!["cwd: /workspace/oxide-code".to_owned()],
+                },
+                DoctorCheck {
+                    name: "config".to_owned(),
+                    status: DoctorCheckStatus::Pass,
+                    summary: "~/.config/ox/config.toml (valid)".to_owned(),
+                    details: vec!["theme: catppuccin-mocha, preset: nerd".to_owned()],
+                },
+                DoctorCheck {
+                    name: "catalog".to_owned(),
+                    status: DoctorCheckStatus::Pass,
+                    summary: "3 providers configured, 12 models available".to_owned(),
+                    details: vec!["providers: anthropic, openai, google".to_owned()],
+                },
+                DoctorCheck {
+                    name: "plugins".to_owned(),
+                    status: DoctorCheckStatus::Warn,
+                    summary: "1 plugin degraded (ox-plugin-mcp)".to_owned(),
+                    details: vec![
+                        "ox-plugin-mcp/github: handshake timed out after 5s".to_owned(),
+                        "Hint: run /plugin and press r to restart the service".to_owned(),
+                    ],
+                },
+                DoctorCheck {
+                    name: "hooks".to_owned(),
+                    status: DoctorCheckStatus::Fail,
+                    summary: "1 hook script not executable".to_owned(),
+                    details: vec![
+                        "~/.config/ox/hooks/pre-tool-guard.sh: permission denied".to_owned(),
+                        "Fix: chmod +x ~/.config/ox/hooks/pre-tool-guard.sh".to_owned(),
+                    ],
+                },
+            ],
+        }),
+    );
+
+    // Auto-focused on the first warning (`plugins`), collapsed.
+    recorder.capture(&mut app, 1_400);
+
+    _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    recorder.capture(&mut app, 1_100);
+
+    _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    recorder.capture(&mut app, 2_200);
+
+    _ = app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    recorder.capture(&mut app, 900);
+
+    _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    recorder.capture(&mut app, 2_200);
+
+    recorder.finish("tui/inspector", FEATURE_ANIMATED_ZOOM)
+}
+
+fn build_task_strip_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview {
+    let mut recorder = FrameRecorder::new(
+        statusline,
+        PREVIEW_COLS,
+        18,
+        "ox - background tasks",
+        mocha_canvas(),
+    );
+    let mut app = base_app(mocha_theme(), false);
+    let mut tui_config = app.tui_config().clone();
+    tui_config.tasks.max_visible = 3;
+    app = app.with_tui_config(tui_config);
+
+    apply_completed_turn(
+        &mut app,
+        "Fan out review, tests, docs, and benchmark checks in parallel.",
+        "Spawned background subagents and plugin tasks below the composer. Press `Down` to inspect.",
+        CONTEXT_TOKENS_26_PCT,
+    );
+
+    seed_task_strip_tasks(&mut app);
+
+    _ = app.focus_task_strip();
+    recorder.capture_spinner_ticks(&mut app, 6, SPINNER_FRAME_MS);
+
+    for _ in 0..3 {
+        _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    }
+    recorder.capture_spinner_ticks(&mut app, 7, SPINNER_FRAME_MS);
+
+    _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    recorder.capture_spinner_ticks(&mut app, 5, SPINNER_FRAME_MS);
+
+    for _ in 0..4 {
+        _ = app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    }
+    recorder.capture_spinner_ticks(&mut app, 3, SPINNER_FRAME_MS);
+
+    _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    recorder.capture_spinner_ticks(&mut app, 12, SPINNER_FRAME_MS);
+
+    _ = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    recorder.capture_spinner_ticks(&mut app, 5, SPINNER_FRAME_MS);
+
+    recorder.finish("tui/task-strip", FEATURE_ANIMATED_ZOOM)
+}
+
+fn seed_task_strip_tasks(app: &mut App) {
+    let origin = Instant::now();
+    let now = origin + Duration::from_secs(65);
+    app.set_task_clock_override(Some(now));
+
+    let anthropic = showcase_model(SHOWCASE_MODEL_ANTHROPIC).display_name();
+    let openai = showcase_model(SHOWCASE_MODEL_OPENAI).display_name();
+    let google = showcase_model(SHOWCASE_MODEL_GOOGLE).display_name();
+
+    let t_bench = origin;
+    let t_tester = origin + Duration::from_secs(23);
+    let t_plugin = origin + Duration::from_secs(38);
+    let t_reviewer = origin + Duration::from_secs(47);
+    let t_docs = origin + Duration::from_secs(54);
+
+    seed_reviewer_task(app, anthropic, t_reviewer);
+
+    app.apply_team_event_at(
+        TeamEvent::Spawned(TeammateSnapshot {
+            name: "tester".to_owned(),
+            description: "Run cargo test -p ox-tui render::ui".to_owned(),
+            profile: Some("tester".to_owned()),
+            model: openai.to_owned(),
+            lifecycle: SpawnLifecycle::OneShot,
+            state: TeammateState::Running,
+            turns: 1,
+            session_id: Some("s-sub-tester".to_owned()),
+        }),
+        t_tester,
+    );
+
+    app.apply_team_event_at(
+        TeamEvent::Spawned(TeammateSnapshot {
+            name: "doc-writer".to_owned(),
+            description: "Tighten docs/reference/tui/tui.md".to_owned(),
+            profile: Some("doc-writer".to_owned()),
+            model: google.to_owned(),
+            lifecycle: SpawnLifecycle::OneShot,
+            state: TeammateState::Running,
+            turns: 1,
+            session_id: Some("s-sub-docs".to_owned()),
+        }),
+        t_docs,
+    );
+
+    app.apply_plugin_task_event_at(
+        PluginTaskEvent::Started {
+            plugin_name: "ox-plugin-bash".to_owned(),
+            params: TaskStartedParams {
+                task_id: "cargo-clippy".to_owned(),
+                kind: "bash".to_owned(),
+                label: "clippy-all".to_owned(),
+                description: Some("cargo clippy --all-targets -- -D warnings".to_owned()),
+                output_path: None,
+                agent_id: None,
+            },
+        },
+        t_plugin,
+    );
+
+    app.apply_team_event_at(
+        TeamEvent::Spawned(TeammateSnapshot {
+            name: "bench".to_owned(),
+            description: "Startup and RSS benchmark passed (18.4ms, 14.2 MiB)".to_owned(),
+            profile: None,
+            model: anthropic.to_owned(),
+            lifecycle: SpawnLifecycle::OneShot,
+            state: TeammateState::Running,
+            turns: 1,
+            session_id: Some("s-sub-bench".to_owned()),
+        }),
+        t_bench,
+    );
+    app.apply_team_event_at(
+        TeamEvent::StateChanged {
+            name: "bench".to_owned(),
+            state: TeammateState::Completed,
+            turns: 1,
+            session_id: Some("s-sub-bench".to_owned()),
+        },
+        t_bench + Duration::from_secs(34),
+    );
+}
+
+fn seed_reviewer_task(app: &mut App, model: &str, started_at: Instant) {
+    app.apply_team_event_at(
+        TeamEvent::Spawned(TeammateSnapshot {
+            name: "reviewer".to_owned(),
+            description: "Audit diff pane and inspector focus transitions".to_owned(),
+            profile: None,
+            model: model.to_owned(),
+            lifecycle: SpawnLifecycle::OneShot,
+            state: TeammateState::Running,
+            turns: 2,
+            session_id: Some("s-sub-reviewer".to_owned()),
+        }),
+        started_at,
+    );
+    app.apply_team_event_at(
+        TeamEvent::AgentEvent {
+            name: "reviewer".to_owned(),
+            event: AgentEvent::ToolCallStart {
+                id: "rev_read_1".to_owned(),
+                name: "read".to_owned(),
+                arguments: json!({ "path": "crates/ox-tui/src/app/tasks.rs" }),
+                summary: Some("crates/ox-tui/src/app/tasks.rs".to_owned()),
+            },
+        },
+        started_at,
+    );
+    app.apply_team_event_at(
+        TeamEvent::AgentEvent {
+            name: "reviewer".to_owned(),
+            event: AgentEvent::ToolResult {
+                call_id: "rev_read_1".to_owned(),
+                name: "read".to_owned(),
+                content: "Checked focus_task_strip and open_task_preview_selected".to_owned(),
+                is_error: false,
+                display: serde_json::to_value(
+                    ToolDisplay::default()
+                        .with_summary("crates/ox-tui/src/app/tasks.rs")
+                        .with_preview("84 lines")
+                        .with_block(DisplayBlock::Code {
+                            lang: Some("rs".to_owned()),
+                            title: None,
+                            start_line: Some(655),
+                            content: "pub fn focus_task_strip(&mut self) -> bool { ... }"
+                                .to_owned(),
+                            truncated: false,
+                            omitted_lines: None,
+                        }),
+                )
+                .ok(),
+            },
+        },
+        started_at,
+    );
+    app.apply_team_event_at(
+        TeamEvent::AgentEvent {
+            name: "reviewer".to_owned(),
+            event: AgentEvent::TextDelta(
+                "Verified TaskPreview focus restore and scroll bounds.".to_owned(),
+            ),
+        },
+        started_at,
+    );
+}

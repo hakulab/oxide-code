@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
-use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::agent::{AgentEvent, AgentStopReason, SessionMode};
 use ox_core::client::{StopReason, Usage};
 use ox_core::message::{ContentBlock, Message};
 use ox_core::session::{SessionStore, SessionSummary};
@@ -17,9 +17,9 @@ use ox_plugin_stats::{
 };
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ox_tui::{
-    ActiveTrigger, App, CachedPluginView, HintContext, Overlay, PendingAttachment,
-    StatusLineConfig, Theme, TriggerCandidate, load_builtin_tui_preset, render, render_statusline,
-    resolve_tui_config,
+    ActiveTrigger, App, CachedPluginView, DiffFile, DiffFileStatus, DiffScope, DiffSnapshot,
+    HintContext, ModePolicySummary, Overlay, PendingAttachment, StatusLineConfig, Theme,
+    TriggerCandidate, load_builtin_tui_preset, render, render_statusline, resolve_tui_config,
 };
 use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;
@@ -35,9 +35,9 @@ use crate::{
     SHOWCASE_MODEL_ANTHROPIC, SHOWCASE_MODEL_GOOGLE, SHOWCASE_MODEL_OPENAI, showcase_model,
 };
 
-const PREVIEW_COLS: u16 = 104;
+pub(crate) const PREVIEW_COLS: u16 = 104;
 const THEME_ROWS: u16 = 28;
-const CONTEXT_TOKENS_26_PCT: u64 = 52_000;
+pub(crate) const CONTEXT_TOKENS_26_PCT: u64 = 52_000;
 
 pub struct StaticPreviews {
     /// Sorted `(relative_svg_path, svg_content)` pairs.
@@ -104,6 +104,11 @@ pub fn render_static_previews() -> StaticPreviews {
             "tui/composer-chrome.svg",
             build_composer_chrome_svg(&mut statusline),
         ),
+        ("tui/diff-pane.svg", build_diff_pane_svg(&mut statusline)),
+        (
+            "tui/mode-picker.svg",
+            build_mode_picker_svg(&mut statusline),
+        ),
         (
             "tui/permission-confirm.svg",
             build_permission_confirm_svg(&mut statusline),
@@ -116,6 +121,7 @@ pub fn render_static_previews() -> StaticPreviews {
             "tui/rewind-picker.svg",
             build_rewind_picker_svg(&mut statusline),
         ),
+        ("tui/side-chat.svg", build_side_chat_svg(&mut statusline)),
         (
             "tui/trigger-completion.svg",
             build_trigger_completion_svg(&mut statusline),
@@ -333,6 +339,110 @@ fn build_composer_chrome_svg(statusline: &mut StatuslineHelper) -> String {
     )
 }
 
+fn build_diff_pane_svg(statusline: &mut StatuslineHelper) -> String {
+    let mut app = base_app(mocha_theme(), false);
+    apply_completed_turn(
+        &mut app,
+        "Tighten the timeout error path in src/plugin.rs and add a unit test.",
+        "Wrapped `transport.request(req)` with `timeout(self.timeout, ...)` and added `timeout_returns_error` in `src/plugin/tests.rs`. Press `/diff` or `Alt+D` to inspect changes.",
+        CONTEXT_TOKENS_26_PCT,
+    );
+
+    _ = app.open_diff_pane(true);
+    let files = vec![
+        DiffFile {
+            path: "src/plugin.rs".to_owned(),
+            status: DiffFileStatus::Modified,
+            additions: 4,
+            deletions: 1,
+            patch: indoc! {"
+                @@ -82,4 +82,7 @@
+                 async fn send(&self, r: Req)
+                -  let res = tx.send(r)?;
+                +  let res = timeout(
+                +    self.timeout,
+                +    tx.send(r),
+                +  ).await??;
+                   Ok(res.into_result()?)
+            "}
+            .to_owned(),
+        },
+        DiffFile {
+            path: "src/plugin/tests.rs".to_owned(),
+            status: DiffFileStatus::Modified,
+            additions: 14,
+            deletions: 0,
+            patch: indoc! {"
+                @@ -210,2 +210,16 @@
+                +#[tokio::test]
+                +async fn timeout_returns_err() {
+                +    let err = slow().await;
+                +    assert!(err.is_timeout());
+                +}
+            "}
+            .to_owned(),
+        },
+        DiffFile {
+            path: "docs/tui.md".to_owned(),
+            status: DiffFileStatus::Modified,
+            additions: 3,
+            deletions: 2,
+            patch: indoc! {"
+                @@ -48,2 +48,3 @@
+                 | `diff_pane` | `boolean` |
+            "}
+            .to_owned(),
+        },
+    ];
+    app.set_diff_snapshot(DiffSnapshot::from_files(
+        "fix/timeout".to_owned(),
+        Some("main".to_owned()),
+        DiffScope::WorkingTree,
+        files,
+        false,
+    ));
+
+    render_app_svg(
+        &mut app,
+        statusline,
+        PREVIEW_COLS,
+        19,
+        "ox - /diff pane",
+        mocha_canvas(),
+    )
+}
+
+fn build_mode_picker_svg(statusline: &mut StatuslineHelper) -> String {
+    let mut app = base_app(mocha_theme(), false).with_mode_policy(ModePolicySummary {
+        hooks: vec![
+            "PermissionRequest [bash]".to_owned(),
+            "PreToolUse [write, edit]".to_owned(),
+        ],
+        guard_rules: vec![
+            "block-rm-rf (PreToolUse)".to_owned(),
+            "confirm-git-push (PreToolUse)".to_owned(),
+        ],
+    });
+    app.set_session_mode(SessionMode::Auto);
+    apply_completed_turn(
+        &mut app,
+        "Switch to Plan mode before drafting the migration.",
+        "Run `/mode` (or `Shift+Tab`) to switch session approval modes and review active hooks.",
+        CONTEXT_TOKENS_26_PCT,
+    );
+    app.open_mode_picker();
+    _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+
+    render_app_svg(
+        &mut app,
+        statusline,
+        PREVIEW_COLS,
+        20,
+        "ox - /mode picker",
+        mocha_canvas(),
+    )
+}
+
 fn build_permission_confirm_svg(statusline: &mut StatuslineHelper) -> String {
     let mut app = base_app(mocha_theme(), false);
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
@@ -529,6 +639,44 @@ fn build_rewind_picker_svg(statusline: &mut StatuslineHelper) -> String {
         PREVIEW_COLS,
         22,
         "ox - rewind picker",
+        mocha_canvas(),
+    )
+}
+
+fn build_side_chat_svg(statusline: &mut StatuslineHelper) -> String {
+    let mut app = base_app(mocha_theme(), false);
+    apply_completed_turn(
+        &mut app,
+        "Refactor MarkdownCache in render/markdown.rs to avoid full re-renders.",
+        "Caching rendered lines per entry and invalidating only on width or theme changes keeps scrolling O(1) per frame.",
+        CONTEXT_TOKENS_26_PCT,
+    );
+    app.open_side_chat(
+        Some("side-cache-audit".to_owned()),
+        "Cache".to_owned(),
+        app.messages().to_vec(),
+        2,
+    );
+    for ch in "Does MarkdownCache also invalidate on preset switches?".chars() {
+        _ = app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    app.apply_side_chat_event(AgentEvent::TextDelta(
+        "Yes: `MarkdownOptions` hashes both theme slots and glyph config, so switching presets drops stale entries without touching the main transcript.".to_owned(),
+    ));
+    app.apply_side_chat_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    app.set_input("Next: wire cache invalidation into /theme live preview".to_owned());
+
+    render_app_svg(
+        &mut app,
+        statusline,
+        PREVIEW_COLS,
+        18,
+        "ox - /side chat pane",
         mocha_canvas(),
     )
 }
@@ -866,7 +1014,12 @@ pub(crate) fn mocha_canvas() -> CanvasPalette {
     canvas_for_theme("catppuccin-mocha")
 }
 
-fn apply_completed_turn(app: &mut App, user_text: &str, assistant_text: &str, input_tokens: u64) {
+pub(crate) fn apply_completed_turn(
+    app: &mut App,
+    user_text: &str,
+    assistant_text: &str,
+    input_tokens: u64,
+) {
     _ = app.submit_user_message(user_text.to_owned(), Vec::new());
     app.apply_agent_event(AgentEvent::TextDelta(assistant_text.to_owned()));
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {

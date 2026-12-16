@@ -1573,6 +1573,16 @@ impl App {
         self.activity.set_elapsed_turn_secs_override(secs);
     }
 
+    #[must_use]
+    pub fn task_clock_now(&self) -> Instant {
+        self.activity.task_clock_now()
+    }
+
+    #[doc(hidden)]
+    pub const fn set_task_clock_override(&mut self, now: Option<Instant>) {
+        self.activity.set_task_clock_override(now);
+    }
+
     pub const fn spinner_tick(&self) -> usize {
         self.activity.spinner_tick()
     }

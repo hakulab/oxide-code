@@ -56,6 +56,8 @@ slots = ["transcript", "input", "statusline"]
 diff_pane = false
 ```
 
+![Right-hand /diff Git sidebar beside the transcript](../../assets/tui/diff-pane.webp)
+
 ### `[tui.input]`
 
 | Field              | Type      | Default                     | Description                                                                                 |
@@ -156,7 +158,9 @@ Press `Esc` while idle with no overlay or popup open to dismiss the current tip 
 
 ### `[tui.tasks]`
 
-Controls the vertical background task list rendered below the composer, including how many rows stay visible at once and which optional metadata segments appear after each task's fixed status icon and name.
+Controls the background task strip rendered below the composer, including visible row limit and optional metadata segments appended after each task's status icon and name.
+
+![Vertical background task strip scrolling with overflow hints and opening fullscreen task preview](../../assets/tui/task-strip.webp)
 
 ```toml
 [tui.tasks]
@@ -184,19 +188,25 @@ To select and copy text natively with your terminal emulator while mouse capture
 
 ## Notices and Startup
 
-A right-aligned notice bar renders above the input box whenever notices are active and collapses to zero height when empty. When the left-aligned activity indicator is also active, both share a single row whenever terminal width permits and stack with the notice bar above the activity indicator on narrow terminals.
+The notice bar appears above the input box only when active, sharing a row with the activity indicator on wide terminals and stacking above it when narrow.
+
+![Right-aligned notice bar co-located with the activity indicator cycling through queued toasts](../../assets/tui/notice-bar.webp)
 
 - **Priority notices**: Urgent prompts (double-press quit confirmation) and in-flight spinner notices (plugin startup, reload, and automatic restarts) take display priority while active.
-- **Toast queue**: Other notices (unavailable plugins, degraded or failed child services, clipboard feedback, and task cancellation errors) play sequentially for a few seconds each, counting down the `(+N)` overflow badge before clearing.
+- **Toast queue**: Other notices (unavailable plugins, degraded or failed child services, clipboard feedback, and task cancellation errors) play sequentially for a few seconds each, counting down the `(+N)` badge before clearing.
 - **Click actions**: Clicking a plugin or MCP notice opens the `/plugin` inspector overlay. Clicking any other notice dismisses it and advances to the next queued toast.
 
 Interactive TUI sessions open immediately while configured plugins load in the background with a `Loading plugins...` spinner notice. Prompts submitted before startup finishes queue and dispatch once ready. Pressing `Esc` or `Ctrl+C` cancels the queued submission and restores the draft to an empty composer.
 
 ## Inline Overlays
 
-Interactive confirmations, pickers, the command palette, and the `/plugin` and `/doctor` inspector overlays render inline between the transcript and composer so the conversation stays visible.
+Confirmations, pickers, the command palette, and the `/plugin` and `/doctor` inspectors render inline between the transcript and composer so the conversation stays visible.
 
-Running bare `/plugin` (or clicking a plugin notice pill) opens a live selectable inspector listing active, restarting, and unavailable plugins, indented child services, and `statusline` health. Running `/doctor` opens the same read-only inspector populated with offline environment, configuration, catalog, instruction, skill, plugin, hook, storage, and TLS / proxy checks:
+![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.webp)
+
+Bare `/plugin` (or clicking a plugin notice) opens the live inspector for active, restarting, and unavailable plugins, child services, and `statusline` health. `/doctor` opens the same read-only inspector with offline environment, configuration, catalog, instruction, skill, plugin, hook, storage, and TLS / proxy checks:
+
+![Inline /doctor inspector overlay moving selection and expanding check diagnostics](../../assets/tui/inspector.webp)
 
 - `↑` / `↓` or `j` / `k`: move row selection
 - `Enter` / `Space` or `→` / `←`: expand or collapse full multi-line diagnostics
@@ -204,8 +214,6 @@ Running bare `/plugin` (or clicking a plugin notice pill) opens a live selectabl
 - `R`: reload all plugins (`/plugin`) or rerun all diagnostic checks (`/doctor`)
 - `c`: copy the selected item's details
 - `Esc` / `q`: close the overlay
-
-![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.webp)
 
 ## Related References
 

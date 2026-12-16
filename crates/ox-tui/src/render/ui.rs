@@ -977,7 +977,7 @@ fn render_background_task_strip(
     let running_glyph = config.glyphs.tool_running_frame(app.spinner_tick());
     let focused = app.is_task_strip_focused();
     let selected_idx = focused.then(|| app.selected_task_index()).flatten();
-    let now = std::time::Instant::now();
+    let now = app.task_clock_now();
     let has_summary_segment = config.tasks.segments.contains(&TaskStripSegment::Summary);
 
     let mut lines = Vec::with_capacity(usize::from(plan.height()));

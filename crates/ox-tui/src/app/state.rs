@@ -523,6 +523,7 @@ pub(super) struct ActivityState {
     status: AppStatus,
     turn_started_at: Option<Instant>,
     elapsed_turn_secs_override: Option<u64>,
+    task_clock_override: Option<Instant>,
     spinner_tick: usize,
     active_steering: Option<SteeringSender>,
 }
@@ -533,6 +534,7 @@ impl Default for ActivityState {
             status: AppStatus::Idle,
             turn_started_at: None,
             elapsed_turn_secs_override: None,
+            task_clock_override: None,
             spinner_tick: 0,
             active_steering: None,
         }
@@ -600,6 +602,14 @@ impl ActivityState {
 
     pub(super) const fn set_elapsed_turn_secs_override(&mut self, secs: Option<u64>) {
         self.elapsed_turn_secs_override = secs;
+    }
+
+    pub(super) fn task_clock_now(&self) -> Instant {
+        self.task_clock_override.unwrap_or_else(Instant::now)
+    }
+
+    pub(super) const fn set_task_clock_override(&mut self, now: Option<Instant>) {
+        self.task_clock_override = now;
     }
 
     pub(super) const fn spinner_tick(&self) -> usize {

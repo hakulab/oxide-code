@@ -14,14 +14,14 @@ Regenerate deterministic lossless `.webp` previews and the animated hero demo fo
 
 - `docs/assets/plugins/*.webp`: plugin feature previews
 - `docs/assets/themes/*.webp`: static theme previews
-- `docs/assets/tui/*.webp`: TUI interaction previews
+- `docs/assets/tui/*.webp`: static and animated TUI interaction previews
 - `docs/assets/demo/ox-demo.webp`: animated hero demo
 - `crates/ox-tui-previews/tests/previews.sha256`: static preview SVG checksums
-- `crates/ox-tui-previews/tests/ox-demo.sha256`: animated demo frame SVG checksums
+- `crates/ox-tui-previews/tests/animated-previews.sha256`: animated preview frame SVG checksums
 
 ## Workflow
 
-1. **Design the scene** in `crates/ox-tui-previews/src/preview_scenes.rs` (static theme and feature previews) or `crates/ox-tui-previews/src/demo_frames.rs` (animated `ox-demo.webp`). Keep every scene at the uniform `104`-column viewport width (`1728px` wide at 2x Retina zoom) using the built-in `nerd` glyph preset. Keep theme previews compact inside `104x28` while covering Markdown blocks, tool calls, the composer, and the statusline, and keep feature previews focused on a single interaction surface.
+1. **Design the scene** in `crates/ox-tui-previews/src/preview_scenes.rs` (static theme and feature previews), `crates/ox-tui-previews/src/animated.rs` (animated TUI feature previews), or `crates/ox-tui-previews/src/demo_frames.rs` (animated `ox-demo.webp`). Keep every scene at the uniform `104`-column viewport width (`1728px` wide at 2x Retina zoom) using the built-in `nerd` glyph preset. Keep theme previews compact inside `104x28` while covering Markdown blocks, tool calls, the composer, and the statusline, and keep feature previews focused on a single interaction surface.
 
 2. **Regenerate all WebP previews and SHA-256 checksums**:
 

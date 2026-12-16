@@ -50,6 +50,18 @@ Open the searchable command palette with `/palette` (or `Ctrl+Shift+P` / `Cmd+Sh
 
 ![Command palette filtering commands and keybinding hints](../../assets/tui/command-palette.webp)
 
+### Session Modes
+
+Run `/mode` (or cycle with `Shift+Tab`) to switch between `auto`, `plan`, `manual`, and `yolo` approval modes and inspect active permission hooks and guard rules inline.
+
+![Inline /mode picker showing session modes, active hooks, and guard rules](../../assets/tui/mode-picker.webp)
+
+### Side Chat
+
+Run `/side [topic]` (or `Alt+S`) to open a read-only side-chat pane forked from the active conversation without modifying main session history.
+
+![Right-hand /side chat pane forked from the main transcript](../../assets/tui/side-chat.webp)
+
 ### Session Picker
 
 Open the fullscreen searchable session picker with `/resume` to browse a collapsible history tree of saved sessions, nested forks and side chats, and archived pre-compaction epochs across the current folder or all projects:
