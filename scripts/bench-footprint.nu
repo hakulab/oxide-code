@@ -443,11 +443,9 @@ def main [
     | save -f $idle_config
     let ox_idle_args = ["--config" $idle_config "--no-session" "--trust"]
     [(measure-cli "ox" $ox_bin $runs $ox_idle_args)]
-  } catch {|err|
+  } finally {
     rm -f $idle_config
-    $err.raw
   }
-  rm -f $idle_config
 
   if $compare {
     for name in $COMPARE_TARGETS {
