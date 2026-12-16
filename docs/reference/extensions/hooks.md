@@ -48,39 +48,27 @@ on_error = "block"
 ---
 config:
   flowchart:
-    wrappingWidth: 360
+    nodeSpacing: 18
+    rankSpacing: 18
+    padding: 6
+    wrappingWidth: 240
 ---
 flowchart TD
-  Start([Run Start]) --> SS[SessionStart]
-  SS --> UPS{UserPromptSubmit}
-  UPS -->|Block| SE[SessionEnd]
-  UPS -->|Allow| TurnCheck{"turns < max_turns?"}
+  Start(["Run Start → SessionStart"]) --> UPS("UserPromptSubmit")
+  UPS -->|Block| SE(["SessionEnd → Run Done"])
+  UPS -->|Allow| TurnCheck("turns < max_turns?")
 
-  TurnCheck -->|Yes| Compact[PreCompact if auto-compacting]
-  Compact --> Model[Model Turn]
-  Model --> TE[TurnEnd]
-  TE --> HasTools{Tool calls?}
+  TurnCheck -->|"No / limit"| StopObs["Stop (observational)"] --> SE
+  TurnCheck -->|Yes| Turn["PreCompact (if auto) → Model Turn → TurnEnd"] --> HasTools("Tool calls?")
 
-  HasTools -->|Yes| PreTool{PreToolUse}
-  PreTool -->|Block| ToolErr[Tool error result]
-  PreTool -->|Allow / Rewrite| Perm{PermissionRequest}
-  Perm -->|Deny| ToolErr
-  Perm -->|Allow| Exec[Execute Tool]
-  Exec -.->|invoke_subagent| SubStop[SubagentStop]
-  Exec --> PostTool[PostToolUse]
-  ToolErr --> TurnCheck
-  PostTool --> TurnCheck
+  HasTools -->|Yes| PreTool("PreToolUse → PermissionRequest")
+  PreTool -->|"Block / Deny"| ToolErr[Tool error] --> TurnCheck
+  PreTool -->|"Allow / rewrite"| Exec["Execute Tool (SubagentStop) → PostToolUse"] --> TurnCheck
 
-  HasTools -->|No| Steer{Queued steering?}
-  Steer -->|Yes| TurnCheck
-  Steer -->|No| StopHook{Stop}
-  StopHook -->|Block and under max_stop_blocks / max_turns| Inject[Inject block reason as user message]
-  Inject --> TurnCheck
-  StopHook -->|Allow or limit reached| SE
-
-  TurnCheck -->|No / MaxTurnsReached| StopObs[Stop observational]
-  StopObs --> SE
-  SE --> Done([Run Done])
+  HasTools -->|No: steering| TurnCheck
+  HasTools -->|No: idle| StopHook("Stop")
+  StopHook -->|"Block & under limit"| Inject[Inject block reason] --> TurnCheck
+  StopHook -->|"Allow / limit"| SE
 ```
 
 ## Stdin Payload

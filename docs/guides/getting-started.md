@@ -47,7 +47,9 @@ Compiled binaries are written to `target/release/`.
 
 ## Minimal Configuration
 
-Create `$XDG_CONFIG_HOME/ox/config.toml` (default: `~/.config/ox/config.toml`) with a provider and a default model:
+Create `$XDG_CONFIG_HOME/ox/config.toml` (default: `~/.config/ox/config.toml`) with a provider and a default model. Pick the block that matches your provider:
+
+### Google Gemini
 
 ```toml
 default_model = "gemini"
@@ -59,6 +61,34 @@ api_key_file = "/path/to/gemini.key"
 [models.gemini]
 provider = "google"
 model = "gemini-4-hydrogen"
+```
+
+### Anthropic
+
+```toml
+default_model = "claude"
+
+[providers.anthropic]
+wire = "anthropic"
+api_key_file = "/path/to/anthropic.key"
+
+[models.claude]
+provider = "anthropic"
+model = "claude-sonnet-5-5"
+```
+
+### OpenAI
+
+```toml
+default_model = "gpt"
+
+[providers.openai]
+wire = "openai"
+api_key_file = "/path/to/openai.key"
+
+[models.gpt]
+provider = "openai"
+model = "gpt-6.2-sol"
 ```
 
 For quick local testing without creating a key file, omit `api_key_file` and pass `--api-key <key>` on the command line, or set `auth_command` in the provider table. `ox` does not implicitly read provider API key environment variables (see [Credential Resolution Precedence]).
@@ -80,10 +110,13 @@ ox run -p "Summarize the workspace layout"
 ox complete -p "Explain Rust lifetimes in three sentences"
 ```
 
+Bundled official plugins (`ox-plugin-tools`, `ox-plugin-compaction`, `ox-plugin-stats`, and `ox-plugin-statusline`) auto-enable when installed alongside `ox` or on `PATH`. Interactive launches prompt once to trust project-local `.ox/` configuration and record your decision in `$XDG_STATE_HOME/ox/trusted.toml` (see [Project Trust]).
+
 When no configuration file is found, `ox` requires `--model <id>` and defaults to the `google` wire.
 
 ## Next Steps
 
+- [Comparison & Migration] — compare harnesses and run agent-driven migration skills from Claude Code, Codex, Pi / OMP, OpenCode, or DSH
 - [Configuration Reference] — providers, models, profiles, and layered `config.toml`
 - [CLI Reference] — subcommands, flags, and session management
 - [Commands] and [Keybindings] — interactive slash commands and shortcuts
@@ -92,11 +125,13 @@ When no configuration file is found, `ox` requires `--model <id>` and defaults t
 
 [CLI Reference]: ../reference/core/cli.md
 [Commands]: ../reference/tui/commands.md
+[Comparison & Migration]: migrating/index.md
 [Configuration Reference]: ../reference/core/configuration.md
 [Credential Resolution Precedence]: ../reference/core/configuration.md#credential-resolution-precedence
 [GitHub Releases]: https://github.com/hakulab/oxide-code/releases
 [Keybindings]: ../reference/tui/keybindings.md
 [Nix]: nix.md
 [Official Plugins]: ../reference/plugins/index.md
+[Project Trust]: ../reference/core/trust.md
 [Themes]: ../reference/tui/themes.md
 [TUI]: ../reference/tui/tui.md

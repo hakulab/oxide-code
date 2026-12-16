@@ -8,6 +8,14 @@ sidebar:
 `oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON), where each message is a single UTF-8 JSON object terminated by `\n`. The host pipes plugin stderr to `tracing::warn!` in the log file so diagnostics never corrupt the TUI, and terminates the child process on exit.
 
 ```mermaid
+---
+config:
+  sequence:
+    mirrorActors: false
+    messageMargin: 20
+    boxMargin: 6
+    height: 44
+---
 sequenceDiagram
   participant Host as ox-core Host
   participant Plugin as Plugin Process

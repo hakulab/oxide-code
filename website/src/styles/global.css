@@ -1,6 +1,32 @@
+:root {
+  --ox-scroll-shadow: rgba(76, 79, 105, 0.18);
+}
+
+:root[data-theme='dark'] {
+  --ox-scroll-shadow: rgba(0, 0, 0, 0.34);
+}
+
 .sl-markdown-content .table-scroll {
   overflow-x: auto;
   max-width: 100%;
+  background-color: var(--sl-color-bg);
+  background-image:
+    linear-gradient(to right, var(--sl-color-bg) 30%, transparent),
+    linear-gradient(to left, var(--sl-color-bg) 30%, transparent),
+    radial-gradient(farthest-side at 0 50%, var(--ox-scroll-shadow), transparent),
+    radial-gradient(farthest-side at 100% 50%, var(--ox-scroll-shadow), transparent);
+  background-position:
+    left center,
+    right center,
+    left center,
+    right center;
+  background-repeat: no-repeat;
+  background-size:
+    2.5rem 100%,
+    2.5rem 100%,
+    0.85rem 100%,
+    0.85rem 100%;
+  background-attachment: local, local, scroll, scroll;
 }
 
 .sl-markdown-content .table-scroll:focus-visible {
@@ -13,9 +39,9 @@
   width: 100%;
 }
 
-.sl-markdown-content th,
-.sl-markdown-content td code,
-.sl-markdown-content td[align='right'] {
+.sl-markdown-content th[align='right'],
+.sl-markdown-content td[align='right'],
+.sl-markdown-content td[align='right'] code {
   white-space: nowrap;
 }
 
@@ -23,8 +49,16 @@
   font-variant-numeric: tabular-nums;
 }
 
+.sl-markdown-content td code {
+  overflow-wrap: break-word;
+}
+
 .sl-markdown-content
-  tr:has(> :nth-child(3))
+  tr:has(> :nth-child(3)):not(:has(> :nth-child(5)))
   :is(td:last-child:not([align='right']), td:nth-child(3):has(~ td[align='right'])) {
-  min-width: 15rem;
+  min-width: 11rem;
+}
+
+.card code {
+  white-space: nowrap;
 }
