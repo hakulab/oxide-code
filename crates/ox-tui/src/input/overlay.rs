@@ -196,9 +196,22 @@ pub enum OverlayOutcome {
 impl Overlay {
     /// Creates a new [`Overlay::Select`] with no initial filter.
     pub fn select(title: impl Into<String>, items: Vec<String>) -> Self {
+        Self::select_with_selected(title, items, 0)
+    }
+
+    /// Creates a new [`Overlay::Select`] with no initial filter and `selected` pre-highlighted.
+    pub fn select_with_selected(
+        title: impl Into<String>,
+        items: Vec<String>,
+        selected: usize,
+    ) -> Self {
+        let mut list = FilterableList::new(items);
+        if !list.items.is_empty() {
+            list.selected = selected.min(list.items.len() - 1);
+        }
         Self::Select {
             title: title.into(),
-            list: FilterableList::new(items),
+            list,
         }
     }
 

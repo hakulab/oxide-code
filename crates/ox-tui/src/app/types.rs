@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ox_core::agent::{SteeringMessage, SteeringMode};
+use ox_core::client::ReasoningEffort;
 use ox_core::message::ContentBlock;
 use ox_core::session::{ForkPoint, SessionEpoch, SessionSummary};
 use ox_protocol::display::ToolDisplay;
@@ -292,6 +293,10 @@ pub enum AppAction {
     },
     /// Restart and reload all configured plugins (`/plugin reload`).
     ReloadPlugins,
+    /// Switch the active model for the current session (`/model [name]`, `Alt+M`).
+    SwitchModel(String),
+    /// Set the active reasoning effort level for the current session (`/effort [level]`, `Alt+T`).
+    SetReasoningEffort(ReasoningEffort),
     /// Interrupt the currently running agent turn without exiting the TUI.
     InterruptTurn,
     /// Suspend the TUI to the background (`SIGTSTP`).
@@ -494,6 +499,8 @@ pub(super) enum OverlayKind {
     CopyCodeBlock { blocks: Vec<CodeBlockSnippet> },
     SideQuestion,
     SideChatList { session_ids: Vec<String> },
+    ModelPicker { model_keys: Vec<String> },
+    EffortPicker { levels: Vec<ReasoningEffort> },
     PermissionConfirm,
 }
 

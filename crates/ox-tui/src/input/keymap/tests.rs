@@ -375,6 +375,8 @@ fn chords_for_orders_plain_shift_ctrl_alt_cmd() {
             &["Shift+Enter", "Ctrl+J", "Alt+Enter"],
         ),
         (CommandId::OpenPalette, &["Ctrl+Shift+P", "Cmd+Shift+P"]),
+        (CommandId::SelectModel, &["Alt+M"]),
+        (CommandId::CycleEffort, &["Alt+T"]),
     ];
 
     for &(cmd, expected) in cases {

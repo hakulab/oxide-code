@@ -333,10 +333,14 @@ fn build_chat_app(
     hint_store: Option<HintStore>,
 ) -> Result<App> {
     let parsed_tui = parse_tui_config(std::mem::take(&mut ws.runtime.tui))?;
+    let model_resolver = ws
+        .runtime
+        .build_config_model_resolver(Arc::clone(&ws.wire), ws.runtime.model.reasoning_effort);
     let model = &ws.runtime.model;
     let mut app = apply_optional_app_metadata(
         App::new(&model.wire_model)
             .with_provider(model.provider.wire.as_str())
+            .with_model_resolver(model_resolver)
             .with_theme(parsed_tui.theme)
             .with_tui_config(parsed_tui.tui_config)
             .with_keymap(parsed_tui.keymap)
@@ -430,6 +434,9 @@ fn apply_optional_app_metadata(
 ) -> App {
     if let Some(hint_store) = hint_store {
         app = app.with_hint_store(hint_store);
+    }
+    if let Some(key) = model.config_key.clone() {
+        app = app.with_active_model_key(key);
     }
     if let Some(name) = model.display_name.clone() {
         app = app.with_model_display_name(name);
@@ -1401,6 +1408,7 @@ mod tests {
     fn test_resolved_runtime() -> ResolvedRuntime {
         ResolvedRuntime {
             model: ModelRuntime {
+                config_key: None,
                 provider: ProviderConfig {
                     wire: ProviderWire::OpenAi,
                     base_url: None,
@@ -1459,5 +1467,84 @@ mod tests {
             .await
             .expect("write config");
         cfg_file
+    }
+
+    #[tokio::test]
+    async fn build_chat_agent_attaches_model_resolver_and_keeps_config_toml_read_only() {
+        use ox_core::subagent::ModelResolver as _;
+        use ox_core::test_support::TEST_MODEL_ALT;
+
+        let dir = TempDir::new().expect("create tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        let original_toml = formatdoc! {r#"
+            default_model = "fast"
+
+            [providers.openai]
+            wire = "openai"
+            base_url = "http://127.0.0.1:9"
+            api_key = "openai-key"
+
+            [providers.anthropic]
+            wire = "anthropic"
+            base_url = "http://127.0.0.1:9"
+            api_key = "anthropic-key"
+
+            [models.fast]
+            provider = "openai"
+            model = "{TEST_MODEL}"
+
+            [models.smart]
+            provider = "anthropic"
+            model = "{TEST_MODEL_ALT}"
+            reasoning_effort = "high"
+
+            {DISABLE_OFFICIAL_PLUGINS_TOML}"#
+        };
+        tokio::fs::write(&cfg_path, &original_toml)
+            .await
+            .expect("write config.toml");
+
+        let chat = ChatArgs {
+            workspace: WorkspaceArgs {
+                provider: ProviderArgs {
+                    config: Some(cfg_path.clone()),
+                    ..ProviderArgs::default()
+                },
+                cwd: Some(dir.path().to_path_buf()),
+                max_turns: Some(DEFAULT_MAX_TURNS),
+                trust: false,
+            },
+            session: ephemeral_session_args(),
+        };
+
+        let (mut agent, mut app, _plugins) = build_chat_agent(chat, None, false)
+            .await
+            .expect("build_chat_agent should succeed");
+
+        assert_eq!(app.active_model_key(), Some("fast"));
+        let resolver = app
+            .model_resolver()
+            .expect("build_chat_agent must attach ConfigModelResolver to App");
+        assert!(resolver.models().contains_key("fast"));
+        assert!(resolver.models().contains_key("smart"));
+
+        let switched = resolver
+            .resolve(None, Some("smart"), None)
+            .expect("cross-provider model switch should resolve");
+        agent.apply_model_target(&switched, resolver.catalog().get(&switched.model));
+        app.apply_model_switch(&switched, Some("smart".to_owned()));
+        agent.set_reasoning_effort(Some(ReasoningEffort::Low));
+        app.set_reasoning_effort(Some(ReasoningEffort::Low));
+
+        assert_eq!(agent.config().model, TEST_MODEL_ALT);
+        assert_eq!(agent.config().provider.as_deref(), Some("anthropic"));
+        assert_eq!(app.model(), TEST_MODEL_ALT);
+        assert_eq!(app.active_model_key(), Some("smart"));
+        assert_eq!(app.reasoning_effort(), Some(ReasoningEffort::Low));
+
+        let after_toml = tokio::fs::read_to_string(&cfg_path)
+            .await
+            .expect("read config.toml after switch");
+        assert_eq!(after_toml, original_toml);
     }
 }

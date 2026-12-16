@@ -17,9 +17,11 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/compact [focus]`               | Compact older conversation history into a summary, optionally focusing on specific details (see [Compaction])                                     |
 | `/context`                       | Open an overlay showing the active context window token breakdown by source, compaction headroom, and session prompt-cache hit ratio              |
 | `/copy [code [n]]`               | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52[^osc52]                                                 |
+| `/effort [level]`                | Select or set the session reasoning effort level (clamped to the active model's supported levels)                                                 |
 | `/export [path]`                 | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)[^export]                                |
 | `/fork [turn]`                   | Fork the active session, optionally up to a zero-based user turn index                                                                            |
 | `/help`                          | Show available slash commands and keybindings                                                                                                     |
+| `/model [name]`                  | Switch the active model for the current session (or open the filterable model picker) without modifying `config.toml`                             |
 | `/palette`                       | Open searchable command palette                                                                                                                   |
 | `/peers`                         | List active in-process peers and other running `ox` sessions                                                                                      |
 | `/plugin [reload]`               | Open the live inline plugin and child-service status overlay, or pass `reload` to restart and reload all configured plugins in the background     |

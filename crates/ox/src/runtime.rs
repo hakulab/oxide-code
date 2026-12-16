@@ -23,6 +23,7 @@ const MODELS_FILENAME: &str = "models.toml";
 
 #[derive(Debug)]
 pub(crate) struct ModelRuntime {
+    pub(crate) config_key: Option<String>,
     pub(crate) provider: ProviderConfig,
     pub(crate) wire_model: String,
     pub(crate) display_name: Option<String>,
@@ -116,7 +117,15 @@ impl ResolvedRuntime {
         parent_wire: Arc<dyn Wire>,
         default_reasoning_effort: Option<ReasoningEffort>,
     ) -> Arc<dyn ModelResolver> {
-        self.build_model_resolver_with_profiles(
+        self.build_config_model_resolver(parent_wire, default_reasoning_effort)
+    }
+
+    pub(crate) fn build_config_model_resolver(
+        &self,
+        parent_wire: Arc<dyn Wire>,
+        default_reasoning_effort: Option<ReasoningEffort>,
+    ) -> Arc<ConfigModelResolver> {
+        self.build_config_model_resolver_with_profiles(
             parent_wire,
             default_reasoning_effort,
             self.subagent.profiles.clone(),
@@ -129,6 +138,19 @@ impl ResolvedRuntime {
         default_reasoning_effort: Option<ReasoningEffort>,
         profiles: BTreeMap<String, AgentProfile>,
     ) -> Arc<dyn ModelResolver> {
+        self.build_config_model_resolver_with_profiles(
+            parent_wire,
+            default_reasoning_effort,
+            profiles,
+        )
+    }
+
+    fn build_config_model_resolver_with_profiles(
+        &self,
+        parent_wire: Arc<dyn Wire>,
+        default_reasoning_effort: Option<ReasoningEffort>,
+        profiles: BTreeMap<String, AgentProfile>,
+    ) -> Arc<ConfigModelResolver> {
         let default_target = ResolvedModelTarget {
             wire: Arc::clone(&parent_wire),
             model: self.model.wire_model.clone(),
@@ -253,6 +275,7 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
 
     Ok(ResolvedRuntime {
         model: ModelRuntime {
+            config_key: None,
             provider: ProviderConfig {
                 wire: ProviderWire::Google,
                 base_url: lookup.base_url,
@@ -343,6 +366,7 @@ fn resolve_runtime_from_config(
 
     Ok(ResolvedRuntime {
         model: ModelRuntime {
+            config_key: Some(model_key.to_owned()),
             provider: provider_cfg,
             wire_model,
             display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),

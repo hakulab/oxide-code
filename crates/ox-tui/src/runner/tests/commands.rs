@@ -946,3 +946,414 @@ async fn mock_command_plugin(
         .expect("connect mock command plugin"),
     )
 }
+
+fn test_provider_config(
+    wire: ox_core::config::ProviderWire,
+    api_key: &str,
+) -> ox_core::config::ProviderConfig {
+    ox_core::config::ProviderConfig {
+        wire,
+        base_url: Some("http://127.0.0.1:9".to_owned()),
+        api_key: Some(api_key.to_owned()),
+        api_key_file: None,
+        auth_command: None,
+        extra_headers: std::collections::BTreeMap::new(),
+        extra_ca_certs: Vec::new(),
+        no_proxy: false,
+        timeout_ms: None,
+        max_retries: None,
+        retry_base_delay_ms: None,
+    }
+}
+
+fn test_model_config(
+    provider: &str,
+    model: &str,
+    reasoning_effort: Option<ox_core::client::ReasoningEffort>,
+) -> ox_core::config::ModelConfig {
+    ox_core::config::ModelConfig {
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+        max_output_tokens: None,
+        reasoning_effort,
+    }
+}
+
+const TEST_SWITCHING_CATALOG: &str = indoc::indoc! {r#"
+    [[models]]
+    id = "test-model"
+    name = "OpenAI Reasoning"
+    provider_wire = "openai"
+    context_window = 128000
+    max_output_tokens = 16384
+    supports_reasoning = true
+    supported_efforts = ["low", "medium", "high", "xhigh"]
+
+    [models.pricing]
+    input = 2.0
+    output = 8.0
+
+    [[models]]
+    id = "test-model-alt"
+    name = "Anthropic Bounded"
+    provider_wire = "anthropic"
+    context_window = 200000
+    max_output_tokens = 32768
+    supports_reasoning = true
+    supported_efforts = ["low", "medium"]
+
+    [models.pricing]
+    input = 3.0
+    output = 15.0
+    cache_read = 0.3
+    cache_write = 3.75
+
+    [[models]]
+    id = "plain-model"
+    name = "Plain Model"
+    provider_wire = "google"
+    context_window = 64000
+    max_output_tokens = 8192
+    supports_reasoning = false
+"#};
+
+fn test_switching_fixture() -> (
+    ox_core::agent::Agent,
+    Arc<ox_core::subagent::ConfigModelResolver>,
+) {
+    use std::collections::BTreeMap;
+
+    use ox_core::agent::{Agent, AgentConfig};
+    use ox_core::catalog::{ModelCatalog, ModelPricing};
+    use ox_core::client::{ReasoningEffort, Wire};
+    use ox_core::config::ProviderWire;
+    use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
+    use ox_core::test_support::{ScriptedWire, TEST_MODEL_ALT};
+    use ox_core::tools::{ToolContext, ToolRegistry};
+
+    let catalog = ModelCatalog::from_toml(TEST_SWITCHING_CATALOG).expect("parse catalog");
+
+    let providers = BTreeMap::from([
+        (
+            "openai".to_owned(),
+            test_provider_config(ProviderWire::OpenAi, "openai-key"),
+        ),
+        (
+            "anthropic".to_owned(),
+            test_provider_config(ProviderWire::Anthropic, "anthropic-key"),
+        ),
+        (
+            "google".to_owned(),
+            test_provider_config(ProviderWire::Google, "google-key"),
+        ),
+    ]);
+    let models = BTreeMap::from([
+        (
+            "primary".to_owned(),
+            test_model_config("openai", TEST_MODEL, Some(ReasoningEffort::Xhigh)),
+        ),
+        (
+            "alt".to_owned(),
+            test_model_config("anthropic", TEST_MODEL_ALT, None),
+        ),
+        (
+            "plain".to_owned(),
+            test_model_config("google", "plain-model", None),
+        ),
+        (
+            "broken".to_owned(),
+            test_model_config("missing-provider", "broken-model", None),
+        ),
+    ]);
+
+    let parent_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&parent_wire),
+        model: TEST_MODEL.to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: Some(ModelPricing {
+            input: 2.0,
+            output: 8.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+        }),
+        display_name: Some("OpenAI Reasoning".to_owned()),
+        context_window: Some(128_000),
+        max_output_tokens: Some(16_384),
+        reasoning_effort: Some(ReasoningEffort::Xhigh),
+    };
+    let resolver = Arc::new(ConfigModelResolver::new(
+        Arc::clone(&parent_wire),
+        Some("openai".to_owned()),
+        default_target,
+        providers,
+        models,
+        BTreeMap::new(),
+        catalog,
+    ));
+
+    let mut agent_cfg = AgentConfig::new(TEST_MODEL);
+    agent_cfg.provider = Some("openai".to_owned());
+    agent_cfg.context_window = Some(128_000);
+    agent_cfg.reasoning_effort = Some(ReasoningEffort::Xhigh);
+    let agent = Agent::new(
+        parent_wire,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(std::path::PathBuf::from(".")),
+        agent_cfg,
+    );
+    (agent, resolver)
+}
+
+struct SwitchingHost {
+    agent: ox_core::agent::Agent,
+    resolver: Arc<ox_core::subagent::ConfigModelResolver>,
+}
+
+impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
+    fn start_turn(
+        &mut self,
+        _messages: Vec<ox_core::message::Message>,
+        _steering: ox_core::agent::SteeringReceiver,
+        _cancel: ox_core::agent::CancellationToken,
+    ) -> ox_core::agent::AgentEventStream {
+        Box::pin(futures_util::stream::empty())
+    }
+
+    fn start_ephemeral_fork(
+        &mut self,
+        _history: Vec<ox_core::message::Message>,
+        _prompt: String,
+        _cancel: ox_core::agent::CancellationToken,
+    ) -> std::result::Result<ox_core::agent::AgentEventStream, String> {
+        Err("unused".into())
+    }
+
+    fn start_side_turn(
+        &mut self,
+        _history: Vec<ox_core::message::Message>,
+        _prompt: String,
+        _session_id: Option<String>,
+        _cancel: ox_core::agent::CancellationToken,
+    ) -> std::result::Result<ox_core::subagent::SpawnRun, String> {
+        Err("unused".into())
+    }
+
+    fn persist_side_messages(
+        &mut self,
+        _session_id: Option<&str>,
+        _messages: &[ox_core::message::Message],
+        _prefix_len: usize,
+        _compacted: bool,
+    ) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
+    fn on_rewind(&mut self, _turn_index: usize) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
+    fn open_editor(
+        &mut self,
+        _terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+        initial: &str,
+    ) -> anyhow::Result<super::super::EditorOutcome> {
+        Ok(super::super::EditorOutcome::Updated(initial.to_owned()))
+    }
+
+    fn fork_session(
+        &mut self,
+        _source_id: Option<&str>,
+        _at: ox_core::session::ForkPoint,
+        _title: Option<&str>,
+    ) -> anyhow::Result<Option<ox_core::subagent::ForkedSession>> {
+        Ok(None)
+    }
+
+    fn switch_session(
+        &mut self,
+        _session_id: &str,
+    ) -> anyhow::Result<Vec<ox_core::message::Message>> {
+        Ok(Vec::new())
+    }
+
+    fn on_compact(
+        &mut self,
+        _focus: Option<String>,
+        _messages: Vec<ox_core::message::Message>,
+    ) -> super::super::CompactFuture<'_> {
+        Box::pin(async { Err(ox_core::compaction::CompactionError::NothingToCompact) })
+    }
+
+    fn switch_model(
+        &mut self,
+        target: &str,
+        current_effort: Option<ox_core::client::ReasoningEffort>,
+    ) -> std::result::Result<super::super::ModelSwitchOutcome, String> {
+        super::super::actions::switch_agent_model(
+            &mut self.agent,
+            Some(&self.resolver),
+            target,
+            current_effort,
+        )
+    }
+
+    fn set_reasoning_effort(
+        &mut self,
+        requested: ox_core::client::ReasoningEffort,
+    ) -> Option<ox_core::client::ReasoningEffort> {
+        super::super::actions::set_agent_reasoning_effort(
+            &mut self.agent,
+            Some(&self.resolver),
+            requested,
+        )
+    }
+
+    fn sync_context_metadata(&self, app: &mut App) {
+        super::super::sync_agent_context_metadata(&self.agent, app);
+    }
+
+    fn on_suspend(
+        &mut self,
+        _terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn on_resume(
+        &mut self,
+        _terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn on_prompt_wait(&mut self, _input: ox_core::hooks::HookInput) {}
+}
+
+#[test]
+fn switch_agent_model_and_effort_rebuild_wire_clamp_and_preserve_on_error() {
+    use ox_core::catalog::ModelPricing;
+    use ox_core::client::ReasoningEffort;
+    use ox_core::test_support::TEST_MODEL_ALT;
+
+    let (mut agent, resolver) = test_switching_fixture();
+
+    let outcome = super::super::actions::switch_agent_model(
+        &mut agent,
+        Some(&resolver),
+        "alt",
+        Some(ReasoningEffort::Xhigh),
+    )
+    .expect("cross-provider switch should succeed");
+    assert_eq!(outcome.active_model_key.as_deref(), Some("alt"));
+    assert_eq!(outcome.requested_effort, Some(ReasoningEffort::Xhigh));
+    assert_eq!(outcome.target.model, TEST_MODEL_ALT);
+    assert_eq!(outcome.target.provider.as_deref(), Some("anthropic"));
+    assert_eq!(outcome.target.context_window, Some(200_000));
+    assert_eq!(
+        outcome.target.pricing,
+        Some(ModelPricing {
+            input: 3.0,
+            output: 15.0,
+            cache_read: 0.3,
+            cache_write: 3.75,
+        })
+    );
+    assert_eq!(
+        outcome.target.reasoning_effort,
+        Some(ReasoningEffort::Medium)
+    );
+    assert_eq!(agent.config().model, TEST_MODEL_ALT);
+    assert_eq!(agent.config().provider.as_deref(), Some("anthropic"));
+    assert_eq!(agent.config().context_window, Some(200_000));
+    assert_eq!(
+        agent.config().reasoning_effort,
+        Some(ReasoningEffort::Medium)
+    );
+
+    let clamped = super::super::actions::set_agent_reasoning_effort(
+        &mut agent,
+        Some(&resolver),
+        ReasoningEffort::Max,
+    );
+    assert_eq!(clamped, Some(ReasoningEffort::Medium));
+    assert_eq!(
+        agent.config().reasoning_effort,
+        Some(ReasoningEffort::Medium)
+    );
+
+    let plain_outcome = super::super::actions::switch_agent_model(
+        &mut agent,
+        Some(&resolver),
+        "plain",
+        Some(ReasoningEffort::Medium),
+    )
+    .expect("switch to plain model should succeed");
+    assert_eq!(plain_outcome.target.reasoning_effort, None);
+    assert_eq!(agent.config().reasoning_effort, None);
+
+    let err =
+        super::super::actions::switch_agent_model(&mut agent, Some(&resolver), "broken", None)
+            .err()
+            .expect("broken provider should fail");
+    assert!(err.contains("missing-provider"), "unexpected error: {err}");
+    assert_eq!(agent.config().model, "plain-model");
+}
+
+#[tokio::test]
+async fn run_loop_model_and_effort_commands_update_state_and_notice_bar() {
+    use ox_core::client::ReasoningEffort;
+    use ox_core::test_support::TEST_MODEL_ALT;
+
+    let (agent, resolver) = test_switching_fixture();
+    let mut app = App::new(TEST_MODEL)
+        .with_provider("openai")
+        .with_model_display_name("OpenAI Reasoning")
+        .with_context_window(128_000)
+        .with_reasoning_effort(ReasoningEffort::Xhigh)
+        .with_model_resolver(Arc::clone(&resolver))
+        .with_active_model_key("primary");
+    let host = SwitchingHost { agent, resolver };
+    let backend = ratatui::backend::TestBackend::new(100, 30);
+    let mut terminal = ratatui::Terminal::new(backend).expect("create test terminal");
+
+    let mut events_vec: Vec<io::Result<crossterm::event::Event>> = Vec::new();
+    for line in ["/model alt", "/effort max", "/quit"] {
+        for ch in line.chars() {
+            events_vec.push(Ok(crossterm::event::Event::Key(crate::test_support::key(
+                crossterm::event::KeyCode::Char(ch),
+            ))));
+        }
+        events_vec.push(Ok(crossterm::event::Event::Key(crate::test_support::key(
+            crossterm::event::KeyCode::Enter,
+        ))));
+    }
+
+    let mut events = futures_util::stream::iter(events_vec);
+    let mut signals = futures_util::stream::pending();
+    super::super::run_loop(&mut terminal, &mut app, &mut events, &mut signals, host)
+        .await
+        .expect("run_loop should succeed");
+
+    assert_eq!(app.model(), TEST_MODEL_ALT);
+    assert_eq!(app.model_display_name(), "Anthropic Bounded");
+    assert_eq!(app.provider(), Some("anthropic"));
+    assert_eq!(app.context_window(), Some(200_000));
+    assert_eq!(app.reasoning_effort(), Some(ReasoningEffort::Medium));
+
+    let model_notice = app
+        .notices()
+        .get("session.model")
+        .expect("model switch notice should be recorded");
+    assert_eq!(model_notice.severity, crate::notices::NoticeSeverity::Warn);
+    assert!(model_notice.message.contains("Anthropic Bounded"));
+    assert!(model_notice.message.contains("xhigh -> medium"));
+
+    let effort_notice = app
+        .notices()
+        .get("session.effort")
+        .expect("effort clamping notice should be recorded");
+    assert_eq!(effort_notice.severity, crate::notices::NoticeSeverity::Warn);
+    assert!(effort_notice.message.contains("medium"));
+    assert!(effort_notice.message.contains("clamped from max"));
+}

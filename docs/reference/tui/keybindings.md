@@ -21,6 +21,8 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 | `Ctrl+L`                      | `clear-screen`     | Redraw the terminal and hide earlier turns while keeping recent turns and history (same as `/clear-screen`)                      |
 | `Ctrl+O`                      | `toggle-expand`    | Toggle expanded thinking blocks and tool call details                                                                            |
 | `Alt+S`                       | `toggle-side-chat` | Open the concurrent side-chat pane or switch focus between it and main                                                           |
+| `Alt+M`                       | `select-model`     | Open the filterable model picker to switch the active model for the current session (same as `/model`)                           |
+| `Alt+T`                       | `cycle-effort`     | Cycle through the active model's supported reasoning effort levels for the current session                                       |
 | `Esc`                         | `dismiss-overlay`  | Dismiss active overlay, popup, or hint, or return focus to main (hiding narrow drawer without cancelling side chat)              |
 | `Ctrl+Z`                      | `suspend`          | Suspend the TUI to the background (`SIGTSTP`)                                                                                    |
 | `Ctrl+C`                      | `interrupt`        | Dismiss overlay or popup, cancel focused side-chat stream, clear input, or hide pane, or interrupt main turn / double-press exit |

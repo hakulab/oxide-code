@@ -113,6 +113,37 @@ fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
 }
 
 #[test]
+fn model_and_effort_commands_dispatch_optional_arguments_and_errors() {
+    let registry = CommandRegistry::with_builtins();
+    let cases = [
+        ("/model", Some(CommandEffect::Model(None))),
+        ("/model fast", Some(CommandEffect::Model(Some("fast".into())))),
+        ("/effort", Some(CommandEffect::Effort(None))),
+        (
+            "/effort high",
+            Some(CommandEffect::Effort(Some(
+                ox_core::client::ReasoningEffort::High,
+            ))),
+        ),
+        (
+            "/effort invalid",
+            Some(CommandEffect::SystemMessage(
+                "invalid reasoning effort `invalid`: expected one of off, low, medium, high, xhigh, max"
+                    .into(),
+            )),
+        ),
+    ];
+
+    for (input, expected) in cases {
+        assert_eq!(
+            registry.dispatch_stateless(input),
+            expected,
+            "input: {input}"
+        );
+    }
+}
+
+#[test]
 fn format_help_markdown_reflects_active_keymap_and_unbound_actions() {
     let registry = CommandRegistry::with_builtins();
     let mut keymap = Keymap::default();

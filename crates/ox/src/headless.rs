@@ -1105,6 +1105,7 @@ mod tests {
             trust: TrustDecision::Untrusted,
             runtime: ResolvedRuntime {
                 model: ModelRuntime {
+                    config_key: None,
                     provider: ProviderConfig {
                         wire: ProviderWire::OpenAi,
                         base_url: None,

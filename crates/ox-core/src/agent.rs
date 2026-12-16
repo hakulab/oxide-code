@@ -29,7 +29,7 @@ pub use self::steering::{
 use self::tools::{execute_tools, inject_pinned_skills, preloaded_skills};
 use self::turn::{TurnResult, run_turn};
 use crate::attachments::AttachmentResolver;
-use crate::catalog::ModelPricing;
+use crate::catalog::{CatalogModel, ModelPricing};
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
 use crate::compaction::CompactionTrigger;
 use crate::config::CompactionConfig;
@@ -40,6 +40,7 @@ use crate::plugin::PluginManager;
 use crate::prompt::PromptTokenBreakdown;
 use crate::session::SessionStore;
 use crate::skills::SkillRegistry;
+use crate::subagent::ResolvedModelTarget;
 use crate::tools::{ToolContext, ToolRegistry, load_tool_schemas_spec};
 
 /// Default maximum number of model turns before an [`Agent`] stops.
@@ -448,6 +449,31 @@ impl Agent {
     /// Replaces the optional [`AttachmentResolver`] attached to this agent.
     pub fn set_attachment_resolver(&mut self, resolver: Option<Arc<AttachmentResolver>>) {
         self.runtime.attachment_resolver = resolver;
+    }
+
+    /// Replaces the active wire and model parameters from a resolved target, refreshing or
+    /// clearing any attached [`AttachmentResolver`] to match `catalog_model`.
+    pub fn apply_model_target(
+        &mut self,
+        target: &ResolvedModelTarget,
+        catalog_model: Option<&CatalogModel>,
+    ) {
+        self.runtime.wire = Arc::clone(&target.wire);
+        self.config.model.clone_from(&target.model);
+        self.config.provider.clone_from(&target.provider);
+        self.config.pricing = target.pricing;
+        self.config.context_window = target.context_window;
+        self.config.max_output_tokens = target.max_output_tokens;
+        self.config.reasoning_effort = target.reasoning_effort;
+        if let Some(existing) = &self.runtime.attachment_resolver {
+            self.runtime.attachment_resolver =
+                catalog_model.map(|model| Arc::new(existing.with_model(model.clone())));
+        }
+    }
+
+    /// Updates the active reasoning effort level used on subsequent turns.
+    pub const fn set_reasoning_effort(&mut self, effort: Option<ReasoningEffort>) {
+        self.config.reasoning_effort = effort;
     }
 
     /// Replaces the system prompt, optional token breakdown, and post-compaction refresher.

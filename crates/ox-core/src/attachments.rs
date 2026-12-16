@@ -329,6 +329,16 @@ impl AttachmentResolver {
         self
     }
 
+    /// Returns a clone of this resolver targeting `model`, preserving attachment config and plugins.
+    #[must_use]
+    pub fn with_model(&self, model: CatalogModel) -> Self {
+        Self {
+            config: self.config.clone(),
+            model,
+            plugins: self.plugins.clone(),
+        }
+    }
+
     /// Returns the effective maximum payload size in bytes, taking the stricter of
     /// [`AttachmentsConfig::max_bytes`] and [`CatalogModel::max_attachment_bytes`].
     #[must_use]

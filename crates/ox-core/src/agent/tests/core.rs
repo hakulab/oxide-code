@@ -592,3 +592,164 @@ impl crate::tools::Tool for DeferredEchoTool {
         Ok(crate::tools::ToolOutput::ok(format!("echo:{msg}")))
     }
 }
+
+#[tokio::test]
+async fn apply_model_target_and_set_reasoning_effort_update_subsequent_turns() {
+    let dir = tempdir().expect("create tempdir");
+    let wire_a = Arc::new(ScriptedWire::from_turns([text_turn("from-a")]));
+    let wire_b = Arc::new(ScriptedWire::from_turns([
+        text_turn("from-b-1"),
+        text_turn("from-b-2"),
+    ]));
+    let mut agent = AgentTestBuilder::new(dir.path()).wire(wire_a).build();
+
+    let first: Vec<AgentEvent> = agent
+        .run(vec![Message::user("first")], RunOptions::default())
+        .collect()
+        .await;
+    assert!(first.contains(&AgentEvent::TextDelta("from-a".into())));
+
+    let pricing = crate::catalog::ModelPricing {
+        input: 3.0,
+        output: 15.0,
+        cache_read: 0.3,
+        cache_write: 3.75,
+    };
+    let target = crate::subagent::ResolvedModelTarget {
+        wire: Arc::clone(&wire_b) as Arc<dyn Wire>,
+        model: crate::test_support::TEST_MODEL_ALT.to_owned(),
+        provider: Some("anthropic".to_owned()),
+        pricing: Some(pricing),
+        display_name: Some("Alt Model".to_owned()),
+        context_window: Some(256_000),
+        max_output_tokens: Some(16_384),
+        reasoning_effort: Some(ReasoningEffort::High),
+    };
+    agent.apply_model_target(&target, None);
+
+    assert_eq!(agent.config().model, crate::test_support::TEST_MODEL_ALT);
+    assert_eq!(agent.config().provider.as_deref(), Some("anthropic"));
+    assert_eq!(agent.config().pricing, Some(pricing));
+    assert_eq!(agent.config().context_window, Some(256_000));
+    assert_eq!(agent.config().max_output_tokens, Some(16_384));
+    assert_eq!(agent.config().reasoning_effort, Some(ReasoningEffort::High));
+
+    let second: Vec<AgentEvent> = agent
+        .run(vec![Message::user("second")], RunOptions::default())
+        .collect()
+        .await;
+    assert!(second.contains(&AgentEvent::TextDelta("from-b-1".into())));
+
+    agent.set_reasoning_effort(Some(ReasoningEffort::Low));
+    let third: Vec<AgentEvent> = agent
+        .run(vec![Message::user("third")], RunOptions::default())
+        .collect()
+        .await;
+    assert!(third.contains(&AgentEvent::TextDelta("from-b-2".into())));
+
+    let wire_b_requests = wire_b.recorded_requests();
+    assert_eq!(wire_b_requests.len(), 2);
+    assert_eq!(
+        wire_b_requests[0].model,
+        crate::test_support::TEST_MODEL_ALT
+    );
+    assert_eq!(
+        wire_b_requests[0].reasoning_effort,
+        Some(ReasoningEffort::High)
+    );
+    assert_eq!(wire_b_requests[0].max_output_tokens, Some(16_384));
+    assert_eq!(
+        wire_b_requests[1].reasoning_effort,
+        Some(ReasoningEffort::Low)
+    );
+}
+
+#[tokio::test]
+async fn apply_model_target_refreshes_and_clears_attachment_resolver() {
+    let dir = tempdir().expect("create tempdir");
+    let wire_a = Arc::new(ScriptedWire::from_turns([]));
+    let wire_b = Arc::new(ScriptedWire::from_turns([
+        text_turn("image-ok"),
+        text_turn("uncataloged-ok"),
+    ]));
+
+    let text_only = CatalogModel {
+        id: TEST_MODEL.to_owned(),
+        name: None,
+        wire: crate::config::ProviderWire::OpenAi,
+        context_window: 128_000,
+        max_output_tokens: 16_384,
+        supports_reasoning: false,
+        supported_efforts: Vec::new(),
+        input_modalities: vec![InputModality::Text],
+        max_attachment_bytes: None,
+        pricing: None,
+    };
+    let vision_model = CatalogModel {
+        id: crate::test_support::TEST_MODEL_ALT.to_owned(),
+        input_modalities: vec![InputModality::Text, InputModality::Image],
+        ..text_only.clone()
+    };
+
+    let resolver = Arc::new(AttachmentResolver::new(
+        AttachmentsConfig::default(),
+        text_only,
+    ));
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(wire_a)
+        .build()
+        .with_attachment_resolver(resolver);
+
+    let image_msg = Message {
+        role: Role::User,
+        content: vec![ContentBlock::Attachment {
+            media_type: "image/png".to_owned(),
+            filename: Some("shot.png".to_owned()),
+            source: AttachmentSource::Base64 {
+                data: "iVBORw0KGgo=".to_owned(),
+            },
+        }],
+    };
+
+    let blocked: Vec<AgentEvent> = agent
+        .run(vec![image_msg.clone()], RunOptions::default())
+        .collect()
+        .await;
+    assert!(
+        blocked
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Error(msg) if msg.contains("image/png"))),
+        "text-only model should reject image attachment: {blocked:?}"
+    );
+
+    let vision_target = crate::subagent::ResolvedModelTarget {
+        wire: Arc::clone(&wire_b) as Arc<dyn Wire>,
+        model: crate::test_support::TEST_MODEL_ALT.to_owned(),
+        provider: Some("anthropic".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: Some(128_000),
+        max_output_tokens: Some(16_384),
+        reasoning_effort: None,
+    };
+    agent.apply_model_target(&vision_target, Some(&vision_model));
+
+    let allowed: Vec<AgentEvent> = agent
+        .run(vec![image_msg.clone()], RunOptions::default())
+        .collect()
+        .await;
+    assert!(allowed.contains(&AgentEvent::TextDelta("image-ok".into())));
+
+    let uncataloged_target = crate::subagent::ResolvedModelTarget {
+        model: "custom-uncataloged".to_owned(),
+        ..vision_target
+    };
+    agent.apply_model_target(&uncataloged_target, None);
+    assert!(agent.attachment_resolver().is_none());
+
+    let passthrough: Vec<AgentEvent> = agent
+        .run(vec![image_msg], RunOptions::default())
+        .collect()
+        .await;
+    assert!(passthrough.contains(&AgentEvent::TextDelta("uncataloged-ok".into())));
+}

@@ -87,6 +87,26 @@ impl ConfigModelResolver {
         }
     }
 
+    /// Returns the model catalog used for metadata lookup and reasoning effort clamping.
+    #[must_use]
+    pub const fn catalog(&self) -> &ModelCatalog {
+        &self.catalog
+    }
+
+    /// Returns configured `[models.<name>]` entries in deterministic alphabetical order.
+    #[must_use]
+    pub const fn models(&self) -> &BTreeMap<String, ModelConfig> {
+        &self.models
+    }
+
+    /// Returns the configured default reasoning effort for a `[models.<target>]` entry, if any.
+    #[must_use]
+    pub fn configured_reasoning_effort(&self, target: &str) -> Option<ReasoningEffort> {
+        self.models
+            .get(target)
+            .and_then(|model| model.reasoning_effort)
+    }
+
     fn resolve_inherited_target(
         &self,
         reasoning_effort: Option<ReasoningEffort>,

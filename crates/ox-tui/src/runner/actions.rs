@@ -9,22 +9,27 @@ use anyhow::Result;
 use ox_core::agent::{
     Agent, AgentEvent, CancellationToken, SteeringReceiver, SteeringSender, steering_channel,
 };
+use ox_core::client::ReasoningEffort;
 use ox_core::compaction::CompactionError;
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::plugin::PluginCommandOutputMode;
 use ox_core::session::{ForkPoint, RewindTarget, SessionError};
+use ox_core::subagent::{ConfigModelResolver, ModelResolver as _};
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
 use super::{
     ActiveBtw, ActivePluginLoad, ActiveSideTurn, ActiveTurn, ClipboardPasteOutcome, CompactResult,
-    EditorOutcome, LoopContext, LoopControl, PluginCommandOutcome, PluginLoadOutcome,
-    PluginReloadOutcome, PreparedPluginPayload, RunnerHost, ShellCommandOutcome, cancel_all_active,
-    prune_injected_peer_mail, reload_plugins_in_place,
+    EditorOutcome, LoopContext, LoopControl, ModelSwitchOutcome, PluginCommandOutcome,
+    PluginLoadOutcome, PluginReloadOutcome, PreparedPluginPayload, RunnerHost, ShellCommandOutcome,
+    cancel_all_active, prune_injected_peer_mail, reload_plugins_in_place,
 };
-use crate::app::{App, AppAction, PluginLoadKind, TaskId};
+use crate::app::{
+    App, AppAction, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY,
+    PluginLoadKind, TaskId,
+};
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::plugin_view_types::CachedPluginView;
@@ -122,6 +127,8 @@ where
             *ctx.terminal_size,
         ),
         AppAction::ReloadPlugins => handle_reload_plugins(ctx),
+        AppAction::SwitchModel(target) => handle_switch_model(ctx, &target),
+        AppAction::SetReasoningEffort(requested) => handle_set_reasoning_effort(ctx, requested),
         AppAction::InterruptTurn => handle_interrupt_turn(ctx.app, ctx.active_turn),
         AppAction::Suspend => {
             ctx.host.on_suspend(ctx.terminal)?;
@@ -171,6 +178,133 @@ where
         ctx.active_plugin_load,
         PluginLoadKind::Reload,
     );
+}
+
+fn handle_switch_model<B, H>(ctx: &mut LoopContext<'_, B, H>, target: &str)
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let current_effort = ctx.app.reasoning_effort();
+    match ctx.host.switch_model(target, current_effort) {
+        Ok(outcome) => {
+            let display = outcome.target.display_model().to_owned();
+            let resolved_effort = outcome.target.reasoning_effort;
+            ctx.app
+                .apply_model_switch(&outcome.target, outcome.active_model_key);
+            ctx.host.sync_context_metadata(ctx.app);
+            let (severity, message) =
+                format_model_switch_notice(&display, outcome.requested_effort, resolved_effort);
+            ctx.app.notices_mut().upsert(
+                Notice::new(MODEL_SWITCH_NOTICE_KEY, severity, message)
+                    .queued_for(MODEL_NOTICE_TTL),
+            );
+        }
+        Err(err) => {
+            ctx.app.notices_mut().upsert(
+                Notice::new(
+                    MODEL_SWITCH_NOTICE_KEY,
+                    NoticeSeverity::Error,
+                    format!("Failed to switch model: {err}"),
+                )
+                .queued_for(MODEL_NOTICE_TTL),
+            );
+        }
+    }
+}
+
+fn handle_set_reasoning_effort<B, H>(ctx: &mut LoopContext<'_, B, H>, requested: ReasoningEffort)
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let clamped = ctx.host.set_reasoning_effort(requested);
+    ctx.app.set_reasoning_effort(clamped);
+    let display = ctx.app.model_display_name().to_owned();
+    let (severity, message) = format_effort_switch_notice(&display, requested, clamped);
+    ctx.app.notices_mut().upsert(
+        Notice::new(EFFORT_SWITCH_NOTICE_KEY, severity, message).queued_for(MODEL_NOTICE_TTL),
+    );
+}
+
+fn format_model_switch_notice(
+    model_display: &str,
+    requested_effort: Option<ReasoningEffort>,
+    resolved_effort: Option<ReasoningEffort>,
+) -> (NoticeSeverity, String) {
+    match (requested_effort, resolved_effort) {
+        (Some(req), Some(actual)) if actual != req => (
+            NoticeSeverity::Warn,
+            format!("Model: {model_display} (effort clamped {req} -> {actual})"),
+        ),
+        (Some(req), None) => (
+            NoticeSeverity::Warn,
+            format!("Model: {model_display} (effort {req} unsupported; cleared)"),
+        ),
+        (_, Some(actual)) => (
+            NoticeSeverity::Info,
+            format!("Model: {model_display} (effort: {actual})"),
+        ),
+        (None, None) => (NoticeSeverity::Info, format!("Model: {model_display}")),
+    }
+}
+
+fn format_effort_switch_notice(
+    model_display: &str,
+    requested: ReasoningEffort,
+    clamped: Option<ReasoningEffort>,
+) -> (NoticeSeverity, String) {
+    match clamped {
+        Some(actual) if actual == requested => (NoticeSeverity::Info, format!("Effort: {actual}")),
+        Some(actual) => (
+            NoticeSeverity::Warn,
+            format!("Effort: {actual} (clamped from {requested} for {model_display})"),
+        ),
+        None => (
+            NoticeSeverity::Warn,
+            format!("Effort: unsupported by {model_display} (clamped from {requested})"),
+        ),
+    }
+}
+
+pub(super) fn switch_agent_model(
+    agent: &mut Agent,
+    resolver: Option<&ConfigModelResolver>,
+    target: &str,
+    current_effort: Option<ReasoningEffort>,
+) -> std::result::Result<ModelSwitchOutcome, String> {
+    let Some(resolver) = resolver else {
+        return Err("model switching is unavailable without a model resolver".to_owned());
+    };
+    let requested_effort = current_effort.or_else(|| resolver.configured_reasoning_effort(target));
+    let switched = resolver
+        .resolve(None, Some(target), current_effort)
+        .map_err(|err| err.to_string())?;
+    let active_model_key = resolver
+        .models()
+        .contains_key(target)
+        .then(|| target.to_owned());
+    let catalog_model = resolver.catalog().get(&switched.model);
+    agent.apply_model_target(&switched, catalog_model);
+    Ok(ModelSwitchOutcome {
+        target: switched,
+        active_model_key,
+        requested_effort,
+    })
+}
+
+pub(super) fn set_agent_reasoning_effort(
+    agent: &mut Agent,
+    resolver: Option<&ConfigModelResolver>,
+    requested: ReasoningEffort,
+) -> Option<ReasoningEffort> {
+    let catalog = match resolver {
+        Some(resolver) => resolver.catalog(),
+        None => crate::app::builtin_catalog(),
+    };
+    let clamped = catalog.clamp_reasoning_effort(&agent.config().model, Some(requested));
+    agent.set_reasoning_effort(clamped);
+    clamped
 }
 
 async fn handle_compact<B, H>(ctx: &mut LoopContext<'_, B, H>, focus: Option<String>)
