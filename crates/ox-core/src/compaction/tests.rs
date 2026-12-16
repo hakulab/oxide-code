@@ -406,12 +406,12 @@ async fn compact_messages_unwraps_prior_envelope_and_rewraps_preserved_blocks() 
     let skills = SkillRegistry::discover(&[skills_dir]);
 
     let (plugins, captured) = capturing_compactor_plugin(indoc! {"
-            ## Goal
-            Merged summary
+        ## Goal
+        Merged summary
 
-            <modified-files>
-            src/main.rs
-            </modified-files>"
+        <modified-files>
+        src/main.rs
+        </modified-files>"
     })
     .await;
 
@@ -435,28 +435,28 @@ async fn compact_messages_unwraps_prior_envelope_and_rewraps_preserved_blocks() 
     };
 
     let prior_msg = Message::user(indoc! {r#"
-            <compaction-summary>
-            ## Goal
-            Initial summary
+        <compaction-summary>
+        ## Goal
+        Initial summary
 
-            <modified-files>
-            src/lib.rs
-            </modified-files>
+        <modified-files>
+        src/lib.rs
+        </modified-files>
 
-            <active-skills>
-            <skill name="rust-style">
-            Use indoc.
-            </skill>
-            </active-skills>
+        <active-skills>
+        <skill name="rust-style">
+        Use indoc.
+        </skill>
+        </active-skills>
 
-            <subagent-outputs>
-            <subagent profile="reviewer" task="Initial audit">
-            Prior finding.
-            </subagent>
-            </subagent-outputs>
+        <subagent-outputs>
+        <subagent profile="reviewer" task="Initial audit">
+        Prior finding.
+        </subagent>
+        </subagent-outputs>
 
-            <archived-transcript session="s1" seq="0..=2" command="ox sessions show s1 --full" />
-            </compaction-summary>"#
+        <archived-transcript session="s1" seq="0..=2" command="ox sessions show s1 --full" />
+        </compaction-summary>"#
     });
     let messages = vec![
         prior_msg,
@@ -591,13 +591,13 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
 
     let envelope_only_prior = vec![
         Message::user(indoc! {r#"
-                <compaction-summary>
-                <active-skills>
-                <skill name="rust">
-                Use indoc.
-                </skill>
-                </active-skills>
-                </compaction-summary>"#
+            <compaction-summary>
+            <active-skills>
+            <skill name="rust">
+            Use indoc.
+            </skill>
+            </active-skills>
+            </compaction-summary>"#
         }),
         Message::user("next turn"),
     ];
