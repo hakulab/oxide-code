@@ -352,8 +352,8 @@ async fn execute_exit_plan_mode(
         ));
     }
 
-    // Mode transitions are strictly human-only: bypass PermissionRequest hooks, consult the
-    // interactive PermissionHandler directly, and fail closed when no handler is attached.
+    // Mode transitions are strictly human-only: bypass PermissionRequest hooks and consult the
+    // interactive PermissionHandler directly.
     let Some(handler) = ctx.runtime.permission_handler.as_deref() else {
         return ToolOutput::error(
             "Cannot exit Plan mode: interactive user confirmation is required.",
