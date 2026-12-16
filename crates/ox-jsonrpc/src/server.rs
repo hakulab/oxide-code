@@ -7,7 +7,6 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
@@ -224,6 +223,7 @@ where
     let writer_task = spawn_writer_task(writer, writer_rx);
 
     let in_flight: InFlightMap = Arc::new(StdMutex::new(HashMap::new()));
+    let shutdown_token = CancellationToken::new();
     let mut tasks = JoinSet::new();
     let mut next_generation: u64 = 0;
     let mut pending_shutdown = None;
@@ -231,13 +231,20 @@ where
 
     loop {
         while tasks.try_join_next().is_some() {}
+        if writer_tx.is_closed() {
+            break;
+        }
 
-        let line = match lines.read_line().await {
-            Ok(Some(line)) => line,
-            Ok(None) => break,
-            Err(err) => {
-                read_err = Some(err);
-                break;
+        let line = tokio::select! {
+            biased;
+            () = writer_tx.closed() => break,
+            res = lines.read_line() => match res {
+                Ok(Some(line)) => line,
+                Ok(None) => break,
+                Err(err) => {
+                    read_err = Some(err);
+                    break;
+                }
             }
         };
 
@@ -256,7 +263,7 @@ where
         };
 
         let key = RequestKey::from_value(id);
-        let cancel = CancellationToken::new();
+        let cancel = shutdown_token.child_token();
 
         match handler(req, cancel.clone(), &notifications) {
             ConcurrentAction::Reply(resp) => {
@@ -285,7 +292,7 @@ where
         }
     }
 
-    cancel_all(&in_flight);
+    shutdown_token.cancel();
     drain_tasks(&mut tasks, drain_timeout).await;
     match pending_shutdown {
         Some(PendingShutdown::Sync(resp)) => {
@@ -375,18 +382,6 @@ where
     })
 }
 
-fn cancel_all(in_flight: &InFlightMap) {
-    let tokens: Vec<CancellationToken> = in_flight
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .values()
-        .map(|(_, token)| token.clone())
-        .collect();
-    for token in tokens {
-        token.cancel();
-    }
-}
-
 async fn drain_tasks(tasks: &mut JoinSet<()>, timeout: Duration) {
     if tokio::time::timeout(timeout, async {
         while tasks.join_next().await.is_some() {}
@@ -399,40 +394,20 @@ async fn drain_tasks(tasks: &mut JoinSet<()>, timeout: Duration) {
     }
 }
 
-/// Deserializes JSON-RPC method parameters, returning [`RpcError::invalid_params`] on failure.
-pub fn parse_params<T: DeserializeOwned>(method: &str, params: Value) -> Result<T, RpcError> {
-    serde_json::from_value(params)
-        .map_err(|err| RpcError::invalid_params(format!("invalid {method} params: {err}")))
-}
-
-/// Deserializes optional JSON-RPC method parameters, returning `T::default()` when `params` is
-/// `Value::Null`.
-pub fn parse_optional_params<T: DeserializeOwned + Default>(
-    method: &str,
-    params: Value,
-) -> Result<T, RpcError> {
-    if params.is_null() {
-        return Ok(T::default());
-    }
-    parse_params(method, params)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use indoc::indoc;
-    use serde::Deserialize;
     use serde_json::{Value, json};
     use tokio::io::{AsyncWriteExt as _, BufReader};
 
-    use super::{
-        ConcurrentAction, DispatchAction, parse_optional_params, parse_params, serve_ndjson,
-        serve_ndjson_concurrent,
-    };
+    use super::{ConcurrentAction, DispatchAction, serve_ndjson, serve_ndjson_concurrent};
     use crate::{
-        CANCEL_REQUEST_METHOD, INVALID_PARAMS, Notification, PARSE_ERROR, REQUEST_CANCELLED,
-        Request, Response, RpcError, call_peer, read_line, write_message,
+        CANCEL_REQUEST_METHOD, Notification, PARSE_ERROR, REQUEST_CANCELLED, Request, Response,
+        RpcError, call_peer, read_line, write_message,
     };
 
     #[tokio::test]
@@ -1042,33 +1017,120 @@ mod tests {
         server.await.expect("join server").expect("server ok");
     }
 
-    #[test]
-    fn parse_params_and_parse_optional_params_handle_valid_null_and_malformed() {
-        let parsed_required: SampleParams =
-            parse_params("initialize", json!({ "limit": 5 })).expect("valid required params");
-        assert_eq!(parsed_required, SampleParams { limit: Some(5) });
+    #[tokio::test]
+    async fn serve_ndjson_concurrent_cancels_superseded_duplicate_and_non_keyed_ids_on_shutdown() {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (client_read, mut client_write) = tokio::io::split(client_io);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        let mut client_lines = BufReader::new(client_read);
 
-        let err_required = parse_params::<SampleParams>("initialize", Value::Null)
-            .expect_err("null fails required params");
-        assert_eq!(err_required.code, INVALID_PARAMS);
-        assert!(err_required.message.contains("invalid initialize params"));
+        let cancelled_count = Arc::new(AtomicUsize::new(0));
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
 
-        let defaulted: SampleParams =
-            parse_optional_params("initialize", Value::Null).expect("null should use default");
-        assert_eq!(defaulted, SampleParams { limit: None });
+        let server_cancelled = Arc::clone(&cancelled_count);
+        let server = tokio::spawn(serve_ndjson_concurrent(
+            server_read,
+            server_write,
+            Duration::from_secs(5),
+            move |req, cancel, _notifications| {
+                let id = req.id.expect("request should have id");
+                match req.method.as_str() {
+                    "slow" => {
+                        let started = started_tx.clone();
+                        let count = Arc::clone(&server_cancelled);
+                        ConcurrentAction::Spawn(Box::pin(async move {
+                            _ = started.send(());
+                            cancel.cancelled().await;
+                            count.fetch_add(1, Ordering::AcqRel);
+                            Response::err(id, RpcError::request_cancelled("shutdown"))
+                        }))
+                    }
+                    "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
+                    other => ConcurrentAction::Reply(Response::err(
+                        id,
+                        RpcError::method_not_found(other),
+                    )),
+                }
+            },
+        ));
 
-        let parsed: SampleParams =
-            parse_optional_params("initialize", json!({ "limit": 10 })).expect("valid params");
-        assert_eq!(parsed, SampleParams { limit: Some(10) });
+        // Duplicate keyed ID (7) plus a non-keyed ID (null).
+        write_message(&mut client_write, &Request::new(7, "slow", json!({})))
+            .await
+            .expect("write first duplicate");
+        write_message(&mut client_write, &Request::new(7, "slow", json!({})))
+            .await
+            .expect("write second duplicate");
+        write_message(
+            &mut client_write,
+            &Request::new(Value::Null, "slow", json!({})),
+        )
+        .await
+        .expect("write non-keyed");
 
-        let err = parse_optional_params::<SampleParams>("initialize", json!({ "limit": "bad" }))
-            .expect_err("malformed params should fail");
-        assert_eq!(err.code, INVALID_PARAMS);
-        assert!(err.message.contains("invalid initialize params"));
+        for _ in 0..3 {
+            started_rx.recv().await.expect("slow task started");
+        }
+
+        write_message(&mut client_write, &Request::new(9, "shutdown", json!({})))
+            .await
+            .expect("write shutdown");
+
+        // All 3 tasks must be cancelled gracefully well before the 5s drain timeout.
+        let responses = tokio::time::timeout(Duration::from_secs(1), async {
+            let mut out = Vec::new();
+            for _ in 0..4 {
+                out.push(read_response(&mut client_lines).await);
+            }
+            out
+        })
+        .await
+        .expect("shutdown should cancel superseded duplicate and non-keyed tasks");
+
+        assert_eq!(cancelled_count.load(Ordering::Acquire), 3);
+        let cancelled_responses = responses
+            .iter()
+            .filter(|r| r.error.as_ref().map(|e| e.code) == Some(REQUEST_CANCELLED))
+            .count();
+        assert_eq!(cancelled_responses, 3);
+        assert!(responses.iter().any(|r| r.id == json!(9)));
+
+        server.await.expect("join server").expect("server ok");
     }
 
-    #[derive(Debug, Default, PartialEq, Eq, Deserialize)]
-    struct SampleParams {
-        limit: Option<u32>,
+    #[tokio::test]
+    async fn serve_ndjson_concurrent_exits_when_writer_closes() {
+        let (mut client_write, server_read) = tokio::io::duplex(64 * 1024);
+        let (server_write, client_read) = tokio::io::duplex(64 * 1024);
+
+        // Close the peer read half before the server writes its first reply.
+        drop(client_read);
+
+        let handled = Arc::new(AtomicUsize::new(0));
+        let server_handled = Arc::clone(&handled);
+        let server = tokio::spawn(serve_ndjson_concurrent(
+            server_read,
+            server_write,
+            Duration::from_secs(1),
+            move |req, _cancel, _notifications| {
+                server_handled.fetch_add(1, Ordering::AcqRel);
+                let id = req.id.expect("request should have id");
+                ConcurrentAction::Reply(Response::ok(id, json!({ "ok": true })))
+            },
+        ));
+
+        // First request triggers a write to the closed peer read half, closing the writer task.
+        write_message(&mut client_write, &Request::new(1, "ping", json!({})))
+            .await
+            .expect("write first request");
+
+        // Keep client_write open: the server must still exit promptly because writer_tx closed.
+        let res = tokio::time::timeout(Duration::from_secs(1), server)
+            .await
+            .expect("server should exit without waiting for reader EOF")
+            .expect("join server");
+        assert!(res.is_err(), "server should return writer error");
+        assert_eq!(handled.load(Ordering::Acquire), 1);
+        drop(client_write);
     }
 }
