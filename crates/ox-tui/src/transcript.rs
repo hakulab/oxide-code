@@ -7,19 +7,14 @@ use indoc::{formatdoc, writedoc};
 use crate::app::{ToolCallStatus, TranscriptEntry};
 use crate::render::markdown::{CodeBlockSnippet, extract_code_blocks};
 
-/// Maximum number of characters taken from a session identifier for default export filenames.
 const SESSION_PREFIX_LEN: usize = 8;
 
-/// Metadata included in the header of an exported conversation Markdown document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExportMetadata<'a> {
-    /// Active model identifier or display name.
     pub model: &'a str,
-    /// Optional active session identifier.
     pub session_id: Option<&'a str>,
 }
 
-/// Returns the text of the most recent [`TranscriptEntry::Assistant`] entry, if any.
 #[must_use]
 pub fn last_assistant_message(entries: &[TranscriptEntry]) -> Option<&str> {
     entries.iter().rev().find_map(|entry| match entry {
@@ -28,8 +23,7 @@ pub fn last_assistant_message(entries: &[TranscriptEntry]) -> Option<&str> {
     })
 }
 
-/// Returns all fenced code blocks from the most recent [`TranscriptEntry::Assistant`] entry that
-/// contains at least one fenced code block.
+/// Skips trailing assistant entries that contain no fenced code blocks.
 #[must_use]
 pub fn latest_assistant_code_blocks(entries: &[TranscriptEntry]) -> Option<Vec<CodeBlockSnippet>> {
     entries.iter().rev().find_map(|entry| {
@@ -41,14 +35,11 @@ pub fn latest_assistant_code_blocks(entries: &[TranscriptEntry]) -> Option<Vec<C
     })
 }
 
-/// Returns the `(line_count, byte_count)` pair for `text`.
 #[must_use]
 pub fn text_line_and_byte_counts(text: &str) -> (usize, usize) {
     (text.lines().count(), text.len())
 }
 
-/// Builds a default Markdown export filename for the given optional `session_id` and Unix epoch
-/// timestamp `now_secs`.
 #[must_use]
 pub fn default_export_filename(session_id: Option<&str>, now_secs: u64) -> String {
     if let Some(id) = session_id {
@@ -64,12 +55,8 @@ pub fn default_export_filename(session_id: Option<&str>, now_secs: u64) -> Strin
     format!("ox-export-{now_secs}.md")
 }
 
-/// Formats exportable transcript entries as a GitHub Flavored Markdown document.
-///
-/// Includes [`TranscriptEntry::User`], [`TranscriptEntry::Assistant`],
-/// [`TranscriptEntry::ToolCall`] (as collapsible `<details>` blocks), and
-/// [`TranscriptEntry::Shell`] entries, skipping other [`TranscriptEntry`] variants. Returns
-/// `None` when no exportable entries are present.
+/// Exports `User`, `Assistant`, `ToolCall`, and `Shell` entries, skipping other variants and
+/// returning `None` if none are present.
 #[must_use]
 pub fn format_transcript_markdown(
     entries: &[TranscriptEntry],

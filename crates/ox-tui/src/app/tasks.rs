@@ -26,70 +26,45 @@ use crate::render::markdown::MarkdownCache;
 const TASK_CANCEL_ERROR_NOTICE_KEY: &str = "task.cancel.error";
 const TASK_CANCEL_ERROR_TTL: Duration = Duration::from_secs(5);
 
-/// Maximum number of transcript entries retained in a background task's live preview buffer.
 pub const MAX_TASK_PREVIEW_ENTRIES: usize = 128;
 
-/// Maximum approximate byte budget retained in a background task's live preview buffer.
 pub const MAX_TASK_PREVIEW_BYTES: usize = 128 * 1024;
 
-/// Maximum finished background tasks retained in the bottom strip before evicting the oldest.
 pub const MAX_FINISHED_TASKS: usize = 6;
 
-/// Kind-specific metadata for a [`BackgroundTaskRecord`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskKind {
-    /// Background subagent or persistent teammate driven by [`TeamEvent`].
     Subagent {
-        /// Optional named profile used to spawn the agent.
         profile: Option<String>,
-        /// Resolved human-friendly model display name, falling back to the wire model identifier.
         model: String,
-        /// Subagent [`SpawnLifecycle`] policy.
         lifecycle: SpawnLifecycle,
-        /// Cumulative number of model turns executed.
         turns: usize,
-        /// Persisted session identifier when backed by a session store.
         session_id: Option<String>,
     },
-    /// Background task driven by [`PluginTaskEvent`].
     PluginTask {
-        /// Short task kind identifier reported by the plugin (such as `"bash"`).
         kind: String,
-        /// Optional path to the task's log or output file on disk.
         output_path: Option<PathBuf>,
-        /// Optional process exit code once finished.
         exit_code: Option<i32>,
-        /// Optional short terminal summary reported on completion.
         summary: Option<String>,
     },
 }
 
-/// Unified live status and bounded preview transcript for a background subagent, teammate, or
-/// plugin task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackgroundTaskRecord {
-    /// Stable task identifier.
     pub id: TaskId,
-    /// Display name rendered in the strip and preview header (agent name or plugin task label).
     pub name: String,
-    /// Short human-readable task description for status surfaces.
     pub description: String,
-    /// Kind-specific [`TaskKind`] metadata.
     pub kind: TaskKind,
-    /// Current execution state.
     pub state: TaskState,
-    /// Monotonic timestamp when the task started.
     pub started_at: Instant,
-    /// Monotonic timestamp when the task reached a terminal state, freezing elapsed duration.
+    /// Freezes elapsed duration once the task reaches a terminal state.
     pub finished_at: Option<Instant>,
-    /// Bounded transcript entries streamed from this task for live preview.
     pub entries: Vec<TranscriptEntry>,
     preview_bytes: usize,
     finished_seq: Option<u64>,
 }
 
 impl BackgroundTaskRecord {
-    /// Builds a [`BackgroundTaskRecord`] from a [`TeammateSnapshot`].
     #[must_use]
     pub fn from_snapshot(snapshot: TeammateSnapshot) -> Self {
         Self::from_snapshot_at(snapshot, Instant::now())
@@ -118,7 +93,6 @@ impl BackgroundTaskRecord {
         }
     }
 
-    /// Builds a [`BackgroundTaskRecord`] from a `task/started` plugin notification.
     #[must_use]
     pub fn from_plugin_started(plugin_name: String, params: TaskStartedParams) -> Self {
         Self::from_plugin_started_at(plugin_name, params, Instant::now())
@@ -158,25 +132,21 @@ impl BackgroundTaskRecord {
         }
     }
 
-    /// Returns `true` while this task is running or waiting for peer messages.
     #[must_use]
     pub const fn is_active(&self) -> bool {
         self.state.is_active()
     }
 
-    /// Returns `true` once this task has reached a terminal state.
     #[must_use]
     pub const fn is_finished(&self) -> bool {
         self.state.is_finished()
     }
 
-    /// Returns `true` when this task is a subagent or persistent teammate.
     #[must_use]
     pub const fn is_subagent(&self) -> bool {
         matches!(self.kind, TaskKind::Subagent { .. })
     }
 
-    /// Returns the non-empty model display name for subagents, or `None` for plugin tasks.
     #[must_use]
     pub fn model(&self) -> Option<&str> {
         match &self.kind {
@@ -185,7 +155,7 @@ impl BackgroundTaskRecord {
         }
     }
 
-    /// Returns the elapsed duration at `now`, frozen at `finished_at` once the task completes.
+    /// Frozen at `finished_at` once the task reaches a terminal state.
     #[must_use]
     pub fn elapsed(&self, now: Instant) -> Duration {
         self.finished_at
@@ -193,23 +163,18 @@ impl BackgroundTaskRecord {
             .saturating_duration_since(self.started_at)
     }
 
-    /// Returns the elapsed duration using [`Instant::now`], frozen at `finished_at` once finished.
     #[must_use]
     pub fn elapsed_now(&self) -> Duration {
         self.elapsed(Instant::now())
     }
 
-    /// Returns the approximate byte size of the retained preview transcript entries.
     #[must_use]
     pub const fn preview_bytes(&self) -> usize {
         self.preview_bytes
     }
 
-    /// Returns a single-line live activity or latest output summary suitable for the strip.
-    ///
-    /// Precedence for active subagents: active tool call > latest non-empty streamed assistant
-    /// text line > initial `description`.
-    /// Precedence for active plugin tasks: latest non-empty stdout / stderr line > `description`.
+    /// Active subagents prefer active tool > latest assistant line > `description`.
+    /// Active plugin tasks prefer latest output line > `description`.
     #[must_use]
     pub fn live_summary(&self) -> Option<String> {
         match (&self.kind, &self.state) {
@@ -421,7 +386,6 @@ pub fn format_elapsed_compact(duration: Duration) -> String {
     }
 }
 
-/// Collection of background task records and strip selection state.
 #[derive(Debug, Default)]
 pub(super) struct BackgroundTaskStripState {
     records: Vec<BackgroundTaskRecord>,
@@ -640,7 +604,6 @@ impl BackgroundTaskStripState {
 }
 
 impl TaskPreviewState {
-    /// Creates a new fullscreen background task preview state focused on `task_id`.
     #[must_use]
     pub const fn new(task_id: TaskId, expanded: bool) -> Self {
         Self {
@@ -653,12 +616,10 @@ impl TaskPreviewState {
         }
     }
 
-    /// Adjusts the preview transcript scroll offset (`up = true` scrolls toward older lines).
     pub fn scroll_by(&self, lines: u16, up: bool) {
         self.scroll.scroll_by(lines, up);
     }
 
-    /// Returns the page scroll step derived from the last rendered body viewport height.
     #[must_use]
     pub fn page_scroll_step(&self) -> u16 {
         self.scroll.page_scroll_step()
@@ -666,7 +627,6 @@ impl TaskPreviewState {
 }
 
 impl App {
-    /// Returns all [`BackgroundTaskRecord`] entries displayed in the bottom strip.
     #[must_use]
     pub fn background_tasks(&self) -> &[BackgroundTaskRecord] {
         self.tasks.records()
@@ -676,7 +636,6 @@ impl App {
         self.tasks.preview_markdown_caches()
     }
 
-    /// Returns the `(index, record)` currently displayed by `state`, if still present.
     #[must_use]
     pub fn task_preview_record(
         &self,
@@ -689,31 +648,26 @@ impl App {
             .find(|(_, record)| record.id == state.task_id)
     }
 
-    /// Returns the number of currently active background tasks (see [`TaskState::is_active`]).
     #[must_use]
     pub fn active_task_count(&self) -> usize {
         self.tasks.active_count()
     }
 
-    /// Returns `true` when keyboard focus is currently on the bottom background task strip.
     #[must_use]
     pub fn is_task_strip_focused(&self) -> bool {
         self.focus_target() == FocusTarget::Normal(NormalFocus::TaskStrip)
     }
 
-    /// Returns the currently selected chip index in the background task strip, if any.
     #[must_use]
     pub fn selected_task_index(&self) -> Option<usize> {
         self.tasks.selected_index()
     }
 
-    /// Returns the currently selected [`BackgroundTaskRecord`] in the strip, if any.
     #[must_use]
     pub fn selected_task(&self) -> Option<&BackgroundTaskRecord> {
         self.tasks.selected()
     }
 
-    /// Moves keyboard focus from the composer into the background task strip when non-empty.
     pub fn focus_task_strip(&mut self) -> bool {
         if self.tasks.ensure_valid_selection() {
             self.normal_focus = NormalFocus::TaskStrip;
@@ -724,7 +678,6 @@ impl App {
         }
     }
 
-    /// Moves keyboard focus to a specific chip `index` in the background task strip.
     pub fn focus_task_strip_at(&mut self, index: usize) -> bool {
         if self.tasks.select_at(index) {
             self.normal_focus = NormalFocus::TaskStrip;
@@ -734,19 +687,16 @@ impl App {
         }
     }
 
-    /// Returns keyboard focus from the background task strip back to the composer.
     pub const fn unfocus_task_strip(&mut self) {
         if matches!(self.normal_focus, NormalFocus::TaskStrip) {
             self.normal_focus = NormalFocus::Composer;
         }
     }
 
-    /// Applies a live [`TeamEvent`] from the attached [`ox_core::subagent::TeamHandle`].
     pub fn apply_team_event(&mut self, event: TeamEvent) {
         self.apply_team_event_at(event, Instant::now());
     }
 
-    /// Applies a live [`TeamEvent`] at an explicit monotonic timestamp `now`.
     pub fn apply_team_event_at(&mut self, event: TeamEvent, now: Instant) {
         self.tasks.apply_team_event_at(event, now);
         if self.tasks.records().is_empty() {
@@ -755,12 +705,10 @@ impl App {
         self.sync_task_preview_target();
     }
 
-    /// Applies a live [`PluginTaskEvent`] from a plugin background task.
     pub fn apply_plugin_task_event(&mut self, event: PluginTaskEvent) {
         self.apply_plugin_task_event_at(event, Instant::now());
     }
 
-    /// Applies a live [`PluginTaskEvent`] at an explicit monotonic timestamp `now`.
     pub fn apply_plugin_task_event_at(&mut self, event: PluginTaskEvent, now: Instant) {
         self.tasks.apply_plugin_task_event_at(event, now);
         if self.tasks.records().is_empty() {
@@ -769,8 +717,6 @@ impl App {
         self.sync_task_preview_target();
     }
 
-    /// Opens `FullscreenMode::TaskPreview` for the background task at `index`, syncing strip
-    /// selection to that index.
     pub fn open_task_preview(&mut self, index: usize) -> bool {
         let Some((id, is_subagent)) = self
             .tasks
@@ -791,7 +737,6 @@ impl App {
         true
     }
 
-    /// Opens `FullscreenMode::TaskPreview` for the currently selected task chip.
     pub fn open_task_preview_selected(&mut self) -> bool {
         let Some(idx) = self.tasks.selected_index() else {
             return false;
@@ -799,7 +744,6 @@ impl App {
         self.open_task_preview(idx)
     }
 
-    /// Closes `FullscreenMode::TaskPreview` if active.
     pub fn close_task_preview(&mut self) {
         if matches!(self.fullscreen, Some(FullscreenMode::TaskPreview(_))) {
             self.fullscreen = None;
@@ -808,15 +752,13 @@ impl App {
         }
     }
 
-    /// Sets a transient footer notice inside an active `FullscreenMode::TaskPreview`.
     pub fn set_task_preview_notice(&mut self, notice: impl Into<String>) {
         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
             state.notice = Some(notice.into());
         }
     }
 
-    /// Surfaces a task cancellation error in the active [`TaskPreviewState`] footer when open, or
-    /// as a transient error pill in [`crate::notices::NoticeCenter`] otherwise.
+    /// Shows in the `TaskPreview` footer when open, or as a transient notice otherwise.
     pub fn report_task_cancel_error(&mut self, message: impl Into<String>) {
         let message = message.into();
         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {

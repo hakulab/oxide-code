@@ -68,17 +68,10 @@ use crate::render::plugin_view_types::CachedPluginView;
 use crate::render::ui::{WIDE_SPLIT_MIN_WIDTH, render};
 
 const SPINNER_TICK_INTERVAL: Duration = Duration::from_millis(100);
-
-/// Minimum interval between streaming-only redraws (~60 fps).
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
-
-/// Debounce delay before re-invoking an active plugin view after terminal resize events.
 const PLUGIN_VIEW_RESIZE_DEBOUNCE: Duration = Duration::from_millis(60);
-
-/// Maximum number of additional immediately-ready events drained per tick.
 const MAX_DRAIN_AGENT_EVENTS: usize = 256;
 
-/// Backend extension for DEC Mode 2026 synchronized terminal output.
 trait SyncOutputBackend: Backend {
     fn begin_synchronized_update(&mut self) -> io::Result<()> {
         Ok(())
@@ -114,19 +107,15 @@ where
     Ok(())
 }
 
-/// Opaque host-prepared plugin bundle produced off the TUI event loop by
-/// [`PluginReloader::prepare`] and consumed synchronously by [`PluginReloader::apply`].
+/// Opaque payload handed from [`PluginReloader::prepare`] to [`PluginReloader::apply`].
 pub struct PreparedPlugins(Box<dyn Any + Send>);
 
 impl PreparedPlugins {
-    /// Wraps a host-defined prepared payload for handoff between [`PluginReloader::prepare`] and
-    /// [`PluginReloader::apply`].
     #[must_use]
     pub fn new<T: Any + Send + 'static>(payload: T) -> Self {
         Self(Box::new(payload))
     }
 
-    /// Downcasts and extracts the host payload wrapped by [`Self::new`].
     pub fn downcast<T: Any + Send + 'static>(self) -> std::result::Result<T, Self> {
         self.0.downcast::<T>().map(|boxed| *boxed).map_err(Self)
     }
@@ -138,27 +127,20 @@ impl fmt::Debug for PreparedPlugins {
     }
 }
 
-/// Result of loading or reloading configured plugins.
 #[derive(Debug, Default)]
 pub struct PluginReloadOutcome {
-    /// Active plugin clients after reload.
     pub plugins: Vec<Arc<PluginClient>>,
-    /// Plugins that failed to load or reload, paired with their error messages.
+    /// `(plugin_name, error_message)` pairs.
     pub failed: Vec<(String, String)>,
-    /// Refreshed active guard rule summaries, when provided by the host.
     pub guard_rules: Option<Vec<String>>,
 }
 
-/// Host-provided two-phase callback that prepares plugins off the TUI event loop and swaps them
-/// synchronously onto an [`Agent`].
+/// Two-phase plugin reloader: `prepare` runs off the TUI event loop without borrowing [`Agent`],
+/// and `apply` swaps the prepared plugins onto [`Agent`] synchronously.
 #[async_trait]
 pub trait PluginReloader: Send + Sync {
-    /// Discovers, spawns, and queries configured plugins off the TUI event loop without borrowing
-    /// [`Agent`].
     async fn prepare(&self) -> Result<PreparedPlugins>;
 
-    /// Synchronously swaps `prepared` plugins onto `agent` and returns the new active clients
-    /// together with any per-plugin failures.
     fn apply(&self, agent: &mut Agent, prepared: PreparedPlugins) -> PluginReloadOutcome;
 }
 
@@ -171,7 +153,6 @@ pub(super) struct ModelSwitchOutcome {
     pub(super) requested_effort: Option<ReasoningEffort>,
 }
 
-/// Host callbacks decoupling the async TUI event loop from [`Agent`] and terminal hooks.
 trait RunnerHost<B: Backend> {
     fn start_turn(
         &mut self,
@@ -453,7 +434,6 @@ fn spawn_prompt_wait_hooks(hooks: &HookRunner, input: HookInput) {
     });
 }
 
-/// Runs the interactive terminal UI with a preconfigured [`App`] until the user quits.
 pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
     if app.session_store().is_none()
         && let Some((store, _)) = agent.session()
@@ -1264,9 +1244,7 @@ async fn next_agent_event(stream: &mut Option<AgentEventStream>) -> Option<Agent
     }
 }
 
-/// Applies `first` and drains any additional immediately-ready agent events from the stream.
-///
-/// Returns `true` if any applied event requires an immediate redraw.
+/// Returns `true` if any drained event requires an immediate redraw.
 fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
     first: Option<AgentEvent>,
     app: &mut App,

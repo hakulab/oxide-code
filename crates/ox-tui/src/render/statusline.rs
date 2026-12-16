@@ -24,10 +24,8 @@ use crate::style::theme::Theme;
 
 pub use self::config::StatusLineConfig;
 
-/// Maximum number of lines rendered in the statusline bar.
 pub const MAX_EXTERNAL_STATUSLINE_LINES: usize = 4;
 
-/// Builds a [`ThemeInput`] from the active TUI [`Theme`].
 pub fn theme_input_from_theme(theme: &Theme) -> ThemeInput {
     ThemeInput {
         status_bar: Some(theme_style_from_style(theme.chrome.status_bar)),
@@ -44,7 +42,6 @@ pub fn theme_input_from_theme(theme: &Theme) -> ThemeInput {
     }
 }
 
-/// Builds a [`StatusLineInput`] snapshot from `app` and the live terminal `width`.
 pub fn statusline_input_from_app(app: &App, width: u16) -> StatusLineInput {
     let cwd = app.cwd().map_or_else(
         || {
@@ -93,12 +90,8 @@ pub fn statusline_input_from_app(app: &App, width: u16) -> StatusLineInput {
     }
 }
 
-/// Runs a one-shot external statusline command with `input` as JSON on stdin, returning stdout.
-///
-/// # Errors
-///
-/// Returns an error if `command` is empty, spawning fails, writing stdin fails, or the command
-/// exits with a non-zero status.
+/// Runs a one-shot statusline command with `input` serialized as JSON on stdin and returns trimmed
+/// stdout.
 pub fn run_statusline_command(command: &[String], input: &StatusLineInput) -> Result<String> {
     let Some((program, args)) = command.split_first() else {
         bail!("statusline command cannot be empty");
@@ -138,11 +131,6 @@ pub fn run_statusline_command(command: &[String], input: &StatusLineInput) -> Re
     Ok(text.trim_end_matches(['\r', '\n']).to_owned())
 }
 
-/// Computes the vertical row height required for the statusline bar.
-///
-/// Returns `0` when the statusline is disabled or no rendered lines are cached, collapsing the
-/// slot completely. Otherwise returns the cached line count clamped to
-/// `1..=MAX_EXTERNAL_STATUSLINE_LINES`.
 #[must_use]
 pub(crate) fn statusline_height(app: &App) -> u16 {
     if !app.statusline().enabled {
@@ -155,7 +143,6 @@ pub(crate) fn statusline_height(app: &App) -> u16 {
     u16::try_from(cached.len().min(MAX_EXTERNAL_STATUSLINE_LINES)).unwrap_or(1)
 }
 
-/// Renders the cached statusline lines for `app` into `area`.
 pub fn render_statusline(app: &App, frame: &mut Frame, area: Rect) {
     if area.height == 0 || !app.statusline().enabled {
         return;
@@ -176,11 +163,8 @@ pub fn render_statusline(app: &App, frame: &mut Frame, area: Rect) {
     }
 }
 
-/// Parses up to [`MAX_EXTERNAL_STATUSLINE_LINES`] ANSI SGR-styled lines into Ratatui [`Line`]s.
-///
-/// Supports 16-color, 256-color, and 24-bit RGB foreground and background codes, plus standard SGR
-/// modifiers and resets. Drops empty trailing lines and falls back to raw text per line if ANSI
-/// parsing fails.
+/// Parses up to [`MAX_EXTERNAL_STATUSLINE_LINES`] ANSI lines, dropping trailing empties and
+/// falling back to raw text on parse errors.
 #[must_use]
 pub fn parse_ansi_lines<I, S>(lines: I) -> Vec<Line<'static>>
 where

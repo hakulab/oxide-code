@@ -9,14 +9,10 @@ pub mod demo_frames;
 pub mod preview_scenes;
 pub mod statusline_helper;
 
-/// Anthropic showcase model used across `ox-tui` static previews and hero demo frames.
 pub const SHOWCASE_MODEL_ANTHROPIC: &str = "claude-opus-5-5";
-/// OpenAI showcase model used in resume picker and stats previews.
 pub const SHOWCASE_MODEL_OPENAI: &str = "gpt-6.2-sol";
-/// Google showcase model used in resume picker and stats previews.
 pub const SHOWCASE_MODEL_GOOGLE: &str = "gemini-4-neon";
 
-/// All built-in catalog model IDs referenced by `ox-tui-previews`.
 pub const SHOWCASE_MODEL_IDS: [&str; 3] = [
     SHOWCASE_MODEL_ANTHROPIC,
     SHOWCASE_MODEL_OPENAI,
@@ -25,7 +21,7 @@ pub const SHOWCASE_MODEL_IDS: [&str; 3] = [
 
 static BUILTIN_CATALOG: LazyLock<ModelCatalog> = LazyLock::new(ModelCatalog::builtin);
 
-/// Resolves a showcase model entry from `ox-core`'s built-in catalog, panicking if missing.
+/// Panics if `id` is not in `ox-core`'s built-in catalog.
 #[must_use]
 pub fn showcase_model(id: &str) -> &'static CatalogModel {
     BUILTIN_CATALOG

@@ -212,7 +212,6 @@ async fn run_local_shell_command_with_cancel_kills_grandchild_on_cancel_and_drop
 
 #[test]
 fn format_shell_output_truncates_on_utf8_char_boundary() {
-    // 'é' (2 bytes) straddles the MAX_SHELL_OUTPUT_BYTES boundary.
     let mut payload = vec![b'a'; MAX_SHELL_OUTPUT_BYTES - 1];
     payload.extend_from_slice("é tail".as_bytes());
     let formatted = format_shell_output(&payload, b"");

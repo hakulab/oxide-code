@@ -2,34 +2,24 @@
 
 use std::time::{Duration, Instant};
 
-/// Default display duration for sequentially queued toast notices.
 pub const DEFAULT_TOAST_DURATION: Duration = Duration::from_secs(5);
 
-/// Visual severity and display priority for a [`Notice`].
-///
 /// Ordered from lowest to highest priority (`Error > Warn > Info`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NoticeSeverity {
-    /// Informational or transient feedback notice.
     Info,
-    /// Non-fatal warning or degraded service notice.
     Warn,
-    /// Failure or unavailable resource notice.
     Error,
 }
 
-/// Action performed when the user clicks a [`Notice`] in the TUI notice bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NoticeAction {
-    /// Dismiss the currently displayed notice immediately, advancing to the next queued notice.
     #[default]
     Dismiss,
-    /// Open the `/plugin` status overlay.
     OpenPluginStatus,
 }
 
 impl NoticeAction {
-    /// Default concise action hint rendered beside notices using this action.
     #[must_use]
     pub const fn default_hint(self) -> &'static str {
         match self {
@@ -39,50 +29,35 @@ impl NoticeAction {
     }
 }
 
-/// Expiration policy for a [`Notice`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeLifetime {
-    /// Plays sequentially in the toast queue for `duration` once active, then disappears.
-    ///
-    /// Intended for non-preemptive notices. Preemptive (`urgent` or `spinner`) notices should use
-    /// [`Self::Transient`] or [`Self::Persistent`].
+    /// Plays sequentially for `duration` once at the front of the queue. Preemptive (`urgent` or
+    /// `spinner`) notices are normalized to [`Self::Transient`] on insertion.
     Queued {
-        /// Display duration once this notice reaches the front of the toast queue.
         duration: Duration,
     },
-    /// Automatically pruned once `expires_at` is reached, regardless of display order.
     Transient {
-        /// Monotonic timestamp at which this notice expires.
         expires_at: Instant,
     },
-    /// Remains active until explicitly removed or replaced.
     Persistent,
 }
 
-/// A single keyed status or warning pill displayed in the TUI notice bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
-    /// Stable deduplication key (for example `"quit.pending"` or `"plugin.unavailable"`).
+    /// Deduplication key.
     pub key: String,
-    /// Display priority and styling severity.
     pub severity: NoticeSeverity,
-    /// Primary single-line status message.
     pub message: String,
-    /// Whether to render an animated spinner prefix instead of a static severity glyph.
     pub spinner: bool,
-    /// Whether this notice takes display priority over non-urgent notices regardless of severity
-    /// (for example interactive double-press quit confirmation).
+    /// Preempts non-urgent notices regardless of severity.
     pub urgent: bool,
-    /// Click behavior when the user selects this notice in the notice bar.
     pub action: NoticeAction,
-    /// Optional secondary hint rendered after the message (for example `"click or /plugin"`).
     pub action_hint: Option<String>,
-    /// Expiration policy for this notice.
     pub lifetime: NoticeLifetime,
 }
 
 impl Notice {
-    /// Creates a persistent, non-spinning notice with default dismiss action and no action hint.
+    /// Defaults to persistent, non-urgent, non-spinning, and [`NoticeAction::Dismiss`].
     #[must_use]
     pub fn new(
         key: impl Into<String>,
@@ -101,66 +76,53 @@ impl Notice {
         }
     }
 
-    /// Sets whether this notice displays an animated spinner indicator.
     #[must_use]
     pub const fn with_spinner(mut self, spinner: bool) -> Self {
         self.spinner = spinner;
         self
     }
 
-    /// Marks this notice as urgent so it surfaces ahead of non-urgent notices regardless of
-    /// severity.
     #[must_use]
     pub const fn with_urgent(mut self, urgent: bool) -> Self {
         self.urgent = urgent;
         self
     }
 
-    /// Sets the click action performed when the user clicks this notice in the notice bar.
     #[must_use]
     pub const fn with_action(mut self, action: NoticeAction) -> Self {
         self.action = action;
         self
     }
 
-    /// Attaches a secondary action hint rendered after the primary message.
     #[must_use]
     pub fn with_action_hint(mut self, hint: impl Into<String>) -> Self {
         self.action_hint = Some(hint.into());
         self
     }
 
-    /// Attaches the default concise action hint for the notice's configured [`NoticeAction`].
     #[must_use]
     pub fn with_default_action_hint(mut self) -> Self {
         self.action_hint = Some(self.action.default_hint().to_owned());
         self
     }
 
-    /// Marks this notice as a sequentially queued toast with [`DEFAULT_TOAST_DURATION`].
     #[must_use]
     pub const fn queued(self) -> Self {
         self.queued_for(DEFAULT_TOAST_DURATION)
     }
 
-    /// Marks this notice as a sequentially queued toast visible for `duration` once active.
-    ///
-    /// Intended for non-preemptive notices. Preemptive (`urgent` or `spinner`) notices are treated
-    /// as fixed-deadline transient notices starting at insertion time.
     #[must_use]
     pub const fn queued_for(mut self, duration: Duration) -> Self {
         self.lifetime = NoticeLifetime::Queued { duration };
         self
     }
 
-    /// Marks this notice as transient, expiring at `expires_at`.
     #[must_use]
     pub const fn transient_until(mut self, expires_at: Instant) -> Self {
         self.lifetime = NoticeLifetime::Transient { expires_at };
         self
     }
 
-    /// Marks this notice as transient, expiring after `ttl` from `now`.
     #[must_use]
     pub fn transient_for(mut self, now: Instant, ttl: Duration) -> Self {
         self.lifetime = NoticeLifetime::Transient {
@@ -180,7 +142,6 @@ struct ActiveToast {
     expires_at: Instant,
 }
 
-/// Keyed store of active urgent, spinning, and sequentially queued notices for the TUI notice bar.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct NoticeCenter {
     entries: Vec<Notice>,
@@ -188,7 +149,6 @@ pub struct NoticeCenter {
 }
 
 impl NoticeCenter {
-    /// Creates an empty [`NoticeCenter`].
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -197,15 +157,12 @@ impl NoticeCenter {
         }
     }
 
-    /// Inserts or replaces the notice with `notice.key`.
-    ///
-    /// Preemptive (urgent or spinning) notices refresh recency order. Queued notices update in
-    /// place when already present, refreshing the active toast's timer if it is currently playing.
+    /// Preemptive notices refresh recency order. Queued notices update in place and reset the
+    /// active toast timer if playing.
     pub fn upsert(&mut self, notice: Notice) {
         self.upsert_at(notice, Instant::now());
     }
 
-    /// Inserts or replaces `notice` using an explicit monotonic timestamp `now`.
     pub fn upsert_at(&mut self, mut notice: Notice, now: Instant) {
         if notice.is_preemptive() {
             if let NoticeLifetime::Queued { duration } = notice.lifetime {
@@ -241,12 +198,10 @@ impl NoticeCenter {
         self.sync_active_toast(now);
     }
 
-    /// Removes the notice matching `key`, returning `true` when one was present.
     pub fn remove(&mut self, key: &str) -> bool {
         self.remove_at(key, Instant::now())
     }
 
-    /// Removes the notice matching `key` at `now`, returning `true` when one was present.
     pub fn remove_at(&mut self, key: &str, now: Instant) -> bool {
         let before = self.entries.len();
         self.entries.retain(|existing| existing.key != key);
@@ -264,12 +219,10 @@ impl NoticeCenter {
         true
     }
 
-    /// Removes all notices whose key starts with `prefix`, returning the number removed.
     pub fn remove_prefix(&mut self, prefix: &str) -> usize {
         self.remove_prefix_at(prefix, Instant::now())
     }
 
-    /// Removes all notices whose key starts with `prefix` at `now`, returning the number removed.
     pub fn remove_prefix_at(&mut self, prefix: &str, now: Instant) -> usize {
         let before = self.entries.len();
         self.entries
@@ -288,13 +241,10 @@ impl NoticeCenter {
         removed
     }
 
-    /// Dismisses the currently displayed [`Self::primary`] notice immediately, advancing to the
-    /// next queued notice if any.
     pub fn dismiss_primary(&mut self) -> Option<Notice> {
         self.dismiss_primary_at(Instant::now())
     }
 
-    /// Dismisses the currently displayed [`Self::primary`] notice at `now`.
     pub fn dismiss_primary_at(&mut self, now: Instant) -> Option<Notice> {
         let key = self.primary()?.key.clone();
         let idx = self.entries.iter().position(|entry| entry.key == key)?;
@@ -310,14 +260,11 @@ impl NoticeCenter {
         Some(removed)
     }
 
-    /// Returns the active notice matching `key`, if any.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&Notice> {
         self.entries.iter().find(|existing| existing.key == key)
     }
 
-    /// Removes expired transient notices and advances the active queued toast when its display
-    /// window elapses, returning `true` if any notice was pruned.
     pub fn prune_expired(&mut self, now: Instant) -> bool {
         let before = self.entries.len();
         self.entries.retain(|notice| match notice.lifetime {
@@ -336,7 +283,6 @@ impl NoticeCenter {
         changed
     }
 
-    /// Returns the earliest expiration timestamp among active notices, if any.
     #[must_use]
     pub fn next_expiry(&self) -> Option<Instant> {
         let transient_min = self
@@ -354,28 +300,23 @@ impl NoticeCenter {
         }
     }
 
-    /// Returns `true` when at least one active notice requests a spinner animation.
     #[must_use]
     pub fn has_spinner(&self) -> bool {
         self.entries.iter().any(|notice| notice.spinner)
     }
 
-    /// Returns `true` when no notices are active.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// Returns the number of active notices (currently displayed plus queued).
     #[must_use]
     pub const fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// Returns the currently displayed notice.
-    ///
-    /// Priority order: urgent notices (highest severity, most recent) > in-flight spinner notices
-    /// (highest severity, most recent) > active queued toast (FIFO).
+    /// Priority order: urgent (highest severity, most recent) > spinner (highest severity, most
+    /// recent) > active queued toast (FIFO).
     #[must_use]
     pub fn primary(&self) -> Option<&Notice> {
         if let Some(urgent) = self
@@ -405,7 +346,7 @@ impl NoticeCenter {
         self.entries.iter().find(|notice| !notice.is_preemptive())
     }
 
-    /// Iterates over all active notices in queue / insertion order (oldest to newest).
+    /// Insertion order (oldest to newest).
     pub fn iter(&self) -> impl Iterator<Item = &Notice> {
         self.entries.iter()
     }

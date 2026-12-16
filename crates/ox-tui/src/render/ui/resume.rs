@@ -28,7 +28,6 @@ pub(super) struct ResumeRenderCtx<'a> {
     pub(super) config: &'a TuiConfig,
 }
 
-/// Renders the fullscreen `/resume` session picker into `content_area` and `footer_area`.
 pub(super) fn render_resume(
     view: ResumeRenderCtx<'_>,
     frame: &mut Frame,

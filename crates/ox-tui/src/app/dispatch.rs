@@ -30,23 +30,16 @@ use crate::notices::{Notice, NoticeSeverity};
 use crate::render::markdown::CodeBlockSnippet;
 use crate::render::wrapping::truncate_to_width;
 
-/// Maximum display width in columns of a code preview line in the `/copy code` picker.
 const CODE_PREVIEW_MAX_WIDTH: usize = 50;
 
-/// Outcome of matching a key event against the active chord sequence or keymap.
 enum ChordDispatch {
     Handled(Option<AppAction>),
     Unmatched,
 }
 
 impl App {
-    /// Handles a terminal bracketed-paste event, folding long pastes into placeholder chips.
-    ///
-    /// When composing an inline follow-up message in `FullscreenMode::TaskPreview`, pasted text
-    /// is flattened onto one line and inserted at the cursor. When [`NormalFocus::SideChat`] is
-    /// focused, pasted text is inserted directly into the side composer. Paste events are ignored
-    /// in other fullscreen modes, inline overlays, [`NormalFocus::TaskStrip`], and
-    /// [`NormalFocus::DiffPane`].
+    /// Folds long composer pastes into placeholder chips, flattens newlines in `TaskPreview`
+    /// drafts, and ignores pastes in overlays, other fullscreen modes, `TaskStrip`, and `DiffPane`.
     pub fn handle_paste(&mut self, text: String) {
         self.handle_paste_with_remote(text, is_remote_session());
     }
@@ -113,7 +106,6 @@ impl App {
         self.evaluate_hints();
     }
 
-    /// Stages raw bytes as a pending attachment.
     pub fn attach_bytes(
         &mut self,
         bytes: &[u8],
@@ -148,12 +140,10 @@ impl App {
         }
     }
 
-    /// Handles a terminal key event and returns any [`AppAction`] for the runner to execute.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<AppAction> {
         self.handle_key_at(key, Instant::now())
     }
 
-    /// Handles a terminal key event at an explicit monotonic timestamp `now`.
     pub fn handle_key_at(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
         if key.kind != KeyEventKind::Press {
             return None;
@@ -1227,10 +1217,7 @@ impl App {
     }
 }
 
-/// Applies a pure [`TextInput`] cursor or editing command.
-///
-/// Returns `true` when the command may have mutated the buffer so callers that
-/// track prompt history browsing can reset it.
+/// Returns `true` when the command may have mutated the buffer.
 pub(super) fn apply_text_input_command(input: &mut TextInput, command: CommandId) -> bool {
     match command {
         CommandId::InsertNewline => {

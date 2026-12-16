@@ -9,48 +9,34 @@ use crate::input::keymap::CommandId;
 use crate::input::plain_char;
 use crate::input::text_input::TextCursor;
 
-/// Number of lines scrolled by `PageUp` and `PageDown` inside [`Overlay::Info`] and
-/// [`Overlay::PluginStatus`].
 const INFO_PAGE_SCROLL_STEP: u16 = 5;
 
-/// Action executed when a command palette entry is selected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteTarget {
-    /// Dispatch a registered slash command by canonical name (without leading `/`).
+    /// Canonical command name without the leading `/`.
     SlashCommand(String),
-    /// Execute a keymap [`CommandId`] directly.
     KeyAction(CommandId),
 }
 
-/// Single searchable entry shown in [`Overlay::Palette`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaletteEntry {
-    /// Display label (for example `"/help"` or `"toggle-expand"`).
     pub name: String,
-    /// Concise one-line description.
     pub description: String,
-    /// Optional formatted keybinding hint (for example `"Ctrl+O"`).
     pub shortcut: Option<String>,
-    /// Target action executed when the entry is chosen.
     pub target: PaletteTarget,
 }
 
-/// Shared state for filterable single-choice list overlays ([`Overlay::Select`] and
-/// [`Overlay::Palette`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilterableList<T> {
-    /// Candidate items before filtering.
     pub items: Vec<T>,
     /// Index into the currently filtered items.
     pub selected: usize,
-    /// Case-insensitive filter query typed by the user.
     pub query: String,
-    /// Cursor byte offset within `query`.
+    /// Byte offset within `query`.
     pub cursor: usize,
 }
 
 impl<T> FilterableList<T> {
-    /// Creates a new filterable list with an empty query and selection at index `0`.
     #[must_use]
     pub const fn new(items: Vec<T>) -> Self {
         Self {
@@ -61,22 +47,18 @@ impl<T> FilterableList<T> {
         }
     }
 
-    /// Moves `self.selected` by `delta`, clamping to `0..filtered_len` (or `0` when empty).
     pub fn move_selection(&mut self, delta: isize, filtered_len: usize) {
         self.selected = clamp_move(self.selected, delta, filtered_len);
     }
 
-    /// Advances `self.selected` by one, wrapping around `filtered_len`.
+    /// Wraps around `filtered_len`.
     pub const fn cycle_next(&mut self, filtered_len: usize) {
         if filtered_len > 0 {
             self.selected = (self.selected + 1) % filtered_len;
         }
     }
 
-    /// Handles shared navigation and query cursor-editing keys.
-    ///
-    /// Returns `Some(selected_index)` when the user confirms with `Enter` while the filtered
-    /// list is non-empty.
+    /// Returns `Some(filtered_index)` on `Enter` when the filtered list is non-empty.
     pub fn handle_key(
         &mut self,
         key: KeyEvent,
@@ -111,98 +93,65 @@ impl<T> FilterableList<T> {
     }
 }
 
-/// Interactive overlay primitive shown above the input box without obscuring the transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Overlay {
-    /// Filterable single-choice list.
     Select {
-        /// Heading shown in the overlay border.
         title: String,
-        /// Filterable candidate items and selection state.
         list: FilterableList<String>,
-        /// Optional read-only informational lines rendered below the list (for example active
-        /// hooks and guard rules in `/mode`).
+        /// Read-only lines rendered below the list.
         details: Vec<String>,
     },
-    /// Binary choice confirmation prompt (such as yes / no or tool permission approval).
     Confirm {
-        /// Heading shown in the overlay border.
         title: String,
-        /// Prompt message displayed inside the overlay.
         message: String,
-        /// Currently highlighted choice (`true` = confirm / allow, `false` = cancel / deny).
+        /// `true` = confirm / allow, `false` = cancel / deny.
         selected: bool,
-        /// Display label for the affirmative (`true`) button.
         confirm_label: String,
-        /// Display label for the negative (`false`) button.
         cancel_label: String,
     },
-    /// Single-line text input prompt.
     Input {
-        /// Heading shown in the overlay border.
         title: String,
-        /// Current text value.
         value: String,
-        /// Cursor byte offset within `value`.
+        /// Byte offset within `value`.
         cursor: usize,
     },
-    /// Searchable command palette over slash commands and key actions.
     Palette {
-        /// Heading shown in the overlay border.
         title: String,
-        /// Filterable palette entries and selection state.
         list: FilterableList<PaletteEntry>,
     },
-    /// Scrollable read-only Markdown panel (for example `/btw` side question answers).
     Info {
-        /// Heading shown in the overlay border.
         title: String,
-        /// Markdown body content.
         body: String,
-        /// Whether content is still streaming in.
         streaming: bool,
-        /// Vertical scroll offset in lines from the top (`0` = top), clamped during render.
+        /// Lines scrolled from the top, clamped during render.
         scroll: Cell<u16>,
     },
-    /// Live scrollable plugin and child-service status panel opened by `/plugin`.
     PluginStatus {
-        /// Vertical scroll offset in lines from the top (`0` = top), clamped during render.
+        /// Lines scrolled from the top, clamped during render.
         scroll: Cell<u16>,
     },
 }
 
-/// Result produced when an [`Overlay`] completes or is dismissed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayOutcome {
-    /// User chose an item from [`Overlay::Select`], carrying its original index and text.
     Selected {
-        /// Zero-based index of the chosen item in the unfiltered `items` list.
+        /// Zero-based index in the unfiltered `items` list.
         index: usize,
-        /// Text of the chosen item.
         value: String,
     },
-    /// User answered [`Overlay::Confirm`] (`true` = confirm / allow, `false` = cancel / deny).
     Confirmed(bool),
-    /// User submitted text from [`Overlay::Input`].
     Submitted(String),
-    /// User chose an entry from [`Overlay::Palette`].
     PaletteSelected(PaletteTarget),
-    /// User requested copying the body of [`Overlay::Info`] to the clipboard.
     Copied(String),
-    /// User requested a non-blocking plugin reload from [`Overlay::PluginStatus`].
     ReloadPlugins,
-    /// User dismissed the overlay with `Esc` (or `Enter` on [`Overlay::Info`], `q` on
-    /// [`Overlay::PluginStatus`]).
     Dismissed,
 }
 
 impl Overlay {
-    /// Creates a new [`Overlay::Select`] with no initial filter.
     pub fn select(title: impl Into<String>, items: Vec<String>) -> Self {
         Self::select_with_selected(title, items, 0)
     }
 
-    /// Creates a new [`Overlay::Select`] with no initial filter and `selected` pre-highlighted.
     pub fn select_with_selected(
         title: impl Into<String>,
         items: Vec<String>,
@@ -211,8 +160,6 @@ impl Overlay {
         Self::select_with_details(title, items, selected, Vec::new())
     }
 
-    /// Creates a new [`Overlay::Select`] with an initial selection index and optional read-only
-    /// detail lines rendered below the selectable items.
     pub fn select_with_details(
         title: impl Into<String>,
         items: Vec<String>,
@@ -230,13 +177,11 @@ impl Overlay {
         }
     }
 
-    /// Creates a new [`Overlay::Confirm`] defaulting to `Yes`.
+    /// Defaults to `Yes` (`true`).
     pub fn confirm(title: impl Into<String>, message: impl Into<String>) -> Self {
         Self::confirm_with_default(title, message, true)
     }
 
-    /// Creates a new [`Overlay::Confirm`] with an explicit initial selection (`true` = Yes,
-    /// `false` = No).
     pub fn confirm_with_default(
         title: impl Into<String>,
         message: impl Into<String>,
@@ -251,12 +196,11 @@ impl Overlay {
         }
     }
 
-    /// Creates a new binary permission [`Overlay::Confirm`] defaulting to `Deny` (`false`).
+    /// Defaults to `Deny` (`false`).
     pub fn permission(title: impl Into<String>, message: impl Into<String>) -> Self {
         Self::confirm_with_labels(title, message, false, "[y] Allow", "[n] Deny")
     }
 
-    /// Creates a new [`Overlay::Confirm`] with explicit initial selection and button labels.
     pub fn confirm_with_labels(
         title: impl Into<String>,
         message: impl Into<String>,
@@ -273,7 +217,6 @@ impl Overlay {
         }
     }
 
-    /// Creates a new [`Overlay::Input`] with an empty buffer.
     pub fn input(title: impl Into<String>) -> Self {
         Self::Input {
             title: title.into(),
@@ -282,7 +225,6 @@ impl Overlay {
         }
     }
 
-    /// Creates a new [`Overlay::Palette`] with an empty search query.
     pub fn palette(title: impl Into<String>, entries: Vec<PaletteEntry>) -> Self {
         Self::Palette {
             title: title.into(),
@@ -290,7 +232,6 @@ impl Overlay {
         }
     }
 
-    /// Creates a new [`Overlay::Info`] scrolled to the top.
     pub fn info(title: impl Into<String>, body: impl Into<String>, streaming: bool) -> Self {
         Self::Info {
             title: title.into(),
@@ -300,7 +241,6 @@ impl Overlay {
         }
     }
 
-    /// Creates a new [`Overlay::PluginStatus`] scrolled to the top.
     #[must_use]
     pub const fn plugin_status() -> Self {
         Self::PluginStatus {
@@ -308,7 +248,6 @@ impl Overlay {
         }
     }
 
-    /// Returns the filtered items for [`Overlay::Select`], or an empty vec for other variants.
     pub fn filtered_items(&self) -> Vec<&str> {
         let Self::Select { list, .. } = self else {
             return Vec::new();
@@ -316,7 +255,6 @@ impl Overlay {
         filter_items(&list.items, &list.query)
     }
 
-    /// Returns the filtered entries for [`Overlay::Palette`], or an empty vec for other variants.
     pub fn filtered_palette_entries(&self) -> Vec<&PaletteEntry> {
         let Self::Palette { list, .. } = self else {
             return Vec::new();
@@ -324,7 +262,6 @@ impl Overlay {
         filter_palette_entries(&list.items, &list.query)
     }
 
-    /// Handles a key event while this overlay is active.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<OverlayOutcome> {
         if key.kind != KeyEventKind::Press {
             return None;
@@ -348,7 +285,6 @@ impl Overlay {
         }
     }
 
-    /// Selects and confirms a binary choice when this overlay is [`Overlay::Confirm`].
     pub const fn confirm_choice(&mut self, confirmed: bool) -> Option<OverlayOutcome> {
         let Self::Confirm { selected, .. } = self else {
             return None;
@@ -357,8 +293,6 @@ impl Overlay {
         Some(OverlayOutcome::Confirmed(confirmed))
     }
 
-    /// Selects and activates the item at `filtered_idx` for [`Overlay::Select`] or
-    /// [`Overlay::Palette`].
     pub fn select_filtered_row(&mut self, filtered_idx: usize) -> Option<OverlayOutcome> {
         match self {
             Self::Select { list, .. } => {
@@ -385,7 +319,6 @@ impl Overlay {
         }
     }
 
-    /// Moves the highlighted row by `delta` for list-based overlays, clamping to valid bounds.
     pub fn move_selection(&mut self, delta: isize) {
         match self {
             Self::Select { list, .. } => {
@@ -405,7 +338,6 @@ impl Overlay {
         }
     }
 
-    /// Scrolls an [`Overlay::Info`] or [`Overlay::PluginStatus`] body vertically by `lines`.
     pub fn scroll_info(&self, lines: u16, up: bool) {
         let (Self::Info { scroll, .. } | Self::PluginStatus { scroll }) = self else {
             return;
@@ -419,7 +351,6 @@ impl Overlay {
     }
 }
 
-/// Moves a list selection index by `delta`, clamping to `0..len` (or `0` when empty).
 pub(crate) fn clamp_move(selected: usize, delta: isize, len: usize) -> usize {
     if len == 0 {
         0

@@ -121,7 +121,6 @@ impl fmt::Debug for DebugTeamHandle {
     }
 }
 
-/// State of the interactive terminal UI.
 #[derive(Debug)]
 pub struct App {
     session: SessionMeta,
@@ -172,7 +171,6 @@ pub struct App {
 }
 
 impl App {
-    /// Creates a new idle [`App`] for `model`.
     pub fn new(model: impl Into<String>) -> Self {
         let tui_config = TuiConfig::default();
         let hint_engine = HintEngine::new(tui_config.hints);
@@ -225,75 +223,65 @@ impl App {
         }
     }
 
-    /// Sets a human-friendly model display name shown in the TUI statusline and header.
     #[must_use]
     pub fn with_model_display_name(mut self, name: impl Into<String>) -> Self {
         self.session.model_display_name = Some(name.into());
         self
     }
 
-    /// Sets the configured `[models.<key>]` alias currently active in this session.
     #[must_use]
     pub fn with_active_model_key(mut self, key: impl Into<String>) -> Self {
         self.session.active_model_key = Some(key.into());
         self
     }
 
-    /// Attaches a [`ConfigModelResolver`] for runtime `/model` and `/effort` switching.
     #[must_use]
     pub fn with_model_resolver(mut self, resolver: Arc<ConfigModelResolver>) -> Self {
         self.model_resolver = Some(DebugModelResolver(resolver));
         self
     }
 
-    /// Sets the provider name recorded alongside usage events.
     #[must_use]
     pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
         self.session.provider = Some(provider.into());
         self
     }
 
-    /// Sets the active session identifier recorded alongside usage events.
     #[must_use]
     pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
         self.session.session_id = Some(session_id.into());
         self
     }
 
-    /// Sets the active working directory reported to external statusline commands.
     #[must_use]
     pub fn with_cwd(mut self, cwd: impl Into<String>) -> Self {
         self.session.cwd = Some(cwd.into());
         self
     }
 
-    /// Marks whether the active working directory is trusted to load project-local extensions.
     #[must_use]
     pub const fn with_workspace_trust(mut self, trusted: bool) -> Self {
         self.session.workspace_trusted = Some(trusted);
         self
     }
 
-    /// Returns whether the active working directory is trusted, when known.
     #[must_use]
     pub const fn workspace_trusted(&self) -> Option<bool> {
         self.session.workspace_trusted
     }
 
-    /// Sets the initial [`SessionMode`] for this app (defaults to [`SessionMode::Auto`]).
     #[must_use]
     pub const fn with_session_mode(mut self, mode: SessionMode) -> Self {
         self.session.session_mode = mode;
         self
     }
 
-    /// Returns the active [`SessionMode`].
     #[must_use]
     pub const fn session_mode(&self) -> SessionMode {
         self.session.session_mode
     }
 
-    /// Updates the active [`SessionMode`] and queues a mode-switch toast in the notice bar.
+    /// Updates the active [`SessionMode`] and queues a mode-switch notice.
     pub fn set_session_mode(&mut self, mode: SessionMode) {
         self.session.session_mode = mode;
         if mode == SessionMode::Yolo {
@@ -320,32 +308,27 @@ impl App {
         }
     }
 
-    /// Attaches active hooks and guard rule metadata displayed by `/mode`.
     #[must_use]
     pub fn with_mode_policy(mut self, policy: ModePolicySummary) -> Self {
         self.session.mode_policy = policy;
         self
     }
 
-    /// Updates active hooks and guard rule metadata displayed by `/mode`.
     pub fn set_mode_policy(&mut self, policy: ModePolicySummary) {
         self.session.mode_policy = policy;
     }
 
-    /// Returns the active hooks and guard rule summary displayed by `/mode`.
     #[must_use]
     pub const fn mode_policy(&self) -> &ModePolicySummary {
         &self.session.mode_policy
     }
 
-    /// Attaches a [`SessionStore`] for fullscreen `/resume` browsing, previews, rename, and delete.
     #[must_use]
     pub fn with_session_store(mut self, store: Arc<Mutex<SessionStore>>) -> Self {
         self.session.session_store = Some(store);
         self
     }
 
-    /// Attaches a [`HintStore`] for loading and persisting contextual hint dismissals.
     #[must_use]
     pub fn with_hint_store(mut self, store: HintStore) -> Self {
         self.hint_engine.load_from_store(&store);
@@ -353,29 +336,24 @@ impl App {
         self
     }
 
-    /// Attaches active [`PluginClient`]s and registers their advertised slash commands and hints.
     #[must_use]
     pub fn with_plugins(mut self, plugins: Vec<Arc<PluginClient>>) -> Self {
         self.replace_plugins(plugins);
         self
     }
 
-    /// Attaches a [`PluginReloader`] invoked for startup loading and `/plugin reload`.
     #[must_use]
     pub fn with_plugin_reloader(mut self, reloader: Arc<dyn PluginReloader>) -> Self {
         self.plugin_reloader = Some(DebugPluginReloader(reloader));
         self
     }
 
-    /// Configures whether the runner should launch an initial background plugin load immediately
-    /// after entering the TUI event loop.
     #[must_use]
     pub const fn with_startup_plugin_load(mut self, enabled: bool) -> Self {
         self.startup_plugin_load = enabled;
         self
     }
 
-    /// Returns `true` when an initial background plugin load is scheduled on TUI entry.
     #[must_use]
     pub const fn needs_startup_plugin_load(&self) -> bool {
         self.startup_plugin_load
@@ -387,13 +365,10 @@ impl App {
         pending
     }
 
-    /// Takes the attached [`PluginReloader`], if any.
     pub fn take_plugin_reloader(&mut self) -> Option<Arc<dyn PluginReloader>> {
         self.plugin_reloader.take().map(|slot| slot.0)
     }
 
-    /// Returns `true` while initial plugin loading or `/plugin reload` is running in the
-    /// background.
     #[must_use]
     pub const fn is_loading_plugins(&self) -> bool {
         self.plugin_load_kind.is_some()
@@ -403,7 +378,6 @@ impl App {
         self.plugin_load_kind
     }
 
-    /// Returns the user prompt currently queued behind an in-flight plugin load, if any.
     #[must_use]
     pub const fn pending_submit(&self) -> Option<&PendingSubmit> {
         self.pending_submit.as_ref()
@@ -483,13 +457,10 @@ impl App {
         self.notices.upsert(notice);
     }
 
-    /// Returns the active [`PluginClient`] instances attached to this app.
     pub fn plugins(&self) -> &[Arc<PluginClient>] {
         &self.session.plugins
     }
 
-    /// Replaces the active [`PluginClient`] set, clearing and re-registering plugin slash commands
-    /// and manifest hints.
     pub fn replace_plugins(&mut self, plugins: Vec<Arc<PluginClient>>) {
         self.commands.clear_plugin_commands();
         _ = self.commands.register_plugin_commands(&plugins);
@@ -519,7 +490,6 @@ impl App {
         self.sync_plugin_service_notices();
     }
 
-    /// Attaches a receiver for dynamic `host/emit_hint` plugin callbacks.
     #[must_use]
     pub fn with_plugin_hint_receiver(
         mut self,
@@ -529,7 +499,6 @@ impl App {
         self
     }
 
-    /// Attaches a receiver for plugin restart and unavailability lifecycle events.
     #[must_use]
     pub fn with_plugin_lifecycle_receiver(
         mut self,
@@ -539,7 +508,6 @@ impl App {
         self
     }
 
-    /// Attaches a receiver for live [`PluginTaskEvent`] updates from plugin background tasks.
     #[must_use]
     pub fn with_plugin_task_event_receiver(
         mut self,
@@ -549,21 +517,18 @@ impl App {
         self
     }
 
-    /// Takes the attached [`PluginTaskEvent`] receiver for the async runner event loop.
     pub(crate) fn take_plugin_task_event_receiver(
         &mut self,
     ) -> Option<mpsc::UnboundedReceiver<PluginTaskEvent>> {
         self.plugin_task_event_rx.take()
     }
 
-    /// Attaches a receiver for interactive tool permission approval prompts.
     #[must_use]
     pub fn with_permission_receiver(mut self, rx: PermissionRequestReceiver) -> Self {
         self.permission_rx = Some(rx);
         self
     }
 
-    /// Attaches the shared [`AgentMailbox`] and wake-up [`Notify`] handle for peer messaging.
     #[must_use]
     pub fn with_mailbox(mut self, mailbox: Arc<AgentMailbox>, notify: Arc<Notify>) -> Self {
         self.mailbox = Some(mailbox);
@@ -571,67 +536,56 @@ impl App {
         self
     }
 
-    /// Returns the attached [`AgentMailbox`], if any.
     #[must_use]
     pub fn mailbox(&self) -> Option<&Arc<AgentMailbox>> {
         self.mailbox.as_ref()
     }
 
-    /// Takes the peer mailbox wake-up [`Notify`] handle for the async runner event loop.
     pub(crate) fn take_mailbox_notify(&mut self) -> Option<Arc<Notify>> {
         self.mailbox_notify.take()
     }
 
-    /// Attaches the shared [`TeamHandle`] managing background subagents and teammates.
     #[must_use]
     pub fn with_team(mut self, team: Arc<TeamHandle>) -> Self {
         self.team = Some(DebugTeamHandle(team));
         self
     }
 
-    /// Attaches a receiver for live [`TeamEvent`] updates from background subagents and teammates.
     #[must_use]
     pub fn with_team_event_receiver(mut self, rx: mpsc::UnboundedReceiver<TeamEvent>) -> Self {
         self.team_event_rx = Some(rx);
         self
     }
 
-    /// Takes the attached [`TeamEvent`] receiver for the async runner event loop.
     pub(crate) fn take_team_event_receiver(
         &mut self,
     ) -> Option<mpsc::UnboundedReceiver<TeamEvent>> {
         self.team_event_rx.take()
     }
 
-    /// Returns the attached [`TeamHandle`], if any.
     #[must_use]
     pub fn team(&self) -> Option<&Arc<TeamHandle>> {
         self.team.as_ref().map(|handle| &handle.0)
     }
 
-    /// Takes the attached [`TeamHandle`] for clean shutdown on runner exit.
     pub(crate) fn take_team(&mut self) -> Option<Arc<TeamHandle>> {
         self.team.take().map(|handle| handle.0)
     }
 
-    /// Attaches the active cross-process [`PeerSessionHandle`] for metadata sync and shutdown.
     #[must_use]
     pub fn with_peer_handle(mut self, handle: PeerSessionHandle) -> Self {
         self.peer_handle = Some(Box::new(handle));
         self
     }
 
-    /// Returns a mutable reference to the attached [`PeerSessionHandle`], if any.
     pub(crate) fn peer_handle_mut(&mut self) -> Option<&mut PeerSessionHandle> {
         self.peer_handle.as_deref_mut()
     }
 
-    /// Takes the attached [`PeerSessionHandle`] for clean shutdown on runner exit.
     pub(crate) fn take_peer_handle(&mut self) -> Option<PeerSessionHandle> {
         self.peer_handle.take().map(|handle| *handle)
     }
 
-    /// Registers all `user_invocable` skills from `skills` as slash commands and inline triggers.
     #[must_use]
     pub fn with_skills(mut self, skills: &Arc<SkillRegistry>) -> Self {
         self.commands.register_skills(skills);
@@ -639,21 +593,18 @@ impl App {
         self
     }
 
-    /// Populates conversation history and transcript entries from prior session messages.
     #[must_use]
     pub fn with_messages(mut self, messages: Vec<Message>) -> Self {
         self.replace_messages(messages);
         self
     }
 
-    /// Sets the active [`Theme`] for rendering.
     #[must_use]
     pub fn with_theme(mut self, theme: Theme) -> Self {
         self.theme = theme;
         self
     }
 
-    /// Sets the active [`TuiConfig`] controlling layout, input, and chrome.
     #[must_use]
     pub fn with_tui_config(mut self, tui_config: TuiConfig) -> Self {
         self.hint_engine.set_config(tui_config.hints);
@@ -661,53 +612,44 @@ impl App {
         self
     }
 
-    /// Sets the active [`Keymap`] for keyboard shortcut resolution.
     #[must_use]
     pub fn with_keymap(mut self, keymap: Keymap) -> Self {
         self.keymap = keymap;
         self
     }
 
-    /// Sets the model context window size in tokens for statusline percentage display.
     #[must_use]
     pub const fn with_context_window(mut self, window: u64) -> Self {
         self.usage.context_window = Some(window);
         self
     }
 
-    /// Sets optional model pricing rates used to estimate turn and session costs.
     #[must_use]
     pub const fn with_model_pricing(mut self, pricing: ModelPricing) -> Self {
         self.usage.model_pricing = Some(pricing);
         self
     }
 
-    /// Sets the active reasoning effort level reported in [`StatusLineInput`].
     #[must_use]
     pub const fn with_reasoning_effort(mut self, effort: ReasoningEffort) -> Self {
         self.session.reasoning_effort = Some(effort);
         self
     }
 
-    /// Sets the auto-compaction threshold percentage (`0..=100`) reported in context snapshots.
     #[must_use]
     pub const fn with_auto_compact_threshold_pct(mut self, pct: u8) -> Self {
         self.usage.auto_compact_threshold_pct = Some(pct);
         self
     }
 
-    /// Updates the auto-compaction threshold percentage (`None` when auto-compaction is disabled).
     pub const fn set_auto_compact_threshold_pct(&mut self, pct: Option<u8>) {
         self.usage.auto_compact_threshold_pct = pct;
     }
 
-    /// Updates the effective auto-compaction threshold in tokens (`None` when disabled or window
-    /// unknown).
     pub const fn set_compaction_threshold_tokens(&mut self, tokens: Option<u64>) {
         self.usage.compaction_threshold_tokens = tokens;
     }
 
-    /// Updates estimated prompt and tool schema metadata reported in [`SessionContextSnapshot`].
     pub const fn set_context_metadata(
         &mut self,
         system_tokens: u64,
@@ -722,7 +664,6 @@ impl App {
         self.usage.tool_count = tool_count;
     }
 
-    /// Updates the per-source system prompt token breakdown reported in [`SessionContextSnapshot`].
     pub const fn set_prompt_breakdown(&mut self, breakdown: PromptTokenBreakdown) {
         self.usage.system_tokens = breakdown.total_tokens;
         self.usage.instructions_tokens = breakdown.instructions_tokens;
@@ -730,28 +671,24 @@ impl App {
         self.usage.mcp_index_tokens = breakdown.mcp_index_tokens;
     }
 
-    /// Sets the [`StatusLineConfig`] controlling segment layout or external command replacement.
     #[must_use]
     pub fn with_statusline(mut self, statusline: StatusLineConfig) -> Self {
         self.statusline.config = statusline;
         self
     }
 
-    /// Sets the maximum byte size allowed when loading pasted file attachments.
     #[must_use]
     pub const fn with_attachment_max_bytes(mut self, max_bytes: usize) -> Self {
         self.composer.attachment_max_bytes = max_bytes;
         self
     }
 
-    /// Sets the default number of recent turns kept visible when clearing the screen.
     #[must_use]
     pub const fn with_clear_keep_turns(mut self, turns: usize) -> Self {
         self.transcript.clear_keep_turns = turns;
         self
     }
 
-    /// Configures whether the terminal runner enables mouse capture for clicks and wheel scrolling.
     #[must_use]
     pub const fn with_mouse_capture(mut self, enabled: bool) -> Self {
         self.tui_config.input.mouse.capture = enabled;
@@ -760,12 +697,11 @@ impl App {
 }
 
 impl App {
-    /// Returns the active model identifier.
     pub fn model(&self) -> &str {
         &self.session.model
     }
 
-    /// Returns the human-friendly model display name if set, falling back to [`Self::model`].
+    /// Returns the display name if set, falling back to [`Self::model`].
     pub fn model_display_name(&self) -> &str {
         self.session
             .model_display_name
@@ -773,30 +709,25 @@ impl App {
             .unwrap_or(&self.session.model)
     }
 
-    /// Returns the configured provider name, if any.
     pub fn provider(&self) -> Option<&str> {
         self.session.provider.as_deref()
     }
 
-    /// Returns the active reasoning effort level, if configured.
     pub const fn reasoning_effort(&self) -> Option<ReasoningEffort> {
         self.session.reasoning_effort
     }
 
-    /// Returns the active configured `[models.<key>]` alias, if known.
     #[must_use]
     pub fn active_model_key(&self) -> Option<&str> {
         self.session.active_model_key.as_deref()
     }
 
-    /// Returns the attached [`ConfigModelResolver`], if any.
     #[must_use]
     pub fn model_resolver(&self) -> Option<Arc<ConfigModelResolver>> {
         self.model_resolver.as_ref().map(|slot| Arc::clone(&slot.0))
     }
 
-    /// Returns the active [`ModelCatalog`] from the attached resolver, falling back to the
-    /// built-in catalog.
+    /// Returns the attached resolver's [`ModelCatalog`], falling back to the built-in catalog.
     #[must_use]
     pub fn model_catalog(&self) -> &ModelCatalog {
         self.model_resolver
@@ -804,8 +735,6 @@ impl App {
             .map_or(&*BUILTIN_CATALOG, |slot| slot.0.catalog())
     }
 
-    /// Updates in-memory session model metadata, context window, pricing, and reasoning effort
-    /// after a runtime model switch.
     pub fn apply_model_switch(
         &mut self,
         target: &ResolvedModelTarget,
@@ -822,51 +751,42 @@ impl App {
         self.usage.model_pricing = target.pricing;
     }
 
-    /// Updates the in-memory active reasoning effort level.
     pub const fn set_reasoning_effort(&mut self, effort: Option<ReasoningEffort>) {
         self.session.reasoning_effort = effort;
     }
 
-    /// Returns the active session identifier, if any.
     pub fn session_id(&self) -> Option<&str> {
         self.session.session_id.as_deref()
     }
 
-    /// Updates the active session identifier.
     pub fn set_session_id(&mut self, session_id: impl Into<String>) {
         self.session.session_id = Some(session_id.into());
     }
 
-    /// Returns the configured working directory path, if set.
     pub fn cwd(&self) -> Option<&str> {
         self.session.cwd.as_deref()
     }
 
-    /// Returns the shared [`SessionStore`], if attached.
     pub fn session_store(&self) -> Option<&Arc<Mutex<SessionStore>>> {
         self.session.session_store.as_ref()
     }
 
-    /// Attaches or replaces the shared [`SessionStore`].
     pub fn set_session_store(&mut self, store: Arc<Mutex<SessionStore>>) {
         self.session.session_store = Some(store);
     }
 
-    /// Takes the dynamic plugin hint receiver for polling in the TUI event loop.
     pub fn take_plugin_hint_receiver(
         &mut self,
     ) -> Option<mpsc::UnboundedReceiver<(String, PluginHint)>> {
         self.plugin_hint_rx.take()
     }
 
-    /// Takes the plugin lifecycle event receiver for polling in the TUI event loop.
     pub fn take_plugin_lifecycle_receiver(
         &mut self,
     ) -> Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>> {
         self.plugin_lifecycle_rx.take()
     }
 
-    /// Returns the currently restarting plugin status, if any automatic restart is in progress.
     #[must_use]
     pub fn active_plugin_restart(&self) -> Option<&PluginRestartStatus> {
         self.restarting_plugins.first()
@@ -876,13 +796,11 @@ impl App {
         &self.restarting_plugins
     }
 
-    /// Returns the number of plugins currently marked unavailable.
     #[must_use]
     pub fn unavailable_plugin_count(&self) -> usize {
         self.unavailable_plugins.len()
     }
 
-    /// Returns the sorted names of plugins currently marked unavailable.
     #[must_use]
     pub const fn unavailable_plugins(&self) -> &BTreeSet<String> {
         &self.unavailable_plugins
@@ -894,8 +812,7 @@ impl App {
             .map(String::as_str)
     }
 
-    /// Marks `plugin` as unavailable in the persistent status indicator without appending a new
-    /// transcript notice.
+    /// Marks `plugin` as unavailable without appending a transcript notice.
     pub fn mark_plugin_unavailable(&mut self, plugin: impl Into<String>) {
         let name = plugin.into();
         self.restarting_plugins.retain(|entry| entry.plugin != name);
@@ -920,14 +837,11 @@ impl App {
         self.mark_plugin_unavailable(name);
     }
 
-    /// Clears all in-progress plugin restart indicators.
     pub fn clear_restarting_plugins(&mut self) {
         self.restarting_plugins.clear();
         self.notices.remove_prefix(PLUGIN_RESTARTING_NOTICE_PREFIX);
     }
 
-    /// Applies a [`PluginLifecycleEvent`] to inline restart status, persistent unavailable state,
-    /// and transcript notices.
     pub fn apply_plugin_lifecycle_event(&mut self, event: PluginLifecycleEvent) {
         match event {
             PluginLifecycleEvent::Restarting {
@@ -1057,20 +971,16 @@ impl App {
                 );
             }
         }
-        // Queue failures ahead of degraded warnings while preserving manifest order within each
-        // severity tier.
         pending.sort_by_key(|notice| std::cmp::Reverse(notice.severity));
         for notice in pending {
             self.notices.upsert(notice);
         }
     }
 
-    /// Takes the interactive permission request receiver for polling in the TUI event loop.
     pub fn take_permission_receiver(&mut self) -> Option<PermissionRequestReceiver> {
         self.permission_rx.take()
     }
 
-    /// Finds an attached [`PluginClient`] by its manifest name.
     #[must_use]
     pub fn plugin_by_name(&self, name: &str) -> Option<Arc<PluginClient>> {
         self.session
@@ -1080,8 +990,6 @@ impl App {
             .cloned()
     }
 
-    /// Builds a [`SessionContextSnapshot`] from the current session metadata and conversation
-    /// history.
     #[must_use]
     pub fn session_context_snapshot(&self) -> SessionContextSnapshot {
         let mut snapshot = SessionContextSnapshot {
@@ -1107,10 +1015,8 @@ impl App {
         snapshot
     }
 
-    /// Builds a [`PluginCommandContext`] from the current application state.
-    ///
-    /// When `viewport` is `Some((width, height))`, populates `render` with body dimensions,
-    /// glyphs, theme slots, and pre-rendered ANSI palette.
+    /// Populates `render` with body dimensions, glyphs, and theme palette when `viewport` is
+    /// `Some((width, height))`.
     #[must_use]
     pub fn plugin_command_context(&self, viewport: Option<(u16, u16)>) -> PluginCommandContext {
         let render = viewport.and_then(|size| {
@@ -1132,32 +1038,26 @@ impl App {
 }
 
 impl App {
-    /// Returns the transcript entries in chronological order.
     pub fn entries(&self) -> &[TranscriptEntry] {
         &self.transcript.entries
     }
 
-    /// Returns the currently visible slice of transcript entries.
     pub fn visible_entries(&self) -> &[TranscriptEntry] {
         self.transcript.visible_entries()
     }
 
-    /// Returns the number of earlier turns hidden above the visible transcript window.
     pub const fn hidden_turns(&self) -> usize {
         self.transcript.hidden_turns()
     }
 
-    /// Returns the configured default number of recent turns kept visible on clear-screen.
     pub const fn clear_keep_turns(&self) -> usize {
         self.transcript.clear_keep_turns
     }
 
-    /// Returns the full conversation history passed to the agent.
     pub fn messages(&self) -> &[Message] {
         &self.transcript.messages
     }
 
-    /// Returns the currently visible right-hand [`SidePane`], if any.
     #[must_use]
     pub fn active_side_pane(&self) -> Option<SidePane> {
         if self.diff_pane.visible {
@@ -1169,7 +1069,6 @@ impl App {
         }
     }
 
-    /// Returns the active keyboard [`FocusTarget`].
     #[must_use]
     pub fn focus_target(&self) -> FocusTarget {
         if self.fullscreen.is_some() {
@@ -1200,13 +1099,13 @@ impl App {
         self.normal_focus = NormalFocus::Composer;
     }
 
-    /// Returns the scroll offset in lines from the bottom of the transcript.
+    /// Scroll offset in lines from the bottom (`0` = bottom).
     pub fn scroll(&self) -> u16 {
         self.transcript.scroll.offset()
     }
 
-    /// Returns the inner height in lines of the last rendered transcript viewport, or `0` before
-    /// the first frame.
+    /// Inner height in lines of the last rendered transcript viewport, or `0` before the first
+    /// frame.
     pub fn viewport_height(&self) -> u16 {
         self.transcript.scroll.viewport_height()
     }
@@ -1223,12 +1122,10 @@ impl App {
         self.transcript.page_scroll_step()
     }
 
-    /// Returns `true` when collapsible thinking blocks and tool outputs are expanded.
     pub const fn expanded(&self) -> bool {
         self.transcript.expanded
     }
 
-    /// Sets whether collapsible thinking blocks and tool outputs are expanded.
     pub const fn set_expanded(&mut self, expanded: bool) {
         self.transcript.expanded = expanded;
     }
@@ -1249,33 +1146,26 @@ impl App {
         &self.hit_map
     }
 
-    /// Returns the cumulative token usage across turns.
     pub const fn usage(&self) -> Usage {
         self.usage.usage
     }
 
-    /// Returns the latest turn's context fill in tokens, or `0` before any turn or after reset.
     pub const fn latest_context_tokens(&self) -> u64 {
         self.usage.latest_context_tokens
     }
 
-    /// Returns the configured model context window size in tokens, if known.
     pub const fn context_window(&self) -> Option<u64> {
         self.usage.context_window
     }
 
-    /// Returns the configured per-model pricing rates, if any.
     pub const fn model_pricing(&self) -> Option<ModelPricing> {
         self.usage.model_pricing
     }
 
-    /// Returns cumulative estimated session cost in micro-dollars, when pricing is configured and
-    /// at least one turn has been estimated.
     pub const fn session_cost_micros(&self) -> Option<i64> {
         self.usage.session_cost_micros
     }
 
-    /// Returns cumulative estimated session cost in USD, when available.
     #[expect(
         clippy::cast_precision_loss,
         reason = "display-only USD conversion from accumulated micro-dollars"
@@ -1286,90 +1176,76 @@ impl App {
             .map(|micros| (micros as f64) / 1_000_000.0)
     }
 
-    /// Returns the latest completed turn's output token throughput in tokens / s, if available.
     pub const fn output_tokens_per_sec(&self) -> Option<f64> {
         self.usage.last_output_tokens_per_sec
     }
 
-    /// Records the latest turn's output throughput from `output_tokens` and `duration_ms`.
     pub fn record_turn_throughput(&mut self, output_tokens: u64, duration_ms: Option<i64>) {
         self.usage.record_throughput(output_tokens, duration_ms);
     }
 }
 
 impl App {
-    /// Returns the current input buffer contents.
     pub fn input(&self) -> &str {
         self.composer.input.as_str()
     }
 
-    /// Returns the cursor byte offset within [`Self::input`].
+    /// Cursor byte offset within [`Self::input`].
     pub const fn cursor(&self) -> usize {
         self.composer.input.cursor()
     }
 
-    /// Returns the session prompt history in chronological order.
     pub fn history(&self) -> &[String] {
         &self.composer.history
     }
 
-    /// Returns the current input buffer contents with any folded paste chips expanded.
     #[must_use]
     pub fn expanded_input(&self) -> String {
         self.composer.expanded_input()
     }
 
-    /// Replaces the input buffer contents, places the cursor at the end, and clears active history
-    /// browsing, completion popup, and folded paste state.
+    /// Replaces the input buffer, moves the cursor to the end, and clears history browsing,
+    /// active triggers, and folded paste state.
     pub fn set_input(&mut self, text: String) {
         self.composer.set_input(text);
     }
 
-    /// Returns the currently staged file attachments awaiting submission.
     pub fn pending_attachments(&self) -> &[PendingAttachment] {
         &self.composer.pending_attachments
     }
 
-    /// Returns the maximum allowed attachment payload size in bytes.
     #[must_use]
     pub const fn attachment_max_bytes(&self) -> usize {
         self.composer.attachment_max_bytes
     }
 
-    /// Stages a file attachment chip above the input composer.
     pub fn push_pending_attachment(&mut self, attachment: PendingAttachment) {
         self.composer.pending_attachments.push(attachment);
     }
 
-    /// Returns the currently active completion popup state, if any.
     #[must_use]
     pub const fn active_trigger(&self) -> Option<&ActiveTrigger> {
         self.composer.active_trigger.as_ref()
     }
 
-    /// Replaces the active inline trigger completion popup state.
     pub fn set_active_trigger(&mut self, trigger: Option<ActiveTrigger>) {
         self.composer.active_trigger = trigger;
     }
 }
 
 impl App {
-    /// Returns `true` when terminal mouse capture is enabled for clicks and wheel scrolling.
     pub const fn mouse_capture(&self) -> bool {
         self.tui_config.input.mouse.capture
     }
 
-    /// Returns the current activity status.
     pub const fn status(&self) -> &AppStatus {
         self.activity.status()
     }
 
-    /// Returns `true` once the user has requested to quit.
     pub const fn should_quit(&self) -> bool {
         self.should_quit
     }
 
-    /// Returns the inline quit-confirmation hint text when a double-press exit is armed.
     #[must_use]
     pub const fn quit_confirm_hint(&self) -> Option<&'static str> {
         match self.pending_quit {
@@ -1378,7 +1254,6 @@ impl App {
         }
     }
 
-    /// Returns the remaining duration before the armed quit-confirmation hint expires.
     #[must_use]
     pub fn quit_confirm_remaining(&self, now: Instant) -> Option<Duration> {
         self.pending_quit.map(|pending| {
@@ -1386,8 +1261,6 @@ impl App {
         })
     }
 
-    /// Clears the armed quit-confirmation state if [`QUIT_CONFIRM_WINDOW`] has elapsed at `now`,
-    /// returning `true` when it expired.
     pub fn expire_pending_quit(&mut self, now: Instant) -> bool {
         if let Some(pending) = self.pending_quit
             && now.saturating_duration_since(pending.armed_at) >= QUIT_CONFIRM_WINDOW
@@ -1398,7 +1271,6 @@ impl App {
         false
     }
 
-    /// Clears any armed quit-confirmation state immediately.
     pub fn clear_pending_quit(&mut self) {
         _ = self.clear_pending_quit_at(Instant::now());
     }
@@ -1423,19 +1295,15 @@ impl App {
         );
     }
 
-    /// Returns the active [`NoticeCenter`] backing the TUI notice bar.
     #[must_use]
     pub const fn notices(&self) -> &NoticeCenter {
         &self.notices
     }
 
-    /// Returns a mutable reference to the active [`NoticeCenter`].
     pub const fn notices_mut(&mut self) -> &mut NoticeCenter {
         &mut self.notices
     }
 
-    /// Prunes expired transient notices and advances expired queued toasts at `now`, returning
-    /// `true` if any expired.
     pub fn prune_expired_notices(&mut self, now: Instant) -> bool {
         self.notices.prune_expired(now)
     }
@@ -1454,24 +1322,19 @@ impl App {
         }
     }
 
-    /// Returns `true` while an agent turn is in progress.
     pub const fn is_busy(&self) -> bool {
         self.activity.is_busy()
     }
 
-    /// Attaches or clears the active turn's [`SteeringSender`] for queued steering display and
-    /// atomic recall.
     pub fn set_active_steering(&mut self, steering: Option<SteeringSender>) {
         self.activity.set_active_steering(steering);
     }
 
-    /// Returns a FIFO snapshot of steering messages currently queued for the active turn.
     #[must_use]
     pub fn pending_steering(&self) -> Vec<SteeringMessage> {
         self.activity.pending_steering()
     }
 
-    /// Returns `true` while a visible spinner animation should tick.
     #[must_use]
     pub fn needs_spinner(&self) -> bool {
         (self.is_busy() && self.tui_config.chrome.activity_indicator)
@@ -1497,12 +1360,10 @@ impl App {
             || (self.diff_pane.visible && self.diff_pane.loading)
     }
 
-    /// Returns the timestamp when the active agent turn started, if any.
     pub const fn turn_started_at(&self) -> Option<Instant> {
         self.activity.turn_started_at()
     }
 
-    /// Returns whole seconds elapsed since the active turn started, if a turn is running.
     #[must_use]
     pub fn elapsed_turn_secs(&self) -> Option<u64> {
         self.activity.elapsed_turn_secs()
@@ -1513,12 +1374,10 @@ impl App {
         self.activity.set_elapsed_turn_secs_override(secs);
     }
 
-    /// Returns the current activity spinner animation tick.
     pub const fn spinner_tick(&self) -> usize {
         self.activity.spinner_tick()
     }
 
-    /// Advances the activity spinner animation by one frame.
     pub const fn tick_spinner(&mut self) {
         self.activity.tick_spinner();
     }
@@ -1528,81 +1387,65 @@ impl App {
         self.activity.set_turn_started_at(started_at);
     }
 
-    /// Returns the currently active fullscreen mode, if any.
     pub const fn fullscreen(&self) -> Option<&FullscreenMode> {
         self.fullscreen.as_ref()
     }
 
-    /// Returns the active semantic [`Theme`].
     pub const fn theme(&self) -> &Theme {
         &self.theme
     }
 
-    /// Returns the active [`TuiConfig`].
     pub const fn tui_config(&self) -> &TuiConfig {
         &self.tui_config
     }
 
-    /// Returns the active [`Keymap`].
     pub const fn keymap(&self) -> &Keymap {
         &self.keymap
     }
 
-    /// Returns a mutable reference to the active [`Keymap`] for user overrides.
     pub const fn keymap_mut(&mut self) -> &mut Keymap {
         &mut self.keymap
     }
 
-    /// Returns a mutable reference to the slash [`CommandRegistry`].
     pub const fn commands_mut(&mut self) -> &mut CommandRegistry {
         &mut self.commands
     }
 
-    /// Returns the active [`StatusLineConfig`].
     pub const fn statusline(&self) -> &StatusLineConfig {
         &self.statusline.config
     }
 
-    /// Returns the cached pre-parsed statusline [`Line`]s rendered on each frame.
     #[must_use]
     pub fn statusline_lines(&self) -> &[Line<'static>] {
         &self.statusline.cached_lines
     }
 
-    /// Replaces the cached pre-parsed statusline [`Line`]s.
     pub fn set_statusline_lines(&mut self, lines: Vec<Line<'static>>) {
         self.statusline.cached_lines = lines;
     }
 
-    /// Builds a [`StatusLineInput`] JSON payload describing the current UI state at `width`.
     #[must_use]
     pub fn statusline_input(&self, width: u16) -> StatusLineInput {
         crate::render::statusline::statusline_input_from_app(self, width)
     }
 
-    /// Returns the currently active contextual hint, if any.
     #[must_use]
     pub const fn active_hint(&self) -> Option<&ActiveHint> {
         self.hint_engine.active()
     }
 
-    /// Returns a mutable reference to the contextual [`HintEngine`].
     pub const fn hint_engine_mut(&mut self) -> &mut HintEngine {
         &mut self.hint_engine
     }
 
-    /// Returns the active inline [`Overlay`], if any.
     pub fn overlay(&self) -> Option<&Overlay> {
         self.overlay.as_ref().map(|active| &active.overlay)
     }
 
-    /// Opens an inline [`Overlay`] above the input box.
     pub fn open_overlay(&mut self, overlay: Overlay) {
         self.open_overlay_with_kind(overlay, OverlayKind::Generic);
     }
 
-    /// Opens the interactive `/mode` [`Overlay::Select`] picker showing all [`SessionMode`]
-    /// postures together with active hooks and guard rules.
     pub fn open_mode_picker(&mut self) {
         let current = self.session.session_mode;
         let selected = SessionMode::ALL
@@ -1624,18 +1467,15 @@ impl App {
         );
     }
 
-    /// Opens the live inline plugin and child-service status overlay (`/plugin`).
     pub fn open_plugin_status_overlay(&mut self) {
         self.open_overlay(Overlay::plugin_status());
     }
 
-    /// Opens the streaming `/btw` side-question info overlay for `question`.
     pub fn open_side_question(&mut self, question: &str) {
         let title = format!("btw: {question}");
         self.open_overlay_with_kind(Overlay::info(title, "", true), OverlayKind::SideQuestion);
     }
 
-    /// Appends streamed text to the active `/btw` side-question overlay, if open.
     pub fn append_side_question_delta(&mut self, delta: &str) {
         if let Some(ActiveOverlay {
             overlay: Overlay::Info { body, .. },
@@ -1646,7 +1486,6 @@ impl App {
         }
     }
 
-    /// Marks the active `/btw` side-question overlay as finished, recording any terminal error.
     pub fn finish_side_question(&mut self, error: Option<&str>) {
         if let Some(ActiveOverlay {
             overlay: Overlay::Info {
@@ -1668,7 +1507,6 @@ impl App {
         }
     }
 
-    /// Returns `true` when the `/btw` side-question overlay is currently open.
     #[must_use]
     pub const fn has_side_question_overlay(&self) -> bool {
         matches!(
@@ -1680,7 +1518,6 @@ impl App {
         )
     }
 
-    /// Opens a selectable overlay listing direct child side-chat branches.
     pub fn open_side_chat_list(&mut self, sessions: &[SessionSummary]) {
         let mut items = Vec::with_capacity(sessions.len());
         let mut session_ids = Vec::with_capacity(sessions.len());
@@ -1708,8 +1545,6 @@ impl App {
         self.overlay = Some(ActiveOverlay { overlay, kind });
     }
 
-    /// Opens the searchable command palette populated from registered slash commands and keymap
-    /// actions.
     pub fn open_palette(&mut self) {
         let mut entries = Vec::new();
 
@@ -1742,13 +1577,12 @@ impl App {
         self.open_overlay(Overlay::palette("Command Palette", entries));
     }
 
-    /// Returns the most recent [`OverlayOutcome`], if any.
     pub const fn last_overlay_outcome(&self) -> Option<&OverlayOutcome> {
         self.last_overlay_outcome.as_ref()
     }
 
-    /// Queues an interactive tool permission request, opening its confirmation overlay immediately
-    /// when no other overlay or permission prompt is active.
+    /// Opens the permission overlay immediately if no overlay or prompt is active, or queues
+    /// `request` otherwise.
     pub fn enqueue_permission_request(&mut self, request: PendingPermissionRequest) {
         if request.is_cancelled() {
             return;
@@ -1760,14 +1594,14 @@ impl App {
         }
     }
 
-    /// Returns metadata for the currently active permission confirmation prompt, if any.
+    /// Returns `(id, tool_name, arguments, reason)` for the active permission prompt.
     #[must_use]
     pub fn active_permission_prompt(&self) -> Option<(u64, &str, &Value, Option<&str>)> {
         let (id, req) = self.active_permission.as_ref()?;
         Some((*id, &req.tool_name, &req.arguments, req.reason.as_deref()))
     }
 
-    /// Denies and clears any active or queued interactive permission requests.
+    /// Denies and clears all active and queued permission requests.
     pub fn cancel_pending_permissions(&mut self) {
         if let Some((_, active)) = self.active_permission.take() {
             active.respond(PermissionDecision::Deny);

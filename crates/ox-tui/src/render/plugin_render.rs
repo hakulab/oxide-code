@@ -10,7 +10,6 @@ use crate::app::App;
 use crate::style::config::TuiGlyphsConfig;
 use crate::style::theme::Theme;
 
-/// Converts a Ratatui [`Style`] into a wire [`ThemeStyle`].
 pub fn theme_style_from_style(style: Style) -> ThemeStyle {
     ThemeStyle {
         fg: style.fg.and_then(format_color),
@@ -22,7 +21,6 @@ pub fn theme_style_from_style(style: Style) -> ThemeStyle {
     }
 }
 
-/// Builds a [`GlyphsInput`] from the resolved [`TuiGlyphsConfig`].
 pub fn glyphs_input_from_config(glyphs: &TuiGlyphsConfig) -> GlyphsInput {
     GlyphsInput {
         ascii: glyphs.is_ascii(),
@@ -31,7 +29,6 @@ pub fn glyphs_input_from_config(glyphs: &TuiGlyphsConfig) -> GlyphsInput {
     }
 }
 
-/// Builds a [`PluginThemeInput`] from the active TUI [`Theme`].
 pub fn plugin_theme_input_from_theme(theme: &Theme) -> PluginThemeInput {
     PluginThemeInput {
         fg: theme_style_from_style(theme.overlay.item),
@@ -52,7 +49,6 @@ pub fn plugin_theme_input_from_theme(theme: &Theme) -> PluginThemeInput {
     }
 }
 
-/// Builds a [`RenderContextInput`] from `app` and the available body viewport dimensions.
 pub fn render_context_from_app(app: &App, body_width: u16, body_height: u16) -> RenderContextInput {
     let theme = plugin_theme_input_from_theme(app.theme());
     let ansi = AnsiPalette::from_theme_input(&theme);
@@ -65,10 +61,8 @@ pub fn render_context_from_app(app: &App, body_width: u16, body_height: u16) -> 
     }
 }
 
-/// Horizontal padding in columns on each side of the plugin view body.
 pub(crate) const PLUGIN_VIEW_BODY_PAD_X: u16 = 1;
 
-/// Computes the inner body `(width, height)` available to a plugin view inside a terminal viewport.
 pub const fn plugin_view_body_size(terminal_size: (u16, u16)) -> (u16, u16) {
     let (term_w, term_h) = terminal_size;
     let pad = if term_w / 2 < PLUGIN_VIEW_BODY_PAD_X {
@@ -88,8 +82,6 @@ pub const fn plugin_view_body_size(terminal_size: (u16, u16)) -> (u16, u16) {
     (body_w, body_h)
 }
 
-/// Parses a single ANSI SGR-styled line into a Ratatui [`Line`].
-///
 /// Falls back to raw text if ANSI parsing fails.
 pub fn parse_single_ansi_line(line: &str) -> Line<'static> {
     ansi_to_tui::IntoText::into_text(&line)

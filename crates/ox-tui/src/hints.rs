@@ -9,16 +9,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::style::config::TuiHintsConfig;
 
-/// Filename used to persist TUI hint display and dismissal records under `$XDG_STATE_HOME/ox/`.
 pub const TUI_HINTS_FILENAME: &str = "tui-hints.json";
 
-/// Returns the default TUI hints persistence path (`$XDG_STATE_HOME/ox/tui-hints.json`).
 #[must_use]
 pub fn default_hint_store_path() -> Option<PathBuf> {
     xdg::state_home().map(|dir| dir.join("ox").join(TUI_HINTS_FILENAME))
 }
 
-/// JSON-backed store for persisted TUI hint display and dismissal records.
 #[derive(Debug, Default)]
 pub struct HintStore {
     path: Option<PathBuf>,
@@ -26,13 +23,12 @@ pub struct HintStore {
 }
 
 impl HintStore {
-    /// Opens a file-backed [`HintStore`] at `$XDG_STATE_HOME/ox/tui-hints.json`.
     #[must_use]
     pub fn open_default() -> Option<Self> {
         default_hint_store_path().map(Self::open)
     }
 
-    /// Opens a file-backed [`HintStore`] at `path`, creating the file lazily on first write.
+    /// Creates the file lazily on first write.
     #[must_use]
     pub fn open(path: impl Into<PathBuf>) -> Self {
         Self {
@@ -41,7 +37,6 @@ impl HintStore {
         }
     }
 
-    /// Creates an ephemeral in-memory [`HintStore`] for tests and non-persisted runs.
     #[must_use]
     pub const fn in_memory() -> Self {
         Self {
@@ -50,7 +45,7 @@ impl HintStore {
         }
     }
 
-    /// Loads persisted hint records, returning an empty map when the file is absent or unreadable.
+    /// Returns an empty map when the file is absent or unreadable.
     #[must_use]
     pub fn load(&self) -> BTreeMap<String, HintRecord> {
         let Some(path) = &self.path else {
@@ -63,8 +58,6 @@ impl HintStore {
             .unwrap_or_default()
     }
 
-    /// Updates persisted hint records by applying `update` to the current map and saving the
-    /// result.
     pub fn update<F>(&mut self, update: F)
     where
         F: FnOnce(&mut BTreeMap<String, HintRecord>),
@@ -81,16 +74,11 @@ impl HintStore {
     }
 }
 
-/// Maximum character length allowed for a sanitized plugin hint.
 pub const PLUGIN_HINT_MAX_CHARS: usize = 120;
 
-/// Maximum priority allowed for a plugin hint so built-in high-priority hints stay ahead.
+/// Caps plugin hint priority so built-in high-priority hints stay ahead.
 pub const PLUGIN_HINT_MAX_PRIORITY: i32 = 20;
 
-/// Strips ANSI CSI / OSC escape sequences and control characters and collapses whitespace into a
-/// single line.
-///
-/// Returns `None` when no printable text remains after sanitization.
 #[must_use]
 pub(crate) fn sanitize_single_line_text(raw: &str) -> Option<String> {
     let mut out = String::with_capacity(raw.len());
@@ -141,9 +129,8 @@ pub(crate) fn sanitize_single_line_text(raw: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-/// Strips ANSI escape sequences and control characters, collapses whitespace, and caps length.
-///
-/// Returns `None` when no printable text remains after sanitization.
+/// Strips ANSI escape sequences and control characters, collapses whitespace, and caps length to
+/// [`PLUGIN_HINT_MAX_CHARS`]. Returns `None` if no printable text remains.
 #[must_use]
 pub fn sanitize_plugin_hint_text(raw: &str) -> Option<String> {
     sanitize_single_line_text(raw).map(|text| text.chars().take(PLUGIN_HINT_MAX_CHARS).collect())
@@ -169,72 +156,49 @@ fn prepare_plugin_hint(
     Ok((namespaced_id, text, priority))
 }
 
-/// Condition under which a contextual hint becomes eligible to display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HintTrigger {
-    /// Always eligible when no higher-priority hint matches.
     Always,
-    /// Eligible once the session has reached at least the given number of user turns.
     AfterTurnCount(usize),
-    /// Eligible when a tool call has errored in the current transcript.
     OnToolError,
-    /// Eligible when collapsed tool calls are present in the transcript.
     OnCollapsedTools,
-    /// Eligible when the user has entered or pasted long input.
     OnLongInput,
-    /// Eligible when emitted dynamically by a plugin.
     Plugin,
 }
 
-/// Static or dynamic specification for a contextual hint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HintSpec {
-    /// Stable identifier used for rate limiting and dismissal persistence.
     pub id: String,
-    /// Single-line tip text rendered in the TUI hint bar.
     pub text: String,
-    /// Selection priority (higher values win).
+    /// Higher values win.
     pub priority: i32,
-    /// Condition that activates this hint.
     pub trigger: HintTrigger,
 }
 
-/// Persisted display and dismissal state for a single hint identifier.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HintRecord {
-    /// Total number of times this hint has been shown.
     pub shown_count: u32,
-    /// Unix epoch timestamp in milliseconds when this hint was last shown.
+    /// Unix epoch milliseconds.
     pub last_shown_ms: u64,
-    /// Whether the user explicitly dismissed this hint.
     pub dismissed: bool,
 }
 
-/// Snapshot of current TUI state passed to [`HintEngine::evaluate`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct HintContext {
-    /// Number of completed user turns in the active session.
     pub turn_count: usize,
-    /// Whether the transcript contains a failed tool call.
     pub has_tool_error: bool,
-    /// Whether the transcript contains collapsed tool calls.
     pub has_collapsed_tools: bool,
-    /// Whether the prompt buffer contains long input or folded pastes.
     pub has_long_input: bool,
-    /// Current wall-clock timestamp in Unix epoch milliseconds.
+    /// Unix epoch milliseconds.
     pub now_ms: u64,
 }
 
-/// Hint currently displayed in the TUI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveHint {
-    /// Stable identifier of the active hint.
     pub id: String,
-    /// Single-line tip text rendered in the TUI hint bar.
     pub text: String,
 }
 
-/// Evaluates contextual hints with per-hint caps, cooldowns, global intervals, and persistence.
 #[derive(Debug, Clone)]
 pub struct HintEngine {
     config: TuiHintsConfig,
@@ -252,7 +216,7 @@ impl Default for HintEngine {
 }
 
 impl HintEngine {
-    /// Creates a new [`HintEngine`] populated with the built-in contextual hint catalog.
+    /// Populated with the built-in hint catalog.
     #[must_use]
     pub fn new(config: TuiHintsConfig) -> Self {
         let mut engine = Self::with_empty_catalog(config);
@@ -262,7 +226,6 @@ impl HintEngine {
         engine
     }
 
-    /// Creates a new [`HintEngine`] with an empty catalog.
     #[must_use]
     pub const fn with_empty_catalog(config: TuiHintsConfig) -> Self {
         Self {
@@ -275,13 +238,12 @@ impl HintEngine {
         }
     }
 
-    /// Returns the active [`TuiHintsConfig`].
     #[must_use]
     pub const fn config(&self) -> TuiHintsConfig {
         self.config
     }
 
-    /// Updates the engine configuration, clearing any active hint if hints are disabled.
+    /// Clears any active hint if `config.enabled` is `false`.
     pub fn set_config(&mut self, config: TuiHintsConfig) {
         self.config = config;
         if !self.config.enabled {
@@ -289,13 +251,11 @@ impl HintEngine {
         }
     }
 
-    /// Returns the currently active contextual hint, if any.
     #[must_use]
     pub const fn active(&self) -> Option<&ActiveHint> {
         self.active.as_ref()
     }
 
-    /// Loads persisted hint records from `store`.
     pub fn load_from_store(&mut self, store: &HintStore) {
         let records = store.load();
         if !records.is_empty() {
@@ -308,7 +268,7 @@ impl HintEngine {
         }
     }
 
-    /// Registers a hint specification, replacing any existing catalog entry with the same `id`.
+    /// Replaces any existing catalog entry with the same `id`.
     pub fn register(&mut self, spec: HintSpec) {
         if let Some(existing) = self.catalog.iter_mut().find(|entry| entry.id == spec.id) {
             *existing = spec;
@@ -317,7 +277,8 @@ impl HintEngine {
         }
     }
 
-    /// Registers a sanitized plugin manifest hint under `<plugin_name>:<id>`.
+    /// Namespaces the hint under `<plugin_name>:<id>` and clamps priority to
+    /// [`PLUGIN_HINT_MAX_PRIORITY`].
     pub fn register_plugin_hint(
         &mut self,
         plugin_name: &str,
@@ -333,7 +294,6 @@ impl HintEngine {
         Ok(())
     }
 
-    /// Queues a dynamic plugin-emitted hint for the next eligible evaluation.
     pub fn push_dynamic(&mut self, id: impl Into<String>, text: impl Into<String>, priority: i32) {
         let spec = HintSpec {
             id: id.into(),
@@ -348,7 +308,7 @@ impl HintEngine {
         }
     }
 
-    /// Validates, sanitizes, and queues a dynamic plugin hint under `<plugin_name>:<id>`.
+    /// Namespaces the hint under `<plugin_name>:<id>` and errors if hints are disabled or invalid.
     pub fn push_plugin_hint(
         &mut self,
         plugin_name: &str,
@@ -362,7 +322,6 @@ impl HintEngine {
         Ok(())
     }
 
-    /// Evaluates eligible hints against `ctx`, activating and persisting the top-priority match.
     pub fn evaluate(
         &mut self,
         ctx: &HintContext,
@@ -402,7 +361,6 @@ impl HintEngine {
         self.active.as_ref()
     }
 
-    /// Dismisses the currently active hint and persists the dismissal when `store` is provided.
     pub fn dismiss_active(&mut self, store: Option<&mut HintStore>) -> bool {
         let Some(active) = self.active.take() else {
             return false;

@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr as _;
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::truncate_to_width;
 
-/// A single hint bar entry with display text and selection priority (lower = higher priority).
+/// Lower `priority` values are kept first when space is tight.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct HintItem<'a> {
     pub(super) text: &'a str,
@@ -23,17 +23,12 @@ impl<'a> HintItem<'a> {
     }
 }
 
-/// Separator placed between adjacent items in hint bars and metadata rows.
 pub(super) const fn hint_separator(ascii: bool) -> &'static str {
     if ascii { " | " } else { " · " }
 }
 
-/// Fits an optional leading prefix span and as many prioritized hint items as cleanly fit within
-/// `max_width` display columns.
-///
-/// The prefix is always shown and truncated with [`truncate_to_width`] when it exceeds `max_width`.
-/// Remaining items are selected in ascending `priority` order (ties broken by slice order) and
-/// emitted in their original slice order, separated by [`hint_separator`].
+/// Always shows `prefix` (truncated if needed), selects remaining items by ascending `priority`,
+/// and emits them in slice order.
 pub(super) fn fit_hint_bar(
     prefix: Option<(&str, Style)>,
     items: &[HintItem<'_>],
@@ -44,8 +39,6 @@ pub(super) fn fit_hint_bar(
     fit_hint_bar_with_rects(prefix, items, hint_style, max_width, ascii).0
 }
 
-/// Fits a hint bar into `inner`, records hit regions for items paired with `Some` targets, and
-/// renders the resulting [`Line`] into `frame`.
 pub(super) fn render_interactive_hint_bar(
     prefix: Option<(&str, Style)>,
     items: &[(HintItem<'_>, Option<HitTarget>)],
@@ -71,8 +64,7 @@ pub(super) fn render_interactive_hint_bar(
     frame.render_widget(Paragraph::new(line), inner);
 }
 
-/// Fits a hint bar like [`fit_hint_bar`] and returns `(item_index, x_offset, width)` display
-/// column spans for each included item.
+/// Returns the rendered line and `(item_index, x_offset, width)` spans for each included item.
 fn fit_hint_bar_with_rects(
     prefix: Option<(&str, Style)>,
     items: &[HintItem<'_>],

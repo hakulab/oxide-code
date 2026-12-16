@@ -220,7 +220,6 @@ fn render_tool_display_narrow_and_tiny_widths() {
     app.handle_key(ctrl('o'));
     let narrow_expanded = render_snapshot(&app, 36, 18);
 
-    // Ensure tiny widths never panic.
     _ = render_to_string(&app, 12, 10);
     _ = render_to_string(&app, 4, 8);
 

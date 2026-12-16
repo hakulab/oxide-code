@@ -7,26 +7,20 @@ use ratatui::text::Span;
 use super::parser_options;
 use crate::style::theme::Theme;
 
-/// A parsed hyperlink extracted from Markdown text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hyperlink {
-    /// Visible label shown to the reader.
     pub label: String,
-    /// Target URL or reference destination.
     pub url: String,
 }
 
-/// Wraps `label` in an OSC 8 terminal hyperlink escape sequence pointing to `url`.
-///
-/// Intended for non-Ratatui stdout renderers. Do not pass the returned string into Ratatui [`Span`]
-/// buffers, which measure raw escape bytes as visible columns.
+/// For non-Ratatui stdout only: Ratatui [`Span`] buffers measure raw OSC 8 escape bytes as visible
+/// columns.
 pub fn format_osc8(url: &str, label: &str) -> String {
     format!("\x1b]8;;{url}\x1b\\{label}\x1b]8;;\x1b\\")
 }
 
-/// Extracts Markdown links, bare URLs, and GitHub-style `owner/repo#123` references from `text`.
-///
-/// Skips fenced code blocks, indented code blocks, and inline code spans.
+/// Extracts Markdown links, bare URLs, and `owner/repo#123` references, skipping code blocks and
+/// inline code.
 pub fn extract_links(text: &str) -> Vec<Hyperlink> {
     let mut links = Vec::new();
     let mut in_code_block = false;

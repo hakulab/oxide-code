@@ -390,7 +390,6 @@ async fn esc_cancels_queued_pending_submit_and_restores_input_without_dispatchin
         })
         .await;
 
-        // First Ctrl+C clears the restored draft before double Ctrl+C exits.
         _ = event_tx.send(Ok(Event::Key(ctrl('c'))));
         send_quit(&event_tx);
     };
@@ -465,7 +464,6 @@ async fn plugin_reload_runs_non_blockingly_rejects_concurrent_reload_and_swaps_p
         .await;
         assert!(responsive_frame.contains("still responsive"));
 
-        // Clear the non-empty draft so the next command starts cleanly.
         _ = event_tx.send(Ok(Event::Key(ctrl('c'))));
         send_text(&event_tx, "/plugin reload");
         _ = event_tx.send(Ok(Event::Key(key(KeyCode::Enter))));

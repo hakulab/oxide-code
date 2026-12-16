@@ -20,24 +20,12 @@ use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::wrapping::{clamp_wrapped_lines, truncate_to_width, wrap_lines};
 use crate::style::theme::RenderCtx;
 
-/// Maximum visible rows inside a searchable list overlay.
 const MAX_OVERLAY_ITEMS: u16 = 6;
-
-/// Maximum visible read-only detail rows rendered below a select overlay's items.
 const MAX_OVERLAY_DETAIL_LINES: usize = 6;
-
-/// Maximum visible wrapped message rows inside a confirm overlay.
 const MAX_CONFIRM_MESSAGE_LINES: usize = 4;
-
-/// Minimum visible wrapped body rows inside a scrollable overlay when the viewport is short.
 const MIN_INFO_BODY_LINES: u16 = 4;
-
 const OVERLAY_HORIZONTAL_PADDING: u16 = 1;
-
-/// Total horizontal columns occupied by overlay borders (2) plus left / right padding.
 const OVERLAY_HORIZONTAL_CHROME: u16 = 2 + OVERLAY_HORIZONTAL_PADDING * 2;
-
-/// Placeholder displayed inside empty overlay search bars.
 const SEARCH_PLACEHOLDER: &str = "Type to filter...";
 
 pub(super) fn overlay_height(

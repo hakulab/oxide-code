@@ -1,5 +1,3 @@
-//! Vector primitives for box-drawing, gutter, powerline, and pill-cap glyphs.
-
 use std::fmt::Write as _;
 
 use ratatui::buffer::Buffer;
@@ -13,24 +11,20 @@ const SEAM_OVERLAP: f64 = 0.5;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum VectorGlyph {
-    /// Box-drawing line segments connecting `(up, down, left, right)` from cell center.
     Box {
         up: bool,
         down: bool,
         left: bool,
         right: bool,
     },
-    /// Rounded box-drawing corner (`╭`, `╮`, `╰`, `╯`).
-    RoundedCorner { up: bool, left: bool },
-    /// Left one-quarter vertical bar (`▎`, U+258E).
+    RoundedCorner {
+        up: bool,
+        left: bool,
+    },
     LeftQuarterBlock,
-    /// Powerline right-pointing triangle (``, U+E0B0).
     PowerlineRight,
-    /// Powerline left-pointing triangle (``, U+E0B2).
     PowerlineLeft,
-    /// Rounded right pill cap (``, U+E0B4).
     PillRight,
-    /// Rounded left pill cap (``, U+E0B6).
     PillLeft,
 }
 

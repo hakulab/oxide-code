@@ -16,30 +16,23 @@ use crate::input::plain_char;
 use crate::input::text_input::TextInput;
 use crate::render::markdown::MarkdownCache;
 
-/// State of the concurrent multi-turn Side Chat pane.
 #[derive(Debug)]
 pub struct SideChatState {
-    /// Persisted child session identifier, or `None` in ephemeral fallback mode.
+    /// `None` in ephemeral fallback mode.
     pub session_id: Option<String>,
-    /// Display title shown in the side pane header.
     pub title: String,
-    /// Conversation history passed to `AgentSpawner::spawn_stream` (forked prefix + side turns).
     pub messages: Vec<Message>,
-    /// Visible side transcript starting with the fork divider followed by side-chat turns only.
+    /// Starts with the fork divider followed by side-chat turns only.
     pub entries: Vec<TranscriptEntry>,
     pub(crate) input: TextInput,
-    /// Bottom-anchored vertical scroll offset and rendered viewport height.
     pub scroll: ScrollState,
     pub(crate) markdown_caches: RefCell<Vec<MarkdownCache>>,
-    /// Whether a side-chat agent turn is currently streaming.
     pub streaming: bool,
-    /// Whether the side-chat pane is shown (wide split or focused narrow drawer).
     pub visible: bool,
 }
 
 impl SideChatState {
-    /// Creates a new visible [`SideChatState`] from `messages` with the first
-    /// `forked_prefix_len` messages summarized by a compact divider.
+    /// Summarizes the first `forked_prefix_len` messages behind a fork divider.
     #[must_use]
     pub fn new(
         session_id: Option<String>,
@@ -65,19 +58,17 @@ impl SideChatState {
         }
     }
 
-    /// Returns the current side composer input text.
     #[must_use]
     pub fn input(&self) -> &str {
         self.input.as_str()
     }
 
-    /// Returns the cursor byte offset within [`Self::input`].
+    /// Cursor byte offset within [`Self::input`].
     #[must_use]
     pub const fn cursor(&self) -> usize {
         self.input.cursor()
     }
 
-    /// Returns the inner height in lines of the last rendered side transcript viewport.
     #[must_use]
     pub fn viewport_height(&self) -> u16 {
         self.scroll.viewport_height()
@@ -95,7 +86,6 @@ impl SideChatState {
         self.scroll.scroll_by(lines, up);
     }
 
-    /// Applies an incremental [`AgentEvent`] to the side transcript without touching main state.
     pub fn apply_agent_event(&mut self, event: AgentEvent) {
         match apply_stream_event_to_entries(&mut self.entries, event) {
             Err(AgentEvent::Done {
@@ -138,14 +128,12 @@ impl SideChatState {
         }
     }
 
-    /// Cancels an active side stream in UI state, marking running tools as cancelled.
     pub fn interrupt(&mut self) {
         self.streaming = false;
         cancel_running_tool_calls(&mut self.entries);
         self.push_system_message("Interrupted.");
     }
 
-    /// Appends a system notice to the side transcript and scrolls to the bottom.
     pub fn push_system_message(&mut self, msg: impl Into<String>) {
         self.entries.push(TranscriptEntry::System(msg.into()));
         self.scroll.reset();
@@ -158,19 +146,16 @@ fn forked_divider_label(forked_count: usize) -> String {
 }
 
 impl App {
-    /// Returns the active Side Chat pane state, if opened.
     #[must_use]
     pub const fn side_chat(&self) -> Option<&SideChatState> {
         self.side_chat.as_ref()
     }
 
-    /// Returns `true` when the Side Chat pane is the active keyboard focus target.
     #[must_use]
     pub fn is_side_chat_focused(&self) -> bool {
         self.focus_target() == FocusTarget::Normal(NormalFocus::SideChat)
     }
 
-    /// Opens or replaces the concurrent Side Chat pane and focuses it.
     pub fn open_side_chat(
         &mut self,
         session_id: Option<String>,
@@ -188,7 +173,6 @@ impl App {
         self.normal_focus = NormalFocus::SideChat;
     }
 
-    /// Shows and focuses an existing Side Chat pane, returning `true` when one was open.
     pub fn focus_side_chat(&mut self) -> bool {
         let Some(side) = self.side_chat.as_mut() else {
             return false;
@@ -199,27 +183,26 @@ impl App {
         true
     }
 
-    /// Returns keyboard focus to the main pane without cancelling an active side stream.
+    /// Returns focus to the main pane without cancelling an active side stream.
     pub const fn unfocus_side_chat(&mut self) {
         if matches!(self.normal_focus, NormalFocus::SideChat) {
             self.normal_focus = NormalFocus::Composer;
         }
     }
 
-    /// Closes and clears the Side Chat pane while keeping persisted SQLite history intact.
+    /// Clears the in-memory pane while keeping persisted SQLite history intact.
     pub fn close_side_chat(&mut self) {
         self.side_chat = None;
         self.unfocus_side_chat();
     }
 
-    /// Applies an incremental [`AgentEvent`] to the active Side Chat pane.
     pub fn apply_side_chat_event(&mut self, event: AgentEvent) {
         if let Some(side) = self.side_chat.as_mut() {
             side.apply_agent_event(event);
         }
     }
 
-    /// Appends a system notice to the Side Chat pane, falling back to main if closed.
+    /// Falls back to the main transcript when the Side Chat pane is closed.
     pub fn push_side_system_message(&mut self, msg: impl Into<String>) {
         if let Some(side) = self.side_chat.as_mut() {
             side.push_system_message(msg);

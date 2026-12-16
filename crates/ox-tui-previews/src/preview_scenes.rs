@@ -39,14 +39,12 @@ const PREVIEW_COLS: u16 = 104;
 const THEME_ROWS: u16 = 28;
 const CONTEXT_TOKENS_26_PCT: u64 = 52_000;
 
-/// Rendered static preview SVGs keyed by relative asset path (for example `themes/ansi.svg`).
 pub struct StaticPreviews {
     /// Sorted `(relative_svg_path, svg_content)` pairs.
     pub previews: Vec<(String, String)>,
 }
 
 impl StaticPreviews {
-    /// Computes a deterministic per-file SHA-256 manifest over all static preview SVGs.
     #[must_use]
     pub fn sha256_manifest(&self) -> String {
         let mut out = String::new();
@@ -61,7 +59,6 @@ impl StaticPreviews {
     }
 }
 
-/// Renders all deterministic static theme and feature preview SVGs in memory.
 #[must_use]
 pub fn render_static_previews() -> StaticPreviews {
     let mut statusline = StatuslineHelper::spawn();
@@ -659,8 +656,6 @@ fn preview_stats_context_snapshot() -> SessionContextSnapshot {
     }
 }
 
-/// Generates 24 complete Mon-Sun weeks (2026-06-22 through 2026-12-06) with realistic weekday-heavy
-/// coding intensity and a 12-day active streak at the end.
 fn preview_stats_heatmap_days() -> Vec<DailyActivity> {
     const MONTH_DAYS: [(u32, u32); 7] = [
         (6, 30),

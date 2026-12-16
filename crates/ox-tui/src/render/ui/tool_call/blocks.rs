@@ -17,7 +17,6 @@ use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_owned_line};
 use crate::style::theme::Theme;
 
-/// Maximum column width for aligned key labels in `Fields` blocks.
 const MAX_FIELD_KEY_COLS: usize = 24;
 
 #[derive(Clone, Copy)]

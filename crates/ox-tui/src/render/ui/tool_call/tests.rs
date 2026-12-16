@@ -129,7 +129,6 @@ fn header_keeps_badge_intact_while_truncating_long_target() {
 #[test]
 fn header_keeps_badge_with_short_target_at_exact_fit_width() {
     let theme = Theme::default();
-    // "▸  ✓ read a  2 lines" is exactly 20 columns wide.
     let line = build_header_line(
         HeaderParts {
             marker: "▸",
@@ -159,7 +158,6 @@ fn summarize_args_handles_single_key_multi_key_and_raw_arguments() {
     assert_eq!(summarize_args("{}"), (None, None));
     assert_eq!(summarize_args(" { } "), (None, None));
 
-    // Single-key string shows the value directly, emitting a Text overflow when multiline.
     assert_eq!(
         summarize_args(r#"{"path":"src/lib.rs"}"#),
         (Some("src/lib.rs".into()), None)
@@ -181,7 +179,6 @@ fn summarize_args_handles_single_key_multi_key_and_raw_arguments() {
         })
     );
 
-    // Single-key non-string and multi-key objects format up to 3 `k=val` pairs.
     assert_eq!(summarize_args(r#"{"k":1}"#), (Some("k=1".into()), None));
     assert_eq!(
         summarize_args(r#"{"a":true,"b":null,"c":[]}"#),
@@ -202,7 +199,6 @@ fn summarize_args_handles_single_key_multi_key_and_raw_arguments() {
         }) if lang == "json" && title == "args"
     ));
 
-    // Other valid JSON values show the sanitized text and pretty-JSON overflow only if truncated.
     assert_eq!(
         summarize_args("[1, 2, 3]"),
         (Some("[1, 2, 3]".into()), None)
@@ -213,7 +209,6 @@ fn summarize_args_handles_single_key_multi_key_and_raw_arguments() {
     assert!(long_target.is_some());
     assert!(matches!(long_overflow, Some(DisplayBlock::Code { .. })));
 
-    // Raw non-JSON text emits a Text overflow only when multiline or truncated.
     assert_eq!(
         summarize_args("single line raw"),
         (Some("single line raw".into()), None)
@@ -248,7 +243,6 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
         ascii: false,
     };
 
-    // Metadata-only display on Ok falls back to raw output.
     let display = ToolDisplay::default().with_summary("Cargo.toml");
     let status = ToolCallStatus::Ok(r#"package = "ox""#.into());
     let mut out = Vec::new();
@@ -271,7 +265,6 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
     );
     assert_eq!(line_text(&out[1]), r#"   │ package = "ox""#);
 
-    // Display with only an empty block on Error falls back to raw error.
     let empty_block_display = ToolDisplay::default().with_block(DisplayBlock::Text {
         title: None,
         content: String::new(),
@@ -297,7 +290,6 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
     assert_eq!(line_text(&err_out[1]), "   │ permission denied");
     assert_eq!(err_out[1].spans[1].style, theme.tool.error);
 
-    // Running call with overflow arguments still renders the overflow block.
     let running_status = ToolCallStatus::Running;
     let mut run_out = Vec::new();
     render_tool_call(
@@ -338,7 +330,6 @@ fn whitespace_only_markdown_block_is_treated_as_empty() {
         ascii: false,
     };
 
-    // Alone: falls back to raw output when no non-empty blocks remain.
     let solo = ToolDisplay::default().with_block(DisplayBlock::Markdown {
         title: None,
         content: "   \n\t  \n".into(),
@@ -363,7 +354,6 @@ fn whitespace_only_markdown_block_is_treated_as_empty() {
     assert_eq!(solo_out.len(), 2);
     assert_eq!(line_text(&solo_out[1]), "   │ fallback line");
 
-    // Followed by a real block: emits no stray separator gutter before the real block.
     let paired = ToolDisplay::default()
         .with_block(DisplayBlock::Markdown {
             title: None,
@@ -1070,7 +1060,6 @@ fn collapsed_error_excerpt_prefers_error_block_and_suppresses_badge_duplicates()
         ascii: false,
     };
 
-    // Bash stderr block wins over raw `stderr:\n...` header line for collapsed error excerpt.
     let bash_status = ToolCallStatus::Error(
         indoc! {"
             stderr:
@@ -1106,7 +1095,6 @@ fn collapsed_error_excerpt_prefers_error_block_and_suppresses_badge_duplicates()
     assert_eq!(line_text(&bash_out[0]), "▸  ✗ bash git status  exit 128");
     assert_eq!(line_text(&bash_out[1]), "   └ fatal: not a git repo");
 
-    // Tautological "error" preview and excerpts matching the badge are suppressed.
     let mcp_status = ToolCallStatus::Error("timeout".into());
     let mcp_display = ToolDisplay::default().with_preview("error");
     let mut mcp_out = Vec::new();
@@ -1165,7 +1153,6 @@ fn badge_suppresses_tautological_previews_and_counts_ok_lines() {
         ascii: false,
     };
 
-    // Tautological "ok" preview falls back to line count, and empty Ok omits the badge.
     let ok_status = ToolCallStatus::Ok("first\nsecond".into());
     let ok_display = ToolDisplay::default().with_preview("ok");
     let mut ok_out = Vec::new();

@@ -4,7 +4,6 @@ use std::collections::VecDeque;
 
 const MAX_UNDO_HISTORY: usize = 100;
 
-/// Text buffer with a UTF-8 byte cursor, readline kill ring, and bounded undo / redo history.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TextInput {
     text: String,
@@ -16,28 +15,25 @@ pub(crate) struct TextInput {
 }
 
 impl TextInput {
-    /// Returns the buffer contents.
     pub(crate) fn as_str(&self) -> &str {
         &self.text
     }
 
-    /// Returns `true` when the buffer contains no characters.
     pub(crate) const fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
 
-    /// Returns the cursor byte offset within [`Self::as_str`].
+    /// Byte offset within [`Self::as_str`].
     pub(crate) const fn cursor(&self) -> usize {
         self.cursor
     }
 
-    /// Returns the most recently killed text.
     #[cfg(test)]
     pub(crate) fn kill_buffer(&self) -> &str {
         &self.kill_buffer
     }
 
-    /// Replaces the buffer contents, places the cursor at the end, and clears undo / redo history.
+    /// Places cursor at the end and clears undo / redo history.
     pub(crate) fn set_text(&mut self, text: String) {
         self.cursor = text.len();
         self.text = text;
@@ -46,7 +42,7 @@ impl TextInput {
         self.coalesce_word_insert = false;
     }
 
-    /// Takes the buffer contents, resetting the cursor to `0` and clearing undo / redo history.
+    /// Resets cursor to `0` and clears undo / redo history.
     pub(crate) fn take_text(&mut self) -> String {
         self.cursor = 0;
         self.undo_stack.clear();
@@ -55,7 +51,7 @@ impl TextInput {
         std::mem::take(&mut self.text)
     }
 
-    /// Clears the buffer, resets the cursor to `0`, and records an undo snapshot if non-empty.
+    /// Records an undo snapshot if non-empty.
     pub(crate) fn clear(&mut self) {
         if self.text.is_empty() {
             return;
@@ -66,7 +62,6 @@ impl TextInput {
         self.cursor = 0;
     }
 
-    /// Restores the previous buffer and cursor snapshot, returning `true` when an edit was undone.
     pub(crate) fn undo(&mut self) -> bool {
         let Some((prev_text, prev_cursor)) = self.undo_stack.pop_back() else {
             return false;
@@ -78,7 +73,6 @@ impl TextInput {
         true
     }
 
-    /// Reapplies the most recently undone snapshot, returning `true` when an edit was redone.
     pub(crate) fn redo(&mut self) -> bool {
         let Some((next_text, next_cursor)) = self.redo_stack.pop_back() else {
             return false;
@@ -140,7 +134,6 @@ impl TextInput {
         self.cursor_mut().insert_str(s);
     }
 
-    /// Replaces `start..end` with `replacement` and moves the cursor to the end of the insertion.
     pub(crate) fn replace_range(&mut self, start: usize, end: usize, replacement: &str) {
         if start == end && replacement.is_empty() {
             return;
@@ -161,17 +154,13 @@ impl TextInput {
         self.cursor_mut().move_right();
     }
 
-    /// Moves the cursor up one line, preserving character column when possible.
-    ///
-    /// Returns `false` if the cursor is already on the first line.
+    /// Returns `false` when already on the first line.
     pub(crate) fn move_up(&mut self) -> bool {
         self.coalesce_word_insert = false;
         self.cursor_mut().move_up()
     }
 
-    /// Moves the cursor down one line, preserving character column when possible.
-    ///
-    /// Returns `false` if the cursor is already on the last line.
+    /// Returns `false` when already on the last line.
     pub(crate) fn move_down(&mut self) -> bool {
         self.coalesce_word_insert = false;
         self.cursor_mut().move_down()
@@ -259,7 +248,6 @@ impl TextInput {
     }
 }
 
-/// Borrowed UTF-8-safe cursor editor over an existing `String` and byte offset.
 pub(crate) struct TextCursor<'a> {
     text: &'a mut String,
     cursor: &'a mut usize,
@@ -267,7 +255,6 @@ pub(crate) struct TextCursor<'a> {
 }
 
 impl<'a> TextCursor<'a> {
-    /// Creates a cursor view without a kill buffer.
     pub(crate) const fn new(text: &'a mut String, cursor: &'a mut usize) -> Self {
         Self {
             text,
@@ -276,7 +263,6 @@ impl<'a> TextCursor<'a> {
         }
     }
 
-    /// Creates a cursor view backed by `kill_buffer`.
     pub(crate) const fn with_kill_buffer(
         text: &'a mut String,
         cursor: &'a mut usize,
@@ -289,31 +275,25 @@ impl<'a> TextCursor<'a> {
         }
     }
 
-    /// Inserts a single character at the cursor and advances the cursor.
     pub(crate) fn insert_char(&mut self, ch: char) {
         self.text.insert(*self.cursor, ch);
         *self.cursor += ch.len_utf8();
     }
 
-    /// Inserts a string slice at the cursor and advances the cursor.
     pub(crate) fn insert_str(&mut self, s: &str) {
         self.text.insert_str(*self.cursor, s);
         *self.cursor += s.len();
     }
 
-    /// Moves the cursor one character left.
     pub(crate) fn move_left(&mut self) {
         *self.cursor = self.text.floor_char_boundary(self.cursor.saturating_sub(1));
     }
 
-    /// Moves the cursor one character right.
     pub(crate) fn move_right(&mut self) {
         *self.cursor = self.text.ceil_char_boundary(self.cursor.saturating_add(1));
     }
 
-    /// Moves the cursor up one line, preserving character column when possible.
-    ///
-    /// Returns `false` when the cursor is already on the first line.
+    /// Returns `false` when already on the first line.
     pub(crate) fn move_up(&mut self) -> bool {
         let cur_line_start = self.line_start_offset();
         if cur_line_start == 0 {
@@ -333,9 +313,7 @@ impl<'a> TextCursor<'a> {
         true
     }
 
-    /// Moves the cursor down one line, preserving character column when possible.
-    ///
-    /// Returns `false` when the cursor is already on the last line.
+    /// Returns `false` when already on the last line.
     pub(crate) fn move_down(&mut self) -> bool {
         let cur_line_end = self.line_end_offset();
         if cur_line_end >= self.text.len() {
@@ -356,37 +334,30 @@ impl<'a> TextCursor<'a> {
         true
     }
 
-    /// Moves the cursor to the start of the buffer.
     pub(crate) const fn move_home(&mut self) {
         *self.cursor = 0;
     }
 
-    /// Moves the cursor to the end of the buffer.
     pub(crate) const fn move_end(&mut self) {
         *self.cursor = self.text.len();
     }
 
-    /// Moves the cursor to the start of the current line.
     pub(crate) fn move_line_start(&mut self) {
         *self.cursor = self.line_start_offset();
     }
 
-    /// Moves the cursor to the end of the current line.
     pub(crate) fn move_line_end(&mut self) {
         *self.cursor = self.line_end_offset();
     }
 
-    /// Moves the cursor to the start of the previous word.
     pub(crate) fn move_word_left(&mut self) {
         *self.cursor = self.word_left_offset();
     }
 
-    /// Moves the cursor to the end of the next word.
     pub(crate) fn move_word_right(&mut self) {
         *self.cursor = self.word_right_offset();
     }
 
-    /// Deletes the character immediately before the cursor.
     pub(crate) fn backspace(&mut self) {
         if *self.cursor == 0 {
             return;
@@ -396,7 +367,6 @@ impl<'a> TextCursor<'a> {
         *self.cursor = prev;
     }
 
-    /// Deletes the character at the cursor.
     pub(crate) fn delete(&mut self) {
         if *self.cursor >= self.text.len() {
             return;
@@ -405,7 +375,6 @@ impl<'a> TextCursor<'a> {
         self.text.drain(*self.cursor..next);
     }
 
-    /// Kills text from the start of the current line up to the cursor.
     pub(crate) fn kill_to_line_start(&mut self) {
         let start = self.line_start_offset();
         if start < *self.cursor {
@@ -415,8 +384,7 @@ impl<'a> TextCursor<'a> {
         }
     }
 
-    /// Kills text from the cursor to the end of the current line, or the newline itself if already
-    /// at the end of a line before `\n`.
+    /// Also kills a trailing `\n` when the cursor is already at the end of a line.
     pub(crate) fn kill_to_line_end(&mut self) {
         let end = self.line_end_offset();
         if end > *self.cursor {
@@ -429,7 +397,6 @@ impl<'a> TextCursor<'a> {
         }
     }
 
-    /// Kills the previous word up to the cursor.
     pub(crate) fn kill_word_left(&mut self) {
         let start = self.word_left_offset();
         if start < *self.cursor {
@@ -439,7 +406,6 @@ impl<'a> TextCursor<'a> {
         }
     }
 
-    /// Kills from the cursor to the end of the next word.
     pub(crate) fn kill_word_right(&mut self) {
         let end = self.word_right_offset();
         if end > *self.cursor {
@@ -448,7 +414,6 @@ impl<'a> TextCursor<'a> {
         }
     }
 
-    /// Inserts the most recently killed text at the cursor.
     pub(crate) fn yank(&mut self) {
         let Some(killed) = self.kill_buffer.as_deref() else {
             return;

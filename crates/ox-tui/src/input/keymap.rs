@@ -13,34 +13,21 @@ use thiserror::Error;
 
 pub use config::{KeyBindingValue, KeybindingsConfig, parse_keybindings_table};
 
-/// Errors produced while parsing or applying keybinding configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum KeymapError {
-    /// An action name in `[keybindings]` does not match any known [`CommandId`].
     #[error("unknown keybinding action `{0}`")]
     UnknownAction(String),
-    /// A key chord string could not be parsed.
     #[error("invalid key chord `{chord}`: {reason}")]
-    InvalidChord {
-        /// Original chord string from configuration.
-        chord: String,
-        /// Human-readable reason the chord was rejected.
-        reason: &'static str,
-    },
+    InvalidChord { chord: String, reason: &'static str },
 }
 
-/// Normalized key chord used as a keymap lookup key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct KeyChord {
-    /// Key code.
     pub code: KeyCode,
-    /// Active key modifiers.
     pub modifiers: KeyModifiers,
 }
 
 impl KeyChord {
-    /// Creates a key chord with explicit code and modifiers.
-    ///
     /// Normalizes `BackTab` to `Shift+Tab` and lowercases ASCII letters when modifiers are
     /// non-empty.
     pub const fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
@@ -54,17 +41,14 @@ impl KeyChord {
         Self { code, modifiers }
     }
 
-    /// Creates a plain key chord with no modifiers.
     pub const fn plain(code: KeyCode) -> Self {
         Self::new(code, KeyModifiers::NONE)
     }
 
-    /// Creates a `Ctrl+<char>` key chord.
     pub const fn ctrl(ch: char) -> Self {
         Self::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
     }
 
-    /// Creates an `Alt+<char>` key chord.
     pub const fn alt(ch: char) -> Self {
         Self::new(KeyCode::Char(ch), KeyModifiers::ALT)
     }
@@ -73,25 +57,21 @@ impl KeyChord {
         Self::new(self.code, self.modifiers.union(modifier))
     }
 
-    /// Returns a copy of this chord with `Ctrl` added.
     #[must_use]
     pub const fn with_ctrl(self) -> Self {
         self.with_modifier(KeyModifiers::CONTROL)
     }
 
-    /// Returns a copy of this chord with `Alt` added.
     #[must_use]
     pub const fn with_alt(self) -> Self {
         self.with_modifier(KeyModifiers::ALT)
     }
 
-    /// Returns a copy of this chord with `Shift` added.
     #[must_use]
     pub const fn with_shift(self) -> Self {
         self.with_modifier(KeyModifiers::SHIFT)
     }
 
-    /// Returns a copy of this chord with `Super` (`Cmd` / `Win`) added.
     #[must_use]
     pub const fn with_super(self) -> Self {
         self.with_modifier(KeyModifiers::SUPER)
@@ -242,36 +222,30 @@ impl fmt::Display for KeyChord {
     }
 }
 
-/// Ordered sequence of one or more [`KeyChord`]s used as a keymap lookup key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct KeySequence(Vec<KeyChord>);
 
 impl KeySequence {
-    /// Creates a single-chord sequence.
     #[must_use]
     pub fn single(chord: KeyChord) -> Self {
         Self(vec![chord])
     }
 
-    /// Creates a sequence from a list of chords.
     #[must_use]
     pub const fn from_chords(chords: Vec<KeyChord>) -> Self {
         Self(chords)
     }
 
-    /// Returns the ordered chords in this sequence.
     #[must_use]
     pub fn chords(&self) -> &[KeyChord] {
         &self.0
     }
 
-    /// Returns the number of chords in this sequence.
     #[must_use]
     pub const fn len(&self) -> usize {
         self.0.len()
     }
 
-    /// Returns `true` when this sequence contains no chords.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -320,112 +294,63 @@ impl fmt::Display for KeySequence {
     }
 }
 
-/// Result of resolving a candidate [`KeyChord`] slice against a [`Keymap`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyMatch {
-    /// Exact match with no longer sequence sharing this prefix.
     Exact(CommandId),
-    /// Exact match that is also a strict prefix of one or more longer sequences.
     ExactAndPrefix(CommandId),
-    /// Strict prefix of one or more longer sequences with no exact match.
     Prefix,
-    /// Neither an exact match nor a prefix of any bound sequence.
     None,
 }
 
-/// Semantic TUI command triggered by a [`KeySequence`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommandId {
-    /// Move the input cursor one character left.
     MoveCursorLeft,
-    /// Move the input cursor one character right.
     MoveCursorRight,
-    /// Move the input cursor one word left.
     MoveWordLeft,
-    /// Move the input cursor one word right.
     MoveWordRight,
-    /// Move the input cursor to the start of the current line.
     MoveLineStart,
-    /// Move the input cursor to the end of the current line.
     MoveLineEnd,
-    /// Move the input cursor to the start of the buffer.
     MoveCursorHome,
-    /// Move the input cursor to the end of the buffer.
     MoveCursorEnd,
-    /// Submit the current input buffer or slash command.
     Submit,
-    /// Interrupt the active agent turn and inject the current input as steering.
     SteerInterrupt,
-    /// Insert a literal newline in the input buffer.
     InsertNewline,
-    /// Delete the character before the cursor.
     Backspace,
-    /// Delete the character at the cursor.
     Delete,
-    /// Kill the word before the cursor.
     KillWordLeft,
-    /// Kill the word after the cursor.
     KillWordRight,
-    /// Kill text from the start of the current line to the cursor.
     KillToLineStart,
-    /// Kill text from the cursor to the end of the current line.
     KillToLineEnd,
-    /// Yank the most recently killed text at the cursor.
     Yank,
-    /// Undo the last edit to the input buffer.
     Undo,
-    /// Redo the last undone edit to the input buffer.
     Redo,
-    /// Paste an image or text from the local OS clipboard.
     PasteClipboard,
-    /// Move up a line in multi-line input or recall the previous prompt from history.
     HistoryPrev,
-    /// Move down a line in multi-line input or recall the next prompt from history.
     HistoryNext,
-    /// Open interactive reverse search over session prompt history.
     ReverseSearch,
-    /// Scroll transcript up by one line.
     ScrollUp,
-    /// Scroll transcript down by one line.
     ScrollDown,
-    /// Scroll transcript up by one page.
     PageUp,
-    /// Scroll transcript down by one page.
     PageDown,
-    /// Open the searchable command palette overlay.
     OpenPalette,
-    /// Open the current input buffer in an external editor.
     OpenEditor,
-    /// Open the interactive conversation rewind picker.
     OpenRewind,
-    /// Redraw the terminal and hide earlier turns while preserving history.
     ClearScreen,
-    /// Toggle expanded thinking blocks and tool call details.
     ToggleExpand,
-    /// Toggle or switch focus to the concurrent side-chat pane.
     ToggleSideChat,
-    /// Toggle the right-hand git diff side pane.
     ToggleDiffPane,
-    /// Open the interactive model selector overlay.
     SelectModel,
-    /// Cycle through the active model's supported reasoning effort levels.
     CycleEffort,
-    /// Cycle the active [`ox_core::permissions::SessionMode`].
     CycleSessionMode,
-    /// Dismiss an active overlay.
     DismissOverlay,
-    /// Suspend the TUI to the background (`SIGTSTP`).
     Suspend,
-    /// Dismiss active UI, interrupt an active turn, clear input, or quit on double press.
     Interrupt,
-    /// Delete character at cursor, or quit on double press when idle and empty.
     DeleteOrEof,
-    /// Exit the TUI immediately.
     Quit,
 }
 
 impl CommandId {
-    /// All supported [`CommandId`] variants in semantic display order.
+    /// All variants in display order.
     pub const ALL: &[Self] = &[
         Self::MoveCursorLeft,
         Self::MoveCursorRight,
@@ -472,7 +397,6 @@ impl CommandId {
         Self::Quit,
     ];
 
-    /// Returns the kebab-case configuration name for this action.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -522,13 +446,11 @@ impl CommandId {
         }
     }
 
-    /// Resolves a kebab-case configuration name to its [`CommandId`].
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|cmd| cmd.name() == name)
     }
 
-    /// Returns a concise human-readable description shown in `/help` and the command palette.
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
@@ -581,14 +503,12 @@ impl CommandId {
     }
 }
 
-/// Configurable mapping from [`KeySequence`] to [`CommandId`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keymap {
     bindings: HashMap<KeySequence, CommandId>,
 }
 
 const DEFAULT_BINDINGS: &[(CommandId, &[&str])] = &[
-    // Cursor
     (CommandId::MoveCursorLeft, &["left"]),
     (CommandId::MoveCursorRight, &["right"]),
     (CommandId::MoveWordLeft, &["ctrl+left", "alt+left"]),
@@ -597,7 +517,6 @@ const DEFAULT_BINDINGS: &[(CommandId, &[&str])] = &[
     (CommandId::MoveLineEnd, &["end", "ctrl+e", "super+right"]),
     (CommandId::MoveCursorHome, &["ctrl+home", "super+up"]),
     (CommandId::MoveCursorEnd, &["ctrl+end", "super+down"]),
-    // Editing and history
     (CommandId::Backspace, &["backspace"]),
     (CommandId::Delete, &["delete"]),
     (
@@ -626,7 +545,6 @@ const DEFAULT_BINDINGS: &[(CommandId, &[&str])] = &[
         CommandId::InsertNewline,
         &["shift+enter", "ctrl+j", "alt+enter"],
     ),
-    // Transcript scroll and session
     (CommandId::ScrollUp, &["shift+up"]),
     (CommandId::ScrollDown, &["shift+down"]),
     (CommandId::PageUp, &["pageup"]),
@@ -667,10 +585,9 @@ impl Default for Keymap {
 }
 
 impl Keymap {
-    /// Builds a [`Keymap`] by applying `[keybindings]` overrides on top of [`Keymap::default`].
+    /// Applies `[keybindings]` overrides on top of [`Keymap::default`].
     ///
-    /// Each configured action replaces all default sequences for that action. An empty list unbinds
-    /// the action completely.
+    /// Each entry replaces all default sequences for that action, and an empty list unbinds it.
     pub fn from_config(config: &KeybindingsConfig) -> Result<Self, KeymapError> {
         let mut keymap = Self::default();
         for (action_name, binding_value) in config {
@@ -685,27 +602,23 @@ impl Keymap {
         Ok(keymap)
     }
 
-    /// Binds or overrides `sequence` to trigger `command`.
     pub fn bind(&mut self, sequence: impl Into<KeySequence>, command: CommandId) {
         self.bindings.insert(sequence.into(), command);
     }
 
-    /// Removes any single-chord binding for `chord`.
     pub fn unbind(&mut self, chord: &KeyChord) {
         self.bindings.remove(&[*chord][..]);
     }
 
-    /// Removes any binding for `sequence`.
     pub fn unbind_sequence(&mut self, sequence: &KeySequence) {
         self.bindings.remove(sequence);
     }
 
-    /// Removes every sequence currently bound to `command`.
     pub fn unbind_command(&mut self, command: CommandId) {
         self.bindings.retain(|_, bound| *bound != command);
     }
 
-    /// Returns all single-chord bindings for `command` in deterministic display order.
+    /// Single-chord bindings for `command`, ordered by modifier rank then display name.
     #[must_use]
     pub fn chords_for(&self, command: CommandId) -> Vec<KeyChord> {
         let mut chords: Vec<KeyChord> = self
@@ -723,7 +636,7 @@ impl Keymap {
         chords
     }
 
-    /// Returns all sequences currently bound to `command` in deterministic display order.
+    /// All bindings for `command`, ordered by length, modifier rank, then display name.
     #[must_use]
     pub fn sequences_for(&self, command: CommandId) -> Vec<KeySequence> {
         let mut sequences: Vec<KeySequence> = self
@@ -742,12 +655,10 @@ impl Keymap {
         sequences
     }
 
-    /// Resolves a single terminal [`KeyEvent`] to its bound [`CommandId`], if any.
     pub fn resolve(&self, key: &KeyEvent) -> Option<CommandId> {
         self.bindings.get(&[KeyChord::from(key)][..]).copied()
     }
 
-    /// Resolves a candidate [`KeyChord`] prefix against all bound sequences.
     #[must_use]
     pub fn resolve_sequence(&self, prefix: &[KeyChord]) -> KeyMatch {
         if prefix.is_empty() {

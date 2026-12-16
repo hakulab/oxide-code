@@ -17,7 +17,6 @@ use crate::transcript::{
     latest_assistant_code_blocks,
 };
 
-/// Registers all built-in slash commands and default aliases on `registry`.
 pub(super) fn register_builtins(registry: &mut CommandRegistry) {
     register_transcript_builtins(registry);
     register_session_builtins(registry);

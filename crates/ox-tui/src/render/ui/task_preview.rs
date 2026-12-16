@@ -33,7 +33,6 @@ impl TaskPreviewRenderCtx<'_> {
     }
 }
 
-/// Renders [`crate::app::FullscreenMode::TaskPreview`] into `content_area` and `footer_area`.
 pub(super) fn render_task_preview(
     view: TaskPreviewRenderCtx<'_>,
     frame: &mut Frame,

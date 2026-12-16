@@ -14,7 +14,6 @@ use crate::render::wrapping::truncate_to_width;
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 
-/// Maximum visible candidate rows in the non-blocking completion popup.
 pub(super) const MAX_COMPLETION_ROWS: usize = 8;
 
 struct CompletionRowLayout {

@@ -83,7 +83,6 @@ pub use style::theme::{
     StatusLineTheme, StyleSpec, Theme, ToolTheme,
 };
 
-/// Returns the crate version.
 #[must_use]
 pub const fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")

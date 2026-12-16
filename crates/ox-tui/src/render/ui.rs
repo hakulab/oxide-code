@@ -45,7 +45,6 @@ use crate::style::theme::RenderCtx;
 
 pub(crate) const WIDE_SPLIT_MIN_WIDTH: u16 = 100;
 
-/// Pure 7-bit ASCII border set used when the active TUI glyph preset is ASCII.
 const ASCII_BORDER_SET: symbols::border::Set = symbols::border::Set {
     top_left: "+",
     top_right: "+",
@@ -165,7 +164,6 @@ pub(super) fn bordered_block<'a>(
     }
 }
 
-/// Default keybinding hint items when the `hints` layout slot is enabled.
 const HINT_ITEMS: &[HintItem<'static>] = &[
     HintItem::new("Enter send", 0),
     HintItem::new("Shift+Enter newline", 3),
@@ -174,17 +172,10 @@ const HINT_ITEMS: &[HintItem<'static>] = &[
     HintItem::new("Ctrl+C quit", 1),
 ];
 
-/// Maximum visual rows allocated to a wrapped contextual `Tip:` hint.
 const MAX_HINT_ROWS: u16 = 2;
-
-/// Maximum visual rows allocated to the queued steering strip above the input box.
 const MAX_PENDING_STEERING_ROWS: usize = 3;
-
-/// Minimum horizontal gap in columns between a co-located left-aligned activity indicator and a
-/// right-aligned notice pill on the same row.
 const ACTIVITY_NOTICE_GAP: usize = 2;
 
-/// Resolved vertical slot entry combining configured [`LayoutSlot`]s with transient UI rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedSlot {
     Configured(LayoutSlot),
@@ -198,7 +189,6 @@ enum ResolvedSlot {
     NoticeBar,
 }
 
-/// Arrangement of the optional activity indicator and notice bar rows above the input box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActivityNoticeLayout {
     None,
@@ -221,7 +211,6 @@ struct LayoutPlanInputs<'a> {
     statusline_height: u16,
 }
 
-/// Renders `app` into `frame`, dispatching fullscreen modes, side panes, or the main slot layout.
 pub fn render(app: &App, frame: &mut Frame) {
     let mut hits = app.take_hit_map();
     hits.clear();

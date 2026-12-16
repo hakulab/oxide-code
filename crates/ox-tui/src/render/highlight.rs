@@ -8,9 +8,7 @@ use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet
 
 use crate::style::theme::Theme;
 
-/// Maximum line length in bytes passed to `syntect`.
-///
-/// Longer lines fall back to plain styling to avoid regex backtracking spikes.
+/// Longer lines fall back to plain styling to avoid `syntect` regex backtracking spikes.
 const MAX_HIGHLIGHT_LINE_BYTES: usize = 2048;
 
 static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
@@ -30,7 +28,6 @@ static SCOPE_RULES: LazyLock<[(Scope, HighlightToken); 9]> = LazyLock::new(|| {
     .map(|(prefix, token)| (Scope::new(prefix).expect("valid TextMate scope"), token))
 });
 
-/// Semantic token category mapped onto the active [`Theme`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HighlightToken {
     Plain,
@@ -68,7 +65,6 @@ pub(crate) struct HighlightState {
 }
 
 impl HighlightState {
-    /// Initializes syntax highlighting state for the fence language tag `lang`.
     pub(crate) fn for_lang(lang: &str) -> Self {
         let active = find_syntax(lang).map(|syntax| ActiveSyntax {
             parse_state: ParseState::new(syntax),
@@ -80,15 +76,12 @@ impl HighlightState {
         }
     }
 
-    /// Returns `true` when a syntax definition is active for this state.
     pub(crate) const fn is_active(&self) -> bool {
         self.active.is_some()
     }
 
-    /// Highlights a single line of the code block using this state.
-    ///
-    /// Falls back to a single `theme.markdown.code_block` span when no syntax is active, `line` is
-    /// empty, or `line` exceeds `MAX_HIGHLIGHT_LINE_BYTES`.
+    /// Falls back to a single `theme.markdown.code_block` span when inactive, empty, or over
+    /// `MAX_HIGHLIGHT_LINE_BYTES`.
     pub(crate) fn highlight_line(&mut self, line: &str, theme: &Theme) -> Vec<Span<'static>> {
         if line.is_empty() || line.len() > MAX_HIGHLIGHT_LINE_BYTES {
             return vec![Span::styled(line.to_owned(), theme.markdown.code_block)];

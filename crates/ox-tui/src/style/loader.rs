@@ -6,28 +6,21 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 
-/// Strategy trait for TOML documents that support single-parent inheritance.
 pub(crate) trait InheritedToml {
-    /// Human-readable kind name used in error messages (for example `"theme"` or `"TUI preset"`).
     const KIND: &'static str;
 
-    /// Looks up a built-in TOML table by name.
     fn load_builtin(name: &str) -> Option<toml::Table>;
 
-    /// Returns the default base TOML table when no parent is specified.
     fn default_base() -> toml::Table;
 
-    /// Merges `overlay` on top of `base`.
     fn merge(base: &mut toml::Table, overlay: toml::Table);
 }
 
-/// Parses a TOML document using `L`, resolving any optional inheritance chain.
 pub(crate) fn load_inherited_toml<L: InheritedToml>(input: &str) -> Result<toml::Table> {
     let mut visited = HashSet::new();
     load_inherited_toml_with_context::<L>(input, None, &mut visited)
 }
 
-/// Loads a TOML file from disk using `L`, resolving parent paths with cycle detection.
 pub(crate) fn load_inherited_file<L: InheritedToml>(path: &Path) -> Result<toml::Table> {
     let mut visited = HashSet::new();
     load_inherited_file_inner::<L>(path, &mut visited)

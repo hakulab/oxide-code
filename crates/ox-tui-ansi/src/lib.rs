@@ -10,10 +10,8 @@ use ratatui::style::{Color, Modifier};
 use ratatui::{Frame, Terminal};
 use unicode_width::UnicodeWidthStr as _;
 
-/// Renders each row of `buffer` to a minimal-diff ANSI SGR string.
-///
-/// Continuation cells of wide glyphs are skipped, trailing default-styled spaces are trimmed, and
-/// a trailing reset (`\x1b[0m`) is emitted only when a row ends with non-default styling.
+/// Skips wide-glyph continuation cells, trims trailing default-styled spaces, and emits a trailing
+/// reset (`\x1b[0m`) only when a row ends with non-default styling.
 #[must_use]
 pub fn buffer_to_ansi(buffer: &Buffer) -> Vec<String> {
     let area = buffer.area;
@@ -57,8 +55,6 @@ pub fn buffer_to_ansi(buffer: &Buffer) -> Vec<String> {
     lines
 }
 
-/// Renders a Ratatui widget closure into a `width` x `height` [`TestBackend`] and converts the
-/// resulting buffer to minimal-diff ANSI lines via [`buffer_to_ansi`].
 #[must_use]
 pub fn render_widget_to_ansi(
     width: u16,
@@ -71,10 +67,8 @@ pub fn render_widget_to_ansi(
     buffer_to_ansi(terminal.backend().buffer())
 }
 
-/// Parses a color name, 256-color index, or `#RRGGBB` hex string into a Ratatui [`Color`].
-///
-/// Trims surrounding whitespace and normalizes underscores (`_`) to hyphens (`-`) before
-/// delegating to [`Color::from_str`].
+/// Accepts a color name, 256-color index, or `#RRGGBB` hex string, trimming whitespace and
+/// normalizing `_` to `-`.
 #[must_use]
 pub fn parse_color(raw: &str) -> Option<Color> {
     let trimmed = raw.trim();

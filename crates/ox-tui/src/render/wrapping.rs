@@ -8,7 +8,6 @@ use textwrap::wrap_algorithms::Penalties;
 use textwrap::{Options, WordSplitter, WrapAlgorithm};
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
-/// Configuration for wrapping a single Ratatui [`Line`].
 #[derive(Debug, Clone)]
 pub(crate) struct WrapOptions<'a> {
     width: usize,
@@ -17,7 +16,6 @@ pub(crate) struct WrapOptions<'a> {
 }
 
 impl<'a> WrapOptions<'a> {
-    /// Creates wrapping options for `width` display columns.
     pub(crate) fn new(width: usize) -> Self {
         Self {
             width,
@@ -26,20 +24,17 @@ impl<'a> WrapOptions<'a> {
         }
     }
 
-    /// Sets the styled prefix prepended to the first wrapped visual row.
     pub(crate) fn initial_indent(mut self, spans: Vec<Span<'a>>) -> Self {
         self.initial_indent = spans;
         self
     }
 
-    /// Sets the styled prefix prepended to each wrapped visual row after the first.
     pub(crate) fn subsequent_indent(mut self, spans: Vec<Span<'a>>) -> Self {
         self.subsequent_indent = spans;
         self
     }
 }
 
-/// Returns the ellipsis marker that fits within `max_width` display columns.
 pub(crate) const fn ellipsis_for_width(max_width: usize, ascii: bool) -> &'static str {
     if max_width == 0 {
         ""
@@ -54,8 +49,6 @@ pub(crate) const fn ellipsis_for_width(max_width: usize, ascii: bool) -> &'stati
     }
 }
 
-/// Truncates `text` to at most `max_width` display columns, appending an ellipsis from
-/// [`ellipsis_for_width`] when truncation occurs.
 pub(crate) fn truncate_to_width(text: &str, max_width: usize, ascii: bool) -> String {
     if text.width() <= max_width {
         return text.to_owned();
@@ -85,8 +78,6 @@ pub(crate) fn truncate_to_width(text: &str, max_width: usize, ascii: bool) -> St
     out
 }
 
-/// Truncates styled `spans` to at most `visible_limit` display columns and appends `ellipsis`
-/// styled with `ellipsis_style`.
 pub(crate) fn truncate_styled_spans(
     spans: Vec<Span<'static>>,
     visible_limit: usize,
@@ -125,7 +116,6 @@ pub(crate) fn truncate_styled_spans(
     out
 }
 
-/// Returns the rightmost suffix of `text` fitting within `max_width` display columns.
 pub(crate) fn tail_to_width(text: &str, max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
@@ -143,7 +133,7 @@ pub(crate) fn tail_to_width(text: &str, max_width: usize) -> String {
     text[start..].to_owned()
 }
 
-/// Wraps a single raw line and returns `(start, end)` byte ranges into `raw_line`.
+/// Returns `(start, end)` byte ranges into `raw_line` for each wrapped row.
 pub(crate) fn wrap_raw_line_ranges(raw_line: &str, max_width: usize) -> Vec<(usize, usize)> {
     if max_width == 0 || raw_line.is_empty() {
         return vec![(0, raw_line.len())];
@@ -182,7 +172,6 @@ fn classify_wrap(line: &Line<'_>, options: &WrapOptions<'_>) -> WrapStrategy {
     }
 }
 
-/// Wraps a styled Ratatui [`Line`] into owned visual lines according to `options`.
 pub(crate) fn wrap_line(line: &Line<'_>, options: &WrapOptions<'_>) -> Vec<Line<'static>> {
     match classify_wrap(line, options) {
         WrapStrategy::EmptyOrZero => {
@@ -205,7 +194,6 @@ pub(crate) fn wrap_line(line: &Line<'_>, options: &WrapOptions<'_>) -> Vec<Line<
     }
 }
 
-/// Wraps an owned Ratatui [`Line`], moving it directly without cloning spans when it already fits.
 pub(crate) fn wrap_owned_line(
     mut line: Line<'static>,
     options: &WrapOptions<'_>,
@@ -241,7 +229,6 @@ pub(crate) fn wrap_owned_line(
     }
 }
 
-/// Wraps every line in `lines` to `width` display columns.
 pub(crate) fn wrap_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'static>> {
     let options = WrapOptions::new(width);
     let mut out = Vec::with_capacity(lines.len());
@@ -251,8 +238,7 @@ pub(crate) fn wrap_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'static>>
     out
 }
 
-/// Truncates `wrapped` to at most `max_rows` visual rows, collapsing any overflow onto the last
-/// row with an ellipsis.
+/// Collapses rows past `max_rows` onto the last row with an ellipsis.
 pub(crate) fn clamp_wrapped_lines(
     wrapped: &mut Vec<Line<'static>>,
     max_rows: usize,

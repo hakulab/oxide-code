@@ -21,7 +21,6 @@ const COLS: u16 = 104;
 const ROWS: u16 = 30;
 const SPINNER_FRAME_MS: u32 = 120;
 
-/// Rendered demo frames and timing manifest.
 pub struct DemoFrames {
     /// `(filename, svg_content)` pairs in playback order.
     pub frames: Vec<(String, String)>,
@@ -30,7 +29,7 @@ pub struct DemoFrames {
 }
 
 impl DemoFrames {
-    /// Computes a deterministic SHA-256 hex digest over the manifest and all SVG frames.
+    /// SHA-256 hex digest over `manifest` and all `frames`.
     #[must_use]
     pub fn sha256(&self) -> String {
         let mut hasher = Sha256::new();
@@ -53,7 +52,6 @@ impl DemoFrames {
     }
 }
 
-/// Renders all deterministic demo frames in memory.
 #[must_use]
 pub fn render_demo_frames() -> DemoFrames {
     let mut recorder = FrameRecorder::new();
@@ -130,7 +128,6 @@ impl FrameRecorder {
 }
 
 fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
-    // Scene 1: Initial composer with rounded pill statusline (26% context).
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 52_000,
         output_tokens: 0,
@@ -142,7 +139,6 @@ fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
 }
 
 fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder) {
-    // Scene 2: Character-by-character typing with `@` file completion.
     type_input(
         app,
         recorder,
@@ -151,7 +147,6 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
         None,
     );
 
-    // Open the `@` file trigger popup on the first match.
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '@',
         start_byte: 24,
@@ -162,7 +157,6 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
     }));
     recorder.capture(app, 1200);
 
-    // Move selection to `crates/ox-core/src/plugin.rs`.
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '@',
         start_byte: 24,
@@ -173,7 +167,6 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
     }));
     recorder.capture(app, 900);
 
-    // Accept the file path, finish typing the prompt, and hold before submit.
     let completed = "Fix timeout handling in @crates/ox-core/src/plugin.rs";
     app.set_active_trigger(None);
     app.set_input(completed.to_owned());
@@ -187,7 +180,6 @@ fn record_scene_3_skill_and_tools(
     recorder: &mut FrameRecorder,
     elapsed_ms: &mut u32,
 ) {
-    // Scene 3: Submit prompt, stream thinking, load `rust` skill, edit `plugin.rs`, and test.
     app.set_input(String::new());
     _ = app.submit_user_message(
         "Fix timeout handling in @crates/ox-core/src/plugin.rs and add a test".to_owned(),
@@ -352,7 +344,6 @@ fn record_scene_4_summary_and_command(
     recorder: &mut FrameRecorder,
     elapsed_ms: &mut u32,
 ) {
-    // Scene 4: Stream Markdown summary and update context usage (26% → 32%).
     app.apply_agent_event(AgentEvent::TextDelta(
         "## Timeout Handling Fix\n\n".to_owned(),
     ));
@@ -398,7 +389,6 @@ fn record_scene_4_summary_and_command(
     });
     recorder.capture(app, 3200);
 
-    // Type `/s` and open slash-command completion.
     app.set_input("/".to_owned());
     recorder.capture(app, 140);
 
@@ -413,7 +403,6 @@ fn record_scene_4_summary_and_command(
     }));
     recorder.capture(app, 600);
 
-    // Move selection to `/stats:stats`.
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '/',
         start_byte: 0,
@@ -424,13 +413,10 @@ fn record_scene_4_summary_and_command(
     }));
     recorder.capture(app, 1000);
 
-    // Accept `/stats:stats` from the completion popup.
     app.set_active_trigger(None);
     app.set_input("/stats:stats".to_owned());
     recorder.capture(app, 750);
 
-    // Execute `/stats:stats` to open the fullscreen stats view (`1 Overview`), then switch to
-    // `4 Context`.
     app.set_input(String::new());
     open_preview_stats(app, (COLS, ROWS));
     recorder.capture(app, 4200);

@@ -30,7 +30,6 @@ impl<'a> ShellRenderCtx<'a> {
     }
 }
 
-/// Renders a fullscreen [`PluginViewState`] into `content_area` and `footer_area`.
 pub(super) fn render_plugin_view(
     state: &PluginViewState,
     ctx: RenderCtx<'_>,

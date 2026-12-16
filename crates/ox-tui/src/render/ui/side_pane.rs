@@ -18,7 +18,6 @@ const DIFF_PANE_WIDTH_PERCENT: u16 = 33;
 const DIFF_PANE_MIN_WIDTH: u16 = 34;
 const DIFF_PANE_MAX_WIDTH: u16 = 64;
 
-/// Computes the horizontal `[main_area, side_area]` split for `pane` on a wide terminal.
 #[must_use]
 pub(super) fn split_wide(pane: SidePane, area: Rect) -> [Rect; 2] {
     match pane {
@@ -39,10 +38,8 @@ pub(super) fn split_wide(pane: SidePane, area: Rect) -> [Rect; 2] {
     }
 }
 
-/// Renders the active [`SidePane`] alongside or over the main layout when visible.
-///
-/// Returns `true` when this function rendered the frame, or `false` when the caller should render
-/// the normal full-width main layout (with an optional header badge).
+/// Returns `true` if this call rendered the frame, or `false` if the caller should render the
+/// full-width main layout.
 pub(super) fn render_side_pane_layout(
     app: &App,
     ctx: RenderCtx<'_>,

@@ -9,20 +9,12 @@ const fn default_true() -> bool {
     true
 }
 
-/// Configuration for the TUI statusline (`[statusline]` in `config.toml`).
-///
-/// When `enabled` is `false`, the statusline collapses to zero height. When `command` is set, its
-/// stdout (with ANSI SGR styling) is rendered in one-shot mode. Otherwise, `options` are forwarded
-/// verbatim to the bundled `ox-plugin-statusline` plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusLineConfig {
-    /// Whether the statusline is enabled (defaults to `true`).
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Optional one-shot external command replacement (`statusline.command`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<Vec<String>>,
-    /// Plugin-specific options forwarded verbatim to `ox-plugin-statusline`.
     #[serde(flatten, default)]
     pub options: BTreeMap<String, Value>,
 }
@@ -38,12 +30,10 @@ impl Default for StatusLineConfig {
 }
 
 impl StatusLineConfig {
-    /// Deserializes a [`StatusLineConfig`] from a merged `[statusline]` TOML table.
     pub fn from_toml_table(table: toml::Table) -> Result<Self, toml::de::Error> {
         toml::Value::Table(table).try_into()
     }
 
-    /// Creates a statusline configuration that replaces the bar with a one-shot external command.
     #[must_use]
     pub fn with_command(command: Vec<String>) -> Self {
         Self {
@@ -52,7 +42,6 @@ impl StatusLineConfig {
         }
     }
 
-    /// Creates a disabled statusline configuration (`enabled = false`).
     #[must_use]
     pub fn disabled() -> Self {
         Self {

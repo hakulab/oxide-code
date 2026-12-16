@@ -200,7 +200,6 @@ fn render_fullscreen_resume_omits_dividers_on_short_terminals() {
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
 
-    // Heights 1..=4 leave content_area.height < 4, omitting horizontal dividers without panicking.
     for height in 1..=4 {
         let rendered = render_to_string(&app, 110, height);
         assert!(
@@ -209,7 +208,6 @@ fn render_fullscreen_resume_omits_dividers_on_short_terminals() {
         );
     }
 
-    // Height 5 gives content_area.height == 4, restoring both top and bottom dividers.
     assert_snapshot!(render_snapshot(&app, 110, 5));
 }
 

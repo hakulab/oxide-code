@@ -1516,7 +1516,6 @@ async fn run_loop_continues_normally_after_signal_stream_closes() {
     let driver = async move {
         _ = frames_rx.recv().await.expect("initial frame");
         drop(sig_tx);
-        // Yield so the loop observes the closed signal stream (`None`).
         tokio::task::yield_now().await;
 
         event_tx.send(Ok(Event::Key(key('o')))).expect("send key");
