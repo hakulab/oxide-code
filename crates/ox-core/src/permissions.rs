@@ -36,7 +36,7 @@ impl SessionMode {
     /// All [`SessionMode`] variants in `Shift+Tab` cycle order.
     pub const ALL: &[Self] = &[Self::Auto, Self::Plan, Self::Manual, Self::Yolo];
 
-    /// Advances to the next mode in the canonical cycle: `Auto -> Plan -> Manual -> YOLO -> Auto`.
+    /// Advances to the next mode in [`Self::ALL`] order, wrapping back to the first variant.
     #[must_use]
     pub const fn next(self) -> Self {
         match self {
@@ -47,7 +47,7 @@ impl SessionMode {
         }
     }
 
-    /// Returns the lowercase canonical identifier (`"auto"`, `"plan"`, `"manual"`, `"yolo"`).
+    /// Returns the lowercase canonical identifier for this mode.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -58,7 +58,7 @@ impl SessionMode {
         }
     }
 
-    /// Returns the human-readable display label (`"Auto"`, `"Plan"`, `"Manual"`, `"YOLO"`).
+    /// Returns the human-readable display label for this mode.
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
@@ -192,9 +192,11 @@ pub struct PermissionCheckOutcome {
 /// Evaluates whether `request` may execute.
 ///
 /// Precedence:
-/// 1. `PermissionRequest` hooks (`Allow` allows, `Deny` blocks, `Ask` delegates to handler).
-/// 2. If no hook rendered a decision and no handler opts into unspecified checks, allow.
-/// 3. Fallback [`PermissionHandler`], or [`PermissionDecision::Ask`] (fail-closed) if absent.
+/// 1. [`SessionMode::Yolo`] allows immediately, bypassing hooks and handlers.
+/// 2. `PermissionRequest` hooks (`Allow` allows, `Deny` blocks, `Ask` delegates to the handler).
+/// 3. Unspecified pass-through allows when no hook decided, no handler opts into unspecified
+///    checks, and the call is not a non-read-only tool in [`SessionMode::Manual`].
+/// 4. Fallback [`PermissionHandler`], or [`PermissionDecision::Ask`] if absent.
 pub async fn evaluate_tool_permission(
     ctx: &PermissionGateContext<'_>,
     request: &PermissionRequest<'_>,
@@ -204,8 +206,8 @@ pub async fn evaluate_tool_permission(
 
 /// Evaluates an explicit `host/ask_permission` request from a plugin.
 ///
-/// Unlike [`evaluate_tool_permission`], an unmatched hook falls through directly to the fallback
-/// handler (or returns [`PermissionDecision::Ask`] when none is attached).
+/// Unlike [`evaluate_tool_permission`], skips unspecified pass-through so an unmatched hook falls
+/// through to the fallback handler or returns [`PermissionDecision::Ask`] when absent.
 pub async fn evaluate_permission_request(
     ctx: &PermissionGateContext<'_>,
     request: &PermissionRequest<'_>,

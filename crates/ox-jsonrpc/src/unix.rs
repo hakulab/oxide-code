@@ -273,6 +273,7 @@ mod tests {
 
     use serde_json::json;
     use tempfile::tempdir;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use super::*;
     use crate::INVALID_REQUEST;
@@ -503,8 +504,6 @@ mod tests {
 
     #[tokio::test]
     async fn serve_unix_socket_handles_clients_and_exits_on_idle_timeout() {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
         let dir = tempdir().expect("tempdir");
         let sock_path = dir.path().join("idle.sock");
         let (listener, _guard) = bind_private_unix_listener(&sock_path).expect("bind listener");

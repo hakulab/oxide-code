@@ -658,8 +658,12 @@ mod tests {
     use ox_core::config::{ProviderConfig, ProviderWire};
     use ox_core::hooks::HookRunner;
     use ox_core::message::Message;
+    use ox_core::plugin::{HOST_METHOD_INVOKE_TOOL, HostCallback as _, HostInvokeToolResult};
     use ox_core::session::SessionStore;
-    use ox_core::test_support::{AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn};
+    use ox_core::subagent::{INVOKE_SUBAGENT_TOOL_NAME, ModelResolver as _};
+    use ox_core::test_support::{
+        AgentTestBuilder, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, text_turn,
+    };
     use ox_core::trust::TrustDecision;
     use ox_tui::{App, Theme};
     use tempfile::{NamedTempFile, TempDir};
@@ -762,9 +766,6 @@ mod tests {
 
     #[tokio::test]
     async fn acp_session_factory_rejects_background_subagents() {
-        use ox_core::plugin::{HOST_METHOD_INVOKE_TOOL, HostCallback as _, HostInvokeToolResult};
-        use ox_core::subagent::INVOKE_SUBAGENT_TOOL_NAME;
-
         let dir = TempDir::new().expect("temp dir");
         let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
         let host_callback = Arc::new(WorkspaceHostCallback::new(
@@ -827,8 +828,6 @@ mod tests {
 
     #[tokio::test]
     async fn acp_session_factory_syncs_host_callback_across_alternating_sessions() {
-        use ox_core::plugin::{HOST_METHOD_INVOKE_TOOL, HostCallback as _};
-
         let dir_a = TempDir::new().expect("dir a");
         let dir_b = TempDir::new().expect("dir b");
         let skill_dir = dir_a.path().join(".ox").join("skills").join("only-a");
@@ -1564,9 +1563,6 @@ mod tests {
 
     #[tokio::test]
     async fn build_chat_agent_attaches_model_resolver_and_keeps_config_toml_read_only() {
-        use ox_core::subagent::ModelResolver as _;
-        use ox_core::test_support::TEST_MODEL_ALT;
-
         let dir = TempDir::new().expect("create tempdir");
         let cfg_path = dir.path().join("config.toml");
         let original_toml = formatdoc! {r#"

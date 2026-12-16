@@ -50,14 +50,14 @@ const ATTACHMENT_TOKEN_ESTIMATE: u64 = 256;
 /// Reason a compaction run was initiated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompactionTrigger {
-    /// Explicitly requested by the user (for example via `/compact`).
+    /// Explicitly requested by the user.
     Manual,
     /// Triggered automatically when context fill reached the configured threshold.
     Auto,
 }
 
 impl CompactionTrigger {
-    /// Returns the lowercase wire / persistence name (`"manual"` or `"auto"`).
+    /// Returns the lowercase wire / persistence name for this trigger.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Manual => "manual",

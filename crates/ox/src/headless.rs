@@ -12,6 +12,8 @@ use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{TeamEvent, TeamHandle};
+#[cfg(unix)]
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
 use crate::RunArgs;
@@ -180,8 +182,6 @@ async fn drain_active_oneshot_agents(
 async fn wait_for_shutdown_signal() {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{SignalKind, signal};
-
         let mut sigterm = signal(SignalKind::terminate()).ok();
         let ctrl_c = tokio::signal::ctrl_c();
         tokio::select! {

@@ -59,7 +59,7 @@ pub fn ensure_private_parent_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Tightens `path` to owner-only read/write (`0o600`) permissions.
+/// Tightens `path` to owner-only read / write (`0o600`) permissions.
 pub fn set_private_file_mode(path: &Path) -> io::Result<()> {
     let mode = fs::metadata(path)?.permissions().mode();
     if (mode & 0o777) != 0o600 {

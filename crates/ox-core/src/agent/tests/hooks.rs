@@ -8,13 +8,14 @@ use tempfile::tempdir;
 
 use super::super::{Agent, AgentConfig, AgentEvent, AgentStopReason, RunOptions};
 use super::{FixedPermissionHandler, GatedStreamWire, sh_hook, stub_file_tools_registry};
-use crate::client::{ResponseEvent, StopReason, Wire};
-use crate::hooks::{HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
+use crate::catalog::ModelPricing;
+use crate::client::{ClientError, ResponseEvent, StopReason, Usage, Wire};
+use crate::hooks::{HookErrorPolicy, HookEvent, HookInput, HookRunner, PermissionDecision};
 use crate::message::{ContentBlock, Message, Role};
 use crate::plugin::{PluginHookSubscription, ToolDefinition, register_plugin_tools};
 use crate::test_support::{
-    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, events_turn,
-    test_manifest, text_turn, tool_call_turn,
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, TEST_PROVIDER,
+    events_turn, test_manifest, text_turn, tool_call_turn,
 };
 use crate::tools::{ToolContext, ToolRegistry};
 
@@ -877,10 +878,6 @@ async fn agent_workspace_trust_propagates_to_plugin_tools_and_hooks() {
 
 #[tokio::test]
 async fn agent_emits_turn_end_and_post_tool_use_telemetry_for_completed_and_failed_turns() {
-    use crate::catalog::ModelPricing;
-    use crate::client::{ClientError, ResponseEvent, StopReason, Usage};
-    use crate::test_support::TEST_PROVIDER;
-
     let dir = tempfile::TempDir::new().unwrap();
     let (client, recorded) = connect_telemetry_probe_plugin().await;
     let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
@@ -981,10 +978,6 @@ async fn connect_telemetry_probe_plugin() -> (
     Arc<crate::plugin::PluginClient>,
     Arc<std::sync::Mutex<Vec<crate::hooks::HookInput>>>,
 ) {
-    use crate::hooks::HookInput;
-    use crate::plugin::PluginHookSubscription;
-    use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
-
     let recorded = Arc::new(std::sync::Mutex::new(Vec::<HookInput>::new()));
     let recorded_cb = Arc::clone(&recorded);
     let mut manifest = test_manifest("telemetry-probe");

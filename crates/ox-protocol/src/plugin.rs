@@ -1144,7 +1144,7 @@ impl HostCapabilities {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct InitializeParams {
-    /// Preferred plugin protocol version proposed by the host (defaults to `1`).
+    /// Preferred plugin protocol version proposed by the host. Defaults to [`PROTOCOL_VERSION`].
     #[serde(default = "default_protocol_version")]
     pub protocol_version: u32,
     /// All plugin protocol versions supported by the host.
@@ -1207,7 +1207,7 @@ pub enum PluginServiceState {
     Failed,
 }
 
-/// Status entry for a single sub-service managed by a plugin (for example an MCP server).
+/// Status entry for a single sub-service managed by a plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PluginServiceStatus {
@@ -1215,7 +1215,7 @@ pub struct PluginServiceStatus {
     pub name: String,
     /// Current health state of the service.
     pub state: PluginServiceState,
-    /// Optional concise summary (for example `"5 tools"`).
+    /// Optional concise summary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     /// Optional failure or degradation detail.
@@ -1262,7 +1262,7 @@ pub struct PluginManifest {
     /// Whether this plugin handles custom conversation compaction via `compaction/compact`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compaction: bool,
-    /// Status of sub-services managed by this plugin (for example upstream MCP servers).
+    /// Status of sub-services managed by this plugin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<PluginServiceStatus>,
 }
