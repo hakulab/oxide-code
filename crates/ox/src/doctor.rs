@@ -29,7 +29,10 @@ use crate::runtime::{
     user_catalog_path_from_config,
 };
 use crate::sessions::resolve_session_db_path;
-use crate::workspace::{collect_skill_roots, resolve_effective_plugins, resolve_workspace_trust};
+use crate::workspace::{
+    collect_skill_roots, fold_configured_plugins, resolve_effective_plugins,
+    resolve_workspace_trust,
+};
 
 const PROXY_ENV_VARS: &[&str] = &[
     "HTTPS_PROXY",
@@ -741,21 +744,32 @@ fn resolve_stats_db_path(
     configured_plugins: &[PluginConfig],
     env_path: Option<&OsStr>,
 ) -> Option<PathBuf> {
-    override_path
-        .or_else(|| configured_stats_db_path(configured_plugins))
-        .or_else(|| env_path.filter(|v| !v.is_empty()).map(PathBuf::from))
-        .or_else(default_stats_db_path)
-}
+    if let Some(path) = override_path {
+        return Some(path);
+    }
 
-fn configured_stats_db_path(configured_plugins: &[PluginConfig]) -> Option<PathBuf> {
-    configured_plugins
-        .iter()
-        .rev()
-        .find(|plugin| plugin.name == "stats" && !plugin.config.is_null())
+    let stats_plugin = fold_configured_plugins(configured_plugins)
+        .into_iter()
+        .find(|plugin| plugin.name == "stats" && plugin.is_enabled());
+
+    if let Some(config_path) = stats_plugin
+        .as_ref()
         .and_then(|plugin| plugin.config.get("db_path"))
         .and_then(serde_json::Value::as_str)
         .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
+    {
+        return Some(PathBuf::from(config_path));
+    }
+
+    let effective_env = stats_plugin
+        .as_ref()
+        .and_then(|plugin| plugin.env.get("OX_STATS_DB").map(OsStr::new))
+        .or(env_path);
+    if let Some(path) = effective_env.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
+
+    default_stats_db_path()
 }
 
 fn default_stats_db_path() -> Option<PathBuf> {
@@ -1269,6 +1283,7 @@ mod tests {
 
                 [[plugins]]
                 name = "stats"
+                enabled = true
                 config = {{ db_path = "{configured_stats_db_display}" }}
             "#},
         )
@@ -1456,7 +1471,7 @@ mod tests {
         );
         assert_eq!(
             resolve_stats_db_path(None, &configured, Some(env_path)),
-            Some(config_path)
+            Some(config_path.clone())
         );
         assert_eq!(
             resolve_stats_db_path(None, &[], Some(env_path)),
@@ -1467,12 +1482,58 @@ mod tests {
             default_stats_db_path()
         );
 
+        let preserved_across_null = [
+            stats_plugin(json!({ "db_path": config_path })),
+            stats_plugin(serde_json::Value::Null),
+        ];
+        assert_eq!(
+            resolve_stats_db_path(None, &preserved_across_null, Some(env_path)),
+            Some(config_path)
+        );
+
+        let cleared_by_empty_object = [
+            stats_plugin(json!({ "db_path": "/first/stats.db" })),
+            stats_plugin(json!({})),
+        ];
+        assert_eq!(
+            resolve_stats_db_path(None, &cleared_by_empty_object, Some(env_path)),
+            Some(PathBuf::from("/env/stats.db"))
+        );
+
         let overridden_with_empty = [
             stats_plugin(json!({ "db_path": "/first/stats.db" })),
             stats_plugin(json!({ "db_path": "" })),
         ];
         assert_eq!(
             resolve_stats_db_path(None, &overridden_with_empty, Some(env_path)),
+            Some(PathBuf::from("/env/stats.db"))
+        );
+
+        let plugin_env_override = [PluginConfig {
+            env: BTreeMap::from([("OX_STATS_DB".to_owned(), "/plugin-env/stats.db".to_owned())]),
+            ..stats_plugin(serde_json::Value::Null)
+        }];
+        assert_eq!(
+            resolve_stats_db_path(None, &plugin_env_override, Some(env_path)),
+            Some(PathBuf::from("/plugin-env/stats.db"))
+        );
+
+        let plugin_env_clears_host = [PluginConfig {
+            env: BTreeMap::from([("OX_STATS_DB".to_owned(), String::new())]),
+            ..stats_plugin(serde_json::Value::Null)
+        }];
+        assert_eq!(
+            resolve_stats_db_path(None, &plugin_env_clears_host, Some(env_path)),
+            default_stats_db_path()
+        );
+
+        let disabled = [PluginConfig {
+            enabled: Some(false),
+            env: BTreeMap::from([("OX_STATS_DB".to_owned(), "/plugin-env/stats.db".to_owned())]),
+            ..stats_plugin(json!({ "db_path": "/disabled/stats.db" }))
+        }];
+        assert_eq!(
+            resolve_stats_db_path(None, &disabled, Some(env_path)),
             Some(PathBuf::from("/env/stats.db"))
         );
     }

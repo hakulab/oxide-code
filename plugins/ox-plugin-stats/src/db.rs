@@ -448,7 +448,9 @@ pub struct StatsReport {
 }
 
 pub(crate) fn resolve_db_path(config_path: Option<&Path>) -> Option<PathBuf> {
-    if let Some(path) = config_path {
+    if let Some(path) = config_path
+        && !path.as_os_str().is_empty()
+    {
         return Some(path.to_path_buf());
     }
     if let Some(env_path) = std::env::var_os(OX_STATS_DB_ENV)
@@ -965,10 +967,11 @@ mod tests {
     }
 
     #[test]
-    fn resolve_db_path_prefers_config_path() {
+    fn resolve_db_path_prefers_config_path_and_ignores_empty() {
         let config = Path::new("/tmp/config-stats.db");
 
         assert_eq!(resolve_db_path(Some(config)).as_deref(), Some(config));
+        assert_eq!(resolve_db_path(Some(Path::new(""))), resolve_db_path(None));
     }
 
     #[test]
