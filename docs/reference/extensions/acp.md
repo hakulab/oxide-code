@@ -26,6 +26,7 @@ Configure your ACP-compatible editor to spawn `ox acp` over stdio. For example, 
 {
   "agent_servers": {
     "oxide-code": {
+      "type": "custom",
       "command": "ox",
       "args": ["acp"]
     }
