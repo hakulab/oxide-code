@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{DispatchAction, Response, RpcError, parse_optional_params, serve_ndjson};
 use ox_protocol::plugin::{
-    CommandListResult, HookErrorPolicy, HookEvent, HookInput, PluginCommand, PluginCommandArg,
-    PluginCommandOutput, PluginCommandOutputMode, PluginHint, PluginHookSubscription,
-    PluginManifest,
+    CommandInvokeParams, CommandListResult, HookErrorPolicy, HookEvent, HookInput, PluginCommand,
+    PluginCommandArg, PluginCommandOutput, PluginCommandOutputMode, PluginHint,
+    PluginHookSubscription, PluginManifest,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use crate::db::{
     StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis, query_stats_report, resolve_db_path,
 };
 use crate::report::format_usage_markdown;
-use crate::view::{RenderContext, SessionContextSnapshot, build_stats_view};
+use crate::view::{RenderContext, build_stats_view};
 
 const PLUGIN_NAME: &str = "ox-plugin-stats";
 
@@ -29,21 +29,6 @@ struct PluginConfig {
 #[derive(Debug, Default, Deserialize)]
 struct InitializeParams {
     config: Option<PluginConfig>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct CommandContext {
-    session_context: Option<SessionContextSnapshot>,
-    render: Option<Value>,
-}
-
-#[derive(Debug, Deserialize)]
-struct CommandInvokeParams {
-    name: String,
-    #[serde(default)]
-    args: String,
-    #[serde(default)]
-    context: CommandContext,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

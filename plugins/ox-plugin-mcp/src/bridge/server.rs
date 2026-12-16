@@ -67,6 +67,7 @@ where
 
     let stdio_result = serve_connection(reader, writer, Arc::clone(&bridge), true).await;
 
+    McpBridge::begin_shutdown(&bridge).await;
     if let Some(server) = socket_server {
         server.shutdown().await;
     }

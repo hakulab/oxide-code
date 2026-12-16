@@ -1006,14 +1006,14 @@ fn format_bounded_task_content(
                 (content_budget / 2).max(content_budget.saturating_sub(stdout_view.len()));
             let stderr_part = slice_utf8_tail(stderr_view, stderr_cap);
             let stdout_cap = content_budget.saturating_sub(stderr_part.len());
-            let stdout_part = slice_utf8_head(stdout_view, stdout_cap);
+            let stdout_part = slice_utf8_tail(stdout_view, stdout_cap);
             _ = write!(
                 content,
                 "\n\nstdout:\n{stdout_part}\n\nstderr:\n{stderr_part}"
             );
         }
         (false, true) if body_budget >= stdout_overhead => {
-            let stdout_part = slice_utf8_head(stdout_view, body_budget - stdout_overhead);
+            let stdout_part = slice_utf8_tail(stdout_view, body_budget - stdout_overhead);
             _ = write!(content, "\n\nstdout:\n{stdout_part}");
         }
         (true, false) if body_budget >= stderr_overhead => {
@@ -1025,13 +1025,6 @@ fn format_bounded_task_content(
 
     content.push_str(truncation_footer);
     content
-}
-
-fn slice_utf8_head(text: &str, max_bytes: usize) -> &str {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    &text[..text.floor_char_boundary(max_bytes)]
 }
 
 fn slice_utf8_tail(text: &str, max_bytes: usize) -> &str {
@@ -1243,7 +1236,11 @@ mod tests {
     }
 
     #[test]
-    fn format_task_output_preserves_stderr_and_spill_log_footer_when_stdout_is_huge() {
+    fn format_task_output_preserves_newest_stdout_stderr_and_spill_footer_when_stdout_is_huge() {
+        let mut stdout = String::from("oldest-marker\n");
+        stdout.push_str(&"a".repeat(MAX_OUTPUT_BYTES));
+        stdout.push_str("\nnewest-marker\n");
+
         let snapshot = TaskSnapshot {
             status: TaskRunStatus::Finished {
                 state: TaskFinalState::Failed,
@@ -1252,7 +1249,7 @@ mod tests {
             },
             elapsed: Duration::from_secs(2),
             output_path: PathBuf::from("/tmp/ox-bg-test.log"),
-            stdout: "a".repeat(MAX_OUTPUT_BYTES),
+            stdout,
             stdout_truncated: true,
             stderr: "important error detail\n".to_owned(),
             stderr_truncated: false,
@@ -1261,6 +1258,8 @@ mod tests {
 
         let out = format_task_output("bash-1", &snapshot, None);
         assert!(out.content.len() <= MAX_OUTPUT_BYTES);
+        assert!(!out.content.contains("oldest-marker"));
+        assert!(out.content.contains("newest-marker"));
         assert!(out.content.contains("stderr:\nimportant error detail"));
         assert!(!out.content.contains("... [output truncated]"));
         assert!(!out.content.contains("... [stderr truncated]"));
@@ -1268,5 +1267,14 @@ mod tests {
             out.content
                 .ends_with("\n\n[output truncated. Full log at /tmp/ox-bg-test.log]")
         );
+
+        let stdout_only_snapshot = TaskSnapshot {
+            stderr: String::new(),
+            ..snapshot
+        };
+        let stdout_only = format_task_output("bash-1", &stdout_only_snapshot, None);
+        assert!(stdout_only.content.len() <= MAX_OUTPUT_BYTES);
+        assert!(!stdout_only.content.contains("oldest-marker"));
+        assert!(stdout_only.content.contains("newest-marker"));
     }
 }

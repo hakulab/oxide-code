@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 
 use crate::{
-    BINARY_SNIFF_BYTES, DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_OUTPUT_BYTES,
-    TRUNCATION_NOTICE, ToolContext, ToolDisplay, ToolError, ToolOutput, lang_from_path, parse_args,
-    resolve_non_empty_path, truncate_display_text,
+    BINARY_SNIFF_BYTES, DisplayBlock, FileStamp, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES,
+    MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, ToolContext, ToolDisplay, ToolError, ToolOutput,
+    lang_from_path, parse_args, resolve_non_empty_path, truncate_display_text,
 };
 
 const DEFAULT_MAX_LINES: usize = 2000;
@@ -71,16 +71,32 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
         return Err(ToolError::InvalidArgs("limit must be >= 1".into()));
     }
 
-    let mut file = tokio::fs::File::open(&resolved).await?;
-    let prefix = sniff_binary_prefix(&mut file, &args.path).await?;
+    // Open non-blocking and capture the metadata stamp before reading the body so concurrent
+    // writes trigger drift, but only populate FileTracker once reading succeeds.
+    let open_path = resolved.clone();
+    let display_path = args.path.clone();
+    let (std_file, canonical, stamp) = tokio::task::spawn_blocking(move || {
+        let Some(file) = ox_sys::fs::open_regular_nonblocking(&open_path)? else {
+            return Err(ToolError::PreconditionFailed(format!(
+                "'{display_path}' is not a regular file"
+            )));
+        };
+        let canonical = std::fs::canonicalize(&open_path)?;
+        let stamp = FileStamp::from_metadata(&file.metadata()?)?;
+        Ok((file, canonical, stamp))
+    })
+    .await
+    .map_err(|err| ToolError::Io(io::Error::other(format!("open task failed: {err}"))))??;
 
-    // Record the metadata stamp before reading the body so concurrent writes trigger drift.
-    ctx.file_tracker.record_read(&resolved)?;
+    let mut file = tokio::fs::File::from_std(std_file);
+    let prefix = sniff_binary_prefix(&mut file, &args.path).await?;
 
     let reader = BufReader::new(Cursor::new(prefix).chain(file));
     let start_idx = args.offset.unwrap_or(1).saturating_sub(1);
     let max_lines = args.limit.unwrap_or(DEFAULT_MAX_LINES);
     let read = read_lines_bounded(reader, start_idx, max_lines).await?;
+
+    ctx.file_tracker.insert_stamp(canonical, stamp);
 
     let display = build_read_display(&args.path, start_idx, &read);
     Ok(ToolOutput::ok(read.output).with_display(display))
@@ -377,6 +393,50 @@ mod tests {
             .expect("read");
 
         ctx.file_tracker.check_unchanged(&file).expect("tracked");
+    }
+
+    #[tokio::test]
+    async fn read_does_not_track_file_when_utf8_decoding_fails() {
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join("invalid.txt");
+        fs::write(&file, [0xff_u8, 0xfe, b'\n']).expect("write invalid utf8");
+
+        let ctx = ToolContext::new(dir.path());
+        let err = execute(&ctx, json!({ "path": "invalid.txt" }))
+            .await
+            .expect_err("invalid utf8 must fail");
+        assert!(matches!(err, ToolError::Io(_)));
+
+        let track_err = ctx
+            .file_tracker
+            .check_unchanged(&file)
+            .expect_err("failed read must not populate file tracker");
+        assert!(
+            matches!(track_err, ToolError::PreconditionFailed(msg) if msg.contains("must be read"))
+        );
+    }
+
+    #[tokio::test]
+    async fn read_rejects_fifo_without_blocking() {
+        let dir = tempdir().expect("tempdir");
+        let fifo = dir.path().join("pipe.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("run mkfifo");
+        assert!(status.success(), "mkfifo failed");
+
+        let ctx = ToolContext::new(dir.path());
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            execute(&ctx, json!({ "path": "pipe.fifo" })),
+        )
+        .await
+        .expect("reading a FIFO must not hang");
+        let err = result.expect_err("FIFO must be rejected");
+        assert!(
+            matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("not a regular file"))
+        );
     }
 
     #[tokio::test]

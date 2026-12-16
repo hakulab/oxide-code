@@ -492,8 +492,14 @@ fn build_tool_output(
     let stdout = String::from_utf8_lossy(&stdout_capture.bytes);
     let stderr = String::from_utf8_lossy(&stderr_capture.bytes);
 
-    let stdout_spill = stdout_capture.spill.and_then(SpillFile::keep);
-    let stderr_spill = stderr_capture.spill.and_then(SpillFile::keep);
+    let (stdout_spill, stderr_spill) = if termination == Termination::Cancelled {
+        (None, None)
+    } else {
+        (
+            stdout_capture.spill.and_then(SpillFile::keep),
+            stderr_capture.spill.and_then(SpillFile::keep),
+        )
+    };
 
     let spill_notice = format_spill_notice(
         stdout_spill.as_ref(),
@@ -968,6 +974,36 @@ mod tests {
         .expect("pre-cancelled");
         assert!(pre_cancelled.is_error);
         assert_eq!(pre_cancelled.content, "[cancelled]");
+    }
+
+    #[test]
+    fn cancelled_bash_drops_spill_files_instead_of_leaking() {
+        let tmp = tempfile::Builder::new()
+            .prefix("ox-bash-")
+            .suffix(".log")
+            .tempfile()
+            .expect("create spill tempfile");
+        let spill_path = tmp.path().to_path_buf();
+        assert!(spill_path.exists());
+
+        let stdout_capture = StreamCapture {
+            bytes: b"partial output\n".to_vec(),
+            truncated: true,
+            spill: Some(SpillFile {
+                path: tmp.into_temp_path(),
+                capped: false,
+            }),
+        };
+
+        let output = build_tool_output(
+            "long-running",
+            stdout_capture,
+            StreamCapture::default(),
+            Termination::Cancelled,
+        );
+        assert!(output.is_error);
+        assert!(!spill_path.exists(), "cancelled spill file must be deleted");
+        assert!(!output.content.contains("Full output saved to"));
     }
 
     #[tokio::test]

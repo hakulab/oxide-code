@@ -34,7 +34,7 @@ pub(crate) use self::display::{
     DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, ToolDisplay, lang_from_path,
     sanitize_single_line, truncate_display_text,
 };
-pub(crate) use self::file_tracker::FileTracker;
+pub(crate) use self::file_tracker::{FileStamp, FileTracker};
 pub(crate) use self::tasks::BackgroundTaskStore;
 
 /// Maximum tool output size in bytes before truncation.

@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CompactionPluginConfig {
     pub(crate) max_tokens: Option<u32>,
 }

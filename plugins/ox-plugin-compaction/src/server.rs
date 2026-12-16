@@ -2,7 +2,8 @@
 
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{
-    DispatchAction, LineReader, Response, RpcError, call_peer, parse_optional_params, serve_ndjson,
+    DispatchAction, LineReader, Response, RpcError, call_peer, parse_optional_params, parse_params,
+    serve_ndjson,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -35,8 +36,17 @@ where
         match req.method.as_str() {
             "initialize" => match parse_optional_params::<InitializeParams>("initialize", params) {
                 Ok(parsed) => {
-                    max_tokens = parsed.config.max_tokens;
-                    DispatchAction::Reply(Response::ok_serialize(id, &plugin_manifest()))
+                    if parsed.config.max_tokens == Some(0) {
+                        DispatchAction::Reply(Response::err(
+                            id,
+                            RpcError::invalid_params(
+                                "invalid initialize params: max_tokens must be >= 1",
+                            ),
+                        ))
+                    } else {
+                        max_tokens = parsed.config.max_tokens;
+                        DispatchAction::Reply(Response::ok_serialize(id, &plugin_manifest()))
+                    }
                 }
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
@@ -77,9 +87,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let compact: CompactionParams = serde_json::from_value(params).map_err(|err| {
-        RpcError::invalid_params(format!("invalid compaction/compact params: {err}"))
-    })?;
+    let compact: CompactionParams = parse_params("compaction/compact", params)?;
 
     let previous_summary = compact
         .previous_summary

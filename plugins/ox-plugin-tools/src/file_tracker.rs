@@ -10,11 +10,23 @@ use crate::{ToolError, lock_unpoisoned};
 
 /// Metadata snapshot of a file at the time it was last read or written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
+pub(crate) struct FileStamp {
     dev: u64,
     ino: u64,
     mtime: SystemTime,
     len: u64,
+}
+
+impl FileStamp {
+    /// Captures a [`FileStamp`] from already-fetched file metadata.
+    pub(crate) fn from_metadata(meta: &std::fs::Metadata) -> Result<Self, ToolError> {
+        Ok(Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            mtime: meta.modified()?,
+            len: meta.len(),
+        })
+    }
 }
 
 /// Tracks the last-seen [`FileStamp`] per canonicalized path.
@@ -33,9 +45,14 @@ impl FileTracker {
     pub(crate) fn record_read(&self, path: &Path) -> Result<(), ToolError> {
         let canonical = std::fs::canonicalize(path)?;
         let stamp = read_stamp(&canonical)?;
+        self.insert_stamp(canonical, stamp);
+        Ok(())
+    }
+
+    /// Stores a previously captured [`FileStamp`] for `canonical`.
+    pub(crate) fn insert_stamp(&self, canonical: PathBuf, stamp: FileStamp) {
         let mut guard = lock_unpoisoned(&self.stamps);
         guard.insert(canonical, stamp);
-        Ok(())
     }
 
     /// Verifies that `path` was previously read and has not changed on disk since then.
@@ -67,12 +84,7 @@ impl FileTracker {
 
 fn read_stamp(path: &Path) -> Result<FileStamp, ToolError> {
     let meta = std::fs::metadata(path)?;
-    Ok(FileStamp {
-        dev: meta.dev(),
-        ino: meta.ino(),
-        mtime: meta.modified()?,
-        len: meta.len(),
-    })
+    FileStamp::from_metadata(&meta)
 }
 
 #[cfg(test)]

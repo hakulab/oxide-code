@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{
     ConcurrentAction, NotificationSender, Request, Response, RpcError, parse_optional_params,
-    serve_ndjson_concurrent,
+    parse_params, serve_ndjson_concurrent,
 };
 use ox_protocol::plugin::{
     METHOD_TASK_CANCEL, PluginCapabilities, PluginManifest, TaskCancelParams, TaskCancelResult,
@@ -118,14 +118,9 @@ fn dispatch_tool_call(
     notifications: &NotificationSender,
     cancel: CancellationToken,
 ) -> ConcurrentAction {
-    let parsed: ToolCallParams = match serde_json::from_value(params) {
+    let parsed: ToolCallParams = match parse_params("tool/call", params) {
         Ok(parsed) => parsed,
-        Err(err) => {
-            return ConcurrentAction::Reply(Response::err(
-                id,
-                RpcError::invalid_params(format!("invalid tool/call params: {err}")),
-            ));
-        }
+        Err(err) => return ConcurrentAction::Reply(Response::err(id, err)),
     };
 
     if !is_known_tool(&parsed.name) {
@@ -182,14 +177,9 @@ fn dispatch_task_cancel(
     params: Value,
     task_store: &Arc<BackgroundTaskStore>,
 ) -> ConcurrentAction {
-    let parsed: TaskCancelParams = match serde_json::from_value(params) {
+    let parsed: TaskCancelParams = match parse_params(METHOD_TASK_CANCEL, params) {
         Ok(parsed) => parsed,
-        Err(err) => {
-            return ConcurrentAction::Reply(Response::err(
-                id,
-                RpcError::invalid_params(format!("invalid {METHOD_TASK_CANCEL} params: {err}")),
-            ));
-        }
+        Err(err) => return ConcurrentAction::Reply(Response::err(id, err)),
     };
 
     let task_store = Arc::clone(task_store);

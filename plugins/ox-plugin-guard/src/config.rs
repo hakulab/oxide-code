@@ -319,6 +319,9 @@ impl GuardConfig {
             if rule.max_turns == Some(0) {
                 bail!("guard rule `{label}` max_turns must be at least 1");
             }
+            if rule.max_tokens == Some(0) {
+                bail!("guard rule `{label}` max_tokens must be at least 1");
+            }
             if rule.profile.is_some() && rule.model.is_some() {
                 bail!("guard rule `{label}` cannot specify both `profile` and `model`");
             }
@@ -546,6 +549,17 @@ mod tests {
                     prompt = "Check."
                 "#},
                 "cannot specify both `profile` and `model`",
+            ),
+            (
+                "zero max_tokens",
+                indoc! {r#"
+                    [[rules]]
+                    name = "zero-tokens"
+                    event = "Stop"
+                    max_tokens = 0
+                    prompt = "Check."
+                "#},
+                "max_tokens must be at least 1",
             ),
             (
                 "invalid glob matcher",

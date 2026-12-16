@@ -102,7 +102,7 @@ model = "haiku"
 reasoning_effort = "low"
 ```
 
-Any explicit `PermissionRequest` rule (or another deterministic rule-based allow / deny list classifier plugin) also unlocks `SessionMode::Auto`.
+Any explicit `PermissionRequest` rule that covers `auto` mode (`session_modes` empty or containing `"auto"`), or another deterministic rule-based allow / deny list classifier plugin, also unlocks `SessionMode::Auto`.
 
 ### Template Placeholders
 
@@ -154,7 +154,7 @@ Final response:
 
 ## Protocol Behavior
 
-- **`initialize`**: Merges rules loaded from `--config <path>` with any inline `config.rules` and `config.auto_classifier`, validates all rules, and returns a `PluginManifest` named `"ox-plugin-guard"` with `capabilities.permission_classifier = true` whenever `[auto_classifier]` is enabled or any `PermissionRequest` rule is configured, along with at most one aggregated `PluginHookSubscription` per `HookEvent`.
+- **`initialize`**: Merges rules loaded from `--config <path>` with any inline `config.rules` and `config.auto_classifier`, validates all rules, and returns a `PluginManifest` named `"ox-plugin-guard"` with `capabilities.permission_classifier = true` whenever `[auto_classifier]` is enabled or any `PermissionRequest` rule covering `auto` mode (`session_modes` empty or containing `"auto"`) is configured, along with at most one aggregated `PluginHookSubscription` per `HookEvent`.
 - **`hook/invoke`**: Evaluates matching rules in declaration order, short-circuiting on the first block or permission decision (`allow` / `deny` / `ask`) and returning a [`PluginHookResult`][Plugin Methods].
 - **`shutdown`**: Replies `{}` and exits cleanly.
 

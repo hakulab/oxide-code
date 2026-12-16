@@ -52,6 +52,7 @@ struct McpBridge {
     commands: Vec<PluginCommand>,
     prompt_sections: Vec<PromptSection>,
     initialized: bool,
+    shutting_down: bool,
 }
 
 impl McpBridge {
@@ -67,6 +68,7 @@ impl McpBridge {
             commands: Vec::new(),
             prompt_sections: Vec::new(),
             initialized: false,
+            shutting_down: false,
         }
     }
 
@@ -106,7 +108,7 @@ impl McpBridge {
                 false,
             ),
             "shutdown" => {
-                Self::shutdown_shared(bridge).await;
+                Self::begin_shutdown(bridge).await;
                 (Some(RpcResponse::ok(id, json!({}))), true)
             }
             other => (
@@ -116,12 +118,19 @@ impl McpBridge {
         }
     }
 
+    /// Marks the bridge as shutting down so no concurrent request can lazily re-initialize it.
+    async fn begin_shutdown(bridge: &Mutex<Self>) {
+        bridge.lock().await.shutting_down = true;
+    }
+
     /// Shuts down all connected MCP servers cleanly without holding the lock across transport I/O.
     async fn shutdown_shared(bridge: &Mutex<Self>) {
+        Self::begin_shutdown(bridge).await;
         let lifecycle = Arc::clone(&bridge.lock().await.lifecycle);
         let _lifecycle_guard = lifecycle.lock().await;
         let clients = {
             let mut guard = bridge.lock().await;
+            guard.shutting_down = true;
             guard.drain_for_shutdown()
         };
         for client in clients {
@@ -196,7 +205,7 @@ impl McpBridge {
         };
 
         let results = join_all(snapshot.into_iter().map(|(name, client)| async move {
-            let outcome = client.list_prompts(&name).await;
+            let outcome = client.list_prompts(&name, None).await;
             (name, client, outcome)
         }))
         .await;
@@ -330,8 +339,40 @@ impl McpBridge {
 
         let lifecycle = Arc::clone(&bridge.lock().await.lifecycle);
         let _lifecycle_guard = lifecycle.lock().await;
-        if !bridge.lock().await.initialized {
-            _ = Self::initialize_locked_lifecycle(bridge).await;
+        let (already_initialized, server_known) = {
+            let guard = bridge.lock().await;
+            if guard.shutting_down {
+                return RpcResponse::err(id, RpcError::invalid_request("bridge is shutting down"));
+            }
+            (
+                guard.initialized,
+                guard.config.servers.contains_key(&params.name),
+            )
+        };
+        if !server_known {
+            return RpcResponse::err(
+                id,
+                RpcError::invalid_params(format!("unknown MCP server `{}`", params.name)),
+            );
+        }
+        if !already_initialized {
+            let manifest = Self::initialize_locked_lifecycle(bridge).await;
+            let service = manifest
+                .services
+                .iter()
+                .find(|s| s.name == params.name)
+                .cloned()
+                .unwrap_or_else(|| PluginServiceStatus {
+                    name: params.name,
+                    state: PluginServiceState::Failed,
+                    summary: None,
+                    error: Some("server status unavailable after initialization".to_owned()),
+                });
+            let result = ServiceRestartResult {
+                service,
+                manifest: Some(manifest),
+            };
+            return RpcResponse::ok_serialize(id, &result);
         }
         let (server_config, deferred, old_client) = {
             let mut guard = bridge.lock().await;
@@ -358,20 +399,35 @@ impl McpBridge {
         let outcome = initialize_server(&params.name, &server_config, deferred).await;
 
         let mut guard = bridge.lock().await;
+        if guard.shutting_down {
+            drop(guard);
+            if let Ok(output) = outcome {
+                output.client.shutdown().await;
+            }
+            return RpcResponse::err(id, RpcError::invalid_request("bridge is shutting down"));
+        }
+        let service = guard.apply_restart_outcome(params.name, outcome);
+        let result = ServiceRestartResult {
+            service,
+            manifest: Some(guard.build_manifest()),
+        };
+        RpcResponse::ok_serialize(id, &result)
+    }
+
+    fn apply_restart_outcome(
+        &mut self,
+        name: String,
+        outcome: Result<ServerInitOutput, String>,
+    ) -> PluginServiceStatus {
         let service = match outcome {
             Ok(output) => {
                 let summary = format_tool_count(output.tools.len());
-                guard
-                    .tools_by_server
-                    .insert(params.name.clone(), output.tools);
-                guard
-                    .commands_by_server
-                    .insert(params.name.clone(), output.commands);
-                guard
-                    .clients
-                    .insert(params.name.clone(), Arc::new(output.client));
+                self.tools_by_server.insert(name.clone(), output.tools);
+                self.commands_by_server
+                    .insert(name.clone(), output.commands);
+                self.clients.insert(name.clone(), Arc::new(output.client));
                 PluginServiceStatus {
-                    name: params.name,
+                    name,
                     state: PluginServiceState::Ready,
                     summary: Some(summary),
                     error: None,
@@ -380,15 +436,13 @@ impl McpBridge {
 
             Err(err) => {
                 tracing::warn!(
-                    server = %params.name,
+                    server = %name,
                     error = %err,
                     "MCP server failed to restart"
                 );
-                guard
-                    .failed_servers
-                    .insert(params.name.clone(), err.clone());
+                self.failed_servers.insert(name.clone(), err.clone());
                 PluginServiceStatus {
-                    name: params.name,
+                    name,
                     state: PluginServiceState::Failed,
                     summary: None,
                     error: Some(err),
@@ -396,26 +450,25 @@ impl McpBridge {
             }
         };
 
-        guard.rebuild_tools();
-        guard.rebuild_commands();
-
-        let result = ServiceRestartResult {
-            service,
-            manifest: Some(guard.build_manifest()),
-        };
-        RpcResponse::ok_serialize(id, &result)
+        self.rebuild_tools();
+        self.rebuild_commands();
+        service
     }
 
     async fn ensure_initialized(bridge: &Mutex<Self>) {
         let lifecycle = {
             let guard = bridge.lock().await;
-            if guard.initialized {
+            if guard.initialized || guard.shutting_down {
                 return;
             }
             Arc::clone(&guard.lifecycle)
         };
         let _lifecycle_guard = lifecycle.lock().await;
-        if !bridge.lock().await.initialized {
+        let should_init = {
+            let guard = bridge.lock().await;
+            !guard.initialized && !guard.shutting_down
+        };
+        if should_init {
             _ = Self::initialize_locked_lifecycle(bridge).await;
         }
     }
@@ -473,15 +526,27 @@ impl McpBridge {
             }
         }
 
-        let mut guard = bridge.lock().await;
-        guard.clients = clients;
-        guard.failed_servers = failed_servers;
-        guard.tools_by_server = tools_by_server;
-        guard.commands_by_server = commands_by_server;
-        guard.rebuild_tools();
-        guard.rebuild_commands();
-        guard.initialized = true;
-        guard.build_manifest()
+        let (shutting_down, manifest) = {
+            let mut guard = bridge.lock().await;
+            if guard.shutting_down {
+                (true, guard.build_manifest())
+            } else {
+                guard.clients = clients;
+                guard.failed_servers = failed_servers;
+                guard.tools_by_server = tools_by_server;
+                guard.commands_by_server = commands_by_server;
+                guard.rebuild_tools();
+                guard.rebuild_commands();
+                guard.initialized = true;
+                return guard.build_manifest();
+            }
+        };
+        if shutting_down {
+            for client in clients.into_values() {
+                client.shutdown_shared().await;
+            }
+        }
+        manifest
     }
 
     fn drain_for_shutdown(&mut self) -> Vec<Arc<McpClient>> {
@@ -733,13 +798,15 @@ async fn initialize_server(
 ) -> Result<ServerInitOutput, String> {
     let startup_timeout = server_config.startup_timeout();
     let timeout_ms = u64::try_from(startup_timeout.as_millis()).unwrap_or(u64::MAX);
+    let deadline = tokio::time::Instant::now() + startup_timeout;
 
     tokio::time::timeout(startup_timeout, async {
         let client = McpClient::connect(server_config)
             .await
             .map_err(|err| err.to_string())?;
 
-        let tools = match client.list_tools(name, deferred).await {
+        let tools_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let tools = match client.list_tools(name, deferred, Some(tools_timeout)).await {
             Ok(tools) => tools,
 
             Err(err) => {
@@ -748,7 +815,8 @@ async fn initialize_server(
             }
         };
 
-        let commands = match client.list_prompts(name).await {
+        let prompts_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let commands = match client.list_prompts(name, Some(prompts_timeout)).await {
             Ok(commands) => commands,
 
             Err(err) => {

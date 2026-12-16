@@ -189,14 +189,29 @@ impl McpClient {
     }
 
     /// Discovers tools from the server via `tools/list` and namespaces them under `server_name`.
+    ///
+    /// Returns an empty list if the server does not implement `tools/list` (`-32601`).
     pub(crate) async fn list_tools(
         &self,
         server_name: &str,
         deferred: bool,
+        timeout: Option<Duration>,
     ) -> Result<Vec<ToolDefinition>, McpError> {
-        let tools = with_timeout(self.timeout, "tools/list", self.service.list_all_tools())
-            .await?
-            .map_err(|err| McpError::Service(Box::new(err)))?;
+        let tools = match with_timeout(
+            timeout.unwrap_or(self.timeout),
+            "tools/list",
+            self.service.list_all_tools(),
+        )
+        .await?
+        {
+            Ok(tools) => tools,
+
+            Err(ServiceError::McpError(err)) if err.code == ErrorCode::METHOD_NOT_FOUND => {
+                return Ok(Vec::new());
+            }
+
+            Err(err) => return Err(McpError::Service(Box::new(err))),
+        };
 
         Ok(tools
             .into_iter()
@@ -240,13 +255,14 @@ impl McpClient {
     pub(crate) async fn list_prompts(
         &self,
         server_name: &str,
+        timeout: Option<Duration>,
     ) -> Result<Vec<PluginCommand>, McpError> {
         if !self.supports_prompts() {
             return Ok(Vec::new());
         }
 
         let prompts = match with_timeout(
-            self.timeout,
+            timeout.unwrap_or(self.timeout),
             "prompts/list",
             self.service.list_all_prompts(),
         )
@@ -718,13 +734,16 @@ mod tests {
         });
 
         let client = McpClient::connect(&config).await.expect("connect http");
-        let tools = client.list_tools("remote", true).await.expect("list tools");
+        let tools = client
+            .list_tools("remote", true, None)
+            .await
+            .expect("list tools");
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "remote__ping");
         assert!(tools[0].deferred);
 
         let eager_tools = client
-            .list_tools("remote", false)
+            .list_tools("remote", false, None)
             .await
             .expect("list eager tools");
         assert_eq!(eager_tools.len(), 1);
@@ -756,7 +775,10 @@ mod tests {
 
         let config = McpServerConfig::Http(test_http_config(server.uri()));
         let client = McpClient::connect(&config).await.expect("connect http");
-        let tools = client.list_tools("svc", false).await.expect("list tools");
+        let tools = client
+            .list_tools("svc", false, None)
+            .await
+            .expect("list tools");
 
         let by_name: BTreeMap<&str, bool> = tools
             .iter()

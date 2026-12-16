@@ -137,27 +137,44 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
     let mut saw_idle_timeout = false;
 
     while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--help" | "-h" => help = true,
-            "--version" | "-V" => version = true,
-            "--once" => once = true,
+        let (flag, inline_value) = match arg.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (arg.as_str(), None),
+        };
+
+        match flag {
+            "--help" | "-h" if inline_value.is_none() => help = true,
+            "--version" | "-V" if inline_value.is_none() => version = true,
+            "--once" if inline_value.is_none() => once = true,
             "--socket" => {
-                let value = iter
-                    .next()
-                    .ok_or_else(|| "--socket requires a path argument".to_owned())?;
+                let value = match inline_value {
+                    Some(v) => v.to_owned(),
+                    None => iter
+                        .next()
+                        .ok_or_else(|| "--socket requires a path argument".to_owned())?,
+                };
+                if value.is_empty() {
+                    return Err("--socket requires a path argument".to_owned());
+                }
                 socket = Some(PathBuf::from(value));
             }
             "--idle-timeout" => {
-                let value = iter
-                    .next()
-                    .ok_or_else(|| "--idle-timeout requires a seconds argument".to_owned())?;
+                let value = match inline_value {
+                    Some(v) => v.to_owned(),
+                    None => iter
+                        .next()
+                        .ok_or_else(|| "--idle-timeout requires a seconds argument".to_owned())?,
+                };
+                if value.is_empty() {
+                    return Err("--idle-timeout requires a seconds argument".to_owned());
+                }
                 let secs: u64 = value
                     .parse()
                     .map_err(|_| format!("invalid --idle-timeout value `{value}`"))?;
                 idle_timeout = Duration::from_secs(secs);
                 saw_idle_timeout = true;
             }
-            other => return Err(format!("unknown argument `{other}`")),
+            _ => return Err(format!("unknown argument `{arg}`")),
         }
     }
 
@@ -443,6 +460,20 @@ mod tests {
                     idle_timeout: Duration::from_secs(15),
                 },
             ),
+            (
+                &["--socket=/tmp/test.sock"],
+                Mode::Socket {
+                    path: PathBuf::from("/tmp/test.sock"),
+                    idle_timeout: DEFAULT_IDLE_TIMEOUT,
+                },
+            ),
+            (
+                &["--socket=/tmp/test.sock", "--idle-timeout=15"],
+                Mode::Socket {
+                    path: PathBuf::from("/tmp/test.sock"),
+                    idle_timeout: Duration::from_secs(15),
+                },
+            ),
             (&[], Mode::Stdio),
         ];
 
@@ -453,12 +484,22 @@ mod tests {
 
         let invalid_cases: &[(&[&str], &str)] = &[
             (&["--socket"], "--socket requires a path argument"),
+            (&["--socket", ""], "--socket requires a path argument"),
+            (&["--socket="], "--socket requires a path argument"),
             (
                 &["--socket", "/tmp/test.sock", "--idle-timeout"],
                 "--idle-timeout requires a seconds argument",
             ),
             (
+                &["--socket=/tmp/test.sock", "--idle-timeout="],
+                "--idle-timeout requires a seconds argument",
+            ),
+            (
                 &["--socket", "/tmp/test.sock", "--idle-timeout", "abc"],
+                "invalid --idle-timeout value `abc`",
+            ),
+            (
+                &["--socket=/tmp/test.sock", "--idle-timeout=abc"],
                 "invalid --idle-timeout value `abc`",
             ),
             (

@@ -111,16 +111,13 @@ pub(crate) fn format_transcript(
 
 pub(crate) fn sanitize_model_summary(raw: &str) -> String {
     let mut cleaned = strip_echoed_metadata_blocks(raw);
-    loop {
-        let trimmed = cleaned.trim();
-        let Some(inner) = trimmed
-            .strip_prefix(SUMMARY_OPEN_TAG)
-            .and_then(|rest| rest.strip_suffix(SUMMARY_CLOSE_TAG))
-        else {
-            return trimmed.to_owned();
-        };
-        cleaned = strip_echoed_metadata_blocks(inner);
+    while cleaned.contains(SUMMARY_OPEN_TAG) || cleaned.contains(SUMMARY_CLOSE_TAG) {
+        let unwrapped = cleaned
+            .replace(SUMMARY_OPEN_TAG, "")
+            .replace(SUMMARY_CLOSE_TAG, "");
+        cleaned = strip_echoed_metadata_blocks(&unwrapped);
     }
+    cleaned
 }
 
 fn strip_echoed_metadata_blocks(text: &str) -> String {
@@ -646,5 +643,29 @@ mod tests {
                 </read-files>"
             }
         );
+    }
+
+    #[test]
+    fn sanitize_model_summary_strips_summary_tags_with_surrounding_prose() {
+        let raw = indoc! {"
+            Here is the updated summary:
+            <compaction-summary>
+            ## Goal
+            Ship it.
+
+            <modified-files>
+            src/echoed.rs
+            </modified-files>
+            </compaction-summary>
+            Let me know if you need anything else."
+        };
+
+        let sanitized = sanitize_model_summary(raw);
+        assert!(!sanitized.contains(super::SUMMARY_OPEN_TAG));
+        assert!(!sanitized.contains(super::SUMMARY_CLOSE_TAG));
+        assert!(!sanitized.contains("src/echoed.rs"));
+        assert!(sanitized.contains("## Goal\nShip it."));
+        assert!(sanitized.contains("Here is the updated summary:"));
+        assert!(sanitized.contains("Let me know if you need anything else."));
     }
 }
