@@ -182,4 +182,4 @@ Header and credential precedence for Streamable HTTP servers is `headers` > `hea
 
 [CLI Reference]: ../../docs/reference/core/cli.md#ox-mcp
 [Official Plugins]: ../../docs/reference/plugins/index.md
-[Plugin Protocol]: ../../docs/reference/extensions/plugin-protocol.md
+[Plugin Protocol]: ../../docs/reference/plugins/protocol.md

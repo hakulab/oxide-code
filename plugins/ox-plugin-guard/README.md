@@ -137,4 +137,4 @@ Final response:
 [Configuration]: ../../docs/reference/core/configuration.md#modelsname
 [Lifecycle Events]: ../../docs/reference/extensions/hooks.md#lifecycle-events
 [Official Plugins]: ../../docs/reference/plugins/index.md
-[Plugin Methods]: ../../docs/reference/extensions/plugin-methods.md#hookinvoke
+[Plugin Methods]: ../../docs/reference/plugins/methods.md#hookinvoke

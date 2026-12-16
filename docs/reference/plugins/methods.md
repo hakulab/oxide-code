@@ -2,7 +2,7 @@
 title: Plugin Methods
 description: Host-to-plugin capability request and response JSON-RPC 2.0 schemas.
 sidebar:
-  order: 2
+  order: 3
 ---
 
 This page documents the host-to-plugin capability requests dispatched after `initialize`. See [Plugin Protocol] for transport framing, `[[plugins]]` configuration, `initialize` / `shutdown` lifecycle, and `$/cancelRequest`, and [Plugin Callbacks] for plugin-to-host `host/*` callbacks.
@@ -447,9 +447,9 @@ Response:
 ```
 
 [Compaction]: ../core/compaction.md
-[Hooks]: hooks.md#stdin-payload
-[Plugin Callbacks]: plugin-callbacks.md
-[Plugin Protocol]: plugin-protocol.md
-[plugin-ui-render-context]: plugin-ui.md#shared-rendercontext
-[plugin-ui-tooldisplay]: plugin-ui.md#tooldisplay-semantic-presentation-blocks
-[plugin-ui-views]: plugin-ui.md#fullscreen-plugin-view-shell
+[Hooks]: ../extensions/hooks.md#stdin-payload
+[Plugin Callbacks]: callbacks.md
+[Plugin Protocol]: protocol.md
+[plugin-ui-render-context]: ui.md#shared-rendercontext
+[plugin-ui-tooldisplay]: ui.md#tooldisplay-semantic-presentation-blocks
+[plugin-ui-views]: ui.md#fullscreen-plugin-view-shell

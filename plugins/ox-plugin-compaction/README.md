@@ -59,5 +59,5 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 
 [Compaction]: ../../docs/reference/core/compaction.md
 [Official Plugins]: ../../docs/reference/plugins/index.md
-[Plugin Methods]: ../../docs/reference/extensions/plugin-methods.md#compactioncompact
+[Plugin Methods]: ../../docs/reference/plugins/methods.md#compactioncompact
 [Template Placeholders]: ../../docs/reference/core/system-prompt.md#template-placeholders

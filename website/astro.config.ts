@@ -79,8 +79,8 @@ export default defineConfig({
           items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/extensions` } }],
         },
         {
-          label: 'Official Plugins',
-          slug: 'reference/plugins',
+          label: 'Plugins',
+          items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/plugins` } }],
         },
         {
           label: 'Architecture',

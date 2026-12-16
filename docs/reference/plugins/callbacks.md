@@ -2,7 +2,7 @@
 title: Plugin Callbacks
 description: Plugin-to-host JSON-RPC 2.0 callback schemas (host/*) for logging, permissions, tools, completions, hints, and agent messaging.
 sidebar:
-  order: 3
+  order: 4
 ---
 
 Plugins can send standardized `host/*` JSON-RPC requests or notifications back to the host while handling an in-flight request. See [Plugin Protocol] for concurrency, error codes, and transport rules, and [Plugin Methods] for host-to-plugin capability requests.
@@ -328,5 +328,5 @@ Notification:
 ```
 
 [Permissions]: ../core/permissions.md
-[Plugin Methods]: plugin-methods.md
-[Plugin Protocol]: plugin-protocol.md#plugin-to-host-callbacks
+[Plugin Methods]: methods.md
+[Plugin Protocol]: protocol.md#plugin-to-host-callbacks

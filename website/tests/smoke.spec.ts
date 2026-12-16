@@ -69,8 +69,9 @@ test.describe('oxide-code docs smoke tests', () => {
       '/guides/getting-started/',
       '/reference/core/cli/',
       '/reference/tui/tui/',
-      '/reference/extensions/plugin-protocol/',
+      '/reference/extensions/hooks/',
       '/reference/plugins/',
+      '/reference/plugins/protocol/',
       '/architecture/overview/',
     ]) {
       await expect(page.locator(`nav[aria-label="Main"] a[href="${href}"]`)).toBeVisible();

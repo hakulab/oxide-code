@@ -109,8 +109,8 @@ Codex plugins are declarative bundles without a general out-of-process RPC proto
 [migrate-skill]: index.md#migrate-with-an-agent-skill
 [Models]: ../../reference/core/models.md
 [Performance]: ../../reference/core/performance.md
-[Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
-[Plugin UI]: ../../reference/extensions/plugin-ui.md
+[Plugin Protocol]: ../../reference/plugins/protocol.md
+[Plugin UI]: ../../reference/plugins/ui.md
 [Sessions]: ../../reference/core/sessions.md
 [Skills]: ../../reference/extensions/skills.md
 [Statusline Plugin]: ../../../plugins/ox-plugin-statusline/README.md

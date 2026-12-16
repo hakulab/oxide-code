@@ -87,8 +87,8 @@ If the first or second answer is yes, keep it outside `ox-core`.
 [Issue 1474]: https://github.com/hakulab/oxide-code/issues/1474
 [Official Plugins]: ../reference/plugins/index.md
 [ox-plugin-memory]: https://github.com/hakulab/agent-memory
-[Plugin Protocol]: ../reference/extensions/plugin-protocol.md
-[Plugin UI]: ../reference/extensions/plugin-ui.md
+[Plugin Protocol]: ../reference/plugins/protocol.md
+[Plugin UI]: ../reference/plugins/ui.md
 [Sessions]: ../reference/core/sessions.md
 [Skills]: ../reference/extensions/skills.md
 [Subagents]: ../reference/extensions/subagents.md

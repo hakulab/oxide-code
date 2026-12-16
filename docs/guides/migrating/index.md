@@ -83,8 +83,8 @@ Each skill scans local configs and session stores, presents a concise migration 
 [OpenCode]: https://github.com/anomalyco/opencode
 [Performance]: ../../reference/core/performance.md
 [Pi]: https://github.com/earendil-works/pi
-[Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
-[Plugin UI]: ../../reference/extensions/plugin-ui.md
+[Plugin Protocol]: ../../reference/plugins/protocol.md
+[Plugin UI]: ../../reference/plugins/ui.md
 [Project Trust]: ../../reference/core/trust.md
 [Sessions]: ../../reference/core/sessions.md
 [Skills]: ../../reference/extensions/skills.md

@@ -52,4 +52,4 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 - **`shutdown`**: Cancels and drains all remaining in-flight RPCs and live background bash tasks, replies `{}`, and exits cleanly (stdin EOF also cancels and drains in-flight and background tasks before exit).
 
 [Official Plugins]: ../../docs/reference/plugins/index.md
-[Plugin Protocol]: ../../docs/reference/extensions/plugin-protocol.md
+[Plugin Protocol]: ../../docs/reference/plugins/protocol.md

@@ -274,7 +274,7 @@ Optional table mapping kebab-case TUI action names to one or more key chord or k
 [Models]: models.md
 [models-section]: #modelsname
 [Official Plugins]: ../plugins/index.md
-[Plugin Protocol]: ../extensions/plugin-protocol.md#configuration
+[Plugin Protocol]: ../plugins/protocol.md#configuration
 [Project Trust]: trust.md
 [Provider Flags]: cli.md#provider-flags
 [reasoning effort]: models.md#reasoning-effort-clamping
