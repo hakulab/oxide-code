@@ -4,6 +4,41 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-alpha.6] - 2026-12-16
+
+### Highlights
+
+- Unified `SessionMode` switching (`Auto`, `Plan`, `Manual`, and `YOLO`) arrives via `/mode` and `Shift+Tab`, paired with a safe `Manual` default when no permission classifier is active and an opt-in `[auto_classifier]` preset in `ox-plugin-guard`.
+- Interactive TUI workflows expand with runtime session-only `/model`, `/effort`, and live-preview `/theme` switchers, a right-hand `/diff` Git sidebar (`Ctrl+X Ctrl+D`), an in-TUI `/doctor` overlay, and single-plugin or single-MCP-server restart in `/plugin`.
+- `NoticeBar` moves above the composer with `ActivityIndicator` co-location and sequential toast playback, while `BackgroundTaskStrip` switches to a vertical one-task-per-row layout backed by `StatusLineInput.active_tasks`.
+- `ox acp` now persists sessions in the shared SQLite `SessionStore` and implements `session/load` with history replay, interoperating directly with `ox chat` (`/resume`), `ox sessions`, and `ox run`.
+
+### Breaking changes
+
+- _(permissions)_ Default sessions to `Manual` mode when no active permission classifier (`capabilities.permission_classifier`) or `PermissionRequest` hook is registered, hiding `Auto` from `/mode` and `Shift+Tab` until a classifier is active and degrading unanswered mutating approvals in `Auto` mode to `Ask` ([#1650](https://github.com/hakulab/oxide-code/pull/1650))
+- _(protocol)_ Rename `StatusLineInput.active_subagents` to `active_tasks` across `ox-protocol`, the v1 wire schema, `ox-tui`, and `ox-plugin-statusline` to reflect unified background tasks ([#1633](https://github.com/hakulab/oxide-code/pull/1633))
+
+### Added
+
+- _(core,tui)_ Add unified `SessionMode` switching (`Auto`, `Plan`, `Manual`, and `YOLO`) via `/mode` and `Shift+Tab` with read-only `Plan` enforcement, human-only `exit_plan_mode` confirmation, a high-contrast `YOLO` warning badge, and an opt-in `[auto_classifier]` preset in `ox-plugin-guard` supporting three-way `PermissionRequest` verdicts (`allow` / `deny` / `ask`), `session_modes` / `mutating_only` filters, `on_error = "ask"`, and live mode reconciliation on plugin load and single-plugin reload ([#1620](https://github.com/hakulab/oxide-code/pull/1620), [#1650](https://github.com/hakulab/oxide-code/pull/1650), [#1652](https://github.com/hakulab/oxide-code/pull/1652))
+- _(acp)_ Persist `ox acp` sessions in the shared SQLite `SessionStore` (`sessions.db`, respecting `--no-session` and `--session-db`), implement `session/load` with history replay, auto-title sessions from the first text prompt, and defer prompt persistence on pre-output turn errors ([#1643](https://github.com/hakulab/oxide-code/pull/1643), [#1645](https://github.com/hakulab/oxide-code/pull/1645))
+- _(tui)_ Add runtime session-only `/model` (`Alt+M`), `/effort` (`Alt+T`), and live-preview `/theme` switchers backed by `Overlay::Select`, with cross-provider wire rebuilding, automatic reasoning-effort clamping, and unified `config.toml` persistence hints in `NoticeBar` ([#1619](https://github.com/hakulab/oxide-code/pull/1619), [#1634](https://github.com/hakulab/oxide-code/pull/1634), [#1646](https://github.com/hakulab/oxide-code/pull/1646))
+- _(tui)_ Add a right-hand `/diff` Git sidebar (`Ctrl+X Ctrl+D`, `[tui.layout].diff_pane`) sharing the `SidePane` split and narrow-terminal fullscreen layout with working-tree and `Branch vs main` (`Tab`) views, async post-tool refresh, and contrast-matched selected stats ([#1621](https://github.com/hakulab/oxide-code/pull/1621), [#1636](https://github.com/hakulab/oxide-code/pull/1636), [#1646](https://github.com/hakulab/oxide-code/pull/1646))
+- _(tui,extensions)_ Add a shared `InspectorOverlay` powering `/plugin` and the new in-TUI `/doctor` diagnostics overlay (expandable details, `R` rerun, `c` clipboard copy), alongside single-plugin reload and the optional `service/restart` protocol capability implemented by `ox-plugin-mcp` to reconnect individual MCP servers without disturbing siblings ([#1625](https://github.com/hakulab/oxide-code/pull/1625), [#1634](https://github.com/hakulab/oxide-code/pull/1634))
+
+### Changed
+
+- _(tui)_ Replace the horizontal `BackgroundTaskStrip` with a vertical one-task-per-row list (`[tui.tasks].max_visible`, default `5`) with `↑/↓` navigation and overflow indicators, and move `NoticeBar` above the composer co-located with `ActivityIndicator` using a sequential toast queue with preemption and click actions ([#1618](https://github.com/hakulab/oxide-code/pull/1618), [#1633](https://github.com/hakulab/oxide-code/pull/1633))
+
+### Fixed
+
+- _(plugins)_ Align `ox-plugin-mcp` slash command invocation with `ox-protocol` DTOs (`key=value`, quoted, and positional argument parsing), release its bridge lock during upstream I/O, validate all `HookInput` fields and unknown config keys in `ox-plugin-guard` while parsing the last valid verdict block, preserve `stderr` and spill-log footers in `bash_output`, bound per-line `read` memory and report out-of-range offsets, validate `stats.db` schema versions in `ox-plugin-stats`, and coalesce concurrent `ox-plugin-statusline` command refreshes ([#1647](https://github.com/hakulab/oxide-code/pull/1647))
+- _(core)_ Preserve `send_message` for persistent teammates under `read_only` and `Plan` mode, avoid duplicating pinned skills during auto-compaction without a prompt refresher, cap plugin `stderr` line reads at 64 KiB, reject `auto_compact_pct > 100` in TOML config, protect `ox-jsonrpc` cancellation tokens against duplicate in-flight request IDs, and return `-32600` (`INVALID_REQUEST`, preserving `id`) for valid non-request JSON in `ox-jsonrpc` and `ox-acp` ([#1648](https://github.com/hakulab/oxide-code/pull/1648), [#1652](https://github.com/hakulab/oxide-code/pull/1652))
+- _(cli)_ Honor `[[plugins]]` `stats` `config.db_path` and `env.OX_STATS_DB` precedence in `ox doctor`, handle `SIGINT` / `SIGTERM` cancellation cleanly in `ox run`, and remove empty childless sessions created by failed or interrupted runs ([#1632](https://github.com/hakulab/oxide-code/pull/1632), [#1645](https://github.com/hakulab/oxide-code/pull/1645))
+- _(tui)_ Clamp viewport scroll offsets across `/diff`, plugin views, and `/resume` previews so upward scrolling never stalls after terminal resize or shorter content refreshes ([#1646](https://github.com/hakulab/oxide-code/pull/1646))
+
+[0.2.0-alpha.6]: https://github.com/hakulab/oxide-code/compare/v0.2.0-alpha.5...v0.2.0-alpha.6
+
 ## [0.2.0-alpha.5] - 2026-12-15
 
 ### Highlights
