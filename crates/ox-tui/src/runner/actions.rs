@@ -13,7 +13,7 @@ use ox_core::client::ReasoningEffort;
 use ox_core::compaction::CompactionError;
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
-use ox_core::plugin::PluginCommandOutputMode;
+use ox_core::plugin::{PluginCommandOutputMode, PluginError, RPC_METHOD_NOT_FOUND};
 use ox_core::session::{ForkPoint, RewindTarget, SessionError};
 use ox_core::subagent::{ConfigModelResolver, ModelResolver as _};
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
@@ -24,7 +24,8 @@ use super::{
     ActiveBtw, ActivePluginLoad, ActiveSideTurn, ActiveTurn, ClipboardPasteOutcome, CompactResult,
     DiffRefreshOutcome, EditorOutcome, LoopContext, LoopControl, ModelSwitchOutcome,
     PluginCommandOutcome, PluginLoadOutcome, PluginReloadOutcome, PreparedPluginPayload,
-    RunnerHost, ShellCommandOutcome, cancel_all_active, prune_injected_peer_mail,
+    RunnerHost, ServiceRestartOutcome, ServiceRestartTaskOutcome, ShellCommandOutcome,
+    SinglePluginPayload, SinglePluginTaskOutcome, cancel_all_active, prune_injected_peer_mail,
     reload_plugins_in_place,
 };
 use crate::app::{
@@ -148,6 +149,10 @@ where
             *ctx.terminal_size,
         ),
         AppAction::ReloadPlugins => handle_reload_plugins(ctx),
+        AppAction::ReloadPlugin(name) => handle_reload_plugin(ctx, name),
+        AppAction::RestartPluginService { plugin, service } => {
+            handle_restart_plugin_service(ctx, plugin, service);
+        }
         AppAction::SwitchModel(target) => handle_switch_model(ctx, &target),
         AppAction::SetReasoningEffort(requested) => handle_set_reasoning_effort(ctx, requested),
         AppAction::SetSessionMode(mode) => ctx.host.set_session_mode(mode),
@@ -1061,6 +1066,37 @@ where
     );
 }
 
+fn handle_reload_plugin<B, H>(ctx: &mut LoopContext<'_, B, H>, name: String)
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    spawn_single_plugin_reload(
+        ctx.app,
+        ctx.host,
+        &ctx.background_tx.plugin_reload_one,
+        name,
+    );
+}
+
+fn handle_restart_plugin_service<B, H>(
+    ctx: &mut LoopContext<'_, B, H>,
+    plugin: String,
+    service: String,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    spawn_service_restart(
+        ctx.app,
+        ctx.host,
+        &ctx.background_tx.service_restart,
+        &ctx.background_tx.plugin_reload_one,
+        plugin,
+        service,
+    );
+}
+
 pub(super) fn spawn_plugin_load<B, H>(
     app: &mut App,
     host: &H,
@@ -1080,6 +1116,10 @@ where
             };
             app.push_system_message(msg);
         }
+        return false;
+    }
+    if kind == PluginLoadKind::Reload && app.has_active_single_restarts() {
+        app.push_system_message("A plugin or service restart is already in progress.");
         return false;
     }
 
@@ -1342,4 +1382,162 @@ fn handle_interrupt_turn(app: &mut App, active_turn: &mut ActiveTurn) {
     prune_injected_peer_mail(app, active_turn);
     active_turn.cancel_and_clear();
     app.clear_restarting_plugins();
+}
+
+pub(super) fn spawn_single_plugin_reload<B, H>(
+    app: &mut App,
+    host: &H,
+    tx: &mpsc::UnboundedSender<SinglePluginTaskOutcome>,
+    target: String,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    if app.is_loading_plugins() {
+        app.push_system_message("Plugins are currently loading.");
+        return;
+    }
+    if app.is_reloading_plugin(&target) {
+        return;
+    }
+
+    let reloader = host.plugin_reloader();
+    let existing = app.plugin_by_name(&target);
+    if reloader.is_none() && existing.is_none() {
+        app.push_system_message(format!("Plugin `{target}` is not available to restart."));
+        return;
+    }
+
+    app.begin_single_plugin_reload(target.clone());
+    let tx = tx.clone();
+    if let Some(reloader) = reloader {
+        tokio::spawn(async move {
+            let prepared = reloader.prepare_one(&target).await;
+            _ = tx.send(SinglePluginTaskOutcome {
+                target,
+                payload: SinglePluginPayload::Prepared(prepared),
+            });
+        });
+    } else if let Some(client) = existing {
+        tokio::spawn(async move {
+            let result = client
+                .reload()
+                .await
+                .map(|()| client)
+                .map_err(|err| err.to_string());
+            _ = tx.send(SinglePluginTaskOutcome {
+                target,
+                payload: SinglePluginPayload::InPlace(result),
+            });
+        });
+    }
+}
+
+pub(super) fn apply_single_plugin_task_outcome<B, H>(
+    outcome: SinglePluginTaskOutcome,
+    app: &mut App,
+    host: &mut H,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    match outcome.payload {
+        SinglePluginPayload::Prepared(Ok(prepared)) => {
+            let res = host.apply_prepared_single_plugin(&outcome.target, prepared);
+            app.apply_single_plugin_reload(&outcome.target, res.client, res.error.as_deref());
+            host.sync_context_metadata(app);
+        }
+
+        SinglePluginPayload::Prepared(Err(err)) => {
+            let msg = format!("{err:#}");
+            app.apply_single_plugin_reload(&outcome.target, None, Some(&msg));
+        }
+
+        SinglePluginPayload::InPlace(Ok(client)) => {
+            app.apply_single_plugin_reload(&outcome.target, Some(client), None);
+            host.sync_context_metadata(app);
+        }
+
+        SinglePluginPayload::InPlace(Err(err)) => {
+            app.apply_single_plugin_reload(&outcome.target, None, Some(&err));
+        }
+    }
+}
+
+pub(super) fn spawn_service_restart<B, H>(
+    app: &mut App,
+    host: &H,
+    service_tx: &mpsc::UnboundedSender<ServiceRestartTaskOutcome>,
+    plugin_tx: &mpsc::UnboundedSender<SinglePluginTaskOutcome>,
+    plugin: String,
+    service: String,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    if app.is_loading_plugins() {
+        app.push_system_message("Plugins are currently loading.");
+        return;
+    }
+    if app.is_reloading_plugin(&plugin) || app.is_restarting_service(&plugin, &service) {
+        return;
+    }
+
+    let Some(client) = app.plugin_by_name(&plugin) else {
+        spawn_single_plugin_reload(app, host, plugin_tx, plugin);
+        return;
+    };
+    if !client.negotiated_protocol().capabilities.service_restart {
+        spawn_single_plugin_reload(app, host, plugin_tx, plugin);
+        return;
+    }
+
+    app.begin_service_restart(plugin.clone(), service.clone());
+    let service_tx = service_tx.clone();
+    tokio::spawn(async move {
+        let outcome = match client.restart_service(&service).await {
+            Ok(_) => ServiceRestartOutcome::Completed(Ok(())),
+            Err(PluginError::Rpc {
+                code: RPC_METHOD_NOT_FOUND,
+                ..
+            }) => ServiceRestartOutcome::FallbackToPluginReload,
+            Err(err) => ServiceRestartOutcome::Completed(Err(err.to_string())),
+        };
+        _ = service_tx.send(ServiceRestartTaskOutcome {
+            plugin,
+            service,
+            outcome,
+        });
+    });
+}
+
+pub(super) fn apply_service_restart_outcome<B, H>(
+    outcome: ServiceRestartTaskOutcome,
+    app: &mut App,
+    host: &mut H,
+    plugin_tx: &mpsc::UnboundedSender<SinglePluginTaskOutcome>,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    match outcome.outcome {
+        ServiceRestartOutcome::FallbackToPluginReload => {
+            app.finish_service_restart(&outcome.plugin, &outcome.service);
+            spawn_single_plugin_reload(app, host, plugin_tx, outcome.plugin);
+        }
+
+        ServiceRestartOutcome::Completed(Ok(())) => {
+            host.apply_service_restart(&outcome.plugin);
+            app.refresh_plugin_after_service_restart(&outcome.plugin, &outcome.service);
+            host.sync_context_metadata(app);
+        }
+
+        ServiceRestartOutcome::Completed(Err(err)) => {
+            app.finish_service_restart(&outcome.plugin, &outcome.service);
+            app.push_system_message(format!(
+                "Failed to restart service `{}` on plugin `{}`: {err}",
+                outcome.service, outcome.plugin
+            ));
+        }
+    }
 }

@@ -1,5 +1,6 @@
 //! Interactive TUI chat and ACP stdio server entrypoints.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -12,14 +13,15 @@ use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::plugin::{
     PluginClient, PluginConfig, PluginHint, PluginLifecycleEvent, PluginTaskEvent,
 };
+use ox_core::prompt::PromptSection;
 use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::trust::TrustDecision;
 use ox_tui::{
     App, HintStore, Keymap, ModePolicySummary, PluginReloadOutcome, PluginReloader,
-    PreparedPlugins, StatusLineConfig, Theme, TuiConfig, load_builtin_tui_preset,
-    load_tui_preset_file, parse_keybindings_table, resolve_tui_config,
+    PreparedPlugins, SinglePluginReloadOutcome, StatusLineConfig, Theme, TuiConfig,
+    load_builtin_tui_preset, load_tui_preset_file, parse_keybindings_table, resolve_tui_config,
 };
 
 use crate::runtime::{
@@ -28,7 +30,7 @@ use crate::runtime::{
 };
 use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
 use crate::workspace::{
-    AssembleAgentInputs, BuildAgentInputs, PluginApplyInputs, PluginChannels,
+    AssembleAgentInputs, BuildAgentInputs, PluginApplyInputs, PluginChannels, PreparedSinglePlugin,
     PreparedWorkspacePlugins, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins,
     WorkspaceRuntime, build_tool_registry, collect_plugin_prompt_sections, discover_skills,
     resolve_workspace_trust, shutdown_plugins, start_peer_session_handle,
@@ -266,18 +268,18 @@ async fn build_chat_agent(
         }
     };
     let app = finalize_chat_app(app, &mailbox, &ws, session_title)
-        .with_plugin_reloader(Arc::new(WorkspacePluginReloader {
-            ws: Arc::new(ws),
-            host_callback: assembled.host_callback,
+        .with_plugin_reloader(Arc::new(WorkspacePluginReloader::new(
+            Arc::new(ws),
+            assembled.host_callback,
             skills,
             explicit_system,
-            permission_handler: Some(permission_handler),
-            mailbox: Some(mailbox),
+            Some(permission_handler),
+            Some(mailbox),
             session_store,
-            team: assembled.team,
-            lifecycle_tx: Some(lifecycle_tx),
-            active_plugins: Arc::clone(&active_plugins),
-        }))
+            assembled.team,
+            Some(lifecycle_tx),
+            Arc::clone(&active_plugins),
+        )))
         .with_startup_plugin_load(has_plugins);
     Ok((agent, app, active_plugins))
 }
@@ -582,6 +584,71 @@ struct WorkspacePluginReloader {
     team: Option<Arc<TeamHandle>>,
     lifecycle_tx: Option<tokio::sync::mpsc::UnboundedSender<PluginLifecycleEvent>>,
     active_plugins: ActivePlugins,
+    manifest_to_config: Mutex<BTreeMap<String, String>>,
+    plugin_prompt_sections: Mutex<BTreeMap<String, Vec<PromptSection>>>,
+}
+
+impl WorkspacePluginReloader {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "collects all workspace handles needed to rebuild agent runtime on plugin reload"
+    )]
+    fn new(
+        ws: Arc<WorkspaceRuntime>,
+        host_callback: Arc<WorkspaceHostCallback>,
+        skills: Arc<SkillRegistry>,
+        explicit_system: Option<String>,
+        permission_handler: Option<Arc<dyn PermissionHandler>>,
+        mailbox: Option<Arc<AgentMailbox>>,
+        session_store: Option<Arc<Mutex<SessionStore>>>,
+        team: Option<Arc<TeamHandle>>,
+        lifecycle_tx: Option<tokio::sync::mpsc::UnboundedSender<PluginLifecycleEvent>>,
+        active_plugins: ActivePlugins,
+    ) -> Self {
+        Self {
+            ws,
+            host_callback,
+            skills,
+            explicit_system,
+            permission_handler,
+            mailbox,
+            session_store,
+            team,
+            lifecycle_tx,
+            active_plugins,
+            manifest_to_config: Mutex::new(BTreeMap::new()),
+            plugin_prompt_sections: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn apply_inputs(&self) -> PluginApplyInputs<'_> {
+        PluginApplyInputs {
+            host_callback: &self.host_callback,
+            skills: &self.skills,
+            explicit_system: self.explicit_system.as_deref(),
+            permission_handler: self.permission_handler.clone(),
+            mailbox: self.mailbox.clone(),
+            session_store: self.session_store.clone(),
+            team: self.team.clone(),
+        }
+    }
+
+    fn collect_cached_prompt_sections(&self, clients: &[Arc<PluginClient>]) -> Vec<PromptSection> {
+        let sections = self
+            .plugin_prompt_sections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clients
+            .iter()
+            .flat_map(|client| {
+                sections
+                    .get(&client.manifest().name)
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+            })
+            .collect()
+    }
 }
 
 #[async_trait]
@@ -618,19 +685,26 @@ impl PluginReloader for WorkspacePluginReloader {
                 shutdown_plugins(&old_plugins).await;
             });
         }
-        let (plugins, failed) = self.ws.apply_prepared_plugins(
-            agent,
-            prepared,
-            PluginApplyInputs {
-                host_callback: &self.host_callback,
-                skills: &self.skills,
-                explicit_system: self.explicit_system.as_deref(),
-                permission_handler: self.permission_handler.clone(),
-                mailbox: self.mailbox.clone(),
-                session_store: self.session_store.clone(),
-                team: self.team.clone(),
-            },
-        );
+        {
+            let mut map = self
+                .manifest_to_config
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.clear();
+            for (manifest_name, config_name) in &prepared.config_names {
+                map.insert(manifest_name.clone(), config_name.clone());
+            }
+        }
+        {
+            let mut sections = self
+                .plugin_prompt_sections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sections.clone_from(&prepared.plugin_prompt_sections);
+        }
+        let (plugins, failed) =
+            self.ws
+                .apply_prepared_plugins(agent, prepared, self.apply_inputs());
         {
             let mut guard = self
                 .active_plugins
@@ -643,6 +717,162 @@ impl PluginReloader for WorkspacePluginReloader {
             failed,
             guard_rules: Some(collect_guard_rule_summaries(&self.ws)),
         }
+    }
+
+    async fn prepare_one(&self, name: &str) -> Result<PreparedPlugins> {
+        let config_override = {
+            self.manifest_to_config
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(name)
+                .cloned()
+        };
+        let prepared = self
+            .ws
+            .prepare_single_plugin(
+                name,
+                config_override.as_deref(),
+                Arc::clone(&self.host_callback),
+                self.lifecycle_tx.as_ref(),
+            )
+            .await?;
+        Ok(PreparedPlugins::new(prepared))
+    }
+
+    fn apply_one(
+        &self,
+        agent: &mut Agent,
+        name: &str,
+        prepared: PreparedPlugins,
+    ) -> SinglePluginReloadOutcome {
+        let Ok(prepared) = prepared.downcast::<PreparedSinglePlugin>() else {
+            return SinglePluginReloadOutcome {
+                client: None,
+                error: Some("internal error: mismatched prepared single plugin payload".to_owned()),
+            };
+        };
+
+        self.host_callback
+            .fail_plugin_tasks(name, "plugin reloaded");
+
+        match prepared.client {
+            Ok(new_client) => {
+                let new_name = new_client.manifest().name.clone();
+                if new_name != name {
+                    self.host_callback
+                        .fail_plugin_tasks(&new_name, "plugin reloaded");
+                }
+                {
+                    let mut map = self
+                        .manifest_to_config
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    map.insert(new_name.clone(), prepared.config_name);
+                }
+                {
+                    let mut sections = self
+                        .plugin_prompt_sections
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    _ = sections.remove(name);
+                    sections.insert(new_name.clone(), prepared.prompt_sections);
+                }
+                let (old_client, clients) = {
+                    let mut guard = self
+                        .active_plugins
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut replaced = None;
+                    if let Some(slot) = guard.iter_mut().find(|existing| {
+                        let existing_name = existing.manifest().name.clone();
+                        existing_name == name || existing_name == new_name
+                    }) {
+                        replaced = Some(std::mem::replace(slot, Arc::clone(&new_client)));
+                    } else {
+                        guard.push(Arc::clone(&new_client));
+                    }
+                    (replaced, guard.clone())
+                };
+                if let Some(old) = old_client {
+                    tokio::spawn(async move {
+                        _ = old.shutdown().await;
+                    });
+                }
+                let prompt_sections = self.collect_cached_prompt_sections(&clients);
+                self.ws.rebuild_agent_plugins(
+                    agent,
+                    &clients,
+                    prompt_sections,
+                    self.apply_inputs(),
+                );
+                SinglePluginReloadOutcome {
+                    client: Some(new_client),
+                    error: None,
+                }
+            }
+
+            Err(err) => {
+                {
+                    let mut sections = self
+                        .plugin_prompt_sections
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    _ = sections.remove(name);
+                }
+                let (removed, clients) = {
+                    let mut guard = self
+                        .active_plugins
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let removed = guard
+                        .iter()
+                        .position(|existing| existing.manifest().name == name)
+                        .map(|idx| guard.remove(idx));
+                    (removed, guard.clone())
+                };
+                if let Some(old) = removed {
+                    tokio::spawn(async move {
+                        _ = old.shutdown().await;
+                    });
+                }
+                let prompt_sections = self.collect_cached_prompt_sections(&clients);
+                self.ws.rebuild_agent_plugins(
+                    agent,
+                    &clients,
+                    prompt_sections,
+                    self.apply_inputs(),
+                );
+                SinglePluginReloadOutcome {
+                    client: None,
+                    error: Some(err),
+                }
+            }
+        }
+    }
+
+    fn apply_service_restart(&self, agent: &mut Agent, plugin_name: &str) {
+        let clients = {
+            self.active_plugins
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        };
+        if let Some(client) = clients
+            .iter()
+            .find(|client| client.manifest().name == plugin_name)
+        {
+            let mut sections = self
+                .plugin_prompt_sections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sections.insert(
+                plugin_name.to_owned(),
+                client.manifest().prompt_sections.clone(),
+            );
+        }
+        let prompt_sections = self.collect_cached_prompt_sections(&clients);
+        self.ws
+            .rebuild_agent_plugins(agent, &clients, prompt_sections, self.apply_inputs());
     }
 }
 
@@ -1488,6 +1718,81 @@ mod tests {
         assert_eq!(latest.len(), 1);
         assert_eq!(latest[0].manifest().name, "chat-plugin");
         shutdown_plugins(&latest).await;
+    }
+
+    #[tokio::test]
+    async fn workspace_plugin_reloader_prepare_one_and_apply_one_replaces_only_target_plugin() {
+        let dir = TempDir::new().expect("temp dir");
+        let prompt_a = dir.path().join("prompt-a");
+        let shutdown_a = dir.path().join("shutdown-a");
+        let prompt_b = dir.path().join("prompt-b");
+        let shutdown_b = dir.path().join("shutdown-b");
+        let script_path = mock_plugin_script();
+        let script_display = script_path.display();
+        let cfg_file = NamedTempFile::new().expect("create temp config");
+        let cfg_toml = formatdoc! {r#"
+            default_model = "fast"
+
+            [providers.google]
+            wire = "google"
+            api_key = "test-key"
+
+            [models.fast]
+            provider = "google"
+            model = "{TEST_MODEL}"
+
+            [[plugins]]
+            name = "plugin-a"
+            command = ["sh", "{script_display}", "chat_prompt_shutdown", "{pa}", "{sa}"]
+            timeout_ms = 5000
+
+            [[plugins]]
+            name = "plugin-b"
+            command = ["sh", "{script_display}", "chat_prompt_shutdown", "{pb}", "{sb}"]
+            timeout_ms = 5000
+
+            {DISABLE_OFFICIAL_PLUGINS_TOML}"#,
+            pa = prompt_a.display(),
+            sa = shutdown_a.display(),
+            pb = prompt_b.display(),
+            sb = shutdown_b.display(),
+        };
+        tokio::fs::write(cfg_file.path(), cfg_toml)
+            .await
+            .expect("write config");
+
+        let chat = ChatArgs {
+            workspace: WorkspaceArgs {
+                cwd: Some(dir.path().to_path_buf()),
+                trust: true,
+                max_turns: None,
+                provider: ProviderArgs {
+                    config: Some(cfg_file.path().to_path_buf()),
+                    ..Default::default()
+                },
+            },
+            session: ephemeral_session_args(),
+        };
+        let (mut agent, mut app, active_plugins) = build_chat_agent(chat, None, false)
+            .await
+            .expect("build_chat_agent");
+        let reloader = app.take_plugin_reloader().expect("plugin reloader");
+
+        let prepared_all = reloader.prepare().await.expect("prepare all");
+        let initial = reloader.apply(&mut agent, prepared_all);
+        assert_eq!(initial.plugins.len(), 2);
+        assert_eq!(initial.failed, Vec::<(String, String)>::new());
+
+        let prepared_one = reloader.prepare_one("plugin-a").await.expect("prepare_one");
+        let single = reloader.apply_one(&mut agent, "plugin-a", prepared_one);
+        assert!(single.error.is_none());
+        assert!(single.client.is_some());
+
+        let latest = active_plugins.lock().expect("lock active plugins").clone();
+        assert_eq!(latest.len(), 2);
+        shutdown_plugins(&latest).await;
+        assert!(shutdown_a.exists());
+        assert!(shutdown_b.exists());
     }
 
     fn ephemeral_session_args() -> SessionArgs {

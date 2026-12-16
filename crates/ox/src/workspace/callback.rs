@@ -196,7 +196,7 @@ impl WorkspaceHostCallback {
             .clone()
     }
 
-    fn fail_plugin_tasks(&self, plugin_name: &str, reason: &str) {
+    pub(crate) fn fail_plugin_tasks(&self, plugin_name: &str, reason: &str) {
         let (orphaned, mailbox) = {
             let mut state = self.write_state();
             let keys: Vec<(String, String)> = state

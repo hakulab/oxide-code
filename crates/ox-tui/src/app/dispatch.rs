@@ -378,14 +378,60 @@ impl App {
             self.last_overlay_outcome = Some(OverlayOutcome::Copied(text.clone()));
             return Some(AppAction::CopyToClipboard(text));
         }
-        if outcome == OverlayOutcome::ReloadPlugins {
-            self.last_overlay_outcome = Some(OverlayOutcome::ReloadPlugins);
-            return self.guard_idle(
-                "Cannot reload plugins while the agent is busy.",
-                AppAction::ReloadPlugins,
-            );
+        if let OverlayOutcome::InspectorAction { action_id, item_id } = outcome {
+            self.last_overlay_outcome = Some(OverlayOutcome::InspectorAction {
+                action_id,
+                item_id: item_id.clone(),
+            });
+            return self.handle_inspector_action(action_id, item_id.as_deref());
         }
         self.complete_overlay(outcome, now)
+    }
+
+    fn handle_inspector_action(
+        &mut self,
+        action_id: &'static str,
+        item_id: Option<&str>,
+    ) -> Option<AppAction> {
+        match action_id {
+            "copy" => {
+                let Overlay::Inspector(state) = self.overlay()? else {
+                    return None;
+                };
+                state
+                    .format_selected_copy_text()
+                    .map(AppAction::CopyToClipboard)
+            }
+
+            "reload_all" => self.guard_idle(
+                "Cannot reload plugins while the agent is busy.",
+                AppAction::ReloadPlugins,
+            ),
+
+            "restart" => {
+                let id = item_id?;
+                if let Some(plugin) = id.strip_prefix("plugin:") {
+                    return self.guard_idle(
+                        "Cannot restart plugins while the agent is busy.",
+                        AppAction::ReloadPlugin(plugin.to_owned()),
+                    );
+                }
+                if let Some(rest) = id.strip_prefix("service:")
+                    && let Some((plugin, service)) = rest.split_once(':')
+                {
+                    return self.guard_idle(
+                        "Cannot restart plugin services while the agent is busy.",
+                        AppAction::RestartPluginService {
+                            plugin: plugin.to_owned(),
+                            service: service.to_owned(),
+                        },
+                    );
+                }
+                None
+            }
+
+            _ => None,
+        }
     }
 
     pub(super) fn complete_overlay(

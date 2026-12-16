@@ -42,7 +42,10 @@ pub use input::keymap::{
     CommandId, KeyBindingValue, KeyChord, KeyMatch, KeySequence, KeybindingsConfig, Keymap,
     KeymapError, parse_keybindings_table,
 };
-pub use input::overlay::{FilterableList, Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
+pub use input::overlay::{
+    FilterableList, InspectorAction, InspectorItem, InspectorItemId, InspectorState,
+    InspectorStatus, Overlay, OverlayOutcome, PaletteEntry, PaletteTarget,
+};
 pub use input::trigger::{
     ActiveTrigger, TriggerCandidate, TriggerContext, TriggerRouter, TriggerScope, TriggerSource,
     expand_inline_skills,
@@ -70,7 +73,9 @@ pub use render::statusline::{
     StatusLineOutput, ThemeInput, parse_ansi_lines, render_statusline, run_statusline_command,
 };
 pub use render::ui::render;
-pub use runner::{PluginReloadOutcome, PluginReloader, PreparedPlugins, run_tui};
+pub use runner::{
+    PluginReloadOutcome, PluginReloader, PreparedPlugins, SinglePluginReloadOutcome, run_tui,
+};
 pub use style::config::{
     Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TaskStripSegment,
     TuiChromeConfig, TuiConfig, TuiGlyphsConfig, TuiHintsConfig, TuiInputConfig, TuiLayoutConfig,

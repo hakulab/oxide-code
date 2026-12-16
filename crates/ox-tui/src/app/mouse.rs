@@ -378,7 +378,7 @@ impl App {
                         Overlay::Select { .. } | Overlay::Palette { .. } => {
                             active.overlay.move_selection(if up { -1 } else { 1 });
                         }
-                        Overlay::Info { .. } | Overlay::PluginStatus { .. } => {
+                        Overlay::Info { .. } | Overlay::Inspector(_) => {
                             let step = self.tui_config.input.mouse.scroll_lines;
                             active.overlay.scroll_info(step, up);
                         }
@@ -410,6 +410,10 @@ impl App {
                         Some(overlay @ (Overlay::Select { .. } | Overlay::Palette { .. })),
                         Some(HitTarget::OverlayListRow(idx)),
                     ) => overlay.select_filtered_row(idx),
+                    (Some(Overlay::Inspector(state)), Some(HitTarget::OverlayListRow(idx))) => {
+                        state.click_row(idx);
+                        return None;
+                    }
                     _ if inside_surface => return None,
                     _ => Some(OverlayOutcome::Dismissed),
                 };

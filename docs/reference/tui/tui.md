@@ -188,9 +188,16 @@ Interactive TUI sessions open immediately while configured plugins load in the b
 
 ## Inline Overlays
 
-Interactive confirmations, pickers, the command palette, and the `/plugin` status overlay render inline between the transcript and composer so the conversation stays visible.
+Interactive confirmations, pickers, the command palette, and the `/plugin` inspector overlay render inline between the transcript and composer so the conversation stays visible.
 
-Running bare `/plugin` (or clicking a plugin notice pill) opens a live scrollable panel showing active, restarting, and unavailable plugins, indented child services, and `statusline` health. Press `r` to reload in place without blocking.
+Running bare `/plugin` (or clicking a plugin notice pill) opens a live selectable inspector listing active, restarting, and unavailable plugins, indented child services, and `statusline` health:
+
+- `↑/↓` or `j` / `k`: move row selection
+- `Enter` / `Space` or `→` / `←`: expand or collapse full multi-line diagnostics
+- `r`: restart the selected plugin or sub-service in place
+- `R`: reload all plugins
+- `c`: copy the selected item's details
+- `Esc` / `q`: close the overlay
 
 ![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.webp)
 

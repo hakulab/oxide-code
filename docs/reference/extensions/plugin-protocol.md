@@ -97,7 +97,8 @@ Response:
       "cancellation": true,
       "dynamic_commands": true,
       "dynamic_prompt_sections": false,
-      "background_tasks": false
+      "background_tasks": false,
+      "service_restart": false
     },
     "tools": [
       {
@@ -183,7 +184,7 @@ During `initialize`, the host resolves a shared protocol version from the plugin
 2. Otherwise, if `supported_protocol_versions` is non-empty, the host selects the highest version present in both lists and rejects startup if the sets are disjoint.
 3. Otherwise, the manifest is treated as a legacy v1 plugin (`[1]`) and accepted whenever the host supports v1.
 
-On version mismatch, `ox-core` terminates the child process and returns `PluginError::IncompatibleProtocol`. Optional plugin capabilities (`capabilities.cancellation`, `capabilities.dynamic_commands`, `capabilities.dynamic_prompt_sections`, and `capabilities.background_tasks`) default to `false` when omitted.
+On version mismatch, `ox-core` terminates the child process and returns `PluginError::IncompatibleProtocol`. Optional plugin capabilities (`capabilities.cancellation`, `capabilities.dynamic_commands`, `capabilities.dynamic_prompt_sections`, `capabilities.background_tasks`, and `capabilities.service_restart`) default to `false` when omitted.
 
 ### `shutdown`
 
@@ -235,6 +236,7 @@ After `initialize`, the host dispatches capability requests according to the plu
 | [`attachment/convert`][attachment-convert] | Convert an unsupported attachment into wire-neutral blocks                                  |
 | [`compaction/compact`][compaction-compact] | Summarize older messages during automatic or manual compaction                              |
 | [`task/cancel`][task-cancel]               | Cancel an active plugin background task by plugin-local `task_id`                           |
+| [`service/restart`][service-restart]       | Restart a single named sub-service managed by the plugin without restarting siblings        |
 
 ## Plugin-to-Host Callbacks
 
@@ -323,6 +325,7 @@ The harness stubs `host/*` callbacks offline (no network or LLM calls) and check
 [Plugin Callbacks]: plugin-callbacks.md
 [Plugin Methods]: plugin-methods.md
 [prompt-sections]: plugin-methods.md#promptsections
+[service-restart]: plugin-methods.md#servicerestart
 [task-cancel]: plugin-methods.md#taskcancel
 [task-finished]: plugin-callbacks.md#taskfinished
 [task-output]: plugin-callbacks.md#taskoutput

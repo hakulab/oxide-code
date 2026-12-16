@@ -53,6 +53,9 @@ pub const METHOD_TASK_FINISHED: &str = "task/finished";
 /// Host request method sent to cancel an active background task.
 pub const METHOD_TASK_CANCEL: &str = "task/cancel";
 
+/// Host request method sent to restart a single named sub-service managed by a plugin.
+pub const METHOD_SERVICE_RESTART: &str = "service/restart";
+
 /// Wire-neutral reasoning effort level requested from a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -1182,6 +1185,9 @@ pub struct PluginCapabilities {
     /// Whether the plugin emits `task/*` notifications and handles `task/cancel` requests.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background_tasks: bool,
+    /// Whether the plugin implements `service/restart` for individual managed sub-services.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub service_restart: bool,
 }
 
 impl PluginCapabilities {
@@ -1191,6 +1197,7 @@ impl PluginCapabilities {
             && !self.dynamic_commands
             && !self.dynamic_prompt_sections
             && !self.background_tasks
+            && !self.service_restart
     }
 }
 
@@ -1221,6 +1228,26 @@ pub struct PluginServiceStatus {
     /// Optional failure or degradation detail.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// Parameters for the `service/restart` host request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ServiceRestartParams {
+    /// Stable service identifier matching [`PluginServiceStatus::name`].
+    pub name: String,
+}
+
+/// Result returned by a plugin in response to `service/restart`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ServiceRestartResult {
+    /// Updated status of the restarted service.
+    pub service: PluginServiceStatus,
+    /// Optional refreshed plugin manifest when restarting the service changed tools,
+    /// commands, prompt sections, or the full services list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<PluginManifest>,
 }
 
 /// Capabilities and metadata returned by a plugin in response to `initialize`.
@@ -1949,5 +1976,74 @@ mod tests {
                 cancel_result
             );
         }
+    }
+
+    #[test]
+    fn service_restart_capability_and_types_round_trip() {
+        let caps = PluginCapabilities {
+            service_restart: true,
+            ..PluginCapabilities::default()
+        };
+        assert!(!caps.is_empty());
+        let encoded_caps = serde_json::to_value(&caps).expect("serialize caps");
+        assert_eq!(encoded_caps, json!({ "service_restart": true }));
+        assert_eq!(
+            serde_json::from_value::<PluginCapabilities>(encoded_caps).expect("deserialize caps"),
+            caps
+        );
+
+        let params = ServiceRestartParams {
+            name: "github".into(),
+        };
+        let params_json = serde_json::to_value(&params).expect("serialize params");
+        assert_eq!(params_json, json!({ "name": "github" }));
+        assert_eq!(
+            serde_json::from_value::<ServiceRestartParams>(params_json)
+                .expect("deserialize params"),
+            params
+        );
+
+        let minimal = ServiceRestartResult {
+            service: PluginServiceStatus {
+                name: "github".into(),
+                state: PluginServiceState::Ready,
+                summary: Some("4 tools".into()),
+                error: None,
+            },
+            manifest: None,
+        };
+        let minimal_json = serde_json::to_value(&minimal).expect("serialize minimal result");
+        assert!(minimal_json.get("manifest").is_none());
+        assert_eq!(
+            serde_json::from_value::<ServiceRestartResult>(minimal_json)
+                .expect("deserialize minimal result"),
+            minimal
+        );
+
+        let with_manifest = ServiceRestartResult {
+            service: minimal.service.clone(),
+            manifest: Some(PluginManifest {
+                name: "demo".into(),
+                version: "0.1.0".into(),
+                protocol_version: Some(PROTOCOL_VERSION),
+                supported_protocol_versions: Vec::new(),
+                capabilities: caps,
+                tools: Vec::new(),
+                commands: Vec::new(),
+                hooks: Vec::new(),
+                prompt_sections: Vec::new(),
+                attachment_converters: Vec::new(),
+                hints: Vec::new(),
+                compaction: false,
+                services: vec![minimal.service],
+            }),
+        };
+        let full_json = serde_json::to_value(&with_manifest).expect("serialize full result");
+        assert!(full_json.get("manifest").is_some());
+        assert_eq!(
+            serde_json::from_value::<ServiceRestartResult>(full_json)
+                .expect("deserialize full result"),
+            with_manifest
+        );
     }
 }

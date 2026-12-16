@@ -57,8 +57,9 @@ use self::actions::{
 };
 use self::actions::{
     apply_clipboard_paste_outcome, apply_plugin_command_outcome, apply_plugin_load_outcome,
-    handle_app_action, rewind_agent_session, set_agent_reasoning_effort, spawn_diff_refresh,
-    spawn_plugin_load, start_mailbox_turn, switch_agent_model, switch_agent_session,
+    apply_service_restart_outcome, apply_single_plugin_task_outcome, handle_app_action,
+    rewind_agent_session, set_agent_reasoning_effort, spawn_diff_refresh, spawn_plugin_load,
+    start_mailbox_turn, switch_agent_model, switch_agent_session,
 };
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
@@ -135,6 +136,13 @@ pub struct PluginReloadOutcome {
     pub guard_rules: Option<Vec<String>>,
 }
 
+/// Result of reloading a single plugin in place.
+#[derive(Debug, Default)]
+pub struct SinglePluginReloadOutcome {
+    pub client: Option<Arc<PluginClient>>,
+    pub error: Option<String>,
+}
+
 /// Two-phase plugin reloader: `prepare` runs off the TUI event loop without borrowing [`Agent`],
 /// and `apply` swaps the prepared plugins onto [`Agent`] synchronously.
 #[async_trait]
@@ -142,6 +150,35 @@ pub trait PluginReloader: Send + Sync {
     async fn prepare(&self) -> Result<PreparedPlugins>;
 
     fn apply(&self, agent: &mut Agent, prepared: PreparedPlugins) -> PluginReloadOutcome;
+
+    /// Discovers, spawns, and queries a single plugin matching `name` off the TUI event loop.
+    async fn prepare_one(&self, _name: &str) -> Result<PreparedPlugins> {
+        self.prepare().await
+    }
+
+    /// Synchronously swaps a single prepared plugin onto `agent`.
+    fn apply_one(
+        &self,
+        agent: &mut Agent,
+        name: &str,
+        prepared: PreparedPlugins,
+    ) -> SinglePluginReloadOutcome {
+        let outcome = self.apply(agent, prepared);
+        let client = outcome
+            .plugins
+            .into_iter()
+            .find(|client| client.manifest().name == name);
+        let error = outcome
+            .failed
+            .into_iter()
+            .find(|(failed_name, _)| failed_name == name)
+            .map(|(_, err)| err);
+        SinglePluginReloadOutcome { client, error }
+    }
+
+    /// Rebuilds agent tools, hooks, attachments, and system prompt synchronously after a plugin
+    /// refreshed its cached manifest via `service/restart`.
+    fn apply_service_restart(&self, _agent: &mut Agent, _plugin_name: &str) {}
 }
 
 type CompactResult = std::result::Result<(Vec<Message>, CompactionOutcome), CompactionError>;
@@ -218,6 +255,16 @@ trait RunnerHost<B: Backend> {
     fn apply_prepared_plugins(&mut self, _prepared: PreparedPlugins) -> PluginReloadOutcome {
         PluginReloadOutcome::default()
     }
+
+    fn apply_prepared_single_plugin(
+        &mut self,
+        _name: &str,
+        _prepared: PreparedPlugins,
+    ) -> SinglePluginReloadOutcome {
+        SinglePluginReloadOutcome::default()
+    }
+
+    fn apply_service_restart(&mut self, _plugin_name: &str) {}
 
     fn sync_context_metadata(&self, _app: &mut App) {}
 
@@ -375,6 +422,23 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
             return reloader.apply(&mut self.agent, prepared);
         }
         PluginReloadOutcome::default()
+    }
+
+    fn apply_prepared_single_plugin(
+        &mut self,
+        name: &str,
+        prepared: PreparedPlugins,
+    ) -> SinglePluginReloadOutcome {
+        if let Some(reloader) = &self.plugin_reloader {
+            return reloader.apply_one(&mut self.agent, name, prepared);
+        }
+        SinglePluginReloadOutcome::default()
+    }
+
+    fn apply_service_restart(&mut self, plugin_name: &str) {
+        if let Some(reloader) = &self.plugin_reloader {
+            reloader.apply_service_restart(&mut self.agent, plugin_name);
+        }
     }
 
     fn sync_context_metadata(&self, app: &mut App) {
@@ -656,6 +720,27 @@ struct PluginLoadOutcome {
     payload: PreparedPluginPayload,
 }
 
+enum SinglePluginPayload {
+    Prepared(Result<PreparedPlugins>),
+    InPlace(std::result::Result<Arc<PluginClient>, String>),
+}
+
+struct SinglePluginTaskOutcome {
+    target: String,
+    payload: SinglePluginPayload,
+}
+
+enum ServiceRestartOutcome {
+    Completed(std::result::Result<(), String>),
+    FallbackToPluginReload,
+}
+
+struct ServiceRestartTaskOutcome {
+    plugin: String,
+    service: String,
+    outcome: ServiceRestartOutcome,
+}
+
 type ClipboardPasteOutcome = std::result::Result<crate::clipboard::ClipboardContent, String>;
 
 struct DiffRefreshOutcome {
@@ -667,6 +752,8 @@ struct DiffRefreshOutcome {
 struct BackgroundSenders {
     plugin_cmd: mpsc::UnboundedSender<PluginCommandOutcome>,
     plugin_load: mpsc::UnboundedSender<PluginLoadOutcome>,
+    plugin_reload_one: mpsc::UnboundedSender<SinglePluginTaskOutcome>,
+    service_restart: mpsc::UnboundedSender<ServiceRestartTaskOutcome>,
     shell_cmd: mpsc::UnboundedSender<ShellCommandOutcome>,
     clipboard_paste: mpsc::UnboundedSender<ClipboardPasteOutcome>,
     task_cancel_notice: mpsc::UnboundedSender<String>,
@@ -676,6 +763,8 @@ struct BackgroundSenders {
 struct BackgroundReceivers {
     plugin_cmd: mpsc::UnboundedReceiver<PluginCommandOutcome>,
     plugin_load: mpsc::UnboundedReceiver<PluginLoadOutcome>,
+    plugin_reload_one: mpsc::UnboundedReceiver<SinglePluginTaskOutcome>,
+    service_restart: mpsc::UnboundedReceiver<ServiceRestartTaskOutcome>,
     shell_cmd: mpsc::UnboundedReceiver<ShellCommandOutcome>,
     clipboard_paste: mpsc::UnboundedReceiver<ClipboardPasteOutcome>,
     task_cancel_notice: mpsc::UnboundedReceiver<String>,
@@ -686,6 +775,8 @@ impl BackgroundSenders {
     fn channel() -> (Self, BackgroundReceivers) {
         let (plugin_cmd_tx, plugin_cmd_rx) = mpsc::unbounded_channel();
         let (plugin_load_tx, plugin_load_rx) = mpsc::unbounded_channel();
+        let (plugin_reload_one_tx, plugin_reload_one_rx) = mpsc::unbounded_channel();
+        let (service_restart_tx, service_restart_rx) = mpsc::unbounded_channel();
         let (shell_cmd_tx, shell_cmd_rx) = mpsc::unbounded_channel();
         let (clipboard_paste_tx, clipboard_paste_rx) = mpsc::unbounded_channel();
         let (task_cancel_notice_tx, task_cancel_notice_rx) = mpsc::unbounded_channel();
@@ -694,6 +785,8 @@ impl BackgroundSenders {
             Self {
                 plugin_cmd: plugin_cmd_tx,
                 plugin_load: plugin_load_tx,
+                plugin_reload_one: plugin_reload_one_tx,
+                service_restart: service_restart_tx,
                 shell_cmd: shell_cmd_tx,
                 clipboard_paste: clipboard_paste_tx,
                 task_cancel_notice: task_cancel_notice_tx,
@@ -702,6 +795,8 @@ impl BackgroundSenders {
             BackgroundReceivers {
                 plugin_cmd: plugin_cmd_rx,
                 plugin_load: plugin_load_rx,
+                plugin_reload_one: plugin_reload_one_rx,
+                service_restart: service_restart_rx,
                 shell_cmd: shell_cmd_rx,
                 clipboard_paste: clipboard_paste_rx,
                 task_cancel_notice: task_cancel_notice_rx,
@@ -910,6 +1005,21 @@ where
             Some(outcome) = background_rx.plugin_load.recv() => {
                 active_plugin_load.clear();
                 apply_plugin_load_outcome(outcome, app, &mut active_turn, &mut host);
+                redraw.needs_redraw = true;
+            }
+
+            Some(outcome) = background_rx.plugin_reload_one.recv() => {
+                apply_single_plugin_task_outcome(outcome, app, &mut host);
+                redraw.needs_redraw = true;
+            }
+
+            Some(outcome) = background_rx.service_restart.recv() => {
+                apply_service_restart_outcome(
+                    outcome,
+                    app,
+                    &mut host,
+                    &background_tx.plugin_reload_one,
+                );
                 redraw.needs_redraw = true;
             }
 

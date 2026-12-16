@@ -20,9 +20,10 @@ pub use self::server::serve;
 use crate::config::{McpConfig, McpServerConfig};
 use crate::mcp::McpClient;
 use crate::protocol::{
-    CommandInvokeParams, CommandInvokeResult, PluginCommand, PluginManifest, PluginServiceState,
-    PluginServiceStatus, PromptSection, RpcError, RpcRequest, RpcResponse, ToolCallParams,
-    ToolCallResult, ToolDefinition, split_command_name, split_tool_name,
+    CommandInvokeParams, CommandInvokeResult, METHOD_SERVICE_RESTART, PluginCommand,
+    PluginManifest, PluginServiceState, PluginServiceStatus, PromptSection, RpcError, RpcRequest,
+    RpcResponse, ServiceRestartParams, ServiceRestartResult, ToolCallParams, ToolCallResult,
+    ToolDefinition, split_command_name, split_tool_name,
 };
 
 #[derive(Debug, Default, Deserialize)]
@@ -93,6 +94,13 @@ impl McpBridge {
                 false,
             ),
             "prompt/sections" => (Some(self.handle_prompt_sections(id).await), false),
+            METHOD_SERVICE_RESTART => (
+                Some(
+                    self.handle_service_restart(id, req.params.unwrap_or(Value::Null))
+                        .await,
+                ),
+                false,
+            ),
             "shutdown" => {
                 self.shutdown().await;
                 (Some(RpcResponse::ok(id, json!({}))), true)
@@ -162,6 +170,78 @@ impl McpBridge {
         RpcResponse::ok(id, json!({ "sections": &self.prompt_sections }))
     }
 
+    async fn handle_service_restart(&mut self, id: Value, raw_params: Value) -> RpcResponse {
+        self.ensure_initialized().await;
+        let params: ServiceRestartParams = match serde_json::from_value(raw_params) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                return RpcResponse::err(
+                    id,
+                    RpcError::invalid_params(format!(
+                        "invalid {METHOD_SERVICE_RESTART} params: {err}"
+                    )),
+                );
+            }
+        };
+
+        let Some(server_config) = self.config.servers.get(&params.name).cloned() else {
+            return RpcResponse::err(
+                id,
+                RpcError::invalid_params(format!("unknown MCP server `{}`", params.name)),
+            );
+        };
+        let deferred = self.config.should_defer_tools(&server_config);
+
+        if let Some(old_client) = self.clients.remove(&params.name) {
+            old_client.shutdown().await;
+        }
+        self.failed_servers.remove(&params.name);
+        self.tools
+            .retain(|tool| split_tool_name(&tool.name).is_none_or(|(s, _)| s != params.name));
+        self.commands
+            .retain(|cmd| split_command_name(&cmd.name).is_none_or(|(s, _)| s != params.name));
+
+        let service = match initialize_server(&params.name, &server_config, deferred).await {
+            Ok(output) => {
+                let summary = format_tool_count(output.tools.len());
+                self.tools.extend(output.tools);
+                self.commands.extend(output.commands);
+                self.clients.insert(params.name.clone(), output.client);
+                PluginServiceStatus {
+                    name: params.name,
+                    state: PluginServiceState::Ready,
+                    summary: Some(summary),
+                    error: None,
+                }
+            }
+
+            Err(err) => {
+                tracing::warn!(
+                    server = %params.name,
+                    error = %err,
+                    "MCP server failed to restart"
+                );
+                self.failed_servers.insert(params.name.clone(), err.clone());
+                PluginServiceStatus {
+                    name: params.name,
+                    state: PluginServiceState::Failed,
+                    summary: None,
+                    error: Some(err),
+                }
+            }
+        };
+
+        self.prompt_sections = build_mcp_tools_prompt_section(&self.tools)
+            .into_iter()
+            .collect();
+
+        let result = ServiceRestartResult {
+            service,
+            manifest: Some(self.build_manifest()),
+        };
+        RpcResponse::ok_serialize(id, &result)
+    }
+
     /// Shuts down all connected MCP servers cleanly.
     async fn shutdown(&mut self) {
         self.initialized = false;
@@ -201,23 +281,10 @@ impl McpBridge {
         let mut failed_servers = BTreeMap::new();
         let mut tools = Vec::new();
         let mut commands = Vec::new();
-        let mut services = Vec::with_capacity(results.len());
 
         for (name, outcome) in results {
             match outcome {
                 Ok(output) => {
-                    let tool_count = output.tools.len();
-                    let summary = if tool_count == 1 {
-                        "1 tool".to_owned()
-                    } else {
-                        format!("{tool_count} tools")
-                    };
-                    services.push(PluginServiceStatus {
-                        name: name.clone(),
-                        state: PluginServiceState::Ready,
-                        summary: Some(summary),
-                        error: None,
-                    });
                     tools.extend(output.tools);
                     commands.extend(output.commands);
                     clients.insert(name, output.client);
@@ -229,12 +296,6 @@ impl McpBridge {
                         error = %err,
                         "MCP server failed to initialize, continuing without it"
                     );
-                    services.push(PluginServiceStatus {
-                        name: name.clone(),
-                        state: PluginServiceState::Failed,
-                        summary: None,
-                        error: Some(err.clone()),
-                    });
                     failed_servers.insert(name, err);
                 }
             }
@@ -245,20 +306,51 @@ impl McpBridge {
 
         self.clients = clients;
         self.failed_servers = failed_servers;
-        self.tools.clone_from(&tools);
-        self.commands.clone_from(&commands);
-        self.prompt_sections.clone_from(&prompt_sections);
+        self.tools = tools;
+        self.commands = commands;
+        self.prompt_sections = prompt_sections;
         self.initialized = true;
+
+        self.build_manifest()
+    }
+
+    fn build_manifest(&self) -> PluginManifest {
+        let mut services = Vec::with_capacity(self.config.servers.len());
+        for name in self.config.servers.keys() {
+            if self.clients.contains_key(name) {
+                let tool_count = self
+                    .tools
+                    .iter()
+                    .filter(|tool| {
+                        split_tool_name(&tool.name).is_some_and(|(server, _)| server == name)
+                    })
+                    .count();
+                services.push(PluginServiceStatus {
+                    name: name.clone(),
+                    state: PluginServiceState::Ready,
+                    summary: Some(format_tool_count(tool_count)),
+                    error: None,
+                });
+            } else if let Some(err) = self.failed_servers.get(name) {
+                services.push(PluginServiceStatus {
+                    name: name.clone(),
+                    state: PluginServiceState::Failed,
+                    summary: None,
+                    error: Some(err.clone()),
+                });
+            }
+        }
 
         PluginManifest {
             capabilities: ox_protocol::plugin::PluginCapabilities {
                 dynamic_commands: true,
                 dynamic_prompt_sections: true,
+                service_restart: true,
                 ..ox_protocol::plugin::PluginCapabilities::default()
             },
-            tools,
-            commands,
-            prompt_sections,
+            tools: self.tools.clone(),
+            commands: self.commands.clone(),
+            prompt_sections: self.prompt_sections.clone(),
             services,
             ..PluginManifest::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
         }
@@ -395,6 +487,14 @@ impl McpBridge {
         Err(RpcError::invalid_params(format!(
             "unknown MCP server `{server_name}`"
         )))
+    }
+}
+
+fn format_tool_count(tool_count: usize) -> String {
+    if tool_count == 1 {
+        "1 tool".to_owned()
+    } else {
+        format!("{tool_count} tools")
     }
 }
 

@@ -4,11 +4,12 @@ mod callback;
 mod plugins;
 mod prompt;
 
+use std::collections::BTreeMap;
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use ox_core::agent::{Agent, AgentConfig, PermissionHandler};
 use ox_core::attachments::AttachmentResolver;
 use ox_core::client::{Wire, build_wire};
@@ -27,8 +28,8 @@ use tokio::sync::mpsc;
 
 pub(crate) use self::callback::WorkspaceHostCallback;
 use self::plugins::{
-    PluginSpawnInputs, attach_optional_plugins, build_attachment_resolver, spawn_plugins_and_hooks,
-    spawn_plugins_best_effort,
+    PluginSpawnInputs, attach_optional_plugins, build_attachment_resolver, find_plugin_config,
+    spawn_plugins_and_hooks, spawn_plugins_best_effort, spawn_single_plugin,
 };
 pub(crate) use self::plugins::{
     SubagentWiring, build_tool_registry, collect_plugin_prompt_sections, fold_configured_plugins,
@@ -83,7 +84,14 @@ pub(crate) struct BuildAgentInputs<'a> {
 
 pub(crate) struct PreparedWorkspacePlugins {
     pub(crate) clients: Vec<Arc<PluginClient>>,
+    pub(crate) config_names: Vec<(String, String)>,
     pub(crate) failed: Vec<(String, String)>,
+    pub(crate) plugin_prompt_sections: BTreeMap<String, Vec<PromptSection>>,
+}
+
+pub(crate) struct PreparedSinglePlugin {
+    pub(crate) config_name: String,
+    pub(crate) client: Result<Arc<PluginClient>, String>,
     pub(crate) prompt_sections: Vec<PromptSection>,
 }
 
@@ -295,18 +303,70 @@ impl WorkspaceRuntime {
         host_callback: Arc<WorkspaceHostCallback>,
         lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
     ) -> PreparedWorkspacePlugins {
-        let (clients, failed) = spawn_plugins_best_effort(
+        let (spawned, failed) = spawn_plugins_best_effort(
             &self.runtime.extensions.plugins,
             host_callback,
             lifecycle_tx,
         )
         .await;
-        let prompt_sections =
-            collect_plugin_prompt_sections(&clients, &self.workdir, self.trust).await;
+        let mut clients = Vec::with_capacity(spawned.len());
+        let mut config_names = Vec::with_capacity(spawned.len());
+        let mut plugin_prompt_sections = BTreeMap::new();
+        for (config_name, client) in spawned {
+            let manifest_name = client.manifest().name.clone();
+            let sections = collect_plugin_prompt_sections(
+                std::slice::from_ref(&client),
+                &self.workdir,
+                self.trust,
+            )
+            .await;
+            plugin_prompt_sections.insert(manifest_name.clone(), sections);
+            config_names.push((manifest_name, config_name));
+            clients.push(client);
+        }
         PreparedWorkspacePlugins {
             clients,
+            config_names,
             failed,
-            prompt_sections,
+            plugin_prompt_sections,
+        }
+    }
+
+    pub(crate) async fn prepare_single_plugin(
+        &self,
+        target: &str,
+        config_name_override: Option<&str>,
+        host_callback: Arc<WorkspaceHostCallback>,
+        lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
+    ) -> Result<PreparedSinglePlugin> {
+        let Some(plugin_cfg) = find_plugin_config(
+            &self.runtime.extensions.plugins,
+            target,
+            config_name_override,
+        ) else {
+            bail!("plugin `{target}` is not configured");
+        };
+        let config_name = plugin_cfg.name.clone();
+        match spawn_single_plugin(plugin_cfg, &host_callback, lifecycle_tx).await {
+            Ok(client) => {
+                let prompt_sections = collect_plugin_prompt_sections(
+                    std::slice::from_ref(&client),
+                    &self.workdir,
+                    self.trust,
+                )
+                .await;
+                Ok(PreparedSinglePlugin {
+                    config_name,
+                    client: Ok(client),
+                    prompt_sections,
+                })
+            }
+
+            Err(err) => Ok(PreparedSinglePlugin {
+                config_name,
+                client: Err(err.to_string()),
+                prompt_sections: Vec::new(),
+            }),
         }
     }
 
@@ -319,17 +379,39 @@ impl WorkspaceRuntime {
         let PreparedWorkspacePlugins {
             clients,
             failed,
-            prompt_sections,
+            plugin_prompt_sections,
+            ..
         } = prepared;
+        let prompt_sections = clients
+            .iter()
+            .flat_map(|client| {
+                plugin_prompt_sections
+                    .get(&client.manifest().name)
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+            })
+            .collect();
+        self.rebuild_agent_plugins(agent, &clients, prompt_sections, inputs);
+        (clients, failed)
+    }
+
+    pub(crate) fn rebuild_agent_plugins(
+        &self,
+        agent: &mut Agent,
+        clients: &[Arc<PluginClient>],
+        prompt_sections: Vec<PromptSection>,
+        inputs: PluginApplyInputs<'_>,
+    ) {
         let hook_runner =
-            HookRunner::new(self.runtime.extensions.hooks.clone()).with_plugins(clients.clone());
+            HookRunner::new(self.runtime.extensions.hooks.clone()).with_plugins(clients.to_vec());
 
         let profiles = Arc::new(self.runtime.subagent.profiles.clone());
         let model_resolver = self
             .runtime
             .build_model_resolver(Arc::clone(&self.wire), agent.config().reasoning_effort);
         let (tools, spawner) = build_tool_registry(
-            &clients,
+            clients,
             inputs.skills,
             self.runtime.active_profile.as_ref(),
             SubagentWiring {
@@ -371,18 +453,16 @@ impl WorkspaceRuntime {
         let attachment_resolver = build_attachment_resolver(
             self.runtime.extensions.attachments.clone(),
             self.runtime.model.catalog_model.clone(),
-            &clients,
+            clients,
         );
 
         agent.set_tools(tools);
         agent.set_hooks(hook_runner);
         agent.set_plugins(
-            (!clients.is_empty()).then(|| Arc::new(PluginManager::from_clients(clients.clone()))),
+            (!clients.is_empty()).then(|| Arc::new(PluginManager::from_clients(clients.to_vec()))),
         );
         agent.set_attachment_resolver(attachment_resolver);
         agent.set_system_prompt(system, system_breakdown, Some(system_refresher));
-
-        (clients, failed)
     }
 
     pub(crate) fn build_agent(&self, inputs: BuildAgentInputs<'_>) -> Agent {

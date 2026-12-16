@@ -3,6 +3,7 @@ use std::sync::{Mutex as StdMutex, OnceLock};
 
 use futures_util::StreamExt as _;
 use indoc::indoc;
+use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
 use tempfile::tempdir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::Notify;
@@ -855,8 +856,8 @@ async fn find_attachment_converter_prefers_exact_over_wildcards() {
     for (label, media_type, map, expected) in cases {
         let found = manager
             .find_attachment_converter(media_type, map)
-            .map(|c| c.manifest().name.as_str());
-        assert_eq!(found, expected, "case `{label}`");
+            .map(|c| c.manifest().name.clone());
+        assert_eq!(found.as_deref(), expected, "case `{label}`");
     }
 }
 
@@ -1398,6 +1399,7 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
         dynamic_commands: true,
         dynamic_prompt_sections: false,
         background_tasks: false,
+        service_restart: false,
     };
     let reply_manifest = manifest.clone();
 
@@ -1427,6 +1429,7 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
                 dynamic_commands: true,
                 dynamic_prompt_sections: false,
                 background_tasks: false,
+                service_restart: false,
             },
         }
     );
@@ -2179,4 +2182,102 @@ async fn cancel_task_round_trips_through_client_and_manager_and_notifies_disconn
     tokio::time::timeout(Duration::from_secs(2), disconnected.notified())
         .await
         .expect("handle_disconnect should fire on transport EOF");
+}
+
+#[tokio::test]
+async fn restart_service_updates_cached_manifest_in_place_and_full_replace() {
+    let mut manifest = test_manifest("bridge");
+    manifest.capabilities.service_restart = true;
+    manifest.services = vec![
+        PluginServiceStatus {
+            name: "alpha".into(),
+            state: PluginServiceState::Failed,
+            summary: None,
+            error: Some("initial error".into()),
+        },
+        PluginServiceStatus {
+            name: "beta".into(),
+            state: PluginServiceState::Ready,
+            summary: Some("1 tool".into()),
+            error: None,
+        },
+    ];
+    let refreshed_manifest = PluginManifest {
+        services: vec![
+            PluginServiceStatus {
+                name: "alpha".into(),
+                state: PluginServiceState::Ready,
+                summary: Some("2 tools".into()),
+                error: None,
+            },
+            PluginServiceStatus {
+                name: "beta".into(),
+                state: PluginServiceState::Ready,
+                summary: Some("3 tools".into()),
+                error: None,
+            },
+        ],
+        ..manifest.clone()
+    };
+
+    let client = ScriptedPlugin::new(manifest)
+        .on_request(METHOD_SERVICE_RESTART, move |params| {
+            let parsed: ServiceRestartParams =
+                serde_json::from_value(params).expect("parse ServiceRestartParams");
+            match parsed.name.as_str() {
+                "alpha" => ScriptedReply::Result(
+                    serde_json::to_value(ServiceRestartResult {
+                        service: PluginServiceStatus {
+                            name: "alpha".into(),
+                            state: PluginServiceState::Ready,
+                            summary: Some("2 tools".into()),
+                            error: None,
+                        },
+                        manifest: None,
+                    })
+                    .unwrap(),
+                ),
+                "beta" => ScriptedReply::Result(
+                    serde_json::to_value(ServiceRestartResult {
+                        service: PluginServiceStatus {
+                            name: "beta".into(),
+                            state: PluginServiceState::Ready,
+                            summary: Some("3 tools".into()),
+                            error: None,
+                        },
+                        manifest: Some(refreshed_manifest.clone()),
+                    })
+                    .unwrap(),
+                ),
+                other => ScriptedReply::Error(RpcError::invalid_params(format!(
+                    "unknown service `{other}`"
+                ))),
+            }
+        })
+        .connect()
+        .await
+        .expect("connect scripted plugin");
+
+    assert!(client.negotiated_protocol().capabilities.service_restart);
+
+    let alpha = client
+        .restart_service("alpha")
+        .await
+        .expect("restart alpha");
+    assert_eq!(alpha.service.state, PluginServiceState::Ready);
+    assert_eq!(
+        client.manifest().services[0].summary.as_deref(),
+        Some("2 tools")
+    );
+    assert_eq!(
+        client.manifest().services[1].summary.as_deref(),
+        Some("1 tool")
+    );
+
+    let beta = client.restart_service("beta").await.expect("restart beta");
+    assert_eq!(beta.service.summary.as_deref(), Some("3 tools"));
+    assert_eq!(
+        client.manifest().services[1].summary.as_deref(),
+        Some("3 tools")
+    );
 }

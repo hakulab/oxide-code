@@ -325,7 +325,8 @@ async fn run_conformance_suite(
 
 async fn check_tools(client: &PluginClient) -> CheckResult {
     let start = Instant::now();
-    let tools = &client.manifest().tools;
+    let manifest = client.manifest();
+    let tools = &manifest.tools;
     if tools.is_empty() {
         return CheckResult {
             name: "capability:tools".into(),
@@ -461,7 +462,8 @@ async fn check_commands(client: &PluginClient) -> CheckResult {
 
 async fn check_hooks(client: &PluginClient) -> CheckResult {
     let start = Instant::now();
-    let hooks = &client.manifest().hooks;
+    let manifest = client.manifest();
+    let hooks = &manifest.hooks;
     if hooks.is_empty() {
         return CheckResult {
             name: "capability:hooks".into(),
@@ -567,7 +569,8 @@ async fn check_prompt_sections(client: &PluginClient) -> CheckResult {
 
 async fn check_attachment_converter(client: &PluginClient) -> CheckResult {
     let start = Instant::now();
-    let converters = &client.manifest().attachment_converters;
+    let manifest = client.manifest();
+    let converters = &manifest.attachment_converters;
     if converters.is_empty() {
         return CheckResult {
             name: "capability:attachment_converter".into(),

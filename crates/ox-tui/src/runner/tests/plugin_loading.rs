@@ -13,13 +13,19 @@ use ox_core::agent::{
 };
 use ox_core::client::StopReason;
 use ox_core::message::{ContentBlock, Message};
-use ox_core::plugin::{NoopHostCallback, PluginCapabilities, PluginClient, PluginManifest};
-use ox_core::test_support::{AgentTestBuilder, TEST_MODEL};
+use ox_core::plugin::{
+    METHOD_SERVICE_RESTART, NoopHostCallback, PluginCapabilities, PluginClient, PluginManifest,
+    ServiceRestartResult,
+};
+use ox_core::test_support::{AgentTestBuilder, ScriptedPlugin, ScriptedReply, TEST_MODEL};
+use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
 use ratatui::Terminal;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use super::super::{PluginReloadOutcome, PluginReloader, PreparedPlugins, run_loop};
+use super::super::{
+    PluginReloadOutcome, PluginReloader, PreparedPlugins, SinglePluginReloadOutcome, run_loop,
+};
 use super::{RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost};
 use crate::app::App;
 use crate::test_support::{ctrl, key};
@@ -656,4 +662,212 @@ async fn startup_partial_failure_marks_failed_plugin_unavailable_and_reports_det
     assert!(app.unavailable_plugins().contains("broken"));
     assert!(app.notices().get("plugins.loading").is_none());
     assert!(app.notices().get("plugin.unavailable").is_some());
+}
+
+struct FallbackReloader {
+    replacement: Arc<PluginClient>,
+    prepare_one_calls: AtomicUsize,
+}
+
+#[async_trait]
+impl PluginReloader for FallbackReloader {
+    async fn prepare(&self) -> Result<PreparedPlugins> {
+        Ok(PreparedPlugins::new(()))
+    }
+
+    fn apply(&self, _agent: &mut Agent, _prepared: PreparedPlugins) -> PluginReloadOutcome {
+        PluginReloadOutcome::default()
+    }
+
+    async fn prepare_one(&self, name: &str) -> Result<PreparedPlugins> {
+        assert_eq!(name, "legacy");
+        self.prepare_one_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(PreparedPlugins::new(Arc::clone(&self.replacement)))
+    }
+
+    fn apply_one(
+        &self,
+        _agent: &mut Agent,
+        _name: &str,
+        prepared: PreparedPlugins,
+    ) -> SinglePluginReloadOutcome {
+        let client = prepared
+            .downcast::<Arc<PluginClient>>()
+            .expect("downcast replacement");
+        SinglePluginReloadOutcome {
+            client: Some(client),
+            error: None,
+        }
+    }
+}
+
+fn service_manifest(
+    name: &str,
+    service_restart: bool,
+    service: PluginServiceStatus,
+) -> PluginManifest {
+    PluginManifest {
+        name: name.into(),
+        version: "0.1.0".into(),
+        protocol_version: Some(ox_protocol::plugin::PROTOCOL_VERSION),
+        supported_protocol_versions: Vec::new(),
+        capabilities: PluginCapabilities {
+            service_restart,
+            ..PluginCapabilities::default()
+        },
+        tools: Vec::new(),
+        commands: Vec::new(),
+        hooks: Vec::new(),
+        prompt_sections: Vec::new(),
+        attachment_converters: Vec::new(),
+        hints: Vec::new(),
+        compaction: false,
+        services: vec![service],
+    }
+}
+
+async fn connect_service_plugin(
+    name: &str,
+    service_restart: bool,
+    service: PluginServiceStatus,
+) -> Arc<PluginClient> {
+    Arc::new(
+        ScriptedPlugin::new(service_manifest(name, service_restart, service))
+            .connect()
+            .await
+            .expect("connect scripted plugin"),
+    )
+}
+
+async fn connect_restartable_service_plugin() -> Arc<PluginClient> {
+    let manifest = service_manifest(
+        "bridge",
+        true,
+        PluginServiceStatus {
+            name: "github".into(),
+            state: PluginServiceState::Failed,
+            summary: None,
+            error: Some("auth expired".into()),
+        },
+    );
+    Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request(METHOD_SERVICE_RESTART, |_| {
+                ScriptedReply::Result(
+                    serde_json::to_value(ServiceRestartResult {
+                        service: PluginServiceStatus {
+                            name: "github".into(),
+                            state: PluginServiceState::Ready,
+                            summary: Some("3 tools".into()),
+                            error: None,
+                        },
+                        manifest: None,
+                    })
+                    .unwrap(),
+                )
+            })
+            .connect()
+            .await
+            .expect("connect mcp_client"),
+    )
+}
+
+#[tokio::test]
+async fn service_restart_rpc_updates_inspector_in_place_and_falls_back_when_unsupported() {
+    let mcp_client = connect_restartable_service_plugin().await;
+
+    let legacy_client = connect_service_plugin(
+        "legacy",
+        false,
+        PluginServiceStatus {
+            name: "svc".into(),
+            state: PluginServiceState::Failed,
+            summary: None,
+            error: Some("offline".into()),
+        },
+    )
+    .await;
+    let legacy_recovered = connect_service_plugin(
+        "legacy",
+        false,
+        PluginServiceStatus {
+            name: "svc".into(),
+            state: PluginServiceState::Ready,
+            summary: Some("reconnected".into()),
+            error: None,
+        },
+    )
+    .await;
+
+    let reloader = Arc::new(FallbackReloader {
+        replacement: Arc::clone(&legacy_recovered),
+        prepare_one_calls: AtomicUsize::new(0),
+    });
+    let reloader_for_apply = Arc::clone(&reloader);
+    let service_restart_applied = Arc::new(AtomicUsize::new(0));
+    let service_restart_applied_hook = Arc::clone(&service_restart_applied);
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel();
+    let mut terminal =
+        Terminal::new(SnapshotBackend::new(90, 24, frames_tx)).expect("test terminal");
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let mut app = App::new(TEST_MODEL).with_plugins(vec![mcp_client, legacy_client]);
+    app.open_plugin_status_overlay();
+
+    let send_key_event = |tx: &mpsc::UnboundedSender<io::Result<Event>>, code: KeyCode| {
+        _ = tx.send(Ok(Event::Key(key(code))));
+    };
+
+    let driver = async {
+        _ = wait_for_frame(&mut frames_rx, |frame| {
+            frame.contains("Plugins") && frame.contains("github") && frame.contains("auth expired")
+        })
+        .await;
+
+        send_key_event(&event_tx, KeyCode::Down);
+        send_key_event(&event_tx, KeyCode::Char('r'));
+        _ = wait_for_frame(&mut frames_rx, |frame| {
+            frame.contains("github") && frame.contains("3 tools")
+        })
+        .await;
+
+        send_key_event(&event_tx, KeyCode::Down);
+        send_key_event(&event_tx, KeyCode::Down);
+        send_key_event(&event_tx, KeyCode::Char('r'));
+        let final_frame = wait_for_frame(&mut frames_rx, |frame| {
+            frame.contains("Plugins") && frame.contains("svc") && frame.contains("reconnected")
+        })
+        .await;
+        assert!(final_frame.contains("Plugins"));
+
+        send_key_event(&event_tx, KeyCode::Char('q'));
+        _ = wait_for_frame(&mut frames_rx, |frame| !frame.contains("R reload all")).await;
+        send_quit(&event_tx);
+    };
+
+    let mut agent = AgentTestBuilder::new(dir.path()).build();
+    let host = TestHost {
+        plugin_reloader: Some(Arc::clone(&reloader) as Arc<dyn PluginReloader>),
+        on_apply_single_plugin: Box::new(move |name, prepared| {
+            reloader_for_apply.apply_one(&mut agent, name, prepared)
+        }),
+        on_apply_service_restart: Box::new(move |plugin| {
+            assert_eq!(plugin, "bridge");
+            service_restart_applied_hook.fetch_add(1, Ordering::SeqCst);
+        }),
+        ..TestHost::default()
+    };
+    let mut events = stream::poll_fn(move |cx| event_rx.poll_recv(cx));
+    let mut signals = stream::pending();
+
+    let (loop_res, ()) = tokio::join!(
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+        driver
+    );
+    loop_res.expect("run_loop should exit cleanly");
+
+    assert!(app.overlay().is_none());
+    assert_eq!(service_restart_applied.load(Ordering::SeqCst), 1);
+    assert_eq!(reloader.prepare_one_calls.load(Ordering::SeqCst), 1);
 }

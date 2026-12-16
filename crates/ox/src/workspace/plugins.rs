@@ -335,11 +335,29 @@ async fn spawn_plugins(
     Ok(clients)
 }
 
+pub(super) fn find_plugin_config<'a>(
+    plugins: &'a [PluginConfig],
+    target: &str,
+    config_name_override: Option<&str>,
+) -> Option<&'a PluginConfig> {
+    plugins.iter().find(|cfg| {
+        if !cfg.is_enabled() {
+            return false;
+        }
+        if config_name_override.is_some_and(|name| cfg.name == name) || cfg.name == target {
+            return true;
+        }
+        OFFICIAL_PLUGINS
+            .iter()
+            .any(|spec| spec.name == cfg.name && spec.binary == target)
+    })
+}
+
 pub(super) async fn spawn_plugins_best_effort(
     plugins: &[PluginConfig],
     callback: Arc<WorkspaceHostCallback>,
     lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
-) -> (Vec<Arc<PluginClient>>, Vec<(String, String)>) {
+) -> (Vec<(String, Arc<PluginClient>)>, Vec<(String, String)>) {
     let enabled: Vec<&PluginConfig> = plugins
         .iter()
         .filter(|plugin_cfg| plugin_cfg.is_enabled())
@@ -357,7 +375,7 @@ pub(super) async fn spawn_plugins_best_effort(
     let mut failed = Vec::new();
     for (name, outcome) in results {
         match outcome {
-            Ok(client) => clients.push(client),
+            Ok(client) => clients.push((name, client)),
 
             Err(err) => {
                 tracing::warn!(
@@ -373,7 +391,7 @@ pub(super) async fn spawn_plugins_best_effort(
     (clients, failed)
 }
 
-async fn spawn_single_plugin(
+pub(super) async fn spawn_single_plugin(
     plugin_cfg: &PluginConfig,
     callback: &Arc<WorkspaceHostCallback>,
     lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
@@ -1079,14 +1097,16 @@ mod tests {
 
         let (clients, failed) = spawn_plugins_best_effort(&plugins, callback, None).await;
         assert_eq!(clients.len(), 2);
+        assert_eq!(clients[0].0, "first-healthy");
+        assert_eq!(clients[1].0, "last-healthy");
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0].0, "middle-broken");
 
-        _ = clients[0].shutdown().await;
+        _ = clients[0].1.shutdown().await;
         assert!(marker_a.exists());
         assert!(!marker_c.exists());
 
-        _ = clients[1].shutdown().await;
+        _ = clients[1].1.shutdown().await;
         assert!(marker_c.exists());
     }
 

@@ -87,12 +87,13 @@ async fn mcp_bridge_http_initialize_list_call_shutdown() {
         .await
         .expect("spawn ox-plugin-mcp");
 
-    let tools = &client.manifest().tools;
+    let manifest = client.manifest();
+    let tools = &manifest.tools;
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].name, "remote__ping");
     assert!(tools[0].deferred);
 
-    let manifest_sections = &client.manifest().prompt_sections;
+    let manifest_sections = &manifest.prompt_sections;
     assert_eq!(manifest_sections.len(), 1);
     assert_eq!(manifest_sections[0].name, "mcp_tools");
     assert!(manifest_sections[0].content.contains("remote__ping"));

@@ -19,9 +19,10 @@ use crate::plugin::{
     PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult, PluginHookSubscription,
     PluginManifest, PluginServiceState, PluginServiceStatus, PromptSection, PromptSectionsParams,
     PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch, ReasoningEffort,
-    SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot, TaskCancelParams, TaskCancelResult,
-    TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
-    ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
+    SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
+    SessionContextSnapshot, TaskCancelParams, TaskCancelResult, TaskFinalState, TaskFinishedParams,
+    TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult,
+    ToolDefinition, negotiate_protocol,
 };
 use crate::tui::{
     AnsiPalette, ContextInput, GlyphsInput, ModelInput, PluginThemeInput, PluginViewPayload,
@@ -479,6 +480,8 @@ fn current_v1_wire_schema() -> Value {
     insert_schema::<PromptSectionsResult>(&mut schemas, "PromptSectionsResult");
     insert_schema::<PromptWaitKind>(&mut schemas, "PromptWaitKind");
     insert_schema::<ReasoningEffort>(&mut schemas, "ReasoningEffort");
+    insert_schema::<ServiceRestartParams>(&mut schemas, "ServiceRestartParams");
+    insert_schema::<ServiceRestartResult>(&mut schemas, "ServiceRestartResult");
     insert_schema::<SessionContextSnapshot>(&mut schemas, "SessionContextSnapshot");
     insert_schema::<TaskCancelParams>(&mut schemas, "TaskCancelParams");
     insert_schema::<TaskCancelResult>(&mut schemas, "TaskCancelResult");
