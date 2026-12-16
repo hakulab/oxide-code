@@ -212,6 +212,13 @@ pub enum AppAction {
         args: String,
     },
     ReloadPlugins,
+    /// Restart and reload a single plugin by manifest or config name.
+    ReloadPlugin(String),
+    /// Restart a single sub-service managed by `plugin`, falling back to reloading `plugin`.
+    RestartPluginService {
+        plugin: String,
+        service: String,
+    },
     SwitchModel(String),
     SetReasoningEffort(ReasoningEffort),
     SetSessionMode(SessionMode),
@@ -372,6 +379,7 @@ pub(super) enum OverlayKind {
     EffortPicker { levels: Vec<ReasoningEffort> },
     SessionModeSelect,
     PermissionConfirm,
+    PluginInspector,
 }
 
 #[derive(Debug, Clone)]

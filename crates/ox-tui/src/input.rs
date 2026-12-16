@@ -3,6 +3,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 pub(crate) mod command;
+pub(crate) mod inspector;
 pub(crate) mod keymap;
 pub(crate) mod overlay;
 pub(crate) mod paste;

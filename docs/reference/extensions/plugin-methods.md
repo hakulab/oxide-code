@@ -398,6 +398,54 @@ Response:
 }
 ```
 
+## `service/restart`
+
+Requests restarting a single managed sub-service (for example one upstream MCP server) without restarting the plugin process or healthy sibling services. Plugins advertise support by setting `"service_restart": true` in `PluginManifest.capabilities`. When unsupported or returning `-32601`, the host falls back to reloading the owning plugin.
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 11,
+  "method": "service/restart",
+  "params": {
+    "name": "github"
+  }
+}
+```
+
+Response:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 11,
+  "result": {
+    "service": {
+      "name": "github",
+      "state": "ready", // "ready", "degraded", or "failed"
+      "summary": "4 tools"
+    },
+    // Optional refreshed manifest when restarting the service changed tools,
+    // commands, prompt sections, or the full services list
+    "manifest": {
+      "name": "ox-plugin-mcp",
+      "version": "0.1.0",
+      "tools": [],
+      "commands": [],
+      "services": [
+        {
+          "name": "github",
+          "state": "ready",
+          "summary": "4 tools"
+        }
+      ]
+    }
+  }
+}
+```
+
 [Compaction]: ../core/compaction.md
 [Hooks]: hooks.md#stdin-payload
 [Plugin Callbacks]: plugin-callbacks.md

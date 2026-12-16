@@ -238,19 +238,36 @@ async fn permission_overlay_allows_and_denies_without_caching_allowlists() {
 #[test]
 fn bare_plugin_command_opens_status_overlay_reloads_and_closes() {
     let mut app = test_app();
+    app.mark_plugin_unavailable("broken");
 
     type_text(&mut app, "/plugin");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(matches!(app.overlay(), Some(Overlay::PluginStatus { .. })));
+    assert!(matches!(app.overlay(), Some(Overlay::Inspector(_))));
 
-    assert_eq!(app.handle_key(key('r')), Some(AppAction::ReloadPlugins));
+    assert_eq!(
+        app.handle_key(key('r')),
+        Some(AppAction::ReloadPlugin("broken".into()))
+    );
     assert!(
-        matches!(app.overlay(), Some(Overlay::PluginStatus { .. })),
-        "pressing r should keep the plugin status overlay open so reload progress updates live"
+        matches!(app.overlay(), Some(Overlay::Inspector(_))),
+        "pressing r should keep the plugin inspector overlay open so restart progress updates live"
     );
     assert_eq!(
         app.last_overlay_outcome(),
-        Some(&OverlayOutcome::ReloadPlugins)
+        Some(&OverlayOutcome::InspectorAction {
+            action_id: "restart",
+            item_id: Some("plugin:broken".into()),
+        })
+    );
+
+    assert_eq!(app.handle_key(key('R')), Some(AppAction::ReloadPlugins));
+    assert!(matches!(app.overlay(), Some(Overlay::Inspector(_))));
+    assert_eq!(
+        app.last_overlay_outcome(),
+        Some(&OverlayOutcome::InspectorAction {
+            action_id: "reload_all",
+            item_id: None,
+        })
     );
 
     assert_eq!(app.handle_key(key('q')), None);
@@ -258,9 +275,9 @@ fn bare_plugin_command_opens_status_overlay_reloads_and_closes() {
     assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
 
     app.open_plugin_status_overlay();
-    assert!(matches!(app.overlay(), Some(Overlay::PluginStatus { .. })));
+    assert!(matches!(app.overlay(), Some(Overlay::Inspector(_))));
     app.submit_user_message("busy".into(), Vec::new());
-    assert_eq!(app.handle_key(key('r')), None);
+    assert_eq!(app.handle_key(key('R')), None);
     assert!(matches!(
         app.entries().last(),
         Some(TranscriptEntry::System(msg)) if msg.contains("Cannot reload plugins while the agent is busy.")

@@ -4,12 +4,15 @@ use std::cell::Cell;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+pub use crate::input::inspector::{
+    InspectorAction, InspectorItem, InspectorItemId, InspectorState, InspectorStatus,
+};
 use crate::input::is_subsequence;
 use crate::input::keymap::CommandId;
 use crate::input::plain_char;
 use crate::input::text_input::TextCursor;
 
-const INFO_PAGE_SCROLL_STEP: u16 = 5;
+pub(super) const INFO_PAGE_SCROLL_STEP: u16 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteTarget {
@@ -126,10 +129,8 @@ pub enum Overlay {
         /// Lines scrolled from the top, clamped during render.
         scroll: Cell<u16>,
     },
-    PluginStatus {
-        /// Lines scrolled from the top, clamped during render.
-        scroll: Cell<u16>,
-    },
+    /// Selectable, expandable diagnostic and status tree.
+    Inspector(InspectorState),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +144,12 @@ pub enum OverlayOutcome {
     Submitted(String),
     PaletteSelected(PaletteTarget),
     Copied(String),
-    ReloadPlugins,
+    /// Non-dismissing action triggered inside [`Overlay::Inspector`].
+    InspectorAction {
+        action_id: &'static str,
+        /// Selected item ID for per-item actions, or `None` for global actions.
+        item_id: Option<InspectorItemId>,
+    },
     Dismissed,
 }
 
@@ -242,10 +248,8 @@ impl Overlay {
     }
 
     #[must_use]
-    pub const fn plugin_status() -> Self {
-        Self::PluginStatus {
-            scroll: Cell::new(0),
-        }
+    pub const fn inspector(state: InspectorState) -> Self {
+        Self::Inspector(state)
     }
 
     pub fn filtered_items(&self) -> Vec<&str> {
@@ -281,7 +285,7 @@ impl Overlay {
 
             Self::Info { body, scroll, .. } => handle_info_key(body, scroll, key),
 
-            Self::PluginStatus { scroll } => handle_plugin_status_key(scroll, key),
+            Self::Inspector(state) => state.handle_key(key),
         }
     }
 
@@ -312,10 +316,9 @@ impl Overlay {
                 Some(OverlayOutcome::PaletteSelected(entry.target.clone()))
             }
 
-            Self::Confirm { .. }
-            | Self::Input { .. }
-            | Self::Info { .. }
-            | Self::PluginStatus { .. } => None,
+            Self::Confirm { .. } | Self::Input { .. } | Self::Info { .. } | Self::Inspector(_) => {
+                None
+            }
         }
     }
 
@@ -331,23 +334,25 @@ impl Overlay {
                 list.move_selection(delta, len);
             }
 
-            Self::Confirm { .. }
-            | Self::Input { .. }
-            | Self::Info { .. }
-            | Self::PluginStatus { .. } => {}
+            Self::Inspector(state) => state.move_selection(delta),
+
+            Self::Confirm { .. } | Self::Input { .. } | Self::Info { .. } => {}
         }
     }
 
     pub fn scroll_info(&self, lines: u16, up: bool) {
-        let (Self::Info { scroll, .. } | Self::PluginStatus { scroll }) = self else {
-            return;
-        };
-        let next = if up {
-            scroll.get().saturating_sub(lines)
-        } else {
-            scroll.get().saturating_add(lines)
-        };
-        scroll.set(next);
+        match self {
+            Self::Info { scroll, .. } => {
+                let next = if up {
+                    scroll.get().saturating_sub(lines)
+                } else {
+                    scroll.get().saturating_add(lines)
+                };
+                scroll.set(next);
+            }
+            Self::Inspector(state) => state.scroll_by(lines, up),
+            _ => {}
+        }
     }
 }
 
@@ -537,19 +542,6 @@ fn handle_info_key(body: &str, scroll: &Cell<u16>, key: KeyEvent) -> Option<Over
     }
 }
 
-fn handle_plugin_status_key(scroll: &Cell<u16>, key: KeyEvent) -> Option<OverlayOutcome> {
-    if handle_scroll_key(scroll, key, true) {
-        return None;
-    }
-    match (key.code, key.modifiers) {
-        (KeyCode::Char('r'), KeyModifiers::NONE) => Some(OverlayOutcome::ReloadPlugins),
-
-        (KeyCode::Char('q'), KeyModifiers::NONE) => Some(OverlayOutcome::Dismissed),
-
-        _ => None,
-    }
-}
-
 pub(crate) fn handle_text_cursor_key(
     value: &mut String,
     cursor: &mut usize,
@@ -630,7 +622,10 @@ mod tests {
     use crossterm::event::KeyCode;
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 
-    use super::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
+    use super::{
+        InspectorAction, InspectorItem, InspectorState, InspectorStatus, Overlay, OverlayOutcome,
+        PaletteEntry, PaletteTarget,
+    };
     use crate::input::keymap::CommandId;
     use crate::test_support::{alt, ctrl, key};
 
@@ -1005,22 +1000,41 @@ mod tests {
     }
 
     #[test]
-    fn plugin_status_scrolls_reloads_and_dismisses() {
-        let mut overlay = Overlay::plugin_status();
+    fn inspector_overlay_delegates_keys_and_scroll() {
+        let state = InspectorState::new(
+            "Plugins",
+            "No plugins",
+            vec![InspectorItem {
+                id: "plugin:demo".into(),
+                depth: 0,
+                status: InspectorStatus::Ok,
+                name: "demo".into(),
+                tag: None,
+                summary: "ready".into(),
+                details: vec!["line 1".into(), "line 2".into()],
+                actions: vec![InspectorAction {
+                    id: "restart",
+                    key: KeyCode::Char('r'),
+                    key_label: "r",
+                    label: "restart",
+                    requires_idle: true,
+                }],
+            }],
+            Vec::new(),
+        );
+        let mut overlay = Overlay::inspector(state);
 
-        assert_eq!(overlay.handle_key(key(KeyCode::Down)), None);
-        assert_eq!(overlay.handle_key(key('j')), None);
         assert_eq!(overlay.handle_key(key(KeyCode::PageDown)), None);
-        assert!(matches!(&overlay, Overlay::PluginStatus { scroll } if scroll.get() == 7));
-
-        assert_eq!(overlay.handle_key(key('k')), None);
-        assert_eq!(overlay.handle_key(key(KeyCode::Up)), None);
+        assert!(matches!(&overlay, Overlay::Inspector(s) if s.scroll.get() == 5));
         assert_eq!(overlay.handle_key(key(KeyCode::PageUp)), None);
-        assert!(matches!(&overlay, Overlay::PluginStatus { scroll } if scroll.get() == 0));
+        assert!(matches!(&overlay, Overlay::Inspector(s) if s.scroll.get() == 0));
 
         assert_eq!(
             overlay.handle_key(key('r')),
-            Some(OverlayOutcome::ReloadPlugins)
+            Some(OverlayOutcome::InspectorAction {
+                action_id: "restart",
+                item_id: Some("plugin:demo".into()),
+            })
         );
         assert_eq!(
             overlay.handle_key(key('q')),

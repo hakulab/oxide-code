@@ -1,9 +1,7 @@
 //! Inline overlay and command palette rendering.
 
 use std::cell::Cell;
-use std::collections::HashSet;
 
-use ox_protocol::plugin::{PluginManifest, PluginServiceState, PluginServiceStatus};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -13,7 +11,8 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::hint_separator;
 use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
-use crate::app::{App, PluginLoadKind, first_line_compact};
+use crate::app::App;
+use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::{Overlay, PaletteEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
@@ -71,10 +70,10 @@ pub(super) fn overlay_height(
             scrollable_overlay_height(lines, viewport_height)
         }
 
-        Overlay::PluginStatus { .. } => {
+        Overlay::Inspector(state) => {
             let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-            let lines = plugin_status_lines(app, ctx, "", ascii, content_width).len();
-            scrollable_overlay_height(lines, viewport_height)
+            let rendered = build_inspector_lines(app, state, ctx, "", ascii, content_width);
+            scrollable_overlay_height(rendered.lines.len(), viewport_height)
         }
     }
 }
@@ -182,8 +181,8 @@ pub(super) fn render_overlay(
             render_info_overlay(view, ctx, chrome.ascii, frame, area);
         }
 
-        Overlay::PluginStatus { scroll } => {
-            render_plugin_status_overlay(app, scroll, ctx, chrome, frame, area);
+        Overlay::Inspector(state) => {
+            render_inspector_overlay(app, state, ctx, chrome, frame, area, hits);
         }
     }
 }
@@ -586,36 +585,118 @@ fn scroll_position_indicator(
     format!(" {arrows} {first}-{last}/{total_lines} ")
 }
 
-fn render_plugin_status_overlay(
+struct RenderedInspector {
+    lines: Vec<Line<'static>>,
+    row_spans: Vec<(usize, usize, usize)>,
+}
+
+fn render_inspector_overlay(
     app: &App,
-    scroll: &Cell<u16>,
+    state: &InspectorState,
     ctx: RenderCtx<'_>,
     chrome: OverlayChrome<'_>,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
     let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-    let lines = plugin_status_lines(app, ctx, chrome.spinner, chrome.ascii, content_width);
-    let sep = hint_separator(chrome.ascii);
+    let rendered =
+        build_inspector_lines(app, state, ctx, chrome.spinner, chrome.ascii, content_width);
+    let total_lines = rendered.lines.len();
+    let visible_lines = usize::from(area.height.saturating_sub(2));
+    let max_scroll = total_lines.saturating_sub(visible_lines);
+    let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
+
+    if state.follow_selection.replace(false)
+        && visible_lines > 0
+        && let Some(selected_idx) = state.selected_index()
+        && let Some(&(_, start_line, end_line)) = rendered
+            .row_spans
+            .iter()
+            .find(|(idx, _, _)| *idx == selected_idx)
+    {
+        let mut scroll = usize::from(state.scroll.get().min(max_scroll_u16));
+        if start_line < scroll {
+            scroll = start_line;
+        } else if end_line > scroll + visible_lines {
+            if end_line - start_line <= visible_lines {
+                scroll = end_line - visible_lines;
+            } else {
+                scroll = start_line;
+            }
+        }
+        state
+            .scroll
+            .set(u16::try_from(scroll.min(max_scroll)).unwrap_or(u16::MAX));
+    }
+
+    let footer = format_inspector_footer(state, chrome.ascii);
     render_scrollable_overlay(
         ScrollableOverlay {
-            title: "Plugins",
-            lines,
-            scroll,
+            title: &state.title,
+            lines: rendered.lines,
+            scroll: &state.scroll,
             ctx,
             ascii: chrome.ascii,
         },
-        |scrollable| {
-            if scrollable {
-                let scroll_key = if chrome.ascii { "Up/Down" } else { "↑/↓" };
-                format!("{scroll_key} scroll{sep}r reload{sep}Esc close")
-            } else {
-                format!("r reload{sep}Esc close")
-            }
-        },
+        |_scrollable| footer,
         frame,
         area,
     );
+
+    if visible_lines > 0 && area.width > 2 {
+        let clamped_scroll = usize::from(state.scroll.get());
+        let inner = Rect::new(
+            area.x.saturating_add(1),
+            area.y.saturating_add(1),
+            area.width.saturating_sub(2),
+            area.height.saturating_sub(2),
+        );
+        for (item_idx, header_line, _) in rendered.row_spans {
+            if header_line >= clamped_scroll && header_line < clamped_scroll + visible_lines {
+                let row_offset = header_line - clamped_scroll;
+                hits.push_row_span(
+                    inner,
+                    row_offset,
+                    0,
+                    usize::from(inner.width),
+                    HitTarget::OverlayListRow(item_idx),
+                );
+            }
+        }
+    }
+}
+
+fn format_inspector_footer(state: &InspectorState, ascii: bool) -> String {
+    let sep = hint_separator(ascii);
+    let mut parts: Vec<String> = Vec::new();
+    if state.items.len() > 1 {
+        let nav_key = if ascii { "Up/Down" } else { "↑/↓" };
+        parts.push(format!("{nav_key} select"));
+    }
+    if let Some(selected) = state.selected_item() {
+        if !selected.details.is_empty() {
+            let verb = if state.is_expanded(&selected.id) {
+                "collapse"
+            } else {
+                "expand"
+            };
+            parts.push(format!("Enter {verb}"));
+        }
+        if selected.status != InspectorStatus::Pending {
+            for action in &selected.actions {
+                parts.push(format!("{} {}", action.key_label, action.label));
+            }
+        }
+    }
+    for action in &state.global_actions {
+        if action.id == "copy" && state.items.is_empty() {
+            continue;
+        }
+        parts.push(format!("{} {}", action.key_label, action.label));
+    }
+    parts.push("Esc close".to_owned());
+    parts.join(sep)
 }
 
 struct ScrollableOverlay<'a> {
@@ -704,99 +785,46 @@ struct StatusRow<'a> {
 struct StatusGlyphs<'a> {
     ok: &'a str,
     error: &'a str,
-    restart: &'a str,
+    pending: &'a str,
     warn: &'a str,
     inactive: &'a str,
     ascii: bool,
 }
 
-fn plugin_status_lines(
+fn build_inspector_lines(
     app: &App,
+    state: &InspectorState,
     ctx: RenderCtx<'_>,
     spinner: &str,
     ascii: bool,
     content_width: u16,
-) -> Vec<Line<'static>> {
+) -> RenderedInspector {
     let cfg_glyphs = &app.tui_config().glyphs;
+    let pending_fallback = if ascii { "~" } else { "↻" };
     let glyphs = StatusGlyphs {
         ok: cfg_glyphs.tool_ok.as_str(),
         error: cfg_glyphs.tool_error.as_str(),
-        restart: if ascii { "~" } else { "↻" },
+        pending: if spinner.is_empty() {
+            pending_fallback
+        } else {
+            spinner
+        },
         warn: if ascii { "!" } else { "⚠" },
         inactive: if ascii { "*" } else { "·" },
         ascii,
     };
     let max_w = usize::from(content_width);
     let mut lines = Vec::new();
+    let mut row_spans = Vec::new();
 
-    if let Some(kind) = app.plugin_load_kind() {
-        lines.push(plugin_loading_row(kind, spinner, ctx, max_w, ascii));
-    }
-
-    let mut listed: HashSet<&str> = HashSet::new();
-    for client in app.plugins() {
-        let manifest = client.manifest();
-        listed.insert(manifest.name.as_str());
-        push_plugin_client_rows(app, client, ctx, &glyphs, max_w, &mut lines);
-    }
-
-    for name in app.unavailable_plugins() {
-        if listed.insert(name.as_str()) {
-            let detail = format_unavailable_detail(app.unavailable_plugin_reason(name));
-            lines.push(fit_status_row(
-                &StatusRow {
-                    indent: "",
-                    icon: glyphs.error,
-                    icon_style: ctx.theme.tool.error,
-                    name,
-                    name_style: ctx.theme.tool.error,
-                    version: None,
-                    detail: &detail,
-                    detail_style: ctx.theme.tool.error,
-                },
-                max_w,
-                ascii,
-            ));
-        }
-    }
-
-    if listed.is_empty() && !app.is_loading_plugins() {
-        lines.push(Line::from(Span::styled(
-            truncate_to_width("No plugins configured", max_w, ascii),
-            ctx.theme.chrome.muted,
-        )));
-    }
-
-    if app.statusline().enabled {
-        lines.push(statusline_health_row(app, ctx, &glyphs, max_w));
-    }
-
-    lines
-}
-
-fn plugin_loading_row(
-    kind: PluginLoadKind,
-    spinner: &str,
-    ctx: RenderCtx<'_>,
-    max_w: usize,
-    ascii: bool,
-) -> Line<'static> {
-    let label = match kind {
-        PluginLoadKind::Startup => "Loading plugins...",
-        PluginLoadKind::Reload => "Reloading plugins...",
-    };
-    if spinner.is_empty() {
-        Line::from(Span::styled(
-            truncate_to_width(label, max_w, ascii),
-            ctx.theme.overlay.title,
-        ))
-    } else {
-        fit_status_row(
+    if let Some((banner_status, banner_text)) = &state.banner {
+        let (icon, icon_style) = inspector_status_icon(*banner_status, &glyphs, ctx);
+        lines.push(fit_status_row(
             &StatusRow {
                 indent: "",
-                icon: spinner,
-                icon_style: ctx.theme.tool.running,
-                name: label,
+                icon,
+                icon_style,
+                name: banner_text,
                 name_style: ctx.theme.overlay.title,
                 version: None,
                 detail: "",
@@ -804,246 +832,151 @@ fn plugin_loading_row(
             },
             max_w,
             ascii,
-        )
+        ));
+    }
+
+    if state.items.is_empty() {
+        if state.banner.is_none() {
+            lines.push(Line::from(Span::styled(
+                truncate_to_width(&state.empty_label, max_w, ascii),
+                ctx.theme.chrome.muted,
+            )));
+        }
+        return RenderedInspector { lines, row_spans };
+    }
+
+    let selected_idx = state.selected_index();
+    for (idx, item) in state.items.iter().enumerate() {
+        let is_selected = selected_idx == Some(idx);
+        let is_expanded = !item.details.is_empty() && state.is_expanded(&item.id);
+        let start_line = lines.len();
+        lines.push(render_inspector_item_row(
+            item,
+            is_selected,
+            is_expanded,
+            &glyphs,
+            ctx,
+            max_w,
+        ));
+        if is_expanded {
+            push_inspector_detail_lines(item, ctx, max_w, ascii, &mut lines);
+        }
+        row_spans.push((idx, start_line, lines.len()));
+    }
+
+    RenderedInspector { lines, row_spans }
+}
+
+fn inspector_status_icon<'a>(
+    status: InspectorStatus,
+    glyphs: &'a StatusGlyphs<'a>,
+    ctx: RenderCtx<'_>,
+) -> (&'a str, Style) {
+    match status {
+        InspectorStatus::Ok => (glyphs.ok, ctx.theme.tool.ok),
+        InspectorStatus::Warn => (glyphs.warn, ctx.theme.tool.running),
+        InspectorStatus::Error => (glyphs.error, ctx.theme.tool.error),
+        InspectorStatus::Inactive => (glyphs.inactive, ctx.theme.chrome.muted),
+        InspectorStatus::Pending => (glyphs.pending, ctx.theme.tool.running),
     }
 }
 
-fn push_plugin_client_rows(
-    app: &App,
-    client: &ox_core::plugin::PluginClient,
-    ctx: RenderCtx<'_>,
+fn render_inspector_item_row(
+    item: &InspectorItem,
+    is_selected: bool,
+    is_expanded: bool,
     glyphs: &StatusGlyphs<'_>,
+    ctx: RenderCtx<'_>,
     max_w: usize,
+) -> Line<'static> {
+    let gutter = if is_selected {
+        if glyphs.ascii { "> " } else { "› " }
+    } else {
+        "  "
+    };
+    let depth_indent = "  ".repeat(usize::from(item.depth));
+    let chevron = if item.details.is_empty() {
+        "  "
+    } else if is_expanded {
+        if glyphs.ascii { "v " } else { "▾ " }
+    } else if glyphs.ascii {
+        "> "
+    } else {
+        "▸ "
+    };
+    let indent = format!("{gutter}{depth_indent}{chevron}");
+    let (icon, icon_style) = inspector_status_icon(item.status, glyphs, ctx);
+
+    let (name_style, detail_style) = if is_selected {
+        (ctx.theme.overlay.selected, ctx.theme.overlay.selected)
+    } else {
+        match item.status {
+            InspectorStatus::Error => (ctx.theme.tool.error, ctx.theme.tool.error),
+            InspectorStatus::Pending => (ctx.theme.overlay.title, ctx.theme.tool.running),
+            InspectorStatus::Warn if item.depth > 0 => {
+                (ctx.theme.tool.running, ctx.theme.chrome.muted)
+            }
+            InspectorStatus::Inactive => (ctx.theme.overlay.item, ctx.theme.chrome.muted),
+            InspectorStatus::Ok | InspectorStatus::Warn => {
+                let name = if item.depth == 0 {
+                    ctx.theme.overlay.title
+                } else {
+                    ctx.theme.overlay.item
+                };
+                (name, ctx.theme.chrome.muted)
+            }
+        }
+    };
+
+    fit_status_row(
+        &StatusRow {
+            indent: &indent,
+            icon,
+            icon_style,
+            name: &item.name,
+            name_style,
+            version: item.tag.as_deref(),
+            detail: &item.summary,
+            detail_style,
+        },
+        max_w,
+        glyphs.ascii,
+    )
+}
+
+fn push_inspector_detail_lines(
+    item: &InspectorItem,
+    ctx: RenderCtx<'_>,
+    max_w: usize,
+    ascii: bool,
     lines: &mut Vec<Line<'static>>,
 ) {
-    let manifest = client.manifest();
-    let name = manifest.name.as_str();
-    let version = (!manifest.version.is_empty()).then(|| {
-        if manifest.version.starts_with('v') {
-            manifest.version.clone()
-        } else {
-            format!("v{}", manifest.version)
+    let guide_indent = format!("    {}", "  ".repeat(usize::from(item.depth)));
+    let guide = if ascii { "| " } else { "│ " };
+    let prefix_w = guide_indent.width() + guide.width();
+    let body_width = max_w.saturating_sub(prefix_w).max(1);
+    let text_style = match item.status {
+        InspectorStatus::Error => ctx.theme.tool.error,
+        InspectorStatus::Warn => ctx.theme.overlay.item,
+        InspectorStatus::Ok | InspectorStatus::Inactive | InspectorStatus::Pending => {
+            ctx.theme.chrome.muted
         }
-    });
-    let restarting = app
-        .restarting_plugins()
+    };
+
+    let raw_lines: Vec<Line<'static>> = item
+        .details
         .iter()
-        .find(|entry| entry.plugin == name);
-    let unavailable = client.is_unavailable() || app.unavailable_plugins().contains(name);
-    let has_service_issues = manifest
-        .services
-        .iter()
-        .any(|service| service.state != PluginServiceState::Ready);
-
-    let (icon, icon_style, name_style, detail, detail_style) = if let Some(restart) = restarting {
-        (
-            glyphs.restart,
-            ctx.theme.tool.running,
-            ctx.theme.overlay.title,
-            format!(
-                "restarting (attempt {}/{})",
-                restart.attempt, restart.max_attempts
-            ),
-            ctx.theme.tool.running,
-        )
-    } else if unavailable {
-        (
-            glyphs.error,
-            ctx.theme.tool.error,
-            ctx.theme.tool.error,
-            format_unavailable_detail(app.unavailable_plugin_reason(name)),
-            ctx.theme.tool.error,
-        )
-    } else if has_service_issues {
-        (
-            glyphs.warn,
-            ctx.theme.tool.running,
-            ctx.theme.overlay.title,
-            summarize_plugin_manifest(manifest),
-            ctx.theme.chrome.muted,
-        )
-    } else {
-        (
-            glyphs.ok,
-            ctx.theme.tool.ok,
-            ctx.theme.overlay.title,
-            summarize_plugin_manifest(manifest),
-            ctx.theme.chrome.muted,
-        )
-    };
-    lines.push(fit_status_row(
-        &StatusRow {
-            indent: "",
-            icon,
-            icon_style,
-            name,
-            name_style,
-            version: version.as_deref(),
-            detail: &detail,
-            detail_style,
-        },
-        max_w,
-        glyphs.ascii,
-    ));
-
-    if !unavailable {
-        for service in &manifest.services {
-            lines.push(plugin_service_row(service, ctx, glyphs, max_w));
-        }
+        .map(|detail| Line::from(Span::styled(detail.clone(), text_style)))
+        .collect();
+    let wrapped = wrap_lines(&raw_lines, body_width);
+    for wrapped_line in wrapped {
+        let mut spans = vec![
+            Span::raw(guide_indent.clone()),
+            Span::styled(guide, ctx.theme.chrome.muted),
+        ];
+        spans.extend(wrapped_line.spans);
+        lines.push(Line::from(spans));
     }
-}
-
-fn plugin_service_row(
-    service: &PluginServiceStatus,
-    ctx: RenderCtx<'_>,
-    glyphs: &StatusGlyphs<'_>,
-    max_w: usize,
-) -> Line<'static> {
-    let (icon, icon_style, name_style, detail, detail_style) = match service.state {
-        PluginServiceState::Ready => (
-            glyphs.ok,
-            ctx.theme.tool.ok,
-            ctx.theme.overlay.item,
-            service
-                .summary
-                .as_deref()
-                .and_then(first_line_compact)
-                .unwrap_or_else(|| "ready".to_owned()),
-            ctx.theme.chrome.muted,
-        ),
-        PluginServiceState::Degraded => (
-            glyphs.warn,
-            ctx.theme.tool.running,
-            ctx.theme.tool.running,
-            format_service_detail(service, "degraded"),
-            ctx.theme.chrome.muted,
-        ),
-        PluginServiceState::Failed => (
-            glyphs.error,
-            ctx.theme.tool.error,
-            ctx.theme.tool.error,
-            format_service_detail(service, "failed"),
-            ctx.theme.tool.error,
-        ),
-    };
-    fit_status_row(
-        &StatusRow {
-            indent: "  ",
-            icon,
-            icon_style,
-            name: &service.name,
-            name_style,
-            version: None,
-            detail: &detail,
-            detail_style,
-        },
-        max_w,
-        glyphs.ascii,
-    )
-}
-
-fn statusline_health_row(
-    app: &App,
-    ctx: RenderCtx<'_>,
-    glyphs: &StatusGlyphs<'_>,
-    max_w: usize,
-) -> Line<'static> {
-    let active = !app.statusline_lines().is_empty();
-    let custom = app.statusline().command.is_some();
-    let (icon, icon_style, name_style, detail) = match (active, custom) {
-        (true, false) => (
-            glyphs.ok,
-            ctx.theme.tool.ok,
-            ctx.theme.overlay.title,
-            "active",
-        ),
-        (true, true) => (
-            glyphs.ok,
-            ctx.theme.tool.ok,
-            ctx.theme.overlay.title,
-            "custom command",
-        ),
-        (false, false) => (
-            glyphs.inactive,
-            ctx.theme.chrome.muted,
-            ctx.theme.overlay.item,
-            "inactive",
-        ),
-        (false, true) => (
-            glyphs.inactive,
-            ctx.theme.chrome.muted,
-            ctx.theme.overlay.item,
-            "custom command (inactive)",
-        ),
-    };
-    fit_status_row(
-        &StatusRow {
-            indent: "",
-            icon,
-            icon_style,
-            name: "statusline",
-            name_style,
-            version: None,
-            detail,
-            detail_style: ctx.theme.chrome.muted,
-        },
-        max_w,
-        glyphs.ascii,
-    )
-}
-
-fn summarize_plugin_manifest(manifest: &PluginManifest) -> String {
-    let mut parts = Vec::new();
-    let count_part = |count: usize, singular: &str, plural: &str| {
-        format!("{count} {}", crate::pluralize(count, singular, plural))
-    };
-    if !manifest.tools.is_empty() {
-        parts.push(count_part(manifest.tools.len(), "tool", "tools"));
-    }
-    if !manifest.commands.is_empty() {
-        parts.push(count_part(manifest.commands.len(), "command", "commands"));
-    }
-    if !manifest.hooks.is_empty() {
-        parts.push(count_part(manifest.hooks.len(), "hook", "hooks"));
-    }
-    if !manifest.prompt_sections.is_empty() {
-        parts.push(count_part(
-            manifest.prompt_sections.len(),
-            "prompt",
-            "prompts",
-        ));
-    }
-    if !manifest.attachment_converters.is_empty() {
-        parts.push(count_part(
-            manifest.attachment_converters.len(),
-            "converter",
-            "converters",
-        ));
-    }
-    if manifest.compaction {
-        parts.push("compaction".to_owned());
-    }
-    if parts.is_empty() {
-        "ready".to_owned()
-    } else {
-        parts.join(", ")
-    }
-}
-
-fn format_unavailable_detail(reason: Option<&str>) -> String {
-    match reason.and_then(first_line_compact) {
-        Some(summary) => format!("unavailable: {summary}"),
-        None => "unavailable".to_owned(),
-    }
-}
-
-fn format_service_detail(service: &PluginServiceStatus, fallback: &str) -> String {
-    service
-        .error
-        .as_deref()
-        .or(service.summary.as_deref())
-        .and_then(first_line_compact)
-        .unwrap_or_else(|| fallback.to_owned())
 }
 
 fn fit_status_row(row: &StatusRow<'_>, max_width: usize, ascii: bool) -> Line<'static> {
@@ -1591,35 +1524,46 @@ mod tests {
         app.begin_plugin_load(PluginLoadKind::Reload);
         app.apply_plugin_lifecycle_event(PluginLifecycleEvent::Unavailable {
             plugin: "broken".into(),
-            reason: "spawn failed".into(),
+            reason: "spawn failed\ncheck binary permissions".into(),
         });
+        app.open_plugin_status_overlay();
 
         let theme = Theme::default();
         let ctx = RenderCtx {
-            width: 72,
+            width: 84,
             theme: &theme,
             expanded: false,
         };
-        let overlay = Overlay::plugin_status();
+        let overlay = app.overlay().expect("inspector overlay").clone();
         let h = overlay_height(&app, &overlay, ctx, 24, false);
         assert!(h >= 8, "expected height >= 8, got {h}");
 
-        let text = draw_overlay_text(&app, &overlay, ctx, 72, h);
+        let text = draw_overlay_text(&app, &overlay, ctx, 84, h);
         assert!(text.contains("Plugins"));
         assert!(text.contains("⠋ Reloading plugins..."));
-        assert!(text.contains("✓ tools v1.2.0  1 tool"));
-        assert!(text.contains("⚠ bridge v0.4.0  ready"));
-        assert!(text.contains("  ✓ docs  3 tools"));
-        assert!(text.contains("  ⚠ search  slow index"));
-        assert!(text.contains("  ✗ remote  connection refused"));
-        assert!(text.contains("✗ broken  unavailable: spawn failed"));
-        assert!(text.contains("✓ statusline  active"));
-        assert!(text.contains("r reload · Esc close"));
-        assert!(!text.contains("scroll"));
+        assert!(text.contains("tools v1.2.0  1 tool"));
+        assert!(text.contains("bridge v0.4.0  ready"));
+        assert!(text.contains("docs  3 tools"));
+        assert!(text.contains("search  slow index"));
+        assert!(text.contains("remote  connection refused"));
+        assert!(text.contains("broken  unavailable: spawn failed"));
+        assert!(text.contains("statusline  active"));
+        assert!(text.contains("r restart"));
+        assert!(text.contains("R reload all"));
+        assert!(text.contains("Esc close"));
 
-        overlay.scroll_info(2, false);
-        let scrolled = draw_overlay_text(&app, &overlay, ctx, 72, 6);
-        assert!(scrolled.contains("↑/↓ scroll · r reload · Esc close"));
+        let mut expanded_overlay = overlay;
+        if let Overlay::Inspector(ref mut state) = expanded_overlay {
+            assert!(state.select_index(5));
+            assert!(state.toggle_expand_selected());
+        }
+        let expanded_h = overlay_height(&app, &expanded_overlay, ctx, 24, false);
+        let expanded_text = draw_overlay_text(&app, &expanded_overlay, ctx, 84, expanded_h);
+        assert!(expanded_text.contains("check binary permissions"));
+        assert!(expanded_text.contains("Enter collapse"));
+
+        expanded_overlay.scroll_info(2, false);
+        let scrolled = draw_overlay_text(&app, &expanded_overlay, ctx, 84, 6);
         assert!(scrolled.contains("↑↓ 3-6/"));
         assert!(!scrolled.contains("Reloading plugins..."));
     }

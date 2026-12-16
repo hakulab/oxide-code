@@ -316,7 +316,7 @@ mod tests {
     async fn initialize_round_trip_and_cross_call_file_tracker_with_per_request_cwd() {
         let (client, server_task) = connect_client().await;
 
-        assert_manifest_contract(client.manifest());
+        assert_manifest_contract(&client.manifest());
 
         let dir_a = tempdir().expect("dir_a");
         let dir_b = tempdir().expect("dir_b");

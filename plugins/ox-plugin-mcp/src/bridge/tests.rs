@@ -13,7 +13,9 @@ use wiremock::MockServer;
 use super::server::serve_with_ready;
 use super::{McpBridge, serve};
 use crate::config::{CommandSpec, HttpServerConfig, McpConfig, McpServerConfig, StdioServerConfig};
-use crate::protocol::{PluginManifest, PluginServiceState, RpcRequest};
+use crate::protocol::{
+    METHOD_SERVICE_RESTART, PluginManifest, PluginServiceState, RpcRequest, ServiceRestartResult,
+};
 use crate::test_support::MockMcpServerBuilder;
 
 #[tokio::test]
@@ -702,6 +704,121 @@ async fn serve_with_socket_rejects_second_listener_on_live_socket() {
         .await
         .expect("server task")
         .expect("serve_with_ready succeeds");
+}
+
+#[tokio::test]
+async fn service_restart_reconnects_single_server_without_disturbing_siblings() {
+    let healthy_server = MockServer::start().await;
+    MockMcpServerBuilder::new()
+        .path("/healthy")
+        .tool("ping", "Healthy ping")
+        .mount(&healthy_server)
+        .await;
+
+    let flaky_server = MockServer::start().await;
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "healthy".to_owned(),
+        http_server_config(format!("{}/healthy", healthy_server.uri())),
+    );
+    servers.insert(
+        "flaky".to_owned(),
+        http_server_config(format!("{}/flaky", flaky_server.uri())),
+    );
+
+    let mut bridge = McpBridge::new(McpConfig {
+        defer_tools: false,
+        servers,
+    });
+
+    let (init_resp, _) = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    let init_manifest: PluginManifest =
+        serde_json::from_value(init_resp.expect("init response").result.expect("manifest"))
+            .expect("deserialize manifest");
+    assert!(init_manifest.capabilities.service_restart);
+    assert_eq!(init_manifest.tools.len(), 1);
+    assert_eq!(init_manifest.tools[0].name, "healthy__ping");
+    let flaky_init = init_manifest
+        .services
+        .iter()
+        .find(|s| s.name == "flaky")
+        .expect("flaky service");
+    assert_eq!(flaky_init.state, PluginServiceState::Failed);
+
+    MockMcpServerBuilder::new()
+        .path("/flaky")
+        .tool("recover", "Recovered tool")
+        .mount(&flaky_server)
+        .await;
+
+    let (restart_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            2,
+            METHOD_SERVICE_RESTART,
+            json!({ "name": "flaky" }),
+        ))
+        .await;
+    let restart_result: ServiceRestartResult =
+        serde_json::from_value(restart_resp.expect("restart").result.expect("result"))
+            .expect("ServiceRestartResult");
+    assert_eq!(restart_result.service.name, "flaky");
+    assert_eq!(restart_result.service.state, PluginServiceState::Ready);
+    assert_eq!(restart_result.service.summary.as_deref(), Some("1 tool"));
+    assert_eq!(restart_result.service.error, None);
+
+    let updated = restart_result.manifest.expect("updated manifest");
+    let tool_names: Vec<&str> = updated.tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(tool_names.contains(&"healthy__ping"));
+    assert!(tool_names.contains(&"flaky__recover"));
+    assert!(
+        updated
+            .services
+            .iter()
+            .all(|s| s.state == PluginServiceState::Ready)
+    );
+
+    for (id, params) in [(3, json!({ "name": "nonexistent" })), (4, json!({}))] {
+        let (resp, _) = bridge
+            .handle_request(RpcRequest::new(id, METHOD_SERVICE_RESTART, params))
+            .await;
+        assert_eq!(
+            resp.expect("resp").error.expect("error").code,
+            ox_jsonrpc::INVALID_PARAMS
+        );
+    }
+
+    flaky_server.reset().await;
+    let (failed_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            5,
+            METHOD_SERVICE_RESTART,
+            json!({ "name": "flaky" }),
+        ))
+        .await;
+    let failed_result: ServiceRestartResult =
+        serde_json::from_value(failed_resp.expect("failed").result.expect("result"))
+            .expect("failed ServiceRestartResult");
+    assert_eq!(failed_result.service.state, PluginServiceState::Failed);
+    assert!(failed_result.service.error.is_some());
+
+    bridge.shutdown().await;
+}
+
+fn http_server_config(url: String) -> McpServerConfig {
+    McpServerConfig::Http(HttpServerConfig {
+        url,
+        headers: BTreeMap::new(),
+        header_files: BTreeMap::new(),
+        bearer_token_file: None,
+        auth_command: None,
+        extra_ca_certs: Vec::new(),
+        no_proxy: false,
+        timeout_ms: Some(5_000),
+        startup_timeout_ms: Some(2_000),
+        defer_tools: None,
+    })
 }
 
 fn mock_mcp_command(mode: &str) -> Vec<String> {

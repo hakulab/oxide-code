@@ -1197,7 +1197,7 @@ fn clicking_notice_bar_opens_plugin_status_overlay_and_wheel_scrolls_it() {
     let (notice_col, notice_row) = find_text(&buf, "1 plugin unavailable");
 
     assert_eq!(app.handle_mouse(left_click(notice_col, notice_row)), None);
-    assert!(matches!(app.overlay(), Some(Overlay::PluginStatus { .. })));
+    assert!(matches!(app.overlay(), Some(Overlay::Inspector(_))));
 
     let overlay_buf = render_buffer(&app, 90, 20);
     let text = buffer_text(&overlay_buf);
@@ -1209,7 +1209,7 @@ fn clicking_notice_bar_opens_plugin_status_overlay_and_wheel_scrolls_it() {
         app.handle_mouse(wheel(MouseEventKind::ScrollDown, panel_col, panel_row)),
         None
     );
-    assert!(matches!(app.overlay(), Some(Overlay::PluginStatus { .. })));
+    assert!(matches!(app.overlay(), Some(Overlay::Inspector(_))));
 }
 
 #[test]
