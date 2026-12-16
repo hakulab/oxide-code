@@ -1342,7 +1342,8 @@ mod tests {
         let valid_path = dir.path().join("valid.toml");
         std::fs::write(
             &valid_path,
-            formatdoc! {r#"
+            formatdoc! {
+                r#"
                 default_model = "fast"
 
                 [providers.openai]
@@ -1351,7 +1352,8 @@ mod tests {
                 [models.fast]
                 provider = "openai"
                 model = "{TEST_MODEL}"
-            "#},
+            "#
+            },
         )
         .expect("write valid config");
 
@@ -1365,13 +1367,15 @@ mod tests {
         let bad_refs_path = dir.path().join("bad-refs.toml");
         std::fs::write(
             &bad_refs_path,
-            formatdoc! {r#"
+            formatdoc! {
+                r#"
                 default_model = "ghost"
 
                 [models.fast]
                 provider = "missing-provider"
                 model = "{TEST_MODEL}"
-            "#},
+            "#
+            },
         )
         .expect("write bad-refs config");
 

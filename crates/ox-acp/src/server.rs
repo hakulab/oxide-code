@@ -1844,7 +1844,9 @@ mod tests {
         ];
 
         for (label, terminal_event) in cases {
-            let (mut server, _reader_tx) = test_server_with_open_reader(None, false);
+            let (_reader_tx, reader_rx) = tokio::io::duplex(64);
+            let (writer_tx, writer_rx) = tokio::io::duplex(4096);
+            let mut server = test_server_with_io(reader_rx, writer_tx, None, false);
             let (perm_handler, mut perm_rx) = permission_channel();
             let check_task = tokio::spawn(async move {
                 perm_handler
@@ -1859,12 +1861,19 @@ mod tests {
                     .await
             });
 
-            // Yield so the permission request is queued before the terminal stream item.
-            tokio::task::yield_now().await;
-
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             let stream_handle = tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                let mut out = LineReader::new(writer_rx);
+                let line = out
+                    .read_line()
+                    .await
+                    .expect("read wire line")
+                    .expect("permission request line");
+                let msg: Value = serde_json::from_str(&line).expect("valid json-rpc line");
+                assert_eq!(
+                    msg.get("method"),
+                    Some(&json!("session/request_permission"))
+                );
                 if let Some(ev) = terminal_event {
                     _ = tx.send(ev);
                 }
@@ -1894,13 +1903,6 @@ mod tests {
                 "error event" => assert!(matches!(outcome, PromptOutcome::Error { .. })),
                 _ => assert!(matches!(outcome, PromptOutcome::Done(_))),
             }
-            let lines = parse_output_lines(&server.writer);
-            assert!(
-                lines
-                    .iter()
-                    .any(|msg| msg.get("method") == Some(&json!("session/request_permission"))),
-                "case `{label}` should have dispatched permission request before termination"
-            );
         }
     }
 
@@ -1970,9 +1972,23 @@ mod tests {
         session_store: Option<Arc<Mutex<SessionStore>>>,
         compaction_cap: bool,
     ) -> Server<tokio::io::Empty, Vec<u8>, DummyFactory> {
+        test_server_with_io(
+            tokio::io::empty(),
+            Vec::new(),
+            session_store,
+            compaction_cap,
+        )
+    }
+
+    fn test_server_with_io<R: tokio::io::AsyncRead + Unpin, W>(
+        reader: R,
+        writer: W,
+        session_store: Option<Arc<Mutex<SessionStore>>>,
+        compaction_cap: bool,
+    ) -> Server<R, W, DummyFactory> {
         Server {
-            reader: LineReader::new(tokio::io::empty()),
-            writer: Vec::new(),
+            reader: LineReader::new(reader),
+            writer,
             output_closed: false,
             attachment_max_bytes: 1024,
             session_store,
@@ -1984,31 +2000,6 @@ mod tests {
             },
             next_perm_request_id: 1,
         }
-    }
-
-    fn test_server_with_open_reader(
-        session_store: Option<Arc<Mutex<SessionStore>>>,
-        compaction_cap: bool,
-    ) -> (
-        Server<tokio::io::DuplexStream, Vec<u8>, DummyFactory>,
-        tokio::io::DuplexStream,
-    ) {
-        let (tx, rx) = tokio::io::duplex(64);
-        let server = Server {
-            reader: LineReader::new(rx),
-            writer: Vec::new(),
-            output_closed: false,
-            attachment_max_bytes: 1024,
-            session_store,
-            factory: dummy_factory as DummyFactory,
-            sessions: HashMap::new(),
-            client_session_caps: ClientSessionCapabilities {
-                compaction: compaction_cap,
-                notices: false,
-            },
-            next_perm_request_id: 1,
-        };
-        (server, tx)
     }
 
     fn insert_test_session(

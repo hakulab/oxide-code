@@ -1304,12 +1304,18 @@ fn resume_footer_clicks_toggle_preview_start_rename_and_inspector_clicks_row() {
         insp_app.handle_mouse(left_click(notice_col, notice_row)),
         None
     );
-    assert!(matches!(insp_app.overlay(), Some(Overlay::Inspector(_))));
+    assert!(matches!(
+        insp_app.overlay(),
+        Some(Overlay::Inspector(s)) if s.selected_index() == Some(0)
+    ));
 
     let overlay_buf = render_buffer(&insp_app, 90, 20);
     let (beta_col, beta_row) = find_text(&overlay_buf, "beta");
     assert_eq!(insp_app.handle_mouse(left_click(beta_col, beta_row)), None);
-    assert!(matches!(insp_app.overlay(), Some(Overlay::Inspector(_))));
+    assert!(matches!(
+        insp_app.overlay(),
+        Some(Overlay::Inspector(s)) if s.selected_index() == Some(1)
+    ));
 }
 
 #[test]

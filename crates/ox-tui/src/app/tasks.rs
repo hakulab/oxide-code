@@ -1094,9 +1094,10 @@ mod tests {
     use ox_core::agent::{AgentEvent, AgentStopReason};
     use ox_core::plugin::{PluginTaskEvent, TaskStartedParams};
     use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
+    use ox_core::test_support::TEST_MODEL;
 
     use super::{
-        App, BackgroundTaskRecord, FullscreenMode, ToolCallStatus, TranscriptEntry,
+        App, BackgroundTaskRecord, FullscreenMode, TaskKind, ToolCallStatus, TranscriptEntry,
         truncate_entry_to_bytes, truncate_head_utf8,
     };
 
@@ -1139,7 +1140,7 @@ mod tests {
             TeammateSnapshot {
                 name: "worker-1".into(),
                 profile: None,
-                model: "test-model".into(),
+                model: TEST_MODEL.into(),
                 description: "task".into(),
                 lifecycle: SpawnLifecycle::OneShot,
                 state: TeammateState::Running,
@@ -1155,6 +1156,7 @@ mod tests {
             messages: Vec::new(),
         });
 
+        assert!(matches!(record.kind, TaskKind::Subagent { turns: 5, .. }));
         assert!(matches!(
             record.entries.last(),
             Some(TranscriptEntry::System(msg)) if msg == "max turns (5) reached"
@@ -1162,8 +1164,35 @@ mod tests {
     }
 
     #[test]
+    fn team_event_max_turns_reached_surfaces_in_app_task_record() {
+        let mut app = App::new(TEST_MODEL);
+        app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
+            name: "worker-2".into(),
+            profile: None,
+            model: TEST_MODEL.into(),
+            description: "run".into(),
+            lifecycle: SpawnLifecycle::OneShot,
+            state: TeammateState::Running,
+            turns: 0,
+            session_id: None,
+        }));
+        app.apply_team_event(TeamEvent::AgentEvent {
+            name: "worker-2".into(),
+            event: AgentEvent::Done {
+                reason: AgentStopReason::MaxTurnsReached,
+                turns: 3,
+                messages: Vec::new(),
+            },
+        });
+        assert!(matches!(
+            app.tasks.records()[0].entries.last(),
+            Some(TranscriptEntry::System(msg)) if msg == "max turns (3) reached"
+        ));
+    }
+
+    #[test]
     fn handle_task_preview_page_up_and_page_down_scroll_viewport() {
-        let mut app = App::new("test-model");
+        let mut app = App::new(TEST_MODEL);
         app.apply_plugin_task_event(PluginTaskEvent::Started {
             plugin_name: "demo".into(),
             params: TaskStartedParams {
@@ -1245,32 +1274,5 @@ mod tests {
                 injected: false,
             }
         );
-    }
-
-    #[test]
-    fn team_event_max_turns_reached_surfaces_in_app_task_record() {
-        let mut app = App::new("test-model");
-        app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
-            name: "worker-2".into(),
-            profile: None,
-            model: "test-model".into(),
-            description: "run".into(),
-            lifecycle: SpawnLifecycle::OneShot,
-            state: TeammateState::Running,
-            turns: 0,
-            session_id: None,
-        }));
-        app.apply_team_event(TeamEvent::AgentEvent {
-            name: "worker-2".into(),
-            event: AgentEvent::Done {
-                reason: AgentStopReason::MaxTurnsReached,
-                turns: 3,
-                messages: Vec::new(),
-            },
-        });
-        assert!(matches!(
-            app.tasks.records()[0].entries.last(),
-            Some(TranscriptEntry::System(msg)) if msg == "max turns (3) reached"
-        ));
     }
 }
