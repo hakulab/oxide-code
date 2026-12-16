@@ -13,6 +13,7 @@ use ox_core::agent::{
 };
 use ox_core::client::StopReason;
 use ox_core::message::{ContentBlock, Message};
+use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     METHOD_SERVICE_RESTART, NoopHostCallback, PluginCapabilities, PluginClient, PluginManifest,
     RpcError, ServiceRestartResult,
@@ -25,8 +26,8 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::actions::{
-    apply_service_restart_outcome, apply_single_plugin_task_outcome, spawn_service_restart,
-    spawn_single_plugin_reload,
+    apply_service_restart_outcome, apply_single_plugin_task_outcome,
+    reconcile_session_mode_after_plugin_load, spawn_service_restart, spawn_single_plugin_reload,
 };
 use super::super::{
     BackgroundEvent, PluginReloadOutcome, PluginReloader, PreparedPlugins, ServiceRestartOutcome,
@@ -34,7 +35,7 @@ use super::super::{
     SinglePluginTaskOutcome, run_loop,
 };
 use super::{RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost};
-use crate::app::App;
+use crate::app::{App, PluginLoadKind};
 use crate::test_support::{ctrl, key};
 
 struct FakePluginReloader {
@@ -1008,11 +1009,6 @@ async fn single_reload_and_service_restart_guards_fallback_and_errors() {
 
 #[test]
 fn reconcile_session_mode_after_plugin_load_handles_startup_user_override_and_reload_downgrade() {
-    use ox_core::permissions::SessionMode;
-
-    use crate::app::PluginLoadKind;
-    use crate::runner::actions::reconcile_session_mode_after_plugin_load;
-
     let make_host = |recorded: Arc<Mutex<Vec<SessionMode>>>| TestHost::<TestBackend> {
         on_set_session_mode: Box::new(move |mode| {
             recorded.lock().expect("lock recorded").push(mode);
@@ -1035,10 +1031,7 @@ fn reconcile_session_mode_after_plugin_load_handles_startup_user_override_and_re
     let mut host = make_host(Arc::clone(&recorded));
     let mut app = App::new(TEST_MODEL).with_permission_classifier(true);
     app.set_input("/mode manual".into());
-    _ = app.handle_key(crossterm::event::KeyEvent::new(
-        crossterm::event::KeyCode::Enter,
-        crossterm::event::KeyModifiers::NONE,
-    ));
+    _ = app.handle_key(key(KeyCode::Enter));
     assert!(app.user_selected_session_mode());
     reconcile_session_mode_after_plugin_load(&mut app, &mut host, PluginLoadKind::Startup);
     assert_eq!(app.session_mode(), SessionMode::Manual);
