@@ -178,7 +178,7 @@ async fn permission_overlay_allows_and_denies_without_caching_allowlists() {
     use ox_core::agent::PermissionHandler;
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
     use ox_core::permissions::{
-        PermissionGateContext, PermissionRequest, evaluate_tool_permission,
+        PermissionGateContext, PermissionRequest, SessionMode, evaluate_tool_permission,
     };
     use serde_json::json;
 
@@ -211,6 +211,7 @@ async fn permission_overlay_allows_and_denies_without_caching_allowlists() {
                 cwd: &cwd,
                 trusted: None,
                 session_id: Some("session-1"),
+                session_mode: SessionMode::Auto,
                 hooks: &hooks,
                 handler: Some(handler.as_ref()),
             };

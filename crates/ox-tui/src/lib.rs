@@ -15,10 +15,10 @@ pub mod transcript;
 
 pub use app::{
     App, AppAction, AppStatus, BackgroundTaskRecord, DEFAULT_CLEAR_KEEP_TURNS, FocusTarget,
-    MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES, NormalFocus,
-    PendingAttachment, PendingSubmit, PluginRestartStatus, QUIT_CONFIRM_WINDOW, ScrollState,
-    SideChatState, TaskId, TaskKind, TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
-    format_elapsed_compact,
+    MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES, ModePolicySummary,
+    NormalFocus, PendingAttachment, PendingSubmit, PluginRestartStatus, QUIT_CONFIRM_WINDOW,
+    ScrollState, SideChatState, TaskId, TaskKind, TaskPreviewState, TaskState, ToolCallStatus,
+    TranscriptEntry, format_elapsed_compact,
 };
 pub use clipboard::{
     ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,

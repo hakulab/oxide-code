@@ -12,7 +12,7 @@ use ox_core::hooks::{HookRunner, PermissionDecision};
 use ox_core::mailbox::{AgentMailbox, MailboxError, PeerSessionRecord, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::permissions::{
-    PermissionGateContext, PermissionRequest, evaluate_permission_request,
+    PermissionGateContext, PermissionRequest, SessionMode, evaluate_permission_request,
     evaluate_tool_permission, format_permission_denied,
 };
 use ox_core::plugin::{
@@ -48,6 +48,7 @@ struct WorkspaceState {
     team: Option<Arc<TeamHandle>>,
     mailbox: Option<Arc<AgentMailbox>>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
+    session_mode: Option<Arc<RwLock<SessionMode>>>,
     active_tasks: BTreeMap<(String, String), ActivePluginTask>,
 }
 
@@ -79,6 +80,7 @@ impl WorkspaceHostCallback {
                 team: None,
                 mailbox: None,
                 permission_handler: None,
+                session_mode: None,
                 active_tasks: BTreeMap::new(),
             }),
             session_id: Arc::new(RwLock::new(None)),
@@ -117,6 +119,19 @@ impl WorkspaceHostCallback {
 
     pub(crate) fn set_tools(&self, tools: Arc<ToolRegistry>) {
         self.write_state().tools = Some(tools);
+    }
+
+    pub(crate) fn set_session_mode_handle(&self, handle: Arc<RwLock<SessionMode>>) {
+        self.write_state().session_mode = Some(handle);
+    }
+
+    fn current_session_mode(&self) -> SessionMode {
+        self.read_state()
+            .session_mode
+            .as_ref()
+            .map_or_else(SessionMode::default, |handle| {
+                *handle.read().unwrap_or_else(PoisonError::into_inner)
+            })
     }
 
     pub(crate) fn set_base_spawner(&self, spawner: AgentSpawner) {
@@ -403,10 +418,12 @@ impl WorkspaceHostCallback {
             )
         };
         let session_id = self.current_session_id();
+        let session_mode = self.current_session_mode();
         let gate_ctx = PermissionGateContext {
             cwd: &workdir,
             trusted,
             session_id: session_id.as_deref(),
+            session_mode,
             hooks: &hooks,
             handler: handler.as_deref(),
         };
@@ -452,11 +469,13 @@ impl WorkspaceHostCallback {
             )
         };
         let session_id = self.current_session_id();
+        let session_mode = self.current_session_mode();
 
         let gate_ctx = PermissionGateContext {
             cwd: &workdir,
             trusted,
             session_id: session_id.as_deref(),
+            session_mode,
             hooks: &hooks,
             handler: handler.as_deref(),
         };

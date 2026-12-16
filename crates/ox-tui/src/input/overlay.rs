@@ -120,6 +120,9 @@ pub enum Overlay {
         title: String,
         /// Filterable candidate items and selection state.
         list: FilterableList<String>,
+        /// Optional read-only informational lines rendered below the list (for example active
+        /// hooks and guard rules in `/mode`).
+        details: Vec<String>,
     },
     /// Binary choice confirmation prompt (such as yes / no or tool permission approval).
     Confirm {
@@ -212,6 +215,26 @@ impl Overlay {
         Self::Select {
             title: title.into(),
             list,
+            details: Vec::new(),
+        }
+    }
+
+    /// Creates a new [`Overlay::Select`] with an initial selection index and optional read-only
+    /// detail lines rendered below the selectable items.
+    pub fn select_with_details(
+        title: impl Into<String>,
+        items: Vec<String>,
+        selected: usize,
+        details: Vec<String>,
+    ) -> Self {
+        let mut list = FilterableList::new(items);
+        if !list.items.is_empty() {
+            list.selected = selected.min(list.items.len() - 1);
+        }
+        Self::Select {
+            title: title.into(),
+            list,
+            details,
         }
     }
 
@@ -238,12 +261,23 @@ impl Overlay {
 
     /// Creates a new binary permission [`Overlay::Confirm`] defaulting to `Deny` (`false`).
     pub fn permission(title: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::confirm_with_labels(title, message, false, "[y] Allow", "[n] Deny")
+    }
+
+    /// Creates a new [`Overlay::Confirm`] with explicit initial selection and button labels.
+    pub fn confirm_with_labels(
+        title: impl Into<String>,
+        message: impl Into<String>,
+        default_selected: bool,
+        confirm_label: impl Into<String>,
+        cancel_label: impl Into<String>,
+    ) -> Self {
         Self::Confirm {
             title: title.into(),
             message: message.into(),
-            selected: false,
-            confirm_label: "[y] Allow".into(),
-            cancel_label: "[n] Deny".into(),
+            selected: default_selected,
+            confirm_label: confirm_label.into(),
+            cancel_label: cancel_label.into(),
         }
     }
 

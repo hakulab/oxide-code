@@ -17,9 +17,9 @@ use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::trust::TrustDecision;
 use ox_tui::{
-    App, HintStore, Keymap, PluginReloadOutcome, PluginReloader, PreparedPlugins, StatusLineConfig,
-    Theme, TuiConfig, load_builtin_tui_preset, load_tui_preset_file, parse_keybindings_table,
-    resolve_tui_config,
+    App, HintStore, Keymap, ModePolicySummary, PluginReloadOutcome, PluginReloader,
+    PreparedPlugins, StatusLineConfig, Theme, TuiConfig, load_builtin_tui_preset,
+    load_tui_preset_file, parse_keybindings_table, resolve_tui_config,
 };
 
 use crate::runtime::{
@@ -226,12 +226,7 @@ async fn build_chat_agent(
         team_event_tx: Some(team_event_tx),
     });
     let active_plugins: ActivePlugins = Arc::new(Mutex::new(assembled.plugins.clone()));
-    let has_plugins = ws
-        .runtime
-        .extensions
-        .plugins
-        .iter()
-        .any(PluginConfig::is_enabled);
+    let has_plugins = has_enabled_plugins(&ws);
     let receivers = ChatReceivers {
         hint: hint_rx,
         lifecycle: lifecycle_rx,
@@ -268,9 +263,15 @@ async fn build_chat_agent(
             return Err(err);
         }
     };
-    let app = attach_peer_session_handle(app, &mailbox, &ws.workdir, session_title);
-
-    let reloader: Arc<dyn PluginReloader> = Arc::new(WorkspacePluginReloader {
+    let app = finalize_chat_app(
+        app,
+        &agent,
+        &assembled.host_callback,
+        &mailbox,
+        &ws,
+        session_title,
+    )
+    .with_plugin_reloader(Arc::new(WorkspacePluginReloader {
         ws: Arc::new(ws),
         host_callback: assembled.host_callback,
         skills,
@@ -281,13 +282,93 @@ async fn build_chat_agent(
         team: assembled.team,
         lifecycle_tx: Some(lifecycle_tx),
         active_plugins: Arc::clone(&active_plugins),
-    });
-    Ok((
-        agent,
-        app.with_plugin_reloader(reloader)
-            .with_startup_plugin_load(has_plugins),
-        active_plugins,
-    ))
+    }))
+    .with_startup_plugin_load(has_plugins);
+    Ok((agent, app, active_plugins))
+}
+
+fn has_enabled_plugins(ws: &WorkspaceRuntime) -> bool {
+    ws.runtime
+        .extensions
+        .plugins
+        .iter()
+        .any(PluginConfig::is_enabled)
+}
+
+fn finalize_chat_app(
+    app: App,
+    agent: &Agent,
+    host_callback: &WorkspaceHostCallback,
+    mailbox: &Arc<AgentMailbox>,
+    ws: &WorkspaceRuntime,
+    session_title: Option<String>,
+) -> App {
+    host_callback.set_session_mode_handle(agent.session_mode_handle());
+    attach_peer_session_handle(app, mailbox, &ws.workdir, session_title).with_mode_policy(
+        ModePolicySummary {
+            hooks: Vec::new(),
+            guard_rules: collect_guard_rule_summaries(ws),
+        },
+    )
+}
+
+fn collect_guard_rule_summaries(ws: &WorkspaceRuntime) -> Vec<String> {
+    let mut rules = Vec::new();
+    for plugin in &ws.runtime.extensions.plugins {
+        if !plugin.is_enabled() {
+            continue;
+        }
+        let is_guard = plugin.name == "guard" || plugin.name == "ox-plugin-guard";
+        if !is_guard {
+            continue;
+        }
+        extract_guard_rules_from_json(&plugin.config, &mut rules);
+    }
+    if !rules.is_empty() {
+        return rules;
+    }
+
+    let mut candidates = Vec::new();
+    if ws.trust == TrustDecision::Allowed {
+        candidates.push(ws.workdir.join(".ox").join("guard.toml"));
+    }
+    if let Some(dir) = ox_sys::xdg::config_home() {
+        candidates.push(dir.join("ox").join("guard.toml"));
+    }
+    for path in candidates {
+        if let Ok(raw) = std::fs::read_to_string(&path)
+            && let Ok(table) = raw.parse::<toml::Table>()
+            && let Ok(value) = serde_json::to_value(&table)
+        {
+            extract_guard_rules_from_json(&value, &mut rules);
+            if !rules.is_empty() {
+                break;
+            }
+        }
+    }
+    rules
+}
+
+fn extract_guard_rules_from_json(value: &serde_json::Value, out: &mut Vec<String>) {
+    let Some(entries) = value.get("rules").and_then(serde_json::Value::as_array) else {
+        return;
+    };
+    for (idx, entry) in entries.iter().enumerate() {
+        let Some(rule) = entry.as_object() else {
+            continue;
+        };
+        let label = rule
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map_or_else(|| format!("#{}", idx + 1), str::to_owned);
+        let event = rule
+            .get("event")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("hook");
+        out.push(format!("{label} ({event})"));
+    }
 }
 
 fn attach_peer_session_handle(

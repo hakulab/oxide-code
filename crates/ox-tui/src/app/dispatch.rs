@@ -7,6 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
 use ox_core::message::ContentBlock;
+use ox_core::permissions::SessionMode;
 
 use super::{
     App, AppAction, EFFORT_SWITCH_NOTICE_KEY, FocusTarget, FullscreenMode, MODEL_NOTICE_TTL,
@@ -414,6 +415,13 @@ impl App {
                     .copied()
                     .map(AppAction::SetReasoningEffort)
             }
+            (OverlayKind::SessionModeSelect, OverlayOutcome::Selected { index, .. }) => {
+                SessionMode::ALL.get(*index).copied().map(|mode| {
+                    self.set_session_mode(mode);
+                    self.push_system_message(format!("Session mode: {}", mode.display_name()));
+                    AppAction::SetSessionMode(mode)
+                })
+            }
             (OverlayKind::PermissionConfirm, outcome) => {
                 let allowed = matches!(outcome, OverlayOutcome::Confirmed(true));
                 self.resolve_active_permission(allowed);
@@ -662,6 +670,11 @@ impl App {
                 None
             }
             CommandId::CycleEffort => self.cycle_reasoning_effort(),
+            CommandId::CycleSessionMode => {
+                let next = self.session.session_mode.next();
+                self.set_session_mode(next);
+                Some(AppAction::SetSessionMode(next))
+            }
             other => {
                 self.execute_input_command(other);
                 None
@@ -953,6 +966,16 @@ impl App {
 
             CommandEffect::Effort(Some(level)) => Some(AppAction::SetReasoningEffort(level)),
 
+            CommandEffect::SetSessionMode(mode) => {
+                self.set_session_mode(mode);
+                self.push_system_message(format!("Session mode: {}", mode.display_name()));
+                Some(AppAction::SetSessionMode(mode))
+            }
+
+            CommandEffect::OpenModePicker => {
+                self.open_mode_picker();
+                None
+            }
             CommandEffect::CopyToClipboard(text) => Some(AppAction::CopyToClipboard(text)),
 
             CommandEffect::OpenCodeBlockPicker(blocks) => {

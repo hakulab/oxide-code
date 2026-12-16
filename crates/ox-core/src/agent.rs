@@ -35,13 +35,22 @@ use crate::compaction::CompactionTrigger;
 use crate::config::CompactionConfig;
 use crate::hooks::{HookOutcome, HookRunner, HookUsage, PermissionDecision};
 use crate::message::{Message, Role, ToolSpec};
-pub use crate::permissions::PermissionRequest;
+pub use crate::permissions::{PermissionRequest, SessionMode};
 use crate::plugin::PluginManager;
 use crate::prompt::PromptTokenBreakdown;
 use crate::session::SessionStore;
 use crate::skills::SkillRegistry;
 use crate::subagent::ResolvedModelTarget;
-use crate::tools::{ToolContext, ToolRegistry, load_tool_schemas_spec};
+use crate::tools::{ToolContext, ToolRegistry, exit_plan_mode_spec, load_tool_schemas_spec};
+
+/// Guidance appended to the system prompt while [`SessionMode::Plan`] is active.
+pub const PLAN_MODE_GUIDANCE: &str = "\
+## Plan Mode
+
+You are currently in Plan mode (read-only). Inspect the codebase, analyze requirements, and \
+formulate a concrete implementation plan without modifying files or executing mutating commands. \
+When your plan is ready for user review, call `exit_plan_mode` with a concise summary to request \
+user confirmation before leaving Plan mode.";
 
 /// Default maximum number of model turns before an [`Agent`] stops.
 pub const DEFAULT_MAX_TURNS: usize = 32;
@@ -83,6 +92,8 @@ pub struct AgentConfig {
     pub max_stop_blocks: usize,
     /// Conversation compaction settings.
     pub compaction: CompactionConfig,
+    /// Initial execution and approval posture for the session (defaults to [`SessionMode::Auto`]).
+    pub session_mode: SessionMode,
 }
 
 impl AgentConfig {
@@ -102,6 +113,7 @@ impl AgentConfig {
             max_turns: DEFAULT_MAX_TURNS,
             max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
             compaction: CompactionConfig::default(),
+            session_mode: SessionMode::default(),
         }
     }
 }
@@ -183,6 +195,8 @@ pub enum AgentEvent {
     /// Non-fatal warning related to automatic compaction (for example when post-compaction usage
     /// remains at or above the threshold).
     CompactionWarning(String),
+    /// Active [`SessionMode`] changed after user confirmation (for example `exit_plan_mode`).
+    SessionModeChanged(SessionMode),
     /// Agent loop finished cleanly.
     Done {
         /// Why the loop stopped.
@@ -262,6 +276,7 @@ pub(super) struct AgentRuntime {
     pub(super) session: Option<(Arc<Mutex<SessionStore>>, String)>,
     pub(super) persist_steering_messages: bool,
     pub(super) shared_session_id: Option<Arc<RwLock<Option<String>>>>,
+    pub(super) session_mode: Arc<RwLock<SessionMode>>,
 }
 
 /// Multi-turn streaming agent that coordinates a [`Wire`] and a [`ToolRegistry`].
@@ -282,6 +297,7 @@ impl Agent {
             tool_ctx.agent_id = Some(ROOT_AGENT_ID.to_owned());
         }
         let trusted = tool_ctx.trusted.unwrap_or(false);
+        let session_mode = Arc::new(RwLock::new(config.session_mode));
         Self {
             runtime: AgentRuntime {
                 wire,
@@ -297,6 +313,7 @@ impl Agent {
                 session: None,
                 persist_steering_messages: true,
                 shared_session_id: None,
+                session_mode,
             },
             config,
         }
@@ -431,6 +448,32 @@ impl Agent {
         self.runtime.permission_handler.as_ref()
     }
 
+    /// Returns the active [`SessionMode`] for this agent.
+    #[must_use]
+    pub fn session_mode(&self) -> SessionMode {
+        *self
+            .runtime
+            .session_mode
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Updates the active [`SessionMode`] from direct human input.
+    pub fn set_session_mode(&mut self, mode: SessionMode) {
+        self.config.session_mode = mode;
+        *self
+            .runtime
+            .session_mode
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = mode;
+    }
+
+    /// Returns a shared read/write handle tracking the live [`SessionMode`] for host callbacks.
+    #[must_use]
+    pub fn session_mode_handle(&self) -> Arc<RwLock<SessionMode>> {
+        Arc::clone(&self.runtime.session_mode)
+    }
+
     /// Replaces the [`ToolRegistry`] attached to this agent.
     pub fn set_tools(&mut self, tools: Arc<ToolRegistry>) {
         self.runtime.tools = tools;
@@ -556,6 +599,22 @@ impl RunContext {
             .map(|(_, id)| id.clone())
             .or_else(|| self.runtime.tool_ctx.session_id.clone())
     }
+
+    pub(super) fn session_mode(&self) -> SessionMode {
+        *self
+            .runtime
+            .session_mode
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn set_session_mode(&self, mode: SessionMode) {
+        *self
+            .runtime
+            .session_mode
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = mode;
+    }
 }
 
 struct ReceiverStream(mpsc::UnboundedReceiver<AgentEvent>);
@@ -651,17 +710,26 @@ impl LoopState {
             return StepOutcome::Aborted;
         };
 
+        let mode = self.ctx.session_mode();
+        let read_only = mode == SessionMode::Plan;
         let active_names: BTreeSet<&str> = self
             .active_deferred_tools
             .keys()
             .map(String::as_str)
             .collect();
-        let mut specs = self.ctx.runtime.tools.active_specs(&active_names);
-        if self.ctx.runtime.tools.has_deferred() {
+        let mut specs = self
+            .ctx
+            .runtime
+            .tools
+            .active_specs_for_mode(&active_names, read_only);
+        if self.ctx.runtime.tools.has_deferred_for_mode(read_only) {
             specs.push(load_tool_schemas_spec());
         }
+        if mode == SessionMode::Plan {
+            specs.push(exit_plan_mode_spec());
+        }
 
-        let req = build_turn_request(&self.config, wire_messages, specs);
+        let req = build_turn_request(&self.config, mode, wire_messages, specs);
 
         let turn = match run_turn(&*self.ctx.runtime.wire, req, &self.ctx.tx, cancel.as_ref()).await
         {
@@ -839,12 +907,17 @@ async fn resolve_wire_messages(ctx: &RunContext, messages: &[Message]) -> Option
 
 fn build_turn_request(
     config: &AgentConfig,
+    session_mode: SessionMode,
     messages: Vec<Message>,
     tools: Vec<ToolSpec>,
 ) -> Request {
+    let mut system = config.system.clone();
+    if session_mode == SessionMode::Plan {
+        append_system_context(&mut system, PLAN_MODE_GUIDANCE);
+    }
     Request {
         model: config.model.clone(),
-        system: config.system.clone(),
+        system,
         messages,
         tools,
         max_output_tokens: config.max_output_tokens,

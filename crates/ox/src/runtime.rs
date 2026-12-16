@@ -13,6 +13,7 @@ use ox_core::config::{
     ProviderConfig, ProviderWire, discover_profiles_in_dir,
 };
 use ox_core::hooks::HookConfig;
+use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginConfig;
 use ox_core::prompt::AGENTS_FILENAME;
 use ox_core::subagent::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
@@ -109,6 +110,7 @@ impl ResolvedRuntime {
                 .max_stop_blocks
                 .unwrap_or(DEFAULT_MAX_STOP_BLOCKS),
             compaction: self.extensions.compaction.clone(),
+            session_mode: SessionMode::default(),
         }
     }
 

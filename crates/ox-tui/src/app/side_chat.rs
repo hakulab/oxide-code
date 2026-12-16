@@ -125,7 +125,8 @@ impl SideChatState {
                 | AgentEvent::Compacting { .. }
                 | AgentEvent::Compacted { .. }
                 | AgentEvent::CompactionFailed { .. }
-                | AgentEvent::CompactionWarning(_),
+                | AgentEvent::CompactionWarning(_)
+                | AgentEvent::SessionModeChanged(_),
             ) => {}
 
             Err(

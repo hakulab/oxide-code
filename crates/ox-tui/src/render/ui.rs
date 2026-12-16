@@ -15,9 +15,10 @@ use std::ops::Range;
 
 use ox_core::agent::SteeringMessage;
 use ox_core::message::ContentBlock;
+use ox_core::permissions::SessionMode;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph};
@@ -718,7 +719,9 @@ fn render_header(
                 format!("{bullet}Side")
             }
         });
-    let badge_w = side_badge.as_deref().map_or(0, UnicodeWidthStr::width);
+    let mode_badge = format_header_mode_badge(app.session_mode(), ctx, ascii);
+    let mode_badge_w = mode_badge.as_ref().map_or(0, |(text, _)| 1 + text.width());
+    let side_badge_w = side_badge.as_deref().map_or(0, UnicodeWidthStr::width);
 
     if ox_w + sep.width() >= width {
         let fitted = truncate_to_width("ox", width, ascii);
@@ -733,8 +736,12 @@ fn render_header(
         Span::styled("ox", ctx.theme.overlay.title),
         Span::styled(sep.clone(), ctx.theme.chrome.muted),
     ];
-    let reserve_badge = badge_w > 0 && ox_w + sep.width() + badge_w + 4 <= width;
-    let after_ox = width - ox_w - sep.width() - if reserve_badge { badge_w } else { 0 };
+    let reserve_mode = mode_badge_w > 0 && ox_w + sep.width() + mode_badge_w <= width;
+    let mode_reserved = if reserve_mode { mode_badge_w } else { 0 };
+    let reserve_side =
+        side_badge_w > 0 && ox_w + sep.width() + mode_reserved + side_badge_w + 4 <= width;
+    let side_reserved = if reserve_side { side_badge_w } else { 0 };
+    let after_ox = width - ox_w - sep.width() - mode_reserved - side_reserved;
     if let Some(cwd) = app.cwd()
         && (model.width() + sep.width() + cwd.width() <= after_ox
             || model.width() + sep.width() + 4 <= after_ox)
@@ -746,13 +753,13 @@ fn render_header(
             truncate_to_width(cwd, cwd_budget, ascii),
             ctx.theme.chrome.muted,
         ));
-    } else {
+    } else if after_ox > 0 {
         spans.push(Span::styled(
             truncate_to_width(model, after_ox, ascii),
             ctx.theme.chrome.muted,
         ));
     }
-    if reserve_badge && let Some(badge) = side_badge {
+    if reserve_side && let Some(badge) = side_badge {
         let badge_style = if app.side_chat().is_some_and(|side| side.streaming) {
             ctx.theme.tool.running
         } else {
@@ -760,7 +767,32 @@ fn render_header(
         };
         spans.push(Span::styled(badge, badge_style));
     }
+    if reserve_mode && let Some((text, style)) = mode_badge {
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(text, style));
+    }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn format_header_mode_badge(
+    mode: SessionMode,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+) -> Option<(String, Style)> {
+    match mode {
+        SessionMode::Auto => None,
+        SessionMode::Plan => Some(("[PLAN]".to_owned(), ctx.theme.overlay.title)),
+        SessionMode::Manual => Some(("[MANUAL]".to_owned(), ctx.theme.tool.running)),
+        SessionMode::Yolo => {
+            let label = if ascii { " ! YOLO " } else { " ⚠ YOLO " };
+            let style = ctx
+                .theme
+                .tool
+                .error
+                .add_modifier(Modifier::BOLD | Modifier::REVERSED);
+            Some((label.to_owned(), style))
+        }
+    }
 }
 
 fn compute_hint_height(app: &App, area_width: u16) -> u16 {

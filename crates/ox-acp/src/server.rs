@@ -674,6 +674,7 @@ where
 
             AgentEvent::TurnUsage(_)
             | AgentEvent::SteeringInjected { .. }
+            | AgentEvent::SessionModeChanged(_)
             | AgentEvent::Done { .. }
             | AgentEvent::Error(_) => Ok(WriteStatus::Written),
         }

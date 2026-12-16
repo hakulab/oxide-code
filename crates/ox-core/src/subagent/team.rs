@@ -637,7 +637,8 @@ async fn drive_turn_stream(
             | AgentEvent::TurnUsage(_)
             | AgentEvent::Compacting { .. }
             | AgentEvent::CompactionFailed { .. }
-            | AgentEvent::CompactionWarning(_) => {}
+            | AgentEvent::CompactionWarning(_)
+            | AgentEvent::SessionModeChanged(_) => {}
         }
     }
 

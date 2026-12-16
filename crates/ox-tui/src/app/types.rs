@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::client::ReasoningEffort;
 use ox_core::message::ContentBlock;
+use ox_core::permissions::SessionMode;
 use ox_core::session::{ForkPoint, SessionEpoch, SessionSummary};
 use ox_protocol::display::ToolDisplay;
 
@@ -190,6 +191,15 @@ pub(crate) enum PluginLoadKind {
     Reload,
 }
 
+/// Summary of active hooks and guard rules displayed in the `/mode` overlay.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ModePolicySummary {
+    /// Active command and plugin hook descriptions (for example `"PreToolUse [bash]"`).
+    pub hooks: Vec<String>,
+    /// Active guard rule descriptions (for example `"block-rm (PreToolUse [bash])"`).
+    pub guard_rules: Vec<String>,
+}
+
 /// Side-effect requested by [`super::App::handle_key`] or [`super::App::handle_mouse`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppAction {
@@ -297,6 +307,8 @@ pub enum AppAction {
     SwitchModel(String),
     /// Set the active reasoning effort level for the current session (`/effort [level]`, `Alt+T`).
     SetReasoningEffort(ReasoningEffort),
+    /// Update the active [`SessionMode`] from direct human input (`Shift+Tab` or `/mode`).
+    SetSessionMode(SessionMode),
     /// Interrupt the currently running agent turn without exiting the TUI.
     InterruptTurn,
     /// Suspend the TUI to the background (`SIGTSTP`).
@@ -501,6 +513,7 @@ pub(super) enum OverlayKind {
     SideChatList { session_ids: Vec<String> },
     ModelPicker { model_keys: Vec<String> },
     EffortPicker { levels: Vec<ReasoningEffort> },
+    SessionModeSelect,
     PermissionConfirm,
 }
 

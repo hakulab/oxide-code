@@ -1,11 +1,107 @@
 //! Unified tool permission gate.
 
+use std::fmt;
 use std::path::Path;
+use std::str::FromStr;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::PermissionHandler;
 use crate::hooks::{HookInput, HookRunner, PermissionDecision};
+
+/// Execution and approval posture for an agent session.
+///
+/// Transitions are restricted to direct human input: the model cannot mutate [`SessionMode`]
+/// directly and may only request leaving [`SessionMode::Plan`] via `exit_plan_mode` for user
+/// confirmation.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionMode {
+    /// Default posture: delegates tool approvals to configured hooks and permission classifiers,
+    /// prompting only when a hook requests confirmation.
+    #[default]
+    Auto,
+    /// Read-only planning posture: restricts available tools to `read_only` specs, injects
+    /// planning guidance, and exposes `exit_plan_mode` for user-confirmed handoff.
+    Plan,
+    /// Manual approval posture: prompts for confirmation before executing non-read-only tools
+    /// unless a `PermissionRequest` hook explicitly allows or denies them.
+    Manual,
+    /// Unattended bypass posture: bypasses all permission checks.
+    Yolo,
+}
+
+impl SessionMode {
+    /// All [`SessionMode`] variants in `Shift+Tab` cycle order.
+    pub const ALL: &[Self] = &[Self::Auto, Self::Plan, Self::Manual, Self::Yolo];
+
+    /// Advances to the next mode in the canonical cycle: `Auto -> Plan -> Manual -> YOLO -> Auto`.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Plan,
+            Self::Plan => Self::Manual,
+            Self::Manual => Self::Yolo,
+            Self::Yolo => Self::Auto,
+        }
+    }
+
+    /// Returns the lowercase canonical identifier (`"auto"`, `"plan"`, `"manual"`, `"yolo"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Plan => "plan",
+            Self::Manual => "manual",
+            Self::Yolo => "yolo",
+        }
+    }
+
+    /// Returns the human-readable display label (`"Auto"`, `"Plan"`, `"Manual"`, `"YOLO"`).
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Plan => "Plan",
+            Self::Manual => "Manual",
+            Self::Yolo => "YOLO",
+        }
+    }
+
+    /// Returns a concise one-line description shown in the `/mode` selector.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Auto => "Default: hooks and permission classifiers approve or ask",
+            Self::Plan => "Read-only tools with planning guidance; exit_plan_mode confirms exit",
+            Self::Manual => "Prompt for confirmation before running non-read-only tools",
+            Self::Yolo => "Bypass all permission checks (high-contrast warning active)",
+        }
+    }
+}
+
+impl fmt::Display for SessionMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for SessionMode {
+    type Err = String;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        match input.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "plan" => Ok(Self::Plan),
+            "manual" => Ok(Self::Manual),
+            "yolo" => Ok(Self::Yolo),
+            other => Err(format!(
+                "unknown session mode `{other}`: expected one of auto, plan, manual, yolo"
+            )),
+        }
+    }
+}
 
 /// Runtime inputs for [`evaluate_tool_permission`] and [`evaluate_permission_request`].
 pub struct PermissionGateContext<'a> {
@@ -15,6 +111,8 @@ pub struct PermissionGateContext<'a> {
     pub trusted: Option<bool>,
     /// Active session identifier, if any.
     pub session_id: Option<&'a str>,
+    /// Active session execution and approval posture.
+    pub session_mode: SessionMode,
     /// Lifecycle hook runner consulted for `PermissionRequest` hooks.
     pub hooks: &'a HookRunner,
     /// Optional interactive or programmatic fallback permission handler.
@@ -132,6 +230,13 @@ async fn evaluate_permission_inner(
     request: &PermissionRequest<'_>,
     allow_when_unspecified: bool,
 ) -> PermissionCheckOutcome {
+    if ctx.session_mode == SessionMode::Yolo {
+        return PermissionCheckOutcome {
+            decision: PermissionDecision::Allow,
+            reason: None,
+        };
+    }
+
     let hook_outcome = if ctx.hooks.is_empty() {
         None
     } else {
@@ -169,7 +274,11 @@ async fn evaluate_permission_inner(
         Some(PermissionDecision::Ask) | None => {}
     }
 
+    let requires_manual_approval =
+        ctx.session_mode == SessionMode::Manual && request.read_only != Some(true);
+
     if allow_when_unspecified
+        && !requires_manual_approval
         && hook_decision.is_none()
         && ctx.handler.is_none_or(|h| !h.handles_unspecified())
     {
@@ -179,7 +288,10 @@ async fn evaluate_permission_inner(
         };
     }
 
-    let effective_reason = hook_reason.as_deref().or(request.reason);
+    let effective_reason = hook_reason
+        .as_deref()
+        .or(request.reason)
+        .or_else(|| requires_manual_approval.then_some("Manual mode requires approval"));
     match ctx.handler {
         Some(handler) => {
             let effective_request = PermissionRequest {
@@ -209,7 +321,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        PermissionGateContext, PermissionRequest, evaluate_permission_request,
+        PermissionGateContext, PermissionRequest, SessionMode, evaluate_permission_request,
         evaluate_tool_permission,
     };
     use crate::agent::PermissionHandler;
@@ -231,6 +343,7 @@ mod tests {
             cwd: dir.path(),
             trusted: None,
             session_id: Some("session-1"),
+            session_mode: SessionMode::Auto,
             hooks: &allow_hooks,
             handler: Some(&interactive_handler),
         };
@@ -244,6 +357,7 @@ mod tests {
             cwd: dir.path(),
             trusted: None,
             session_id: Some("session-1"),
+            session_mode: SessionMode::Auto,
             hooks: &deny_hooks,
             handler: Some(&interactive_handler),
         };
@@ -257,6 +371,7 @@ mod tests {
             cwd: dir.path(),
             trusted: None,
             session_id: Some("session-1"),
+            session_mode: SessionMode::Auto,
             hooks: &empty_hooks,
             handler: Some(&interactive_handler),
         };
@@ -269,6 +384,7 @@ mod tests {
             cwd: dir.path(),
             trusted: None,
             session_id: Some("session-1"),
+            session_mode: SessionMode::Auto,
             hooks: &ask_hooks,
             handler: None,
         };
@@ -280,6 +396,7 @@ mod tests {
             cwd: dir.path(),
             trusted: None,
             session_id: Some("session-1"),
+            session_mode: SessionMode::Auto,
             hooks: &ask_hooks,
             handler: Some(&interactive_handler),
         };
@@ -291,6 +408,92 @@ mod tests {
         let explicit = evaluate_permission_request(&passthrough_ctx, &explicit_req).await;
         assert_eq!(explicit.decision, PermissionDecision::Allow);
         assert_eq!(interactive_handler.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn session_mode_cycles_and_parses_canonically() {
+        assert_eq!(SessionMode::default(), SessionMode::Auto);
+        assert_eq!(SessionMode::Auto.next(), SessionMode::Plan);
+        assert_eq!(SessionMode::Plan.next(), SessionMode::Manual);
+        assert_eq!(SessionMode::Manual.next(), SessionMode::Yolo);
+        assert_eq!(SessionMode::Yolo.next(), SessionMode::Auto);
+
+        for (raw, expected) in [
+            ("auto", SessionMode::Auto),
+            ("PLAN", SessionMode::Plan),
+            (" Manual ", SessionMode::Manual),
+            ("YOLO", SessionMode::Yolo),
+        ] {
+            assert_eq!(raw.parse::<SessionMode>().unwrap(), expected);
+            assert_eq!(
+                expected.to_string().parse::<SessionMode>().unwrap(),
+                expected
+            );
+        }
+        assert!("bogus".parse::<SessionMode>().is_err());
+    }
+
+    #[tokio::test]
+    async fn yolo_mode_bypasses_hooks_and_handlers_and_manual_prompts_mutating_tools() {
+        let dir = TempDir::new().expect("create temp dir");
+        let args = json!({ "command": "rm -rf /tmp/test" });
+        let mutating_req = PermissionRequest::new("bash", &args).with_read_only(Some(false));
+        let readonly_req = PermissionRequest::new("read", &args).with_read_only(Some(true));
+        let deny_hooks = permission_hook("deny", "blocked");
+        let empty_hooks = HookRunner::default();
+        let handler = CountingHandler {
+            decision: PermissionDecision::Allow,
+            handles_unspecified: false,
+            calls: AtomicUsize::new(0),
+        };
+
+        // YOLO bypasses denying hooks and handlers on both tool and explicit permission checks.
+        let yolo_ctx = PermissionGateContext {
+            cwd: dir.path(),
+            trusted: None,
+            session_id: Some("session-1"),
+            session_mode: SessionMode::Yolo,
+            hooks: &deny_hooks,
+            handler: Some(&handler),
+        };
+        let yolo_tool = evaluate_tool_permission(&yolo_ctx, &mutating_req).await;
+        assert_eq!(yolo_tool.decision, PermissionDecision::Allow);
+        let yolo_explicit = evaluate_permission_request(&yolo_ctx, &mutating_req).await;
+        assert_eq!(yolo_explicit.decision, PermissionDecision::Allow);
+        assert_eq!(handler.calls.load(Ordering::SeqCst), 0);
+
+        // Manual mode prompts for non-read-only tools, but allows read-only tools without prompt.
+        let manual_ctx = PermissionGateContext {
+            cwd: dir.path(),
+            trusted: None,
+            session_id: Some("session-1"),
+            session_mode: SessionMode::Manual,
+            hooks: &empty_hooks,
+            handler: Some(&handler),
+        };
+        let manual_readonly = evaluate_tool_permission(&manual_ctx, &readonly_req).await;
+        assert_eq!(manual_readonly.decision, PermissionDecision::Allow);
+        assert_eq!(handler.calls.load(Ordering::SeqCst), 0);
+
+        let manual_mutating = evaluate_tool_permission(&manual_ctx, &mutating_req).await;
+        assert_eq!(manual_mutating.decision, PermissionDecision::Allow);
+        assert_eq!(handler.calls.load(Ordering::SeqCst), 1);
+
+        // Manual mode without a handler fails closed with Ask for non-read-only tools.
+        let manual_headless = PermissionGateContext {
+            cwd: dir.path(),
+            trusted: None,
+            session_id: Some("session-1"),
+            session_mode: SessionMode::Manual,
+            hooks: &empty_hooks,
+            handler: None,
+        };
+        let fail_closed = evaluate_tool_permission(&manual_headless, &mutating_req).await;
+        assert_eq!(fail_closed.decision, PermissionDecision::Ask);
+        assert_eq!(
+            fail_closed.reason.as_deref(),
+            Some("Manual mode requires approval")
+        );
     }
 
     struct CountingHandler {

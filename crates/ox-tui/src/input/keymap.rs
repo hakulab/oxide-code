@@ -43,11 +43,12 @@ impl KeyChord {
     ///
     /// ASCII alphabetic character keys are normalized to lowercase when modifiers are non-empty.
     pub const fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
-        let code = match code {
+        let (code, modifiers) = match code {
+            KeyCode::BackTab => (KeyCode::Tab, modifiers.union(KeyModifiers::SHIFT)),
             KeyCode::Char(ch) if !modifiers.is_empty() && ch.is_ascii_alphabetic() => {
-                KeyCode::Char(ch.to_ascii_lowercase())
+                (KeyCode::Char(ch.to_ascii_lowercase()), modifiers)
             }
-            other => other,
+            other => (other, modifiers),
         };
         Self { code, modifiers }
     }
@@ -406,6 +407,8 @@ pub enum CommandId {
     SelectModel,
     /// Cycle through the active model's supported reasoning effort levels.
     CycleEffort,
+    /// Cycle the active session mode (`Auto -> Plan -> Manual -> YOLO -> Auto`).
+    CycleSessionMode,
     /// Dismiss an active overlay.
     DismissOverlay,
     /// Suspend the TUI to the background (`SIGTSTP`).
@@ -457,6 +460,7 @@ impl CommandId {
         Self::ToggleSideChat,
         Self::SelectModel,
         Self::CycleEffort,
+        Self::CycleSessionMode,
         Self::DismissOverlay,
         Self::Suspend,
         Self::Interrupt,
@@ -504,6 +508,7 @@ impl CommandId {
             Self::ToggleSideChat => "toggle-side-chat",
             Self::SelectModel => "select-model",
             Self::CycleEffort => "cycle-effort",
+            Self::CycleSessionMode => "cycle-session-mode",
             Self::DismissOverlay => "dismiss-overlay",
             Self::Suspend => "suspend",
             Self::Interrupt => "interrupt",
@@ -558,6 +563,7 @@ impl CommandId {
             Self::ToggleSideChat => "Toggle or switch focus to the side-chat pane",
             Self::SelectModel => "Switch active model",
             Self::CycleEffort => "Cycle reasoning effort level",
+            Self::CycleSessionMode => "Cycle session mode (Auto -> Plan -> Manual -> YOLO)",
             Self::DismissOverlay => "Dismiss overlay",
             Self::Suspend => "Suspend TUI to background",
             Self::Interrupt => {
@@ -627,6 +633,7 @@ const DEFAULT_BINDINGS: &[(CommandId, &[&str])] = &[
     (CommandId::ToggleSideChat, &["alt+s"]),
     (CommandId::SelectModel, &["alt+m"]),
     (CommandId::CycleEffort, &["alt+t"]),
+    (CommandId::CycleSessionMode, &["shift+tab"]),
     (CommandId::DismissOverlay, &["esc"]),
     (CommandId::Suspend, &["ctrl+z"]),
     (CommandId::Interrupt, &["ctrl+c"]),

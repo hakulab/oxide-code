@@ -585,7 +585,8 @@ impl AgentSpawner {
                 | AgentEvent::SteeringInjected { .. }
                 | AgentEvent::Compacting { .. }
                 | AgentEvent::CompactionFailed { .. }
-                | AgentEvent::CompactionWarning(_) => {}
+                | AgentEvent::CompactionWarning(_)
+                | AgentEvent::SessionModeChanged(_) => {}
             }
         }
 

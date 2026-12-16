@@ -129,6 +129,7 @@ where
         AppAction::ReloadPlugins => handle_reload_plugins(ctx),
         AppAction::SwitchModel(target) => handle_switch_model(ctx, &target),
         AppAction::SetReasoningEffort(requested) => handle_set_reasoning_effort(ctx, requested),
+        AppAction::SetSessionMode(mode) => ctx.host.set_session_mode(mode),
         AppAction::InterruptTurn => handle_interrupt_turn(ctx.app, ctx.active_turn),
         AppAction::Suspend => {
             ctx.host.on_suspend(ctx.terminal)?;

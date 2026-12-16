@@ -26,6 +26,7 @@ use ox_core::compaction::{estimate_message_tokens, estimate_text_tokens, extract
 use ox_core::hooks::PermissionDecision;
 use ox_core::mailbox::{AgentMailbox, PeerSessionHandle};
 use ox_core::message::{ContentBlock, Message, Role};
+use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     PluginClient, PluginCommandContext, PluginHint, PluginLifecycleEvent, PluginTaskEvent,
     SessionContextSnapshot,
@@ -34,7 +35,7 @@ use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::{SessionStore, SessionSummary, is_user_turn};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle};
-use ox_core::tools::LOAD_TOOL_SCHEMAS_NAME;
+use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME};
 use ox_protocol::plugin::PluginServiceState;
 use ratatui::text::Line;
 use serde_json::Value;
@@ -58,10 +59,10 @@ use self::types::{
     ActiveOverlay, LastClick, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey,
 };
 pub use self::types::{
-    AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FocusTarget, FullscreenMode, NormalFocus,
-    PendingAttachment, PendingSubmit, PluginRestartStatus, PluginViewState, QUIT_CONFIRM_WINDOW,
-    ResumePreviewTarget, ResumeState, RewindState, TaskId, TaskPreviewState, TaskState,
-    ToolCallStatus, TranscriptEntry,
+    AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FocusTarget, FullscreenMode, ModePolicySummary,
+    NormalFocus, PendingAttachment, PendingSubmit, PluginRestartStatus, PluginViewState,
+    QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState, RewindState, TaskId, TaskPreviewState,
+    TaskState, ToolCallStatus, TranscriptEntry,
 };
 use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::CommandRegistry;
@@ -85,6 +86,8 @@ const PLUGIN_SERVICE_NOTICE_PREFIX: &str = "plugin.service.";
 pub(crate) const MODEL_SWITCH_NOTICE_KEY: &str = "session.model";
 pub(crate) const EFFORT_SWITCH_NOTICE_KEY: &str = "session.effort";
 pub(crate) const MODEL_NOTICE_TTL: Duration = Duration::from_secs(4);
+const SESSION_MODE_NOTICE_KEY: &str = "session.mode";
+const YOLO_MODE_NOTICE_KEY: &str = "session.mode.yolo";
 
 static BUILTIN_CATALOG: LazyLock<ModelCatalog> = LazyLock::new(ModelCatalog::builtin);
 
@@ -271,6 +274,64 @@ impl App {
     #[must_use]
     pub const fn workspace_trusted(&self) -> Option<bool> {
         self.session.workspace_trusted
+    }
+
+    /// Sets the initial [`SessionMode`] for this app (defaults to [`SessionMode::Auto`]).
+    #[must_use]
+    pub fn with_session_mode(mut self, mode: SessionMode) -> Self {
+        self.set_session_mode(mode);
+        self
+    }
+
+    /// Returns the active [`SessionMode`].
+    #[must_use]
+    pub const fn session_mode(&self) -> SessionMode {
+        self.session.session_mode
+    }
+
+    /// Updates the active [`SessionMode`] and queues a mode-switch toast in the notice bar.
+    pub fn set_session_mode(&mut self, mode: SessionMode) {
+        self.session.session_mode = mode;
+        if mode == SessionMode::Yolo {
+            self.notices.remove(SESSION_MODE_NOTICE_KEY);
+            self.notices.upsert(
+                Notice::new(
+                    YOLO_MODE_NOTICE_KEY,
+                    NoticeSeverity::Error,
+                    "YOLO mode active — all permission checks bypassed",
+                )
+                .with_action_hint("Shift+Tab or /mode")
+                .queued_for(MODEL_NOTICE_TTL),
+            );
+        } else {
+            self.notices.remove(YOLO_MODE_NOTICE_KEY);
+            self.notices.upsert(
+                Notice::new(
+                    SESSION_MODE_NOTICE_KEY,
+                    NoticeSeverity::Info,
+                    format!("Session mode: {}", mode.display_name()),
+                )
+                .queued_for(MODEL_NOTICE_TTL),
+            );
+        }
+    }
+
+    /// Attaches active hooks and guard rule metadata displayed by `/mode`.
+    #[must_use]
+    pub fn with_mode_policy(mut self, policy: ModePolicySummary) -> Self {
+        self.session.mode_policy = policy;
+        self
+    }
+
+    /// Updates active hooks and guard rule metadata displayed by `/mode`.
+    pub fn set_mode_policy(&mut self, policy: ModePolicySummary) {
+        self.session.mode_policy = policy;
+    }
+
+    /// Returns the active hooks and guard rule summary displayed by `/mode`.
+    #[must_use]
+    pub const fn mode_policy(&self) -> &ModePolicySummary {
+        &self.session.mode_policy
     }
 
     /// Attaches a [`SessionStore`] for fullscreen `/resume` browsing, previews, rename, and delete.
@@ -1521,6 +1582,29 @@ impl App {
         self.open_overlay_with_kind(overlay, OverlayKind::Generic);
     }
 
+    /// Opens the interactive `/mode` [`Overlay::Select`] picker showing all [`SessionMode`]
+    /// postures together with active hooks and guard rules.
+    pub fn open_mode_picker(&mut self) {
+        let current = self.session.session_mode;
+        let selected = SessionMode::ALL
+            .iter()
+            .position(|&mode| mode == current)
+            .unwrap_or(0);
+        let items: Vec<String> = SessionMode::ALL
+            .iter()
+            .map(|&mode| {
+                let marker = if mode == current { " (active)" } else { "" };
+                format!("{}{} — {}", mode.display_name(), marker, mode.description())
+            })
+            .collect();
+        let details = format_mode_policy_details(&self.session.mode_policy);
+        let title = format!("Session Mode (current: {})", current.display_name());
+        self.open_overlay_with_kind(
+            Overlay::select_with_details(title, items, selected, details),
+            OverlayKind::SessionModeSelect,
+        );
+    }
+
     /// Opens the live inline plugin and child-service status overlay (`/plugin`).
     pub fn open_plugin_status_overlay(&mut self) {
         self.open_overlay(Overlay::plugin_status());
@@ -1708,12 +1792,21 @@ impl App {
         self.close_task_preview();
         let id = self.next_permission_id;
         self.next_permission_id = self.next_permission_id.wrapping_add(1);
-        let message = format_permission_prompt(&request);
+        let overlay = if request.tool_name == EXIT_PLAN_MODE_TOOL_NAME {
+            let message = format_exit_plan_mode_prompt(&request);
+            Overlay::confirm_with_labels(
+                "Exit Plan Mode",
+                message,
+                false,
+                "[y] Exit Plan",
+                "[n] Stay in Plan",
+            )
+        } else {
+            let message = format_permission_prompt(&request);
+            Overlay::permission("Permission Required", message)
+        };
         self.active_permission = Some((id, request));
-        self.open_overlay_with_kind(
-            Overlay::permission("Permission Required", message),
-            OverlayKind::PermissionConfirm,
-        );
+        self.open_overlay_with_kind(overlay, OverlayKind::PermissionConfirm);
     }
 }
 
@@ -1810,6 +1903,41 @@ fn accumulate_messages_into_snapshot(messages: &[Message], snapshot: &mut Sessio
     }
 
     snapshot.deferred_tools_loaded = loaded_deferred.len() as u64;
+}
+
+fn format_mode_policy_details(policy: &ModePolicySummary) -> Vec<String> {
+    let hooks_line = if policy.hooks.is_empty() {
+        "Active hooks: (none)".to_owned()
+    } else {
+        format!("Active hooks: {}", policy.hooks.join(", "))
+    };
+    let guard_line = if policy.guard_rules.is_empty() {
+        "Guard rules:  (none)".to_owned()
+    } else {
+        format!(
+            "Guard rules ({}): {}",
+            policy.guard_rules.len(),
+            policy.guard_rules.join(", ")
+        )
+    };
+    vec![hooks_line, guard_line]
+}
+
+fn format_exit_plan_mode_prompt(request: &PendingPermissionRequest) -> String {
+    let mut message =
+        "The model is ready to exit Plan mode and switch to Auto mode (enabling mutating tools)."
+            .to_owned();
+    if let Some(summary) = request
+        .arguments
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        message.push_str("\n\nPlan summary: ");
+        message.push_str(summary);
+    }
+    message
 }
 
 fn format_permission_prompt(request: &PendingPermissionRequest) -> String {
