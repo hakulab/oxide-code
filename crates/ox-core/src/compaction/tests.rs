@@ -943,6 +943,29 @@ async fn compact_messages_wraps_active_skills_and_subagent_outputs_in_host_envel
     assert!(sent.get("subagent_outputs").is_none());
 }
 
+#[test]
+fn extract_active_skills_block_excluding_trims_pinned_skill_names() {
+    let dir = tempdir().expect("create tempdir");
+    let skills_dir = dir.path().join("skills");
+    write_skill(&skills_dir, "rust", "Rust guide", "", "Use indoc.");
+    let skills = SkillRegistry::discover(&[skills_dir]);
+
+    let prefix = vec![Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolCall {
+            id: "sk1".into(),
+            name: "load_skill".into(),
+            arguments: json!({ "name": "rust" }),
+            thought_signature: None,
+        }],
+    }];
+
+    assert!(
+        extract_active_skills_block_excluding(&prefix, None, &skills, &["  rust  ".to_owned()])
+            .is_none()
+    );
+}
+
 fn write_skill(
     skills_root: &Path,
     name: &str,
@@ -971,29 +994,6 @@ fn write_skill(
         "}
     };
     std::fs::write(dir.join("SKILL.md"), content).expect("write SKILL.md");
-}
-
-#[test]
-fn extract_active_skills_block_excluding_trims_pinned_skill_names() {
-    let dir = tempdir().expect("create tempdir");
-    let skills_dir = dir.path().join("skills");
-    write_skill(&skills_dir, "rust", "Rust guide", "", "Use indoc.");
-    let skills = SkillRegistry::discover(&[skills_dir]);
-
-    let prefix = vec![Message {
-        role: Role::Assistant,
-        content: vec![ContentBlock::ToolCall {
-            id: "sk1".into(),
-            name: "load_skill".into(),
-            arguments: json!({ "name": "rust" }),
-            thought_signature: None,
-        }],
-    }];
-
-    assert!(
-        extract_active_skills_block_excluding(&prefix, None, &skills, &["  rust  ".to_owned()])
-            .is_none()
-    );
 }
 
 async fn capturing_compactor_plugin(

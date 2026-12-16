@@ -313,6 +313,7 @@ async fn sse_error_events_format_explicit_and_missing_fields() {
         AnthropicSseParser::default(),
     )
     .await;
+
     assert_eq!(events.len(), 2);
 
     let explicit = events[0].as_ref().unwrap_err();
@@ -721,6 +722,7 @@ async fn premature_eof_without_message_stop_emits_stream_parse_error() {
         AnthropicSseParser::default(),
     )
     .await;
+
     assert_eq!(events.len(), 2);
     assert_eq!(
         events[0].as_ref().unwrap(),
@@ -770,6 +772,7 @@ fn skips_unsigned_reasoning_and_omits_empty_messages() {
     };
 
     let encoded = serde_json::to_value(AnthropicRequest::from_request(&req).unwrap()).unwrap();
+
     let messages = encoded["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0]["role"], "user");

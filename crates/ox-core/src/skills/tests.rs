@@ -770,10 +770,11 @@ fn discover_ignores_regular_files_in_skill_root() {
     );
 
     let discovery = SkillRegistry::discover_with_diagnostics(&[temp.path().to_path_buf()]);
+
+    let diagnostics = &discovery.diagnostics;
     assert!(
-        discovery.diagnostics.is_empty(),
-        "regular files in skill root should not emit diagnostics: {:?}",
-        discovery.diagnostics
+        diagnostics.is_empty(),
+        "regular files in skill root should not emit diagnostics: {diagnostics:?}"
     );
     assert!(discovery.registry.get("rust").is_some());
 }

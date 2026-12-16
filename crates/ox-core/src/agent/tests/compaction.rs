@@ -924,7 +924,8 @@ async fn mid_run_auto_compaction_flushes_turns_and_steering_across_multiple_epoc
 
     let wire = Arc::new(ScriptedWire::from_turns([
         scripted_write_usage_turn("c1", "step1.txt", "one", 8_500),
-        // Low usage resets the high-water breaker so the next high-usage turn can trigger compaction again.
+        // Low usage resets the high-water breaker so the next high-usage turn can trigger
+        // compaction again.
         scripted_write_usage_turn("c2", "step2.txt", "two", 2_000),
         scripted_write_usage_turn("c3", "step3.txt", "three", 8_600),
         text_turn("All steps complete."),
@@ -1016,6 +1017,29 @@ fn auto_compact_config(enabled: bool, auto_compact_pct: u8) -> AgentConfig {
     cfg
 }
 
+async fn multi_epoch_compactor_plugin(steer_tx: SteeringSender) -> Arc<PluginManager> {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("multi-compactor")
+        })
+        .on_request("compaction/compact", move |_| {
+            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                steer_tx
+                    .send("Second steering turn", SteeringMode::Queue)
+                    .expect("queue second steering turn");
+            }
+            ScriptedReply::Result(json!({ "summary": format!("## Epoch {n} summary") }))
+        })
+        .connect()
+        .await
+        .expect("connect compactor"),
+    );
+    Arc::new(PluginManager::from_clients(vec![plugin]))
+}
+
 fn scripted_write_usage_turn(
     call_id: &str,
     path: &str,
@@ -1038,29 +1062,6 @@ fn scripted_write_usage_turn(
         }),
         ResponseEvent::Done(StopReason::ToolUse),
     ])
-}
-
-async fn multi_epoch_compactor_plugin(steer_tx: SteeringSender) -> Arc<PluginManager> {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let plugin = Arc::new(
-        ScriptedPlugin::new(PluginManifest {
-            compaction: true,
-            ..test_manifest("multi-compactor")
-        })
-        .on_request("compaction/compact", move |_| {
-            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
-            if n == 1 {
-                steer_tx
-                    .send("Second steering turn", SteeringMode::Queue)
-                    .expect("queue second steering turn");
-            }
-            ScriptedReply::Result(json!({ "summary": format!("## Epoch {n} summary") }))
-        })
-        .connect()
-        .await
-        .expect("connect compactor"),
-    );
-    Arc::new(PluginManager::from_clients(vec![plugin]))
 }
 
 fn compacted_session_fixture() -> SessionStore {

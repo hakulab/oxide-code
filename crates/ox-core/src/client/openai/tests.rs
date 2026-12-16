@@ -600,6 +600,7 @@ async fn premature_eof_without_terminal_event_emits_stream_parse_error() {
         OpenAiSseParser::default(),
     )
     .await;
+
     assert_eq!(events.len(), 2);
     assert_eq!(
         events[0].as_ref().unwrap(),

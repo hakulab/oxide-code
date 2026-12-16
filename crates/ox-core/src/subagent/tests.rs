@@ -2176,11 +2176,11 @@ async fn oneshot_subagent_strips_parent_send_message_and_background_rebinds_to_o
     );
 
     let mail = mailbox.drain_inbox(ROOT_PEER_ID);
+    let turn2_messages = &bg_requests[1].messages;
     assert!(
         mail.iter()
             .any(|msg| msg.from == "worker-1" && msg.body == "hello from bg worker"),
-        "expected message from `worker-1`, got {mail:?}; turn 2 messages: {:?}",
-        bg_requests[1].messages
+        "expected message from `worker-1`, got {mail:?}; turn 2 messages: {turn2_messages:?}"
     );
     _ = team.shutdown().await;
 }

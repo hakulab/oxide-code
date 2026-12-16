@@ -480,7 +480,6 @@ impl<'a> AnthropicContentBlock<'a> {
             ContentBlock::Text { text } => Ok(Some(Self::Text {
                 text: text.as_str(),
             })),
-
             ContentBlock::Attachment {
                 media_type, source, ..
             } => {
@@ -508,7 +507,6 @@ impl<'a> AnthropicContentBlock<'a> {
                     )))
                 }
             }
-
             ContentBlock::Reasoning {
                 text,
                 signature: Some(signature),
@@ -516,15 +514,12 @@ impl<'a> AnthropicContentBlock<'a> {
                 thinking: text.as_str(),
                 signature: signature.as_str(),
             })),
-
             ContentBlock::Reasoning {
                 signature: None, ..
             } => Ok(None),
-
             ContentBlock::RedactedReasoning { data } => Ok(Some(Self::RedactedThinking {
                 data: data.as_str(),
             })),
-
             ContentBlock::ToolCall {
                 id,
                 name,
@@ -535,7 +530,6 @@ impl<'a> AnthropicContentBlock<'a> {
                 name: name.as_str(),
                 input: arguments,
             })),
-
             ContentBlock::ToolResult {
                 call_id,
                 content,

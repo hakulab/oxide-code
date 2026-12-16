@@ -902,6 +902,7 @@ async fn set_plugins_updates_active_attachment_resolver() {
         .run(vec![pdf_user_message()], RunOptions::default())
         .collect()
         .await;
+
     assert!(
         events.contains(&AgentEvent::TextDelta("converted-ok".into())),
         "active resolver should convert PDF using reloaded plugin P2: {events:?}"

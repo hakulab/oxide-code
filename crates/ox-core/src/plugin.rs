@@ -832,15 +832,12 @@ impl PluginClient {
                         )
                         .await;
                 }
-
                 Err(PluginError::Closed) if self.shutdown.is_cancelled() => {
                     return Err(PluginError::Closed);
                 }
-
                 Err(PluginError::Cancelled) => {
                     return Err(PluginError::Cancelled);
                 }
-
                 Err(err) => {
                     tracing::warn!(
                         plugin = %plugin_name,
@@ -886,26 +883,60 @@ impl PluginClient {
         }
     }
 
-    fn mark_unavailable(&self, attempts: usize, reason: String) -> bool {
-        let marked = {
-            let mut slot = crate::lock_unpoisoned(&self.slot);
-            if matches!(slot.health, HealthState::ShutDown) {
-                false
-            } else {
-                slot.health = HealthState::Unavailable {
-                    attempts,
-                    last_error: reason.clone(),
-                };
-                true
-            }
+    async fn spawn_and_init_cancellable(
+        &self,
+        source: &SpawnSource,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<(PluginTransport, PluginManifest), PluginError> {
+        let attempt_cancel = self.shutdown.child_token();
+        let _forward_guard = cancel.map(|caller| {
+            let caller = caller.clone();
+            let target = attempt_cancel.clone();
+            AbortOnDrop(tokio::spawn(async move {
+                caller.cancelled().await;
+                target.cancel();
+            }))
+        });
+        self.spawn_and_init(source, Some(&attempt_cancel)).await
+    }
+
+    async fn spawn_and_init(
+        &self,
+        source: &SpawnSource,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<(PluginTransport, PluginManifest), PluginError> {
+        let transport = PluginTransport::spawn(&source.config, Arc::clone(&source.callback))?;
+        let options = PluginInitOptions {
+            plugin_config: source.config.config.clone(),
+            timeout: self.timeout,
         };
-        if marked {
-            self.emit_lifecycle(PluginLifecycleEvent::Unavailable {
-                plugin: self.manifest_name(),
-                reason,
-            });
+        match initialize_transport(&transport, &options, cancel).await {
+            Ok((manifest, _)) => Ok((transport, manifest)),
+            Err(PluginError::Cancelled) if self.shutdown.is_cancelled() => Err(PluginError::Closed),
+            Err(err) => Err(err),
         }
-        marked
+    }
+
+    async fn finish_restart_success(
+        &self,
+        new_transport: PluginTransport,
+        new_manifest: PluginManifest,
+        attempt: usize,
+        lifecycle_guard: &mut RestartLifecycleGuard<'_>,
+    ) -> Result<Arc<PluginTransport>, PluginError> {
+        let installed = self.install_restarted_transport(new_transport).await?;
+        self.replace_manifest(new_manifest);
+        let updated_name = self.manifest_name();
+        lifecycle_guard.disarm();
+        self.emit_lifecycle(PluginLifecycleEvent::Restarted {
+            plugin: updated_name.clone(),
+        });
+        tracing::info!(
+            plugin = %updated_name,
+            attempt,
+            "plugin restarted successfully"
+        );
+        Ok(installed)
     }
 
     async fn install_restarted_transport(
@@ -931,60 +962,26 @@ impl PluginClient {
         Ok(new_transport)
     }
 
-    async fn spawn_and_init_cancellable(
-        &self,
-        source: &SpawnSource,
-        cancel: Option<&CancellationToken>,
-    ) -> Result<(PluginTransport, PluginManifest), PluginError> {
-        let attempt_cancel = self.shutdown.child_token();
-        let _forward_guard = cancel.map(|caller| {
-            let caller = caller.clone();
-            let target = attempt_cancel.clone();
-            AbortOnDrop(tokio::spawn(async move {
-                caller.cancelled().await;
-                target.cancel();
-            }))
-        });
-        self.spawn_and_init(source, Some(&attempt_cancel)).await
-    }
-
-    async fn finish_restart_success(
-        &self,
-        new_transport: PluginTransport,
-        new_manifest: PluginManifest,
-        attempt: usize,
-        lifecycle_guard: &mut RestartLifecycleGuard<'_>,
-    ) -> Result<Arc<PluginTransport>, PluginError> {
-        let installed = self.install_restarted_transport(new_transport).await?;
-        self.replace_manifest(new_manifest);
-        let updated_name = self.manifest_name();
-        lifecycle_guard.disarm();
-        self.emit_lifecycle(PluginLifecycleEvent::Restarted {
-            plugin: updated_name.clone(),
-        });
-        tracing::info!(
-            plugin = %updated_name,
-            attempt,
-            "plugin restarted successfully"
-        );
-        Ok(installed)
-    }
-
-    async fn spawn_and_init(
-        &self,
-        source: &SpawnSource,
-        cancel: Option<&CancellationToken>,
-    ) -> Result<(PluginTransport, PluginManifest), PluginError> {
-        let transport = PluginTransport::spawn(&source.config, Arc::clone(&source.callback))?;
-        let options = PluginInitOptions {
-            plugin_config: source.config.config.clone(),
-            timeout: self.timeout,
+    fn mark_unavailable(&self, attempts: usize, reason: String) -> bool {
+        let marked = {
+            let mut slot = crate::lock_unpoisoned(&self.slot);
+            if matches!(slot.health, HealthState::ShutDown) {
+                false
+            } else {
+                slot.health = HealthState::Unavailable {
+                    attempts,
+                    last_error: reason.clone(),
+                };
+                true
+            }
         };
-        match initialize_transport(&transport, &options, cancel).await {
-            Ok((manifest, _)) => Ok((transport, manifest)),
-            Err(PluginError::Cancelled) if self.shutdown.is_cancelled() => Err(PluginError::Closed),
-            Err(err) => Err(err),
+        if marked {
+            self.emit_lifecycle(PluginLifecycleEvent::Unavailable {
+                plugin: self.manifest_name(),
+                reason,
+            });
         }
+        marked
     }
 }
 

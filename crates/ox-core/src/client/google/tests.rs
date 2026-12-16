@@ -528,6 +528,7 @@ async fn premature_eof_without_finish_reason_emits_stream_parse_error() {
         GoogleSseParser::default(),
     )
     .await;
+
     assert_eq!(events.len(), 2);
     assert_eq!(
         events[0].as_ref().unwrap(),
