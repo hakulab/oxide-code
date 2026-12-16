@@ -113,7 +113,7 @@ fn render_palette_overlay_and_markdown_help_entry() {
     type_text(&mut app, "/help");
     app.handle_key(key(KeyCode::Enter));
 
-    let help_rendered = render_to_string(&app, 90, 80);
+    let help_rendered = render_to_string(&app, 90, 90);
     assert!(help_rendered.contains("Slash Commands"));
     assert!(help_rendered.contains("Keybindings"));
 

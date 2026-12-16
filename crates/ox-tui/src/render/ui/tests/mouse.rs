@@ -268,7 +268,7 @@ fn completion_popup_clicks_candidate_scrolls_and_dismisses_without_click_through
 
     type_text(&mut app, "/");
     let buf = render_buffer(&app, 90, 20);
-    let (popup_col, popup_row) = find_text(&buf, "/effort");
+    let (popup_col, popup_row) = find_text(&buf, "/doctor");
     let (tool_col, tool_row) = find_text(&buf, "read_file");
 
     assert_eq!(
@@ -312,7 +312,7 @@ fn completion_popup_clicks_candidate_scrolls_and_dismisses_without_click_through
 
     assert_eq!(app.handle_mouse(left_click(popup_col, popup_row)), None);
 
-    assert_eq!(app.input(), "/effort ");
+    assert_eq!(app.input(), "/doctor ");
     assert!(app.active_trigger().is_none());
 
     app.handle_mouse(wheel(MouseEventKind::ScrollDown, tool_col, tool_row));

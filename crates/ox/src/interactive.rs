@@ -1,7 +1,7 @@
 //! Interactive TUI chat and ACP stdio server entrypoints.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context as _, Result, bail};
@@ -19,11 +19,13 @@ use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::trust::TrustDecision;
 use ox_tui::{
-    App, HintStore, Keymap, ModePolicySummary, PluginReloadOutcome, PluginReloader,
-    PreparedPlugins, SinglePluginReloadOutcome, StatusLineConfig, Theme, TuiConfig,
+    App, DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner, HintStore, Keymap,
+    ModePolicySummary, PluginReloadOutcome, PluginReloader, PreparedPlugins,
+    SinglePluginReloadOutcome, StatusLineConfig, Theme, TuiConfig, default_themes_dir,
     load_builtin_tui_preset, load_tui_preset_file, parse_keybindings_table, resolve_tui_config,
 };
 
+use crate::doctor::{CheckStatus, DoctorArgs, collect_report};
 use crate::runtime::{
     ModelRuntime, RawTuiConfig, resolve_default_config_path, resolve_reasoning_effort,
     resolve_workdir,
@@ -208,6 +210,14 @@ async fn build_chat_agent(
     let agent_cfg = ws
         .runtime
         .agent_config(explicit_system.clone(), chat.workspace.max_turns);
+    let doctor_args = DoctorArgs {
+        config: chat.workspace.provider.config.clone(),
+        cwd: Some(ws.workdir.clone()),
+        trust: ws.trust == TrustDecision::Allowed,
+        session_db: chat.session.session_db.clone(),
+        stats_db: None,
+        json: false,
+    };
     let session_mode = chat.session.to_mode();
     let session_store =
         open_optional_session_store(session_mode.as_ref(), chat.session.session_db)?;
@@ -268,6 +278,7 @@ async fn build_chat_agent(
         }
     };
     let app = finalize_chat_app(app, &mailbox, &ws, session_title)
+        .with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)))
         .with_plugin_reloader(Arc::new(WorkspacePluginReloader::new(
             Arc::new(ws),
             assembled.host_callback,
@@ -432,7 +443,10 @@ fn build_chat_app(
             .with_provider(model.provider.wire.as_str())
             .with_model_resolver(model_resolver)
             .with_theme(parsed_tui.theme)
+            .with_theme_name(parsed_tui.theme_name)
+            .with_themes_dir(parsed_tui.themes_dir)
             .with_tui_config(parsed_tui.tui_config)
+            .with_tui_layers(parsed_tui.tui_preset, parsed_tui.user_tui)
             .with_keymap(parsed_tui.keymap)
             .with_cwd(ws.workdir.display().to_string())
             .with_workspace_trust(ws.trust == TrustDecision::Allowed)
@@ -454,7 +468,11 @@ fn build_chat_app(
 
 struct ParsedTuiConfig {
     theme: Theme,
+    theme_name: String,
+    themes_dir: Option<PathBuf>,
     tui_config: TuiConfig,
+    tui_preset: Option<toml::Table>,
+    user_tui: toml::Table,
     statusline: StatusLineConfig,
     keymap: Keymap,
 }
@@ -471,6 +489,8 @@ fn parse_tui_config(mut raw: RawTuiConfig) -> Result<ParsedTuiConfig> {
         );
     }
     let theme = resolve_theme(raw.theme.as_deref())?;
+    let theme_name = derive_theme_name(raw.theme.as_deref());
+    let themes_dir = resolve_themes_dir(raw.source_path.as_deref());
     let preset = resolve_tui_preset(raw.preset.as_deref())?;
     let tui_config = resolve_tui_config(theme.tui_overrides(), preset.as_ref(), &raw.tui)
         .with_context(|| format!("invalid `[tui]` configuration in {location}"))?;
@@ -481,10 +501,70 @@ fn parse_tui_config(mut raw: RawTuiConfig) -> Result<ParsedTuiConfig> {
     let keymap = Keymap::from_config(&keybindings)?;
     Ok(ParsedTuiConfig {
         theme,
+        theme_name,
+        themes_dir,
         tui_config,
+        tui_preset: preset,
+        user_tui: raw.tui,
         statusline,
         keymap,
     })
+}
+
+fn derive_theme_name(spec: Option<&str>) -> String {
+    match spec.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(spec) if Theme::by_name(spec).is_some() => spec.to_ascii_lowercase(),
+        Some(spec) => Path::new(spec)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or(spec)
+            .to_owned(),
+        None => Theme::builtin_names()[0].to_owned(),
+    }
+}
+
+fn resolve_themes_dir(source_path: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dir) = source_path
+        .and_then(Path::parent)
+        .map(|parent| parent.join("themes"))
+        && dir.is_dir()
+    {
+        return Some(dir);
+    }
+    default_themes_dir()
+}
+
+struct WorkspaceDoctorRunner {
+    args: DoctorArgs,
+}
+
+impl WorkspaceDoctorRunner {
+    const fn new(args: DoctorArgs) -> Self {
+        Self { args }
+    }
+}
+
+#[async_trait]
+impl DoctorRunner for WorkspaceDoctorRunner {
+    async fn run(&self) -> Result<DoctorReport> {
+        let report = collect_report(&self.args).await?;
+        let checks = report
+            .checks
+            .into_iter()
+            .map(|check| DoctorCheck {
+                name: check.name,
+                status: match check.status {
+                    CheckStatus::Pass => DoctorCheckStatus::Pass,
+                    CheckStatus::Warn => DoctorCheckStatus::Warn,
+                    CheckStatus::Fail => DoctorCheckStatus::Fail,
+                },
+                summary: check.summary,
+                details: check.details,
+            })
+            .collect();
+        Ok(DoctorReport { checks })
+    }
 }
 
 fn resolve_theme(theme: Option<&str>) -> Result<Theme> {
@@ -842,12 +922,17 @@ mod tests {
         AgentTestBuilder, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, text_turn,
     };
     use ox_core::trust::TrustDecision;
-    use ox_tui::{App, PreparedPlugins, SinglePluginReloadOutcome, Theme};
+    use ox_tui::{
+        App, DoctorCheckStatus, DoctorRunner as _, PreparedPlugins, SinglePluginReloadOutcome,
+        Theme,
+    };
     use tempfile::{NamedTempFile, TempDir};
 
     use super::{
-        AcpSessionFactory, attach_chat_session, build_chat_agent, resolve_theme, resolve_tui_preset,
+        AcpSessionFactory, WorkspaceDoctorRunner, attach_chat_session, build_chat_agent,
+        resolve_theme, resolve_tui_preset,
     };
+    use crate::doctor::DoctorArgs;
     use crate::runtime::{
         ModelRuntime, RawTuiConfig, ResolvedRuntime, SubagentRuntimeConfig, WorkspaceExtensions,
     };
@@ -1904,5 +1989,54 @@ mod tests {
             .await
             .expect("read config.toml after switch");
         assert_eq!(after_toml, original_toml);
+    }
+
+    #[tokio::test]
+    async fn workspace_doctor_runner_collects_checks_from_shared_doctor_module() {
+        let dir = TempDir::new().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        tokio::fs::write(
+            &cfg_path,
+            formatdoc! {r#"
+                default_model = "fast"
+
+                [providers.openai]
+                wire = "openai"
+                base_url = "http://127.0.0.1:9"
+                api_key = "openai-key"
+
+                [models.fast]
+                provider = "openai"
+                model = "{TEST_MODEL}"
+
+                {DISABLE_OFFICIAL_PLUGINS_TOML}
+            "#},
+        )
+        .await
+        .expect("write config.toml");
+
+        let runner = WorkspaceDoctorRunner::new(DoctorArgs {
+            config: Some(cfg_path),
+            cwd: Some(dir.path().to_path_buf()),
+            trust: false,
+            session_db: Some(dir.path().join("sessions.db")),
+            stats_db: Some(dir.path().join("stats.db")),
+            json: false,
+        });
+
+        let report = runner
+            .run()
+            .await
+            .expect("WorkspaceDoctorRunner should collect report");
+        assert!(
+            report.checks.iter().any(|c| c.name == "environment"),
+            "expected environment check"
+        );
+        let config_check = report
+            .checks
+            .iter()
+            .find(|c| c.name == "config")
+            .expect("expected config check");
+        assert_eq!(config_check.status, DoctorCheckStatus::Pass);
     }
 }

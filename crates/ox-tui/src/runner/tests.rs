@@ -1,8 +1,10 @@
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crossterm::event::Event;
+use async_trait::async_trait;
+use crossterm::event::{Event, KeyCode};
 use futures_util::{Stream, stream};
 use ox_core::agent::{AgentEventStream, CancellationToken, SteeringReceiver};
 use ox_core::compaction::CompactionError;
@@ -19,7 +21,9 @@ use super::{
     SinglePluginReloadOutcome, SyncOutputBackend,
 };
 use crate::app::App;
-use crate::test_support::{buffer_text, ctrl};
+use crate::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
+use crate::input::overlay::Overlay;
+use crate::test_support::{buffer_text, ctrl, key, test_app};
 
 macro_rules! delegate_test_backend_methods {
     () => {
@@ -125,6 +129,7 @@ struct TestHost<'a, B: Backend> {
     switch_session: BoxedSwitch<'a>,
     on_compact: BoxedCompact<'a>,
     plugin_reloader: Option<Arc<dyn PluginReloader>>,
+    doctor_runner: Option<Arc<dyn DoctorRunner>>,
     on_apply_prepared_plugins: BoxedApplyPlugins<'a>,
     on_apply_single_plugin: BoxedApplySinglePlugin<'a>,
     on_apply_service_restart: BoxedApplyServiceRestart<'a>,
@@ -152,6 +157,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
             switch_session: Box::new(|_| anyhow::bail!("no session store configured")),
             on_compact: Box::new(|_, _| Box::pin(async { Err(CompactionError::NothingToCompact) })),
             plugin_reloader: None,
+            doctor_runner: None,
             on_apply_prepared_plugins: Box::new(|_| PluginReloadOutcome::default()),
             on_apply_single_plugin: Box::new(|_, _| SinglePluginReloadOutcome::default()),
             on_apply_service_restart: Box::new(|_| {}),
@@ -232,6 +238,10 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
 
     fn plugin_reloader(&self) -> Option<Arc<dyn PluginReloader>> {
         self.plugin_reloader.clone()
+    }
+
+    fn doctor_runner(&self) -> Option<Arc<dyn DoctorRunner>> {
+        self.doctor_runner.clone()
     }
 
     fn apply_prepared_plugins(&mut self, prepared: PreparedPlugins) -> PluginReloadOutcome {
@@ -429,3 +439,66 @@ impl Backend for SnapshotBackend {
 }
 
 impl super::SyncOutputBackend for SnapshotBackend {}
+
+struct CountingDoctorRunner {
+    runs: AtomicUsize,
+}
+
+#[async_trait]
+impl DoctorRunner for CountingDoctorRunner {
+    async fn run(&self) -> anyhow::Result<DoctorReport> {
+        let count = self.runs.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(DoctorReport {
+            checks: vec![DoctorCheck {
+                name: "environment".into(),
+                status: DoctorCheckStatus::Pass,
+                summary: format!("run #{count}"),
+                details: vec![format!("pass count {count}")],
+            }],
+        })
+    }
+}
+
+#[tokio::test]
+async fn run_loop_executes_doctor_overlay_and_reruns_in_place() {
+    let runner = Arc::new(CountingDoctorRunner {
+        runs: AtomicUsize::new(0),
+    });
+    let mut app = test_app();
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let rerun_tx = Mutex::new(Some(tx.clone()));
+    let backend = QuitOnRenderBackend::close_on_render(80, 18, tx.clone(), move |text| {
+        if text.contains("run #1")
+            && let Some(sender) = rerun_tx.lock().expect("lock rerun_tx").take()
+        {
+            _ = sender.send(Ok(Event::Key(key('R'))));
+            return false;
+        }
+        text.contains("run #2")
+    });
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    for ch in "/doctor".chars() {
+        _ = tx.send(Ok(Event::Key(key(ch))));
+    }
+    _ = tx.send(Ok(Event::Key(key(KeyCode::Enter))));
+    drop(tx);
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+    let mut signals = Box::pin(stream::pending());
+    let host = TestHost {
+        doctor_runner: Some(Arc::clone(&runner) as Arc<dyn DoctorRunner>),
+        ..TestHost::default()
+    };
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        super::run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+    )
+    .await
+    .expect("run_loop should finish before timeout")
+    .expect("run_loop should execute /doctor and rerun on R");
+
+    assert_eq!(runner.runs.load(Ordering::SeqCst), 2);
+    assert!(matches!(app.overlay(), Some(Overlay::Inspector(_))));
+}

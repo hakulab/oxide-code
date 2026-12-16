@@ -22,11 +22,11 @@ use tokio::sync::mpsc;
 
 use super::{
     ActiveBtw, ActivePluginLoad, ActiveSideTurn, ActiveTurn, ClipboardPasteOutcome, CompactResult,
-    DiffRefreshOutcome, EditorOutcome, LoopContext, LoopControl, ModelSwitchOutcome,
-    PluginCommandOutcome, PluginLoadOutcome, PluginReloadOutcome, PreparedPluginPayload,
-    RunnerHost, ServiceRestartOutcome, ServiceRestartTaskOutcome, ShellCommandOutcome,
-    SinglePluginPayload, SinglePluginReloadOutcome, SinglePluginTaskOutcome, cancel_all_active,
-    prune_injected_peer_mail, reload_plugins_in_place,
+    DiffRefreshOutcome, DoctorRunOutcome, EditorOutcome, LoopContext, LoopControl,
+    ModelSwitchOutcome, PluginCommandOutcome, PluginLoadOutcome, PluginReloadOutcome,
+    PreparedPluginPayload, RunnerHost, ServiceRestartOutcome, ServiceRestartTaskOutcome,
+    ShellCommandOutcome, SinglePluginPayload, SinglePluginReloadOutcome, SinglePluginTaskOutcome,
+    cancel_all_active, prune_injected_peer_mail, reload_plugins_in_place,
 };
 use crate::app::{
     App, AppAction, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY,
@@ -153,6 +153,7 @@ where
         AppAction::RestartPluginService { plugin, service } => {
             handle_restart_plugin_service(ctx, plugin, service);
         }
+        AppAction::RunDoctor { generation } => handle_run_doctor(ctx, generation),
         AppAction::SwitchModel(target) => handle_switch_model(ctx, &target),
         AppAction::SetReasoningEffort(requested) => handle_set_reasoning_effort(ctx, requested),
         AppAction::SetSessionMode(mode) => ctx.host.set_session_mode(mode),
@@ -1551,4 +1552,23 @@ pub(super) fn apply_service_restart_outcome<B, H>(
             ));
         }
     }
+}
+
+fn handle_run_doctor<B, H>(ctx: &mut LoopContext<'_, B, H>, generation: u64)
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let Some(runner) = ctx.host.doctor_runner() else {
+        ctx.app.apply_doctor_result(
+            generation,
+            Err("Diagnostics are unavailable in this session.".to_owned()),
+        );
+        return;
+    };
+    let doctor_tx = ctx.background_tx.doctor.clone();
+    tokio::spawn(async move {
+        let result = runner.run().await.map_err(|err| format!("{err:#}"));
+        _ = doctor_tx.send(DoctorRunOutcome { generation, result });
+    });
 }

@@ -80,6 +80,13 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
     );
     register_spec(
         registry,
+        "doctor",
+        "Run offline environment, config, and plugin diagnostics",
+        None,
+        handle_doctor_command,
+    );
+    register_spec(
+        registry,
         "effort",
         "Select or set reasoning effort level",
         Some("[level]"),
@@ -137,6 +144,13 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "Open, list, or close the concurrent side-chat pane",
         Some("[topic | list | close]"),
         handle_side_command,
+    );
+    register_spec(
+        registry,
+        "theme",
+        "Preview and switch TUI theme for this session",
+        Some("[name]"),
+        handle_theme_command,
     );
     registry.register("quit", "Exit the TUI", |_| CommandEffect::Quit);
     registry.register_alias("exit", "quit");
@@ -242,6 +256,14 @@ fn handle_diff_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
     }
 }
 
+fn handle_doctor_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    if args.trim().is_empty() {
+        CommandEffect::OpenDoctor
+    } else {
+        CommandEffect::SystemMessage("usage: /doctor".into())
+    }
+}
+
 fn handle_effort_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
     if args.is_empty() {
         return CommandEffect::Effort(None);
@@ -335,4 +357,9 @@ fn handle_side_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
         "close" => CommandEffect::SideChat(SideChatCmd::Close),
         topic => CommandEffect::SideChat(SideChatCmd::Open(Some(topic.to_owned()))),
     }
+}
+
+fn handle_theme_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    let target = (!args.is_empty()).then(|| args.to_owned());
+    CommandEffect::Theme(target)
 }

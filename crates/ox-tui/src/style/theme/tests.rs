@@ -1,7 +1,7 @@
 use indoc::indoc;
 use ratatui::style::{Color, Modifier, Style};
 
-use super::{StyleSpec, Theme, parse_color};
+use super::{StyleSpec, Theme, ThemeSource, discover_themes, parse_color, resolve_theme_spec};
 use crate::style::config::{
     Density, InputBorderStyle, LayoutSlot, MessagePrefix, resolve_tui_config,
 };
@@ -489,4 +489,83 @@ fn ansi_palette_diff_slots_omit_background_colors() {
     assert_eq!(ansi.diff.added.bg, None);
     assert_eq!(ansi.diff.removed.fg, Some(Color::Red));
     assert_eq!(ansi.diff.removed.bg, None);
+}
+
+#[test]
+fn discover_themes_lists_builtins_then_sorted_custom_toml_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("zebra.toml"), "").expect("write zebra");
+    std::fs::write(dir.path().join("alpha.toml"), "").expect("write alpha");
+    std::fs::write(dir.path().join("notes.txt"), "ignored").expect("write txt");
+    std::fs::create_dir(dir.path().join("nested.toml")).expect("create subdir");
+
+    let entries = discover_themes(Some(dir.path()));
+    let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "catppuccin-mocha",
+            "catppuccin-latte",
+            "material-dark",
+            "ansi",
+            "alpha",
+            "zebra",
+        ]
+    );
+    assert!(matches!(entries[0].source, ThemeSource::BuiltIn));
+    assert!(matches!(entries[4].source, ThemeSource::Custom(_)));
+    assert!(entries[4].is_custom());
+    assert!(!entries[0].is_custom());
+}
+
+#[test]
+fn resolve_theme_spec_handles_builtin_custom_stem_path_and_unknown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let custom_path = dir.path().join("solar.toml");
+    std::fs::write(
+        &custom_path,
+        indoc! {r##"
+            inherits = "catppuccin-mocha"
+
+            [message.user_prefix]
+            fg = "#123456"
+        "##},
+    )
+    .expect("write solar theme");
+
+    let (name, theme, config_value) =
+        resolve_theme_spec("Catppuccin-Latte", Some(dir.path())).expect("resolve builtin");
+    assert_eq!(name, "catppuccin-latte");
+    assert_eq!(config_value, "catppuccin-latte");
+    assert_eq!(theme, Theme::by_name("catppuccin-latte").unwrap());
+
+    let (name, theme, config_value) =
+        resolve_theme_spec("solar", Some(dir.path())).expect("resolve custom stem");
+    assert_eq!(name, "solar");
+    assert_eq!(config_value, "solar");
+    assert_eq!(
+        theme.message.user_prefix.fg,
+        Some(Color::Rgb(0x12, 0x34, 0x56))
+    );
+
+    let path_str = custom_path.display().to_string();
+    let (name, theme, config_value) =
+        resolve_theme_spec(&path_str, None).expect("resolve direct path");
+    assert_eq!(name, "solar");
+    assert_eq!(config_value, path_str);
+    assert_eq!(
+        theme.message.user_prefix.fg,
+        Some(Color::Rgb(0x12, 0x34, 0x56))
+    );
+
+    let path_without_ext = custom_path.with_extension("").display().to_string();
+    assert!(
+        resolve_theme_spec(&path_without_ext, Some(dir.path())).is_err(),
+        "path with separators must not resolve through themes_dir bare-stem lookup"
+    );
+
+    let err = resolve_theme_spec("missing", Some(dir.path())).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("unknown theme `missing`"), "{msg}");
+    assert!(msg.contains("solar"), "{msg}");
 }

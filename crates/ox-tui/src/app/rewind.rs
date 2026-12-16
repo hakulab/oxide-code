@@ -66,7 +66,7 @@ impl App {
             self.push_system_message("no user turns to rewind to");
             return;
         }
-        self.overlay = None;
+        self.clear_overlay();
         self.last_click = None;
         self.composer.clear_trigger();
         self.fullscreen = Some(FullscreenMode::Rewind(RewindState::new(

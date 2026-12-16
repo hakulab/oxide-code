@@ -18,6 +18,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/context`                               | Open an overlay showing the active context window token breakdown by source, compaction headroom, and session prompt-cache hit ratio              |
 | `/copy [code [n]]`                       | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52[^osc52]                                                 |
 | `/diff [close \| refresh]`               | Toggle, refresh, or close the right-hand Git diff sidebar (working tree vs `Branch vs main`, auto-refreshes after `write`, `edit`, and `bash`)    |
+| `/doctor`                                | Run offline environment, configuration, and plugin diagnostics in a read-only inline inspector overlay (`R` to rerun, `c` to copy)                |
 | `/effort [level]`                        | Select or set the session reasoning effort level (clamped to the active model's supported levels)                                                 |
 | `/export [path]`                         | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)[^export]                                |
 | `/fork [turn]`                           | Fork the active session, optionally up to a zero-based user turn index                                                                            |
@@ -31,6 +32,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/resume [id]`                           | Open fullscreen searchable session tree to browse, fold, preview sessions and epochs, resume, fork, rename, or delete, or switch directly to `id` |
 | `/rewind [--no-prefill]`                 | Open fullscreen transcript rewind mode to browse, rewind, or fork from a previous user turn (prefills composer unless `--no-prefill`)             |
 | `/side [topic \| list \| close]`         | Open or focus the concurrent read-only side-chat pane, fork a titled branch, reopen a child branch, or close the pane                             |
+| `/theme [name]`                          | Live-preview and switch built-in or `~/.config/ox/themes/*.toml` themes for the current session without modifying `config.toml`                   |
 
 ### Plugin Commands
 

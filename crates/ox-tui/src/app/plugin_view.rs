@@ -193,7 +193,7 @@ impl App {
             return;
         }
         if self.active_permission.is_none() {
-            self.overlay = None;
+            self.clear_overlay();
         }
         self.last_click = None;
         self.composer.clear_trigger();

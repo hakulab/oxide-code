@@ -1,10 +1,12 @@
 //! Semantic color palette, TOML theme loading, and rendering context for the terminal UI.
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Context as _, Result, anyhow};
 use ox_core::config::deep_merge_table;
+use ox_sys::xdg;
 use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
 
@@ -293,6 +295,130 @@ impl StyleSpec {
         style = apply_modifier(style, Modifier::UNDERLINED, self.underlined);
         Ok(style)
     }
+}
+
+/// Source of a discoverable TUI theme.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThemeSource {
+    BuiltIn,
+    Custom(PathBuf),
+}
+
+/// A built-in or user-installed theme discovered for `/theme`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeEntry {
+    pub name: String,
+    pub source: ThemeSource,
+}
+
+impl ThemeEntry {
+    /// Loads the theme definition from the built-in registry or TOML file.
+    pub fn load(&self) -> Result<Theme> {
+        match &self.source {
+            ThemeSource::BuiltIn => Theme::by_name(&self.name)
+                .ok_or_else(|| anyhow!("unknown built-in theme `{}`", self.name)),
+            ThemeSource::Custom(path) => Theme::load_file(path)
+                .with_context(|| format!("failed to load theme `{}`", path.display())),
+        }
+    }
+
+    #[must_use]
+    pub const fn is_custom(&self) -> bool {
+        matches!(self.source, ThemeSource::Custom(_))
+    }
+}
+
+/// Returns the default user themes directory (`$XDG_CONFIG_HOME/ox/themes` or `~/.config/ox/themes`).
+#[must_use]
+pub fn default_themes_dir() -> Option<PathBuf> {
+    xdg::config_home().map(|dir| dir.join("ox").join("themes"))
+}
+
+/// Discovers all built-in themes followed by custom `*.toml` themes in `themes_dir` sorted by name.
+#[must_use]
+pub fn discover_themes(themes_dir: Option<&Path>) -> Vec<ThemeEntry> {
+    let mut entries: Vec<ThemeEntry> = Theme::builtin_names()
+        .iter()
+        .map(|&name| ThemeEntry {
+            name: name.to_owned(),
+            source: ThemeSource::BuiltIn,
+        })
+        .collect();
+
+    let Some(dir) = themes_dir else {
+        return entries;
+    };
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return entries;
+    };
+
+    let mut custom: Vec<ThemeEntry> = read_dir
+        .filter_map(std::result::Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
+                return None;
+            }
+            let stem = path.file_stem()?.to_str()?.trim();
+            if stem.is_empty() {
+                return None;
+            }
+            Some(ThemeEntry {
+                name: stem.to_owned(),
+                source: ThemeSource::Custom(path),
+            })
+        })
+        .collect();
+    custom.sort_by(|a, b| a.name.cmp(&b.name));
+    entries.extend(custom);
+    entries
+}
+
+/// Resolves a `/theme <spec>` argument against built-in names, `themes_dir/<spec>.toml`, or a
+/// direct file path, returning `(display_name, theme, config_value)`.
+pub fn resolve_theme_spec(
+    spec: &str,
+    themes_dir: Option<&Path>,
+) -> Result<(String, Theme, String)> {
+    let trimmed = spec.trim();
+    if let Some(theme) = Theme::by_name(trimmed) {
+        let canonical = trimmed.to_ascii_lowercase();
+        return Ok((canonical.clone(), theme, canonical));
+    }
+
+    if !trimmed.is_empty()
+        && !trimmed.contains(['/', '\\'])
+        && let Some(dir) = themes_dir
+    {
+        let candidate = dir.join(format!("{trimmed}.toml"));
+        if candidate.is_file() {
+            let theme = Theme::load_file(&candidate)
+                .with_context(|| format!("failed to load theme `{}`", candidate.display()))?;
+            return Ok((trimmed.to_owned(), theme, trimmed.to_owned()));
+        }
+    }
+
+    let path = Path::new(trimmed);
+    if path.is_file() {
+        let theme = Theme::load_file(path)
+            .with_context(|| format!("failed to load theme `{}`", path.display()))?;
+        let display_name = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or(trimmed)
+            .to_owned();
+        return Ok((display_name, theme, trimmed.to_owned()));
+    }
+
+    let available: Vec<String> = discover_themes(themes_dir)
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
+    Err(anyhow!(
+        "unknown theme `{trimmed}` (available: {})",
+        available.join(", ")
+    ))
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -1009,7 +1009,7 @@ impl App {
             self.push_system_message("Cannot resume session while the agent is busy.");
             return;
         }
-        self.overlay = None;
+        self.clear_overlay();
         self.last_click = None;
         self.composer.clear_trigger();
         let cwd = self.session.cwd.as_deref();

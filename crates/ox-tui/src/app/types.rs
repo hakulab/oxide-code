@@ -19,6 +19,8 @@ use crate::input::overlay::Overlay;
 use crate::render::hit_map::HitTarget;
 use crate::render::markdown::CodeBlockSnippet;
 use crate::render::plugin_view_types::CachedPluginView;
+use crate::style::config::TuiConfig;
+use crate::style::theme::{Theme, ThemeEntry};
 
 pub const DEFAULT_CLEAR_KEEP_TURNS: usize = 2;
 
@@ -219,6 +221,10 @@ pub enum AppAction {
         plugin: String,
         service: String,
     },
+    RunDoctor {
+        /// Monotonic generation for dropping stale async results.
+        generation: u64,
+    },
     SwitchModel(String),
     SetReasoningEffort(ReasoningEffort),
     SetSessionMode(SessionMode),
@@ -368,18 +374,40 @@ pub enum FullscreenMode {
     TaskPreview(TaskPreviewState),
 }
 
+/// Snapshot of theme state captured when opening `/theme` so `Esc` can revert live previews.
+#[derive(Debug, Clone)]
+pub(super) struct ThemeRestore {
+    pub(super) theme: Theme,
+    pub(super) theme_name: String,
+    pub(super) tui_config: TuiConfig,
+}
+
 #[derive(Debug, Clone)]
 pub(super) enum OverlayKind {
     Generic,
     ReverseSearch,
-    CopyCodeBlock { blocks: Vec<CodeBlockSnippet> },
+    CopyCodeBlock {
+        blocks: Vec<CodeBlockSnippet>,
+    },
     SideQuestion,
-    SideChatList { session_ids: Vec<String> },
-    ModelPicker { model_keys: Vec<String> },
-    EffortPicker { levels: Vec<ReasoningEffort> },
+    SideChatList {
+        session_ids: Vec<String>,
+    },
+    ModelPicker {
+        model_keys: Vec<String>,
+    },
+    EffortPicker {
+        levels: Vec<ReasoningEffort>,
+    },
+    ThemePicker {
+        entries: Vec<ThemeEntry>,
+        previous: Box<ThemeRestore>,
+        previewed_index: Option<usize>,
+    },
     SessionModeSelect,
     PermissionConfirm,
     PluginInspector,
+    DoctorInspector,
 }
 
 #[derive(Debug, Clone)]

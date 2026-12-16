@@ -259,6 +259,16 @@ impl Overlay {
         filter_items(&list.items, &list.query)
     }
 
+    /// Returns the unfiltered index of the currently highlighted row in [`Self::Select`].
+    #[must_use]
+    pub fn selected_unfiltered_index(&self) -> Option<usize> {
+        let Self::Select { list, .. } = self else {
+            return None;
+        };
+        let filtered = filter_items_indexed(&list.items, &list.query);
+        filtered.get(list.selected).map(|&(idx, _)| idx)
+    }
+
     pub fn filtered_palette_entries(&self) -> Vec<&PaletteEntry> {
         let Self::Palette { list, .. } = self else {
             return Vec::new();

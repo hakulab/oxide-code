@@ -71,7 +71,7 @@ pub(crate) struct DoctorArgs {
 /// Outcome severity for a single diagnostic check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum CheckStatus {
+pub(crate) enum CheckStatus {
     /// Check passed with no issues.
     Pass,
     /// Check completed with non-fatal warnings.
@@ -92,16 +92,16 @@ impl CheckStatus {
 
 /// Result of a single diagnostic check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct DiagnosticCheck {
+pub(crate) struct DiagnosticCheck {
     /// Stable identifier for this check.
-    name: String,
+    pub(crate) name: String,
     /// Overall check status.
-    status: CheckStatus,
+    pub(crate) status: CheckStatus,
     /// One-line summary of the check outcome.
-    summary: String,
+    pub(crate) summary: String,
     /// Supporting detail lines (paths, counts, or error messages).
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    details: Vec<String>,
+    pub(crate) details: Vec<String>,
 }
 
 /// Aggregate pass / warn / fail counts across all diagnostic checks.
@@ -117,9 +117,9 @@ struct DoctorSummary {
 
 /// Complete diagnostic report produced by `ox doctor`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct DoctorReport {
+pub(crate) struct DoctorReport {
     /// Ordered list of diagnostic check results.
-    checks: Vec<DiagnosticCheck>,
+    pub(crate) checks: Vec<DiagnosticCheck>,
     /// Aggregate check counts.
     summary: DoctorSummary,
 }
@@ -136,7 +136,7 @@ pub(crate) async fn run_doctor(args: DoctorArgs, mut stdout: impl Write) -> Resu
 }
 
 /// Collects all diagnostic checks without writing to stdout.
-async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
+pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
     let workdir = resolve_workdir(args.cwd.clone())?;
     let trust = resolve_workspace_trust(&workdir, args.trust, false);
     let project_root = (trust == TrustDecision::Allowed).then_some(workdir.as_path());
