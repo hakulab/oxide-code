@@ -1342,8 +1342,7 @@ mod tests {
         let valid_path = dir.path().join("valid.toml");
         std::fs::write(
             &valid_path,
-            formatdoc! {
-                r#"
+            formatdoc! {r#"
                 default_model = "fast"
 
                 [providers.openai]
@@ -1366,8 +1365,7 @@ mod tests {
         let bad_refs_path = dir.path().join("bad-refs.toml");
         std::fs::write(
             &bad_refs_path,
-            formatdoc! {
-                r#"
+            formatdoc! {r#"
                 default_model = "ghost"
 
                 [models.fast]
