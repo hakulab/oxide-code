@@ -57,14 +57,15 @@ use self::actions::{
 };
 use self::actions::{
     apply_clipboard_paste_outcome, apply_plugin_command_outcome, apply_plugin_load_outcome,
-    handle_app_action, rewind_agent_session, set_agent_reasoning_effort, spawn_plugin_load,
-    start_mailbox_turn, switch_agent_model, switch_agent_session,
+    handle_app_action, rewind_agent_session, set_agent_reasoning_effort, spawn_diff_refresh,
+    spawn_plugin_load, start_mailbox_turn, switch_agent_model, switch_agent_session,
 };
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
-use crate::app::{App, FullscreenMode, PluginLoadKind};
+use crate::app::{App, AppAction, FullscreenMode, PluginLoadKind};
+use crate::diff::DiffSnapshot;
 use crate::render::plugin_view_types::CachedPluginView;
-use crate::render::ui::render;
+use crate::render::ui::{WIDE_SPLIT_MIN_WIDTH, render};
 
 const SPINNER_TICK_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -677,12 +678,19 @@ struct PluginLoadOutcome {
 
 type ClipboardPasteOutcome = std::result::Result<crate::clipboard::ClipboardContent, String>;
 
+struct DiffRefreshOutcome {
+    generation: u64,
+    manual: bool,
+    result: std::result::Result<DiffSnapshot, String>,
+}
+
 struct BackgroundSenders {
     plugin_cmd: mpsc::UnboundedSender<PluginCommandOutcome>,
     plugin_load: mpsc::UnboundedSender<PluginLoadOutcome>,
     shell_cmd: mpsc::UnboundedSender<ShellCommandOutcome>,
     clipboard_paste: mpsc::UnboundedSender<ClipboardPasteOutcome>,
     task_cancel_notice: mpsc::UnboundedSender<String>,
+    diff_refresh: mpsc::UnboundedSender<DiffRefreshOutcome>,
 }
 
 struct BackgroundReceivers {
@@ -691,6 +699,7 @@ struct BackgroundReceivers {
     shell_cmd: mpsc::UnboundedReceiver<ShellCommandOutcome>,
     clipboard_paste: mpsc::UnboundedReceiver<ClipboardPasteOutcome>,
     task_cancel_notice: mpsc::UnboundedReceiver<String>,
+    diff_refresh: mpsc::UnboundedReceiver<DiffRefreshOutcome>,
 }
 
 impl BackgroundSenders {
@@ -700,6 +709,7 @@ impl BackgroundSenders {
         let (shell_cmd_tx, shell_cmd_rx) = mpsc::unbounded_channel();
         let (clipboard_paste_tx, clipboard_paste_rx) = mpsc::unbounded_channel();
         let (task_cancel_notice_tx, task_cancel_notice_rx) = mpsc::unbounded_channel();
+        let (diff_refresh_tx, diff_refresh_rx) = mpsc::unbounded_channel();
         (
             Self {
                 plugin_cmd: plugin_cmd_tx,
@@ -707,6 +717,7 @@ impl BackgroundSenders {
                 shell_cmd: shell_cmd_tx,
                 clipboard_paste: clipboard_paste_tx,
                 task_cancel_notice: task_cancel_notice_tx,
+                diff_refresh: diff_refresh_tx,
             },
             BackgroundReceivers {
                 plugin_cmd: plugin_cmd_rx,
@@ -714,6 +725,7 @@ impl BackgroundSenders {
                 shell_cmd: shell_cmd_rx,
                 clipboard_paste: clipboard_paste_rx,
                 task_cancel_notice: task_cancel_notice_rx,
+                diff_refresh: diff_refresh_rx,
             },
         )
     }
@@ -797,6 +809,18 @@ where
     let redraw_timer = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(redraw_timer);
 
+    if app.tui_config().layout.diff_pane
+        && initial_size.width >= WIDE_SPLIT_MIN_WIDTH
+        && app.active_side_pane().is_none()
+        && let AppAction::RefreshDiff {
+            scope,
+            generation,
+            manual,
+        } = app.open_diff_pane(false)
+    {
+        spawn_diff_refresh(app, scope, generation, manual, &background_tx.diff_refresh);
+    }
+
     if app.take_startup_plugin_load() {
         _ = spawn_plugin_load(
             app,
@@ -868,7 +892,13 @@ where
             }
 
             maybe_agent = next_agent_event(&mut active_turn.stream), if active_turn.stream.is_some() => {
-                let immediate = drain_agent_events(maybe_agent, app, &mut active_turn, &mut host);
+                let immediate = drain_agent_events(
+                    maybe_agent,
+                    app,
+                    &mut active_turn,
+                    &mut host,
+                    &background_tx.diff_refresh,
+                );
                 schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
             }
 
@@ -905,6 +935,15 @@ where
 
             Some(outcome) = background_rx.shell_cmd.recv() => {
                 apply_shell_command_outcome(app, outcome);
+                if app.is_diff_pane_open()
+                    && let AppAction::RefreshDiff {
+                        scope,
+                        generation,
+                        manual,
+                    } = app.request_diff_refresh(false)
+                {
+                    spawn_diff_refresh(app, scope, generation, manual, &background_tx.diff_refresh);
+                }
                 redraw.needs_redraw = true;
             }
 
@@ -915,6 +954,11 @@ where
 
             Some(notice) = background_rx.task_cancel_notice.recv() => {
                 app.report_task_cancel_error(notice);
+                redraw.needs_redraw = true;
+            }
+
+            Some(outcome) = background_rx.diff_refresh.recv() => {
+                app.apply_diff_refresh_result(outcome.generation, outcome.manual, outcome.result);
                 redraw.needs_redraw = true;
             }
 
@@ -1229,8 +1273,10 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     active_turn: &mut ActiveTurn,
     host: &mut H,
+    diff_refresh_tx: &mpsc::UnboundedSender<DiffRefreshOutcome>,
 ) -> bool {
     let mut compacted = matches!(first, Some(AgentEvent::Compacted { .. }));
+    let mut diff_mutated = is_diff_mutating_event(first.as_ref());
     let (mut immediate, mut pending_mail) = handle_agent_event(first, app, active_turn);
     for _ in 0..MAX_DRAIN_AGENT_EVENTS {
         if !pending_mail.is_empty() {
@@ -1245,6 +1291,9 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
         if matches!(next, Some(AgentEvent::Compacted { .. })) {
             compacted = true;
         }
+        if is_diff_mutating_event(next.as_ref()) {
+            diff_mutated = true;
+        }
         let (next_immediate, next_mail) = handle_agent_event(next, app, active_turn);
         if next_immediate {
             immediate = true;
@@ -1257,11 +1306,29 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
     if compacted {
         host.on_auto_compacted(app);
     }
+    if diff_mutated
+        && app.is_diff_pane_open()
+        && let AppAction::RefreshDiff {
+            scope,
+            generation,
+            manual,
+        } = app.request_diff_refresh(false)
+    {
+        spawn_diff_refresh(app, scope, generation, manual, diff_refresh_tx);
+    }
     if !pending_mail.is_empty() {
         start_mailbox_turn(app, &pending_mail, active_turn, host);
         immediate = true;
     }
     immediate
+}
+
+fn is_diff_mutating_event(event: Option<&AgentEvent>) -> bool {
+    matches!(
+        event,
+        Some(AgentEvent::ToolResult { name, .. })
+            if matches!(name.as_str(), "write" | "edit" | "bash")
+    )
 }
 
 fn drain_btw_events(first: Option<AgentEvent>, app: &mut App, active_btw: &mut ActiveBtw) -> bool {

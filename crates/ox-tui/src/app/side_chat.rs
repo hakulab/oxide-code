@@ -178,6 +178,7 @@ impl App {
         messages: Vec<Message>,
         forked_prefix_len: usize,
     ) {
+        self.diff_pane.visible = false;
         self.side_chat = Some(SideChatState::new(
             session_id,
             title,
@@ -192,6 +193,7 @@ impl App {
         let Some(side) = self.side_chat.as_mut() else {
             return false;
         };
+        self.diff_pane.visible = false;
         side.visible = true;
         self.normal_focus = NormalFocus::SideChat;
         true
@@ -236,6 +238,7 @@ impl App {
         if side.visible && self.normal_focus == NormalFocus::SideChat {
             self.normal_focus = NormalFocus::Composer;
         } else {
+            self.diff_pane.visible = false;
             side.visible = true;
             self.normal_focus = NormalFocus::SideChat;
         }

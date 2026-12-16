@@ -1,0 +1,283 @@
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use indoc::indoc;
+use ox_core::message::Message;
+
+use super::{render_buffer, render_to_string, row_text, test_app};
+use crate::app::{App, AppAction, SidePane};
+use crate::diff::{DiffFile, DiffFileStatus, DiffScope, DiffSnapshot};
+use crate::input::overlay::Overlay;
+use crate::render::hit_map::HitTarget;
+use crate::style::config::{LayoutSlot, TuiConfig};
+use crate::test_support::key;
+
+fn sample_snapshot(scope: DiffScope) -> DiffSnapshot {
+    let files = vec![
+        DiffFile {
+            path: "crates/ox-tui/src/render/ui.rs".into(),
+            status: DiffFileStatus::Modified,
+            additions: 2,
+            deletions: 1,
+            patch: indoc! {"
+                @@ -1,3 +1,4 @@
+                 fn render() {
+                -    old_line();
+                +    new_line();
+                +    extra_line();
+                 }
+            "}
+            .into(),
+        },
+        DiffFile {
+            path: "crates/ox-tui/src/diff.rs".into(),
+            status: DiffFileStatus::Added,
+            additions: 12,
+            deletions: 0,
+            patch: (0..12)
+                .map(|i| format!("+pub const LINE_{i}: usize = {i};"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        },
+    ];
+    let base = (scope == DiffScope::BranchVsMain).then(|| "main".to_owned());
+    DiffSnapshot::from_files("feat/diff-pane".into(), base, scope, files, false)
+}
+
+#[test]
+fn wide_terminal_renders_narrow_diff_sidebar_with_bounded_width_and_diff_styles() {
+    let mut app = test_app().with_messages(vec![Message::user("main hello")]);
+    _ = app.open_diff_pane(true);
+    app.set_diff_snapshot(sample_snapshot(DiffScope::WorkingTree));
+
+    assert_eq!(app.active_side_pane(), Some(SidePane::Diff));
+
+    for (term_w, min_side, max_side) in [(100u16, 34u16, 34u16), (120, 39, 41), (240, 64, 64)] {
+        let buf = render_buffer(&app, term_w, 24);
+        let split_x = (0..term_w)
+            .find(|&x| buf[(x, 0)].symbol() == "╭")
+            .expect("diff pane top-left border");
+        let side_w = term_w - split_x;
+        assert!(
+            (min_side..=max_side).contains(&side_w),
+            "at width {term_w}, expected diff pane width in {min_side}..={max_side}, got {side_w}"
+        );
+    }
+
+    let buf = render_buffer(&app, 120, 24);
+    let rendered = crate::test_support::buffer_text(&buf);
+    assert!(rendered.contains("main hello"));
+    assert!(rendered.contains("feat/diff-pane"));
+    assert!(rendered.contains("+14"));
+    assert!(rendered.contains("-1"));
+    assert!(rendered.contains("[Working]"));
+    assert!(rendered.contains("ui.rs"));
+    assert!(rendered.contains("diff.rs"));
+    assert!(rendered.contains("+    new_line();"));
+    assert!(rendered.contains("-    old_line();"));
+
+    let split_x = (0..120)
+        .find(|&x| buf[(x, 0)].symbol() == "╭")
+        .expect("diff pane border");
+    assert_eq!(
+        buf[(split_x, 0)].style().fg,
+        app.theme().chrome.border_focused.fg
+    );
+
+    let added_cell = (0..24)
+        .find_map(|y| {
+            (split_x..120)
+                .find(|&x| buf[(x, y)].symbol() == "+" && row_text(&buf, y).contains("new_line"))
+                .map(|x| &buf[(x, y)])
+        })
+        .expect("added diff line cell");
+    assert_eq!(added_cell.style().fg, app.theme().diff.added.fg);
+    assert_eq!(added_cell.style().bg, app.theme().diff.added.bg);
+
+    let removed_cell = (0..24)
+        .find_map(|y| {
+            (split_x..120)
+                .find(|&x| buf[(x, y)].symbol() == "-" && row_text(&buf, y).contains("old_line"))
+                .map(|x| &buf[(x, y)])
+        })
+        .expect("removed diff line cell");
+    assert_eq!(removed_cell.style().fg, app.theme().diff.removed.fg);
+    assert_eq!(removed_cell.style().bg, app.theme().diff.removed.bg);
+}
+
+#[test]
+fn diff_pane_supports_clickable_files_scope_toggle_keyboard_nav_and_scroll() {
+    let mut app = test_app().with_messages(vec![Message::user("main hello")]);
+    _ = app.open_diff_pane(true);
+    app.set_diff_snapshot(sample_snapshot(DiffScope::WorkingTree));
+
+    _ = render_buffer(&app, 120, 14);
+    assert_eq!(app.diff_pane().expect("diff").selected_file, 0);
+
+    let (file_col, file_row) = find_hit(&app, 120, 14, HitTarget::DiffFileRow(1));
+    assert_eq!(
+        app.handle_mouse(mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            file_col,
+            file_row,
+        )),
+        None
+    );
+    assert_eq!(app.diff_pane().expect("diff").selected_file, 1);
+
+    _ = render_buffer(&app, 120, 14);
+    app.handle_mouse(mouse_event(MouseEventKind::ScrollDown, file_col, 10));
+    assert!(
+        app.diff_pane().expect("diff").scroll_offset > 0,
+        "mouse wheel down over DiffPane must scroll diff body"
+    );
+    assert_eq!(app.scroll(), 0, "main transcript scroll must not change");
+
+    assert_eq!(app.handle_key(key(KeyCode::Left)), None);
+    assert_eq!(app.diff_pane().expect("diff").selected_file, 0);
+    assert_eq!(app.diff_pane().expect("diff").scroll_offset, 0);
+
+    let (scope_col, scope_row) = find_hit(&app, 120, 14, HitTarget::DiffScopeToggle);
+    let action = app.handle_mouse(mouse_event(
+        MouseEventKind::Down(MouseButton::Left),
+        scope_col,
+        scope_row,
+    ));
+    assert!(matches!(
+        action,
+        Some(AppAction::RefreshDiff {
+            scope: DiffScope::BranchVsMain,
+            manual: true,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn narrow_terminal_renders_diff_pane_fullscreen_and_hides_to_header_badge_on_esc() {
+    let mut cfg = TuiConfig::default();
+    cfg.layout.slots = vec![
+        LayoutSlot::Header,
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+        LayoutSlot::Statusline,
+    ];
+    let mut app = test_app()
+        .with_tui_config(cfg)
+        .with_messages(vec![Message::user("main msg")]);
+    _ = app.open_diff_pane(true);
+    app.set_diff_snapshot(sample_snapshot(DiffScope::BranchVsMain));
+
+    let fullscreen = render_to_string(&app, 80, 20);
+    assert!(fullscreen.contains("feat/diff-pane"));
+    assert!(fullscreen.contains("[vs main]"));
+    assert!(
+        !fullscreen.contains("main msg"),
+        "narrow terminal must render diff pane fullscreen when focused"
+    );
+
+    app.open_overlay(Overlay::confirm("Confirm", "Proceed?"));
+    let with_overlay = render_to_string(&app, 80, 20);
+    assert!(with_overlay.contains("Confirm"));
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(!app.is_diff_pane_focused());
+    let unfocused = render_buffer(&app, 80, 20);
+    let header = row_text(&unfocused, 0);
+    assert!(
+        header.contains("• Diff"),
+        "unfocused narrow header must show Diff badge, got: {header:?}"
+    );
+
+    let reopened = app.toggle_diff_pane();
+    assert!(matches!(reopened, Some(AppAction::RefreshDiff { .. })));
+    assert!(app.is_diff_pane_open());
+    assert!(app.is_diff_pane_focused());
+}
+
+#[test]
+fn diff_pane_styles_triple_plus_minus_hunk_lines_and_omits_clean_for_zero_delta_files() {
+    let mut app = test_app();
+    _ = app.open_diff_pane(true);
+    let snap = DiffSnapshot::from_files(
+        "main".into(),
+        None,
+        DiffScope::WorkingTree,
+        vec![DiffFile {
+            path: "renamed.rs".into(),
+            status: DiffFileStatus::Renamed,
+            additions: 0,
+            deletions: 0,
+            patch: String::new(),
+        }],
+        false,
+    );
+    app.set_diff_snapshot(snap);
+
+    let rendered = render_to_string(&app, 120, 20);
+    assert!(
+        !rendered.contains("clean"),
+        "non-empty changed file list must not render `clean` header:\n{rendered}"
+    );
+    assert!(rendered.contains("+0 -0"));
+
+    let hunk_snap = DiffSnapshot::from_files(
+        "main".into(),
+        None,
+        DiffScope::WorkingTree,
+        vec![DiffFile {
+            path: "notes.md".into(),
+            status: DiffFileStatus::Modified,
+            additions: 1,
+            deletions: 1,
+            patch: indoc! {"
+                @@ -1,2 +1,2 @@
+                ----
+                +++ added
+            "}
+            .into(),
+        }],
+        false,
+    );
+    app.set_diff_snapshot(hunk_snap);
+    let buf = render_buffer(&app, 120, 20);
+    let split_x = (0..120)
+        .find(|&x| buf[(x, 0)].symbol() == "╭")
+        .expect("diff border");
+    let added_cell = (0..20)
+        .find_map(|y| {
+            (split_x..120)
+                .find(|&x| buf[(x, y)].symbol() == "+" && row_text(&buf, y).contains("+++ added"))
+                .map(|x| &buf[(x, y)])
+        })
+        .expect("triple-plus added line");
+    assert_eq!(added_cell.style().fg, app.theme().diff.added.fg);
+    let removed_cell = (0..20)
+        .find_map(|y| {
+            (split_x..120)
+                .find(|&x| buf[(x, y)].symbol() == "-" && row_text(&buf, y).contains("----"))
+                .map(|x| &buf[(x, y)])
+        })
+        .expect("quad-minus removed line");
+    assert_eq!(removed_cell.style().fg, app.theme().diff.removed.fg);
+}
+
+fn find_hit(app: &App, width: u16, height: u16, target: HitTarget) -> (u16, u16) {
+    let hits = app.hit_map().borrow();
+    for y in 0..height {
+        for x in 0..width {
+            if hits.hit_test(x, y) == Some(target) {
+                return (x, y);
+            }
+        }
+    }
+    panic!("hit target {target:?} not found in {width}x{height} hit map");
+}
+
+const fn mouse_event(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}

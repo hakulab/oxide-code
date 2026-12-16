@@ -2194,6 +2194,170 @@ async fn run_loop_streams_plugin_task_events_and_cancels_plugin_task_on_k() {
     assert_eq!(app.background_tasks()[0].state, TaskState::Cancelled);
 }
 
+#[tokio::test]
+async fn run_loop_auto_opens_diff_pane_only_on_wide_terminal_when_configured() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let git_init = std::process::Command::new("git")
+        .args(["init", "-b", "main"])
+        .current_dir(root)
+        .status()
+        .expect("git init");
+    assert!(git_init.success());
+
+    let mut cfg = crate::style::config::TuiConfig::default();
+    cfg.layout.diff_pane = true;
+
+    let mut wide_app = test_app()
+        .with_tui_config(cfg.clone())
+        .with_cwd(root.to_string_lossy());
+    let (events_tx, mut events_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let backend = SnapshotBackend::new(120, 24, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("wide terminal");
+    let mut events = Box::pin(stream::poll_fn(move |cx| events_rx.poll_recv(cx)));
+
+    let driver = tokio::spawn(async move {
+        wait_for_frame(&mut frames_rx, "Working tree clean").await;
+        drop(events_tx);
+    });
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop_with_noop_handlers(&mut terminal, &mut wide_app, &mut events),
+    )
+    .await
+    .expect("wide run_loop exit")
+    .expect("wide run_loop ok");
+    driver.await.expect("driver");
+
+    assert!(wide_app.is_diff_pane_open());
+    assert!(!wide_app.is_diff_pane_focused());
+
+    let mut narrow_app = test_app()
+        .with_tui_config(cfg)
+        .with_cwd(root.to_string_lossy());
+    let (events_tx, mut events_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let backend = SnapshotBackend::new(80, 24, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("narrow terminal");
+    let mut events = Box::pin(stream::poll_fn(move |cx| events_rx.poll_recv(cx)));
+
+    let driver = tokio::spawn(async move {
+        _ = frames_rx.recv().await;
+        drop(events_tx);
+    });
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop_with_noop_handlers(&mut terminal, &mut narrow_app, &mut events),
+    )
+    .await
+    .expect("narrow run_loop exit")
+    .expect("narrow run_loop ok");
+    driver.await.expect("driver");
+
+    assert!(!narrow_app.is_diff_pane_open());
+}
+
+#[tokio::test]
+async fn run_loop_refreshes_diff_pane_asynchronously_after_write_edit_and_bash_tools() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    for args in [
+        &["init", "-b", "main"][..],
+        &["config", "user.name", "Test"][..],
+        &["config", "user.email", "test@example.com"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .status()
+                .expect("git")
+                .success()
+        );
+    }
+    std::fs::write(root.join("app.txt"), "before\n").expect("write");
+    assert!(
+        std::process::Command::new("git")
+            .args(["add", "app.txt"])
+            .current_dir(root)
+            .status()
+            .expect("git add")
+            .success()
+    );
+    assert!(
+        std::process::Command::new("git")
+            .args(["commit", "-m", "init"])
+            .current_dir(root)
+            .status()
+            .expect("git commit")
+            .success()
+    );
+
+    let mut cfg = crate::style::config::TuiConfig::default();
+    cfg.layout.diff_pane = true;
+    let mut app = test_app()
+        .with_tui_config(cfg)
+        .with_cwd(root.to_string_lossy());
+
+    let root_clone = root.to_path_buf();
+    let (events_tx, mut events_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let backend = SnapshotBackend::new(120, 24, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    let mut events = Box::pin(stream::poll_fn(move |cx| events_rx.poll_recv(cx)));
+
+    let driver = tokio::spawn(async move {
+        wait_for_frame(&mut frames_rx, "Working tree clean").await;
+        events_tx.send(Ok(Event::Key(key('g')))).expect("send g");
+        events_tx
+            .send(Ok(Event::Key(key(KeyCode::Enter))))
+            .expect("send enter");
+
+        wait_for_frame(&mut frames_rx, "+after_edit").await;
+        drop(events_tx);
+    });
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_test_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            move |_messages, _steering, _cancel| {
+                let dir = root_clone.clone();
+                Box::pin(stream::once(async move {
+                    std::fs::write(dir.join("app.txt"), "after_edit\n").expect("mutate file");
+                    AgentEvent::ToolResult {
+                        call_id: "c1".into(),
+                        name: "edit".into(),
+                        content: "ok".into(),
+                        is_error: false,
+                        display: None,
+                    }
+                }))
+            },
+            |_| Ok(()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        ),
+    )
+    .await
+    .expect("run_loop exit")
+    .expect("run_loop ok");
+    driver.await.expect("driver");
+
+    let snap = app
+        .diff_pane()
+        .expect("diff pane open")
+        .snapshot
+        .as_ref()
+        .expect("snapshot populated");
+    assert_eq!(snap.files.len(), 1);
+    assert_eq!(snap.files[0].path, "app.txt");
+}
+
 async fn wait_for_frame(frames_rx: &mut mpsc::UnboundedReceiver<String>, needle: &str) {
     loop {
         let frame = frames_rx

@@ -14,7 +14,7 @@ use super::{
     MODEL_SWITCH_NOTICE_KEY, NormalFocus, OverlayKind, PendingChord, QuitConfirmKey,
 };
 use crate::clipboard::is_remote_session;
-use crate::input::command::{CommandContext, CommandEffect, PluginCmd, SideChatCmd};
+use crate::input::command::{CommandContext, CommandEffect, DiffPaneCmd, PluginCmd, SideChatCmd};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
 use crate::input::paste::{
@@ -64,7 +64,8 @@ impl App {
                 }
                 return;
             }
-            FocusTarget::Overlay | FocusTarget::Normal(NormalFocus::TaskStrip) => return,
+            FocusTarget::Overlay
+            | FocusTarget::Normal(NormalFocus::TaskStrip | NormalFocus::DiffPane) => return,
             FocusTarget::Normal(NormalFocus::SideChat) => {
                 self.handle_side_chat_paste(&text);
                 return;
@@ -195,6 +196,10 @@ impl App {
                 self.clear_pending_quit();
                 return self.handle_side_chat_key(key);
             }
+            FocusTarget::Normal(NormalFocus::DiffPane) => {
+                self.clear_pending_quit();
+                return self.handle_diff_pane_key(key, now);
+            }
             FocusTarget::Normal(NormalFocus::TaskStrip) => {
                 self.pending_chord = None;
                 self.clear_pending_quit();
@@ -249,6 +254,10 @@ impl App {
             FocusTarget::Normal(NormalFocus::SideChat) => {
                 self.clear_pending_quit();
                 return self.handle_side_chat_interrupt();
+            }
+            FocusTarget::Normal(NormalFocus::DiffPane) => {
+                self.clear_pending_quit();
+                return self.handle_diff_pane_interrupt();
             }
             FocusTarget::Normal(NormalFocus::TaskStrip) => {
                 self.clear_pending_quit();
@@ -664,6 +673,7 @@ impl App {
                 None
             }
             CommandId::ToggleSideChat => self.toggle_side_chat(),
+            CommandId::ToggleDiffPane => self.toggle_diff_pane(),
             CommandId::SelectModel => {
                 self.open_model_picker();
                 None
@@ -931,6 +941,8 @@ impl App {
 
             CommandEffect::SideChat(cmd) => self.apply_side_chat_command(cmd),
 
+            CommandEffect::DiffPane(cmd) => self.apply_diff_pane_command(cmd),
+
             CommandEffect::Plugin(PluginCmd::Status) => {
                 self.open_plugin_status_overlay();
                 None
@@ -1032,6 +1044,23 @@ impl App {
             SideChatCmd::Close => {
                 self.close_side_chat();
                 Some(AppAction::CancelSideChat)
+            }
+        }
+    }
+
+    fn apply_diff_pane_command(&mut self, cmd: DiffPaneCmd) -> Option<AppAction> {
+        match cmd {
+            DiffPaneCmd::Toggle => self.toggle_diff_pane(),
+            DiffPaneCmd::Close => {
+                self.close_diff_pane();
+                None
+            }
+            DiffPaneCmd::Refresh => {
+                if self.diff_pane.visible {
+                    Some(self.request_diff_refresh(true))
+                } else {
+                    Some(self.open_diff_pane(true))
+                }
             }
         }
     }

@@ -8,8 +8,8 @@ use ox_core::client::ReasoningEffort;
 use ox_core::permissions::SessionMode;
 
 use super::{
-    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, PluginCmd,
-    SideChatCmd,
+    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, DiffPaneCmd,
+    PluginCmd, SideChatCmd,
 };
 use crate::app::TranscriptEntry;
 use crate::transcript::{
@@ -73,6 +73,13 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
 }
 
 fn register_session_builtins(registry: &mut CommandRegistry) {
+    register_spec(
+        registry,
+        "diff",
+        "Toggle the right-hand git diff sidebar",
+        Some("[close | refresh]"),
+        handle_diff_command,
+    );
     register_spec(
         registry,
         "effort",
@@ -224,6 +231,17 @@ fn resolve_copy_code_block(entries: &[TranscriptEntry], index: Option<usize>) ->
     }
 
     CommandEffect::OpenCodeBlockPicker(blocks)
+}
+
+fn handle_diff_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    match args.trim() {
+        "" => CommandEffect::DiffPane(DiffPaneCmd::Toggle),
+        "close" => CommandEffect::DiffPane(DiffPaneCmd::Close),
+        "refresh" => CommandEffect::DiffPane(DiffPaneCmd::Refresh),
+        other => CommandEffect::SystemMessage(format!(
+            "invalid arguments for /diff: {other} (usage: /diff [close | refresh])"
+        )),
+    }
 }
 
 fn handle_effort_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {

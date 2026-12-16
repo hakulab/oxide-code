@@ -13,6 +13,7 @@ use ox_core::session::{ForkPoint, SessionEpoch, SessionSummary};
 use ox_protocol::display::ToolDisplay;
 
 use super::state::ScrollState;
+use crate::diff::DiffScope;
 use crate::input::keymap::KeyChord;
 use crate::input::overlay::Overlay;
 use crate::render::hit_map::HitTarget;
@@ -248,6 +249,15 @@ pub enum AppAction {
     },
     /// Cancel any in-flight Side Chat stream.
     CancelSideChat,
+    /// Asynchronously refresh the `/diff` side pane using `git`.
+    RefreshDiff {
+        /// Comparison scope to inspect.
+        scope: DiffScope,
+        /// Monotonic request generation for stale-result filtering.
+        generation: u64,
+        /// Whether the user explicitly triggered this refresh (`r` or `/diff refresh`).
+        manual: bool,
+    },
     /// Cancel a running background task (subagent, teammate, or plugin task).
     CancelTask(TaskId),
     /// Send a follow-up message to an active background subagent or teammate via the mailbox.
@@ -447,6 +457,15 @@ pub struct PluginViewState {
     pub(crate) viewport_height: Cell<u16>,
 }
 
+/// Active right-hand side pane kind sharing the split-pane layout infrastructure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidePane {
+    /// Concurrent multi-turn Side Chat pane (~42% width on wide terminals).
+    Chat,
+    /// Narrow in-TUI git diff inspector sidebar (~33% width, bounded by min/max columns).
+    Diff,
+}
+
 /// Focused interactive region in the normal (non-fullscreen, non-overlay) layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NormalFocus {
@@ -455,6 +474,8 @@ pub enum NormalFocus {
     Composer,
     /// Concurrent Side Chat pane.
     SideChat,
+    /// Right-hand `/diff` side pane.
+    DiffPane,
     /// Bottom background task strip.
     TaskStrip,
 }

@@ -44,12 +44,16 @@ Defaults below come from [`default.toml`][preset-default]. See [`ascii.toml`][pr
 
 ### `[tui.layout]`
 
-Sets the ordered vertical slots via `slots` (`string[]`), choosing from `"header"`, `"transcript"`, `"input"`, `"statusline"`, and `"hints"`:
+| Field       | Type       | Default                                 | Description                                                                                                     |
+| ----------- | ---------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `slots`     | `string[]` | `["transcript", "input", "statusline"]` | Ordered vertical slots: `"header"`, `"transcript"`, `"input"`, `"statusline"`, and `"hints"`                    |
+| `diff_pane` | `boolean`  | `false`                                 | Open the right-hand `/diff` Git sidebar by default on wide terminals (`>= 100` columns), leaving focus in input |
 
 ```toml
 [tui.layout]
 # Default slot order
 slots = ["transcript", "input", "statusline"]
+diff_pane = false
 ```
 
 ### `[tui.input]`
