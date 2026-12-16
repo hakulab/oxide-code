@@ -398,15 +398,11 @@ fn format_active_skills_block_with_budget(
         }
     }
 
-    Some(
-        formatdoc! {"
-            {ACTIVE_SKILLS_OPEN_TAG}
-            {entries}
-            {ACTIVE_SKILLS_CLOSE_TAG}
-        "}
-        .trim_end_matches('\n')
-        .to_owned(),
-    )
+    Some(formatdoc! {"
+        {ACTIVE_SKILLS_OPEN_TAG}
+        {entries}
+        {ACTIVE_SKILLS_CLOSE_TAG}"
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -577,15 +573,11 @@ fn format_subagent_outputs_block_with_budget(
         return None;
     }
 
-    Some(
-        formatdoc! {"
-            {SUBAGENT_OUTPUTS_OPEN_TAG}
-            {rendered}
-            {SUBAGENT_OUTPUTS_CLOSE_TAG}
-        "}
-        .trim_end_matches('\n')
-        .to_owned(),
-    )
+    Some(formatdoc! {"
+        {SUBAGENT_OUTPUTS_OPEN_TAG}
+        {rendered}
+        {SUBAGENT_OUTPUTS_CLOSE_TAG}"
+    })
 }
 
 fn format_subagent_entry(profile: Option<&str>, task: &str, body: &str) -> String {
@@ -596,17 +588,15 @@ fn format_subagent_entry(profile: Option<&str>, task: &str, body: &str) -> Strin
             formatdoc! {r#"
                 <subagent profile="{escaped_profile}" task="{escaped_task}">
                 {body}
-                </subagent>
-            "#}
+                </subagent>"#
+            }
         }
         None => formatdoc! {r#"
             <subagent task="{escaped_task}">
             {body}
-            </subagent>
-        "#},
+            </subagent>"#
+        },
     }
-    .trim_end_matches('\n')
-    .to_owned()
 }
 
 /// Prunes active deferred tools after compaction using greedy selection over their serialized
@@ -811,10 +801,8 @@ fn wrap_compaction_summary(
     formatdoc! {"
         {SUMMARY_OPEN_TAG}
         {content}
-        {SUMMARY_CLOSE_TAG}
-    "}
-    .trim_end_matches('\n')
-    .to_owned()
+        {SUMMARY_CLOSE_TAG}"
+    }
 }
 
 /// Inserts an `<archived-transcript ... />` pointer inside a wrapped `<compaction-summary>` block.
@@ -832,20 +820,16 @@ pub(crate) fn attach_archive_pointer(
         return formatdoc! {"
             {summary}
 
-            {pointer}
-        "}
-        .trim_end_matches('\n')
-        .to_owned();
+            {pointer}"
+        };
     };
     let prefix = prefix.trim_end();
     formatdoc! {"
         {prefix}
 
         {pointer}
-        {SUMMARY_CLOSE_TAG}
-    "}
-    .trim_end_matches('\n')
-    .to_owned()
+        {SUMMARY_CLOSE_TAG}"
+    }
 }
 
 fn escape_xml_attr(value: &str) -> String {

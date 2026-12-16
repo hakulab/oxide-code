@@ -53,9 +53,8 @@ pub const PLAN_MODE_GUIDANCE: &str = indoc! {"
     You are currently in Plan mode (read-only). Inspect the codebase, analyze requirements, and \
     formulate a concrete implementation plan without modifying files or executing mutating \
     commands. When your plan is ready for user review, call `exit_plan_mode` with a concise \
-    summary to request user confirmation before leaving Plan mode.
-"}
-.trim_ascii_end();
+    summary to request user confirmation before leaving Plan mode."
+};
 
 /// Default maximum number of model turns before an [`Agent`] stops.
 pub const DEFAULT_MAX_TURNS: usize = 32;

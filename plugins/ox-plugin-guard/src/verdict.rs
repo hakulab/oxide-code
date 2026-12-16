@@ -194,8 +194,7 @@ mod tests {
                     ```json
                     {"ok": false, "reason": "Missing unit tests"}
                     ```
-                "#
-                },
+                "#},
                 GuardVerdict {
                     ok: false,
                     reason: Some("Missing unit tests".to_owned()),
@@ -244,8 +243,7 @@ mod tests {
                     ```json
                     {"ok": false, "reason": "Blocked by policy"}
                     ```
-                "#
-                },
+                "#},
                 GuardVerdict {
                     ok: false,
                     reason: Some("Blocked by policy".to_owned()),
@@ -321,8 +319,7 @@ mod tests {
                     ```json
                     {"decision": "ask", "reason": "Pushes to remote"}
                     ```
-                "#
-                },
+                "#},
                 Some(PermissionDecision::Ask),
                 Some("Pushes to remote"),
             ),

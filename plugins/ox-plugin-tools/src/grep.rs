@@ -567,8 +567,7 @@ mod tests {
             indoc! {"
                 fn Greeting() {}
                 let expr = a + b;
-            "
-            },
+            "},
         )
         .expect("write top.rs");
         fs::write(
@@ -576,8 +575,7 @@ mod tests {
             indoc! {"
                 fn helper_one() {}
                 fn helper_two() {}
-            "
-            },
+            "},
         )
         .expect("write lib.rs");
         fs::write(dir.path().join("notes.md"), "fn helper_doc() {}\n").expect("write notes.md");
@@ -640,8 +638,7 @@ mod tests {
                 line 5
                 match beta
                 line 7
-            "
-            },
+            "},
         )
         .expect("write a.txt");
         fs::write(dir.path().join("b.txt"), "match gamma\n").expect("write b.txt");
@@ -693,8 +690,7 @@ mod tests {
                 middle
                 match two
                 after
-            "
-            },
+            "},
         )
         .expect("write adj.txt");
         let overlapping = execute(
@@ -855,8 +851,7 @@ mod tests {
                     let target = "two";
                     target
                 }
-            "#
-            },
+            "#},
         )
         .expect("write src/lib.rs");
         fs::write(

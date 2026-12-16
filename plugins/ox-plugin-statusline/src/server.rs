@@ -165,8 +165,7 @@ mod tests {
             {render_req}
             {unknown_req}
             {shutdown_req}
-        "
-        };
+        "};
 
         let mut output = Vec::new();
         serve_stdio(input.as_bytes(), &mut output, engine)

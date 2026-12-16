@@ -1352,8 +1352,7 @@ mod tests {
                 [models.fast]
                 provider = "openai"
                 model = "{TEST_MODEL}"
-            "#
-            },
+            "#},
         )
         .expect("write valid config");
 
@@ -1374,8 +1373,7 @@ mod tests {
                 [models.fast]
                 provider = "missing-provider"
                 model = "{TEST_MODEL}"
-            "#
-            },
+            "#},
         )
         .expect("write bad-refs config");
 

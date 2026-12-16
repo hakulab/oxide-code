@@ -79,9 +79,8 @@ fn apply_override_supports_replace_append_prepend_and_remove() {
 
         Priority rule.
 
-        Follow conventions.
-    "}
-    .trim_end_matches('\n');
+        Follow conventions."
+    };
 
     assert_eq!(builder.render(), expected);
 }
@@ -134,9 +133,8 @@ fn add_section_and_extend_sections_compose_with_dir_overrides() {
 
         Overridden plugin context.
 
-        Extra section.
-    "}
-    .trim_end_matches('\n');
+        Extra section."
+    };
 
     assert_eq!(builder.render(), expected);
 }
@@ -180,10 +178,10 @@ fn apply_overrides_from_dir_updates_existing_and_registers_unknown_sections() {
 
         Default instructions.
 
-        Custom for /repo ({TEST_MODEL}).
-    "};
+        Custom for /repo ({TEST_MODEL})."
+    };
 
-    assert_eq!(builder.render(), expected.trim_end_matches('\n'));
+    assert_eq!(builder.render(), expected);
 }
 
 #[test]
@@ -195,9 +193,8 @@ fn apply_overrides_from_dir_with_vars_renders_default_and_extra_vars() {
             {{default}}
 
             Workspace: {{cwd}}
-            Model: {{model}}
-        "}
-        .trim_end_matches('\n'),
+            Model: {{model}}"
+        },
     )
     .unwrap();
 
@@ -215,9 +212,8 @@ fn apply_overrides_from_dir_with_vars_renders_default_and_extra_vars() {
             Base rules.
 
             Workspace: /work/app
-            Model: ox-model
-        "}
-        .trim_end_matches('\n')
+            Model: ox-model"
+        }
     );
 }
 
@@ -260,9 +256,8 @@ fn render_skips_blank_sections_and_trims_outer_whitespace() {
     let expected = indoc! {"
         You are ox.
 
-        Be concise.
-    "}
-    .trim_end_matches('\n');
+        Be concise."
+    };
 
     assert_eq!(builder.render(), expected);
 }

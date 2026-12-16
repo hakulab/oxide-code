@@ -765,8 +765,7 @@ fn build_mcp_tools_prompt_section(tools: &[ToolDefinition]) -> Option<PromptSect
         ## MCP Tools (Deferred)
 
         The following MCP tools are available on demand. Call `load_tool_schemas` with the tool names you need before invoking them.
-    "
-    });
+    "});
 
     for (server, server_tools) in by_server {
         _ = writeln!(content, "\n### {server}");

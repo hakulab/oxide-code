@@ -557,8 +557,7 @@ mod tests {
             src/old_read.rs
             src/promoted.rs
             </read-files>
-        "
-        };
+        "};
         let messages = vec![
             WireMessage {
                 role: WireRole::Assistant,

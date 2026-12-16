@@ -70,8 +70,7 @@ fn default_compaction_prompt(is_incremental: bool) -> String {
             {COMPACTION_SECTIONS}
 
             Drop obsolete details, preserve exact file paths, symbol names, commands, and error messages, and omit raw tool output dumps. {COMPACTION_FORMAT_RULE}
-        "
-        }
+        "}
     } else {
         formatdoc! {"
             You are compacting an ongoing coding agent conversation so work can continue without losing critical state. Summarize the conversation into a concise, structured handoff with these sections:
@@ -79,8 +78,7 @@ fn default_compaction_prompt(is_incremental: bool) -> String {
             {COMPACTION_SECTIONS}
 
             Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool output dumps and redundant chatter. {COMPACTION_FORMAT_RULE}
-        "
-        }
+        "}
     }
 }
 

@@ -236,10 +236,8 @@ fn sample_prior_summary() -> String {
         </read-files>
 
         <archived-transcript session="bench-session" seq="0..=47" command="ox sessions show bench-session --full" />
-        {SUMMARY_CLOSE_TAG}
-    "#}
-    .trim_end_matches('\n')
-    .to_owned()
+        {SUMMARY_CLOSE_TAG}"#
+    }
 }
 
 fn sample_catalog_toml() -> String {

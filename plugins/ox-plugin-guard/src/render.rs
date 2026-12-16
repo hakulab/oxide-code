@@ -9,8 +9,7 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = indoc! {r#"
     Inspect the provided event context and respond with ONLY a single JSON object (no surrounding prose):
     - To allow the action: {"ok": true} (optionally include "systemMessage": "..." to pass guidance to the agent).
     - To block the action: {"ok": false, "reason": "concise explanation of what failed and how to fix it"}.
-"#
-};
+"#};
 
 /// Default system prompt for `PermissionRequest` guard rules returning a three-way decision.
 pub const DEFAULT_PERMISSION_SYSTEM_PROMPT: &str = indoc! {r#"
@@ -24,8 +23,7 @@ pub const DEFAULT_PERMISSION_SYSTEM_PROMPT: &str = indoc! {r#"
     Prefer "ask" for actions with external, irreversible, or ambiguous impact (publishing, pushing, deleting broad paths, installing system packages, or modifying files outside the workspace).
     Prefer "deny" for clearly destructive, data-leaking, or dangerous operations.
     When uncertain, return "ask".
-"#
-};
+"#};
 
 /// Default prompt template used by the `[auto_classifier]` preset.
 pub const DEFAULT_AUTO_CLASSIFIER_PROMPT: &str = indoc! {"
@@ -34,8 +32,7 @@ pub const DEFAULT_AUTO_CLASSIFIER_PROMPT: &str = indoc! {"
     trusted: {{trusted}}
     tool_name: {{tool_name}}
     tool_input: {{tool_input}}
-"
-};
+"};
 
 const SUPPORTED_FIELDS: &[&str] = &[
     "event",
@@ -147,8 +144,7 @@ mod tests {
             blocks={{stop_block_count}}
             wait_kind={{wait_kind}}
             unknown={{not_a_field}}
-        "
-        };
+        "};
 
         let rendered = render_template(template, &input);
 
@@ -163,8 +159,7 @@ mod tests {
             blocks=2
             wait_kind=idle_prompt
             unknown={{not_a_field}}
-        "#
-        };
+        "#};
         assert_eq!(rendered, expected);
     }
 
