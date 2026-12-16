@@ -236,6 +236,7 @@ where
         }
 
         let line = tokio::select! {
+            biased;
             () = writer_tx.closed() => break,
             res = lines.read_line() => match res {
                 Ok(Some(line)) => line,

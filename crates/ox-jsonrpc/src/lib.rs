@@ -350,7 +350,6 @@ where
     R: AsyncBufRead + Unpin,
 {
     loop {
-        let mut saw_newline = false;
         let mut hit_eof = false;
         loop {
             let chunk = reader.fill_buf().await?;
@@ -358,32 +357,23 @@ where
                 hit_eof = true;
                 break;
             }
-            if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
-                let to_take = pos + 1;
-                if buf.len().saturating_add(to_take) > max_bytes {
-                    reader.consume(to_take);
-                    buf.clear();
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("JSON-RPC frame exceeds maximum size of {max_bytes} bytes"),
-                    ));
-                }
-                buf.extend_from_slice(&chunk[..to_take]);
+            let (to_take, found_newline) = match chunk.iter().position(|&b| b == b'\n') {
+                Some(pos) => (pos + 1, true),
+                None => (chunk.len(), false),
+            };
+            if buf.len().saturating_add(to_take) > max_bytes {
                 reader.consume(to_take);
-                saw_newline = true;
-                break;
-            }
-            let len = chunk.len();
-            if buf.len().saturating_add(len) > max_bytes {
-                reader.consume(len);
                 buf.clear();
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("JSON-RPC frame exceeds maximum size of {max_bytes} bytes"),
                 ));
             }
-            buf.extend_from_slice(chunk);
-            reader.consume(len);
+            buf.extend_from_slice(&chunk[..to_take]);
+            reader.consume(to_take);
+            if found_newline {
+                break;
+            }
         }
 
         if hit_eof && buf.is_empty() {
@@ -400,7 +390,7 @@ where
         if let Some(line) = result? {
             return Ok(Some(line));
         }
-        if hit_eof || !saw_newline {
+        if hit_eof {
             return Ok(None);
         }
     }

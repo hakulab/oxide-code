@@ -4,7 +4,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-/// Returns the XDG config directory (`$XDG_CONFIG_HOME` or `$HOME/.config`).
+/// Returns the XDG config directory (`$XDG_CONFIG_HOME` when absolute, or `$HOME/.config`).
 pub fn config_home() -> Option<PathBuf> {
     config_home_from(
         env::var_os("XDG_CONFIG_HOME").as_deref(),
@@ -12,12 +12,13 @@ pub fn config_home() -> Option<PathBuf> {
     )
 }
 
-/// Resolves the XDG config directory from explicit `XDG_CONFIG_HOME` and `HOME` values.
+/// Resolves the XDG config directory from explicit `XDG_CONFIG_HOME` and `HOME` values, ignoring
+/// empty or relative `XDG_CONFIG_HOME` values.
 pub fn config_home_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     resolve_dir(xdg, home, &[".config"])
 }
 
-/// Returns the XDG data directory (`$XDG_DATA_HOME` or `$HOME/.local/share`).
+/// Returns the XDG data directory (`$XDG_DATA_HOME` when absolute, or `$HOME/.local/share`).
 pub fn data_home() -> Option<PathBuf> {
     data_home_from(
         env::var_os("XDG_DATA_HOME").as_deref(),
@@ -25,7 +26,8 @@ pub fn data_home() -> Option<PathBuf> {
     )
 }
 
-/// Resolves the XDG data directory from explicit `XDG_DATA_HOME` and `HOME` values.
+/// Resolves the XDG data directory from explicit `XDG_DATA_HOME` and `HOME` values, ignoring empty
+/// or relative `XDG_DATA_HOME` values.
 pub fn data_home_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     resolve_dir(xdg, home, &[".local", "share"])
 }
@@ -46,7 +48,7 @@ pub fn data_dirs_from(xdg: Option<&OsStr>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Returns the XDG state directory (`$XDG_STATE_HOME` or `$HOME/.local/state`).
+/// Returns the XDG state directory (`$XDG_STATE_HOME` when absolute, or `$HOME/.local/state`).
 pub fn state_home() -> Option<PathBuf> {
     state_home_from(
         env::var_os("XDG_STATE_HOME").as_deref(),
@@ -54,7 +56,8 @@ pub fn state_home() -> Option<PathBuf> {
     )
 }
 
-/// Resolves the XDG state directory from explicit `XDG_STATE_HOME` and `HOME` values.
+/// Resolves the XDG state directory from explicit `XDG_STATE_HOME` and `HOME` values, ignoring
+/// empty or relative `XDG_STATE_HOME` values.
 pub fn state_home_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     resolve_dir(xdg, home, &[".local", "state"])
 }
@@ -99,7 +102,7 @@ mod tests {
     };
 
     #[test]
-    fn xdg_home_helpers_prefer_xdg_then_home_and_ignore_empty() {
+    fn xdg_home_helpers_prefer_absolute_xdg_then_home_and_ignore_empty_or_relative() {
         type Resolver = fn(Option<&OsStr>, Option<&OsStr>) -> Option<PathBuf>;
 
         let helpers: [(&str, Resolver, &str, &str); 3] = [
