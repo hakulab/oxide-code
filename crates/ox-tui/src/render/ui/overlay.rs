@@ -441,8 +441,8 @@ fn slice_horizontal_input_window(value: &str, cursor: usize, max_width: usize) -
         col += ch_width;
     }
 
-    let origin = start_col.unwrap_or(scroll_x);
-    (visible, cursor_col.saturating_sub(origin))
+    let rel_cursor = start_col.map_or(0, |origin| cursor_col.saturating_sub(origin));
+    (visible, rel_cursor)
 }
 
 fn render_palette_overlay(
@@ -1612,5 +1612,20 @@ mod tests {
         let scrolled = draw_overlay_text(&app, &expanded_overlay, ctx, 84, 6);
         assert!(scrolled.contains("↑↓ 3-6/"));
         assert!(!scrolled.contains("Reloading plugins..."));
+    }
+
+    #[test]
+    fn slice_horizontal_input_window_handles_wide_chars_at_narrow_width() {
+        let (visible, cursor_col) = super::slice_horizontal_input_window("中", "中".len(), 2);
+        assert_eq!(visible, "");
+        assert_eq!(cursor_col, 0);
+
+        let (visible, cursor_col) = super::slice_horizontal_input_window("中a", "中a".len(), 2);
+        assert_eq!(visible, "a");
+        assert_eq!(cursor_col, 1);
+
+        let (visible, cursor_col) = super::slice_horizontal_input_window("中文", "中文".len(), 4);
+        assert_eq!(visible, "文");
+        assert_eq!(cursor_col, 2);
     }
 }

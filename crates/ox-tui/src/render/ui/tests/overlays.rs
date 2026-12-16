@@ -529,6 +529,40 @@ async fn permission_overlay_displays_post_pre_tool_use_rewritten_arguments() {
     )));
 }
 
+#[test]
+fn render_input_overlay_scrolls_horizontally_and_places_cursor() {
+    let mut app = test_app();
+    app.open_overlay(Overlay::input("Tag"));
+    type_text(&mut app, "0123456789abcdefghijklmnopqrstuvwxyzABCD");
+
+    let (buf, cursor) = super::render_frame(&app, 24, 12);
+    let screen = crate::test_support::buffer_text(&buf);
+    assert!(
+        screen.contains("ABCD"),
+        "tail of long input must remain visible:\n{screen}"
+    );
+    assert!(
+        !screen.contains("0123"),
+        "head of long input must scroll off left edge:\n{screen}"
+    );
+    let cursor_row = row_text(&buf, cursor.y);
+    assert!(
+        cursor_row.contains("ABCD"),
+        "cursor y={} must sit on the input overlay row, got {cursor_row:?}",
+        cursor.y
+    );
+
+    app.handle_key(key(KeyCode::Home));
+    let (buf_home, cursor_home) = super::render_frame(&app, 24, 12);
+    let screen_home = crate::test_support::buffer_text(&buf_home);
+    assert!(
+        screen_home.contains("0123"),
+        "moving cursor Home must reveal head of input:\n{screen_home}"
+    );
+    assert_eq!(cursor_home.y, cursor.y);
+    assert!(cursor_home.x < cursor.x);
+}
+
 struct EchoBashTool;
 
 #[async_trait::async_trait]
@@ -569,38 +603,4 @@ fn candidate(
         description: description.to_owned(),
         source_tag,
     }
-}
-
-#[test]
-fn render_input_overlay_scrolls_horizontally_and_places_cursor() {
-    let mut app = test_app();
-    app.open_overlay(Overlay::input("Tag"));
-    type_text(&mut app, "0123456789abcdefghijklmnopqrstuvwxyzABCD");
-
-    let (buf, cursor) = super::render_frame(&app, 24, 12);
-    let screen = crate::test_support::buffer_text(&buf);
-    assert!(
-        screen.contains("ABCD"),
-        "tail of long input must remain visible:\n{screen}"
-    );
-    assert!(
-        !screen.contains("0123"),
-        "head of long input must scroll off left edge:\n{screen}"
-    );
-    let cursor_row = row_text(&buf, cursor.y);
-    assert!(
-        cursor_row.contains("ABCD"),
-        "cursor y={} must sit on the input overlay row, got {cursor_row:?}",
-        cursor.y
-    );
-
-    app.handle_key(key(KeyCode::Home));
-    let (buf_home, cursor_home) = super::render_frame(&app, 24, 12);
-    let screen_home = crate::test_support::buffer_text(&buf_home);
-    assert!(
-        screen_home.contains("0123"),
-        "moving cursor Home must reveal head of input:\n{screen_home}"
-    );
-    assert_eq!(cursor_home.y, cursor.y);
-    assert!(cursor_home.x < cursor.x);
 }

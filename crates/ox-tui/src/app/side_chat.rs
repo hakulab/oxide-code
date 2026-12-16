@@ -244,9 +244,9 @@ impl App {
         }
     }
 
-    pub(super) fn handle_side_chat_paste(&mut self, text: &str) {
+    pub(super) fn handle_side_chat_paste(&mut self, text: String) {
         if let Some(side) = self.side_chat.as_mut() {
-            let normalized = normalize_line_endings(text.to_owned());
+            let normalized = normalize_line_endings(text);
             side.input.insert_str(&normalized);
         }
     }

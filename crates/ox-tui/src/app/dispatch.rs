@@ -75,7 +75,7 @@ impl App {
             FocusTarget::Overlay
             | FocusTarget::Normal(NormalFocus::TaskStrip | NormalFocus::DiffPane) => return,
             FocusTarget::Normal(NormalFocus::SideChat) => {
-                self.handle_side_chat_paste(&text);
+                self.handle_side_chat_paste(text);
                 return;
             }
             FocusTarget::Normal(NormalFocus::Composer) => {}
@@ -163,14 +163,11 @@ impl App {
         }
         self.last_click = None;
 
-        let expired_action = self.expire_pending_chord(now);
+        if let Some(action) = self.expire_pending_chord(now) {
+            return Some(action);
+        }
         self.expire_pending_quit(now);
 
-        let key_action = self.handle_key_after_expiry(key, now);
-        expired_action.or(key_action)
-    }
-
-    fn handle_key_after_expiry(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
         match self.keymap.resolve(&key) {
             Some(CommandId::Quit) => {
                 self.pending_chord = None;
@@ -735,13 +732,14 @@ impl App {
                 fallback,
             } => {
                 self.clear_pending_quit();
-                let fallback_action = fallback.and_then(|command| {
+                if let Some(command) = fallback {
                     let action = self.execute_command_id(command, now);
                     self.refresh_trigger();
-                    action
-                });
-                let replay_action = self.handle_key_at(key, now);
-                ChordDispatch::Handled(fallback_action.or(replay_action))
+                    if action.is_some() {
+                        return ChordDispatch::Handled(action);
+                    }
+                }
+                ChordDispatch::Handled(self.handle_key_at(key, now))
             }
             ChordStep::None {
                 had_pending: false, ..

@@ -149,19 +149,9 @@ pub(super) fn render_input(
     } else {
         ctx.theme.chrome.muted
     };
-    let prompt_width = u16::try_from(cfg.prompt.width()).unwrap_or(0);
-    let continuation_pad = " ".repeat(usize::from(prompt_width));
 
-    let (lines, scroll_y, cursor_pos) = build_input_lines_and_scroll(
-        app,
-        ctx,
-        config,
-        prompt_style,
-        &continuation_pad,
-        prompt_width,
-        content_area,
-        hits,
-    );
+    let (lines, scroll_y, cursor_pos) =
+        build_input_lines_and_scroll(app, ctx, config, prompt_style, content_area, hits);
     let visible_lines: Vec<Line<'static>> = lines
         .into_iter()
         .skip(scroll_y)
@@ -201,21 +191,17 @@ fn render_input_border(
     inner
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "input layout requires app, render context, config, prompt metrics, area, and hit map"
-)]
 fn build_input_lines_and_scroll(
     app: &App,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
     prompt_style: Style,
-    continuation_pad: &str,
-    prompt_width: u16,
     content_area: Rect,
     hits: &mut HitMap,
 ) -> (Vec<Line<'static>>, usize, (usize, usize)) {
     let cfg = &config.input;
+    let prompt_width = u16::try_from(cfg.prompt.width()).unwrap_or(0);
+    let continuation_pad = " ".repeat(usize::from(prompt_width));
     let content_width = usize::from(content_area.width);
     let mut lines = Vec::new();
 
@@ -233,7 +219,7 @@ fn build_input_lines_and_scroll(
         input: app.input(),
         raw_cursor: app.cursor(),
         prompt: &cfg.prompt,
-        continuation_pad,
+        continuation_pad: &continuation_pad,
         prompt_width,
         chip_rows,
         content_area,
@@ -270,7 +256,7 @@ fn build_input_lines_and_scroll(
     let raw_input_lines = build_prompted_input_lines(
         app.input(),
         &cfg.prompt,
-        continuation_pad,
+        &continuation_pad,
         placeholder,
         prompt_style,
         ctx.theme.message.user_body,

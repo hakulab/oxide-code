@@ -296,15 +296,6 @@ fn side_chat_header_normalizes_default_and_prefixed_titles() {
     }
 }
 
-const fn mouse_event(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
-    MouseEvent {
-        kind,
-        column,
-        row,
-        modifiers: KeyModifiers::NONE,
-    }
-}
-
 #[test]
 fn render_side_chat_composer_scrolls_vertically_past_max_rows_and_clamps_cursor() {
     let mut app = test_app().with_messages(vec![Message::user("main hello")]);
@@ -331,4 +322,13 @@ fn render_side_chat_composer_scrolls_vertically_past_max_rows_and_clamps_cursor(
         "cursor y={} should land on side-line-5, got row {cursor_row_text:?}",
         cursor.y
     );
+}
+
+const fn mouse_event(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
 }
