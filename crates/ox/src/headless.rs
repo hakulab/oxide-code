@@ -512,7 +512,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        SessionArg, persist_run_messages, render_agent_stream, run_agent_with_io, run_complete,
+        SessionArg, cleanup_empty_new_session, persist_run_messages, render_agent_stream,
+        run_agent_with_io, run_complete,
     };
     use crate::runtime::{
         ModelRuntime, RawTuiConfig, ResolvedRuntime, SubagentRuntimeConfig, WorkspaceExtensions,
@@ -833,6 +834,50 @@ mod tests {
         assert!(
             host_log_ack.exists(),
             "plugin should have received host/log response during tool/call"
+        );
+    }
+
+    #[test]
+    fn cleanup_empty_new_session_deletes_only_empty_childless_sessions() {
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open in-memory store"),
+        ));
+        {
+            let guard = store.lock().expect("lock store");
+            guard
+                .create_session("empty", "Empty", TEST_MODEL, "/tmp")
+                .expect("create empty session");
+            guard
+                .create_session("with-msg", "Has message", TEST_MODEL, "/tmp")
+                .expect("create message session");
+            guard
+                .append_message("with-msg", &Message::user("hello"))
+                .expect("append message");
+            guard
+                .create_session("with-child", "Parent", TEST_MODEL, "/tmp")
+                .expect("create parent session");
+            guard
+                .create_child_session("child-1", "Child", TEST_MODEL, "/tmp", "with-child")
+                .expect("create child session");
+        }
+
+        cleanup_empty_new_session(&store, "empty");
+        cleanup_empty_new_session(&store, "with-msg");
+        cleanup_empty_new_session(&store, "with-child");
+
+        let guard = store.lock().expect("lock store");
+        assert!(guard.get_session("empty").expect("lookup empty").is_none());
+        assert!(
+            guard
+                .get_session("with-msg")
+                .expect("lookup with-msg")
+                .is_some()
+        );
+        assert!(
+            guard
+                .get_session("with-child")
+                .expect("lookup with-child")
+                .is_some()
         );
     }
 

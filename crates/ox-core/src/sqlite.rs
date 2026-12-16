@@ -238,6 +238,53 @@ mod tests {
     }
 
     #[test]
+    fn inspect_sqlite_reports_healthy_missing_corrupt_and_error_paths() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let valid_db = dir.path().join("valid.db");
+        let conn = open_sqlite(&valid_db, |_path, err| {
+            rusqlite::Error::ToSqlConversionFailure(Box::new(err))
+        })
+        .expect("open valid sqlite");
+        conn.pragma_update(None, "user_version", 2)
+            .expect("set user_version");
+        conn.execute_batch("CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);")
+            .expect("write table");
+        drop(conn);
+
+        let valid = inspect_sqlite(&valid_db, 2);
+        assert!(valid.exists);
+        assert!(valid.size_bytes > 0);
+        assert_eq!(valid.schema_version, Some(2));
+        assert!(valid.integrity_ok);
+        assert!(valid.error.is_none());
+
+        let missing = inspect_sqlite(&dir.path().join("missing.db"), 2);
+        assert!(!missing.exists);
+        assert_eq!(missing.size_bytes, 0);
+        assert_eq!(missing.schema_version, None);
+        assert!(!missing.integrity_ok);
+        assert!(missing.error.is_none());
+
+        let as_dir = dir.path().join("dir.db");
+        fs::create_dir(&as_dir).expect("create dir");
+        let dir_err = inspect_sqlite(&as_dir, 2);
+        assert!(dir_err.exists);
+        assert_eq!(dir_err.schema_version, None);
+        assert!(!dir_err.integrity_ok);
+        assert!(dir_err.error.is_some());
+
+        let corrupt = dir.path().join("corrupt.db");
+        fs::write(&corrupt, b"not a sqlite database").expect("write corrupt file");
+        let corrupt_err = inspect_sqlite(&corrupt, 2);
+        assert!(corrupt_err.exists);
+        assert!(corrupt_err.size_bytes > 0);
+        assert_eq!(corrupt_err.schema_version, None);
+        assert!(!corrupt_err.integrity_ok);
+        assert!(corrupt_err.error.is_some());
+    }
+
+    #[test]
     fn inspect_sqlite_reports_dangling_symlink_as_existing_error_without_creating_target() {
         let dir = TempDir::new().expect("tempdir");
         let missing_target = dir.path().join("missing-target.db");

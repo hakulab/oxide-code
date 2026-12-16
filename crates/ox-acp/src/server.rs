@@ -1702,3 +1702,339 @@ struct SessionPromptParams {
 struct SessionCancelParams {
     session_id: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use futures_util::stream;
+    use ox_core::agent::{
+        AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, PermissionHandler as _,
+        PermissionRequest,
+    };
+    use ox_core::client::StopReason;
+    use ox_core::hooks::PermissionDecision;
+    use ox_core::message::Message;
+    use ox_core::session::SessionStore;
+    use ox_core::test_support::{AgentTestBuilder, TEST_MODEL};
+    use ox_core::tools::ToolRegistry;
+    use ox_jsonrpc::LineReader;
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    use super::{
+        ClientSessionCapabilities, CompletedPromptTurn, InFlightAction, LoopControl, PromptOutcome,
+        Server, SessionState, WriteStatus,
+    };
+    use crate::permissions::permission_channel;
+    use crate::{AcpSession, AcpSessionRequest};
+
+    #[tokio::test]
+    async fn finish_prompt_turn_and_persist_helpers_handle_store_errors() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open store"),
+        ));
+        let mut server = test_server(Some(Arc::clone(&store)), false);
+        insert_test_session(&mut server, dir.path(), "s-missing", Vec::new());
+
+        let closed = server
+            .finish_prompt_turn(
+                Some(json!(1)),
+                "s-missing",
+                0,
+                Message::user("hello"),
+                CompletedPromptTurn {
+                    stop_reason: "end_turn",
+                    final_messages: Some(vec![Message::user("hello"), Message::assistant("hi")]),
+                    compacted: false,
+                    control: LoopControl::Continue,
+                },
+            )
+            .await
+            .expect("finish_prompt_turn should write json-rpc error");
+        assert!(!closed);
+
+        let lines = parse_output_lines(&server.writer);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["id"], json!(1));
+        assert_eq!(lines[0]["error"]["code"], json!(-32603));
+        assert!(
+            lines[0]["error"]["message"]
+                .as_str()
+                .expect("error message")
+                .contains("failed to persist turn messages")
+        );
+
+        server.writer.clear();
+        let closed = server
+            .finish_prompt_turn(
+                Some(json!(2)),
+                "s-missing",
+                0,
+                Message::user("cancelled prompt"),
+                CompletedPromptTurn {
+                    stop_reason: "cancelled",
+                    final_messages: Some(vec![Message::user("cancelled prompt")]),
+                    compacted: false,
+                    control: LoopControl::Continue,
+                },
+            )
+            .await
+            .expect("cancelled turn tolerates store error");
+        assert!(!closed);
+        let lines = parse_output_lines(&server.writer);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["result"]["stopReason"], json!("cancelled"));
+
+        server.persist_submitted_user_message("s-missing", Message::user("fallback user"));
+        assert_eq!(
+            server.sessions["s-missing"].messages.last(),
+            Some(&Message::user("fallback user"))
+        );
+    }
+
+    #[test]
+    fn reload_session_messages_replaces_cached_messages_from_store() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open store"),
+        ));
+        {
+            let guard = store.lock().expect("lock store");
+            guard
+                .create_session("s-1", "Test", TEST_MODEL, "/tmp")
+                .expect("create session");
+            guard
+                .append_message("s-1", &Message::user("persisted-1"))
+                .expect("append msg 1");
+            guard
+                .append_message("s-1", &Message::assistant("persisted-2"))
+                .expect("append msg 2");
+        }
+
+        let mut server = test_server(Some(store), false);
+        insert_test_session(&mut server, dir.path(), "s-1", vec![Message::user("stale")]);
+
+        server.reload_session_messages("s-1");
+
+        assert_eq!(
+            server.sessions["s-1"].messages,
+            vec![
+                Message::user("persisted-1"),
+                Message::assistant("persisted-2")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn drive_prompt_stream_denies_pending_permissions_on_stream_termination() {
+        let cases: [(&str, Option<AgentEvent>); 3] = [
+            (
+                "done event",
+                Some(AgentEvent::Done {
+                    reason: AgentStopReason::Completed(StopReason::EndTurn),
+                    turns: 1,
+                    messages: Vec::new(),
+                }),
+            ),
+            ("error event", Some(AgentEvent::Error("boom".into()))),
+            ("unexpected stream end", None),
+        ];
+
+        for (label, terminal_event) in cases {
+            let (mut server, _reader_tx) = test_server_with_open_reader(None, false);
+            let (perm_handler, mut perm_rx) = permission_channel();
+            let check_task = tokio::spawn(async move {
+                perm_handler
+                    .check(&PermissionRequest {
+                        tool_call_id: Some("call-1"),
+                        tool_name: "bash",
+                        arguments: &json!({ "command": "ls" }),
+                        summary: Some("ls"),
+                        read_only: Some(false),
+                        reason: Some("needs approval"),
+                    })
+                    .await
+            });
+
+            // Yield so the permission request is queued before the terminal stream item.
+            tokio::task::yield_now().await;
+
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let stream_handle = tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                if let Some(ev) = terminal_event {
+                    _ = tx.send(ev);
+                }
+            });
+
+            let agent_stream: AgentEventStream =
+                Box::pin(stream::unfold(rx, |mut rx| async move {
+                    let item = rx.recv().await?;
+                    Some((item, rx))
+                }));
+            let outcome = server
+                .drive_prompt_stream(
+                    "s-1",
+                    Some(&json!(1)),
+                    &ToolRegistry::new(),
+                    agent_stream,
+                    &mut perm_rx,
+                    CancellationToken::new(),
+                )
+                .await
+                .expect("drive_prompt_stream should finish");
+
+            stream_handle.await.expect("join emitter");
+            let decision = check_task.await.expect("permission check should resolve");
+            assert_eq!(decision, PermissionDecision::Deny, "case `{label}`");
+            match label {
+                "error event" => assert!(matches!(outcome, PromptOutcome::Error { .. })),
+                _ => assert!(matches!(outcome, PromptOutcome::Done(_))),
+            }
+            let lines = parse_output_lines(&server.writer);
+            assert!(
+                lines
+                    .iter()
+                    .any(|msg| msg.get("method") == Some(&json!("session/request_permission"))),
+                "case `{label}` should have dispatched permission request before termination"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn handle_in_flight_line_returns_parse_error_for_malformed_json() {
+        let mut server = test_server(None, false);
+        let mut pending = HashMap::new();
+
+        let action = server
+            .handle_in_flight_line("{not valid json", "s-1", Some(&json!(1)), &mut pending)
+            .await
+            .expect("handle_in_flight_line should succeed");
+
+        assert!(matches!(action, InFlightAction::Continue));
+        let lines = parse_output_lines(&server.writer);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["id"], Value::Null);
+        assert_eq!(lines[0]["error"]["code"], json!(-32700));
+    }
+
+    #[tokio::test]
+    async fn write_compaction_failed_respects_client_compaction_capability() {
+        let mut cap_server = test_server(None, true);
+        let status = cap_server
+            .write_compaction_failed("s-1", "upstream timeout", 3)
+            .await
+            .expect("write compaction_update");
+        assert_eq!(status, WriteStatus::Written);
+        let cap_lines = parse_output_lines(&cap_server.writer);
+        assert_eq!(cap_lines.len(), 1);
+        assert_eq!(
+            cap_lines[0]["params"]["update"],
+            json!({
+                "sessionUpdate": "compaction_update",
+                "status": "failed",
+                "error": "upstream timeout",
+                "attempts": 3,
+            })
+        );
+
+        let mut fallback_server = test_server(None, false);
+        let status = fallback_server
+            .write_compaction_failed("s-1", "upstream timeout", 3)
+            .await
+            .expect("write fallback thought chunk");
+        assert_eq!(status, WriteStatus::Written);
+        let fallback_lines = parse_output_lines(&fallback_server.writer);
+        assert_eq!(fallback_lines.len(), 1);
+        assert_eq!(
+            fallback_lines[0]["params"]["update"]["sessionUpdate"],
+            json!("agent_thought_chunk")
+        );
+        let text = fallback_lines[0]["params"]["update"]["content"]["text"]
+            .as_str()
+            .expect("thought text");
+        assert!(text.contains("3 attempt(s)"));
+        assert!(text.contains("upstream timeout"));
+    }
+
+    type DummyFactory = fn(AcpSessionRequest) -> std::future::Ready<anyhow::Result<AcpSession>>;
+
+    fn dummy_factory(_req: AcpSessionRequest) -> std::future::Ready<anyhow::Result<AcpSession>> {
+        std::future::ready(Err(anyhow::anyhow!("unused in unit test")))
+    }
+
+    fn test_server(
+        session_store: Option<Arc<Mutex<SessionStore>>>,
+        compaction_cap: bool,
+    ) -> Server<tokio::io::Empty, Vec<u8>, DummyFactory> {
+        Server {
+            reader: LineReader::new(tokio::io::empty()),
+            writer: Vec::new(),
+            output_closed: false,
+            attachment_max_bytes: 1024,
+            session_store,
+            factory: dummy_factory as DummyFactory,
+            sessions: HashMap::new(),
+            client_session_caps: ClientSessionCapabilities {
+                compaction: compaction_cap,
+                notices: false,
+            },
+            next_perm_request_id: 1,
+        }
+    }
+
+    fn test_server_with_open_reader(
+        session_store: Option<Arc<Mutex<SessionStore>>>,
+        compaction_cap: bool,
+    ) -> (
+        Server<tokio::io::DuplexStream, Vec<u8>, DummyFactory>,
+        tokio::io::DuplexStream,
+    ) {
+        let (tx, rx) = tokio::io::duplex(64);
+        let server = Server {
+            reader: LineReader::new(rx),
+            writer: Vec::new(),
+            output_closed: false,
+            attachment_max_bytes: 1024,
+            session_store,
+            factory: dummy_factory as DummyFactory,
+            sessions: HashMap::new(),
+            client_session_caps: ClientSessionCapabilities {
+                compaction: compaction_cap,
+                notices: false,
+            },
+            next_perm_request_id: 1,
+        };
+        (server, tx)
+    }
+
+    fn insert_test_session(
+        server: &mut Server<tokio::io::Empty, Vec<u8>, DummyFactory>,
+        workdir: &std::path::Path,
+        session_id: &str,
+        messages: Vec<Message>,
+    ) {
+        let (_tx, perm_rx) = permission_channel();
+        let agent = AgentTestBuilder::new(workdir).build();
+        server.sessions.insert(
+            session_id.to_owned(),
+            SessionState {
+                session: AcpSession::new(agent),
+                messages,
+                permission_rx: Some(perm_rx),
+                needs_title_update: true,
+            },
+        );
+    }
+
+    fn parse_output_lines(buf: &[u8]) -> Vec<Value> {
+        String::from_utf8_lossy(buf)
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("valid json-rpc line"))
+            .collect()
+    }
+}

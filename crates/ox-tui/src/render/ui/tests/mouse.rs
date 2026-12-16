@@ -1249,6 +1249,70 @@ fn clicking_dismissible_notice_dismisses_and_advances_queue_without_opening_over
 }
 
 #[test]
+fn double_clicking_rewind_turn_confirms_rewind_and_transcript_click_toggles_expand() {
+    let mut app = make_rewind_app();
+    push_completed_tool_turn(&mut app, "extra", "read_file", "line 1\nline 2\nline 3");
+    let main_buf = render_buffer(&app, 90, 24);
+    let (toggle_col, toggle_row) = find_text(&main_buf, "read_file");
+    assert!(!app.expanded());
+    assert_eq!(app.handle_mouse(left_click(toggle_col, toggle_row)), None);
+    assert!(app.expanded());
+
+    type_text(&mut app, "/rewind");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    let rewind_buf = render_buffer(&app, 90, 24);
+    let (turn_col, turn_row) = find_text(&rewind_buf, "user turn 5");
+    let t0 = Instant::now();
+    assert_eq!(
+        app.handle_mouse_at(left_click(turn_col, turn_row), t0),
+        None
+    );
+    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))));
+
+    assert_eq!(
+        app.handle_mouse_at(
+            left_click(turn_col, turn_row),
+            t0 + Duration::from_millis(100)
+        ),
+        Some(AppAction::Rewind(4))
+    );
+    assert!(app.fullscreen().is_none());
+}
+
+#[test]
+fn resume_footer_clicks_toggle_preview_start_rename_and_inspector_clicks_row() {
+    let store = make_resume_store();
+    let mut app = open_resume_app(store);
+
+    let buf = render_buffer(&app, 86, 24);
+    let was_preview = resume_state(&app).show_preview;
+    let (preview_col, preview_row) = find_text(&buf, "Ctrl+E preview");
+    assert_eq!(app.handle_mouse(left_click(preview_col, preview_row)), None);
+    assert_eq!(resume_state(&app).show_preview, !was_preview);
+
+    let buf2 = render_buffer(&app, 110, 24);
+    let (rename_col, rename_row) = find_text(&buf2, "Ctrl+R rename");
+    assert_eq!(app.handle_mouse(left_click(rename_col, rename_row)), None);
+    assert!(resume_state(&app).renaming.is_some());
+
+    let mut insp_app = test_app();
+    insp_app.mark_plugin_unavailable("alpha");
+    insp_app.mark_plugin_unavailable("beta");
+    let notice_buf = render_buffer(&insp_app, 90, 20);
+    let (notice_col, notice_row) = find_text(&notice_buf, "plugins unavailable");
+    assert_eq!(
+        insp_app.handle_mouse(left_click(notice_col, notice_row)),
+        None
+    );
+    assert!(matches!(insp_app.overlay(), Some(Overlay::Inspector(_))));
+
+    let overlay_buf = render_buffer(&insp_app, 90, 20);
+    let (beta_col, beta_row) = find_text(&overlay_buf, "beta");
+    assert_eq!(insp_app.handle_mouse(left_click(beta_col, beta_row)), None);
+    assert!(matches!(insp_app.overlay(), Some(Overlay::Inspector(_))));
+}
+
+#[test]
 fn clicking_quit_pending_notice_dismisses_only_quit_without_triggering_underlying_toast() {
     let mut app = test_app();
     app.mark_plugin_unavailable("broken");
