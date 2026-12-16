@@ -28,7 +28,7 @@ use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, fit_hint_bar, render_interactive_hint_bar};
 use crate::app::{
     App, AppStatus, BackgroundTaskRecord, FocusTarget, FullscreenMode, NormalFocus, RewindState,
-    TaskState, format_attachment_label, format_elapsed_compact,
+    TaskState, YOLO_MODE_NOTICE_KEY, format_attachment_label, format_elapsed_compact,
 };
 use crate::input::trigger::ActiveTrigger;
 use crate::notices::NoticeSeverity;
@@ -1441,7 +1441,7 @@ fn notice_indicator_and_styles<'a>(
     ascii: bool,
 ) -> (&'a str, Style, Style) {
     let message_style = match notice.severity {
-        NoticeSeverity::Error if notice.key == "session.mode.yolo" => ctx
+        NoticeSeverity::Error if notice.key == YOLO_MODE_NOTICE_KEY => ctx
             .theme
             .tool
             .error

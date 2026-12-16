@@ -208,15 +208,7 @@ impl Overlay {
         items: Vec<String>,
         selected: usize,
     ) -> Self {
-        let mut list = FilterableList::new(items);
-        if !list.items.is_empty() {
-            list.selected = selected.min(list.items.len() - 1);
-        }
-        Self::Select {
-            title: title.into(),
-            list,
-            details: Vec::new(),
-        }
+        Self::select_with_details(title, items, selected, Vec::new())
     }
 
     /// Creates a new [`Overlay::Select`] with an initial selection index and optional read-only

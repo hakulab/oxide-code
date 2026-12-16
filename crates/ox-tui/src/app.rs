@@ -87,7 +87,7 @@ pub(crate) const MODEL_SWITCH_NOTICE_KEY: &str = "session.model";
 pub(crate) const EFFORT_SWITCH_NOTICE_KEY: &str = "session.effort";
 pub(crate) const MODEL_NOTICE_TTL: Duration = Duration::from_secs(4);
 const SESSION_MODE_NOTICE_KEY: &str = "session.mode";
-const YOLO_MODE_NOTICE_KEY: &str = "session.mode.yolo";
+pub(crate) const YOLO_MODE_NOTICE_KEY: &str = "session.mode.yolo";
 
 static BUILTIN_CATALOG: LazyLock<ModelCatalog> = LazyLock::new(ModelCatalog::builtin);
 
@@ -278,8 +278,8 @@ impl App {
 
     /// Sets the initial [`SessionMode`] for this app (defaults to [`SessionMode::Auto`]).
     #[must_use]
-    pub fn with_session_mode(mut self, mode: SessionMode) -> Self {
-        self.set_session_mode(mode);
+    pub const fn with_session_mode(mut self, mode: SessionMode) -> Self {
+        self.session.session_mode = mode;
         self
     }
 

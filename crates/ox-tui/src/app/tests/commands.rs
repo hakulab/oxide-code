@@ -790,6 +790,10 @@ fn shift_tab_and_mode_command_manage_session_mode_and_policy_picker() {
     use crate::ModePolicySummary;
     use crate::permissions::PendingPermissionRequest;
 
+    let builder_app = test_app().with_session_mode(SessionMode::Plan);
+    assert_eq!(builder_app.session_mode(), SessionMode::Plan);
+    assert!(builder_app.notices().is_empty());
+
     let mut app = test_app().with_mode_policy(ModePolicySummary {
         hooks: vec!["PreToolUse [bash]".into(), "PermissionRequest [*]".into()],
         guard_rules: vec!["block-rm (PreToolUse)".into()],
