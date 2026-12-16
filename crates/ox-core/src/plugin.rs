@@ -821,25 +821,24 @@ impl PluginClient {
 
             self.wait_restart_backoff(delay, cancel).await?;
 
-            match self.spawn_and_init(source, Some(&self.shutdown)).await {
+            match self.spawn_and_init_cancellable(source, cancel).await {
                 Ok((new_transport, new_manifest)) => {
-                    let installed = self.install_restarted_transport(new_transport).await?;
-                    self.replace_manifest(new_manifest);
-                    let updated_name = self.manifest_name();
-                    lifecycle_guard.disarm();
-                    self.emit_lifecycle(PluginLifecycleEvent::Restarted {
-                        plugin: updated_name.clone(),
-                    });
-                    tracing::info!(
-                        plugin = %updated_name,
-                        attempt,
-                        "plugin restarted successfully"
-                    );
-                    return Ok(installed);
+                    return self
+                        .finish_restart_success(
+                            new_transport,
+                            new_manifest,
+                            attempt,
+                            &mut lifecycle_guard,
+                        )
+                        .await;
                 }
 
                 Err(PluginError::Closed) if self.shutdown.is_cancelled() => {
                     return Err(PluginError::Closed);
+                }
+
+                Err(PluginError::Cancelled) => {
+                    return Err(PluginError::Cancelled);
                 }
 
                 Err(err) => {
@@ -930,6 +929,49 @@ impl PluginClient {
             return Err(PluginError::Closed);
         }
         Ok(new_transport)
+    }
+
+    async fn finish_restart_success(
+        &self,
+        new_transport: PluginTransport,
+        new_manifest: PluginManifest,
+        attempt: usize,
+        lifecycle_guard: &mut RestartLifecycleGuard<'_>,
+    ) -> Result<Arc<PluginTransport>, PluginError> {
+        let installed = self.install_restarted_transport(new_transport).await?;
+        self.replace_manifest(new_manifest);
+        let updated_name = self.manifest_name();
+        lifecycle_guard.disarm();
+        self.emit_lifecycle(PluginLifecycleEvent::Restarted {
+            plugin: updated_name.clone(),
+        });
+        tracing::info!(
+            plugin = %updated_name,
+            attempt,
+            "plugin restarted successfully"
+        );
+        Ok(installed)
+    }
+
+    async fn spawn_and_init_cancellable(
+        &self,
+        source: &SpawnSource,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<(PluginTransport, PluginManifest), PluginError> {
+        let attempt_cancel = self.shutdown.child_token();
+        let forward_cancel = cancel.map(|caller| {
+            let caller = caller.clone();
+            let target = attempt_cancel.clone();
+            tokio::spawn(async move {
+                caller.cancelled().await;
+                target.cancel();
+            })
+        });
+        let result = self.spawn_and_init(source, Some(&attempt_cancel)).await;
+        if let Some(handle) = forward_cancel {
+            handle.abort();
+        }
+        result
     }
 
     async fn spawn_and_init(

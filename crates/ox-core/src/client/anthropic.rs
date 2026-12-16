@@ -107,6 +107,7 @@ struct AnthropicSseParser {
     cache_write_tokens: u64,
     stop_reason: Option<StopReason>,
     active_tool_use: Option<ActiveToolUse>,
+    saw_terminal: bool,
 }
 
 impl SseParser for AnthropicSseParser {
@@ -130,8 +131,14 @@ impl SseParser for AnthropicSseParser {
             AnthropicSseEvent::MessageDelta { delta, usage } => {
                 self.handle_message_delta(delta, usage, pending);
             }
-            AnthropicSseEvent::MessageStop => self.handle_message_stop(pending),
-            AnthropicSseEvent::Error { error } => Self::handle_error(&error, pending),
+            AnthropicSseEvent::MessageStop => {
+                self.saw_terminal = true;
+                self.handle_message_stop(pending);
+            }
+            AnthropicSseEvent::Error { error } => {
+                self.saw_terminal = true;
+                Self::handle_error(&error, pending);
+            }
             AnthropicSseEvent::Ping | AnthropicSseEvent::Other => {}
         }
     }
@@ -141,6 +148,10 @@ impl SseParser for AnthropicSseParser {
             pending.push_back(Err(ClientError::StreamParse(format!(
                 "stream ended with unclosed tool_use block `{name}`"
             ))));
+        } else if !self.saw_terminal {
+            pending.push_back(Err(ClientError::StreamParse(
+                "stream ended unexpectedly before completion".into(),
+            )));
         }
     }
 }
@@ -377,11 +388,12 @@ impl<'a> AnthropicRequest<'a> {
             Some(AnthropicOutputConfig { effort })
         });
 
-        let messages = req
-            .messages
-            .iter()
-            .map(AnthropicMessage::from_message)
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut messages = Vec::with_capacity(req.messages.len());
+        for msg in &req.messages {
+            if let Some(converted) = AnthropicMessage::from_message(msg)? {
+                messages.push(converted);
+            }
+        }
 
         Ok(Self {
             model: req.model.as_str(),
@@ -404,17 +416,21 @@ struct AnthropicMessage<'a> {
 }
 
 impl<'a> AnthropicMessage<'a> {
-    fn from_message(msg: &'a Message) -> Result<Self, ClientError> {
+    fn from_message(msg: &'a Message) -> Result<Option<Self>, ClientError> {
         let role = match msg.role {
             Role::User => "user",
             Role::Assistant => "assistant",
         };
-        let content = msg
-            .content
-            .iter()
-            .map(AnthropicContentBlock::from_block)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { role, content })
+        let mut content = Vec::with_capacity(msg.content.len());
+        for block in &msg.content {
+            if let Some(converted) = AnthropicContentBlock::from_block(block)? {
+                content.push(converted);
+            }
+        }
+        if content.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Self { role, content }))
     }
 }
 
@@ -432,8 +448,7 @@ enum AnthropicContentBlock<'a> {
     },
     Thinking {
         thinking: &'a str,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        signature: Option<&'a str>,
+        signature: &'a str,
     },
     RedactedThinking {
         data: &'a str,
@@ -460,11 +475,11 @@ struct AnthropicBase64Source<'a> {
 }
 
 impl<'a> AnthropicContentBlock<'a> {
-    fn from_block(block: &'a ContentBlock) -> Result<Self, ClientError> {
+    fn from_block(block: &'a ContentBlock) -> Result<Option<Self>, ClientError> {
         match block {
-            ContentBlock::Text { text } => Ok(Self::Text {
+            ContentBlock::Text { text } => Ok(Some(Self::Text {
                 text: text.as_str(),
-            }),
+            })),
 
             ContentBlock::Attachment {
                 media_type, source, ..
@@ -472,21 +487,21 @@ impl<'a> AnthropicContentBlock<'a> {
                 let (normalized, data) =
                     extract_base64_attachment("Anthropic", media_type, source)?;
                 if normalized.starts_with("image/") {
-                    Ok(Self::Image {
+                    Ok(Some(Self::Image {
                         source: AnthropicBase64Source {
                             kind: "base64",
                             media_type: normalized,
                             data,
                         },
-                    })
+                    }))
                 } else if normalized == "application/pdf" {
-                    Ok(Self::Document {
+                    Ok(Some(Self::Document {
                         source: AnthropicBase64Source {
                             kind: "base64",
                             media_type: normalized,
                             data,
                         },
-                    })
+                    }))
                 } else {
                     Err(ClientError::UnsupportedContent(format!(
                         "unsupported attachment media type `{media_type}` on the Anthropic wire"
@@ -494,35 +509,42 @@ impl<'a> AnthropicContentBlock<'a> {
                 }
             }
 
-            ContentBlock::Reasoning { text, signature } => Ok(Self::Thinking {
+            ContentBlock::Reasoning {
+                text,
+                signature: Some(signature),
+            } => Ok(Some(Self::Thinking {
                 thinking: text.as_str(),
-                signature: signature.as_deref(),
-            }),
+                signature: signature.as_str(),
+            })),
 
-            ContentBlock::RedactedReasoning { data } => Ok(Self::RedactedThinking {
+            ContentBlock::Reasoning {
+                signature: None, ..
+            } => Ok(None),
+
+            ContentBlock::RedactedReasoning { data } => Ok(Some(Self::RedactedThinking {
                 data: data.as_str(),
-            }),
+            })),
 
             ContentBlock::ToolCall {
                 id,
                 name,
                 arguments,
                 thought_signature: _,
-            } => Ok(Self::ToolUse {
+            } => Ok(Some(Self::ToolUse {
                 id: id.as_str(),
                 name: name.as_str(),
                 input: arguments,
-            }),
+            })),
 
             ContentBlock::ToolResult {
                 call_id,
                 content,
                 is_error,
-            } => Ok(Self::ToolResult {
+            } => Ok(Some(Self::ToolResult {
                 tool_use_id: call_id.as_str(),
                 content: content.as_str(),
                 is_error: *is_error,
-            }),
+            })),
         }
     }
 }

@@ -458,10 +458,11 @@ impl SessionStore {
         persisted_prefix_len: usize,
         compacted: bool,
     ) -> Result<(), SessionError> {
+        let persisted_len = self.load_active_messages(session_id)?.len();
         let skip = if compacted {
-            self.load_active_messages(session_id)?.len()
+            persisted_len
         } else {
-            persisted_prefix_len
+            persisted_prefix_len.max(persisted_len)
         };
         for message in messages.iter().skip(skip) {
             self.append_message(session_id, message)?;

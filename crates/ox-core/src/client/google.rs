@@ -116,6 +116,7 @@ where
 struct GoogleSseParser {
     call_counter: u64,
     saw_tool_call: bool,
+    saw_terminal: bool,
 }
 
 impl SseParser for GoogleSseParser {
@@ -143,16 +144,21 @@ impl SseParser for GoogleSseParser {
 
         if let Some(usage) = chunk.usage_metadata {
             let cache_read_tokens = usage.cached_content.unwrap_or(0);
+            let reasoning_tokens = usage.thoughts.unwrap_or(0);
             pending.push_back(Ok(ResponseEvent::Usage(Usage {
                 input_tokens: usage.prompt.unwrap_or(0).saturating_sub(cache_read_tokens),
-                output_tokens: usage.candidates.unwrap_or(0),
-                reasoning_tokens: usage.thoughts.unwrap_or(0),
+                output_tokens: usage
+                    .candidates
+                    .unwrap_or(0)
+                    .saturating_add(reasoning_tokens),
+                reasoning_tokens,
                 cache_read_tokens,
                 cache_write_tokens: 0,
             })));
         }
 
         for reason in finish_reasons {
+            self.saw_terminal = true;
             let stop = match reason.as_str() {
                 "STOP" if self.saw_tool_call => StopReason::ToolUse,
                 "STOP" => StopReason::EndTurn,
@@ -160,6 +166,14 @@ impl SseParser for GoogleSseParser {
                 other => StopReason::Other(other.to_owned()),
             };
             pending.push_back(Ok(ResponseEvent::Done(stop)));
+        }
+    }
+
+    fn on_eof(&mut self, pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {
+        if !self.saw_terminal {
+            pending.push_back(Err(ClientError::StreamParse(
+                "stream ended unexpectedly before completion".into(),
+            )));
         }
     }
 }

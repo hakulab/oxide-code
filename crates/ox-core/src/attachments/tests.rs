@@ -737,3 +737,71 @@ async fn text_attachments_reject_invalid_base64_and_utf8() {
         Err(AttachmentError::InvalidText { ref media_type, .. }) if media_type == "text/markdown"
     ));
 }
+
+#[tokio::test]
+async fn json_xml_and_converter_text_attachments_decode_inline() {
+    let model = test_catalog_model(vec![InputModality::Text], None);
+    let converter = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            attachment_converters: vec!["application/pdf".into()],
+            ..test_manifest("text-attachment-converter")
+        })
+        .on_request("attachment/convert", |_| {
+            ScriptedReply::Result(serde_json::json!({
+                "blocks": [{
+                    "type": "attachment",
+                    "media_type": "text/markdown; charset=utf-8",
+                    "filename": "converted.md",
+                    "source": {
+                        "kind": "base64",
+                        "data": BASE64_STANDARD.encode("# Converted\n"),
+                    },
+                }],
+            }))
+        })
+        .connect()
+        .await
+        .expect("connect converter"),
+    );
+    let resolver = AttachmentResolver::new(AttachmentsConfig::default(), model)
+        .with_plugins(Arc::new(PluginManager::from_clients(vec![converter])));
+
+    let json_block = base64_attachment(
+        "application/json",
+        &BASE64_STANDARD.encode(r#"{"ok":true}"#),
+    );
+    assert_eq!(
+        resolver
+            .resolve_block(&json_block)
+            .await
+            .expect("resolve json"),
+        vec![ContentBlock::Text {
+            text: r#"{"ok":true}"#.into(),
+        }]
+    );
+
+    let xml_block = base64_attachment(
+        "application/xml; charset=utf-8",
+        &BASE64_STANDARD.encode("<root/>"),
+    );
+    assert_eq!(
+        resolver
+            .resolve_block(&xml_block)
+            .await
+            .expect("resolve xml"),
+        vec![ContentBlock::Text {
+            text: "<root/>".into(),
+        }]
+    );
+
+    let pdf_block = base64_attachment("application/pdf", &BASE64_STANDARD.encode(b"%PDF-1.4"));
+    assert_eq!(
+        resolver
+            .resolve_block(&pdf_block)
+            .await
+            .expect("resolve converted pdf"),
+        vec![ContentBlock::Text {
+            text: "# Converted\n".into(),
+        }]
+    );
+}

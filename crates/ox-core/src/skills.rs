@@ -323,9 +323,16 @@ impl SkillRegistry {
         let blocks: Vec<String> = self
             .always_active()
             .into_iter()
-            .filter_map(|skill| {
-                let body = self.load_body(&skill.name).ok()?;
-                Some(format_skill_block(&skill.name, body.trim()))
+            .filter_map(|skill| match self.load_body(&skill.name) {
+                Ok(body) => Some(format_skill_block(&skill.name, body.trim())),
+                Err(err) => {
+                    tracing::warn!(
+                        skill = %skill.name,
+                        error = %err,
+                        "failed to load always-active skill body"
+                    );
+                    None
+                }
             })
             .collect();
         (!blocks.is_empty()).then(|| blocks.join("\n\n"))
@@ -535,7 +542,11 @@ fn collect_skill_files_in_root(root: &Path, diagnostics: &mut Vec<SkillError>) -
                     skill_files.push(skill_file);
                 }
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
             Err(source) => {
                 tracing::warn!(
                     path = %skill_file.display(),

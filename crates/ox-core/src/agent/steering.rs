@@ -205,6 +205,7 @@ pub(super) fn inject_steering(
     ctx: &RunContext,
     steering: &mut Option<SteeringReceiver>,
     messages: &mut Vec<Message>,
+    persisted_prefix_len: &mut usize,
 ) -> Result<usize, ()> {
     let Some(receiver) = steering.as_mut() else {
         return Ok(0);
@@ -216,10 +217,20 @@ pub(super) fn inject_steering(
         let message = steering_msg.to_message();
         if ctx.runtime.persist_steering_messages
             && let Some((store, session_id)) = &ctx.runtime.session
-            && let Err(err) = crate::lock_unpoisoned(store).append_message(session_id, &message)
         {
-            _ = ctx.tx.send(AgentEvent::Error(err.to_string()));
-            return Err(());
+            let guard = crate::lock_unpoisoned(store);
+            for pending in messages.iter().skip(*persisted_prefix_len) {
+                if let Err(err) = guard.append_message(session_id, pending) {
+                    _ = ctx.tx.send(AgentEvent::Error(err.to_string()));
+                    return Err(());
+                }
+                *persisted_prefix_len += 1;
+            }
+            if let Err(err) = guard.append_message(session_id, &message) {
+                _ = ctx.tx.send(AgentEvent::Error(err.to_string()));
+                return Err(());
+            }
+            *persisted_prefix_len += 1;
         }
         messages.push(message.clone());
         if ctx

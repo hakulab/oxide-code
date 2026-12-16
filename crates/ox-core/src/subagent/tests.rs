@@ -2100,3 +2100,90 @@ async fn spawned_subagent_inherits_live_session_mode_and_cannot_exit_plan_mode()
     let exposed: Vec<&str> = requests[0].tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(exposed, vec!["read"]);
 }
+
+#[tokio::test]
+async fn oneshot_subagent_strips_parent_send_message_and_background_rebinds_to_own_name() {
+    use crate::mailbox::SendMessageTool;
+    use crate::subagent::TeamSpawnOptions;
+
+    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (root_tx, _root_rx) = crate::agent::steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID.to_owned(), root_tx);
+
+    let mut parent_tools = ToolRegistry::new();
+    parent_tools.register(Arc::new(StubTool::new("read").read_only()));
+    parent_tools.register(Arc::new(SendMessageTool::new(
+        Arc::clone(&mailbox),
+        ROOT_PEER_ID,
+    )));
+
+    let fg_wire = Arc::new(ScriptedWire::from_turns([text_turn("fg-done")]));
+    let fg_spawner = AgentSpawner::new(
+        Arc::clone(&fg_wire) as Arc<dyn Wire>,
+        Arc::new(parent_tools.clone()),
+        TEST_MODEL,
+    );
+    let fg_outcome = fg_spawner
+        .spawn(SpawnSpec::new("fg task", dir.path()))
+        .await
+        .expect("foreground spawn");
+    assert_eq!(fg_outcome.text, "fg-done");
+    let fg_requests = fg_wire.recorded_requests();
+    let fg_tools: Vec<&str> = fg_requests[0]
+        .tools
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert!(
+        !fg_tools.contains(&SEND_MESSAGE_TOOL_NAME),
+        "foreground one-shot must not inherit parent send_message: {fg_tools:?}"
+    );
+
+    let bg_wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "call_msg",
+            SEND_MESSAGE_TOOL_NAME,
+            json!({ "to": ROOT_PEER_ID, "body": "hello from bg worker" }),
+        ),
+        text_turn("bg-done"),
+    ]));
+    let bg_spawner = AgentSpawner::new(
+        Arc::clone(&bg_wire) as Arc<dyn Wire>,
+        Arc::new(parent_tools),
+        TEST_MODEL,
+    )
+    .with_session_mode_handle(Arc::new(RwLock::new(SessionMode::Yolo)));
+    let team = TeamHandle::with_mailbox(bg_spawner, Arc::clone(&mailbox));
+    let agent_name = team
+        .spawn_agent(
+            TeamSpawnOptions {
+                name: Some("worker-1".into()),
+                ..TeamSpawnOptions::default()
+            },
+            SpawnSpec::new("bg task", dir.path()),
+        )
+        .expect("spawn background one-shot");
+    assert_eq!(agent_name, "worker-1");
+
+    let snapshot =
+        team::tests::wait_for_snapshot(&team, "worker-1", |s| s.state == TeammateState::Completed)
+            .await;
+    assert_eq!(snapshot.state, TeammateState::Completed);
+
+    let bg_requests = bg_wire.recorded_requests();
+    assert_eq!(
+        bg_requests.len(),
+        2,
+        "expected 2 turns from worker-1, got {bg_requests:?}"
+    );
+
+    let mail = mailbox.drain_inbox(ROOT_PEER_ID);
+    assert!(
+        mail.iter()
+            .any(|msg| msg.from == "worker-1" && msg.body == "hello from bg worker"),
+        "expected message from `worker-1`, got {mail:?}; turn 2 messages: {:?}",
+        bg_requests[1].messages
+    );
+    _ = team.shutdown().await;
+}

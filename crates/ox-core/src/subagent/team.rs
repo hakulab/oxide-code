@@ -202,7 +202,9 @@ impl TeamHandle {
             .spawner_override
             .unwrap_or_else(|| crate::read_unpoisoned(&self.spawner).clone());
         let agent_spawner = match lifecycle {
-            SpawnLifecycle::OneShot => base_spawner,
+            SpawnLifecycle::OneShot => {
+                rebind_send_message_spawner(&base_spawner, &self.mailbox, &name)
+            }
             SpawnLifecycle::Persistent => {
                 build_teammate_spawner(&base_spawner, &self.mailbox, &name)
             }
@@ -476,6 +478,20 @@ fn ensure_mailbox_tools_allowed(allowed_tools: &mut Option<Vec<String>>) {
             list.push(required.to_owned());
         }
     }
+}
+
+fn rebind_send_message_spawner(
+    base: &AgentSpawner,
+    mailbox: &Arc<AgentMailbox>,
+    name: &str,
+) -> AgentSpawner {
+    let mut tools = (*base.tools).clone();
+    tools.register(Arc::new(SendMessageTool::new(Arc::clone(mailbox), name)));
+
+    let mut spawner = base.clone();
+    spawner.tools = Arc::new(tools);
+    spawner.send_message_rebound = true;
+    spawner
 }
 
 fn build_teammate_spawner(

@@ -591,7 +591,7 @@ where
 
 /// Returns `true` if `status` is a transient HTTP error that should be retried.
 fn is_retryable_status(status: reqwest::StatusCode) -> bool {
-    matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504)
+    matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504 | 529)
 }
 
 /// Returns `true` if `err` is a transient transport error (connection or timeout).

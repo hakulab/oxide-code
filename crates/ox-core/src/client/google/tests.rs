@@ -85,7 +85,7 @@ async fn streams_reasoning_text_tool_call_and_usage() {
             },
             ResponseEvent::Usage(Usage {
                 input_tokens: 6,
-                output_tokens: 8,
+                output_tokens: 12,
                 reasoning_tokens: 4,
                 cache_read_tokens: 6,
                 cache_write_tokens: 0,
@@ -237,7 +237,7 @@ async fn standalone_thought_signature_without_text_emits_reasoning_delta() {
     let chunk = indoc! {r#"
         data: {"candidates":[{"content":{"role":"model","parts":[{"thoughtSignature":"sig-only"}]}}]}
 
-        data: {"candidates":[{"content":{"role":"model","parts":[{"text":"","thought":true,"thoughtSignature":"sig-empty-text"}]}}]}
+        data: {"candidates":[{"content":{"role":"model","parts":[{"text":"","thought":true,"thoughtSignature":"sig-empty-text"}]},"finishReason":"STOP"}]}
 
     "#};
 
@@ -260,6 +260,7 @@ async fn standalone_thought_signature_without_text_emits_reasoning_delta() {
                 text: String::new(),
                 signature: Some("sig-empty-text".into()),
             },
+            ResponseEvent::Done(StopReason::EndTurn),
         ]
     );
 }
@@ -513,4 +514,28 @@ async fn parse_sse_stream_decodes_gemini_chunks() {
             ResponseEvent::Done(StopReason::EndTurn),
         ]
     );
+}
+
+#[tokio::test]
+async fn premature_eof_without_finish_reason_emits_stream_parse_error() {
+    let chunk = indoc! {r#"
+        data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}
+
+    "#};
+
+    let events = crate::client::collect_sse_chunks(
+        vec![chunk.as_bytes().to_vec()],
+        GoogleSseParser::default(),
+    )
+    .await;
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events[0].as_ref().unwrap(),
+        &ResponseEvent::TextDelta("partial".into())
+    );
+    assert!(matches!(
+        events[1],
+        Err(ClientError::StreamParse(ref msg))
+            if msg.contains("stream ended unexpectedly before completion")
+    ));
 }
