@@ -521,7 +521,7 @@ impl App {
                 self.restore_theme(*previous);
                 None
             }
-            (OverlayKind::SessionModeSelect(modes), OverlayOutcome::Selected { index, .. }) => {
+            (OverlayKind::SessionModeSelect { modes }, OverlayOutcome::Selected { index, .. }) => {
                 modes
                     .get(*index)
                     .copied()

@@ -1745,7 +1745,7 @@ impl App {
         let title = format!("Session Mode (current: {})", current.display_name());
         self.open_overlay_with_kind(
             Overlay::select_with_details(title, items, selected, details),
-            OverlayKind::SessionModeSelect(modes),
+            OverlayKind::SessionModeSelect { modes },
         );
     }
 
