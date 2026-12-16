@@ -510,6 +510,10 @@ impl Agent {
 
     /// Replaces the optional [`PluginManager`] attached to this agent.
     pub fn set_plugins(&mut self, plugins: Option<Arc<PluginManager>>) {
+        if let Some(resolver) = &self.runtime.attachment_resolver {
+            self.runtime.attachment_resolver =
+                Some(Arc::new(resolver.with_optional_plugins(plugins.clone())));
+        }
         if let Some(template) = &self.runtime.attachment_resolver_template {
             self.runtime.attachment_resolver_template =
                 Some(Arc::new(template.with_optional_plugins(plugins.clone())));
@@ -601,12 +605,24 @@ impl Agent {
         config.session_mode = self.session_mode();
 
         let loaded_skills = preloaded_skills(&self.runtime.skills);
+        let persisted_prefix_len = self
+            .runtime
+            .session
+            .as_ref()
+            .and_then(|(store, session_id)| {
+                crate::lock_unpoisoned(store)
+                    .load_active_messages(session_id)
+                    .ok()
+                    .map(|active| active.len().min(messages.len()))
+            })
+            .unwrap_or(0);
 
         tokio::spawn(
             LoopState {
                 ctx,
                 config,
                 messages,
+                persisted_prefix_len,
                 steering,
                 external_cancel,
                 active_deferred_tools: BTreeMap::new(),
@@ -679,6 +695,7 @@ struct LoopState {
     ctx: RunContext,
     config: AgentConfig,
     messages: Vec<Message>,
+    persisted_prefix_len: usize,
     steering: Option<SteeringReceiver>,
     external_cancel: Option<CancellationToken>,
     active_deferred_tools: BTreeMap<String, usize>,
@@ -734,7 +751,7 @@ impl LoopState {
             return StepOutcome::Aborted;
         }
 
-        let cancel = self
+        let mut cancel = self
             .steering
             .as_ref()
             .map(SteeringReceiver::active_token)
@@ -746,6 +763,24 @@ impl LoopState {
             return StepOutcome::Aborted;
         }
 
+        if is_cancelled(cancel.as_ref()) {
+            if inject_steering(
+                &self.ctx,
+                &mut self.steering,
+                &mut self.messages,
+                &mut self.persisted_prefix_len,
+            )
+            .is_err()
+            {
+                return StepOutcome::Aborted;
+            }
+            cancel = self
+                .steering
+                .as_ref()
+                .map(SteeringReceiver::active_token)
+                .or_else(|| self.external_cancel.clone());
+        }
+
         self.turns += 1;
 
         let Some(wire_messages) = resolve_wire_messages(&self.ctx, &self.messages).await else {
@@ -753,31 +788,7 @@ impl LoopState {
         };
 
         let mode = self.ctx.session_mode();
-        let read_only = mode == SessionMode::Plan;
-        let active_names: BTreeSet<&str> = self
-            .active_deferred_tools
-            .keys()
-            .map(String::as_str)
-            .collect();
-        let mut specs = self
-            .ctx
-            .runtime
-            .tools
-            .active_specs_for_mode(&active_names, read_only);
-        if mode == SessionMode::Plan
-            && self.ctx.is_teammate()
-            && !specs.iter().any(|spec| spec.name == SEND_MESSAGE_TOOL_NAME)
-            && let Some(tool) = self.ctx.runtime.tools.get(SEND_MESSAGE_TOOL_NAME)
-        {
-            specs.push(tool.spec());
-        }
-        if self.ctx.runtime.tools.has_deferred_for_mode(read_only) {
-            specs.push(load_tool_schemas_spec());
-        }
-        if mode == SessionMode::Plan && self.ctx.is_root_agent() {
-            specs.push(exit_plan_mode_spec());
-        }
-
+        let specs = self.build_active_tool_specs(mode);
         let req = build_turn_request(&self.config, mode, wire_messages, specs);
 
         let turn = match run_turn(&*self.ctx.runtime.wire, req, &self.ctx.tx, cancel.as_ref()).await
@@ -840,6 +851,34 @@ impl LoopState {
             .await
     }
 
+    fn build_active_tool_specs(&self, mode: SessionMode) -> Vec<ToolSpec> {
+        let read_only = mode == SessionMode::Plan;
+        let active_names: BTreeSet<&str> = self
+            .active_deferred_tools
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut specs = self
+            .ctx
+            .runtime
+            .tools
+            .active_specs_for_mode(&active_names, read_only);
+        if mode == SessionMode::Plan
+            && self.ctx.is_teammate()
+            && !specs.iter().any(|spec| spec.name == SEND_MESSAGE_TOOL_NAME)
+            && let Some(tool) = self.ctx.runtime.tools.get(SEND_MESSAGE_TOOL_NAME)
+        {
+            specs.push(tool.spec());
+        }
+        if self.ctx.runtime.tools.has_deferred_for_mode(read_only) {
+            specs.push(load_tool_schemas_spec());
+        }
+        if mode == SessionMode::Plan && self.ctx.is_root_agent() {
+            specs.push(exit_plan_mode_spec());
+        }
+        specs
+    }
+
     async fn emit_turn_end(
         &self,
         usage: Option<Usage>,
@@ -865,7 +904,12 @@ impl LoopState {
 
     async fn finish_no_tools(&mut self, stop_reason: StopReason) -> StepOutcome {
         if self.turns < self.config.max_turns {
-            match inject_steering(&self.ctx, &mut self.steering, &mut self.messages) {
+            match inject_steering(
+                &self.ctx,
+                &mut self.steering,
+                &mut self.messages,
+                &mut self.persisted_prefix_len,
+            ) {
                 Ok(injected) if injected > 0 => return StepOutcome::Continue,
                 Ok(_) => {}
                 Err(()) => return StepOutcome::Aborted,
@@ -932,7 +976,13 @@ impl LoopState {
         });
 
         if self.turns < self.config.max_turns
-            && inject_steering(&self.ctx, &mut self.steering, &mut self.messages).is_err()
+            && inject_steering(
+                &self.ctx,
+                &mut self.steering,
+                &mut self.messages,
+                &mut self.persisted_prefix_len,
+            )
+            .is_err()
         {
             return StepOutcome::Aborted;
         }

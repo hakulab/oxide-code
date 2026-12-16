@@ -490,21 +490,28 @@ impl AttachmentResolver {
         }
 
         let max_bytes = self.effective_max_bytes();
-        for block in &blocks {
+        let mut resolved = Vec::with_capacity(blocks.len());
+        for block in blocks {
             let ContentBlock::Attachment {
-                media_type: out_media_type,
-                source: out_source,
+                media_type: ref out_media_type,
+                source: ref out_source,
                 ..
             } = block
             else {
+                resolved.push(block);
                 continue;
             };
             self.ensure_supported(out_media_type)?;
             let out_size = attachment_size_bytes(out_source);
             Self::ensure_within_limit(out_media_type, out_size, max_bytes)?;
+            resolved.extend(decode_text_or_passthrough(
+                &block,
+                out_media_type,
+                out_source,
+            )?);
         }
 
-        Ok(Some(blocks))
+        Ok(Some(resolved))
     }
 
     fn ensure_supported(&self, media_type: &str) -> Result<(), AttachmentError> {
@@ -563,8 +570,10 @@ fn decode_text_or_passthrough(
     Ok(vec![ContentBlock::Text { text }])
 }
 
-fn is_text_media_type(media_type: &str) -> bool {
+pub(crate) fn is_text_media_type(media_type: &str) -> bool {
     media_type_matches("text/*", media_type)
+        || media_type_matches("application/json", media_type)
+        || media_type_matches("application/xml", media_type)
 }
 
 fn attachment_size_bytes(source: &AttachmentSource) -> usize {

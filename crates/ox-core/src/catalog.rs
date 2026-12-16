@@ -215,7 +215,7 @@ impl CatalogModel {
         if subtype.is_empty() {
             return false;
         }
-        let modality = if ty.eq_ignore_ascii_case("text") {
+        let modality = if crate::attachments::is_text_media_type(media_type) {
             InputModality::Text
         } else if ty.eq_ignore_ascii_case("image") {
             InputModality::Image
@@ -767,6 +767,8 @@ mod tests {
         assert_eq!(text_only.max_attachment_bytes, None);
         assert!(text_only.supports_media_type("text/plain"));
         assert!(text_only.supports_media_type("TEXT/MARKDOWN; charset=utf-8"));
+        assert!(text_only.supports_media_type("application/json"));
+        assert!(text_only.supports_media_type("application/xml; charset=utf-8"));
         assert!(!text_only.supports_media_type("text/"));
         assert!(!text_only.supports_media_type("image/png"));
         assert!(!text_only.supports_media_type("application/pdf"));

@@ -375,15 +375,16 @@ fn parse_retry_after_and_retry_delay_compute_backoff() {
 async fn send_with_retry_status_matrix() {
     let cases = [
         (
-            "retries transient 429 and 503 until success",
-            3,
+            "retries transient 429, 503, and 529 until success",
+            4,
             vec![
                 ResponseTemplate::new(429).insert_header("retry-after", "0"),
                 ResponseTemplate::new(503),
+                ResponseTemplate::new(529),
                 ResponseTemplate::new(200).set_body_string("ok"),
             ],
             Ok((200, "ok")),
-            3,
+            4,
         ),
         (
             "does not retry non-retryable 400",

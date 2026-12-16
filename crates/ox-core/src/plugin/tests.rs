@@ -1849,6 +1849,84 @@ async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
 }
 
 #[tokio::test]
+async fn cancelled_restart_init_aborts_without_marking_unavailable() {
+    let dir = tempdir().expect("tempdir");
+    let count_file = dir.path().join("spawn-count");
+    let second_started = dir.path().join("second-started");
+    let cfg = RestartPluginFixture::new("cancel-init", &count_file)
+        .crash_first_tool()
+        .hang_init_after_first(&second_started)
+        .with_ping_tool()
+        .build();
+
+    let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
+    let client = Arc::new(
+        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+            .await
+            .expect("initial spawn")
+            .with_restart_backoffs([Duration::ZERO; MAX_PLUGIN_RESTART_ATTEMPTS])
+            .with_lifecycle_sender(lifecycle_tx),
+    );
+
+    let cancel = CancellationToken::new();
+    let call_client = Arc::clone(&client);
+    let call_cancel = cancel.clone();
+    let call_task = tokio::spawn(async move {
+        call_client
+            .call_tool(
+                "ping",
+                json!({}),
+                ToolCallOptions {
+                    cancel: Some(&call_cancel),
+                    ..ToolCallOptions::default()
+                },
+            )
+            .await
+    });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !second_started.exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for second plugin spawn during restart"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    cancel.cancel();
+
+    let err = tokio::time::timeout(Duration::from_secs(3), call_task)
+        .await
+        .expect("cancelled spawn_and_init should abort promptly")
+        .expect("call task should join")
+        .expect_err("cancelled restart init should return Cancelled");
+    assert!(matches!(err, PluginError::Cancelled), "got {err:?}");
+    assert!(
+        !client.is_unavailable(),
+        "caller cancellation during spawn_and_init must not mark plugin unavailable"
+    );
+
+    let mut events = Vec::new();
+    while let Ok(ev) = lifecycle_rx.try_recv() {
+        events.push(ev);
+    }
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, PluginLifecycleEvent::RestartCancelled { plugin } if plugin == "cancel-init")),
+        "expected RestartCancelled lifecycle event, got {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|ev| matches!(ev, PluginLifecycleEvent::Unavailable { .. })),
+        "must not emit Unavailable on caller cancel: {events:?}"
+    );
+
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn shutdown_aborts_in_progress_restart_backoff_promptly() {
     let dir = tempdir().expect("tempdir");
     let count_file = dir.path().join("spawn-count");

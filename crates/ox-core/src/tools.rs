@@ -177,6 +177,11 @@ impl ToolRegistry {
         self.tools.get(name).cloned()
     }
 
+    /// Removes a registered tool by name, returning it if present.
+    pub fn remove(&mut self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.tools.remove(name)
+    }
+
     /// Returns a single-line summary for `name` and `arguments`, including built-in meta-tools.
     pub fn display_summary(&self, name: &str, arguments: &Value) -> Option<String> {
         let display_arg = if name == LOAD_TOOL_SCHEMAS_NAME {

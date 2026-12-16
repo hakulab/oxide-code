@@ -87,6 +87,7 @@ where
 #[derive(Default)]
 struct OpenAiSseParser {
     saw_tool_call: bool,
+    saw_terminal: bool,
 }
 
 impl SseParser for OpenAiSseParser {
@@ -104,11 +105,31 @@ impl SseParser for OpenAiSseParser {
                 Self::handle_reasoning_summary_delta(event.delta, pending);
             }
             "response.output_item.done" => self.handle_output_item_done(event.item, pending),
-            "response.completed" => self.handle_response_completed(event.response, pending),
-            "response.incomplete" => Self::handle_response_incomplete(event.response, pending),
-            "response.failed" => Self::handle_response_failed(event.response, pending),
-            "error" => Self::handle_error(event.error, event.message, pending),
+            "response.completed" => {
+                self.saw_terminal = true;
+                self.handle_response_completed(event.response, pending);
+            }
+            "response.incomplete" => {
+                self.saw_terminal = true;
+                Self::handle_response_incomplete(event.response, pending);
+            }
+            "response.failed" => {
+                self.saw_terminal = true;
+                Self::handle_response_failed(event.response, pending);
+            }
+            "error" => {
+                self.saw_terminal = true;
+                Self::handle_error(event.error, event.message, pending);
+            }
             _ => {}
+        }
+    }
+
+    fn on_eof(&mut self, pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {
+        if !self.saw_terminal {
+            pending.push_back(Err(ClientError::StreamParse(
+                "stream ended unexpectedly before completion".into(),
+            )));
         }
     }
 }

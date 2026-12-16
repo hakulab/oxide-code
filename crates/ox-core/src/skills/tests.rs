@@ -751,6 +751,34 @@ async fn load_skill_tool_returns_body_and_handles_errors() {
     }
 }
 
+#[test]
+fn discover_ignores_regular_files_in_skill_root() {
+    let temp = TempDir::new().expect("tempdir");
+    std::fs::write(temp.path().join(".DS_Store"), b"binary").expect("write .DS_Store");
+    std::fs::write(temp.path().join("README.md"), "# Skills\n").expect("write README.md");
+    write_skill(
+        temp.path(),
+        "rust",
+        indoc! {"
+            ---
+            name: rust
+            description: Rust guidelines
+            ---
+
+            Follow clippy.
+        "},
+    );
+
+    let discovery = SkillRegistry::discover_with_diagnostics(&[temp.path().to_path_buf()]);
+
+    let diagnostics = &discovery.diagnostics;
+    assert!(
+        diagnostics.is_empty(),
+        "regular files in skill root should not emit diagnostics: {diagnostics:?}"
+    );
+    assert!(discovery.registry.get("rust").is_some());
+}
+
 fn write_skill(root: &Path, dir_name: &str, contents: &str) -> PathBuf {
     let skill_dir = root.join(dir_name);
     std::fs::create_dir_all(&skill_dir).expect("create skill dir");

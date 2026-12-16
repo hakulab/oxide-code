@@ -317,6 +317,7 @@ pub struct AgentSpawner {
     model_resolver: Option<Arc<dyn ModelResolver>>,
     profiles: Arc<BTreeMap<String, AgentProfile>>,
     team: Option<Weak<TeamHandle>>,
+    send_message_rebound: bool,
 }
 
 impl AgentSpawner {
@@ -351,6 +352,7 @@ impl AgentSpawner {
             model_resolver: None,
             profiles: Arc::new(BTreeMap::new()),
             team: None,
+            send_message_rebound: false,
         }
     }
 
@@ -879,13 +881,16 @@ impl AgentSpawner {
     ) -> Arc<ToolRegistry> {
         let mut child = filter_tool_registry(&self.tools, allowed_tools, read_only);
 
-        if keep_send_message
-            && child.get(SEND_MESSAGE_TOOL_NAME).is_none()
-            && allowed_tools
-                .is_none_or(|list| list.iter().any(|name| name == SEND_MESSAGE_TOOL_NAME))
-            && let Some(tool) = self.tools.get(SEND_MESSAGE_TOOL_NAME)
-        {
-            child.register(tool);
+        if keep_send_message {
+            if child.get(SEND_MESSAGE_TOOL_NAME).is_none()
+                && allowed_tools
+                    .is_none_or(|list| list.iter().any(|name| name == SEND_MESSAGE_TOOL_NAME))
+                && let Some(tool) = self.tools.get(SEND_MESSAGE_TOOL_NAME)
+            {
+                child.register(tool);
+            }
+        } else if !self.send_message_rebound {
+            _ = child.remove(SEND_MESSAGE_TOOL_NAME);
         }
 
         if child.get(INVOKE_SUBAGENT_TOOL_NAME).is_some() {
@@ -894,6 +899,7 @@ impl AgentSpawner {
                 .with_depth(self.current_depth + 1)
                 .with_max_depth(max_depth);
             child_spawner.tools = Arc::new(child.clone());
+            child_spawner.send_message_rebound = false;
             let child_tool = match self.team.as_ref().and_then(Weak::upgrade) {
                 Some(team) => InvokeSubagentTool::with_team(child_spawner, team),
                 None => InvokeSubagentTool::new(child_spawner),

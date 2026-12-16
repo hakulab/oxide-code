@@ -254,6 +254,8 @@ async fn tool_use_uses_initial_input_when_no_deltas_arrive() {
 
         data: {"type":"content_block_stop","index":0}
 
+        data: {"type":"message_stop"}
+
     "#};
 
     let events: Vec<ResponseEvent> =
@@ -267,12 +269,15 @@ async fn tool_use_uses_initial_input_when_no_deltas_arrive() {
         .collect();
     assert_eq!(
         events,
-        vec![ResponseEvent::ToolCall {
-            id: "tool_1".into(),
-            name: "get_weather".into(),
-            arguments: serde_json::json!({"city": "Tokyo"}),
-            thought_signature: None,
-        }]
+        vec![
+            ResponseEvent::ToolCall {
+                id: "tool_1".into(),
+                name: "get_weather".into(),
+                arguments: serde_json::json!({"city": "Tokyo"}),
+                thought_signature: None,
+            },
+            ResponseEvent::Done(StopReason::EndTurn),
+        ]
     );
 }
 
@@ -308,6 +313,7 @@ async fn sse_error_events_format_explicit_and_missing_fields() {
         AnthropicSseParser::default(),
     )
     .await;
+
     assert_eq!(events.len(), 2);
 
     let explicit = events[0].as_ref().unwrap_err();
@@ -354,6 +360,8 @@ async fn sse_start_block_initial_payloads_and_unknown_variants() {
 
         data: {"type":"content_block_stop","index":4}
 
+        data: {"type":"message_stop"}
+
     "#};
 
     let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
@@ -374,6 +382,7 @@ async fn sse_start_block_initial_payloads_and_unknown_variants() {
                 signature: Some("sig-init".into()),
             },
             ResponseEvent::RedactedReasoning("opaque-init".into()),
+            ResponseEvent::Done(StopReason::EndTurn),
         ]
     );
 }
@@ -387,6 +396,8 @@ async fn malformed_tool_use_json_emits_stream_parse_error() {
 
         data: {"type":"content_block_stop","index":0}
 
+        data: {"type":"message_stop"}
+
     "#};
 
     let mut events = crate::client::collect_sse_chunks(
@@ -394,7 +405,7 @@ async fn malformed_tool_use_json_emits_stream_parse_error() {
         AnthropicSseParser::default(),
     )
     .await;
-    assert_eq!(events.len(), 1);
+    assert_eq!(events.len(), 2);
     let err = events.remove(0).unwrap_err();
     assert!(matches!(
         err,
@@ -695,4 +706,89 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
             "media_type={media_type}"
         );
     }
+}
+
+#[tokio::test]
+async fn premature_eof_without_message_stop_emits_stream_parse_error() {
+    let chunk = indoc! {r#"
+        data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Partial"}}
+
+        data: {"type":"content_block_stop","index":0}
+
+    "#};
+
+    let events = crate::client::collect_sse_chunks(
+        vec![chunk.as_bytes().to_vec()],
+        AnthropicSseParser::default(),
+    )
+    .await;
+
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events[0].as_ref().unwrap(),
+        &ResponseEvent::TextDelta("Partial".into())
+    );
+    assert!(matches!(
+        events[1],
+        Err(ClientError::StreamParse(ref msg))
+            if msg.contains("stream ended unexpectedly before completion")
+    ));
+}
+
+#[test]
+fn skips_unsigned_reasoning_and_omits_empty_messages() {
+    let req = Request {
+        model: "claude-sonnet-5-5".into(),
+        system: None,
+        messages: vec![
+            Message::user("hi"),
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::Reasoning {
+                    text: "unsigned-only thought".into(),
+                    signature: None,
+                }],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::Reasoning {
+                        text: "unsigned thought".into(),
+                        signature: None,
+                    },
+                    ContentBlock::Reasoning {
+                        text: "signed thought".into(),
+                        signature: Some("sig-valid".into()),
+                    },
+                    ContentBlock::Text {
+                        text: "visible reply".into(),
+                    },
+                ],
+            },
+        ],
+        tools: Vec::new(),
+        max_output_tokens: None,
+        reasoning_effort: None,
+    };
+
+    let encoded = serde_json::to_value(AnthropicRequest::from_request(&req).unwrap()).unwrap();
+
+    let messages = encoded["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["role"], "user");
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(
+        messages[1]["content"],
+        json!([
+            {
+                "type": "thinking",
+                "thinking": "signed thought",
+                "signature": "sig-valid"
+            },
+            {
+                "type": "text",
+                "text": "visible reply"
+            }
+        ])
+    );
 }

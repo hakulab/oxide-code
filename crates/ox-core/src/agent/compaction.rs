@@ -97,7 +97,14 @@ impl Agent {
             run_compaction(&self.runtime, &self.config, messages, trigger, focus).await?;
 
         if let Some((store, session_id)) = &self.runtime.session {
-            persist_compaction(store, session_id, &mut outcome, &mut next_messages)?;
+            persist_compaction(
+                store,
+                session_id,
+                messages,
+                None,
+                &mut outcome,
+                &mut next_messages,
+            )?;
         }
 
         *messages = next_messages;
@@ -213,11 +220,20 @@ impl LoopState {
         mut next_messages: Vec<Message>,
         mut outcome: CompactionOutcome,
     ) {
-        if let Some((store, session_id)) = &self.ctx.runtime.session
-            && let Err(err) =
-                persist_compaction(store, session_id, &mut outcome, &mut next_messages)
-        {
-            tracing::warn!(error = %err, "failed to persist auto-compaction record");
+        if let Some((store, session_id)) = &self.ctx.runtime.session {
+            match persist_compaction(
+                store,
+                session_id,
+                &self.messages,
+                Some(self.persisted_prefix_len),
+                &mut outcome,
+                &mut next_messages,
+            ) {
+                Ok(()) => self.persisted_prefix_len = next_messages.len(),
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to persist auto-compaction record");
+                }
+            }
         }
         self.messages = next_messages;
         self.loaded_skills = preloaded_skills(&self.ctx.runtime.skills);
@@ -349,10 +365,20 @@ async fn run_pre_compact_hooks_inner(
 fn persist_compaction(
     store: &Arc<Mutex<SessionStore>>,
     session_id: &str,
+    pre_compaction_messages: &[Message],
+    persisted_prefix_len: Option<usize>,
     outcome: &mut CompactionOutcome,
     next_messages: &mut [Message],
 ) -> Result<(), SessionError> {
     let guard = crate::lock_unpoisoned(store);
+    let already_persisted = match persisted_prefix_len {
+        Some(len) => len,
+        None => guard.load_active_messages(session_id)?.len(),
+    };
+    for message in pre_compaction_messages.iter().skip(already_persisted) {
+        guard.append_message(session_id, message)?;
+    }
+
     let stored = guard.load_messages(session_id)?;
     let latest = guard.latest_compaction(session_id)?;
 

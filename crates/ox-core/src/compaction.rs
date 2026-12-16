@@ -307,7 +307,7 @@ pub(crate) fn extract_active_skills_block_excluding(
 ) -> Option<String> {
     let mut names = collect_active_skill_names(prefix, prior_summary);
     for pinned in pinned_skills {
-        names.remove(pinned);
+        names.remove(pinned.trim());
     }
     format_active_skills_block_with_budget(&names, skills, MAX_PRESERVED_SKILLS_CHARS)
 }

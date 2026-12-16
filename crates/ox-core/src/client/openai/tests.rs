@@ -184,6 +184,8 @@ async fn function_call_missing_call_id_or_name_returns_stream_parse_error() {
 
         data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","name":"","arguments":"{}"}}
 
+        data: {"type":"response.completed","response":{}}
+
     "#};
 
     let events = crate::client::collect_sse_chunks(
@@ -192,10 +194,14 @@ async fn function_call_missing_call_id_or_name_returns_stream_parse_error() {
     )
     .await;
 
-    assert_eq!(events.len(), 3);
-    for item in events {
+    assert_eq!(events.len(), 4);
+    for item in &events[..3] {
         assert!(matches!(item, Err(ClientError::StreamParse(_))));
     }
+    assert!(matches!(
+        events[3],
+        Ok(ResponseEvent::Done(StopReason::EndTurn))
+    ));
 }
 
 #[tokio::test]
@@ -242,7 +248,10 @@ async fn response_incomplete_and_max_output_tokens_map_stop_reasons() {
     for (label, chunk, saw_tool_call, expected) in cases {
         let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
             vec![chunk.as_bytes().to_vec()],
-            OpenAiSseParser { saw_tool_call },
+            OpenAiSseParser {
+                saw_tool_call,
+                saw_terminal: false,
+            },
         )
         .await
         .into_iter()
@@ -577,4 +586,29 @@ fn flushes_attachment_parts_around_non_message_blocks() {
     assert_eq!(encoded["input"][2]["type"], "message");
     assert_eq!(encoded["input"][2]["content"][0]["type"], "input_text");
     assert_eq!(encoded["input"][3]["type"], "function_call");
+}
+
+#[tokio::test]
+async fn premature_eof_without_terminal_event_emits_stream_parse_error() {
+    let chunk = indoc! {r#"
+        data: {"type":"response.output_text.delta","delta":"Partial"}
+
+    "#};
+
+    let events = crate::client::collect_sse_chunks(
+        vec![chunk.as_bytes().to_vec()],
+        OpenAiSseParser::default(),
+    )
+    .await;
+
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events[0].as_ref().unwrap(),
+        &ResponseEvent::TextDelta("Partial".into())
+    );
+    assert!(matches!(
+        events[1],
+        Err(ClientError::StreamParse(ref msg))
+            if msg.contains("stream ended unexpectedly before completion")
+    ));
 }

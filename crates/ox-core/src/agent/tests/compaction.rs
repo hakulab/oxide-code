@@ -8,7 +8,10 @@ use tempfile::tempdir;
 use tokio::sync::Notify;
 
 use super::super::compaction::AutoCompactionGuard;
-use super::super::{AgentConfig, AgentEvent, CancellationToken, RunOptions};
+use super::super::{
+    AgentConfig, AgentEvent, CancellationToken, RunOptions, SteeringMode, SteeringSender,
+    steering_channel,
+};
 use super::{compactor_plugin, high_usage_write_turn, sh_hook, stub_file_tools_registry};
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{
@@ -904,6 +907,106 @@ async fn auto_compact_without_system_refresher_does_not_duplicate_pinned_skills_
     );
 }
 
+#[tokio::test]
+async fn mid_run_auto_compaction_flushes_turns_and_steering_across_multiple_epochs() {
+    let dir = tempdir().expect("create tempdir");
+    let store = SessionSeed::new("session-mid-run")
+        .title("MidRunCompact")
+        .messages([Message::user("start task")])
+        .into_shared_store();
+
+    let (steer_tx, steer_rx) = steering_channel();
+    steer_tx
+        .send("Mid-run steering note", SteeringMode::Queue)
+        .expect("queue steering");
+
+    let plugins = multi_epoch_compactor_plugin(steer_tx.clone()).await;
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        scripted_write_usage_turn("c1", "step1.txt", "one", 8_500),
+        // Low usage resets the high-water breaker so the next high-usage turn can trigger
+        // compaction again.
+        scripted_write_usage_turn("c2", "step2.txt", "two", 2_000),
+        scripted_write_usage_turn("c3", "step3.txt", "three", 8_600),
+        text_turn("All steps complete."),
+    ]));
+
+    let mut cfg = auto_compact_config(true, 80);
+    cfg.max_turns = 6;
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .config(cfg)
+        .build()
+        .with_session(Arc::clone(&store), "session-mid-run")
+        .with_plugins(plugins);
+
+    let initial_messages = store
+        .lock()
+        .expect("lock store")
+        .load_active_messages("session-mid-run")
+        .expect("load initial active messages");
+    let prior_count = initial_messages.len();
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            initial_messages,
+            RunOptions::default().with_steering(steer_rx),
+        )
+        .collect()
+        .await;
+
+    let compacted_count = events
+        .iter()
+        .filter(|ev| matches!(ev, AgentEvent::Compacted { .. }))
+        .count();
+    assert_eq!(compacted_count, 2, "expected two mid-run auto-compactions");
+
+    let final_messages = match events.last() {
+        Some(AgentEvent::Done { messages, .. }) => messages.clone(),
+        other => panic!("expected Done event, got {other:?}"),
+    };
+
+    let guard = store.lock().expect("lock store");
+    guard
+        .append_turn_messages("session-mid-run", &final_messages, prior_count, true)
+        .expect("append turn messages");
+
+    let reloaded = guard
+        .load_active_messages("session-mid-run")
+        .expect("reload active messages");
+    assert_eq!(
+        reloaded, final_messages,
+        "reloaded active messages must match Done messages exactly with no drops or duplicates"
+    );
+
+    let all_stored = guard
+        .load_messages("session-mid-run")
+        .expect("load all stored messages");
+    assert_eq!(all_stored.len(), 10);
+    assert_eq!(all_stored[0].message, Message::user("start task"));
+    assert_eq!(
+        all_stored[3].message,
+        Message::user("Mid-run steering note")
+    );
+    assert_eq!(all_stored[6].message, Message::user("Second steering turn"));
+    assert_eq!(
+        all_stored[9].message,
+        Message::assistant("All steps complete.")
+    );
+
+    let epochs = guard
+        .list_session_epochs("session-mid-run")
+        .expect("list session epochs");
+    assert_eq!(
+        epochs.len(),
+        3,
+        "expected 2 compacted epochs + current epoch"
+    );
+    assert!(epochs[0].end_seq < epochs[1].end_seq);
+    assert!(epochs[2].is_current);
+}
+
 fn auto_compact_config(enabled: bool, auto_compact_pct: u8) -> AgentConfig {
     let mut cfg = AgentConfig::new(TEST_MODEL);
     cfg.context_window = Some(10_000);
@@ -912,6 +1015,53 @@ fn auto_compact_config(enabled: bool, auto_compact_pct: u8) -> AgentConfig {
     cfg.compaction.reserve_tokens = 1_000;
     cfg.compaction.keep_recent_tokens = 0;
     cfg
+}
+
+async fn multi_epoch_compactor_plugin(steer_tx: SteeringSender) -> Arc<PluginManager> {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("multi-compactor")
+        })
+        .on_request("compaction/compact", move |_| {
+            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                steer_tx
+                    .send("Second steering turn", SteeringMode::Queue)
+                    .expect("queue second steering turn");
+            }
+            ScriptedReply::Result(json!({ "summary": format!("## Epoch {n} summary") }))
+        })
+        .connect()
+        .await
+        .expect("connect compactor"),
+    );
+    Arc::new(PluginManager::from_clients(vec![plugin]))
+}
+
+fn scripted_write_usage_turn(
+    call_id: &str,
+    path: &str,
+    content: &str,
+    input_tokens: u64,
+) -> ScriptedTurn {
+    events_turn([
+        ResponseEvent::ToolCall {
+            id: call_id.into(),
+            name: "write".into(),
+            arguments: json!({ "path": path, "content": content }),
+            thought_signature: None,
+        },
+        ResponseEvent::Usage(Usage {
+            input_tokens,
+            output_tokens: 100,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        }),
+        ResponseEvent::Done(StopReason::ToolUse),
+    ])
 }
 
 fn compacted_session_fixture() -> SessionStore {
