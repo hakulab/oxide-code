@@ -54,7 +54,7 @@ Open the searchable command palette with `/palette` (or `Ctrl+Shift+P` / `Cmd+Sh
 
 Open the fullscreen searchable session picker with `/resume` to browse a collapsible history tree of saved sessions, nested forks and side chats, and archived pre-compaction epochs across the current folder or all projects:
 
-- **Fold branches**: Press `←` / `→` (or click a fold chevron) to expand or collapse branches and compacted epochs.
+- **Fold branches**: Press `Left` / `Right` (or click a fold chevron) to expand or collapse branches and compacted epochs.
 - **Preview and fork epochs**: Inspect earlier epoch transcripts and press `Enter` or `Ctrl+F` (or double-click) to fork and continue from any archived epoch as a new active session.
 - **Search**: Filter by title, ID, model, or path while preserving dimmed ancestor chains for matching sessions.
 

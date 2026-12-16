@@ -63,6 +63,8 @@ Width-only terminal resizes are debounced by `60ms`. Returned lines support ANSI
 
 When `command/invoke` returns a `view` object alongside `content` and `mode`, `ox-tui` parses, clamps, and caches the ANSI lines into a fullscreen interactive shell. Headless and non-UI hosts ignore `view` and fall back to `content` and `mode`.
 
+![Fullscreen plugin view shell rendering the multi-tab /stats view](../../assets/plugins/stats-command.webp)
+
 ### Payload Forms
 
 The shell accepts these payload forms:
@@ -123,12 +125,12 @@ Single-tab shorthand example:
 
 ### Shell Chrome and Interactions
 
-`ox-tui` renders the fullscreen shell in four regions:
+Layout constraints for the four shell regions:
 
-- **Header (1 row)**: Shows the title or tab strip on the left. On filterable tabs, the right side displays clickable filter pills (`[30d]`). On non-filterable tabs, it displays `scope_label` or `subtitle`.
-- **Dividers**: Top and bottom horizontal rules, omitted when terminal height is under 5 rows.
-- **Body**: Scrollable ANSI content area with 1-column horizontal padding on each side.
-- **Footer (1 row)**: Shows `/<command>`, interactive key hints, optional custom `footer` text, and a right-aligned scroll indicator (`first-last / total`) whenever content exceeds the viewport height.
+- **Header**: Displays clickable filter pills on filterable tabs, or `scope_label` / `subtitle` on non-filterable tabs.
+- **Dividers**: Omitted when terminal height is under 5 rows.
+- **Body**: Adds 1-column horizontal padding on each side.
+- **Footer**: Appends optional custom `footer` text and a right-aligned scroll indicator (`first-last / total`) whenever content exceeds the viewport height.
 
 | Action        | Keyboard                                                      | Mouse                                                           |
 | ------------- | ------------------------------------------------------------- | --------------------------------------------------------------- |

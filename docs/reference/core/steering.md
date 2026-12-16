@@ -9,6 +9,21 @@ sidebar:
 
 ## Channel and Injection Points
 
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 360
+---
+flowchart TD
+  Send["SteeringSender::send()<br/>(Queue or Interrupt)"] --> Pending["Shared queue<br/>(snapshot / pop_last)"]
+  Pending -->|"Up (empty composer)"| Recall(["Atomic recall into composer"])
+  Pending -->|"SteeringMode::Queue"| Boundary["Next tool-loop boundary<br/>or pre-completion check"]
+  Pending -->|"SteeringMode::Interrupt"| Cancel["Cancel active stream<br/>or tool batch"]
+  Boundary --> Inject["Persist, append to history,<br/>emit SteeringInjected"]
+  Cancel --> Inject
+```
+
 Frontends create a channel with `steering_channel() -> (SteeringSender, SteeringReceiver)` and pass the receiver to `Agent::run` via `RunOptions::with_steering`.
 
 Each entry carries a `SteeringMessage` (optional prompt text and `ContentBlock::Attachment` blocks) and a `SteeringMode` (`Queue` or `Interrupt`). Messages with neither non-whitespace text nor attachments are ignored.
