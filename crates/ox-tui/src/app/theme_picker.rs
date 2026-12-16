@@ -26,7 +26,11 @@ impl App {
             return None;
         };
 
-        match resolve_theme_spec(&spec, self.themes_dir.as_deref()) {
+        match resolve_theme_spec(
+            &spec,
+            self.themes_dir.as_deref(),
+            self.themes_dir_is_config_local,
+        ) {
             Ok((name, theme, config_value)) => {
                 self.apply_theme_session_only(&name, theme, &config_value);
             }
@@ -98,7 +102,14 @@ impl App {
             return;
         };
         match entry.load() {
-            Ok(theme) => self.apply_live_theme(theme),
+            Ok(theme) => {
+                if let Err(err) = self.apply_live_theme(theme) {
+                    self.queue_theme_notice(
+                        NoticeSeverity::Warn,
+                        format!("Theme preview applied without [tui] overrides: {err}"),
+                    );
+                }
+            }
             Err(err) => self.queue_theme_notice(NoticeSeverity::Warn, err.to_string()),
         }
     }
@@ -113,8 +124,9 @@ impl App {
             self.restore_theme(previous);
             return;
         };
+        let config_value = entry.config_value(self.themes_dir_is_config_local);
         match entry.load() {
-            Ok(theme) => self.apply_theme_session_only(&entry.name, theme, &entry.name),
+            Ok(theme) => self.apply_theme_session_only(&entry.name, theme, &config_value),
             Err(err) => {
                 self.restore_theme(previous);
                 self.queue_theme_notice(NoticeSeverity::Warn, err.to_string());
@@ -130,12 +142,23 @@ impl App {
     }
 
     fn apply_theme_session_only(&mut self, name: &str, theme: Theme, config_value: &str) {
-        self.apply_live_theme(theme);
+        let tui_warning = self.apply_live_theme(theme).err();
         name.clone_into(&mut self.active_theme_name);
-        let message = format!(
-            "Theme: {name} (session only) - persist with theme = \"{config_value}\" in config.toml"
-        );
-        self.queue_theme_notice(NoticeSeverity::Info, message);
+        let (severity, message) = match tui_warning {
+            Some(err) => (
+                NoticeSeverity::Warn,
+                format!(
+                    "Theme: {name} (session only; [tui] overrides skipped: {err}) - persist with theme = \"{config_value}\" in config.toml"
+                ),
+            ),
+            None => (
+                NoticeSeverity::Info,
+                format!(
+                    "Theme: {name} (session only) - persist with theme = \"{config_value}\" in config.toml"
+                ),
+            ),
+        };
+        self.queue_theme_notice(severity, message);
     }
 
     fn queue_theme_notice(&mut self, severity: NoticeSeverity, message: String) {
@@ -144,18 +167,25 @@ impl App {
         );
     }
 
-    fn apply_live_theme(&mut self, theme: Theme) {
-        if let Some(layers) = &self.tui_layers
-            && let Ok(mut resolved) = resolve_tui_config(
+    fn apply_live_theme(&mut self, theme: Theme) -> Result<(), String> {
+        let mut tui_err = None;
+        if let Some(layers) = &self.tui_layers {
+            match resolve_tui_config(
                 theme.tui_overrides(),
                 layers.preset.as_ref(),
                 &layers.user_tui,
-            )
-        {
-            resolved.input.mouse.capture = self.tui_config.input.mouse.capture;
-            self.hint_engine.set_config(resolved.hints);
-            self.tui_config = resolved;
+            ) {
+                Ok(mut resolved) => {
+                    resolved.input.mouse.capture = self.tui_config.input.mouse.capture;
+                    self.hint_engine.set_config(resolved.hints);
+                    self.tui_config = resolved;
+                }
+                Err(err) => {
+                    tui_err = Some(format!("{err:#}"));
+                }
+            }
         }
         self.theme = theme;
+        tui_err.map_or(Ok(()), Err)
     }
 }

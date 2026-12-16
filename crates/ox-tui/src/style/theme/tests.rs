@@ -534,13 +534,13 @@ fn resolve_theme_spec_handles_builtin_custom_stem_path_and_unknown() {
     .expect("write solar theme");
 
     let (name, theme, config_value) =
-        resolve_theme_spec("Catppuccin-Latte", Some(dir.path())).expect("resolve builtin");
+        resolve_theme_spec("Catppuccin-Latte", Some(dir.path()), true).expect("resolve builtin");
     assert_eq!(name, "catppuccin-latte");
     assert_eq!(config_value, "catppuccin-latte");
     assert_eq!(theme, Theme::by_name("catppuccin-latte").unwrap());
 
     let (name, theme, config_value) =
-        resolve_theme_spec("solar", Some(dir.path())).expect("resolve custom stem");
+        resolve_theme_spec("solar", Some(dir.path()), true).expect("resolve custom stem");
     assert_eq!(name, "solar");
     assert_eq!(config_value, "solar");
     assert_eq!(
@@ -548,9 +548,13 @@ fn resolve_theme_spec_handles_builtin_custom_stem_path_and_unknown() {
         Some(Color::Rgb(0x12, 0x34, 0x56))
     );
 
+    let (_, _, fallback_value) =
+        resolve_theme_spec("solar", Some(dir.path()), false).expect("resolve fallback custom stem");
+    assert_eq!(fallback_value, custom_path.display().to_string());
+
     let path_str = custom_path.display().to_string();
     let (name, theme, config_value) =
-        resolve_theme_spec(&path_str, None).expect("resolve direct path");
+        resolve_theme_spec(&path_str, None, true).expect("resolve direct path");
     assert_eq!(name, "solar");
     assert_eq!(config_value, path_str);
     assert_eq!(
@@ -560,12 +564,33 @@ fn resolve_theme_spec_handles_builtin_custom_stem_path_and_unknown() {
 
     let path_without_ext = custom_path.with_extension("").display().to_string();
     assert!(
-        resolve_theme_spec(&path_without_ext, Some(dir.path())).is_err(),
+        resolve_theme_spec(&path_without_ext, Some(dir.path()), true).is_err(),
         "path with separators must not resolve through themes_dir bare-stem lookup"
     );
 
-    let err = resolve_theme_spec("missing", Some(dir.path())).unwrap_err();
+    let err = resolve_theme_spec("missing", Some(dir.path()), true).unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("unknown theme `missing`"), "{msg}");
     assert!(msg.contains("solar"), "{msg}");
+
+    let shadow_path = dir.path().join("ansi.toml");
+    std::fs::write(&shadow_path, "").expect("write shadow theme");
+    let entries = discover_themes(Some(dir.path()));
+    let shadow_entry = entries
+        .iter()
+        .find(|entry| entry.name == "ansi" && entry.is_custom())
+        .expect("shadow custom entry");
+    assert_eq!(
+        shadow_entry.config_value(true),
+        shadow_path.display().to_string()
+    );
+    let solar_entry = entries
+        .iter()
+        .find(|entry| entry.name == "solar")
+        .expect("solar custom entry");
+    assert_eq!(solar_entry.config_value(true), "solar");
+    assert_eq!(
+        solar_entry.config_value(false),
+        custom_path.display().to_string()
+    );
 }

@@ -435,6 +435,79 @@ fn theme_picker_previews_on_mouse_scroll_and_reverts_on_ctrl_c_outside_click_or_
 }
 
 #[test]
+fn theme_picker_surfaces_tui_override_errors_and_round_trip_custom_paths() {
+    let dir = TempDir::new().expect("tempdir");
+    let shadow_path = dir.path().join("ansi.toml");
+    std::fs::write(
+        &shadow_path,
+        indoc! {r##"
+            inherits = "catppuccin-mocha"
+
+            [message.user_prefix]
+            fg = "#44cc88"
+
+            [tui.input]
+            border = "rounded"
+        "##},
+    )
+    .expect("write shadowed custom theme");
+    let solar_path = dir.path().join("solar.toml");
+    std::fs::write(
+        &solar_path,
+        indoc! {r##"
+            inherits = "catppuccin-mocha"
+
+            [message.user_prefix]
+            fg = "#ffaa00"
+        "##},
+    )
+    .expect("write solar theme");
+
+    // A user `[tui]` override with an unknown key triggers `resolve_tui_config` error when
+    // re-resolving on theme switch; the palette still applies and surfaces a warning notice.
+    let invalid_user_tui: toml::Table = toml::from_str("unknown_section = 1").expect("parse table");
+    let mut app = test_app()
+        .with_themes_dir(Some(dir.path().to_path_buf()))
+        .with_themes_dir_config_local(false)
+        .with_tui_layers(None, invalid_user_tui);
+
+    type_text(&mut app, "/theme solar");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(
+        app.theme().message.user_prefix.fg,
+        Some(ratatui::style::Color::Rgb(0xff, 0xaa, 0x00))
+    );
+    let notice = app.notices().primary().expect("warning notice");
+    assert_eq!(notice.severity, NoticeSeverity::Warn);
+    assert!(
+        notice.message.contains("[tui] overrides skipped"),
+        "{}",
+        notice.message
+    );
+    assert!(
+        notice.message.contains(&solar_path.display().to_string()),
+        "fallback custom theme must emit full path in persistence hint: {}",
+        notice.message
+    );
+
+    // Selecting a custom theme whose stem shadows a built-in emits its file path even when local.
+    let mut local_app = test_app()
+        .with_themes_dir(Some(dir.path().to_path_buf()))
+        .with_themes_dir_config_local(true);
+    type_text(&mut local_app, "/theme");
+    assert_eq!(local_app.handle_key(key(KeyCode::Enter)), None);
+    type_text(&mut local_app, "ansi (custom)");
+    assert_eq!(local_app.handle_key(key(KeyCode::Enter)), None);
+    let notice = local_app.notices().primary().expect("shadow notice");
+    assert_eq!(notice.severity, NoticeSeverity::Info);
+    assert!(
+        notice.message.contains(&shadow_path.display().to_string()),
+        "shadowed custom theme must emit full path in persistence hint: {}",
+        notice.message
+    );
+}
+
+#[test]
 fn theme_picker_reverts_when_selected_custom_theme_is_invalid() {
     let dir = TempDir::new().expect("tempdir");
     std::fs::write(dir.path().join("broken.toml"), "not = [valid toml").expect("write broken");

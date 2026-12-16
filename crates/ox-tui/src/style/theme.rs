@@ -326,6 +326,24 @@ impl ThemeEntry {
     pub const fn is_custom(&self) -> bool {
         matches!(self.source, ThemeSource::Custom(_))
     }
+
+    /// Returns the `theme = "..."` value that round-trips through `config.toml`.
+    ///
+    /// Uses the full file path when a custom theme shadows a built-in name or lives outside the
+    /// active configuration root's `themes/` directory.
+    #[must_use]
+    pub fn config_value(&self, themes_dir_is_config_local: bool) -> String {
+        match &self.source {
+            ThemeSource::BuiltIn => self.name.clone(),
+            ThemeSource::Custom(path) => {
+                if !themes_dir_is_config_local || Theme::by_name(&self.name).is_some() {
+                    path.display().to_string()
+                } else {
+                    self.name.clone()
+                }
+            }
+        }
+    }
 }
 
 /// Returns the default user themes directory (`$XDG_CONFIG_HOME/ox/themes` or `~/.config/ox/themes`).
@@ -379,6 +397,7 @@ pub fn discover_themes(themes_dir: Option<&Path>) -> Vec<ThemeEntry> {
 pub fn resolve_theme_spec(
     spec: &str,
     themes_dir: Option<&Path>,
+    themes_dir_is_config_local: bool,
 ) -> Result<(String, Theme, String)> {
     let trimmed = spec.trim();
     if let Some(theme) = Theme::by_name(trimmed) {
@@ -394,7 +413,12 @@ pub fn resolve_theme_spec(
         if candidate.is_file() {
             let theme = Theme::load_file(&candidate)
                 .with_context(|| format!("failed to load theme `{}`", candidate.display()))?;
-            return Ok((trimmed.to_owned(), theme, trimmed.to_owned()));
+            let config_value = if themes_dir_is_config_local {
+                trimmed.to_owned()
+            } else {
+                candidate.display().to_string()
+            };
+            return Ok((trimmed.to_owned(), theme, config_value));
         }
     }
 

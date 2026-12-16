@@ -445,6 +445,7 @@ fn build_chat_app(
             .with_theme(parsed_tui.theme)
             .with_theme_name(parsed_tui.theme_name)
             .with_themes_dir(parsed_tui.themes_dir)
+            .with_themes_dir_config_local(parsed_tui.themes_dir_is_config_local)
             .with_tui_config(parsed_tui.tui_config)
             .with_tui_layers(parsed_tui.tui_preset, parsed_tui.user_tui)
             .with_keymap(parsed_tui.keymap)
@@ -470,6 +471,7 @@ struct ParsedTuiConfig {
     theme: Theme,
     theme_name: String,
     themes_dir: Option<PathBuf>,
+    themes_dir_is_config_local: bool,
     tui_config: TuiConfig,
     tui_preset: Option<toml::Table>,
     user_tui: toml::Table,
@@ -490,7 +492,7 @@ fn parse_tui_config(mut raw: RawTuiConfig) -> Result<ParsedTuiConfig> {
     }
     let theme = resolve_theme(raw.theme.as_deref())?;
     let theme_name = derive_theme_name(raw.theme.as_deref());
-    let themes_dir = resolve_themes_dir(raw.source_path.as_deref());
+    let (themes_dir, themes_dir_is_config_local) = resolve_themes_dir(raw.source_path.as_deref());
     let preset = resolve_tui_preset(raw.preset.as_deref())?;
     let tui_config = resolve_tui_config(theme.tui_overrides(), preset.as_ref(), &raw.tui)
         .with_context(|| format!("invalid `[tui]` configuration in {location}"))?;
@@ -503,6 +505,7 @@ fn parse_tui_config(mut raw: RawTuiConfig) -> Result<ParsedTuiConfig> {
         theme,
         theme_name,
         themes_dir,
+        themes_dir_is_config_local,
         tui_config,
         tui_preset: preset,
         user_tui: raw.tui,
@@ -524,15 +527,19 @@ fn derive_theme_name(spec: Option<&str>) -> String {
     }
 }
 
-fn resolve_themes_dir(source_path: Option<&Path>) -> Option<PathBuf> {
+fn resolve_themes_dir(source_path: Option<&Path>) -> (Option<PathBuf>, bool) {
+    let default_dir = default_themes_dir();
     if let Some(dir) = source_path
         .and_then(Path::parent)
         .map(|parent| parent.join("themes"))
-        && dir.is_dir()
     {
-        return Some(dir);
+        if dir.is_dir() {
+            return (Some(dir), true);
+        }
+        let is_config_local = default_dir.as_deref() == Some(dir.as_path());
+        return (default_dir, is_config_local);
     }
-    default_themes_dir()
+    (default_dir, true)
 }
 
 struct WorkspaceDoctorRunner {

@@ -148,6 +148,7 @@ pub struct App {
     theme: Theme,
     active_theme_name: String,
     themes_dir: Option<PathBuf>,
+    themes_dir_is_config_local: bool,
     tui_config: TuiConfig,
     tui_layers: Option<TuiOverrideLayers>,
     keymap: Keymap,
@@ -207,6 +208,7 @@ impl App {
             theme: Theme::default(),
             active_theme_name: Theme::builtin_names()[0].to_owned(),
             themes_dir: None,
+            themes_dir_is_config_local: true,
             tui_config,
             tui_layers: None,
             keymap: Keymap::default(),
@@ -671,6 +673,12 @@ impl App {
     #[must_use]
     pub fn with_themes_dir(mut self, dir: Option<PathBuf>) -> Self {
         self.themes_dir = dir;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_themes_dir_config_local(mut self, is_config_local: bool) -> Self {
+        self.themes_dir_is_config_local = is_config_local;
         self
     }
 
