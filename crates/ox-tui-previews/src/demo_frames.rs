@@ -1,7 +1,7 @@
 //! Shared deterministic SVG frame generator for the `ox-tui` animated WebP hero demo.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
@@ -252,7 +252,11 @@ fn record_demo_tool_call(
         let name = call.name;
         app.open_overlay(Overlay::permission(
             "Permission Required",
-            format!("Allow tool `{name}` to run?\n\n`{args_json}`"),
+            formatdoc! {"
+                Allow tool `{name}` to run?
+
+                `{args_json}`"
+            },
             true,
             Some(session_rule.to_owned()),
         ));
@@ -387,7 +391,8 @@ fn type_input(
 }
 
 fn keystroke_delay_ms(index: usize, prev: Option<char>, ch: char) -> u32 {
-    // Deterministic rhythm offsets avoid metronomic keystroke pacing while keeping frames reproducible.
+    // Deterministic rhythm offsets avoid metronomic keystroke pacing while keeping frames
+    // reproducible.
     const RHYTHM_MS: [i32; 12] = [-11, 7, -5, 14, -8, 4, 12, -13, 6, -4, 10, -7];
 
     let base: i32 = match ch {

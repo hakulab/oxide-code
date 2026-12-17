@@ -190,6 +190,54 @@ pub fn render_animated_previews() -> AnimatedPreviews {
     AnimatedPreviews { previews }
 }
 
+fn build_compaction_card_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview {
+    let mut recorder = FrameRecorder::new(
+        statusline,
+        PREVIEW_COLS,
+        20,
+        "ox - compaction summary",
+        mocha_canvas(),
+    );
+    let summary_msg = Message::user(indoc! {r#"
+        <compaction-summary>
+        Hardened plugin RPC timeouts and added session permission rules.
+
+        - Wrapped `transport.request` with `tokio::time::timeout` and `PluginError::Timeout`
+        - Added 4-option permission prompts with per-session rule caching
+        - Verified `cargo test --workspace` passes with zero warnings
+
+        <archived-transcript session="s-rpc-timeout" seq="1..=18" command="ox sessions show s-rpc-timeout --full" />
+        </compaction-summary>"#
+    });
+    let mut app = base_app(mocha_theme(), false).with_messages(vec![
+        summary_msg,
+        Message::user("Continue with the remaining ACP session/resume tests."),
+        Message::assistant(
+            "Continuing from the summary: adding `session/resume` coverage in `crates/ox-acp/tests/stdio.rs`.",
+        ),
+    ]);
+    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: 28_000,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+    }));
+
+    // Collapsed by default with single-line preview and archival lookup hint.
+    recorder.capture(&mut app, 2_200);
+
+    // Expand via Ctrl+O to inspect full structured summary.
+    _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    recorder.capture(&mut app, 3_200);
+
+    // Collapse back via Ctrl+O.
+    _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    recorder.capture(&mut app, 1_400);
+
+    recorder.finish("tui/compaction-card", FEATURE_ANIMATED_ZOOM)
+}
+
 fn build_notice_bar_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview {
     let mut recorder = FrameRecorder::new(
         statusline,
@@ -283,54 +331,6 @@ fn build_notice_bar_preview(statusline: &mut StatuslineHelper) -> AnimatedPrevie
     recorder.finish("tui/notice-bar", FEATURE_ANIMATED_ZOOM)
 }
 
-fn build_compaction_card_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview {
-    let mut recorder = FrameRecorder::new(
-        statusline,
-        PREVIEW_COLS,
-        20,
-        "ox - compaction summary",
-        mocha_canvas(),
-    );
-    let summary_msg = Message::user(indoc! {r#"
-        <compaction-summary>
-        Hardened plugin RPC timeouts and added session permission rules.
-
-        - Wrapped `transport.request` with `tokio::time::timeout` and `PluginError::Timeout`
-        - Added 4-option permission prompts with per-session rule caching
-        - Verified `cargo test --workspace` passes with zero warnings
-
-        <archived-transcript session="s-rpc-timeout" seq="1..=18" command="ox sessions show s-rpc-timeout --full" />
-        </compaction-summary>"#
-    });
-    let mut app = base_app(mocha_theme(), false).with_messages(vec![
-        summary_msg,
-        Message::user("Continue with the remaining ACP session/resume tests."),
-        Message::assistant(
-            "Continuing from the compacted summary. Next up: adding `session/resume` roundtrip coverage in `crates/ox-acp/src/server/tests.rs`.",
-        ),
-    ]);
-    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-        input_tokens: 28_000,
-        output_tokens: 0,
-        reasoning_tokens: 0,
-        cache_read_tokens: 0,
-        cache_write_tokens: 0,
-    }));
-
-    // Collapsed by default with single-line preview and archival lookup hint.
-    recorder.capture(&mut app, 2_200);
-
-    // Expand via Ctrl+O to inspect full structured summary.
-    _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
-    recorder.capture(&mut app, 3_200);
-
-    // Collapse back via Ctrl+O.
-    _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
-    recorder.capture(&mut app, 1_400);
-
-    recorder.finish("tui/compaction-card", FEATURE_ANIMATED_ZOOM)
-}
-
 fn build_inspector_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview {
     let mut recorder = FrameRecorder::new(
         statusline,
@@ -355,7 +355,7 @@ fn build_inspector_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview
                 DoctorCheck {
                     name: "environment".to_owned(),
                     status: DoctorCheckStatus::Pass,
-                    summary: "ox 0.2.0-rc.1, rustc 1.96.0".to_owned(),
+                    summary: "ox 0.2.0, rustc 1.96.0".to_owned(),
                     details: vec!["cwd: /workspace/oxide-code".to_owned()],
                 },
                 DoctorCheck {
