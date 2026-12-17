@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use futures_util::StreamExt as _;
+use jiff::Timestamp;
 use ox_core::agent::{
     AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, RunOptions,
 };
@@ -18,7 +19,9 @@ use ox_core::compaction::CompactionTrigger;
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
 use ox_core::permissions::{PermissionDecisionScope, SessionMode, SessionPermissionCache};
-use ox_core::session::{SessionStore, generate_session_id};
+use ox_core::session::{
+    ForkPoint, SessionError, SessionListCursor, SessionRecord, SessionStore, generate_session_id,
+};
 use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, ToolRegistry};
 use ox_jsonrpc::{
     CANCEL_REQUEST_METHOD, LineReader, Notification as RpcNotification, Request as RpcRequest,
@@ -48,6 +51,7 @@ const ACP_PROTOCOL_VERSION: u32 = 1;
 const CANCEL_REQUEST_UNDERSCORE_METHOD: &str = "$/cancel_request";
 const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_ACP_SESSION_TITLE: &str = "ACP session";
+const DEFAULT_SESSION_LIST_PAGE_SIZE: usize = 50;
 const MAX_TITLE_CHARS: usize = 60;
 
 pub(crate) async fn serve_stdio<R, W, F, Fut>(
@@ -169,8 +173,28 @@ where
                 Ok(self.output_closed)
             }
 
+            "session/list" => {
+                self.handle_session_list(req.id, req.params).await?;
+                Ok(self.output_closed)
+            }
+
             "session/load" => {
                 self.handle_session_load(req.id, req.params).await?;
+                Ok(self.output_closed)
+            }
+
+            "session/resume" => {
+                self.handle_session_resume(req.id, req.params).await?;
+                Ok(self.output_closed)
+            }
+
+            "session/fork" => {
+                self.handle_session_fork(req.id, req.params).await?;
+                Ok(self.output_closed)
+            }
+
+            "session/close" => {
+                self.handle_session_close(req.id, req.params).await?;
                 Ok(self.output_closed)
             }
 
@@ -227,6 +251,18 @@ where
         }
 
         if let Some(id) = id {
+            let session_capabilities = if self.session_store.is_some() {
+                json!({
+                    "list": {},
+                    "resume": {},
+                    "fork": {},
+                    "close": {},
+                })
+            } else {
+                json!({
+                    "close": {},
+                })
+            };
             let result = json!({
                 "protocolVersion": ACP_PROTOCOL_VERSION,
                 "agentInfo": {
@@ -235,6 +271,7 @@ where
                 },
                 "agentCapabilities": {
                     "loadSession": self.session_store.is_some(),
+                    "sessionCapabilities": session_capabilities,
                     "promptCapabilities": {
                         "embeddedContext": true,
                         "image": true,
@@ -281,7 +318,7 @@ where
 
         if let Some(store) = self.session_store.clone() {
             let model = session.agent().config().model.clone();
-            let workdir = session.agent().workdir().display().to_string();
+            let workdir = canonical_workdir(session.agent().workdir());
             let created = lock_unpoisoned(&store).create_session(
                 &session_id,
                 DEFAULT_ACP_SESSION_TITLE,
@@ -330,14 +367,111 @@ where
         Ok(())
     }
 
-    async fn handle_session_load(
+    async fn handle_session_list(
         &mut self,
         id: Option<Value>,
         params: Option<Value>,
     ) -> Result<()> {
         let Some(store) = self.session_store.clone() else {
             _ = self
-                .write_error(id, RpcError::method_not_found("session/load"))
+                .write_error(id, RpcError::method_not_found("session/list"))
+                .await?;
+            return Ok(());
+        };
+
+        let parsed: SessionListParams = match ox_jsonrpc::parse_optional_params(
+            "session/list",
+            params.unwrap_or(Value::Null),
+        ) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                _ = self.write_error(id, err).await?;
+                return Ok(());
+            }
+        };
+
+        let cursor = if let Some(token) = parsed.cursor.as_deref() {
+            let Some(decoded) = SessionListCursor::decode(token) else {
+                _ = self
+                    .write_error(id, RpcError::invalid_params("invalid session list cursor"))
+                    .await?;
+                return Ok(());
+            };
+            Some(decoded)
+        } else {
+            None
+        };
+
+        let cwd_filter = parsed.cwd.map(|dir| dir.display().to_string());
+
+        let listed = lock_unpoisoned(&store).list_sessions_page(
+            cwd_filter.as_deref(),
+            cursor.as_ref(),
+            DEFAULT_SESSION_LIST_PAGE_SIZE,
+        );
+        let page = match listed {
+            Ok(page) => page,
+            Err(err) => {
+                _ = self
+                    .write_error(
+                        id,
+                        RpcError::internal_error(format!("failed to list sessions: {err}")),
+                    )
+                    .await?;
+                return Ok(());
+            }
+        };
+
+        if let Some(id) = id {
+            let result = SessionListResult {
+                sessions: page
+                    .sessions
+                    .into_iter()
+                    .map(|record| SessionInfo {
+                        session_id: record.id,
+                        cwd: record.working_dir,
+                        title: (!record.title.is_empty()).then_some(record.title),
+                        updated_at: Timestamp::from_millisecond(record.updated_at)
+                            .ok()
+                            .map(|ts| ts.to_string()),
+                    })
+                    .collect(),
+                next_cursor: page.next_cursor.map(|cursor| cursor.encode()),
+            };
+            let value = serde_json::to_value(result)?;
+            _ = self.write_result(id, value).await?;
+        }
+        Ok(())
+    }
+
+    async fn handle_session_load(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        self.open_persisted_session("session/load", id, params, true)
+            .await
+    }
+
+    async fn handle_session_resume(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        self.open_persisted_session("session/resume", id, params, false)
+            .await
+    }
+
+    async fn open_persisted_session(
+        &mut self,
+        method: &str,
+        id: Option<Value>,
+        params: Option<Value>,
+        replay_history: bool,
+    ) -> Result<()> {
+        let Some(store) = self.session_store.clone() else {
+            _ = self
+                .write_error(id, RpcError::method_not_found(method))
                 .await?;
             return Ok(());
         };
@@ -384,14 +518,16 @@ where
         session
             .agent_mut()
             .set_session(Arc::clone(&store), &parsed.session_id);
-        let tools = Arc::clone(session.agent().tools());
-        let workdir = session.agent().workdir().to_path_buf();
-        if self
-            .replay_session_history(&parsed.session_id, &tools, &workdir, &messages)
-            .await?
-            == WriteStatus::Closed
-        {
-            return Ok(());
+        if replay_history {
+            let tools = Arc::clone(session.agent().tools());
+            let workdir = session.agent().workdir().to_path_buf();
+            if self
+                .replay_session_history(&parsed.session_id, &tools, &workdir, &messages)
+                .await?
+                == WriteStatus::Closed
+            {
+                return Ok(());
+            }
         }
 
         let modes = build_mode_state(session.agent());
@@ -419,6 +555,143 @@ where
                     }),
                 )
                 .await?;
+        }
+        Ok(())
+    }
+
+    async fn handle_session_fork(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(store) = self.session_store.clone() else {
+            _ = self
+                .write_error(id, RpcError::method_not_found("session/fork"))
+                .await?;
+            return Ok(());
+        };
+
+        let Some(parsed) = self
+            .parse_params::<SessionLoadParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+
+        let (forked, messages) = match fork_persisted_session(&store, &parsed.session_id) {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                _ = self.write_error(id, err).await?;
+                return Ok(());
+            }
+        };
+
+        let cwd_override = parsed.cwd.is_some();
+        let cwd = parsed.cwd.or_else(|| {
+            let persisted = PathBuf::from(&forked.working_dir);
+            persisted.is_dir().then_some(persisted)
+        });
+        let (permission_handler, permission_rx) = permission_channel();
+        let permission_cache = permission_handler.session_cache();
+        let req = AcpSessionRequest {
+            session_id: forked.id.clone(),
+            cwd,
+            permission_handler,
+        };
+        let mut session = match (self.factory)(req).await {
+            Ok(session) => session,
+            Err(err) => {
+                if let Err(del_err) = lock_unpoisoned(&store).delete_session(&forked.id) {
+                    tracing::warn!(
+                        session_id = %forked.id,
+                        error = %del_err,
+                        "failed to roll back forked ACP session after factory error"
+                    );
+                }
+                _ = self
+                    .write_error(
+                        id,
+                        RpcError::internal_error(format!("failed to create agent: {err}")),
+                    )
+                    .await?;
+                return Ok(());
+            }
+        };
+
+        if cwd_override {
+            let workdir = canonical_workdir(session.agent().workdir());
+            if workdir != forked.working_dir
+                && let Err(err) = lock_unpoisoned(&store).update_working_dir(&forked.id, &workdir)
+            {
+                tracing::warn!(
+                    session_id = %forked.id,
+                    error = %err,
+                    "failed to update working_dir for forked ACP session"
+                );
+            }
+        }
+
+        session
+            .agent_mut()
+            .set_session(Arc::clone(&store), &forked.id);
+        let modes = build_mode_state(session.agent());
+        let config_options = build_config_options(&session);
+        let needs_title_update = forked.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
+        self.sessions.insert(
+            forked.id.clone(),
+            SessionState {
+                session,
+                messages,
+                permission_rx: Some(permission_rx),
+                permission_cache,
+                cumulative_usage: Usage::default(),
+                needs_title_update,
+            },
+        );
+
+        if let Some(id) = id {
+            _ = self
+                .write_result(
+                    id,
+                    json!({
+                        "sessionId": forked.id,
+                        "modes": modes,
+                        "configOptions": config_options,
+                    }),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn handle_session_close(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionCancelParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+
+        let Some(state) = self.sessions.remove(&parsed.session_id) else {
+            let session_id = &parsed.session_id;
+            _ = self
+                .write_error(
+                    id,
+                    RpcError::invalid_params(format!("unknown session `{session_id}`")),
+                )
+                .await?;
+            return Ok(());
+        };
+
+        state.session.agent().run_session_end_hooks().await;
+        drop(state);
+
+        if let Some(id) = id {
+            _ = self.write_result(id, json!({})).await?;
         }
         Ok(())
     }
@@ -552,7 +825,7 @@ where
         };
 
         let cancel = CancellationToken::new();
-        let (stream, tools, mut permission_rx) = {
+        let (stream, tools, mut permission_rx, session_end_count_before) = {
             let state = self
                 .sessions
                 .get_mut(&session_id)
@@ -563,11 +836,12 @@ where
                 .permission_rx
                 .take()
                 .expect("session permission_rx present between prompts");
+            let session_end_count_before = state.session.agent().session_end_hook_count();
             let stream = state.session.agent().run(
                 turn_messages,
                 RunOptions::default().with_cancel(cancel.clone()),
             );
-            (stream, tools, permission_rx)
+            (stream, tools, permission_rx, session_end_count_before)
         };
 
         let outcome = self
@@ -606,8 +880,15 @@ where
                 Ok(self.output_closed)
             }
             PromptOutcome::Done(done) => {
-                self.finish_prompt_turn(id, &session_id, pre_turn_len, user_message, done)
-                    .await
+                self.finish_prompt_turn(
+                    id,
+                    &session_id,
+                    pre_turn_len,
+                    session_end_count_before,
+                    user_message,
+                    done,
+                )
+                .await
             }
         }
     }
@@ -617,6 +898,7 @@ where
         id: Option<Value>,
         session_id: &str,
         pre_turn_len: usize,
+        session_end_count_before: u64,
         user_message: Message,
         done: CompletedPromptTurn,
     ) -> Result<bool> {
@@ -654,7 +936,9 @@ where
                     {
                         return Ok(true);
                     }
-                    return self.finish_loop_control(control).await;
+                    return self
+                        .finish_loop_control(session_id, session_end_count_before, control)
+                        .await;
                 }
             }
             self.maybe_update_session_title(session_id, &user_message);
@@ -681,13 +965,31 @@ where
             }
         }
 
-        self.finish_loop_control(control).await
+        self.finish_loop_control(session_id, session_end_count_before, control)
+            .await
     }
 
-    async fn finish_loop_control(&mut self, control: LoopControl) -> Result<bool> {
+    async fn finish_loop_control(
+        &mut self,
+        session_id: &str,
+        session_end_count_before: u64,
+        control: LoopControl,
+    ) -> Result<bool> {
         match control {
             LoopControl::Continue => Ok(self.output_closed),
             LoopControl::Eof | LoopControl::OutputClosed => Ok(true),
+            LoopControl::Close(close_id) => {
+                if let Some(state) = self.sessions.remove(session_id) {
+                    if state.session.agent().session_end_hook_count() == session_end_count_before {
+                        state.session.agent().run_session_end_hooks().await;
+                    }
+                    drop(state);
+                }
+                if let Some(cid) = close_id {
+                    _ = self.write_result(cid, json!({})).await?;
+                }
+                Ok(self.output_closed)
+            }
             LoopControl::Shutdown(shutdown_id) => {
                 if let Some(sid) = shutdown_id {
                     _ = self.write_result(sid, json!({})).await?;
@@ -1102,6 +1404,7 @@ where
                     {
                         InFlightAction::Continue => {}
                         InFlightAction::Cancel => break LoopControl::Continue,
+                        InFlightAction::Close(cid) => break LoopControl::Close(cid),
                         InFlightAction::Shutdown(sid) => break LoopControl::Shutdown(sid),
                         InFlightAction::OutputClosed => break LoopControl::OutputClosed,
                     }
@@ -1412,6 +1715,12 @@ where
         }
 
         match req.method.as_str() {
+            "session/close" => {
+                return self
+                    .handle_in_flight_close(req.id, req.params, session_id)
+                    .await;
+            }
+
             "session/set_mode" => {
                 self.handle_session_set_mode(req.id, req.params).await?;
                 return Ok(self.in_flight_status());
@@ -1473,6 +1782,36 @@ where
                 tracing::debug!(error = %err, "ignoring malformed JSON-RPC response frame");
             }
         }
+    }
+
+    async fn handle_in_flight_close(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+        active_session_id: &str,
+    ) -> Result<InFlightAction> {
+        let Some(parsed) = self
+            .parse_params::<SessionCancelParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(self.in_flight_status());
+        };
+        if parsed.session_id == active_session_id {
+            return Ok(InFlightAction::Close(id));
+        }
+        if self
+            .write_error(
+                id,
+                RpcError::invalid_request(
+                    "cannot handle `session/close` for another session while a prompt is in flight",
+                ),
+            )
+            .await?
+            == WriteStatus::Closed
+        {
+            return Ok(InFlightAction::OutputClosed);
+        }
+        Ok(InFlightAction::Continue)
     }
 
     fn session_workdir(&self, session_id: &str) -> PathBuf {
@@ -1833,6 +2172,7 @@ where
 enum InFlightAction {
     Continue,
     Cancel,
+    Close(Option<Value>),
     Shutdown(Option<Value>),
     OutputClosed,
 }
@@ -1840,6 +2180,7 @@ enum InFlightAction {
 enum LoopControl {
     Continue,
     Eof,
+    Close(Option<Value>),
     Shutdown(Option<Value>),
     OutputClosed,
 }
@@ -1977,10 +2318,17 @@ fn deny_all_pending(pending_permissions: &mut HashMap<String, PendingAcpPermissi
     }
 }
 
+fn canonical_workdir(path: &Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .display()
+        .to_string()
+}
+
 fn load_persisted_session(
     store: &Mutex<SessionStore>,
     session_id: &str,
-) -> std::result::Result<(ox_core::session::SessionRecord, Vec<Message>), RpcError> {
+) -> std::result::Result<(SessionRecord, Vec<Message>), RpcError> {
     let guard = lock_unpoisoned(store);
     match guard.get_session(session_id) {
         Ok(Some(record)) => guard
@@ -1998,6 +2346,37 @@ fn load_persisted_session(
             "failed to load session `{session_id}`: {err}"
         ))),
     }
+}
+
+fn fork_persisted_session(
+    store: &Mutex<SessionStore>,
+    source_id: &str,
+) -> std::result::Result<(SessionRecord, Vec<Message>), RpcError> {
+    let guard = lock_unpoisoned(store);
+    let forked = match guard.fork_session(source_id, ForkPoint::Head) {
+        Ok(record) => record,
+        Err(SessionError::NotFound { .. }) => {
+            return Err(RpcError::invalid_params(format!(
+                "unknown session `{source_id}`"
+            )));
+        }
+        Err(err) => {
+            return Err(RpcError::internal_error(format!(
+                "failed to fork session `{source_id}`: {err}"
+            )));
+        }
+    };
+    let messages = match guard.load_hydrated_active_messages(&forked.id) {
+        Ok(messages) => messages,
+        Err(err) => {
+            _ = guard.delete_session(&forked.id);
+            let forked_id = &forked.id;
+            return Err(RpcError::internal_error(format!(
+                "failed to load messages for forked session `{forked_id}`: {err}"
+            )));
+        }
+    };
+    Ok((forked, messages))
 }
 
 fn build_permission_options(tool_name: &str, cacheable: bool) -> Value {
@@ -2095,6 +2474,32 @@ struct SessionNewParams {
     cwd: Option<PathBuf>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionListParams {
+    cwd: Option<PathBuf>,
+    cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionInfo {
+    session_id: String,
+    cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated_at: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionListResult {
+    sessions: Vec<SessionInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionLoadParams {
@@ -2172,6 +2577,7 @@ mod tests {
                 Some(json!(1)),
                 "s-missing",
                 0,
+                0,
                 Message::user("hello"),
                 CompletedPromptTurn {
                     stop_reason: "end_turn",
@@ -2201,6 +2607,7 @@ mod tests {
             .finish_prompt_turn(
                 Some(json!(2)),
                 "s-missing",
+                0,
                 0,
                 Message::user("cancelled prompt"),
                 CompletedPromptTurn {
@@ -2239,6 +2646,7 @@ mod tests {
                 Some(json!(3)),
                 "s-missing",
                 0,
+                0,
                 Message::user("hello before shutdown"),
                 CompletedPromptTurn {
                     stop_reason: "end_turn",
@@ -2267,6 +2675,7 @@ mod tests {
                 Some(json!(4)),
                 "s-missing",
                 0,
+                0,
                 Message::user("hello before eof"),
                 CompletedPromptTurn {
                     stop_reason: "end_turn",
@@ -2286,6 +2695,96 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["id"], json!(4));
         assert_eq!(lines[0]["error"]["code"], json!(-32603));
+    }
+
+    #[tokio::test]
+    async fn finish_loop_control_close_fires_session_end_only_when_agent_did_not() {
+        let dir = TempDir::new().expect("tempdir");
+        let marker = dir.path().join("close_hook.log");
+        let marker_path = marker.display();
+        let make_hooks = || {
+            ox_core::hooks::HookRunner::new(vec![ox_core::hooks::HookConfig {
+                event: ox_core::hooks::HookEvent::SessionEnd,
+                matchers: Vec::new(),
+                command: vec![
+                    "sh".to_owned(),
+                    "-c".to_owned(),
+                    format!(r"printf 'ended\n' >> '{marker_path}'"),
+                ],
+                timeout_ms: Some(5_000),
+                on_error: ox_core::hooks::HookErrorPolicy::default(),
+            }])
+        };
+
+        let mut server = test_server(None, false);
+        let (perm_handler, perm_rx) = permission_channel();
+        let permission_cache = perm_handler.session_cache();
+        let agent = AgentTestBuilder::new(dir.path())
+            .build()
+            .with_hooks(make_hooks());
+        let before = agent.session_end_hook_count();
+        server.sessions.insert(
+            "s-early-cancel".to_owned(),
+            SessionState {
+                session: AcpSession::new(agent),
+                messages: Vec::new(),
+                permission_rx: Some(perm_rx),
+                permission_cache,
+                cumulative_usage: Usage::default(),
+                needs_title_update: true,
+            },
+        );
+
+        let closed = server
+            .finish_loop_control(
+                "s-early-cancel",
+                before,
+                LoopControl::Close(Some(json!(10))),
+            )
+            .await
+            .expect("close when agent exited before SessionEnd");
+        assert!(!closed);
+        assert!(!server.sessions.contains_key("s-early-cancel"));
+        assert_eq!(
+            std::fs::read_to_string(&marker).expect("read marker"),
+            "ended\n",
+            "LoopControl::Close must fire SessionEnd when Agent::run exited before running hooks"
+        );
+
+        let (perm_handler2, perm_rx2) = permission_channel();
+        let permission_cache2 = perm_handler2.session_cache();
+        let agent2 = AgentTestBuilder::new(dir.path())
+            .build()
+            .with_hooks(make_hooks());
+        let before2 = agent2.session_end_hook_count();
+        agent2.run_session_end_hooks().await;
+        server.sessions.insert(
+            "s-already-fired".to_owned(),
+            SessionState {
+                session: AcpSession::new(agent2),
+                messages: Vec::new(),
+                permission_rx: Some(perm_rx2),
+                permission_cache: permission_cache2,
+                cumulative_usage: Usage::default(),
+                needs_title_update: true,
+            },
+        );
+
+        let closed2 = server
+            .finish_loop_control(
+                "s-already-fired",
+                before2,
+                LoopControl::Close(Some(json!(11))),
+            )
+            .await
+            .expect("close when agent already ran SessionEnd");
+        assert!(!closed2);
+        assert!(!server.sessions.contains_key("s-already-fired"));
+        assert_eq!(
+            std::fs::read_to_string(&marker).expect("read marker"),
+            "ended\nended\n",
+            "LoopControl::Close must not double-fire SessionEnd when Agent::run already ran it"
+        );
     }
 
     #[test]

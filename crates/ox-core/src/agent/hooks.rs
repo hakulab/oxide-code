@@ -1,6 +1,8 @@
 //! Session and turn lifecycle hook helpers for [`Agent`](super::Agent).
 
-use super::{AgentConfig, AgentEvent, RunContext, append_system_context};
+use std::sync::atomic::Ordering;
+
+use super::{AgentConfig, AgentEvent, AgentRuntime, RunContext, append_system_context};
 use crate::hooks::{HookInput, HookOutcome, HookUsage};
 use crate::message::{ContentBlock, Message, Role};
 
@@ -135,14 +137,18 @@ pub(super) async fn run_stop_hook(
 }
 
 pub(super) async fn run_session_end_hook(ctx: &RunContext) {
-    if !ctx.runtime.hooks.is_empty() {
-        _ = ctx
-            .runtime
+    run_session_end_for_runtime(&ctx.runtime).await;
+}
+
+pub(super) async fn run_session_end_for_runtime(runtime: &AgentRuntime) {
+    runtime.session_end_count.fetch_add(1, Ordering::AcqRel);
+    if !runtime.hooks.is_empty() {
+        _ = runtime
             .hooks
             .run(
-                &HookInput::session_end(&ctx.runtime.tool_ctx.cwd)
-                    .with_trusted(ctx.runtime.tool_ctx.trusted)
-                    .with_session_id(ctx.session_id()),
+                &HookInput::session_end(&runtime.tool_ctx.cwd)
+                    .with_trusted(runtime.tool_ctx.trusted)
+                    .with_session_id(runtime.session_id()),
             )
             .await;
     }

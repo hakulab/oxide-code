@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::engine::general_purpose::{
+    STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
+};
 use indoc::indoc;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use thiserror::Error;
@@ -114,6 +116,50 @@ pub struct SessionRecord {
     pub created_at: i64,
     /// Last modification timestamp in Unix epoch milliseconds.
     pub updated_at: i64,
+}
+
+/// Opaque keyset pagination cursor for [`SessionStore::list_sessions_page`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionListCursor {
+    /// `updated_at` timestamp (Unix epoch milliseconds) of the last returned session.
+    pub updated_at: i64,
+    /// Identifier of the last returned session, used to break timestamp ties.
+    pub id: String,
+}
+
+impl SessionListCursor {
+    /// Encodes this cursor as an opaque URL-safe base64 token without padding.
+    #[must_use]
+    pub fn encode(&self) -> String {
+        let updated_at = self.updated_at;
+        let id = &self.id;
+        BASE64_URL_SAFE_NO_PAD.encode(format!("{updated_at}:{id}"))
+    }
+
+    /// Decodes a cursor token previously produced by [`Self::encode`].
+    #[must_use]
+    pub fn decode(token: &str) -> Option<Self> {
+        let bytes = BASE64_URL_SAFE_NO_PAD.decode(token).ok()?;
+        let raw = String::from_utf8(bytes).ok()?;
+        let (ts, id) = raw.split_once(':')?;
+        if id.is_empty() {
+            return None;
+        }
+        let updated_at = ts.parse::<i64>().ok()?;
+        Some(Self {
+            updated_at,
+            id: id.to_owned(),
+        })
+    }
+}
+
+/// A single page of persisted sessions returned by [`SessionStore::list_sessions_page`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionPage {
+    /// Sessions in this page, ordered by `updated_at` descending and `id` ascending.
+    pub sessions: Vec<SessionRecord>,
+    /// Cursor to request the next page, or `None` when no further rows remain.
+    pub next_cursor: Option<SessionListCursor>,
 }
 
 /// Summary metadata, message count, and compaction count for a persisted conversation session.
@@ -332,6 +378,69 @@ impl SessionStore {
             .map_err(SessionError::from)
     }
 
+    /// Lists a page of sessions ordered by `updated_at` descending, breaking ties by `id`
+    /// ascending, optionally filtered to a `working_dir` match (matching both the given path and
+    /// its canonicalized path when they differ) and resuming after `cursor`.
+    pub fn list_sessions_page(
+        &self,
+        cwd: Option<&str>,
+        cursor: Option<&SessionListCursor>,
+        limit: usize,
+    ) -> Result<SessionPage, SessionError> {
+        if limit == 0 {
+            return Ok(SessionPage {
+                sessions: Vec::new(),
+                next_cursor: None,
+            });
+        }
+
+        let canonical_cwd = cwd.and_then(|dir| {
+            std::fs::canonicalize(dir)
+                .ok()
+                .map(|path| path.display().to_string())
+                .filter(|canonical| canonical != dir)
+        });
+        let fetch_limit = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+        let cursor_ts = cursor.map(|c| c.updated_at);
+        let cursor_id = cursor.map(|c| c.id.as_str());
+
+        let mut stmt = self.conn.prepare(indoc! {"
+            SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
+                   created_at, updated_at
+            FROM sessions
+            WHERE (?1 IS NULL OR working_dir = ?1 OR (?2 IS NOT NULL AND working_dir = ?2))
+              AND (?3 IS NULL OR updated_at < ?3 OR (updated_at = ?3 AND id > ?4))
+            ORDER BY updated_at DESC, id ASC
+            LIMIT ?5
+        "})?;
+
+        let rows = stmt.query_map(
+            params![cwd, canonical_cwd, cursor_ts, cursor_id, fetch_limit],
+            row_to_session,
+        )?;
+        let mut sessions = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(SessionError::from)?;
+
+        let has_more = sessions.len() > limit;
+        if has_more {
+            sessions.truncate(limit);
+        }
+        let next_cursor = if has_more {
+            sessions.last().map(|last| SessionListCursor {
+                updated_at: last.updated_at,
+                id: last.id.clone(),
+            })
+        } else {
+            None
+        };
+
+        Ok(SessionPage {
+            sessions,
+            next_cursor,
+        })
+    }
+
     /// Lists all sessions with their persisted message and compaction counts, ordered by
     /// `updated_at` descending and breaking ties by `id` ascending.
     pub fn list_session_summaries(&self) -> Result<Vec<SessionSummary>, SessionError> {
@@ -388,6 +497,25 @@ impl SessionStore {
                 WHERE id = ?3
             "},
             params![title, now, id],
+        )?;
+
+        if affected == 0 {
+            return Err(SessionError::NotFound { id: id.to_owned() });
+        }
+
+        Ok(())
+    }
+
+    /// Updates a session's working directory and bumps its `updated_at` timestamp.
+    pub fn update_working_dir(&self, id: &str, working_dir: &str) -> Result<(), SessionError> {
+        let now = now_millis();
+        let affected = self.conn.execute(
+            indoc! {"
+                UPDATE sessions
+                SET working_dir = ?1, updated_at = ?2
+                WHERE id = ?3
+            "},
+            params![working_dir, now, id],
         )?;
 
         if affected == 0 {

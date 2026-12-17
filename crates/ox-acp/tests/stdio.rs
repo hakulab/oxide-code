@@ -1454,7 +1454,8 @@ async fn ephemeral_server_rejects_session_load_with_method_not_found() -> Result
 #[tokio::test]
 async fn persistent_server_persists_turns_replays_on_session_load_and_continues() -> Result<()> {
     let dir = TempDir::new()?;
-    let file = dir.path().join("note.txt");
+    let workdir = std::fs::canonicalize(dir.path())?;
+    let file = workdir.join("note.txt");
     std::fs::write(&file, "hello from disk\n")?;
     let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
 
@@ -1507,7 +1508,7 @@ async fn persistent_server_persists_turns_replays_on_session_load_and_continues(
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, session_id);
         assert_eq!(sessions[0].model, TEST_MODEL);
-        assert_eq!(sessions[0].working_dir, dir.path().display().to_string());
+        assert_eq!(sessions[0].working_dir, workdir.display().to_string());
         assert_eq!(guard.load_hydrated_active_messages(&session_id)?.len(), 4);
     }
 
@@ -2871,6 +2872,606 @@ impl ox_core::tools::Tool for StubWriteCodeTool {
             })),
         )
     }
+}
+
+#[tokio::test]
+async fn session_capabilities_and_ephemeral_gating() -> Result<()> {
+    let dir = TempDir::new()?;
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("unused")]));
+    let mut ephemeral = TestHarness::spawn_with_wire(wire, dir.path().to_path_buf());
+
+    ephemeral.send_rpc(1, "initialize", None).await?;
+    let init = ephemeral.read().await?;
+    assert_eq!(init["result"]["agentCapabilities"]["loadSession"], false);
+    assert_eq!(
+        init["result"]["agentCapabilities"]["sessionCapabilities"],
+        json!({ "close": {} })
+    );
+
+    for (id, method, params) in [
+        (2, "session/list", Some(json!({}))),
+        (3, "session/resume", Some(json!({ "sessionId": "s-1" }))),
+        (4, "session/fork", Some(json!({ "sessionId": "s-1" }))),
+    ] {
+        ephemeral.send_rpc(id, method, params).await?;
+        let resp = ephemeral.read().await?;
+        assert_eq!(resp["id"], id);
+        assert_eq!(resp["error"]["code"], METHOD_NOT_FOUND, "method {method}");
+    }
+    ephemeral.finish().await?;
+
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+    let wire2 = Arc::new(ScriptedWire::from_turns([text_turn("unused")]));
+    let mut persistent = TestHarness::spawn_with_store(store, wire2, dir.path().to_path_buf());
+
+    persistent.send_rpc(1, "initialize", None).await?;
+    let init = persistent.read().await?;
+    assert_eq!(init["result"]["agentCapabilities"]["loadSession"], true);
+    assert_eq!(
+        init["result"]["agentCapabilities"]["sessionCapabilities"],
+        json!({
+            "list": {},
+            "resume": {},
+            "fork": {},
+            "close": {},
+        })
+    );
+
+    persistent.finish().await
+}
+
+#[tokio::test]
+async fn session_list_paginates_filters_cwd_and_rejects_malformed_cursor() -> Result<()> {
+    let dir = TempDir::new()?;
+    let dir_a = dir.path().join("project-a");
+    let dir_b = dir.path().join("project-b");
+    std::fs::create_dir(&dir_a)?;
+    std::fs::create_dir(&dir_b)?;
+    let canonical_a = std::fs::canonicalize(&dir_a)?;
+    let canonical_b = std::fs::canonicalize(&dir_b)?;
+    let link_a = dir.path().join("link-a");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&dir_a, &link_a)?;
+
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+    {
+        let guard = store.lock().expect("lock store");
+        for i in 0..55 {
+            let id = format!("session-{i:03}");
+            let title = if i == 0 {
+                String::new()
+            } else {
+                format!("Session {i}")
+            };
+            let cwd = if i < 10 {
+                canonical_a.display().to_string()
+            } else {
+                canonical_b.display().to_string()
+            };
+            guard.create_session(&id, &title, TEST_MODEL, &cwd)?;
+        }
+    }
+
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("unused")]));
+    let mut harness = TestHarness::spawn_with_store(Arc::clone(&store), wire, canonical_a.clone());
+
+    harness.send_rpc(1, "session/list", None).await?;
+    let page1 = harness.read().await?;
+    assert_eq!(page1["id"], 1);
+    let sessions1 = page1["result"]["sessions"]
+        .as_array()
+        .expect("sessions array");
+    assert_eq!(sessions1.len(), 50);
+    let cursor = page1["result"]["nextCursor"]
+        .as_str()
+        .expect("nextCursor on page 1")
+        .to_owned();
+    for item in sessions1 {
+        let updated_at = item["updatedAt"].as_str().expect("RFC 3339 updatedAt");
+        assert!(
+            updated_at.ends_with('Z'),
+            "expected UTC RFC 3339 timestamp, got {updated_at}"
+        );
+    }
+
+    harness
+        .send_rpc(2, "session/list", Some(json!({ "cursor": cursor })))
+        .await?;
+    let page2 = harness.read().await?;
+    assert_eq!(page2["id"], 2);
+    let sessions2 = page2["result"]["sessions"]
+        .as_array()
+        .expect("sessions array");
+    assert_eq!(sessions2.len(), 5);
+    assert!(page2["result"].get("nextCursor").is_none());
+
+    let mut all_ids: Vec<&str> = sessions1
+        .iter()
+        .chain(sessions2.iter())
+        .map(|s| s["sessionId"].as_str().expect("sessionId"))
+        .collect();
+    all_ids.sort_unstable();
+    all_ids.dedup();
+    assert_eq!(all_ids.len(), 55);
+
+    let empty_title_item = sessions1
+        .iter()
+        .chain(sessions2.iter())
+        .find(|s| s["sessionId"] == "session-000")
+        .expect("session-000 present");
+    assert!(
+        empty_title_item.get("title").is_none(),
+        "empty title should be omitted"
+    );
+
+    #[cfg(unix)]
+    let filter_path = link_a;
+    #[cfg(not(unix))]
+    let filter_path = dir_a;
+    harness
+        .send_rpc(3, "session/list", Some(json!({ "cwd": filter_path })))
+        .await?;
+    let filtered = harness.read().await?;
+    assert_eq!(filtered["id"], 3);
+    let filtered_sessions = filtered["result"]["sessions"]
+        .as_array()
+        .expect("filtered sessions");
+    assert_eq!(filtered_sessions.len(), 10);
+    assert!(filtered["result"].get("nextCursor").is_none());
+    for item in filtered_sessions {
+        assert_eq!(item["cwd"], canonical_a.display().to_string());
+    }
+
+    harness
+        .send_rpc(4, "session/list", Some(json!({ "cursor": "!!!bad!!!" })))
+        .await?;
+    let bad_cursor = harness.read().await?;
+    assert_eq!(bad_cursor["id"], 4);
+    assert_eq!(bad_cursor["error"]["code"], INVALID_PARAMS);
+
+    harness.finish().await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_list_matches_symlink_and_canonical_cwd_across_new_fork_and_legacy_rows()
+-> Result<()> {
+    let dir = TempDir::new()?;
+    let real_a = dir.path().join("real-a");
+    let real_b = dir.path().join("real-b");
+    std::fs::create_dir(&real_a)?;
+    std::fs::create_dir(&real_b)?;
+    let link_a = dir.path().join("link-a");
+    let link_b = dir.path().join("link-b");
+    std::os::unix::fs::symlink(&real_a, &link_a)?;
+    std::os::unix::fs::symlink(&real_b, &link_b)?;
+    let canonical_a = std::fs::canonicalize(&real_a)?;
+    let canonical_b = std::fs::canonicalize(&real_b)?;
+
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+    store.lock().expect("lock store").create_session(
+        "legacy-raw-link",
+        "Legacy",
+        TEST_MODEL,
+        &link_a.display().to_string(),
+    )?;
+
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("unused")]));
+    let mut harness = TestHarness::spawn_with_store(Arc::clone(&store), wire, link_a.clone());
+
+    harness
+        .send_rpc(1, "session/new", Some(json!({ "cwd": link_a })))
+        .await?;
+    let created_id = harness.read().await?["result"]["sessionId"]
+        .as_str()
+        .expect("created sessionId")
+        .to_owned();
+
+    harness
+        .send_rpc(
+            2,
+            "session/fork",
+            Some(json!({ "sessionId": created_id, "cwd": link_b })),
+        )
+        .await?;
+    let forked_id = harness.read().await?["result"]["sessionId"]
+        .as_str()
+        .expect("forked sessionId")
+        .to_owned();
+
+    harness
+        .send_rpc(3, "session/list", Some(json!({ "cwd": link_a })))
+        .await?;
+    let list_a_link = harness.read().await?;
+    let mut ids_a_link: Vec<&str> = list_a_link["result"]["sessions"]
+        .as_array()
+        .expect("sessions")
+        .iter()
+        .map(|s| s["sessionId"].as_str().expect("sessionId"))
+        .collect();
+    ids_a_link.sort_unstable();
+    let mut expected_a = vec![created_id.as_str(), "legacy-raw-link"];
+    expected_a.sort_unstable();
+    assert_eq!(ids_a_link, expected_a);
+
+    harness
+        .send_rpc(4, "session/list", Some(json!({ "cwd": canonical_a })))
+        .await?;
+    let list_a_canon = harness.read().await?;
+    let ids_a_canon: Vec<&str> = list_a_canon["result"]["sessions"]
+        .as_array()
+        .expect("sessions")
+        .iter()
+        .map(|s| s["sessionId"].as_str().expect("sessionId"))
+        .collect();
+    assert_eq!(ids_a_canon, vec![created_id.as_str()]);
+
+    for (id, query_cwd) in [(5, &link_b), (6, &canonical_b)] {
+        harness
+            .send_rpc(id, "session/list", Some(json!({ "cwd": query_cwd })))
+            .await?;
+        let resp = harness.read().await?;
+        let ids: Vec<&str> = resp["result"]["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .map(|s| s["sessionId"].as_str().expect("sessionId"))
+            .collect();
+        assert_eq!(ids, vec![forked_id.as_str()]);
+    }
+
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn session_resume_restores_history_without_replay_and_persists_followup() -> Result<()> {
+    let dir = TempDir::new()?;
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+
+    let wire1 = Arc::new(ScriptedWire::from_turns([text_turn("first answer")]));
+    let mut harness1 = TestHarness::spawn_with_store(
+        Arc::clone(&store),
+        Arc::clone(&wire1) as Arc<dyn Wire>,
+        dir.path().to_path_buf(),
+    );
+    let session_id = harness1.new_session(1).await?;
+    harness1
+        .send_prompt(2, &session_id, json!("initial question"))
+        .await?;
+    assert_eq!(
+        harness1.read().await?["params"]["update"]["content"]["text"],
+        "first answer"
+    );
+    assert_eq!(harness1.read().await?["result"]["stopReason"], "end_turn");
+    harness1.finish().await?;
+
+    let wire2 = Arc::new(ScriptedWire::from_turns([text_turn("resumed answer")]));
+    let mut harness2 = TestHarness::spawn_with_store(
+        Arc::clone(&store),
+        Arc::clone(&wire2) as Arc<dyn Wire>,
+        dir.path().to_path_buf(),
+    );
+
+    harness2
+        .send_rpc(
+            1,
+            "session/resume",
+            Some(json!({ "sessionId": session_id, "cwd": dir.path() })),
+        )
+        .await?;
+    let resumed = harness2.read().await?;
+    assert_eq!(
+        resumed["id"], 1,
+        "session/resume must respond directly without replaying session/update history"
+    );
+    assert_eq!(resumed["result"]["modes"]["currentModeId"], "manual");
+    assert!(resumed["result"]["configOptions"].is_array());
+
+    harness2
+        .send_prompt(2, &session_id, json!("follow up"))
+        .await?;
+    assert_eq!(
+        harness2.read().await?["params"]["update"]["content"]["text"],
+        "resumed answer"
+    );
+    let done = harness2.read().await?;
+    assert_eq!(done["id"], 2);
+    assert_eq!(done["result"]["stopReason"], "end_turn");
+
+    let recorded = wire2.recorded_requests();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].messages.len(), 3);
+    assert_eq!(recorded[0].messages[0], Message::user("initial question"));
+    assert_eq!(recorded[0].messages[1], Message::assistant("first answer"));
+    assert_eq!(recorded[0].messages[2], Message::user("follow up"));
+
+    {
+        let guard = store.lock().expect("lock store");
+        let stored = guard.load_hydrated_active_messages(&session_id)?;
+        assert_eq!(stored.len(), 4);
+        assert_eq!(stored[3], Message::assistant("resumed answer"));
+    }
+
+    harness2
+        .send_rpc(3, "session/resume", Some(json!({ "sessionId": "missing" })))
+        .await?;
+    assert_eq!(harness2.read().await?["error"]["code"], INVALID_PARAMS);
+
+    harness2.finish().await
+}
+
+#[tokio::test]
+async fn session_fork_diverges_preserves_lineage_and_rolls_back_on_factory_error() -> Result<()> {
+    let dir = TempDir::new()?;
+    let dir_a = dir.path().join("dir-a");
+    let dir_b = dir.path().join("dir-b");
+    std::fs::create_dir(&dir_a)?;
+    std::fs::create_dir(&dir_b)?;
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("base reply"),
+        text_turn("fork reply"),
+        text_turn("source reply"),
+    ]));
+    let mut harness = TestHarness::spawn_with_store(
+        Arc::clone(&store),
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        dir_a.clone(),
+    );
+
+    let source_id = harness.new_session(1).await?;
+    harness
+        .send_prompt(2, &source_id, json!("base prompt"))
+        .await?;
+    _ = harness.read().await?;
+    assert_eq!(harness.read().await?["result"]["stopReason"], "end_turn");
+
+    harness
+        .send_rpc(
+            3,
+            "session/fork",
+            Some(json!({ "sessionId": source_id, "cwd": dir_b })),
+        )
+        .await?;
+    let fork_resp = harness.read().await?;
+    assert_eq!(fork_resp["id"], 3);
+    let forked_id = fork_resp["result"]["sessionId"]
+        .as_str()
+        .expect("forked sessionId")
+        .to_owned();
+    assert_ne!(forked_id, source_id);
+    assert_eq!(fork_resp["result"]["modes"]["currentModeId"], "manual");
+    assert!(fork_resp["result"]["configOptions"].is_array());
+
+    {
+        let guard = store.lock().expect("lock store");
+        let forked_rec = guard
+            .get_session(&forked_id)?
+            .expect("forked record persisted");
+        assert_eq!(
+            forked_rec.parent_session_id.as_deref(),
+            Some(source_id.as_str())
+        );
+        assert_eq!(forked_rec.forked_from_seq, Some(1));
+        assert_eq!(
+            forked_rec.working_dir,
+            std::fs::canonicalize(&dir_b)?.display().to_string()
+        );
+    }
+
+    harness
+        .send_prompt(4, &forked_id, json!("fork prompt"))
+        .await?;
+    assert_eq!(
+        harness.read().await?["params"]["update"]["content"]["text"],
+        "fork reply"
+    );
+    assert_eq!(harness.read().await?["result"]["stopReason"], "end_turn");
+
+    harness
+        .send_prompt(5, &source_id, json!("source prompt"))
+        .await?;
+    assert_eq!(
+        harness.read().await?["params"]["update"]["content"]["text"],
+        "source reply"
+    );
+    assert_eq!(harness.read().await?["result"]["stopReason"], "end_turn");
+
+    let recorded = wire.recorded_requests();
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[1].messages.len(), 3);
+    assert_eq!(recorded[1].messages[2], Message::user("fork prompt"));
+    assert_eq!(recorded[2].messages.len(), 3);
+    assert_eq!(recorded[2].messages[2], Message::user("source prompt"));
+
+    harness
+        .send_rpc(6, "session/fork", Some(json!({ "sessionId": "missing" })))
+        .await?;
+    assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
+    harness.finish().await?;
+
+    let count_before = store.lock().expect("lock store").list_sessions()?.len();
+    let failing_config = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
+        .with_session_store(Arc::clone(&store));
+    let mut failing_harness =
+        TestHarness::spawn_with_config(failing_config, |_req| Err(anyhow!("factory unavailable")));
+    failing_harness
+        .send_rpc(1, "session/fork", Some(json!({ "sessionId": source_id })))
+        .await?;
+    let err = failing_harness.read().await?;
+    assert_eq!(err["id"], 1);
+    assert_eq!(err["error"]["code"], INTERNAL_ERROR);
+    let count_after = store.lock().expect("lock store").list_sessions()?.len();
+    assert_eq!(
+        count_after, count_before,
+        "failed factory during session/fork must roll back the forked SQLite row"
+    );
+
+    failing_harness.finish().await
+}
+
+#[tokio::test]
+async fn session_close_idle_runs_session_end_hook_evicts_and_keeps_db() -> Result<()> {
+    let dir = TempDir::new()?;
+    let marker = dir.path().join("idle_session_end.log");
+    let marker_for_hook = marker.clone();
+    let default_cwd = dir.path().to_path_buf();
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("first reply"),
+        text_turn("after resume"),
+    ]));
+    let wire_clone = Arc::clone(&wire) as Arc<dyn Wire>;
+
+    let config = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
+        .with_session_store(Arc::clone(&store));
+    let mut harness = TestHarness::spawn_with_config(config, move |req| {
+        let hooks = session_end_marker_hooks(&marker_for_hook);
+        Ok(AcpSession::new(
+            make_agent(
+                Arc::clone(&wire_clone),
+                req.cwd.unwrap_or_else(|| default_cwd.clone()),
+            )
+            .with_hooks(hooks),
+        ))
+    });
+
+    let session_id = harness.new_session(1).await?;
+    harness.send_prompt(2, &session_id, json!("hello")).await?;
+    _ = harness.read().await?;
+    assert_eq!(harness.read().await?["result"]["stopReason"], "end_turn");
+
+    std::fs::write(&marker, "")?;
+
+    harness
+        .send_rpc(3, "session/close", Some(json!({ "sessionId": session_id })))
+        .await?;
+    let closed = harness.read().await?;
+    assert_eq!(closed["id"], 3);
+    assert_eq!(closed["result"], json!({}));
+    assert_eq!(
+        std::fs::read_to_string(&marker)?,
+        "ended\n",
+        "idle session/close should run SessionEnd hooks once"
+    );
+
+    harness
+        .send_prompt(4, &session_id, json!("after close"))
+        .await?;
+    assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
+
+    harness
+        .send_rpc(5, "session/close", Some(json!({ "sessionId": session_id })))
+        .await?;
+    assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
+
+    {
+        let guard = store.lock().expect("lock store");
+        assert!(guard.get_session(&session_id)?.is_some());
+        assert_eq!(guard.load_hydrated_active_messages(&session_id)?.len(), 2);
+    }
+
+    harness
+        .send_rpc(
+            6,
+            "session/resume",
+            Some(json!({ "sessionId": session_id })),
+        )
+        .await?;
+    let resumed = harness.read().await?;
+    assert_eq!(resumed["id"], 6);
+    assert!(resumed["result"].is_object());
+
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn session_close_in_flight_cancels_prompt_fires_session_end_once_and_keeps_server_alive()
+-> Result<()> {
+    let dir = TempDir::new()?;
+    let marker = dir.path().join("in_flight_session_end.log");
+    let marker_for_hook = marker.clone();
+    let default_cwd = dir.path().to_path_buf();
+    let wire_entered = Arc::new(tokio::sync::Notify::new());
+    let wire_entered_clone = Arc::clone(&wire_entered);
+
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let hooks = session_end_marker_hooks(&marker_for_hook);
+        Ok(AcpSession::new(
+            make_agent(
+                Arc::new(NotifyingBlockingWire(Arc::clone(&wire_entered_clone))),
+                req.cwd.unwrap_or_else(|| default_cwd.clone()),
+            )
+            .with_hooks(hooks),
+        ))
+    });
+
+    let session_1 = harness.new_session(1).await?;
+    let session_2 = harness.new_session(2).await?;
+
+    harness.send_prompt(3, &session_1, json!("hang")).await?;
+    wire_entered.notified().await;
+
+    harness
+        .send_rpc(4, "session/close", Some(json!({ "sessionId": session_2 })))
+        .await?;
+    let other_err = harness.read().await?;
+    assert_eq!(other_err["id"], 4);
+    assert_eq!(other_err["error"]["code"], INVALID_REQUEST);
+
+    harness
+        .send_rpc(5, "session/close", Some(json!({ "sessionId": session_1 })))
+        .await?;
+    let prompt_resp = harness.read().await?;
+    assert_eq!(prompt_resp["id"], 3);
+    assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
+
+    let close_resp = harness.read().await?;
+    assert_eq!(close_resp["id"], 5);
+    assert_eq!(close_resp["result"], json!({}));
+
+    assert_eq!(
+        std::fs::read_to_string(&marker)?,
+        "ended\n",
+        "in-flight session/close must fire SessionEnd exactly once"
+    );
+
+    harness
+        .send_prompt(6, &session_1, json!("after close"))
+        .await?;
+    let evicted = harness.read().await?;
+    assert_eq!(evicted["id"], 6);
+    assert_eq!(evicted["error"]["code"], INVALID_PARAMS);
+
+    harness
+        .send_rpc(7, "session/close", Some(json!({ "sessionId": session_2 })))
+        .await?;
+    let close_2 = harness.read().await?;
+    assert_eq!(close_2["id"], 7);
+    assert_eq!(close_2["result"], json!({}));
+
+    harness.send_rpc(8, "shutdown", None).await?;
+    let shutdown = harness.read().await?;
+    assert_eq!(shutdown["id"], 8);
+    assert_eq!(shutdown["result"], json!({}));
+
+    harness.finish().await
+}
+
+fn session_end_marker_hooks(marker: &std::path::Path) -> HookRunner {
+    let marker_path = marker.display();
+    HookRunner::new(vec![HookConfig {
+        event: HookEvent::SessionEnd,
+        matchers: Vec::new(),
+        command: vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            format!(r"printf 'ended\n' >> '{marker_path}'"),
+        ],
+        timeout_ms: Some(5_000),
+        on_error: HookErrorPolicy::default(),
+    }])
 }
 
 struct TestHarness {
