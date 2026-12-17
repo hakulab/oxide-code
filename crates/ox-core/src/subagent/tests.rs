@@ -60,7 +60,7 @@ async fn spawn_fork_persistent_preserves_history_and_overrides() {
     )]));
     let tools = Arc::new(stub_registry(&["read", "write", "edit", "bash"]));
     let spawner = AgentSpawner::new(wire.clone(), tools, TEST_MODEL)
-        .with_max_turns(4)
+        .with_max_turns(Some(4))
         .with_hooks(HookRunner::default());
 
     let mut spec = SpawnSpec::new("next step", dir.path());

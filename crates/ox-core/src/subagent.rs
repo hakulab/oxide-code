@@ -16,7 +16,7 @@ use thiserror::Error;
 
 use crate::agent::{
     Agent, AgentConfig, AgentEvent, AgentEventStream, AgentStopReason, DEFAULT_MAX_STOP_BLOCKS,
-    DEFAULT_MAX_TURNS, PermissionHandler, ROOT_AGENT_ID, RunOptions,
+    PermissionHandler, ROOT_AGENT_ID, RunOptions,
 };
 use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Usage, Wire};
@@ -300,7 +300,7 @@ pub struct AgentSpawner {
     default_max_output_tokens: Option<u32>,
     default_reasoning_effort: Option<ReasoningEffort>,
     default_system: Option<String>,
-    default_max_turns: usize,
+    default_max_turns: Option<usize>,
     default_max_stop_blocks: usize,
     default_max_depth: usize,
     default_compaction: CompactionConfig,
@@ -321,7 +321,7 @@ pub struct AgentSpawner {
 }
 
 impl AgentSpawner {
-    /// Creates a new [`AgentSpawner`] with [`DEFAULT_MAX_TURNS`] and [`DEFAULT_MAX_DEPTH`].
+    /// Creates a new [`AgentSpawner`] with unlimited default turns and [`DEFAULT_MAX_DEPTH`].
     pub fn new(
         wire: Arc<dyn Wire>,
         tools: Arc<ToolRegistry>,
@@ -335,7 +335,7 @@ impl AgentSpawner {
             default_max_output_tokens: None,
             default_reasoning_effort: None,
             default_system: None,
-            default_max_turns: DEFAULT_MAX_TURNS,
+            default_max_turns: None,
             default_max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
             default_max_depth: DEFAULT_MAX_DEPTH,
             default_compaction: CompactionConfig::default(),
@@ -402,9 +402,9 @@ impl AgentSpawner {
         self
     }
 
-    /// Overrides the default maximum turns for spawned agents.
+    /// Overrides the default maximum turns for spawned agents (`None` means unlimited).
     #[must_use]
-    pub fn with_max_turns(mut self, max_turns: usize) -> Self {
+    pub fn with_max_turns(mut self, max_turns: Option<usize>) -> Self {
         self.default_max_turns = max_turns;
         self
     }
@@ -863,7 +863,7 @@ impl AgentSpawner {
             .clone()
             .or_else(|| is_fork.then(|| self.default_system.clone()).flatten());
         config.pinned_skills.clone_from(&spec.pinned_skills);
-        config.max_turns = spec.max_turns.unwrap_or(self.default_max_turns);
+        config.max_turns = spec.max_turns.or(self.default_max_turns);
         config.max_stop_blocks = spec.max_stop_blocks.unwrap_or(self.default_max_stop_blocks);
         config.compaction = self.default_compaction.clone();
         if spec.lifecycle == SpawnLifecycle::OneShot {

@@ -943,7 +943,7 @@ async fn mid_run_auto_compaction_flushes_turns_and_steering_across_multiple_epoc
     ]));
 
     let mut cfg = auto_compact_config(true, 80);
-    cfg.max_turns = 6;
+    cfg.max_turns = Some(6);
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .tools(stub_file_tools_registry())

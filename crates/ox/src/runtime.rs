@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
-use ox_core::agent::{AgentConfig, DEFAULT_MAX_STOP_BLOCKS, DEFAULT_MAX_TURNS};
+use ox_core::agent::{AgentConfig, DEFAULT_MAX_STOP_BLOCKS};
 use ox_core::catalog::{CatalogModel, ModelCatalog, ModelPricing};
 use ox_core::client::{ReasoningEffort, Wire};
 use ox_core::config::{
@@ -103,9 +103,7 @@ impl ResolvedRuntime {
             system: system.or_else(|| profile.and_then(|p| p.system_prompt.clone())),
             system_breakdown: None,
             pinned_skills: profile.map(|p| p.skills.clone()).unwrap_or_default(),
-            max_turns: max_turns
-                .or_else(|| profile.and_then(|p| p.max_turns))
-                .unwrap_or(DEFAULT_MAX_TURNS),
+            max_turns: max_turns.or_else(|| profile.and_then(|p| p.max_turns)),
             max_stop_blocks: self
                 .extensions
                 .max_stop_blocks
@@ -1587,7 +1585,7 @@ mod tests {
             untrusted_cfg.system.as_deref(),
             Some("Package reviewer prompt.")
         );
-        assert_eq!(untrusted_cfg.max_turns, 6);
+        assert_eq!(untrusted_cfg.max_turns, Some(6));
         assert_eq!(untrusted_cfg.pinned_skills, vec!["rust".to_owned()]);
         assert_eq!(
             untrusted.subagent.profiles["reviewer"]
@@ -1609,7 +1607,7 @@ mod tests {
             trusted_cfg.system.as_deref(),
             Some("Project reviewer prompt.")
         );
-        assert_eq!(trusted_cfg.max_turns, 4);
+        assert_eq!(trusted_cfg.max_turns, Some(4));
         assert_eq!(trusted_cfg.pinned_skills, vec!["security".to_owned()]);
         assert_eq!(
             trusted.subagent.profiles["reviewer"].description.as_deref(),
@@ -1618,7 +1616,7 @@ mod tests {
 
         let overridden_cfg = trusted.agent_config(Some("CLI system".to_owned()), Some(12));
         assert_eq!(overridden_cfg.system.as_deref(), Some("CLI system"));
-        assert_eq!(overridden_cfg.max_turns, 12);
+        assert_eq!(overridden_cfg.max_turns, Some(12));
 
         let parent_wire = build_wire(trusted.model.provider.clone()).expect("parent wire");
         let resolver =

@@ -830,7 +830,7 @@ mod tests {
         let cb_params = cb.params.expect("cb params");
         assert_eq!(cb_params["profile"], "fast");
         assert_eq!(cb_params["reasoning_effort"], "low");
-        assert_eq!(cb_params["max_tokens"], 256);
+        assert_eq!(cb_params["max_tokens"], 1_024);
 
         send_json(
             &mut host_out,

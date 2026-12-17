@@ -160,7 +160,7 @@ Request:
         "provider": "anthropic",
         "session_id": "session-1",
         "context_window": 1000000,
-        "auto_compact_threshold_pct": 85,
+        "auto_compact_threshold_pct": 80,
         "largest_tool_output": ["bash", 1400]
       }
     },

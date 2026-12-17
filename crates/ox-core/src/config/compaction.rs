@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 /// Default context fill percentage that triggers automatic compaction.
-pub const DEFAULT_AUTO_COMPACT_PCT: u8 = 85;
+pub const DEFAULT_AUTO_COMPACT_PCT: u8 = 80;
+
+/// Default maximum absolute token threshold for automatic compaction (`0` disables the ceiling).
+pub const DEFAULT_THRESHOLD_TOKENS: u64 = 400_000;
 
 /// Default token headroom reserved below a model's context window.
 pub const DEFAULT_RESERVE_TOKENS: u64 = 16_384;
@@ -22,6 +25,10 @@ const fn default_enabled() -> bool {
 
 const fn default_auto_compact_pct() -> u8 {
     DEFAULT_AUTO_COMPACT_PCT
+}
+
+const fn default_threshold_tokens() -> u64 {
+    DEFAULT_THRESHOLD_TOKENS
 }
 
 const fn default_reserve_tokens() -> u64 {
@@ -73,6 +80,9 @@ pub struct CompactionConfig {
         deserialize_with = "deserialize_auto_compact_pct"
     )]
     pub auto_compact_pct: u8,
+    /// Maximum absolute token threshold for automatic compaction (`0` disables the ceiling).
+    #[serde(default = "default_threshold_tokens")]
+    pub threshold_tokens: u64,
     /// Minimum token headroom reserved below the model context window.
     #[serde(default = "default_reserve_tokens")]
     pub reserve_tokens: u64,
@@ -98,6 +108,7 @@ impl Default for CompactionConfig {
         Self {
             enabled: default_enabled(),
             auto_compact_pct: DEFAULT_AUTO_COMPACT_PCT,
+            threshold_tokens: DEFAULT_THRESHOLD_TOKENS,
             reserve_tokens: DEFAULT_RESERVE_TOKENS,
             keep_recent_tokens: DEFAULT_KEEP_RECENT_TOKENS,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
@@ -122,12 +133,18 @@ impl CompactionConfig {
     /// Computes the token threshold at which automatic compaction triggers for `context_window`.
     ///
     /// Returns the smaller of the percentage limit (`context_window * auto_compact_pct / 100`) and
-    /// the reserve limit (`context_window - reserve_tokens`).
+    /// the reserve limit (`context_window - reserve_tokens`), further capped by `threshold_tokens`
+    /// when `threshold_tokens > 0`.
     pub fn effective_threshold(&self, context_window: u64) -> u64 {
         let pct = u64::from(self.auto_compact_pct.min(100));
         let pct_limit = context_window.saturating_mul(pct) / 100;
         let reserve_limit = context_window.saturating_sub(self.reserve_tokens);
-        pct_limit.min(reserve_limit)
+        let threshold = pct_limit.min(reserve_limit);
+        if self.threshold_tokens > 0 {
+            threshold.min(self.threshold_tokens)
+        } else {
+            threshold
+        }
     }
 }
 
@@ -142,7 +159,8 @@ mod tests {
     fn defaults_and_effective_threshold() {
         let cfg = CompactionConfig::default();
         assert!(cfg.enabled);
-        assert_eq!(cfg.auto_compact_pct, 85);
+        assert_eq!(cfg.auto_compact_pct, 80);
+        assert_eq!(cfg.threshold_tokens, 400_000);
         assert_eq!(cfg.reserve_tokens, 16_384);
         assert_eq!(cfg.keep_recent_tokens, 20_000);
         assert_eq!(cfg.max_attempts, 3);
@@ -151,9 +169,17 @@ mod tests {
         assert!(cfg.prompt_file.is_none());
         assert!(cfg.compact_prompt_append.is_none());
 
-        assert_eq!(cfg.effective_threshold(200_000), 170_000);
+        assert_eq!(cfg.effective_threshold(1_000_000), 400_000);
+        assert_eq!(cfg.effective_threshold(200_000), 160_000);
         assert_eq!(cfg.effective_threshold(32_768), 16_384);
         assert_eq!(cfg.effective_threshold(8_000), 0);
+
+        let uncapped = CompactionConfig {
+            threshold_tokens: 0,
+            ..CompactionConfig::default()
+        };
+        assert_eq!(uncapped.effective_threshold(1_000_000), 800_000);
+        assert_eq!(uncapped.effective_threshold(200_000), 160_000);
 
         let clamped = CompactionConfig {
             auto_compact_pct: 150,
@@ -171,6 +197,7 @@ mod tests {
             [compaction]
             enabled = false
             auto_compact_pct = 75
+            threshold_tokens = 250000
             reserve_tokens = 8192
             keep_recent_tokens = 12000
             max_attempts = 5
@@ -182,6 +209,7 @@ mod tests {
         let cfg = Config::from_toml(raw).unwrap();
         assert!(!cfg.compaction.enabled);
         assert_eq!(cfg.compaction.auto_compact_pct, 75);
+        assert_eq!(cfg.compaction.threshold_tokens, 250_000);
         assert_eq!(cfg.compaction.reserve_tokens, 8_192);
         assert_eq!(cfg.compaction.keep_recent_tokens, 12_000);
         assert_eq!(cfg.compaction.max_attempts, 5);

@@ -1045,7 +1045,6 @@ mod tests {
     use std::sync::Arc;
 
     use indoc::{formatdoc, indoc};
-    use ox_core::agent::DEFAULT_MAX_TURNS;
     use ox_core::catalog::ModelCatalog;
     use ox_core::client::{ReasoningEffort, Wire};
     use ox_core::config::{ProviderConfig, ProviderWire};
@@ -1133,7 +1132,7 @@ mod tests {
                 session_store: None,
                 explicit_system: Some("BASE_ACP_PROMPT".to_owned()),
                 cli_reasoning_effort: None,
-                max_turns: Some(DEFAULT_MAX_TURNS),
+                max_turns: None,
                 trust_flag,
             };
 
@@ -1194,7 +1193,7 @@ mod tests {
             session_store: None,
             explicit_system: None,
             cli_reasoning_effort: None,
-            max_turns: Some(DEFAULT_MAX_TURNS),
+            max_turns: None,
             trust_flag: false,
         };
 
@@ -1289,7 +1288,7 @@ mod tests {
             session_store: None,
             explicit_system: None,
             cli_reasoning_effort: None,
-            max_turns: Some(DEFAULT_MAX_TURNS),
+            max_turns: None,
             trust_flag: true,
         };
 
@@ -1359,7 +1358,7 @@ mod tests {
             session_store: Some(Arc::clone(&store)),
             explicit_system: None,
             cli_reasoning_effort: None,
-            max_turns: Some(DEFAULT_MAX_TURNS),
+            max_turns: None,
             trust_flag: false,
         };
 
@@ -1442,7 +1441,7 @@ mod tests {
             session_store: Some(store),
             explicit_system: None,
             cli_reasoning_effort: None,
-            max_turns: Some(DEFAULT_MAX_TURNS),
+            max_turns: None,
             trust_flag: true,
         };
 
@@ -1536,7 +1535,7 @@ mod tests {
             session_store: None,
             explicit_system: None,
             cli_reasoning_effort: None,
-            max_turns: Some(DEFAULT_MAX_TURNS),
+            max_turns: None,
             trust_flag: true,
         };
 
@@ -1772,7 +1771,7 @@ mod tests {
                         ..ProviderArgs::default()
                     },
                     cwd: None,
-                    max_turns: Some(DEFAULT_MAX_TURNS),
+                    max_turns: None,
                     trust: false,
                 },
                 session: ephemeral_session_args(),
@@ -1831,7 +1830,7 @@ mod tests {
                         ..ProviderArgs::default()
                     },
                     cwd: Some(project_dir.path().to_path_buf()),
-                    max_turns: Some(DEFAULT_MAX_TURNS),
+                    max_turns: None,
                     trust: true,
                 },
                 session: ephemeral_session_args(),
@@ -1915,7 +1914,7 @@ mod tests {
                             ..ProviderArgs::default()
                         },
                         cwd: None,
-                        max_turns: Some(DEFAULT_MAX_TURNS),
+                        max_turns: None,
                         trust: false,
                     },
                     session: ephemeral_session_args(),
@@ -1940,7 +1939,7 @@ mod tests {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs::default(),
                     cwd: None,
-                    max_turns: Some(DEFAULT_MAX_TURNS),
+                    max_turns: None,
                     trust: false,
                 },
                 session: ephemeral_session_args(),
@@ -1969,7 +1968,7 @@ mod tests {
                         ..ProviderArgs::default()
                     },
                     cwd: Some(dir.path().to_path_buf()),
-                    max_turns: Some(DEFAULT_MAX_TURNS),
+                    max_turns: None,
                     trust: false,
                 },
                 session: ephemeral_session_args(),
@@ -2028,7 +2027,7 @@ mod tests {
                         ..ProviderArgs::default()
                     },
                     cwd: Some(dir.path().to_path_buf()),
-                    max_turns: Some(DEFAULT_MAX_TURNS),
+                    max_turns: None,
                     trust: false,
                 },
                 session: SessionArgs {
@@ -2207,7 +2206,7 @@ mod tests {
                         ..ProviderArgs::default()
                     },
                     cwd: Some(dir.path().to_path_buf()),
-                    max_turns: Some(DEFAULT_MAX_TURNS),
+                    max_turns: None,
                     trust: false,
                 },
                 session: ephemeral_session_args(),
@@ -2740,7 +2739,7 @@ mod tests {
                     ..ProviderArgs::default()
                 },
                 cwd: Some(dir.path().to_path_buf()),
-                max_turns: Some(DEFAULT_MAX_TURNS),
+                max_turns: None,
                 trust: false,
             },
             session: ephemeral_session_args(),

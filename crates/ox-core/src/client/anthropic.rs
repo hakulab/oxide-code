@@ -23,7 +23,7 @@ pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 pub const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// Default `max_tokens` sent when [`Request::max_output_tokens`] is `None`.
-pub const DEFAULT_MAX_TOKENS: u32 = 8192;
+pub const DEFAULT_MAX_TOKENS: u32 = 16_384;
 
 /// Streaming client for the native Anthropic Messages API.
 #[derive(Debug, Clone)]

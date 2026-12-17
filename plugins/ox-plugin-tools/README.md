@@ -20,7 +20,7 @@ nix build '.#ox-plugin-tools'
 | `grep`        | `pattern`     | `true`      | `false`    | Searches text files line-by-line by Rust regex or `literal` string with `glob`, `case_insensitive`, `context`, `files_only`, `include_hidden`, per-file caps, and binary skipping               |
 | `bash`        | `command`     | `false`     | `false`    | Runs `sh -c` in an isolated Unix process group with `timeout_secs` (default `120` foreground, unbounded background), 64 KiB output caps, spill log files, and optional `run_in_background`      |
 | `bash_output` | `task_id`     | `true`      | `true`     | Reads buffered 64 KiB tail output, status, elapsed time, and `output_path` for a background bash task with optional `tail_lines` and `wait_secs`                                                |
-| `bash_stop`   | `task_id`     | `false`     | `true`     | Stops a running background bash task and terminates its process group (`SIGTERM`, 200 ms grace period, then `SIGKILL`)                                                                          |
+| `bash_stop`   | `task_id`     | `false`     | `true`     | Stops a running background bash task and terminates its process group (`SIGTERM`, 500 ms grace period, then `SIGKILL`)                                                                          |
 
 Shared behavior across these tools:
 
@@ -48,7 +48,7 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 - **`tool/call`**: Dispatches each call concurrently on its own task while serializing JSON-RPC response and notification frames through a dedicated writer task, so fast filesystem and search calls complete without blocking behind a long-running `bash` command.
 - **`task/*` notifications**: Background `bash` tasks (`run_in_background: true`, capped at 16 concurrent tasks with pre-created 10 MiB log files and 64 KiB per-stream tail ring buffers) emit `task/started`, throttled `task/output` (100 ms / 4 KiB), and `task/finished` notifications.
 - **`task/cancel`**: Cancels a running background task by `task_id`, terminates its process group, emits `task/finished` with `state: "cancelled"`, and replies `{ "cancelled": true }` (or `{ "cancelled": false }` if unknown or already finished).
-- **`$/cancelRequest`**: Cancels the matching in-flight request token, terminates any running `bash` process group (`SIGTERM`, 200 ms grace period, then `SIGKILL` escalation), and replies with JSON-RPC error `-32800` (`request cancelled`) while keeping the server healthy for subsequent calls.
+- **`$/cancelRequest`**: Cancels the matching in-flight request token, terminates any running `bash` process group (`SIGTERM`, 500 ms grace period, then `SIGKILL` escalation), and replies with JSON-RPC error `-32800` (`request cancelled`) while keeping the server healthy for subsequent calls.
 - **`shutdown`**: Cancels and drains all remaining in-flight RPCs and live background bash tasks, replies `{}`, and exits cleanly (stdin EOF also cancels and drains in-flight and background tasks before exit).
 
 [Official Plugins]: ../../docs/reference/plugins/index.md

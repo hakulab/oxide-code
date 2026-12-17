@@ -16,7 +16,7 @@ use crate::plugin::PluginConfig;
 
 pub use compaction::{
     CompactionConfig, DEFAULT_AUTO_COMPACT_PCT, DEFAULT_KEEP_RECENT_TOKENS, DEFAULT_MAX_ATTEMPTS,
-    DEFAULT_RESERVE_TOKENS,
+    DEFAULT_RESERVE_TOKENS, DEFAULT_THRESHOLD_TOKENS,
 };
 pub use loader::{LoadedConfig, PackageManifest, PackageRoot};
 pub use profile::{

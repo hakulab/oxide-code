@@ -53,7 +53,7 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
         name: "compaction",
         binary: "ox-plugin-compaction",
         policy: AutoEnablePolicy::Always,
-        default_timeout_ms: None,
+        default_timeout_ms: Some(0),
     },
     OfficialPluginSpec {
         name: "memory",
@@ -83,7 +83,7 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
         name: "mcp",
         binary: "ox-plugin-mcp",
         policy: AutoEnablePolicy::WhenConfigured(&["mcp.toml", "mcp.json"]),
-        default_timeout_ms: None,
+        default_timeout_ms: Some(0),
     },
 ];
 
@@ -502,7 +502,7 @@ pub(crate) async fn shutdown_plugins(clients: &[Arc<PluginClient>]) {
 pub(crate) struct SubagentWiring<'a> {
     pub(crate) wire: &'a Arc<dyn Wire>,
     pub(crate) wire_model: &'a str,
-    pub(crate) max_turns: usize,
+    pub(crate) max_turns: Option<usize>,
     pub(crate) max_stop_blocks: usize,
     pub(crate) trusted: Option<bool>,
     pub(crate) hooks: &'a HookRunner,
@@ -651,7 +651,7 @@ mod tests {
     use async_trait::async_trait;
     use futures_util::stream;
     use indoc::indoc;
-    use ox_core::agent::{DEFAULT_MAX_STOP_BLOCKS, DEFAULT_MAX_TURNS};
+    use ox_core::agent::DEFAULT_MAX_STOP_BLOCKS;
     use ox_core::client::{ClientError, EventStream, Request, Wire};
     use ox_core::hooks::HookRunner;
     use ox_core::plugin::{HostCallback, PluginConfig, PluginManifest};
@@ -720,6 +720,7 @@ mod tests {
             vec![mcp_bin.to_string_lossy().into_owned()]
         );
         assert_eq!(resolved[1].enabled, None);
+        assert_eq!(resolved[1].timeout_ms, Some(0));
         assert_eq!(
             resolved[1].config,
             json!({
@@ -795,6 +796,7 @@ mod tests {
             resolved[0].command,
             vec![sibling_compaction.to_string_lossy().into_owned()]
         );
+        assert_eq!(resolved[0].timeout_ms, Some(0));
         assert_eq!(resolved[1].name, "stats");
         assert_eq!(
             resolved[1].command,
@@ -1355,7 +1357,7 @@ mod tests {
                 SubagentWiring {
                     wire: &wire,
                     wire_model: TEST_MODEL,
-                    max_turns: DEFAULT_MAX_TURNS,
+                    max_turns: None,
                     max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
                     trusted: None,
                     hooks: &hooks,
@@ -1429,7 +1431,7 @@ mod tests {
                 SubagentWiring {
                     wire: &wire,
                     wire_model: TEST_MODEL,
-                    max_turns: DEFAULT_MAX_TURNS,
+                    max_turns: None,
                     max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
                     trusted: None,
                     hooks: &hooks,

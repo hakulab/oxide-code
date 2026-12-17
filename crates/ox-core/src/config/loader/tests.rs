@@ -881,6 +881,7 @@ fn load_layered_config_merges_attachments_and_compaction_tables() {
             [compaction]
             enabled = true
             auto_compact_pct = 85
+            threshold_tokens = 500000
             reserve_tokens = 4096
         "#},
     )
@@ -900,6 +901,7 @@ fn load_layered_config_merges_attachments_and_compaction_tables() {
             [compaction]
             enabled = false
             auto_compact_pct = 75
+            threshold_tokens = 0
             reserve_tokens = 8192
             keep_recent_tokens = 12000
             max_attempts = 5
@@ -935,11 +937,55 @@ fn load_layered_config_merges_attachments_and_compaction_tables() {
 
     assert!(!loaded.config.compaction.enabled);
     assert_eq!(loaded.config.compaction.auto_compact_pct, 75);
+    assert_eq!(loaded.config.compaction.threshold_tokens, 0);
+    assert_eq!(
+        loaded.config.compaction.effective_threshold(1_000_000),
+        750_000
+    );
     assert_eq!(loaded.config.compaction.reserve_tokens, 8_192);
     assert_eq!(loaded.config.compaction.keep_recent_tokens, 12_000);
     assert_eq!(loaded.config.compaction.max_attempts, 5);
     assert_eq!(
         loaded.config.compaction.compact_prompt_append.as_deref(),
         Some("Preserve exact error traces.")
+    );
+}
+
+#[test]
+fn default_compaction_threshold_caps_large_windows_and_respects_zero_disable() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("config.toml"), "").unwrap();
+
+    let loaded = Config::load_from_dir(root).unwrap();
+    assert_eq!(loaded.config.compaction.auto_compact_pct, 80);
+    assert_eq!(loaded.config.compaction.threshold_tokens, 400_000);
+    assert_eq!(
+        loaded.config.compaction.effective_threshold(1_000_000),
+        400_000
+    );
+    assert_eq!(
+        loaded.config.compaction.effective_threshold(200_000),
+        160_000
+    );
+
+    fs::create_dir_all(root.join("config.d")).unwrap();
+    fs::write(
+        root.join("config.d/10-uncapped.toml"),
+        indoc! {"
+            [compaction]
+            threshold_tokens = 0
+        "},
+    )
+    .unwrap();
+    let uncapped = Config::load_from_dir(root).unwrap();
+    assert_eq!(uncapped.config.compaction.threshold_tokens, 0);
+    assert_eq!(
+        uncapped.config.compaction.effective_threshold(1_000_000),
+        800_000
+    );
+    assert_eq!(
+        uncapped.config.compaction.effective_threshold(200_000),
+        160_000
     );
 }

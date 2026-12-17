@@ -628,7 +628,7 @@ async fn stop_hook_respects_max_stop_blocks_and_max_turns() {
             .collect();
         let wire = Arc::new(ScriptedWire::from_turns(turns_script));
         let mut config = AgentConfig::new(crate::test_support::TEST_MODEL);
-        config.max_turns = max_turns;
+        config.max_turns = Some(max_turns);
         config.max_stop_blocks = max_stop_blocks;
 
         let agent = Agent::new(

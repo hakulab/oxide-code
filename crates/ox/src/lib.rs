@@ -158,7 +158,7 @@ pub(crate) struct WorkspaceArgs {
     /// Working directory for tools and workspace resources (defaults to current directory).
     #[arg(short = 'C', long)]
     pub(crate) cwd: Option<PathBuf>,
-    /// Maximum number of model turns per prompt.
+    /// Maximum number of model turns per prompt (unlimited by default).
     #[arg(long, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
     pub(crate) max_turns: Option<usize>,
     /// Trust the working directory (enables project-local AGENTS.md, skills, profiles, MCP
