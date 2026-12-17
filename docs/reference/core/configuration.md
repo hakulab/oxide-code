@@ -62,7 +62,7 @@ Merge behavior depends on value kind:
 
 - **Named maps** (`providers`, `models`, `profiles`): replace whole entries by key.
 - **Lists** (`hooks`, `plugins`): append in order (`package_roots` appends unique entries).
-- **Nested tables** (`[tui]`, `[statusline]`, `[compaction]`, `[attachments]`, `[keybindings]`): merge recursively by key.
+- **Nested tables** (`[mcp]`, `[guard]`, `[tui]`, `[statusline]`, `[compaction]`, `[attachments]`, `[keybindings]`): merge recursively by key.
 - **Scalars** (`default_model`, `max_stop_blocks`, `theme`): take the highest-precedence non-empty value.
 
 ## Package Roots
@@ -72,7 +72,7 @@ Merge behavior depends on value kind:
 Package roots follow these rules:
 
 - **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
-- **Reusable definitions**: Package roots supply named providers, models, profiles, hooks, plugins, and converters, along with overridable `[compaction]`, `[tui]`, `[statusline]`, and `[keybindings]` defaults, without taking over user-global preferences or security boundaries.
+- **Reusable definitions**: Package roots supply named providers, models, profiles, hooks, plugins, and converters, along with overridable `[mcp]`, `[guard]`, `[compaction]`, `[tui]`, `[statusline]`, and `[keybindings]` defaults, without taking over user-global preferences or security boundaries.
 - **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across `package_roots` and the user configuration root, deduplicated by canonical path (see [Skills] and [System Prompt] for precedence order).
 - **Disallowed keys**: Package roots cannot set user-scoped or chaining keys: `default_model`, `max_stop_blocks`, `theme`, `attachments.policy`, `attachments.max_bytes`, or `package_roots` (setting any of these returns a configuration error).
 
@@ -264,7 +264,27 @@ Each `[[hooks]]` entry defines an out-of-process command hook that runs on an ag
 
 ### `[[plugins]]`
 
-Each `[[plugins]]` entry defines or overrides a stdio JSON-RPC 2.0 plugin process, folding entries with the same `name` in precedence order. See [Plugin Protocol] for the full field schema, [Official Plugins] for auto-enable rules and overrides, and [MCP Plugin] for MCP server configuration.
+Each `[[plugins]]` entry defines or overrides a stdio JSON-RPC 2.0 plugin process, folding entries with the same `name` in precedence order. See [Plugin Protocol] for the full field schema, [Official Plugins] for auto-enable rules and overrides, [MCP Plugin] for MCP server configuration, and [Guard Plugin] for guard rule configuration.
+
+### `[mcp]` and `[guard]`
+
+Top-level `[mcp]` and `[guard]` tables configure the official `ox-plugin-mcp` and `ox-plugin-guard` plugins directly inside `config.toml` (and layer across `package_roots`, `config.toml`, and `config.d/*.toml`). Each non-empty table auto-enables its plugin, accepts an optional boolean `enabled` key to opt in or out, and lets any explicit `[[plugins]]` entry for the same name override it:
+
+```toml
+[mcp]
+timeout_ms = 60000
+startup_timeout_ms = 15000
+
+[mcp.servers.docs]
+url = "https://mcp.example.com/rpc"
+
+[guard.file_edits]
+enabled = true
+
+[guard.auto_classifier]
+enabled = true
+profile = "fast"
+```
 
 ## TUI
 
@@ -283,6 +303,7 @@ Optional table mapping kebab-case TUI action names to one or more key chord or k
 [Command Hooks]: ../extensions/hooks.md#configuration
 [Compaction]: compaction.md
 [Customizing Keybindings]: ../tui/keybindings.md#customizing-keybindings
+[Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [Logging]: cli.md#logging
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: models.md

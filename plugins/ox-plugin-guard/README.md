@@ -32,6 +32,7 @@ Both `prompt` and `agent` rules expect a JSON verdict object returned as raw JSO
 `ox` auto-enables `ox-plugin-guard` under `name = "guard"` with `timeout_ms = 0` when the binary is installed and any of the following applies:
 
 - A `guard.toml` file exists in `$XDG_CONFIG_HOME/ox/guard.toml` or a trusted `<workdir>/.ox/guard.toml`. When both exist in a trusted workspace, `ox` passes both `--config` flags in order so `<workdir>/.ox/guard.toml` layers onto `$XDG_CONFIG_HOME/ox/guard.toml`.
+- A top-level `[guard]` table is present in `config.toml` (set `enabled = false` inside `[guard]` to opt out).
 - Inline `[[plugins]]` configuration sets `config` or `enabled = true` for `name = "guard"`.
 
 To point to one or more custom config paths (layered in order):
@@ -44,6 +45,23 @@ command = [
   "--config", "/path/to/global-guard.toml",
   "--config", "/path/to/project-guard.toml",
 ]
+```
+
+For single-file setups, configure guard rules and presets directly under `[guard]` in `config.toml` (explicit `[[plugins]]` entries for `name = "guard"` take precedence when both are present):
+
+```toml
+[guard.file_edits]
+enabled = true
+
+[guard.auto_classifier]
+enabled = true
+profile = "fast"
+
+[[guard.rules]]
+name = "guard-bash"
+event = "PreToolUse"
+matchers = ["bash"]
+prompt = "Reject destructive shell commands: {{tool_input}}"
 ```
 
 Inline `[[plugins]].config.rules` entries follow the same schema as `guard.toml` and are merged after `--config` during `initialize`:
@@ -63,7 +81,7 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 
 ## Configuration File
 
-Declare rules in `guard.toml` as `[[rules]]` entries (or inline under `[[plugins]].config.rules`).
+Declare rules in `guard.toml` as `[[rules]]` entries, in `config.toml` as `[[guard.rules]]`, or inline under `[[plugins]].config.rules`.
 
 ### Rule Schema
 
@@ -88,7 +106,7 @@ Declare rules in `guard.toml` as `[[rules]]` entries (or inline under `[[plugins
 
 ### Workspace File-Edit Policy (`[file_edits]`)
 
-Enable `[file_edits]` in `guard.toml` (or inline under `[[plugins]].config.file_edits`) to evaluate `PermissionRequest` hooks for `edit` and `write` deterministically with zero LLM latency:
+Enable `[file_edits]` in `guard.toml`, `[guard.file_edits]` in `config.toml`, or inline under `[[plugins]].config.file_edits` to evaluate `PermissionRequest` hooks for `edit` and `write` deterministically with zero LLM latency:
 
 ```toml
 [file_edits]
@@ -110,7 +128,7 @@ When layering trusted `<workdir>/.ox/guard.toml` onto global `$XDG_CONFIG_HOME/o
 
 ### Auto-Mode Classifier Preset (`[auto_classifier]`)
 
-Enable the built-in `[auto_classifier]` preset in `guard.toml` (or inline under `[[plugins]].config.auto_classifier`) to unlock `SessionMode::Auto` with a fast small-model classifier:
+Enable the built-in `[auto_classifier]` preset in `guard.toml`, `[guard.auto_classifier]` in `config.toml`, or inline under `[[plugins]].config.auto_classifier` to unlock `SessionMode::Auto` with a fast small-model classifier:
 
 ```toml
 [auto_classifier]

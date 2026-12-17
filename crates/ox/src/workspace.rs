@@ -34,7 +34,8 @@ use self::plugins::{
 };
 pub(crate) use self::plugins::{
     SubagentWiring, build_tool_registry, collect_plugin_prompt_sections, fold_configured_plugins,
-    resolve_effective_plugins, resolve_official_plugin_binary, shutdown_plugins,
+    merge_inline_plugin_tables, resolve_effective_plugins, resolve_official_plugin_binary,
+    shutdown_plugins,
 };
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
 pub(crate) use self::prompt::{collect_skill_roots, discover_skills};

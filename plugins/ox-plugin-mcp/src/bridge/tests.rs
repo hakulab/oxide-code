@@ -77,6 +77,7 @@ async fn initialize_defers_tools_and_builds_prompt_section_for_deferred_servers(
     let bridge = TestBridge::new(McpConfig {
         defer_tools: true,
         servers: mixed_servers,
+        ..McpConfig::default()
     });
     let (resp, _) = bridge
         .handle_request(RpcRequest::new(1, "initialize", json!({})))
@@ -136,6 +137,7 @@ async fn initialize_omits_prompt_section_when_all_servers_are_eager() {
     let eager_bridge = TestBridge::new(McpConfig {
         defer_tools: false,
         servers: eager_servers,
+        ..McpConfig::default()
     });
     let (resp, _) = eager_bridge
         .handle_request(RpcRequest::new(1, "initialize", json!({})))
@@ -191,6 +193,7 @@ async fn initialize_merges_inline_params_config_servers() {
     let bridge = TestBridge::new(McpConfig {
         defer_tools: false,
         servers: base_servers,
+        ..McpConfig::default()
     });
 
     let (resp, _) = bridge
@@ -223,6 +226,47 @@ async fn initialize_merges_inline_params_config_servers() {
         vec!["file_srv__from_file", "inline_srv__from_inline"]
     );
     assert!(manifest.tools.iter().all(|tool| !tool.deferred));
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_merges_inline_timeout_defaults_and_applies_them_to_servers() {
+    let bridge = TestBridge::new(McpConfig::default());
+    let (resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            1,
+            "initialize",
+            json!({
+                "protocol_version": 1,
+                "config": {
+                    "timeout_ms": 60_000,
+                    "startup_timeout_ms": 150,
+                    "servers": {
+                        "slow_srv": {
+                            "command": ["sh", "-c", "sleep 5"]
+                        }
+                    }
+                }
+            }),
+        ))
+        .await;
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+
+    let guard = bridge.lock().await;
+    assert_eq!(guard.config.timeout_ms, Some(60_000));
+    assert_eq!(guard.config.startup_timeout_ms, Some(150));
+    drop(guard);
+
+    assert_eq!(manifest.services.len(), 1);
+    assert_eq!(manifest.services[0].name, "slow_srv");
+    assert_eq!(manifest.services[0].state, PluginServiceState::Failed);
+    let err = manifest.services[0].error.as_deref();
+    assert!(
+        err.is_some_and(|msg| msg.contains("timed out after 150ms")),
+        "expected merged 150ms startup timeout error, got {err:?}"
+    );
     bridge.shutdown().await;
 }
 
@@ -759,6 +803,7 @@ async fn service_restart_reconnects_single_server_without_disturbing_siblings() 
     let bridge = TestBridge::new(McpConfig {
         defer_tools: false,
         servers,
+        ..McpConfig::default()
     });
 
     let (init_resp, _) = bridge
@@ -1002,6 +1047,7 @@ async fn refresh_commands_retains_prior_commands_when_server_list_prompts_fails(
     let bridge = TestBridge::new(McpConfig {
         defer_tools: false,
         servers,
+        ..McpConfig::default()
     });
 
     let (init_resp, _) = bridge
@@ -1109,6 +1155,7 @@ async fn initialize_supports_prompts_only_and_minimal_capability_servers() {
     let bridge = TestBridge::new(McpConfig {
         defer_tools: false,
         servers,
+        ..McpConfig::default()
     });
 
     let (init_resp, _) = bridge
@@ -1178,6 +1225,7 @@ async fn service_restart_validates_name_before_lazy_init_and_avoids_double_conne
     let bridge = TestBridge::new(McpConfig {
         defer_tools: false,
         servers,
+        ..McpConfig::default()
     });
 
     let (unknown_resp, _) = bridge
