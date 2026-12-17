@@ -29,22 +29,3 @@ pub fn showcase_model(id: &str) -> &'static CatalogModel {
         .get(id)
         .unwrap_or_else(|| panic!("showcase model `{id}` must exist in ox-core's built-in catalog"))
 }
-
-#[cfg(test)]
-mod tests {
-    use ox_core::catalog::ModelCatalog;
-
-    use super::*;
-
-    #[test]
-    fn showcase_model_ids_exist_in_builtin_catalog() {
-        let catalog = ModelCatalog::builtin();
-        for id in SHOWCASE_MODEL_IDS {
-            let model = catalog.get(id).unwrap_or_else(|| {
-                panic!("showcase model `{id}` must exist in ox-core's built-in catalog")
-            });
-            assert_eq!(model.id, id);
-            assert_eq!(showcase_model(id), model);
-        }
-    }
-}

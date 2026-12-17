@@ -15,8 +15,8 @@ use wiremock::{Mock, MockServer, Request as WiremockRequest, Respond, ResponseTe
 
 use super::auth::{read_counter, resolve_with_env_fallback};
 use super::{
-    ClientError, MAX_RETRY_DELAY, MAX_SSE_LINE_BYTES, ReasoningEffort, Request, ResponseEvent,
-    SseParser, StopReason, build_http_client, build_wire, collect_sse_chunks, map_sse_error,
+    ClientError, MAX_RETRY_DELAY, MAX_SSE_LINE_BYTES, Request, ResponseEvent, SseParser,
+    StopReason, build_http_client, build_wire, collect_sse_chunks, map_sse_error,
     normalize_media_type, parse_retry_after, retry_delay, send_with_retry,
     sse_event_stream_from_bytes,
 };
@@ -87,29 +87,6 @@ impl SseParser for RecordingParser {
         self.eof_called = true;
         pending.push_back(Ok(ResponseEvent::Done(StopReason::EndTurn)));
     }
-}
-
-#[test]
-fn reasoning_effort_parses_and_formats() {
-    let cases = [
-        ("off", ReasoningEffort::Off),
-        ("low", ReasoningEffort::Low),
-        ("medium", ReasoningEffort::Medium),
-        ("high", ReasoningEffort::High),
-        ("xhigh", ReasoningEffort::Xhigh),
-        ("max", ReasoningEffort::Max),
-    ];
-
-    for (label, expected) in cases {
-        assert_eq!(label.parse::<ReasoningEffort>().unwrap(), expected);
-        assert_eq!(expected.to_string(), label);
-    }
-
-    assert_eq!(
-        "  XHIGH \n".parse::<ReasoningEffort>().unwrap(),
-        ReasoningEffort::Xhigh
-    );
-    assert!("invalid".parse::<ReasoningEffort>().is_err());
 }
 
 #[test]

@@ -505,6 +505,27 @@ mod tests {
         let cleaned_trailing = sanitize_model_summary(trailing_metadata);
 
         assert_eq!(cleaned_trailing, "## Goal\nShip compaction.");
+
+        let surrounding_prose = indoc! {"
+            Here is the updated summary:
+            <compaction-summary>
+            ## Goal
+            Ship it.
+
+            <modified-files>
+            src/echoed.rs
+            </modified-files>
+            </compaction-summary>
+            Let me know if you need anything else."
+        };
+
+        let sanitized_prose = sanitize_model_summary(surrounding_prose);
+        assert!(!sanitized_prose.contains(super::SUMMARY_OPEN_TAG));
+        assert!(!sanitized_prose.contains(super::SUMMARY_CLOSE_TAG));
+        assert!(!sanitized_prose.contains("src/echoed.rs"));
+        assert!(sanitized_prose.contains("## Goal\nShip it."));
+        assert!(sanitized_prose.contains("Here is the updated summary:"));
+        assert!(sanitized_prose.contains("Let me know if you need anything else."));
     }
 
     #[test]
@@ -643,29 +664,5 @@ mod tests {
                 </read-files>"
             }
         );
-    }
-
-    #[test]
-    fn sanitize_model_summary_strips_summary_tags_with_surrounding_prose() {
-        let raw = indoc! {"
-            Here is the updated summary:
-            <compaction-summary>
-            ## Goal
-            Ship it.
-
-            <modified-files>
-            src/echoed.rs
-            </modified-files>
-            </compaction-summary>
-            Let me know if you need anything else."
-        };
-
-        let sanitized = sanitize_model_summary(raw);
-        assert!(!sanitized.contains(super::SUMMARY_OPEN_TAG));
-        assert!(!sanitized.contains(super::SUMMARY_CLOSE_TAG));
-        assert!(!sanitized.contains("src/echoed.rs"));
-        assert!(sanitized.contains("## Goal\nShip it."));
-        assert!(sanitized.contains("Here is the updated summary:"));
-        assert!(sanitized.contains("Let me know if you need anything else."));
     }
 }

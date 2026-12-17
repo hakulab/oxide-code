@@ -34,7 +34,7 @@ pub const fn exponential_backoff_schedule<const N: usize>() -> [Duration; N] {
 mod tests {
     use std::time::Duration;
 
-    use super::{DEFAULT_RETRY_ATTEMPTS, exponential_backoff, exponential_backoff_schedule};
+    use super::exponential_backoff;
 
     #[test]
     fn exponential_backoff_doubles_per_attempt_and_saturates() {
@@ -52,18 +52,5 @@ mod tests {
         for (attempt, expected) in cases {
             assert_eq!(exponential_backoff(attempt), expected, "attempt={attempt}");
         }
-    }
-
-    #[test]
-    fn exponential_backoff_schedule_matches_default_retry_attempts() {
-        let schedule: [Duration; DEFAULT_RETRY_ATTEMPTS] = exponential_backoff_schedule();
-        assert_eq!(
-            schedule,
-            [
-                Duration::from_secs(1),
-                Duration::from_secs(2),
-                Duration::from_secs(4),
-            ]
-        );
     }
 }

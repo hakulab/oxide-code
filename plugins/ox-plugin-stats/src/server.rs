@@ -508,7 +508,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn serve_command_invoke_day_filters_to_recent_usage_and_includes_view() {
+    async fn serve_command_invoke_renders_day_all_and_plain_outputs() {
         let (_dir, db_path) = seed_state_store();
         let mut client = StatsTestClient::spawn();
 
@@ -530,21 +530,10 @@ mod tests {
         assert!(!day_out.content.contains("test-model-alt"));
         assert!(day_out.content.contains("$0.0125"));
 
-        let view = day_out.view.expect("non-plain stats should include view");
-        assert_eq!(view["title"], "Stats");
-        assert_eq!(view["active_filter"], "24h");
-        assert_eq!(view["tabs"].as_array().map(Vec::len), Some(4));
-
-        client.shutdown(3).await;
-    }
-
-    #[tokio::test]
-    async fn serve_command_invoke_all_aggregates_models_tools_and_session_context() {
-        let (_dir, db_path) = seed_state_store();
-        let mut client = StatsTestClient::spawn();
-
-        let init_resp = client.initialize(&db_path).await;
-        assert!(init_resp.error.is_none());
+        let day_view = day_out.view.expect("non-plain stats should include view");
+        assert_eq!(day_view["title"], "Stats");
+        assert_eq!(day_view["active_filter"], "24h");
+        assert_eq!(day_view["tabs"].as_array().map(Vec::len), Some(4));
 
         let snapshot = SessionContextSnapshot {
             model: "test-model".to_owned(),
@@ -572,7 +561,7 @@ mod tests {
 
         let all_resp = client
             .rpc(
-                2,
+                3,
                 "command/invoke",
                 json!({
                     "name": "stats",
@@ -588,9 +577,9 @@ mod tests {
         assert!(all_out.content.contains("test-model-alt"));
         assert!(all_out.content.contains("$0.0625"));
 
-        let view = all_out.view.expect("view should be populated");
-        assert_eq!(view["active_filter"], "all");
-        let tabs = view["tabs"].as_array().expect("tabs array");
+        let all_view = all_out.view.expect("view should be populated");
+        assert_eq!(all_view["active_filter"], "all");
+        let tabs = all_view["tabs"].as_array().expect("tabs array");
         assert_eq!(tabs.len(), 4);
         assert!(
             tabs[2]["lines"]
@@ -603,20 +592,9 @@ mod tests {
                 .is_some_and(|lines| !lines.is_empty())
         );
 
-        client.shutdown(3).await;
-    }
-
-    #[tokio::test]
-    async fn serve_command_invoke_plain_omits_view_and_preserves_markdown() {
-        let (_dir, db_path) = seed_state_store();
-        let mut client = StatsTestClient::spawn();
-
-        let init_resp = client.initialize(&db_path).await;
-        assert!(init_resp.error.is_none());
-
         let plain_resp = client
             .rpc(
-                2,
+                4,
                 "command/invoke",
                 json!({ "name": "stats", "args": "7d --plain", "context": {} }),
             )
@@ -629,7 +607,7 @@ mod tests {
         assert!(plain_out.content.contains("Last 7 Days"));
         assert!(plain_out.content.contains("test-model"));
 
-        client.shutdown(3).await;
+        client.shutdown(5).await;
     }
 
     #[tokio::test]

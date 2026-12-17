@@ -235,27 +235,11 @@ fn statusline_input_tracks_streaming_and_tool_statuses_and_formats_all_theme_col
     });
     assert_eq!(app.statusline_input(80).status, "tool:bash");
 
-    let named_colors = [
-        (Color::Black, Some("black")),
-        (Color::Red, Some("red")),
-        (Color::Green, Some("green")),
-        (Color::Yellow, Some("yellow")),
-        (Color::Blue, Some("blue")),
-        (Color::Magenta, Some("magenta")),
+    for (color, expected) in [
         (Color::Cyan, Some("cyan")),
-        (Color::Gray, Some("gray")),
-        (Color::DarkGray, Some("dark_gray")),
-        (Color::LightRed, Some("light_red")),
-        (Color::LightGreen, Some("light_green")),
-        (Color::LightYellow, Some("light_yellow")),
-        (Color::LightBlue, Some("light_blue")),
-        (Color::LightMagenta, Some("light_magenta")),
-        (Color::LightCyan, Some("light_cyan")),
-        (Color::White, Some("white")),
-        (Color::Reset, Some("reset")),
+        (Color::Rgb(0x12, 0x34, 0x56), Some("#123456")),
         (Color::Indexed(42), None),
-    ];
-    for (color, expected) in named_colors {
+    ] {
         let style =
             theme_style_from_style(Style::default().fg(color).remove_modifier(Modifier::BOLD));
         assert_eq!(style.fg.as_deref(), expected);

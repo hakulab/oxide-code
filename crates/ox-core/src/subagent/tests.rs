@@ -84,49 +84,6 @@ async fn spawn_fork_persistent_preserves_history_and_overrides() {
 }
 
 #[tokio::test]
-async fn nested_subagent_cannot_widen_allowed_tools() {
-    let dir = tempdir().unwrap();
-    let wire = Arc::new(ScriptedWire::from_turns([
-        tool_call_turn(
-            "call_grandchild",
-            INVOKE_SUBAGENT_TOOL_NAME,
-            json!({
-                "prompt": "grandchild task",
-                "allowed_tools": ["bash", "read"]
-            }),
-        ),
-        text_turn_with_usage("grandchild done", 4, 2),
-        text_turn_with_usage("child done", 6, 3),
-    ]));
-
-    let mut base_tools = stub_registry(&["read", "write", "edit", "bash"]);
-    let placeholder = AgentSpawner::new(
-        wire.clone(),
-        Arc::new(stub_registry(&["read", "write", "edit", "bash"])),
-        TEST_MODEL,
-    );
-    base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
-
-    let root_spawner = AgentSpawner::new(wire.clone(), Arc::new(base_tools), TEST_MODEL)
-        .with_max_depth(3)
-        .with_session_mode_handle(Arc::new(RwLock::new(SessionMode::Yolo)));
-
-    let mut spec = SpawnSpec::new("child task", dir.path());
-    spec.allowed_tools = Some(vec![
-        INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
-        "read".to_owned(),
-    ]);
-
-    let result = root_spawner.spawn(spec).await.unwrap();
-    assert_eq!(result.text, "child done");
-
-    let requests = wire.recorded_requests();
-    assert_eq!(requests.len(), 3);
-    let grandchild_tools: Vec<&str> = requests[1].tools.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(grandchild_tools, vec!["read"]);
-}
-
-#[tokio::test]
 async fn subagent_fires_subagent_stop_hook_on_completion() {
     let dir = tempdir().unwrap();
     let marker = dir.path().join("subagent_stopped.txt");

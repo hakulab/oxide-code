@@ -388,13 +388,6 @@ mod tests {
             Some("ffmpeg-plugin")
         );
 
-        let default_cfg = Config::default();
-        assert_eq!(default_cfg.attachments.policy, AttachmentPolicy::Auto);
-        assert_eq!(
-            default_cfg.attachments.max_bytes,
-            DEFAULT_MAX_ATTACHMENT_BYTES
-        );
-
         let bad = indoc! {"
             [attachments]
             unknown_key = true

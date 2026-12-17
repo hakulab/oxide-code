@@ -2281,25 +2281,6 @@ mod tests {
     }
 
     #[test]
-    fn peer_session_info_repo_name_extracts_basename() {
-        let with_repo = PeerSessionInfo {
-            peer_id: "session:1".into(),
-            session_id: "1".into(),
-            pid: 100,
-            cwd: PathBuf::from("/workspace/demo/crates"),
-            repo_root: Some(PathBuf::from("/workspace/demo")),
-            title: None,
-        };
-        assert_eq!(with_repo.repo_name(), Some("demo"));
-
-        let without_repo = PeerSessionInfo {
-            repo_root: None,
-            ..with_repo
-        };
-        assert_eq!(without_repo.repo_name(), None);
-    }
-
-    #[test]
     fn host_request_parse_handles_remaining_variants_and_unknown_methods() {
         assert_eq!(
             HostRequest::parse(

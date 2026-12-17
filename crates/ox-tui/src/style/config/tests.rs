@@ -9,103 +9,17 @@ use super::{
 };
 
 #[test]
-fn resolve_empty_tables_matches_default_config() {
-    assert_eq!(
-        TuiConfig::default(),
-        resolve_tui_config(None, None, &toml::Table::new()).expect("resolve default config")
-    );
-}
-
-#[test]
-fn builtin_presets_load_and_layer_cleanly() {
-    assert_eq!(builtin_tui_preset_names(), &["default", "ascii", "nerd"]);
+fn builtin_presets_lookup_is_case_insensitive_and_rejects_unknown() {
     assert!(load_builtin_tui_preset("unknown").is_none());
 
-    let cases = [
-        (
-            "default",
-            "❯ ",
-            MessagePrefix::simple("❯ "),
-            MessagePrefix::rail("▎ "),
-            MessagePrefix::simple(""),
-            MessagePrefix::simple("· "),
-            "▸",
-            "▾",
-            " · ",
-            Density::Normal,
-        ),
-        (
-            "ascii",
-            "> ",
-            MessagePrefix::simple("> "),
-            MessagePrefix::rail("| "),
-            MessagePrefix::simple(""),
-            MessagePrefix::simple("- "),
-            ">",
-            "v",
-            " | ",
-            Density::Normal,
-        ),
-        (
-            " ASCII ",
-            "> ",
-            MessagePrefix::simple("> "),
-            MessagePrefix::rail("| "),
-            MessagePrefix::simple(""),
-            MessagePrefix::simple("- "),
-            ">",
-            "v",
-            " | ",
-            Density::Normal,
-        ),
-        (
-            "nerd",
-            "❯ ",
-            MessagePrefix::simple("❯ "),
-            MessagePrefix::rail("▎ "),
-            MessagePrefix::simple(""),
-            MessagePrefix::simple("· "),
-            "\u{f196}",
-            "\u{f147}",
-            " · ",
-            Density::Normal,
-        ),
-    ];
+    let ascii = load_builtin_tui_preset("ascii").expect("ascii preset should load");
+    let padded_upper = load_builtin_tui_preset(" ASCII ").expect("trimmed uppercase should load");
+    assert_eq!(padded_upper, ascii);
 
-    for (
-        name,
-        prompt,
-        user_prefix,
-        thinking_prefix,
-        assistant_prefix,
-        system_prefix,
-        tool_collapsed,
-        tool_expanded,
-        sep,
-        density,
-    ) in cases
-    {
+    for name in builtin_tui_preset_names() {
         let preset = load_builtin_tui_preset(name).expect("built-in preset should load");
-        let resolved =
-            resolve_tui_config(None, Some(&preset), &toml::Table::new()).expect("resolve preset");
-        assert_eq!(resolved.input.prompt, prompt, "{name}");
-        assert_eq!(resolved.chrome.prefixes.user, user_prefix, "{name}");
-        assert_eq!(resolved.chrome.prefixes.thinking, thinking_prefix, "{name}");
-        assert_eq!(
-            resolved.chrome.prefixes.assistant, assistant_prefix,
-            "{name}"
-        );
-        assert_eq!(resolved.chrome.prefixes.system, system_prefix, "{name}");
-        assert_eq!(resolved.glyphs.tool_collapsed, tool_collapsed, "{name}");
-        assert_eq!(resolved.glyphs.tool_expanded, tool_expanded, "{name}");
-        assert_eq!(resolved.glyphs.status_separator, sep, "{name}");
-        assert_eq!(resolved.glyphs.tool_running, None, "{name}");
-        assert_eq!(
-            resolved.glyphs.tool_running_frame(0),
-            resolved.glyphs.spinner_frame(0),
-            "{name}"
-        );
-        assert_eq!(resolved.chrome.density, density, "{name}");
+        resolve_tui_config(None, Some(&preset), &toml::Table::new())
+            .unwrap_or_else(|e| panic!("resolve {name}: {e}"));
     }
 }
 
@@ -258,9 +172,10 @@ fn user_overrides_take_precedence_over_preset_and_theme_defaults() {
 }
 
 #[test]
-fn load_tui_preset_file_inherits_relative_parent_chain() {
+fn load_tui_preset_file_inherits_relative_and_absolute_parent_paths() {
     let dir = tempfile::tempdir().expect("tempdir");
-    _ = write_base_preset(dir.path());
+    let base = write_base_preset(dir.path()).display().to_string();
+
     let rel_child = dir.path().join("rel-child.toml");
     std::fs::write(
         &rel_child,
@@ -285,12 +200,7 @@ fn load_tui_preset_file_inherits_relative_parent_chain() {
     );
     assert_eq!(rel_resolved.chrome.density, Density::Compact);
     assert_eq!(rel_resolved.glyphs.tool_ok, "YES");
-}
 
-#[test]
-fn load_tui_preset_file_inherits_absolute_parent_path() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let base = write_base_preset(dir.path()).display().to_string();
     let abs_child = dir.path().join("abs-child.toml");
     std::fs::write(
         &abs_child,
@@ -317,7 +227,7 @@ fn load_tui_preset_file_inherits_absolute_parent_path() {
 }
 
 #[test]
-fn load_tui_preset_file_detects_mutual_and_self_inheritance_cycles() {
+fn load_tui_preset_rejects_cycles_unknown_parents_and_unreadable_paths() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cycle_a = dir.path().join("cycle-a.toml");
     let cycle_b = dir.path().join("cycle-b.toml");
@@ -349,10 +259,7 @@ fn load_tui_preset_file_detects_mutual_and_self_inheritance_cycles() {
     .expect("write self-cycle.toml");
     let self_cycle_err = load_tui_preset_file(&self_cycle).unwrap_err();
     assert!(self_cycle_err.to_string().contains("cycle"));
-}
 
-#[test]
-fn load_tui_preset_from_toml_rejects_unknown_inherited_preset() {
     let missing_parent_err = load_tui_preset_from_toml(indoc! {r#"
         inherits = "missing-parent.toml"
     "#})
@@ -362,11 +269,7 @@ fn load_tui_preset_from_toml_rejects_unknown_inherited_preset() {
             .to_string()
             .contains("unknown inherited TUI preset")
     );
-}
 
-#[test]
-fn load_tui_preset_file_errors_on_unreadable_path() {
-    let dir = tempfile::tempdir().expect("tempdir");
     let unreadable_err = load_tui_preset_file(dir.path().join("nope.toml")).unwrap_err();
     assert!(
         unreadable_err

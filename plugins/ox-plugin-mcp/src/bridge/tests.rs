@@ -520,32 +520,6 @@ async fn handle_request_covers_notifications_invalid_params_and_unknown_command_
 }
 
 #[tokio::test]
-async fn serve_handles_initialize_unknown_method_and_shutdown() {
-    let input = indoc! {r#"
-        {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}
-        {"jsonrpc":"2.0","id":2,"method":"unknown/method","params":{}}
-        {"jsonrpc":"2.0","id":3,"method":"shutdown","params":{}}
-    "#};
-    let mut output = Vec::new();
-    serve(input.as_bytes(), &mut output, McpConfig::default(), None)
-        .await
-        .expect("serve succeeds");
-
-    let lines: Vec<Value> = String::from_utf8(output)
-        .expect("utf8")
-        .lines()
-        .map(|l| serde_json::from_str(l).expect("json line"))
-        .collect();
-    assert_eq!(lines.len(), 3);
-    assert_eq!(lines[0]["result"]["name"], json!("ox-plugin-mcp"));
-    assert_eq!(
-        lines[1]["error"]["code"],
-        json!(ox_jsonrpc::METHOD_NOT_FOUND)
-    );
-    assert_eq!(lines[2]["result"], json!({}));
-}
-
-#[tokio::test]
 async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
     let mut servers = BTreeMap::new();
     servers.insert(
@@ -607,11 +581,12 @@ async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
 }
 
 #[tokio::test]
-async fn serve_reports_parse_error_and_invalid_tool_name() {
+async fn serve_reports_parse_error_unknown_method_and_invalid_tool_name() {
     let input = indoc! {r#"
         not valid json
         {"jsonrpc":"2.0","id":1,"method":"tool/call","params":{"name":"unqualified","arguments":{}}}
         {"jsonrpc":"2.0","id":2,"method":"tool/call","params":{"name":"missing__tool","arguments":{}}}
+        {"jsonrpc":"2.0","id":3,"method":"unknown/method","params":{}}
         {"jsonrpc":"1.0","id":7,"method":"tools/list"}
     "#};
     let mut output = Vec::new();
@@ -624,13 +599,17 @@ async fn serve_reports_parse_error_and_invalid_tool_name() {
         .lines()
         .map(|l| serde_json::from_str(l).expect("json line"))
         .collect();
-    assert_eq!(lines.len(), 4);
+    assert_eq!(lines.len(), 5);
     assert_eq!(lines[0]["error"]["code"], json!(ox_jsonrpc::PARSE_ERROR));
     assert_eq!(lines[1]["error"]["code"], json!(ox_jsonrpc::INVALID_PARAMS));
     assert_eq!(lines[2]["error"]["code"], json!(ox_jsonrpc::INVALID_PARAMS));
-    assert_eq!(lines[3]["id"], json!(7));
     assert_eq!(
         lines[3]["error"]["code"],
+        json!(ox_jsonrpc::METHOD_NOT_FOUND)
+    );
+    assert_eq!(lines[4]["id"], json!(7));
+    assert_eq!(
+        lines[4]["error"]["code"],
         json!(ox_jsonrpc::INVALID_REQUEST)
     );
 }
@@ -667,7 +646,7 @@ async fn serve_with_socket_sets_0600_permissions_and_removes_socket_on_shutdown(
 }
 
 #[tokio::test]
-async fn serve_with_socket_rejects_shutdown_on_socket_and_stays_alive() {
+async fn serve_with_socket_rejects_lifecycle_methods_on_socket_and_stays_alive() {
     let dir = tempfile::tempdir().expect("tempdir");
     let sock_path = dir.path().join("mcp.sock");
     let (mut stdio_client, server_task) = start_test_socket_server(sock_path.clone()).await;
@@ -677,27 +656,36 @@ async fn serve_with_socket_rejects_shutdown_on_socket_and_stays_alive() {
         .expect("connect to Unix socket");
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
-
-    write_half
-        .write_all(
-            indoc! {r#"
-                {"jsonrpc":"2.0","id":1,"method":"shutdown","params":{}}
-            "#}
-            .as_bytes(),
-        )
-        .await
-        .expect("write socket shutdown");
-    write_half.flush().await.expect("flush");
-
     let mut line = String::new();
-    reader.read_line(&mut line).await.expect("read error");
-    let resp: Value = serde_json::from_str(line.trim()).expect("parse error response");
-    assert_eq!(resp["error"]["code"], json!(ox_jsonrpc::INVALID_REQUEST));
+
+    for (idx, method) in ["shutdown", "initialize"].into_iter().enumerate() {
+        let id = idx + 1;
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": { "protocol_version": 1 },
+        });
+        write_half
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .expect("write rejected socket method");
+        write_half.flush().await.expect("flush");
+
+        line.clear();
+        reader.read_line(&mut line).await.expect("read error");
+        let resp: Value = serde_json::from_str(line.trim()).expect("parse error response");
+        assert_eq!(
+            resp["error"]["code"],
+            json!(ox_jsonrpc::INVALID_REQUEST),
+            "method `{method}` should be rejected on socket"
+        );
+    }
 
     write_half
         .write_all(
             indoc! {r#"
-                {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
+                {"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}
             "#}
             .as_bytes(),
         )
@@ -713,7 +701,7 @@ async fn serve_with_socket_rejects_shutdown_on_socket_and_stays_alive() {
     stdio_client
         .write_all(
             indoc! {r#"
-                {"jsonrpc":"2.0","id":3,"method":"shutdown","params":{}}
+                {"jsonrpc":"2.0","id":4,"method":"shutdown","params":{}}
             "#}
             .as_bytes(),
         )
@@ -878,51 +866,6 @@ async fn service_restart_reconnects_single_server_without_disturbing_siblings() 
     assert!(failed_result.service.error.is_some());
 
     bridge.shutdown().await;
-}
-
-#[tokio::test]
-async fn serve_with_socket_rejects_initialize_on_socket() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let sock_path = dir.path().join("mcp.sock");
-    let (mut stdio_client, server_task) = start_test_socket_server(sock_path.clone()).await;
-
-    let stream = UnixStream::connect(&sock_path)
-        .await
-        .expect("connect to Unix socket");
-    let (read_half, mut write_half) = stream.into_split();
-    let mut reader = BufReader::new(read_half);
-
-    write_half
-        .write_all(
-            indoc! {r#"
-                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}
-            "#}
-            .as_bytes(),
-        )
-        .await
-        .expect("write socket initialize");
-    write_half.flush().await.expect("flush");
-
-    let mut line = String::new();
-    reader.read_line(&mut line).await.expect("read error");
-    let resp: Value = serde_json::from_str(line.trim()).expect("parse error response");
-    assert_eq!(resp["error"]["code"], json!(ox_jsonrpc::INVALID_REQUEST));
-
-    stdio_client
-        .write_all(
-            indoc! {r#"
-                {"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}}
-            "#}
-            .as_bytes(),
-        )
-        .await
-        .expect("write stdio shutdown");
-    drop(stdio_client);
-
-    server_task
-        .await
-        .expect("server task")
-        .expect("serve_with_ready succeeds");
 }
 
 #[test]

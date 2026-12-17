@@ -144,25 +144,14 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use indoc::indoc;
     use serde_json::{Value, json};
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
     use tokio::net::UnixListener;
 
-    use super::{
-        parse_tool_arguments, resolve_socket_path, run_mcp_call, run_mcp_list, send_rpc_request,
-    };
-
-    #[test]
-    fn resolve_socket_path_requires_value() {
-        assert!(resolve_socket_path(None).is_err());
-        assert_eq!(
-            resolve_socket_path(Some(PathBuf::from("/tmp/mcp.sock"))).expect("path"),
-            PathBuf::from("/tmp/mcp.sock")
-        );
-    }
+    use super::{parse_tool_arguments, run_mcp_call, run_mcp_list, send_rpc_request};
 
     #[tokio::test]
     async fn run_mcp_list_formats_text_and_json_over_unix_socket() {

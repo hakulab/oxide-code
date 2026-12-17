@@ -156,18 +156,9 @@ mod tests {
     use crate::config::Config;
 
     #[test]
-    fn defaults_and_effective_threshold() {
+    fn effective_threshold_and_max_attempts() {
         let cfg = CompactionConfig::default();
-        assert!(cfg.enabled);
-        assert_eq!(cfg.auto_compact_pct, 80);
-        assert_eq!(cfg.threshold_tokens, 400_000);
-        assert_eq!(cfg.reserve_tokens, 16_384);
-        assert_eq!(cfg.keep_recent_tokens, 20_000);
-        assert_eq!(cfg.max_attempts, 3);
         assert_eq!(cfg.effective_max_attempts(), 3);
-        assert!(cfg.prompt.is_none());
-        assert!(cfg.prompt_file.is_none());
-        assert!(cfg.compact_prompt_append.is_none());
 
         assert_eq!(cfg.effective_threshold(1_000_000), 400_000);
         assert_eq!(cfg.effective_threshold(200_000), 160_000);

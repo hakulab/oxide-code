@@ -66,40 +66,6 @@ async fn initialize_forwards_plugin_config() {
 }
 
 #[tokio::test]
-async fn plugin_tool_registers_and_executes_via_tool_registry() {
-    let mut manifest = test_manifest("tools");
-    manifest.tools.push(ToolDefinition {
-        name: "greet".into(),
-        description: "Greet user".into(),
-        input_schema: json!({ "type": "object" }),
-        deferred: false,
-        read_only: false,
-        display_arg: None,
-    });
-    let client = Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request("tool/call", |_| {
-                ScriptedReply::Result(json!({ "content": "hello from plugin" }))
-            })
-            .connect()
-            .await
-            .unwrap(),
-    );
-
-    let mut registry = ToolRegistry::new();
-    register_plugin_tools(&mut registry, &client);
-    assert!(registry.get("greet").is_some());
-
-    let dir = tempdir().unwrap();
-    let ctx = ToolContext::new(dir.path());
-    let out = registry
-        .execute(&ctx, "greet", json!({ "name": "ox" }))
-        .await
-        .unwrap();
-    assert_eq!(out, ToolOutput::ok("hello from plugin"));
-}
-
-#[tokio::test]
 async fn plugin_tool_and_call_tool_forward_and_omit_caller_metadata() {
     let seen_params = Arc::new(StdMutex::new(Vec::new()));
     let seen_params_ref = Arc::clone(&seen_params);

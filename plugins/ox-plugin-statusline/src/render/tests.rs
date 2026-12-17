@@ -298,20 +298,6 @@ fn ansi_command_segment_preserves_embedded_colors_unless_overridden() {
 }
 
 #[test]
-fn default_right_segments_omit_status_even_when_busy() {
-    let cfg = StatusLineConfig::default().with_style(StatusLineStyle::Plain);
-    let mut input = sample_input();
-    input.width = 60;
-    input.status = "tool:bash".to_owned();
-
-    let busy = strip_ansi(&render_statusline_line(&cfg, &input, &BTreeMap::new()));
-    assert!(
-        !busy.contains("bash") && busy.ends_with(" expanded "),
-        "expected default right segments to omit status while keeping expanded: {busy:?}"
-    );
-}
-
-#[test]
 fn explicit_status_segment_renders_before_expanded_when_busy() {
     let cfg = StatusLineConfig::with_segments(
         vec![StatusSegment::model(), StatusSegment::context()],

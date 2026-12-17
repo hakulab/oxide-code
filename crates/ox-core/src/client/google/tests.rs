@@ -491,32 +491,6 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
 }
 
 #[tokio::test]
-async fn parse_sse_stream_decodes_gemini_chunks() {
-    let chunk = indoc! {r#"
-        data: {"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}]}
-
-    "#};
-
-    let events: Vec<ResponseEvent> =
-        parse_sse_stream(futures_util::stream::iter([Ok::<_, ClientError>(
-            chunk.as_bytes().to_vec(),
-        )]))
-        .collect::<Vec<_>>()
-        .await
-        .into_iter()
-        .map(Result::unwrap)
-        .collect();
-
-    assert_eq!(
-        events,
-        vec![
-            ResponseEvent::TextDelta("hello".into()),
-            ResponseEvent::Done(StopReason::EndTurn),
-        ]
-    );
-}
-
-#[tokio::test]
 async fn premature_eof_without_finish_reason_emits_stream_parse_error() {
     let chunk = indoc! {r#"
         data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}

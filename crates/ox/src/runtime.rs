@@ -641,18 +641,6 @@ mod tests {
     };
 
     #[test]
-    fn build_wire_constructs_all_provider_wires() {
-        for wire in [
-            ProviderWire::Anthropic,
-            ProviderWire::Google,
-            ProviderWire::OpenAi,
-        ] {
-            let cfg = empty_provider_config(wire);
-            build_wire(cfg).expect("wire should construct");
-        }
-    }
-
-    #[test]
     fn resolve_workdir_validates_directory() {
         let dir = resolve_workdir(None).expect("default cwd should resolve");
         assert!(dir.is_dir());

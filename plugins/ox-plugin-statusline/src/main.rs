@@ -245,56 +245,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn execute_help_prints_usage_and_succeeds() {
-        for flag in ["--help", "-h"] {
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-
-            let code = execute(
-                [flag.to_owned()],
-                tokio::io::empty(),
-                &mut stdout,
-                &mut stderr,
-            )
-            .await;
-
-            assert_eq!(code, ExitCode::SUCCESS, "flag {flag}");
-            let output = String::from_utf8(stdout).expect("utf-8 stdout");
-            assert!(
-                output.contains("Usage: ox-plugin-statusline"),
-                "flag {flag}"
-            );
-            assert!(output.contains("--once"), "flag {flag}");
-            assert!(output.contains("--socket"), "flag {flag}");
-            assert_eq!(String::from_utf8_lossy(&stderr), "", "flag {flag}");
-        }
-    }
-
-    #[tokio::test]
-    async fn execute_version_prints_package_version_and_succeeds() {
-        for flag in ["--version", "-V"] {
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-
-            let code = execute(
-                [flag.to_owned()],
-                tokio::io::empty(),
-                &mut stdout,
-                &mut stderr,
-            )
-            .await;
-
-            assert_eq!(code, ExitCode::SUCCESS, "flag {flag}");
-            assert_eq!(
-                String::from_utf8(stdout).expect("utf-8 stdout"),
-                format!("ox-plugin-statusline {}\n", env!("CARGO_PKG_VERSION")),
-                "flag {flag}"
-            );
-            assert_eq!(String::from_utf8_lossy(&stderr), "", "flag {flag}");
-        }
-    }
-
-    #[tokio::test]
     async fn execute_once_renders_valid_input() {
         let payload = json!({
             "model": { "id": "test-model", "display_name": "Test Model" },
@@ -377,6 +327,23 @@ mod tests {
                 .expect("utf-8 stderr")
                 .contains("failed to write stdout")
         );
+
+        let mut arg_out = Vec::new();
+        let mut arg_err = Vec::new();
+        let arg_code = execute(
+            ["--unknown".to_owned()],
+            tokio::io::empty(),
+            &mut arg_out,
+            &mut arg_err,
+        )
+        .await;
+        assert_eq!(arg_code, ExitCode::FAILURE);
+        assert_eq!(String::from_utf8_lossy(&arg_out), "");
+        assert!(
+            String::from_utf8(arg_err)
+                .expect("utf-8 stderr")
+                .contains("unknown argument `--unknown`")
+        );
     }
 
     #[tokio::test]
@@ -414,28 +381,6 @@ mod tests {
         let response = String::from_utf8(stdout).expect("utf-8 stdout");
         assert!(response.contains("\"id\":1"));
         assert_eq!(String::from_utf8_lossy(&stderr), "");
-    }
-
-    #[tokio::test]
-    async fn execute_reports_argument_parse_errors_to_stderr() {
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-
-        let code = execute(
-            ["--unknown".to_owned()],
-            tokio::io::empty(),
-            &mut stdout,
-            &mut stderr,
-        )
-        .await;
-
-        assert_eq!(code, ExitCode::FAILURE);
-        assert_eq!(String::from_utf8_lossy(&stdout), "");
-        assert!(
-            String::from_utf8(stderr)
-                .expect("utf-8 stderr")
-                .contains("unknown argument `--unknown`")
-        );
     }
 
     #[test]

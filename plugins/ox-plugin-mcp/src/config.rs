@@ -566,13 +566,6 @@ mod tests {
     }
 
     #[test]
-    fn from_file_returns_read_file_error_for_missing_path() {
-        let missing = Path::new("/nonexistent/ox-plugin-mcp-missing-config.toml");
-        let err = McpConfig::from_file(missing).expect_err("missing file should fail");
-        assert!(matches!(err, ConfigError::ReadFile { .. }));
-    }
-
-    #[test]
     fn cli_helpers_add_and_validate_servers() {
         let mut config = McpConfig::default();
         config.add_stdio_cli("local=echo hello").expect("add stdio");

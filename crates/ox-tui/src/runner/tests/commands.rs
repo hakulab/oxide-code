@@ -671,108 +671,81 @@ fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
 }
 
 #[test]
-fn apply_clipboard_paste_outcome_attaches_image() {
-    let mut app = App::new("test-model");
-    apply_clipboard_paste_outcome(
-        &mut app,
+fn apply_clipboard_paste_outcome_handles_main_and_side_chat_cases() {
+    let png = || {
         Ok(ClipboardContent::Image {
             media_type: "image/png".into(),
             bytes: b"\x89PNG\r\n\x1a\nclip".to_vec(),
-        }),
-    );
+        })
+    };
+
+    let mut app = App::new("test-model");
+    apply_clipboard_paste_outcome(&mut app, png());
     assert_eq!(app.pending_attachments().len(), 1);
     assert!(app.pending_attachments()[0].label.contains("clipboard.png"));
-}
 
-#[test]
-fn apply_clipboard_paste_outcome_inserts_text() {
     let mut app = App::new("test-model");
     apply_clipboard_paste_outcome(
         &mut app,
         Ok(ClipboardContent::Text("pasted from clip".into())),
     );
     assert_eq!(app.input(), "pasted from clip");
-}
 
-#[test]
-fn apply_clipboard_paste_outcome_reports_error() {
     let mut app = App::new("test-model");
     apply_clipboard_paste_outcome(&mut app, Err("socket unavailable".into()));
     assert!(matches!(
         app.entries().last(),
         Some(TranscriptEntry::System(msg)) if msg.contains("socket unavailable")
     ));
+
+    for (outcome, expected_notice) in [
+        (png(), "image attachments"),
+        (Err("socket unavailable".into()), "socket unavailable"),
+    ] {
+        let mut app = App::new("test-model");
+        app.open_side_chat(None, "Side test".into(), Vec::new(), 0);
+        let main_entries_before = app.entries().len();
+
+        apply_clipboard_paste_outcome(&mut app, outcome);
+
+        assert_eq!(app.pending_attachments(), []);
+        assert_eq!(app.entries().len(), main_entries_before);
+        assert!(matches!(
+            app.side_chat().expect("side").entries.last(),
+            Some(TranscriptEntry::System(msg)) if msg.contains(expected_notice)
+        ));
+    }
 }
 
-#[test]
-fn apply_clipboard_paste_outcome_rejects_image_in_focused_side_chat() {
-    let mut app = App::new("test-model");
-    app.open_side_chat(None, "Image test".into(), Vec::new(), 0);
-    let main_entries_before = app.entries().len();
+#[tokio::test]
+async fn spawn_clipboard_paste_with_forwards_content_errors_and_panics() {
+    async fn run_paste(
+        reader: impl FnOnce() -> anyhow::Result<ClipboardContent> + Send + 'static,
+    ) -> Result<ClipboardContent, String> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        spawn_clipboard_paste_with(&tx, reader);
+        let Some(BackgroundEvent::ClipboardPaste(outcome)) = rx.recv().await else {
+            panic!("expected BackgroundEvent::ClipboardPaste");
+        };
+        outcome
+    }
 
-    apply_clipboard_paste_outcome(
-        &mut app,
-        Ok(ClipboardContent::Image {
-            media_type: "image/png".into(),
-            bytes: b"\x89PNG\r\n\x1a\nclip".to_vec(),
-        }),
+    assert_eq!(
+        run_paste(|| Ok(ClipboardContent::Text("clipboard text".into()))).await,
+        Ok(ClipboardContent::Text("clipboard text".into()))
     );
-
-    assert_eq!(app.pending_attachments(), []);
-    assert_eq!(app.entries().len(), main_entries_before);
-    assert!(matches!(
-        app.side_chat().expect("side").entries.last(),
-        Some(TranscriptEntry::System(msg)) if msg.contains("image attachments")
-    ));
-}
-
-#[test]
-fn apply_clipboard_paste_outcome_reports_error_in_focused_side_chat() {
-    let mut app = App::new("test-model");
-    app.open_side_chat(None, "Error test".into(), Vec::new(), 0);
-    let main_entries_before = app.entries().len();
-
-    apply_clipboard_paste_outcome(&mut app, Err("socket unavailable".into()));
-
-    assert_eq!(app.entries().len(), main_entries_before);
-    assert!(matches!(
-        app.side_chat().expect("side").entries.last(),
-        Some(TranscriptEntry::System(msg)) if msg.contains("socket unavailable")
-    ));
-}
-
-#[tokio::test]
-async fn spawn_clipboard_paste_with_forwards_content() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    spawn_clipboard_paste_with(&tx, || Ok(ClipboardContent::Text("clipboard text".into())));
-    let Some(BackgroundEvent::ClipboardPaste(outcome)) = rx.recv().await else {
-        panic!("expected BackgroundEvent::ClipboardPaste");
-    };
-    assert_eq!(outcome, Ok(ClipboardContent::Text("clipboard text".into())));
-}
-
-#[tokio::test]
-async fn spawn_clipboard_paste_with_forwards_reader_error() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    spawn_clipboard_paste_with(&tx, || Err(anyhow!("clipboard unavailable")));
-    let Some(BackgroundEvent::ClipboardPaste(outcome)) = rx.recv().await else {
-        panic!("expected BackgroundEvent::ClipboardPaste");
-    };
-    let err = outcome.expect_err("expected error");
-    assert!(err.contains("clipboard unavailable"));
-}
-
-#[tokio::test]
-async fn spawn_clipboard_paste_with_reports_reader_panic() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    spawn_clipboard_paste_with(&tx, || -> anyhow::Result<_> {
-        panic!("simulated clipboard panic");
-    });
-    let Some(BackgroundEvent::ClipboardPaste(outcome)) = rx.recv().await else {
-        panic!("expected BackgroundEvent::ClipboardPaste");
-    };
-    let panic_err = outcome.expect_err("expected join error");
-    assert!(panic_err.contains("panicked"));
+    assert!(
+        run_paste(|| Err(anyhow!("clipboard unavailable")))
+            .await
+            .expect_err("expected error")
+            .contains("clipboard unavailable")
+    );
+    assert!(
+        run_paste(|| -> anyhow::Result<_> { panic!("simulated clipboard panic") })
+            .await
+            .expect_err("expected join error")
+            .contains("panicked")
+    );
 }
 
 #[tokio::test]

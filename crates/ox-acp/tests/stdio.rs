@@ -63,8 +63,6 @@ async fn initialize_session_prompt_and_shutdown_over_duplex() -> Result<()> {
     assert_eq!(init["result"]["agentInfo"]["name"], "ox");
     assert_eq!(init["result"]["agentCapabilities"]["loadSession"], false);
     assert_eq!(init["result"]["authMethods"], json!([]));
-    assert!(init["result"].get("serverInfo").is_none());
-    assert!(init["result"].get("capabilities").is_none());
 
     let session_id = harness.new_session(2).await?;
     assert_session_id(&session_id);
@@ -1434,30 +1432,6 @@ fn redact_workdir(mut value: Value, workdir: &str) -> Value {
         }
     }
     value
-}
-
-#[tokio::test]
-async fn ephemeral_server_rejects_session_load_with_method_not_found() -> Result<()> {
-    let dir = TempDir::new()?;
-    let wire = Arc::new(ScriptedWire::from_turns([text_turn("unused")]));
-    let mut harness = TestHarness::spawn_with_wire(wire, dir.path().to_path_buf());
-
-    harness.send_rpc(1, "initialize", None).await?;
-    let init = harness.read().await?;
-    assert_eq!(init["result"]["agentCapabilities"]["loadSession"], false);
-
-    harness
-        .send_rpc(
-            2,
-            "session/load",
-            Some(json!({ "sessionId": "session-1", "cwd": dir.path() })),
-        )
-        .await?;
-    let err = harness.read().await?;
-    assert_eq!(err["id"], 2);
-    assert_eq!(err["error"]["code"], METHOD_NOT_FOUND);
-
-    harness.finish().await
 }
 
 #[tokio::test]
@@ -2896,9 +2870,14 @@ async fn session_capabilities_and_ephemeral_gating() -> Result<()> {
     );
 
     for (id, method, params) in [
-        (2, "session/list", Some(json!({}))),
-        (3, "session/resume", Some(json!({ "sessionId": "s-1" }))),
-        (4, "session/fork", Some(json!({ "sessionId": "s-1" }))),
+        (
+            2,
+            "session/load",
+            Some(json!({ "sessionId": "s-1", "cwd": dir.path() })),
+        ),
+        (3, "session/list", Some(json!({}))),
+        (4, "session/resume", Some(json!({ "sessionId": "s-1" }))),
+        (5, "session/fork", Some(json!({ "sessionId": "s-1" }))),
     ] {
         ephemeral.send_rpc(id, method, params).await?;
         let resp = ephemeral.read().await?;

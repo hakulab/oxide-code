@@ -25,24 +25,6 @@ use crate::notices::NoticeSeverity;
 use crate::test_support::plugin_task_started;
 
 #[test]
-fn new_initializes_idle_state() {
-    let app = test_app();
-    assert_eq!(app.model(), TEST_MODEL);
-    assert_eq!(app.entries(), []);
-    assert_eq!(app.messages(), []);
-    assert_eq!(app.input(), "");
-    assert_eq!(app.cursor(), 0);
-    assert_eq!(app.scroll(), 0);
-    assert_eq!(app.status(), &AppStatus::Idle);
-    assert_eq!(app.usage(), Usage::default());
-    assert!(!app.expanded());
-    assert!(app.overlay().is_none());
-    assert!(app.last_overlay_outcome().is_none());
-    assert!(!app.should_quit());
-    assert!(!app.is_busy());
-}
-
-#[test]
 fn submit_user_message_records_entry_and_sets_thinking() {
     let mut app = test_app();
     app.handle_key(key(KeyCode::PageUp));

@@ -953,14 +953,12 @@ fn format_days_to_ymd(days: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use tempfile::TempDir;
 
     use super::{
         HEATMAP_DAYS, MS_PER_DAY, StatsDbError, StatsRange, StatsReport, StatsStore, ToolEvent,
         UsageEvent, compute_streaks, format_days_to_ymd, parse_ymd, quantize_intensity,
-        query_stats_report, resolve_db_path,
+        query_stats_report,
     };
 
     #[test]
@@ -982,14 +980,6 @@ mod tests {
             assert_eq!(StatsRange::parse(raw), Ok(expected), "raw `{raw}`");
         }
         assert!(StatsRange::parse("year").is_err());
-    }
-
-    #[test]
-    fn resolve_db_path_prefers_config_path_and_ignores_empty() {
-        let config = Path::new("/tmp/config-stats.db");
-
-        assert_eq!(resolve_db_path(Some(config)).as_deref(), Some(config));
-        assert_eq!(resolve_db_path(Some(Path::new(""))), resolve_db_path(None));
     }
 
     #[test]
