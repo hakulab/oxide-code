@@ -112,7 +112,7 @@ fn from_toml_applies_partial_overrides_and_inherits_remaining() {
 }
 
 #[test]
-fn from_toml_applies_statusline_overrides_and_leaves_builtin_defaults_unset() {
+fn from_toml_applies_statusline_overrides() {
     let toml = indoc! {r##"
         inherits = "catppuccin-mocha"
 

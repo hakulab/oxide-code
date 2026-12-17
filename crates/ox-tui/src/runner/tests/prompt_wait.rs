@@ -133,6 +133,32 @@ async fn idle_prompt_wait_fires_once_on_turn_completion_without_startup_or_idle_
     assert_eq!(hooks[0].cwd, std::path::PathBuf::from("/workspace"));
 }
 
+#[tokio::test]
+async fn permission_confirm_allows_tool_and_fires_prompt_wait_once() {
+    for case in [
+        PermissionConfirmCase {
+            hook_script: r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"needs approval"}}\n'"#,
+            tool_msg: "hello",
+            final_text: "all good",
+            expected_reason: Some("needs approval"),
+            confirm_events: vec![
+                Event::Key(key(KeyCode::Tab)),
+                Event::Resize(82, 16),
+                Event::Key(key('y')),
+            ],
+        },
+        PermissionConfirmCase {
+            hook_script: r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask"}}\n'"#,
+            tool_msg: "allow me",
+            final_text: "allowed",
+            expected_reason: Some("Manual mode requires approval"),
+            confirm_events: vec![Event::Key(key(KeyCode::Enter))],
+        },
+    ] {
+        assert_permission_confirm_allows_tool(case).await;
+    }
+}
+
 struct PermissionConfirmCase {
     hook_script: &'static str,
     tool_msg: &'static str,
@@ -221,52 +247,57 @@ async fn assert_permission_confirm_allows_tool(case: PermissionConfirmCase) {
     .expect("run_loop timed out")
     .expect("run_loop failed");
 
-    assert!(app.entries().iter().any(|entry| matches!(
-        entry,
-        TranscriptEntry::ToolCall {
-            name,
-            status: ToolCallStatus::Ok(msg),
-            ..
-        } if name == "echo_tool" && msg.contains(tool_msg)
-    )));
+    assert!(
+        app.entries().iter().any(|entry| matches!(
+            entry,
+            TranscriptEntry::ToolCall {
+                name,
+                status: ToolCallStatus::Ok(msg),
+                ..
+            } if name == "echo_tool" && msg.contains(tool_msg)
+        )),
+        "tool_msg {tool_msg:?}: expected echo_tool ok entry"
+    );
 
     let fired = recorded.lock().expect("lock recorded");
+    assert_permission_confirm_hooks(&fired, tool_msg, expected_reason);
+}
+
+fn assert_permission_confirm_hooks(
+    fired: &[HookInput],
+    tool_msg: &str,
+    expected_reason: Option<&str>,
+) {
     assert_eq!(
         fired.len(),
         2,
-        "expected PermissionConfirm then IdlePrompt: {fired:?}"
+        "tool_msg {tool_msg:?}: expected PermissionConfirm then IdlePrompt: {fired:?}"
     );
-    assert_eq!(fired[0].wait_kind, Some(PromptWaitKind::PermissionConfirm));
-    assert_eq!(fired[0].tool_name.as_deref(), Some("echo_tool"));
-    assert_eq!(fired[0].tool_input, Some(json!({ "msg": tool_msg })));
-    assert_eq!(fired[0].reason.as_deref(), expected_reason);
-    assert_eq!(fired[1].wait_kind, Some(PromptWaitKind::IdlePrompt));
-}
-
-#[tokio::test]
-async fn permission_confirm_allows_tool_and_fires_prompt_wait_once() {
-    for case in [
-        PermissionConfirmCase {
-            hook_script: r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"needs approval"}}\n'"#,
-            tool_msg: "hello",
-            final_text: "all good",
-            expected_reason: Some("needs approval"),
-            confirm_events: vec![
-                Event::Key(key(KeyCode::Tab)),
-                Event::Resize(82, 16),
-                Event::Key(key('y')),
-            ],
-        },
-        PermissionConfirmCase {
-            hook_script: r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask"}}\n'"#,
-            tool_msg: "allow me",
-            final_text: "allowed",
-            expected_reason: Some("Manual mode requires approval"),
-            confirm_events: vec![Event::Key(key(KeyCode::Enter))],
-        },
-    ] {
-        assert_permission_confirm_allows_tool(case).await;
-    }
+    assert_eq!(
+        fired[0].wait_kind,
+        Some(PromptWaitKind::PermissionConfirm),
+        "tool_msg {tool_msg:?}"
+    );
+    assert_eq!(
+        fired[0].tool_name.as_deref(),
+        Some("echo_tool"),
+        "tool_msg {tool_msg:?}"
+    );
+    assert_eq!(
+        fired[0].tool_input,
+        Some(json!({ "msg": tool_msg })),
+        "tool_msg {tool_msg:?}"
+    );
+    assert_eq!(
+        fired[0].reason.as_deref(),
+        expected_reason,
+        "tool_msg {tool_msg:?}"
+    );
+    assert_eq!(
+        fired[1].wait_kind,
+        Some(PromptWaitKind::IdlePrompt),
+        "tool_msg {tool_msg:?}"
+    );
 }
 
 #[tokio::test]

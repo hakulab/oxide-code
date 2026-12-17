@@ -59,7 +59,7 @@ mod tests {
     use super::StatusLineConfig;
 
     #[test]
-    fn default_config_is_enabled_with_no_command_or_options() {
+    fn empty_config_matches_default_and_rejects_invalid_enabled() {
         let cfg = StatusLineConfig::default();
 
         let parsed: StatusLineConfig = toml::from_str("").expect("parse empty statusline config");

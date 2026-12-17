@@ -708,12 +708,19 @@ fn apply_clipboard_paste_outcome_handles_main_and_side_chat_cases() {
 
         apply_clipboard_paste_outcome(&mut app, outcome);
 
-        assert_eq!(app.pending_attachments(), []);
-        assert_eq!(app.entries().len(), main_entries_before);
-        assert!(matches!(
-            app.side_chat().expect("side").entries.last(),
-            Some(TranscriptEntry::System(msg)) if msg.contains(expected_notice)
-        ));
+        assert_eq!(app.pending_attachments(), [], "notice {expected_notice:?}");
+        assert_eq!(
+            app.entries().len(),
+            main_entries_before,
+            "notice {expected_notice:?}"
+        );
+        assert!(
+            matches!(
+                app.side_chat().expect("side").entries.last(),
+                Some(TranscriptEntry::System(msg)) if msg.contains(expected_notice)
+            ),
+            "notice {expected_notice:?}"
+        );
     }
 }
 

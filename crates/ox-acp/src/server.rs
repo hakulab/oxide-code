@@ -1455,11 +1455,18 @@ mod tests {
                 .await
                 .expect("handle_line should succeed");
 
-            assert!(matches!(outcome, DispatchOutcome::Continue));
+            assert!(
+                matches!(outcome, DispatchOutcome::Continue),
+                "line {line:?}"
+            );
             let lines = drain_outbound(&mut out_rx);
-            assert_eq!(lines.len(), 1);
-            assert_eq!(lines[0]["id"], expected_id);
-            assert_eq!(lines[0]["error"]["code"], json!(expected_code));
+            assert_eq!(lines.len(), 1, "line {line:?}");
+            assert_eq!(lines[0]["id"], expected_id, "line {line:?}");
+            assert_eq!(
+                lines[0]["error"]["code"],
+                json!(expected_code),
+                "line {line:?}"
+            );
         }
     }
 }

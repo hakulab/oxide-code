@@ -118,6 +118,15 @@ fn key_chord_rejects_invalid_inputs() {
 }
 
 #[test]
+fn command_id_all_roundtrips_names_and_descriptions() {
+    for &cmd in CommandId::ALL {
+        assert_eq!(CommandId::from_name(cmd.name()), Some(cmd));
+        assert_ne!(cmd.description(), "");
+    }
+    assert_eq!(CommandId::from_name("does-not-exist"), None);
+}
+
+#[test]
 fn from_config_overrides_unbinds_and_validates() {
     let mut config = KeybindingsConfig::new();
     config.insert("quit".into(), KeyBindingValue::Single("Ctrl+Q".into()));

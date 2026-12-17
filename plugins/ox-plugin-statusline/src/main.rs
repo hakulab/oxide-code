@@ -272,7 +272,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn execute_once_reports_invalid_json_and_io_errors() {
+    async fn execute_reports_invalid_json_io_and_argument_errors() {
         let valid_payload = json!({
             "model": { "id": "test-model", "display_name": "Test Model" },
             "context": { "used_tokens": 5_000, "window_size": 100_000 },
