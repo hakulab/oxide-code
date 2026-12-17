@@ -528,29 +528,6 @@ mod tests {
     }
 
     #[test]
-    fn derive_session_title_normalizes_and_truncates() {
-        let long_prompt = "a".repeat(80);
-        let expected_long = format!("{}...", "a".repeat(60));
-        let cases = [
-            ("whitespace only", "   \n\t  ", "Untitled"),
-            (
-                "collapses whitespace",
-                "  fix   failing\n tests ",
-                "fix failing tests",
-            ),
-            (
-                "truncates past 60 chars",
-                long_prompt.as_str(),
-                expected_long.as_str(),
-            ),
-        ];
-
-        for (label, prompt, expected) in cases {
-            assert_eq!(derive_session_title(prompt), expected, "case: {label}");
-        }
-    }
-
-    #[test]
     fn prepare_session_creates_resumes_and_continues() {
         let store = SessionStore::open_in_memory().expect("open in-memory store");
 
@@ -735,6 +712,29 @@ mod tests {
 
             assert_eq!(prepared.id == created.id, expect_same_id, "mode `{label}`");
             assert_eq!(prepared.prior_messages, expected, "mode `{label}`");
+        }
+    }
+
+    #[test]
+    fn derive_session_title_normalizes_and_truncates() {
+        let long_prompt = "a".repeat(80);
+        let expected_long = format!("{}...", "a".repeat(60));
+        let cases = [
+            ("whitespace only", "   \n\t  ", "Untitled"),
+            (
+                "collapses whitespace",
+                "  fix   failing\n tests ",
+                "fix failing tests",
+            ),
+            (
+                "truncates past 60 chars",
+                long_prompt.as_str(),
+                expected_long.as_str(),
+            ),
+        ];
+
+        for (label, prompt, expected) in cases {
+            assert_eq!(derive_session_title(prompt), expected, "case: {label}");
         }
     }
 

@@ -1952,6 +1952,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replay_attachment_percent_encodes_resource_uri() {
+        let cases = [
+            (
+                Some("dir/my report 100% #1?v=2.pdf"),
+                "file:///dir/my%20report%20100%25%20%231%3Fv%3D2.pdf",
+            ),
+            (Some(""), "file:///attachment"),
+            (Some("///"), "file:///attachment"),
+        ];
+
+        for (filename, expected_uri) in cases {
+            let mut server = test_server(None, false);
+
+            let status = server
+                .write_user_attachment_chunk(
+                    "s-1",
+                    "application/pdf",
+                    filename,
+                    &ox_core::message::AttachmentSource::Base64 {
+                        data: "AAAA".to_owned(),
+                    },
+                )
+                .await
+                .expect("replay attachment");
+            assert_eq!(status, WriteStatus::Written);
+
+            let lines = parse_output_lines(&server.writer);
+            assert_eq!(lines.len(), 1);
+            assert_eq!(
+                lines[0]["params"]["update"]["content"]["resource"]["uri"],
+                json!(expected_uri)
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn drive_prompt_stream_denies_pending_permissions_on_stream_termination() {
         let cases: [(&str, Option<AgentEvent>); 3] = [
             (
@@ -2127,42 +2163,6 @@ mod tests {
             .expect("thought text");
         assert!(text.contains("3 attempt(s)"));
         assert!(text.contains("upstream timeout"));
-    }
-
-    #[tokio::test]
-    async fn replay_attachment_percent_encodes_resource_uri() {
-        let cases = [
-            (
-                Some("dir/my report 100% #1?v=2.pdf"),
-                "file:///dir/my%20report%20100%25%20%231%3Fv%3D2.pdf",
-            ),
-            (Some(""), "file:///attachment"),
-            (Some("///"), "file:///attachment"),
-        ];
-
-        for (filename, expected_uri) in cases {
-            let mut server = test_server(None, false);
-
-            let status = server
-                .write_user_attachment_chunk(
-                    "s-1",
-                    "application/pdf",
-                    filename,
-                    &ox_core::message::AttachmentSource::Base64 {
-                        data: "AAAA".to_owned(),
-                    },
-                )
-                .await
-                .expect("replay attachment");
-            assert_eq!(status, WriteStatus::Written);
-
-            let lines = parse_output_lines(&server.writer);
-            assert_eq!(lines.len(), 1);
-            assert_eq!(
-                lines[0]["params"]["update"]["content"]["resource"]["uri"],
-                json!(expected_uri)
-            );
-        }
     }
 
     type DummyFactory = fn(AcpSessionRequest) -> std::future::Ready<anyhow::Result<AcpSession>>;

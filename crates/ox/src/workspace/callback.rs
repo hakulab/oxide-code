@@ -545,7 +545,6 @@ impl WorkspaceHostCallback {
                 content: output.content,
                 is_error: output.is_error,
             },
-
             Err(err) => HostInvokeToolResult {
                 content: err.to_string(),
                 is_error: true,
@@ -1465,6 +1464,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_host_callback_invoke_tool_spawns_background_subagent_on_shared_team() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = test_callback(dir.path());
+        *callback.session_mode_handle().write().unwrap() = SessionMode::Yolo;
+        let wire: Arc<dyn Wire> =
+            Arc::new(ScriptedWire::from_turns([text_turn("background complete")]));
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (root_tx, _root_rx) = steering_channel();
+        _ = mailbox.register(ROOT_PEER_ID, root_tx);
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+
+        let placeholder =
+            AgentSpawner::new(Arc::clone(&wire), Arc::new(ToolRegistry::new()), TEST_MODEL);
+        let team = Arc::new(
+            TeamHandle::with_mailbox(placeholder, Arc::clone(&mailbox)).with_event_sender(event_tx),
+        );
+        let spawner =
+            AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL).with_team(&team);
+        team.set_spawner(spawner.clone());
+        callback.set_base_spawner(spawner);
+        callback.set_team(Some(Arc::clone(&team)));
+
+        let val = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({
+                    "name": INVOKE_SUBAGENT_TOOL_NAME,
+                    "arguments": {
+                        "prompt": "consolidate notes",
+                        "background": true,
+                        "name": "dream-worker",
+                    },
+                }),
+            )
+            .await
+            .expect("background invoke_subagent should succeed");
+        let res: HostInvokeToolResult =
+            serde_json::from_value(val).expect("deserialize invoke_subagent result");
+        let content = &res.content;
+        assert!(!res.is_error, "unexpected error: {content}");
+        assert!(res.content.contains("dream-worker"));
+
+        loop {
+            let event = event_rx
+                .recv()
+                .await
+                .expect("team event channel should remain open until completion");
+            if matches!(
+                event,
+                TeamEvent::StateChanged {
+                    ref name,
+                    state: TeammateState::Completed,
+                    ..
+                } if name == "dream-worker"
+            ) {
+                break;
+            }
+        }
+
+        let inbox = mailbox.drain_inbox(ROOT_PEER_ID);
+        assert_eq!(inbox.len(), 1);
+        assert!(inbox[0].body.contains("background complete"));
+
+        _ = team.shutdown_all().await;
+
+        callback.set_team(None);
+        let unsupported_val = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({
+                    "name": INVOKE_SUBAGENT_TOOL_NAME,
+                    "arguments": {
+                        "prompt": "should fail",
+                        "background": true,
+                    },
+                }),
+            )
+            .await
+            .expect("unsupported background invocation returns tool error result");
+        let unsupported_res: HostInvokeToolResult =
+            serde_json::from_value(unsupported_val).expect("deserialize unsupported result");
+        assert!(unsupported_res.is_error);
+        assert!(
+            unsupported_res
+                .content
+                .contains("background subagents are not supported in this runtime")
+        );
+    }
+
+    #[tokio::test]
     async fn workspace_host_callback_complete_forwards_request_and_concatenates_deltas() {
         let dir = TempDir::new().expect("create temp dir");
         let wire = Arc::new(ScriptedWire::from_turns([events_turn([
@@ -2288,96 +2377,6 @@ mod tests {
 
         handle_b.shutdown().await;
         handle_a.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn workspace_host_callback_invoke_tool_spawns_background_subagent_on_shared_team() {
-        let dir = TempDir::new().expect("create temp dir");
-        let callback = test_callback(dir.path());
-        *callback.session_mode_handle().write().unwrap() = SessionMode::Yolo;
-        let wire: Arc<dyn Wire> =
-            Arc::new(ScriptedWire::from_turns([text_turn("background complete")]));
-        let mailbox = Arc::new(AgentMailbox::new());
-        let (root_tx, _root_rx) = steering_channel();
-        _ = mailbox.register(ROOT_PEER_ID, root_tx);
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
-
-        let placeholder =
-            AgentSpawner::new(Arc::clone(&wire), Arc::new(ToolRegistry::new()), TEST_MODEL);
-        let team = Arc::new(
-            TeamHandle::with_mailbox(placeholder, Arc::clone(&mailbox)).with_event_sender(event_tx),
-        );
-        let spawner =
-            AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL).with_team(&team);
-        team.set_spawner(spawner.clone());
-        callback.set_base_spawner(spawner);
-        callback.set_team(Some(Arc::clone(&team)));
-
-        let val = callback
-            .handle_request(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({
-                    "name": INVOKE_SUBAGENT_TOOL_NAME,
-                    "arguments": {
-                        "prompt": "consolidate notes",
-                        "background": true,
-                        "name": "dream-worker",
-                    },
-                }),
-            )
-            .await
-            .expect("background invoke_subagent should succeed");
-        let res: HostInvokeToolResult =
-            serde_json::from_value(val).expect("deserialize invoke_subagent result");
-        let content = &res.content;
-        assert!(!res.is_error, "unexpected error: {content}");
-        assert!(res.content.contains("dream-worker"));
-
-        loop {
-            let event = event_rx
-                .recv()
-                .await
-                .expect("team event channel should remain open until completion");
-            if matches!(
-                event,
-                TeamEvent::StateChanged {
-                    ref name,
-                    state: TeammateState::Completed,
-                    ..
-                } if name == "dream-worker"
-            ) {
-                break;
-            }
-        }
-
-        let inbox = mailbox.drain_inbox(ROOT_PEER_ID);
-        assert_eq!(inbox.len(), 1);
-        assert!(inbox[0].body.contains("background complete"));
-
-        _ = team.shutdown_all().await;
-
-        callback.set_team(None);
-        let unsupported_val = callback
-            .handle_request(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({
-                    "name": INVOKE_SUBAGENT_TOOL_NAME,
-                    "arguments": {
-                        "prompt": "should fail",
-                        "background": true,
-                    },
-                }),
-            )
-            .await
-            .expect("unsupported background invocation returns tool error result");
-        let unsupported_res: HostInvokeToolResult =
-            serde_json::from_value(unsupported_val).expect("deserialize unsupported result");
-        assert!(unsupported_res.is_error);
-        assert!(
-            unsupported_res
-                .content
-                .contains("background subagents are not supported in this runtime")
-        );
     }
 
     #[tokio::test]
