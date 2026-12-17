@@ -68,9 +68,9 @@ use self::types::{
 };
 pub use self::types::{
     AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FocusTarget, FullscreenMode, ModePolicySummary,
-    NormalFocus, PendingAttachment, PendingSubmit, PluginRestartStatus, PluginViewState,
-    QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState, RewindState, SidePane, TaskId,
-    TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
+    NormalFocus, PendingAttachment, PendingCompact, PendingSubmit, PluginRestartStatus,
+    PluginViewState, QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState, RewindState, SidePane,
+    TaskId, TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
 };
 use crate::doctor::DoctorRunner;
 use crate::hints::{ActiveHint, HintEngine, HintStore};
@@ -101,6 +101,9 @@ pub(crate) const MODEL_NOTICE_TTL: Duration = Duration::from_secs(4);
 const SESSION_SWITCH_NOTICE_TTL: Duration = Duration::from_secs(8);
 const SESSION_MODE_NOTICE_KEY: &str = "session.mode";
 pub(crate) const YOLO_MODE_NOTICE_KEY: &str = "session.mode.yolo";
+pub(super) const BUSY_COMMAND_NOTICE_KEY: &str = "command.busy";
+const COMPACT_QUEUED_NOTICE_KEY: &str = "compact.queued";
+const PERMISSION_PENDING_NOTICE_KEY: &str = "permission.pending";
 
 static BUILTIN_CATALOG: LazyLock<ModelCatalog> = LazyLock::new(ModelCatalog::builtin);
 
@@ -185,6 +188,7 @@ pub struct App {
     startup_plugin_load: bool,
     plugin_load_kind: Option<PluginLoadKind>,
     pending_submit: Option<PendingSubmit>,
+    pending_compact: Option<PendingCompact>,
     permission_rx: Option<PermissionRequestReceiver>,
     permission_cache: Arc<SessionPermissionCache>,
     mailbox: Option<Arc<AgentMailbox>>,
@@ -247,6 +251,7 @@ impl App {
             startup_plugin_load: false,
             plugin_load_kind: None,
             pending_submit: None,
+            pending_compact: None,
             permission_rx: None,
             permission_cache: Arc::new(SessionPermissionCache::new()),
             mailbox: None,
@@ -494,6 +499,51 @@ impl App {
     #[must_use]
     pub const fn pending_submit(&self) -> Option<&PendingSubmit> {
         self.pending_submit.as_ref()
+    }
+
+    #[must_use]
+    pub const fn pending_compact(&self) -> Option<&PendingCompact> {
+        self.pending_compact.as_ref()
+    }
+
+    pub(crate) fn push_notice(
+        &mut self,
+        key: &'static str,
+        severity: NoticeSeverity,
+        message: impl Into<String>,
+    ) {
+        self.notices
+            .upsert(Notice::new(key, severity, message).queued());
+    }
+
+    pub(crate) fn queue_pending_compact(&mut self, focus: Option<String>) {
+        let already_queued = self.pending_compact.is_some();
+        self.pending_compact = Some(PendingCompact { focus });
+        let message = if already_queued {
+            "Updated queued /compact for after the current turn."
+        } else {
+            "Queued /compact for after the current turn."
+        };
+        self.push_notice(COMPACT_QUEUED_NOTICE_KEY, NoticeSeverity::Info, message);
+    }
+
+    pub(crate) fn take_pending_compact(&mut self) -> Option<PendingCompact> {
+        let pending = self.pending_compact.take()?;
+        self.notices.remove(COMPACT_QUEUED_NOTICE_KEY);
+        Some(pending)
+    }
+
+    pub(crate) fn cancel_pending_compact(&mut self) -> bool {
+        if self.pending_compact.take().is_none() {
+            return false;
+        }
+        self.notices.remove(COMPACT_QUEUED_NOTICE_KEY);
+        true
+    }
+
+    pub(crate) fn clear_pending_compact(&mut self) {
+        self.pending_compact = None;
+        self.notices.remove(COMPACT_QUEUED_NOTICE_KEY);
     }
 
     pub(crate) fn begin_plugin_load(&mut self, kind: PluginLoadKind) {
@@ -1871,6 +1921,29 @@ impl App {
     }
 
     fn replace_overlay(&mut self, next: Option<ActiveOverlay>) {
+        let has_active_permission_overlay = self.active_permission.is_some()
+            && matches!(
+                self.overlay,
+                Some(ActiveOverlay {
+                    kind: OverlayKind::PermissionConfirm,
+                    ..
+                })
+            );
+        let replacing_with_permission = matches!(
+            next,
+            Some(ActiveOverlay {
+                kind: OverlayKind::PermissionConfirm,
+                ..
+            })
+        );
+        if has_active_permission_overlay && !replacing_with_permission {
+            self.push_notice(
+                PERMISSION_PENDING_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                "Resolve the pending permission prompt first.",
+            );
+            return;
+        }
         if let Some(ActiveOverlay {
             kind: OverlayKind::ThemePicker { previous, .. },
             ..

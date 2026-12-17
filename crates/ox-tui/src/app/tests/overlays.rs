@@ -365,11 +365,18 @@ fn bare_plugin_command_opens_status_overlay_reloads_and_closes() {
     app.open_plugin_status_overlay();
     assert!(matches!(app.overlay(), Some(Overlay::Inspector(_))));
     app.submit_user_message("busy".into(), Vec::new());
+    let entry_count = app.entries().len();
     assert_eq!(app.handle_key(key('R')), None);
-    assert!(matches!(
-        app.entries().last(),
-        Some(TranscriptEntry::System(msg)) if msg.contains("Cannot reload plugins while the agent is busy.")
-    ));
+    assert_eq!(app.entries().len(), entry_count);
+    let notice = app
+        .notices()
+        .get("command.busy")
+        .expect("busy inspector reload should emit a notice");
+    assert_eq!(notice.severity, crate::notices::NoticeSeverity::Warn);
+    assert_eq!(
+        notice.message,
+        "Cannot reload plugins while the agent is busy."
+    );
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.overlay().is_none());
 }

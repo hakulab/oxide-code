@@ -694,6 +694,20 @@ impl ActivityState {
             .unwrap_or_default()
     }
 
+    pub(super) fn take_pending_steering(&mut self) -> Vec<SteeringMessage> {
+        let Some(sender) = self.active_steering.take() else {
+            return Vec::new();
+        };
+        let mut drained = Vec::new();
+        while let Some((msg, _mode)) = sender.pop_last() {
+            if !msg.is_empty() {
+                drained.push(msg);
+            }
+        }
+        drained.reverse();
+        drained
+    }
+
     pub(super) const fn is_busy(&self) -> bool {
         !matches!(self.status, AppStatus::Idle)
     }

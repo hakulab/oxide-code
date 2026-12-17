@@ -135,6 +135,7 @@ impl App {
 
     fn apply_done(&mut self, reason: &AgentStopReason, turns: usize, messages: Vec<Message>) {
         self.transcript.messages = messages;
+        self.restore_pending_steering();
         self.activity.clear_busy();
         if matches!(reason, AgentStopReason::MaxTurnsReached) {
             self.transcript
@@ -147,6 +148,7 @@ impl App {
     }
 
     fn apply_error(&mut self, err: &str) {
+        self.restore_pending_steering();
         self.activity.clear_busy();
         self.transcript
             .entries
@@ -157,11 +159,45 @@ impl App {
     /// Transitions to idle, denies pending permissions, cancels running tool calls, and appends
     /// an `"Interrupted."` notice.
     pub fn interrupt_active_turn(&mut self) {
+        self.clear_pending_compact();
+        self.restore_pending_steering();
         self.activity.clear_busy();
         self.cancel_pending_permissions();
         cancel_running_tool_calls(&mut self.transcript.entries);
         self.transcript.push_system_message("Interrupted.");
         self.evaluate_hints();
+    }
+
+    /// Drains any unconsumed user steering messages from the active turn and restores them into
+    /// the composer without overwriting existing composer text or attachments.
+    pub(crate) fn restore_pending_steering(&mut self) {
+        let pending = self.activity.take_pending_steering();
+        let mut pending_texts = Vec::new();
+        let mut pending_attachments = Vec::new();
+        for msg in pending {
+            if msg.attachments.is_empty() && msg.text.starts_with("[Message from ") {
+                continue;
+            }
+            if !msg.text.is_empty() {
+                pending_texts.push(msg.text);
+            }
+            pending_attachments.extend(msg.attachments);
+        }
+        if !pending_texts.is_empty() {
+            let existing = self.composer.expanded_input();
+            if !existing.is_empty() {
+                pending_texts.push(existing);
+            }
+            self.composer.set_input(pending_texts.join("\n"));
+        }
+        if !pending_attachments.is_empty() {
+            let existing = std::mem::take(&mut self.composer.pending_attachments);
+            for block in pending_attachments {
+                self.composer
+                    .push_attachment(block, || "[attachment]".to_owned());
+            }
+            self.composer.pending_attachments.extend(existing);
+        }
     }
 
     /// Clears the active transcript and projects `messages` into transcript entries,

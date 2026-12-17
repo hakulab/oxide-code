@@ -3,9 +3,11 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
-use ox_core::agent::AgentEvent;
+use ox_core::agent::{
+    AgentEvent, AgentStopReason, SteeringMessage, SteeringMode, steering_channel,
+};
 use ox_core::catalog::ModelCatalog;
-use ox_core::client::{ReasoningEffort, Wire};
+use ox_core::client::{ReasoningEffort, StopReason, Wire};
 use ox_core::config::{ModelConfig, ProviderConfig, ProviderWire};
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
@@ -17,9 +19,10 @@ use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME};
 use tempfile::TempDir;
 
 use super::super::{App, AppAction, TranscriptEntry};
-use super::{alt, key, test_app, type_text};
+use super::{alt, ctrl, key, test_app, type_text};
 use crate::ModePolicySummary;
 use crate::input::overlay::Overlay;
+use crate::notices::NoticeSeverity;
 use crate::permissions::PendingPermissionRequest;
 use crate::style::config::TuiConfig;
 use crate::test_support::{mock_plugin, plugin_cmd};
@@ -325,25 +328,190 @@ fn compact_command_dispatches_with_optional_instructions() {
 fn busy_guards_reject_mutating_slash_commands() {
     let cases = [
         ("/clear", "Cannot clear transcript while the agent is busy."),
-        ("/compact", "Cannot compact while the agent is busy."),
         ("/fork", "Cannot fork while the agent is busy."),
         ("/rewind", "Cannot rewind while the agent is busy."),
+        (
+            "/resume session-1",
+            "Cannot resume session while the agent is busy.",
+        ),
     ];
 
     for (cmd, expected_notice) in cases {
         let mut app = test_app();
         app.submit_user_message("working".into(), Vec::new());
+        app.apply_agent_event(AgentEvent::TextDelta("streaming ".into()));
         let entry_count = app.entries().len();
 
         app.set_input(cmd.into());
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None, "{cmd}");
         assert!(app.fullscreen().is_none(), "{cmd}");
-        assert_eq!(app.entries().len(), entry_count + 1, "{cmd}");
+        assert_eq!(
+            app.entries().len(),
+            entry_count,
+            "{cmd} should not split the transcript with a system entry"
+        );
+        let notice = app
+            .notices()
+            .primary()
+            .unwrap_or_else(|| panic!("{cmd} should emit a transient busy notice"));
+        assert_eq!(notice.severity, NoticeSeverity::Warn, "{cmd}");
+        assert_eq!(notice.message, expected_notice, "{cmd}");
+
+        app.apply_agent_event(AgentEvent::TextDelta("continues".into()));
         assert_eq!(
             app.entries().last(),
-            Some(&TranscriptEntry::System(expected_notice.into())),
-            "{cmd}"
+            Some(&TranscriptEntry::Assistant("streaming continues".into())),
+            "{cmd} should leave the streaming assistant bubble intact"
         );
+    }
+}
+
+#[test]
+fn compact_queues_while_busy_updates_focus_and_clears_on_cancel_or_clear() {
+    let mut app = test_app();
+    app.submit_user_message("working".into(), Vec::new());
+    let entry_count = app.entries().len();
+
+    app.set_input("/compact".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(
+        app.pending_compact().map(|p| p.focus.as_deref()),
+        Some(None)
+    );
+    assert_eq!(app.entries().len(), entry_count);
+    let notice = app
+        .notices()
+        .primary()
+        .expect("queuing /compact should emit a notice");
+    assert_eq!(notice.severity, NoticeSeverity::Info);
+    assert_eq!(
+        notice.message,
+        "Queued /compact for after the current turn."
+    );
+
+    app.set_input("/compact focus on tests".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(
+        app.pending_compact().map(|p| p.focus.as_deref()),
+        Some(Some("focus on tests"))
+    );
+    assert_eq!(
+        app.notices().primary().map(|n| n.message.as_str()),
+        Some("Updated queued /compact for after the current turn.")
+    );
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert_eq!(app.pending_compact(), None);
+
+    app.set_input("/compact keep errors".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(
+        app.pending_compact().map(|p| p.focus.as_deref()),
+        Some(Some("keep errors"))
+    );
+    assert_eq!(app.handle_key(ctrl('c')), Some(AppAction::InterruptTurn));
+    assert_eq!(app.pending_compact(), None);
+}
+
+#[test]
+fn active_permission_overlay_blocks_non_permission_overlays_with_notice() {
+    let mut app = test_app();
+    let (reply_tx, mut rx) = tokio::sync::oneshot::channel();
+    let request = PendingPermissionRequest::new(
+        "bash",
+        serde_json::json!({ "command": "rm -rf build" }),
+        Some("destructive".into()),
+        reply_tx,
+    );
+    app.enqueue_permission_request(request);
+    assert!(app.active_permission_prompt().is_some());
+    assert!(matches!(app.overlay(), Some(Overlay::Permission { .. })));
+
+    app.open_palette();
+    assert!(matches!(app.overlay(), Some(Overlay::Permission { .. })));
+    assert!(app.active_permission_prompt().is_some());
+    let notice = app
+        .notices()
+        .primary()
+        .expect("blocked overlay should emit a warning notice");
+    assert_eq!(notice.severity, NoticeSeverity::Warn);
+    assert_eq!(
+        notice.message,
+        "Resolve the pending permission prompt first."
+    );
+
+    app.open_side_question("quick question");
+    assert!(!app.has_side_question_overlay());
+    assert!(matches!(app.overlay(), Some(Overlay::Permission { .. })));
+
+    assert_eq!(app.handle_key(key('y')), None);
+    assert!(app.overlay().is_none());
+    assert!(app.active_permission_prompt().is_none());
+    assert_eq!(rx.try_recv(), Ok(PermissionDecision::Allow));
+}
+
+#[test]
+fn unconsumed_pending_steering_restores_into_composer_on_turn_end() {
+    type FinishTurn = fn(&mut App);
+
+    let attachment = ContentBlock::Attachment {
+        media_type: "image/png".into(),
+        filename: Some("shot.png".into()),
+        source: AttachmentSource::Base64 {
+            data: "AAAA".into(),
+        },
+    };
+
+    let cases: [(&str, FinishTurn); 4] = [
+        ("done", |app| {
+            app.apply_agent_event(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                messages: app.messages().to_vec(),
+            });
+        }),
+        ("max_turns", |app| {
+            app.apply_agent_event(AgentEvent::Done {
+                reason: AgentStopReason::MaxTurnsReached,
+                turns: 3,
+                messages: app.messages().to_vec(),
+            });
+        }),
+        ("error", |app| {
+            app.apply_agent_event(AgentEvent::Error("boom".into()));
+        }),
+        ("interrupt", App::interrupt_active_turn),
+    ];
+
+    for (label, finish) in cases {
+        let mut app = test_app();
+        app.submit_user_message("working".into(), Vec::new());
+        let (tx, _rx) = steering_channel();
+        app.set_active_steering(Some(tx.clone()));
+        tx.send(
+            SteeringMessage::new("first queued", vec![attachment.clone()]),
+            SteeringMode::Queue,
+        )
+        .expect("send first steering");
+        tx.send(
+            SteeringMessage::text("[Message from peer]: ignore me"),
+            SteeringMode::Queue,
+        )
+        .expect("send peer mail");
+        tx.send(SteeringMessage::text("second queued"), SteeringMode::Queue)
+            .expect("send second steering");
+        app.set_input("draft in composer".into());
+
+        finish(&mut app);
+
+        assert!(app.pending_steering().is_empty(), "{label}");
+        assert_eq!(
+            app.input(),
+            "first queued\nsecond queued\ndraft in composer",
+            "{label}"
+        );
+        assert_eq!(app.pending_attachments().len(), 1, "{label}");
+        assert_eq!(app.pending_attachments()[0].block, attachment, "{label}");
     }
 }
 

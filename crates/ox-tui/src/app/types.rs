@@ -138,6 +138,11 @@ pub struct PendingSubmit {
     pub attachments: Vec<ContentBlock>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingCompact {
+    pub focus: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PluginLoadKind {
     Startup,

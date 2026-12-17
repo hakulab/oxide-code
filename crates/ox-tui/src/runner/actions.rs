@@ -270,8 +270,12 @@ fn start_btw_question<B: Backend, H: RunnerHost<B>>(
     match host.start_ephemeral_fork(history, question.to_owned(), cancel.clone()) {
         Ok(stream) => {
             app.open_side_question(question);
-            active_btw.cancel = Some(cancel);
-            active_btw.stream = Some(stream);
+            if app.has_side_question_overlay() {
+                active_btw.cancel = Some(cancel);
+                active_btw.stream = Some(stream);
+            } else {
+                cancel.cancel();
+            }
         }
 
         Err(err) => {
@@ -573,6 +577,7 @@ where
 {
     match switch_session(session_id) {
         Ok(messages) => {
+            app.clear_pending_compact();
             app.clear_permission_cache();
             app.set_session_id(session_id.to_owned());
             app.replace_transcript_from_messages(messages);
@@ -632,6 +637,7 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
             let new_title = (!forked.record.title.trim().is_empty()).then_some(forked.record.title);
             match host.switch_session(&new_id) {
                 Ok(messages) => {
+                    app.clear_pending_compact();
                     app.clear_permission_cache();
                     app.set_session_id(&new_id);
                     if replace_messages {

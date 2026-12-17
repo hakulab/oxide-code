@@ -980,8 +980,7 @@ where
             }
 
             maybe_agent = next_agent_event(&mut state.active_turn.stream), if state.active_turn.stream.is_some() => {
-                let immediate = drain_agent_events(maybe_agent, app, &mut state.active_turn, &mut host, &state.background_tx);
-                schedule_agent_redraw(immediate, &mut state.redraw, redraw_timer.as_mut());
+                handle_agent_select(maybe_agent, terminal, app, &mut state, &mut host, redraw_timer.as_mut()).await?;
             }
 
             maybe_btw = next_agent_event(&mut state.active_btw.stream), if state.active_btw.stream.is_some() => {
@@ -1055,6 +1054,39 @@ where
 
     app.cancel_pending_permissions();
     app.clear_permission_cache();
+    Ok(())
+}
+
+async fn handle_agent_select<B, H>(
+    maybe_agent: Option<AgentEvent>,
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    state: &mut LoopState,
+    host: &mut H,
+    redraw_timer: Pin<&mut tokio::time::Sleep>,
+) -> Result<()>
+where
+    B: SyncOutputBackend,
+    B::Error: Send + Sync + 'static,
+    H: RunnerHost<B>,
+{
+    let immediate = drain_agent_events(
+        maybe_agent,
+        app,
+        &mut state.active_turn,
+        host,
+        &state.background_tx,
+    );
+    if !app.is_busy()
+        && state.active_turn.stream.is_none()
+        && let Some(pending) = app.take_pending_compact()
+    {
+        let mut ctx = state.context(terminal, app, host);
+        _ = handle_app_action(AppAction::Compact(pending.focus), &mut ctx).await?;
+        state.redraw.needs_redraw = true;
+    } else {
+        schedule_agent_redraw(immediate, &mut state.redraw, redraw_timer);
+    }
     Ok(())
 }
 
@@ -1770,7 +1802,7 @@ fn finish_turn(app: &mut App, active_turn: &mut ActiveTurn) {
     active_turn.steering = None;
     active_turn.cancel = None;
     active_turn.clear_turn_metrics();
-    app.set_active_steering(None);
+    app.restore_pending_steering();
 }
 
 fn handle_agent_event(

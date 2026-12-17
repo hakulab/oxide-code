@@ -2325,6 +2325,104 @@ async fn run_loop_refreshes_diff_pane_asynchronously_after_write_edit_and_bash_t
     assert_eq!(snap.files[0].path, "app.txt");
 }
 
+#[tokio::test]
+async fn run_loop_dispatches_queued_compact_when_turn_finishes() {
+    let mut app = test_app();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel();
+    let backend = SnapshotBackend::new(100, 14, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let (events_tx, mut events_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let mut events = Box::pin(stream::poll_fn(move |cx| events_rx.poll_recv(cx)));
+    let mut signals = stream::pending::<SignalEvent>();
+
+    let (agent_tx, agent_rx) = mpsc::unbounded_channel::<AgentEvent>();
+    let agent_rx = std::sync::Mutex::new(Some(agent_rx));
+    let observed_focus = Arc::new(std::sync::Mutex::new(None::<Option<String>>));
+    let observed_focus_clone = Arc::clone(&observed_focus);
+
+    let host = TestHost {
+        start_turn: Box::new(move |_messages, _steering, _cancel| {
+            let mut rx = agent_rx
+                .lock()
+                .expect("lock agent_rx")
+                .take()
+                .expect("turn started once");
+            Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)))
+        }),
+        on_compact: Box::new(move |focus, messages| {
+            *observed_focus_clone.lock().expect("lock focus") = Some(focus);
+            let before = messages.len();
+            Box::pin(async move {
+                Ok((
+                    vec![Message::user(
+                        "<compaction-summary>brief</compaction-summary>",
+                    )],
+                    ox_core::compaction::CompactionOutcome {
+                        summary: "brief".into(),
+                        before_messages: before,
+                        after_messages: 1,
+                        compacted_prefix_len: before,
+                        trigger: ox_core::compaction::CompactionTrigger::Manual,
+                    },
+                ))
+            })
+        }),
+        ..TestHost::default()
+    };
+
+    let driver = tokio::spawn(async move {
+        events_tx.send(Ok(Event::Key(key('h')))).expect("send h");
+        events_tx
+            .send(Ok(Event::Key(key(KeyCode::Enter))))
+            .expect("send enter");
+        wait_for_frame(&mut frames_rx, "Thinking").await;
+
+        for ch in "/compact keep tests".chars() {
+            events_tx
+                .send(Ok(Event::Key(key(ch))))
+                .expect("send compact char");
+        }
+        events_tx
+            .send(Ok(Event::Key(key(KeyCode::Enter))))
+            .expect("send compact enter");
+        wait_for_frame(&mut frames_rx, "Queued /compact").await;
+
+        agent_tx
+            .send(AgentEvent::TextDelta("done".into()))
+            .expect("send delta");
+        agent_tx
+            .send(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                messages: vec![Message::user("h"), Message::assistant("done")],
+            })
+            .expect("send done");
+
+        wait_for_frame(&mut frames_rx, "Compacted context").await;
+        drop(events_tx);
+    });
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+    )
+    .await
+    .expect("run_loop exit")
+    .expect("run_loop ok");
+    driver.await.expect("driver");
+
+    assert_eq!(app.pending_compact(), None);
+    assert_eq!(
+        *observed_focus.lock().expect("lock focus"),
+        Some(Some("keep tests".to_owned()))
+    );
+    assert!(app.entries().iter().any(|entry| matches!(
+        entry,
+        TranscriptEntry::System(msg) if msg.contains("Compacted context (manual)")
+    )));
+}
+
 async fn wait_for_frame(frames_rx: &mut mpsc::UnboundedReceiver<String>, needle: &str) {
     loop {
         let frame = frames_rx

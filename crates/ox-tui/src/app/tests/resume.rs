@@ -175,12 +175,16 @@ fn resume_picker_reports_missing_session_store() {
 fn resume_picker_is_blocked_while_busy() {
     let mut app = test_app();
     app.submit_user_message("working".into(), Vec::new());
+    let entry_count = app.entries().len();
     app.open_resume_picker(Vec::new());
     assert!(app.fullscreen().is_none());
-    assert!(matches!(
-        app.entries().last(),
-        Some(TranscriptEntry::System(msg)) if msg.contains("busy")
-    ));
+    assert_eq!(app.entries().len(), entry_count);
+    let notice = app
+        .notices()
+        .primary()
+        .expect("busy /resume should emit a notice");
+    assert_eq!(notice.severity, crate::notices::NoticeSeverity::Warn);
+    assert!(notice.message.contains("busy"));
     app.open_resume_from_store();
     assert!(app.fullscreen().is_none());
 }

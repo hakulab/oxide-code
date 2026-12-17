@@ -11,8 +11,9 @@ use ox_core::message::ContentBlock;
 use ox_core::permissions::{PermissionDecisionScope, SessionMode};
 
 use super::{
-    App, AppAction, EFFORT_SWITCH_NOTICE_KEY, FocusTarget, FullscreenMode, MODEL_NOTICE_TTL,
-    MODEL_SWITCH_NOTICE_KEY, NormalFocus, OverlayKind, PendingChord, QuitConfirmKey,
+    App, AppAction, BUSY_COMMAND_NOTICE_KEY, EFFORT_SWITCH_NOTICE_KEY, FocusTarget, FullscreenMode,
+    MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY, NormalFocus, OverlayKind, PendingChord,
+    QuitConfirmKey,
 };
 use crate::clipboard::is_remote_session;
 use crate::input::command::{CommandContext, CommandEffect, DiffPaneCmd, PluginCmd, SideChatCmd};
@@ -441,7 +442,7 @@ impl App {
                 "restart" => "Cannot restart plugins while the agent is busy.",
                 _ => "Cannot run this action while the agent is busy.",
             };
-            self.push_system_message(busy_msg);
+            self.push_notice(BUSY_COMMAND_NOTICE_KEY, NoticeSeverity::Warn, busy_msg);
             return None;
         }
 
@@ -708,7 +709,7 @@ impl App {
                 chords,
             } => {
                 self.clear_pending_quit();
-                if self.cancel_pending_submit() {
+                if self.cancel_pending_submit() || self.cancel_pending_compact() {
                     return ChordDispatch::Handled(None);
                 }
                 if !self.is_busy() && self.active_hint().is_some() {
@@ -801,7 +802,10 @@ impl App {
                 Some(AppAction::Quit)
             }
             CommandId::DismissOverlay => {
-                if !self.cancel_pending_submit() && !self.is_busy() && self.active_hint().is_some()
+                if !self.cancel_pending_submit()
+                    && !self.cancel_pending_compact()
+                    && !self.is_busy()
+                    && self.active_hint().is_some()
                 {
                     self.dismiss_active_hint();
                 }
@@ -1108,10 +1112,14 @@ impl App {
 
             CommandEffect::Plugin(cmd) => self.apply_plugin_command(cmd),
 
-            CommandEffect::Compact(focus) => self.guard_idle(
-                "Cannot compact while the agent is busy.",
-                AppAction::Compact(focus),
-            ),
+            CommandEffect::Compact(focus) => {
+                if self.is_busy() {
+                    self.queue_pending_compact(focus);
+                    None
+                } else {
+                    Some(AppAction::Compact(focus))
+                }
+            }
 
             CommandEffect::OpenContext => {
                 self.open_context_overlay();
@@ -1373,16 +1381,21 @@ impl App {
 
     fn clear_transcript(&mut self) {
         if self.is_busy() {
-            self.push_system_message("Cannot clear transcript while the agent is busy.");
+            self.push_notice(
+                BUSY_COMMAND_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                "Cannot clear transcript while the agent is busy.",
+            );
             return;
         }
+        self.clear_pending_compact();
         self.transcript.clear();
         self.usage.reset_context();
     }
 
     fn guard_idle(&mut self, busy_message: &str, action: AppAction) -> Option<AppAction> {
         if self.is_busy() {
-            self.push_system_message(busy_message);
+            self.push_notice(BUSY_COMMAND_NOTICE_KEY, NoticeSeverity::Warn, busy_message);
             None
         } else {
             Some(action)
