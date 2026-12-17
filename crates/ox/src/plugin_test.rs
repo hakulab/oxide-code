@@ -259,7 +259,11 @@ fn resolve_from_config(
         &loaded.config.plugins,
         &loaded.config.mcp,
         &loaded.config.guard,
-    )?;
+    )
+    .with_context(|| {
+        let path = source.path().display();
+        format!("invalid inline plugin configuration in {path}")
+    })?;
     let folded = fold_configured_plugins(&merged);
     Ok(folded.into_iter().find(|entry| entry.name == target))
 }
@@ -1109,48 +1113,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_from_config_honors_inline_mcp_and_guard_tables() {
-        let dir = TempDir::new().expect("temp dir");
-        let config_path = dir.path().join("config.toml");
-        std::fs::write(
-            &config_path,
-            indoc! {r#"
-                [mcp]
-                timeout_ms = 60000
-
-                [mcp.servers.local]
-                command = ["mcp-local"]
-
-                [guard]
-                enabled = true
-
-                [guard.file_edits]
-                enabled = true
-            "#},
-        )
-        .expect("write config.toml");
-
-        let mcp = super::resolve_from_config("mcp", Some(&config_path))
-            .expect("resolve inline mcp")
-            .expect("mcp plugin entry");
-        assert_eq!(mcp.name, "mcp");
-        assert_eq!(
-            mcp.config,
-            json!({
-                "timeout_ms": 60_000,
-                "servers": { "local": { "command": ["mcp-local"] } }
-            })
-        );
-
-        let guard = super::resolve_from_config("guard", Some(&config_path))
-            .expect("resolve inline guard")
-            .expect("guard plugin entry");
-        assert_eq!(guard.name, "guard");
-        assert_eq!(guard.enabled, Some(true));
-        assert_eq!(guard.config, json!({ "file_edits": { "enabled": true } }));
-    }
-
-    #[test]
     fn resolve_target_plugin_handles_overrides_and_resolution_errors() {
         let dir = TempDir::new().expect("temp dir");
         let config_path = dir.path().join("config.toml");
@@ -1219,6 +1181,48 @@ mod tests {
         })
         .expect_err("unresolved plugin target must fail");
         assert!(unknown.to_string().contains("could not resolve plugin"));
+    }
+
+    #[test]
+    fn resolve_from_config_honors_inline_mcp_and_guard_tables() {
+        let dir = TempDir::new().expect("temp dir");
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            indoc! {r#"
+                [mcp]
+                timeout_ms = 60000
+
+                [mcp.servers.local]
+                command = ["mcp-local"]
+
+                [guard]
+                enabled = true
+
+                [guard.file_edits]
+                enabled = true
+            "#},
+        )
+        .expect("write config.toml");
+
+        let mcp = super::resolve_from_config("mcp", Some(&config_path))
+            .expect("resolve inline mcp")
+            .expect("mcp plugin entry");
+        assert_eq!(mcp.name, "mcp");
+        assert_eq!(
+            mcp.config,
+            json!({
+                "timeout_ms": 60_000,
+                "servers": { "local": { "command": ["mcp-local"] } }
+            })
+        );
+
+        let guard = super::resolve_from_config("guard", Some(&config_path))
+            .expect("resolve inline guard")
+            .expect("guard plugin entry");
+        assert_eq!(guard.name, "guard");
+        assert_eq!(guard.enabled, Some(true));
+        assert_eq!(guard.config, json!({ "file_edits": { "enabled": true } }));
     }
 
     #[tokio::test]
