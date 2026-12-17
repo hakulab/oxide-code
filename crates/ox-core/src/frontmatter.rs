@@ -121,8 +121,8 @@ fn parse_inner<'a>(
                     }
                 };
 
-                if let Some(allowed) = known_keys
-                    && !allowed.contains(&key.as_str())
+                if let Some(known) = known_keys
+                    && !known.contains(&key.as_str())
                 {
                     unknown_keys.push(key);
                     continue;

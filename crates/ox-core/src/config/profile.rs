@@ -12,7 +12,7 @@ use thiserror::Error;
 use crate::client::ReasoningEffort;
 use crate::frontmatter::{self, Frontmatter, FrontmatterError};
 
-const ALLOWED_FRONTMATTER_KEYS: &[&str] = &[
+const KNOWN_FRONTMATTER_KEYS: &[&str] = &[
     "name",
     "description",
     "model",
@@ -180,7 +180,7 @@ pub fn parse_profile_content(
     path: &Path,
     content: &str,
 ) -> Result<(String, AgentProfile), ProfileError> {
-    let (parsed, unknown_keys) = frontmatter::parse_for_keys(content, ALLOWED_FRONTMATTER_KEYS)
+    let (parsed, unknown_keys) = frontmatter::parse_for_keys(content, KNOWN_FRONTMATTER_KEYS)
         .map_err(|err| match err {
             FrontmatterError::Missing => ProfileError::MissingFrontmatter {
                 path: path.to_path_buf(),
