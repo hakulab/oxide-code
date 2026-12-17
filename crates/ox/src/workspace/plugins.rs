@@ -37,6 +37,7 @@ use super::callback::{ScopedHostCallback, WorkspaceHostCallback};
 enum AutoEnablePolicy {
     Always,
     WhenConfigured(&'static [&'static str]),
+    WhenConfiguredLayered(&'static [&'static str]),
 }
 
 #[derive(Clone, Copy)]
@@ -75,7 +76,7 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
     OfficialPluginSpec {
         name: "guard",
         binary: "ox-plugin-guard",
-        policy: AutoEnablePolicy::WhenConfigured(&["guard.toml"]),
+        policy: AutoEnablePolicy::WhenConfiguredLayered(&["guard.toml"]),
         default_timeout_ms: Some(0),
     },
     OfficialPluginSpec {
@@ -144,12 +145,24 @@ fn resolve_effective_plugins_with_ctx(
             continue;
         }
 
-        let discovered_config = match spec.policy {
-            AutoEnablePolicy::Always => None,
+        let discovered_configs = match spec.policy {
+            AutoEnablePolicy::Always => Vec::new(),
 
             AutoEnablePolicy::WhenConfigured(filenames) => {
                 let discovered = discover_plugin_config(ctx, filenames);
                 let active = discovered.is_some()
+                    || user_entry.as_ref().is_some_and(|entry| {
+                        entry.enabled == Some(true) || is_non_empty_config(&entry.config)
+                    });
+                if !active {
+                    continue;
+                }
+                discovered.into_iter().collect()
+            }
+
+            AutoEnablePolicy::WhenConfiguredLayered(filenames) => {
+                let discovered = discover_layered_plugin_configs(ctx, filenames);
+                let active = !discovered.is_empty()
                     || user_entry.as_ref().is_some_and(|entry| {
                         entry.enabled == Some(true) || is_non_empty_config(&entry.config)
                     });
@@ -179,7 +192,7 @@ fn resolve_effective_plugins_with_ctx(
         };
 
         let mut command = vec![binary_path.to_string_lossy().into_owned()];
-        if let Some(config_path) = discovered_config {
+        for config_path in discovered_configs {
             command.push("--config".to_owned());
             command.push(config_path.to_string_lossy().into_owned());
         }
@@ -260,6 +273,27 @@ fn discover_plugin_config(ctx: &PluginDiscoveryContext<'_>, filenames: &[&str]) 
     }
 
     None
+}
+
+fn discover_layered_plugin_configs(
+    ctx: &PluginDiscoveryContext<'_>,
+    filenames: &[&str],
+) -> Vec<PathBuf> {
+    let xdg_dir = ctx.xdg_config_home.map(|home| home.join("ox"));
+    let trusted_project_dir =
+        (ctx.trust == TrustDecision::Allowed).then(|| ctx.workdir.join(".ox"));
+
+    let mut found = Vec::new();
+    for dir in [xdg_dir, trusted_project_dir].into_iter().flatten() {
+        if let Some(candidate) = filenames
+            .iter()
+            .map(|filename| dir.join(filename))
+            .find(|path| path.is_file())
+        {
+            found.push(candidate);
+        }
+    }
+    found
 }
 
 fn is_non_empty_config(value: &Value) -> bool {
@@ -994,6 +1028,19 @@ mod tests {
                 guard_bin_str.clone(),
                 "--config".to_owned(),
                 user_guard.to_string_lossy().into_owned(),
+            ]
+        );
+
+        let layered_resolved = super::resolve_effective_plugins_with_ctx(&[], &trusted_ctx);
+        assert_eq!(layered_resolved.len(), 1);
+        assert_eq!(
+            layered_resolved[0].command,
+            vec![
+                guard_bin_str.clone(),
+                "--config".to_owned(),
+                user_guard.to_string_lossy().into_owned(),
+                "--config".to_owned(),
+                project_guard.to_string_lossy().into_owned(),
             ]
         );
 

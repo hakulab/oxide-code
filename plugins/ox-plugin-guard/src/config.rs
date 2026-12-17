@@ -10,6 +10,7 @@ use ox_protocol::plugin::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::file_edits::{CompiledFileEdits, is_glob_pattern};
 use crate::render::DEFAULT_AUTO_CLASSIFIER_PROMPT;
 
 /// Default turn cap for [`GuardKind::Agent`] rules when `max_turns` is omitted.
@@ -20,6 +21,16 @@ pub const DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS: u32 = 256;
 
 /// Default timeout in milliseconds for the `[auto_classifier]` preset.
 pub const DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS: u64 = 10_000;
+
+/// Default built-in `allow_paths` for `[file_edits]`.
+pub const DEFAULT_FILE_EDITS_ALLOW_PATHS: &[&str] = &["$WORKSPACE"];
+
+/// Default built-in `deny_paths` for `[file_edits]`.
+pub const DEFAULT_FILE_EDITS_DENY_PATHS: &[&str] = &["**/.git/hooks/**", "**/.ox/**", "~/.ssh/**"];
+
+/// Default built-in `session_modes` for `[file_edits]`.
+pub const DEFAULT_FILE_EDITS_SESSION_MODES: &[SessionMode] =
+    &[SessionMode::Manual, SessionMode::Auto];
 
 /// Failure handling policy for a guard rule.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +53,141 @@ impl GuardErrorPolicy {
         match self {
             Self::Block => HookErrorPolicy::Block,
             Self::Allow | Self::Ask => HookErrorPolicy::Allow,
+        }
+    }
+}
+
+/// Deterministic workspace file-edit (`edit` / `write`) permission configuration.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileEditsConfig {
+    /// Whether deterministic `[file_edits]` evaluation is enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Session modes covered by `[file_edits]`. Defaults to `["manual", "auto"]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_modes: Option<Vec<SessionMode>>,
+    /// Allowed path roots or globs. Defaults to `["$WORKSPACE"]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_paths: Option<Vec<String>>,
+    /// Denied path roots or globs that always require confirmation. Defaults to
+    /// `["**/.git/hooks/**", "**/.ox/**", "~/.ssh/**"]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deny_paths: Option<Vec<String>>,
+    /// Additional allowed path roots or globs appended to `allow_paths`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_paths_append: Vec<String>,
+    /// Additional denied path roots or globs appended to `deny_paths`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_paths_append: Vec<String>,
+}
+
+impl FileEditsConfig {
+    /// Returns `true` when `[file_edits]` is enabled.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(false)
+    }
+
+    /// Returns the effective `session_modes`, defaulting to [`DEFAULT_FILE_EDITS_SESSION_MODES`].
+    #[must_use]
+    pub fn effective_session_modes(&self) -> Vec<SessionMode> {
+        self.session_modes
+            .clone()
+            .unwrap_or_else(|| DEFAULT_FILE_EDITS_SESSION_MODES.to_vec())
+    }
+
+    /// Returns the effective `allow_paths` with `allow_paths_append` composed.
+    #[must_use]
+    pub fn effective_allow_paths(&self) -> Vec<String> {
+        let mut paths = self.allow_paths.clone().unwrap_or_else(|| {
+            DEFAULT_FILE_EDITS_ALLOW_PATHS
+                .iter()
+                .map(|&entry| entry.to_owned())
+                .collect()
+        });
+        extend_unique(&mut paths, self.allow_paths_append.iter().cloned());
+        paths
+    }
+
+    /// Returns the effective `deny_paths` with `deny_paths_append` composed.
+    #[must_use]
+    pub fn effective_deny_paths(&self) -> Vec<String> {
+        let mut paths = self.deny_paths.clone().unwrap_or_else(|| {
+            DEFAULT_FILE_EDITS_DENY_PATHS
+                .iter()
+                .map(|&entry| entry.to_owned())
+                .collect()
+        });
+        extend_unique(&mut paths, self.deny_paths_append.iter().cloned());
+        paths
+    }
+
+    /// Validates configured path patterns.
+    pub fn validate(&self) -> Result<()> {
+        if let Some(paths) = &self.allow_paths {
+            validate_file_edit_patterns("allow_paths", paths)?;
+        }
+        if let Some(paths) = &self.deny_paths {
+            validate_file_edit_patterns("deny_paths", paths)?;
+        }
+        validate_file_edit_patterns("allow_paths_append", &self.allow_paths_append)?;
+        validate_file_edit_patterns("deny_paths_append", &self.deny_paths_append)?;
+        Ok(())
+    }
+
+    /// Layers a project or inline overlay onto this base configuration while preserving all base
+    /// `deny_paths`.
+    pub fn merge_overlay(&mut self, overlay: Self) {
+        if let Some(enabled) = overlay.enabled {
+            self.enabled = Some(enabled);
+        }
+        if let Some(modes) = overlay.session_modes {
+            self.session_modes = Some(modes);
+        }
+        if let Some(allow_paths) = overlay.allow_paths {
+            self.allow_paths = Some(allow_paths);
+            self.allow_paths_append = overlay.allow_paths_append;
+        } else {
+            extend_unique(&mut self.allow_paths_append, overlay.allow_paths_append);
+        }
+
+        let mut merged_deny = self.effective_deny_paths();
+        if let Some(overlay_deny) = overlay.deny_paths {
+            extend_unique(&mut merged_deny, overlay_deny);
+        }
+        extend_unique(&mut merged_deny, overlay.deny_paths_append);
+        self.deny_paths = Some(merged_deny);
+        self.deny_paths_append.clear();
+    }
+}
+
+fn validate_file_edit_patterns(field: &str, patterns: &[String]) -> Result<()> {
+    for pattern in patterns {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() {
+            bail!("[file_edits] `{field}` entries must not be empty");
+        }
+        if trimmed != "*" && is_glob_pattern(trimmed) {
+            let normalized = trimmed
+                .strip_prefix("$WORKSPACE/")
+                .or_else(|| trimmed.strip_prefix("~/"))
+                .map_or_else(|| trimmed.to_owned(), |rest| format!("/workspace/{rest}"));
+            Glob::new(&normalized).with_context(|| {
+                format!("[file_edits] `{field}` has invalid glob pattern `{pattern}`")
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn extend_unique<I>(target: &mut Vec<String>, items: I)
+where
+    I: IntoIterator<Item = String>,
+{
+    for item in items {
+        if !target.iter().any(|existing| existing == &item) {
+            target.push(item);
         }
     }
 }
@@ -250,6 +396,7 @@ impl CompiledGuardRule {
 #[derive(Debug, Default, Clone)]
 pub struct CompiledGuardConfig {
     config: GuardConfig,
+    file_edits: Option<CompiledFileEdits>,
     rules: Vec<CompiledGuardRule>,
 }
 
@@ -259,21 +406,29 @@ impl CompiledGuardConfig {
         &self.config
     }
 
+    /// Returns the compiled deterministic `[file_edits]` policy when enabled.
+    pub fn file_edits(&self) -> Option<&CompiledFileEdits> {
+        self.file_edits.as_ref()
+    }
+
     /// Returns the precompiled rules in evaluation order (explicit rules followed by the
     /// expanded `[auto_classifier]` rule when enabled).
     pub fn rules(&self) -> &[CompiledGuardRule] {
         &self.rules
     }
 
-    /// Returns `true` when `[auto_classifier]` is enabled or any `PermissionRequest` rule applies
-    /// to [`SessionMode::Auto`].
+    /// Returns `true` when `[file_edits]`, `[auto_classifier]`, or any `PermissionRequest` rule
+    /// applies to [`SessionMode::Auto`].
     #[must_use]
     pub fn has_permission_classifier(&self) -> bool {
-        self.rules.iter().any(|compiled| {
-            compiled.rule.event == HookEvent::PermissionRequest
-                && (compiled.rule.session_modes.is_empty()
-                    || compiled.rule.session_modes.contains(&SessionMode::Auto))
-        })
+        self.file_edits
+            .as_ref()
+            .is_some_and(CompiledFileEdits::covers_auto_mode)
+            || self.rules.iter().any(|compiled| {
+                compiled.rule.event == HookEvent::PermissionRequest
+                    && (compiled.rule.session_modes.is_empty()
+                        || compiled.rule.session_modes.contains(&SessionMode::Auto))
+            })
     }
 
     /// Aggregates subscriptions from the underlying configuration.
@@ -289,7 +444,11 @@ pub struct GuardConfig {
     /// Ordered list of guard rules evaluated in declaration order.
     #[serde(default)]
     pub rules: Vec<GuardRule>,
+    /// Optional deterministic workspace file-edit (`edit` / `write`) permission policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_edits: Option<FileEditsConfig>,
     /// Optional opt-in Auto-mode permission classifier preset.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_classifier: Option<AutoClassifierConfig>,
 }
 
@@ -300,6 +459,33 @@ impl GuardConfig {
             .with_context(|| format!("failed to read guard config `{}`", path.display()))?;
         Self::from_toml_str(&raw)
             .with_context(|| format!("failed to parse guard config `{}`", path.display()))
+    }
+
+    /// Loads and layers one or more TOML guard config files in order (base first, overlays after).
+    pub fn from_files<P: AsRef<Path>>(paths: &[P]) -> Result<Self> {
+        let Some((first, rest)) = paths.split_first() else {
+            return Ok(Self::default());
+        };
+        let mut merged = Self::from_file(first.as_ref())?;
+        for path in rest {
+            let overlay = Self::from_file(path.as_ref())?;
+            merged.merge_overlay(overlay);
+        }
+        merged.validate()?;
+        Ok(merged)
+    }
+
+    /// Layers a project or inline overlay onto this base configuration.
+    pub fn merge_overlay(&mut self, overlay: Self) {
+        self.rules.extend(overlay.rules);
+        match (&mut self.file_edits, overlay.file_edits) {
+            (Some(base), Some(over)) => base.merge_overlay(over),
+            (None, Some(over)) => self.file_edits = Some(over),
+            _ => {}
+        }
+        if let Some(auto_classifier) = overlay.auto_classifier {
+            self.auto_classifier = Some(auto_classifier);
+        }
     }
 
     /// Parses and validates guard rules from a TOML string.
@@ -352,6 +538,9 @@ impl GuardConfig {
                 })?;
             }
         }
+        if let Some(file_edits) = &self.file_edits {
+            file_edits.validate()?;
+        }
         if let Some(auto_classifier) = &self.auto_classifier {
             auto_classifier.validate()?;
         }
@@ -376,6 +565,10 @@ impl GuardConfig {
     /// Validates this configuration and precompiles each rule's glob matchers once.
     pub fn compile(self) -> Result<CompiledGuardConfig> {
         self.validate()?;
+        let file_edits = self
+            .file_edits
+            .as_ref()
+            .and_then(CompiledFileEdits::from_config);
         let rules = self
             .effective_rules()
             .into_iter()
@@ -384,6 +577,7 @@ impl GuardConfig {
             .collect::<Result<Vec<_>>>()?;
         Ok(CompiledGuardConfig {
             config: self,
+            file_edits,
             rules,
         })
     }
@@ -403,6 +597,18 @@ impl GuardConfig {
         }
 
         let mut groups: Vec<EventAggregate> = Vec::new();
+        if self
+            .file_edits
+            .as_ref()
+            .is_some_and(FileEditsConfig::is_enabled)
+        {
+            groups.push(EventAggregate {
+                event: HookEvent::PermissionRequest,
+                match_all: false,
+                matchers: vec!["edit".to_owned(), "write".to_owned()],
+                on_error: HookErrorPolicy::Allow,
+            });
+        }
         for rule in self.effective_rules() {
             let agg = if let Some(existing) = groups.iter_mut().find(|g| g.event == rule.event) {
                 existing
@@ -910,5 +1116,141 @@ mod tests {
                 "case `{label}`: expected `{expected}`, got `{err}`"
             );
         }
+    }
+
+    #[test]
+    fn file_edits_defaults_validation_subscriptions_and_classifier_capability() {
+        let cfg = GuardConfig::from_toml_str(indoc! {r#"
+            [file_edits]
+            enabled = true
+            allow_paths_append = ["../shared"]
+            deny_paths_append = ["**/secrets/**"]
+        "#})
+        .expect("valid file_edits config");
+
+        let fe = cfg.file_edits.as_ref().expect("file_edits present");
+        assert_eq!(
+            fe.effective_session_modes(),
+            vec![SessionMode::Manual, SessionMode::Auto]
+        );
+        assert_eq!(fe.effective_allow_paths(), vec!["$WORKSPACE", "../shared"]);
+        assert_eq!(
+            fe.effective_deny_paths(),
+            vec![
+                "**/.git/hooks/**",
+                "**/.ox/**",
+                "~/.ssh/**",
+                "**/secrets/**"
+            ]
+        );
+
+        let subs = cfg.subscriptions();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].event, HookEvent::PermissionRequest);
+        assert_eq!(subs[0].matchers, vec!["edit", "write"]);
+        assert_eq!(subs[0].on_error, HookErrorPolicy::Allow);
+
+        let compiled = cfg.compile().expect("compile");
+        assert!(compiled.has_permission_classifier());
+
+        let manual_only = GuardConfig::from_toml_str(indoc! {r#"
+            [file_edits]
+            enabled = true
+            session_modes = ["manual"]
+        "#})
+        .expect("valid manual-only file_edits")
+        .compile()
+        .expect("compile");
+        assert!(!manual_only.has_permission_classifier());
+
+        for (label, toml, expected) in [
+            (
+                "empty allow path",
+                indoc! {r#"
+                    [file_edits]
+                    enabled = true
+                    allow_paths = ["   "]
+                "#},
+                "must not be empty",
+            ),
+            (
+                "invalid deny glob",
+                indoc! {r#"
+                    [file_edits]
+                    enabled = true
+                    deny_paths_append = ["[unclosed"]
+                "#},
+                "invalid glob pattern",
+            ),
+        ] {
+            let err = GuardConfig::from_toml_str(toml).expect_err(label);
+            assert!(
+                err.to_string().contains(expected),
+                "case `{label}`: expected `{expected}`, got `{err}`"
+            );
+        }
+    }
+
+    #[test]
+    fn layers_global_and_project_files_without_weakening_global_deny_paths() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let global_path = dir.path().join("global.toml");
+        let project_path = dir.path().join("project.toml");
+
+        std::fs::write(
+            &global_path,
+            indoc! {r#"
+                [file_edits]
+                enabled = true
+                deny_paths_append = ["**/global-secret/**"]
+
+                [[rules]]
+                name = "global-rule"
+                event = "Stop"
+                prompt = "Global check."
+            "#},
+        )
+        .expect("write global config");
+
+        std::fs::write(
+            &project_path,
+            indoc! {r#"
+                [file_edits]
+                allow_paths_append = ["../shared"]
+                deny_paths = []
+                deny_paths_append = ["**/generated/**"]
+
+                [[rules]]
+                name = "project-rule"
+                event = "Stop"
+                prompt = "Project check."
+            "#},
+        )
+        .expect("write project config");
+
+        let layered =
+            GuardConfig::from_files(&[&global_path, &project_path]).expect("layer configs");
+        let fe = layered.file_edits.as_ref().expect("file_edits present");
+        assert!(
+            fe.is_enabled(),
+            "project omitting enabled keeps global enabled"
+        );
+        assert_eq!(fe.effective_allow_paths(), vec!["$WORKSPACE", "../shared"]);
+        assert_eq!(
+            fe.effective_deny_paths(),
+            vec![
+                "**/.git/hooks/**",
+                "**/.ox/**",
+                "~/.ssh/**",
+                "**/global-secret/**",
+                "**/generated/**",
+            ]
+        );
+        let rule_names: Vec<Option<&str>> = layered
+            .rules
+            .iter()
+            .map(|rule| rule.name.as_deref())
+            .collect();
+        assert_eq!(rule_names, vec![Some("global-rule"), Some("project-rule")]);
     }
 }

@@ -48,7 +48,16 @@ flowchart LR
 
 ## Auto-Mode Classifier Setup
 
-To unlock `Auto` mode with an LLM-based classifier, enable `[auto_classifier]` in `$XDG_CONFIG_HOME/ox/guard.toml` (or trusted `<workdir>/.ox/guard.toml`) for `ox-plugin-guard` and point it at a fast profile or small model:
+To approve routine workspace file edits (`edit` / `write`) deterministically with zero LLM latency, enable `[file_edits]` in `$XDG_CONFIG_HOME/ox/guard.toml` (or trusted `<workdir>/.ox/guard.toml`):
+
+```toml
+[file_edits]
+enabled = true
+```
+
+By default, `[file_edits]` applies to `["manual", "auto"]`, allows canonicalized paths inside `$WORKSPACE`, and requires confirmation (`ask`) for protected paths (`**/.git/hooks/**`, `**/.ox/**`, and `~/.ssh/**`), blocking `..` and symlink escapes outside allowed roots. Use `allow_paths_append` / `deny_paths_append` to extend defaults (or set `allow_paths = ["*"]` for all non-denied paths). When both `$XDG_CONFIG_HOME/ox/guard.toml` and a trusted `<workdir>/.ox/guard.toml` exist, `ox` layers the project file onto the global baseline while preserving all global `deny_paths`.
+
+To pair deterministic file edits with an LLM-based classifier for other mutating tools (such as `bash`), enable `[auto_classifier]` in `guard.toml` and point it at a fast profile or small model:
 
 ```toml
 [auto_classifier]
@@ -64,7 +73,7 @@ model = "haiku"
 reasoning_effort = "low"
 ```
 
-Deterministic rule-based allow / deny list plugins, hybrid plugins, and custom `PermissionRequest` command hooks also unlock `Auto` mode without requiring an LLM classifier. See [ox-plugin-guard README](../../../plugins/ox-plugin-guard/README.md) for full `[auto_classifier]` options and custom `PermissionRequest` rules.
+Deterministic rule-based allow / deny list plugins, hybrid plugins, and custom `PermissionRequest` command hooks also unlock `Auto` mode without requiring an LLM classifier. See [ox-plugin-guard README](../../../plugins/ox-plugin-guard/README.md) for full `[file_edits]`, `[auto_classifier]`, and custom `PermissionRequest` options.
 
 ## Post-`PreToolUse` Ordering
 

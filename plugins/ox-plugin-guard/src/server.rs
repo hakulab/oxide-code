@@ -36,7 +36,9 @@ struct InitializeParams {
 #[derive(Debug, Deserialize)]
 struct HookInvokeMeta {
     event: HookEvent,
+    cwd: Option<String>,
     tool_name: Option<String>,
+    tool_input: Option<Value>,
     session_mode: Option<SessionMode>,
     tool_read_only: Option<bool>,
 }
@@ -88,12 +90,12 @@ fn handle_initialize(
 ) -> std::result::Result<PluginManifest, RpcError> {
     let parsed: InitializeParams = parse_optional_params("initialize", params)?;
 
-    if !parsed.config.rules.is_empty() || parsed.config.auto_classifier.is_some() {
+    if !parsed.config.rules.is_empty()
+        || parsed.config.file_edits.is_some()
+        || parsed.config.auto_classifier.is_some()
+    {
         let mut candidate = active_config.config().clone();
-        candidate.rules.extend(parsed.config.rules);
-        if let Some(auto_classifier) = parsed.config.auto_classifier {
-            candidate.auto_classifier = Some(auto_classifier);
-        }
+        candidate.merge_overlay(parsed.config);
         *active_config = candidate
             .compile()
             .map_err(|err| RpcError::invalid_params(err.to_string()))?;
@@ -122,6 +124,18 @@ where
 {
     let meta = HookInvokeMeta::deserialize(&params)
         .map_err(|err| RpcError::invalid_params(format!("invalid hook/invoke params: {err}")))?;
+
+    if meta.event == HookEvent::PermissionRequest
+        && let Some(file_edits) = config.file_edits()
+        && let Some(decision) = file_edits.evaluate(
+            meta.tool_name.as_deref(),
+            meta.session_mode,
+            meta.cwd.as_deref(),
+            meta.tool_input.as_ref(),
+        )
+    {
+        return Ok(decision.into_hook_result());
+    }
 
     let mut system_messages = Vec::new();
     let mut additional_contexts = Vec::new();
@@ -855,6 +869,107 @@ mod tests {
         let ask_result = read_hook_result(&mut host_in).await;
         assert_eq!(
             ask_result
+                .hook_specific_output
+                .and_then(|o| o.permission_decision),
+            Some(ox_protocol::plugin::PermissionDecision::Ask)
+        );
+
+        send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
+        _ = read_json(&mut host_in).await;
+        server.await.expect("join").expect("clean shutdown");
+    }
+
+    #[tokio::test]
+    async fn file_edits_short_circuits_without_llm_and_falls_through_outside_workspace() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let workspace = dir.path().join("workspace");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(workspace.join("src")).expect("create src");
+        std::fs::create_dir_all(workspace.join(".git/hooks")).expect("create hooks");
+        std::fs::create_dir_all(&outside).expect("create outside");
+        let cwd = workspace.to_string_lossy().into_owned();
+
+        let config = GuardConfig::from_toml_str(indoc! {r#"
+            [file_edits]
+            enabled = true
+
+            [auto_classifier]
+            enabled = true
+            profile = "fast"
+        "#})
+        .expect("valid config");
+
+        let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
+        let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
+        let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+
+        let mut host_in = BufReader::new(host_rx);
+        let mut host_out = host_tx;
+
+        send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+        let init_resp: Response =
+            serde_json::from_value(read_json(&mut host_in).await).expect("init response");
+        let manifest: PluginManifest =
+            serde_json::from_value(init_resp.into_result().expect("init ok")).expect("manifest");
+        assert!(manifest.capabilities.permission_classifier);
+
+        let edit_req = |id: u64, tool: &str, path: String| {
+            Request::new(
+                id,
+                "hook/invoke",
+                json!({
+                    "event": "PermissionRequest",
+                    "cwd": cwd,
+                    "session_mode": "auto",
+                    "tool_name": tool,
+                    "tool_input": { "path": path },
+                    "tool_read_only": false,
+                }),
+            )
+        };
+
+        send_json(
+            &mut host_out,
+            &edit_req(2, "edit", "src/main.rs".to_owned()),
+        )
+        .await;
+        let allow_result = read_hook_result(&mut host_in).await;
+        assert_eq!(
+            allow_result
+                .hook_specific_output
+                .and_then(|o| o.permission_decision),
+            Some(ox_protocol::plugin::PermissionDecision::Allow)
+        );
+
+        send_json(
+            &mut host_out,
+            &edit_req(3, "write", ".git/hooks/pre-commit".to_owned()),
+        )
+        .await;
+        let deny_path_result = read_hook_result(&mut host_in).await;
+        assert_eq!(
+            deny_path_result
+                .hook_specific_output
+                .and_then(|o| o.permission_decision),
+            Some(ox_protocol::plugin::PermissionDecision::Ask)
+        );
+
+        let outside_path = outside.join("notes.txt").to_string_lossy().into_owned();
+        send_json(&mut host_out, &edit_req(4, "write", outside_path)).await;
+        let cb: Request =
+            serde_json::from_value(read_json(&mut host_in).await).expect("classifier callback");
+        assert_eq!(cb.method, HOST_METHOD_COMPLETE);
+        send_json(
+            &mut host_out,
+            &Response::ok(
+                cb.id.expect("cb id"),
+                json!({ "content": r#"{"decision": "ask", "reason": "Outside workspace"}"# }),
+            ),
+        )
+        .await;
+        let fallthrough_result = read_hook_result(&mut host_in).await;
+        assert_eq!(
+            fallthrough_result
                 .hook_specific_output
                 .and_then(|o| o.permission_decision),
             Some(ox_protocol::plugin::PermissionDecision::Ask)
