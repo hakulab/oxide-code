@@ -1454,6 +1454,30 @@ mod tests {
     }
 
     #[test]
+    fn check_models_catalog_fails_on_unknown_extends_target() {
+        let dir = TempDir::new().expect("tempdir");
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            indoc! {r#"
+                [providers.relay]
+                wire = "openai"
+
+                [models.broken]
+                provider = "relay"
+                model = "custom-deployment"
+                extends = "nonexistent-base"
+            "#},
+        )
+        .expect("write config");
+        let loaded = Config::load_from_file(&config_path).expect("load config");
+
+        let check = check_models_catalog(Some(&loaded), Some(&config_path), None);
+        assert_eq!(check.status, CheckStatus::Fail);
+        assert!(check.details.iter().any(|d| d.contains("nonexistent-base")));
+    }
+
+    #[test]
     fn check_prompts_deduplicates_duplicate_roots_and_warns_on_dangling_symlink() {
         let dir = TempDir::new().expect("tempdir");
         let workdir = dir.path().join("repo");
@@ -1761,29 +1785,5 @@ mod tests {
             redact_proxy_url("socks5://user@127.0.0.1:1080"),
             "socks5://[REDACTED]@127.0.0.1:1080"
         );
-    }
-
-    #[test]
-    fn check_models_catalog_fails_on_unknown_extends_target() {
-        let dir = TempDir::new().expect("tempdir");
-        let config_path = dir.path().join("config.toml");
-        std::fs::write(
-            &config_path,
-            indoc! {r#"
-                [providers.relay]
-                wire = "openai"
-
-                [models.broken]
-                provider = "relay"
-                model = "custom-deployment"
-                extends = "nonexistent-base"
-            "#},
-        )
-        .expect("write config");
-        let loaded = Config::load_from_file(&config_path).expect("load config");
-
-        let check = check_models_catalog(Some(&loaded), Some(&config_path), None);
-        assert_eq!(check.status, CheckStatus::Fail);
-        assert!(check.details.iter().any(|d| d.contains("nonexistent-base")));
     }
 }

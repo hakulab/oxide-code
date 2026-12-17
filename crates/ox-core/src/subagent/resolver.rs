@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 
 use super::SpawnError;
-use crate::catalog::{ModelCatalog, ModelPricing};
+use crate::catalog::{CatalogModel, ModelCatalog, ModelPricing};
 use crate::client::{ReasoningEffort, Wire, build_wire};
 use crate::config::{AgentProfile, ModelConfig, ProviderConfig};
 use crate::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
@@ -52,11 +52,16 @@ pub trait ModelResolver: Send + Sync {
     ) -> Result<ResolvedModelTarget, SpawnError>;
 }
 
+struct DefaultTargetState {
+    target: ResolvedModelTarget,
+    model_key: Option<String>,
+}
+
 /// Configuration-backed [`ModelResolver`] supporting cross-provider profiles and wire caching.
 pub struct ConfigModelResolver {
     parent_wire: Arc<dyn Wire>,
     parent_provider: Option<String>,
-    default_target: RwLock<ResolvedModelTarget>,
+    default_target: RwLock<DefaultTargetState>,
     providers: BTreeMap<String, ProviderConfig>,
     models: BTreeMap<String, ModelConfig>,
     profiles: BTreeMap<String, AgentProfile>,
@@ -78,7 +83,10 @@ impl ConfigModelResolver {
         Self {
             parent_wire,
             parent_provider,
-            default_target: RwLock::new(default_target),
+            default_target: RwLock::new(DefaultTargetState {
+                target: default_target,
+                model_key: None,
+            }),
             providers,
             models,
             profiles,
@@ -87,15 +95,45 @@ impl ConfigModelResolver {
         }
     }
 
+    /// Associates the initial inherited default target with its `[models.<key>]` config key.
+    #[must_use]
+    pub fn with_default_model_key(self, model_key: Option<String>) -> Self {
+        write_unpoisoned(&self.default_target).model_key = model_key;
+        self
+    }
+
     /// Updates the inherited default target used when callers omit both `profile` and `model`.
     pub fn set_default_target(&self, target: ResolvedModelTarget) {
-        *write_unpoisoned(&self.default_target) = target;
+        self.set_default_target_with_key(target, None);
+    }
+
+    /// Updates the inherited default target along with its optional `[models.<key>]` config key.
+    pub fn set_default_target_with_key(
+        &self,
+        target: ResolvedModelTarget,
+        model_key: Option<String>,
+    ) {
+        *write_unpoisoned(&self.default_target) = DefaultTargetState { target, model_key };
     }
 
     /// Returns the model catalog used for metadata lookup and reasoning effort clamping.
     #[must_use]
     pub const fn catalog(&self) -> &ModelCatalog {
         &self.catalog
+    }
+
+    /// Resolves the [`CatalogModel`] for an optional `[models.<key>]` entry, falling back to
+    /// `wire_model` when `model_key` is absent or not configured.
+    #[must_use]
+    pub fn catalog_model_for(
+        &self,
+        model_key: Option<&str>,
+        wire_model: &str,
+    ) -> Option<&CatalogModel> {
+        model_key
+            .and_then(|key| self.models.get(key))
+            .and_then(|cfg| self.catalog.resolve_for_config(cfg))
+            .or_else(|| self.catalog.get(wire_model))
     }
 
     /// Returns configured `[models.<name>]` entries in deterministic alphabetical order.
@@ -116,11 +154,16 @@ impl ConfigModelResolver {
         &self,
         reasoning_effort: Option<ReasoningEffort>,
     ) -> ResolvedModelTarget {
-        let mut target = read_unpoisoned(&self.default_target).clone();
-        if reasoning_effort.is_some() {
+        let (mut target, model_key) = {
+            let guard = read_unpoisoned(&self.default_target);
+            (guard.target.clone(), guard.model_key.clone())
+        };
+        if let Some(requested) = reasoning_effort {
             target.reasoning_effort = self
-                .catalog
-                .clamp_reasoning_effort(&target.model, reasoning_effort);
+                .catalog_model_for(model_key.as_deref(), &target.model)
+                .map_or(Some(requested), |entry| {
+                    entry.clamp_reasoning_effort(requested)
+                });
         }
         target
     }
@@ -211,10 +254,10 @@ impl ConfigModelResolver {
     ) -> ResolvedModelTarget {
         let catalog_entry = self.catalog.get(wire_model);
         let (wire, provider) = {
-            let default_target = read_unpoisoned(&self.default_target);
+            let guard = read_unpoisoned(&self.default_target);
             (
-                Arc::clone(&default_target.wire),
-                default_target.provider.clone(),
+                Arc::clone(&guard.target.wire),
+                guard.target.provider.clone(),
             )
         };
         ResolvedModelTarget {
@@ -467,5 +510,57 @@ mod tests {
         assert_eq!(target_b.max_output_tokens, Some(2_048));
         assert_eq!(target_b.pricing, Some(pricing_b));
         assert_eq!(target_b.reasoning_effort, None);
+    }
+
+    #[test]
+    fn resolve_inherited_target_clamps_effort_against_extends_base() {
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let catalog = ModelCatalog::from_toml(indoc! {r#"
+            [[models]]
+            id = "bounded-base"
+            provider_wire = "anthropic"
+            context_window = 200000
+            max_output_tokens = 32768
+            supports_reasoning = true
+            supported_efforts = ["low", "medium"]
+        "#})
+        .unwrap();
+        let default_target = ResolvedModelTarget {
+            wire: Arc::clone(&wire),
+            model: "corp/custom-deployment".to_owned(),
+            provider: Some("anthropic".to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: Some(200_000),
+            max_output_tokens: Some(32_768),
+            reasoning_effort: Some(ReasoningEffort::Low),
+        };
+        let models = BTreeMap::from([(
+            "corp".to_owned(),
+            ModelConfig {
+                provider: "relay".to_owned(),
+                model: "corp/custom-deployment".to_owned(),
+                extends: Some("bounded-base".to_owned()),
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: None,
+                pricing: None,
+            },
+        )]);
+        let resolver = ConfigModelResolver::new(
+            wire,
+            Some("relay".to_owned()),
+            default_target,
+            BTreeMap::new(),
+            models,
+            BTreeMap::new(),
+            catalog,
+        )
+        .with_default_model_key(Some("corp".to_owned()));
+
+        let inherited = resolver
+            .resolve(None, None, Some(ReasoningEffort::Xhigh))
+            .expect("inherited target should resolve");
+        assert_eq!(inherited.reasoning_effort, Some(ReasoningEffort::Medium));
     }
 }

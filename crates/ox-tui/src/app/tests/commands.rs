@@ -707,6 +707,64 @@ fn model_command_and_alt_m_open_select_overlay_filter_and_emit_switch_action() {
 }
 
 #[test]
+fn effort_cycling_uses_extends_base_model_supported_efforts() {
+    let catalog = ModelCatalog::from_toml(indoc! {r#"
+        [[models]]
+        id = "bounded-base"
+        provider_wire = "anthropic"
+        context_window = 200000
+        max_output_tokens = 32768
+        supports_reasoning = true
+        supported_efforts = ["low", "high"]
+    "#})
+    .unwrap();
+    let models = BTreeMap::from([(
+        "corp".to_owned(),
+        ModelConfig {
+            provider: "relay".to_owned(),
+            model: "corp/custom-deployment".to_owned(),
+            extends: Some("bounded-base".to_owned()),
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+        },
+    )]);
+    let parent_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&parent_wire),
+        model: "corp/custom-deployment".to_owned(),
+        provider: Some("anthropic".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: Some(200_000),
+        max_output_tokens: Some(32_768),
+        reasoning_effort: Some(ReasoningEffort::Low),
+    };
+    let resolver = Arc::new(
+        ConfigModelResolver::new(
+            parent_wire,
+            Some("relay".to_owned()),
+            default_target,
+            BTreeMap::new(),
+            models,
+            BTreeMap::new(),
+            catalog,
+        )
+        .with_default_model_key(Some("corp".to_owned())),
+    );
+    let mut app = App::new("corp/custom-deployment")
+        .with_model_resolver(resolver)
+        .with_active_model_key("corp")
+        .with_reasoning_effort(ReasoningEffort::Low);
+
+    assert_eq!(
+        app.handle_key(alt(KeyCode::Char('t'))),
+        Some(AppAction::SetReasoningEffort(ReasoningEffort::High))
+    );
+}
+
+#[test]
 fn effort_command_and_alt_t_open_select_overlay_cycle_and_warn_on_non_reasoning() {
     let resolver = test_model_resolver();
     let mut app = test_app()

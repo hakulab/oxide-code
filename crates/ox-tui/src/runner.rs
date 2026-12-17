@@ -249,7 +249,11 @@ trait RunnerHost<B: Backend> {
         Err("model switching is unavailable".to_owned())
     }
 
-    fn set_reasoning_effort(&mut self, requested: ReasoningEffort) -> Option<ReasoningEffort> {
+    fn set_reasoning_effort(
+        &mut self,
+        requested: ReasoningEffort,
+        _active_model_key: Option<&str>,
+    ) -> Option<ReasoningEffort> {
         Some(requested)
     }
 
@@ -419,8 +423,17 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         )
     }
 
-    fn set_reasoning_effort(&mut self, requested: ReasoningEffort) -> Option<ReasoningEffort> {
-        set_agent_reasoning_effort(&mut self.agent, self.model_resolver.as_deref(), requested)
+    fn set_reasoning_effort(
+        &mut self,
+        requested: ReasoningEffort,
+        active_model_key: Option<&str>,
+    ) -> Option<ReasoningEffort> {
+        set_agent_reasoning_effort(
+            &mut self.agent,
+            self.model_resolver.as_deref(),
+            active_model_key,
+            requested,
+        )
     }
 
     fn plugin_reloader(&self) -> Option<Arc<dyn PluginReloader>> {

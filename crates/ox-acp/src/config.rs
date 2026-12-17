@@ -326,12 +326,8 @@ fn apply_model_option(
             other => RpcError::internal_error(other.to_string()),
         })?;
     let next_active_key = Some(target.to_owned());
-    let catalog_model = resolver
-        .models()
-        .get(target)
-        .and_then(|cfg| resolver.catalog().resolve_for_config(cfg))
-        .or_else(|| resolver.catalog().get(&switched.model));
-    resolver.set_default_target(switched.clone());
+    let catalog_model = resolver.catalog_model_for(Some(target), &switched.model);
+    resolver.set_default_target_with_key(switched.clone(), next_active_key.clone());
     session
         .agent_mut()
         .apply_model_target(&switched, catalog_model);
@@ -394,11 +390,10 @@ fn supported_efforts_for_active_model(
     resolver: Option<&ConfigModelResolver>,
     active_model_key: Option<&str>,
 ) -> Vec<ReasoningEffort> {
-    let catalog = catalog_for(resolver);
-    let active_entry = resolver
-        .and_then(|r| active_model_key.and_then(|key| r.models().get(key)))
-        .and_then(|cfg| catalog.resolve_for_config(cfg))
-        .or_else(|| catalog.get(&agent.config().model));
+    let active_entry = match resolver {
+        Some(resolver) => resolver.catalog_model_for(active_model_key, &agent.config().model),
+        None => catalog_for(None).get(&agent.config().model),
+    };
     match active_entry {
         Some(model) => model.effective_supported_efforts(),
         None => ReasoningEffort::ALL.to_vec(),

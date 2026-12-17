@@ -93,27 +93,6 @@ struct AcpSessionFactory {
 }
 
 impl AcpSessionFactory {
-    fn resolve_session_reasoning_effort(
-        &self,
-        catalog: &ox_core::catalog::ModelCatalog,
-    ) -> Option<ReasoningEffort> {
-        let active_model_id = self
-            .ws
-            .runtime
-            .model
-            .config_key
-            .as_deref()
-            .and_then(|key| self.ws.runtime.subagent.models.get(key))
-            .and_then(|cfg| cfg.extends.as_deref())
-            .unwrap_or(&self.ws.runtime.model.wire_model);
-        resolve_reasoning_effort(
-            catalog,
-            active_model_id,
-            self.cli_reasoning_effort,
-            self.ws.runtime.model.reasoning_effort,
-        )
-    }
-
     async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
         let workdir = match req.cwd {
             Some(dir) => resolve_workdir(Some(dir))?,
@@ -205,6 +184,27 @@ impl AcpSessionFactory {
             permission_handler,
             req.session_id,
         ))
+    }
+
+    fn resolve_session_reasoning_effort(
+        &self,
+        catalog: &ox_core::catalog::ModelCatalog,
+    ) -> Option<ReasoningEffort> {
+        let active_model_id = self
+            .ws
+            .runtime
+            .model
+            .config_key
+            .as_deref()
+            .and_then(|key| self.ws.runtime.subagent.models.get(key))
+            .and_then(|cfg| cfg.extends.as_deref())
+            .unwrap_or(&self.ws.runtime.model.wire_model);
+        resolve_reasoning_effort(
+            catalog,
+            active_model_id,
+            self.cli_reasoning_effort,
+            self.ws.runtime.model.reasoning_effort,
+        )
     }
 
     fn wrap_acp_session(

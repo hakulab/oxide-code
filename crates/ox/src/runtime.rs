@@ -193,15 +193,18 @@ impl ResolvedRuntime {
             max_output_tokens: self.model.max_output_tokens,
             reasoning_effort: default_reasoning_effort,
         };
-        Arc::new(ConfigModelResolver::new(
-            parent_wire,
-            self.subagent.active_provider.clone(),
-            default_target,
-            self.subagent.providers.clone(),
-            self.subagent.models.clone(),
-            profiles,
-            catalog,
-        ))
+        Arc::new(
+            ConfigModelResolver::new(
+                parent_wire,
+                self.subagent.active_provider.clone(),
+                default_target,
+                self.subagent.providers.clone(),
+                self.subagent.models.clone(),
+                profiles,
+                catalog,
+            )
+            .with_default_model_key(self.model.config_key.clone()),
+        )
     }
 }
 
