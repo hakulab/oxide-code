@@ -203,11 +203,17 @@ impl ConfigModelResolver {
         reasoning_effort: Option<ReasoningEffort>,
     ) -> ResolvedModelTarget {
         let catalog_entry = self.catalog.get(wire_model);
-        let default_provider = read_unpoisoned(&self.default_target).provider.clone();
+        let (wire, provider) = {
+            let default_target = read_unpoisoned(&self.default_target);
+            (
+                Arc::clone(&default_target.wire),
+                default_target.provider.clone(),
+            )
+        };
         ResolvedModelTarget {
-            wire: Arc::clone(&self.parent_wire),
+            wire,
             model: wire_model.to_owned(),
-            provider: default_provider,
+            provider,
             pricing: catalog_entry.and_then(|entry| entry.pricing),
             display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
             context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
@@ -243,5 +249,60 @@ impl ModelResolver for ConfigModelResolver {
 
             (_, Some(model_name)) => self.resolve_model_or_raw(model_name, reasoning_effort),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use super::{ConfigModelResolver, ModelResolver as _, ResolvedModelTarget};
+    use crate::catalog::ModelCatalog;
+    use crate::client::Wire;
+    use crate::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT};
+
+    #[test]
+    fn resolve_raw_model_uses_switched_default_target_wire_and_provider() {
+        let initial_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let switched_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let initial_target = ResolvedModelTarget {
+            wire: Arc::clone(&initial_wire),
+            model: TEST_MODEL.to_owned(),
+            provider: Some("openai".to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+        };
+        let resolver = ConfigModelResolver::new(
+            initial_wire,
+            Some("primary".to_owned()),
+            initial_target,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ModelCatalog::builtin(),
+        );
+
+        let switched_target = ResolvedModelTarget {
+            wire: Arc::clone(&switched_wire),
+            model: TEST_MODEL_ALT.to_owned(),
+            provider: Some("anthropic".to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+        };
+        resolver.set_default_target(switched_target);
+
+        let raw = resolver
+            .resolve(None, Some("raw-custom-model"), None)
+            .expect("raw model resolution should succeed");
+        assert_eq!(raw.model, "raw-custom-model");
+        assert_eq!(raw.provider.as_deref(), Some("anthropic"));
+        assert!(Arc::ptr_eq(&raw.wire, &switched_wire));
     }
 }
