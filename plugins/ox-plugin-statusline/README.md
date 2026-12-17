@@ -18,15 +18,20 @@ By default, `ox-plugin-statusline` renders pill badges split into left and right
 
 All fields under `[statusline]` other than `enabled` and `command` are forwarded verbatim by the `ox` TUI inside the statusline JSON payload.
 
-```toml
+```toml title="config.toml"
 [statusline]
 enabled = true
 style = "pill"
 left = [
-  # Inline tables accept optional style overrides (fg, bg, bold, dim, italic, underlined) and priority:
+  # Inline tables accept optional style overrides
+  # (fg, bg, bold, dim, italic, underlined) and priority:
   { segment = "model", fg = "#1e1e2e", bg = "#cba6f7", bold = true },
   "context",
-  { command = ["git", "branch", "--show-current"], bg = "#a6e3a1", priority = 80 },
+  {
+    command = ["git", "branch", "--show-current"],
+    bg = "#a6e3a1",
+    priority = 80,
+  },
 ]
 right = ["expanded", "status"]
 

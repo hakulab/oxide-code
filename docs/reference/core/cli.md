@@ -115,7 +115,8 @@ Calls and inspects MCP tools exposed by `ox-plugin-mcp --listen <path>` over a l
 Inspects and validates out-of-process stdio JSON-RPC plugins. `ox plugin test` runs offline protocol conformance checks against a plugin executable, configured `[[plugins]]` name, or official plugin name (see [Plugin Protocol conformance harness]):
 
 ```bash
-ox plugin test <target> [--config <path>] [--timeout-ms <ms>] [--plugin-config <json>] [--json] [-- <args>...]
+ox plugin test <target> [--config <path>] [--timeout-ms <ms>] \
+  [--plugin-config <json>] [--json] [-- <args>...]
 ```
 
 ## Session Database Path

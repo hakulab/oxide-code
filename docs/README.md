@@ -48,7 +48,7 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 | ----------- | ---------------------------------------------------------------- |
 | [Hooks]     | Out-of-process command hooks, lifecycle events, and error policy |
 | [Skills]    | `SKILL.md` discovery roots, frontmatter schema, and `load_skill` |
-| [Subagents] | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`   |
+| [Subagents] | Subagent delegation, `invoke_subagent`, and unified profiles     |
 | [ACP]       | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates |
 
 ### Plugins

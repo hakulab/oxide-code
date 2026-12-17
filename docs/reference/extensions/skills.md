@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-`ox-core` discovers `SKILL.md` skill files from ordered search roots and exposes them through progressive disclosure and deterministic auto-loading.
+`ox` discovers `SKILL.md` skill files from ordered search roots and exposes them through progressive disclosure and deterministic auto-loading.
 
 ## Search Roots
 
@@ -30,7 +30,7 @@ Each skill lives in `<root>/<dir>/SKILL.md` and begins with a `---` [YAML 1.2] f
 ```markdown
 ---
 name: rust-review
-description: Check Rust changes for idioms, error handling, and test coverage.
+description: Check Rust changes for idioms, errors, and test coverage.
 activation: on-demand
 on-files: ['*.rs', 'Cargo.toml']
 on-tools: ['edit', 'write']
@@ -54,11 +54,11 @@ List fields accept YAML sequences or comma-separated strings. Unknown frontmatte
 
 ## Progressive Disclosure and Auto-Loading
 
-- **Prompt index**: `SkillRegistry::prompt_index` returns `None` when no on-demand skills are registered, or a deterministic `- <name>: <description>` list of on-demand skills for system prompt injection (excluding `activation: always` skills).
-- **On-demand loading**: `LoadSkillTool` implements `Tool` under the name `load_skill` with schema `{ "name": string }`. Calling it reads the matching `SKILL.md` file from disk, strips its frontmatter, and returns the Markdown body. Unknown skill names return a tool error.
-- **Session-start injection**: `SkillRegistry::always_active_prompt` renders `<skill name="...">...</skill>` blocks for `activation: always` skills in name order before the on-demand index in the `skills` prompt section (so `prompts/skills.md` overrides apply uniformly). `Agent` pre-marks them loaded so matchers do not re-inject them.
-- **Matcher-driven injection**: Before each tool executes, `Agent` evaluates `on-files` against the tool call's `path` / `file_path` argument and `on-tools` against the tool name. Matching skills not yet loaded are injected into the tool context and marked loaded so each skill is injected at most once per session.
-- **User-invocable slash commands**: `ox-tui` registers each `user-invocable: true` skill as `/<name>` with its frontmatter description, skipping collisions with existing commands or aliases. Running `/<name> [args]` wraps the body in `<skill name="...">...</skill>` with any trailing arguments and submits it as a prompt.
+- **Prompt index**: When on-demand skills are registered, `ox` injects a deterministic `- <name>: <description>` list into the system prompt (excluding `activation: always` skills), and omits the index when none exist.
+- **On-demand loading**: The built-in `load_skill` tool accepts `{ "name": string }`, reads the matching `SKILL.md` file from disk, strips its frontmatter, and returns the Markdown body. Unknown skill names return a tool error.
+- **Session-start injection**: `ox` renders `<skill name="...">...</skill>` blocks for `activation: always` skills in name order before the on-demand index in the `skills` prompt section (so `prompts/skills.md` overrides apply uniformly), and pre-marks them loaded so matchers do not re-inject them.
+- **Matcher-driven injection**: Before each tool executes, `ox` evaluates `on-files` against the tool call's `path` / `file_path` argument and `on-tools` against the tool name. Matching skills not yet loaded are injected into the tool context and marked loaded so each skill is injected at most once per session.
+- **User-invocable slash commands**: The interactive TUI registers each `user-invocable: true` skill as `/<name>` with its frontmatter description, skipping collisions with existing commands or aliases. Running `/<name> [args]` wraps the body in `<skill name="...">...</skill>` with any trailing arguments and submits it as a prompt.
 
 [Package Roots]: ../core/configuration.md#package-roots
 [Project Trust]: ../core/trust.md

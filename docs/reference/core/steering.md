@@ -5,7 +5,7 @@ sidebar:
   order: 9
 ---
 
-`ox-core` exposes a frontend-agnostic steering channel on `Agent` so callers can inject user guidance while a multi-turn loop is running. For SQLite session schema, sequence ordering, and rewind semantics, see [Sessions and Rewind].
+`ox` supports mid-stream steering so frontends (such as the interactive TUI and ACP) can inject user guidance while a multi-turn loop is running. For SQLite session schema, sequence ordering, and rewind semantics, see [Sessions and Rewind].
 
 ## Channel and Injection Points
 
@@ -13,37 +13,38 @@ sidebar:
 ---
 config:
   flowchart:
-    wrappingWidth: 360
+    nodeSpacing: 18
+    rankSpacing: 18
+    padding: 6
+    wrappingWidth: 200
 ---
 flowchart TD
-  Send["SteeringSender::send()<br/>(Queue or Interrupt)"] --> Pending["Shared queue<br/>(snapshot / pop_last)"]
+  Send["Send steering message (Queue or Interrupt)"] --> Pending["Shared queue (inspect / recall)"]
   Pending -->|"Up (empty composer)"| Recall(["Atomic recall into composer"])
-  Pending -->|"SteeringMode::Queue"| Boundary["Next tool-loop boundary<br/>or pre-completion check"]
-  Pending -->|"SteeringMode::Interrupt"| Cancel["Cancel active stream<br/>or tool batch"]
-  Boundary --> Inject["Persist, append to history,<br/>emit SteeringInjected"]
+  Pending -->|Queue| Boundary["Next tool-loop boundary or pre-completion check"]
+  Pending -->|Interrupt| Cancel["Cancel active stream or tool batch"]
+  Boundary --> Inject["Persist, append to history, notify frontend"]
   Cancel --> Inject
 ```
 
-Frontends create a channel with `steering_channel() -> (SteeringSender, SteeringReceiver)` and pass the receiver to `Agent::run` via `RunOptions::with_steering`.
+Each steering message carries optional prompt text and attachments along with a delivery mode (`Queue` or `Interrupt`). Messages with neither non-whitespace text nor attachments are ignored.
 
-Each entry carries a `SteeringMessage` (optional prompt text and `ContentBlock::Attachment` blocks) and a `SteeringMode` (`Queue` or `Interrupt`). Messages with neither non-whitespace text nor attachments are ignored.
-
-- `SteeringMode::Queue`: drains at the next tool-loop boundary (after appending tool results, without interrupting in-flight tools) or pre-completion check (no tool calls and turns remaining under `config.max_turns`, when set). In the TUI, `Enter` while busy queues a steering message with staged attachments.
-- `SteeringMode::Interrupt`: cancels the active stream or tool batch immediately and injects the steering message before the next turn. In the TUI, `Ctrl+Enter` (`steer-interrupt`) interrupts the active turn.
+- **Queue mode**: Drains at the next tool-loop boundary (after appending tool results, without interrupting in-flight tools) or pre-completion check (when no tool calls remain and turns remain under `max_turns`, if set). In the TUI, `Enter` while busy queues a steering message with staged attachments.
+- **Interrupt mode**: Cancels the active stream or tool batch immediately and injects the steering message before the next turn. In the TUI, `Ctrl+Enter` (`steer-interrupt`) interrupts the active turn.
 
 ## Inspection and Atomic Recall
 
-`SteeringSender` and `SteeringReceiver` share a single synchronized queue:
+Pending steering messages live in a single synchronized queue shared between the frontend and the active run:
 
-- `SteeringSender::snapshot` returns queued `SteeringMessage` items in FIFO order so frontends can render pending steering directly from the live queue. In the interactive TUI, queued items appear in a compact strip above the input box until injected or cleared.
-- `SteeringSender::pop_last` atomically removes and returns the latest queued `(SteeringMessage, SteeringMode)` pair, preventing races with `Agent` draining at a loop boundary. In the TUI, pressing `Up` (`history-prev`) in an empty composer recalls that message (text and staged attachments) into the input buffer for editing.
+- **Live inspection**: Frontends read queued messages in FIFO order to display pending steering. In the interactive TUI, queued items appear in a compact strip above the input box until injected or cleared.
+- **Atomic recall**: Popping the latest queued message happens atomically so it never races with the agent draining at a loop boundary. In the TUI, pressing `Up` (`history-prev`) in an empty composer recalls that message (text and staged attachments) into the input buffer for editing.
 
 ## Persistence and Events
 
-For each injected steering message, `Agent`:
+For each injected steering message, `ox`:
 
-1. Converts the `SteeringMessage` to a user `Message` and persists it to the attached `SessionStore` when configured via `Agent::with_session`, externalizing inline attachment payloads to content-addressed blobs before emitting the event.
+1. Converts the steering entry into a user message and persists it to the attached session database when session persistence is enabled, externalizing inline attachment payloads to content-addressed blobs before notifying the frontend.
 2. Appends the message to the active conversation history.
-3. Emits `AgentEvent::SteeringInjected { message, mode }`.
+3. Emits a steering-injected event carrying the persisted message and its delivery mode (`Queue` or `Interrupt`).
 
 [Sessions and Rewind]: sessions.md

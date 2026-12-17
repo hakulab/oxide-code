@@ -31,7 +31,7 @@ After the model loads a tool's schema, `ox` includes it in subsequent turns. On 
 
 To override discovery or point to a custom config path, add `ox-plugin-mcp` to `config.toml` under `[[plugins]]`:
 
-```toml
+```toml title="config.toml"
 [[plugins]]
 name = "mcp"
 command = ["ox-plugin-mcp", "--config", "/path/to/mcp.toml"]
@@ -39,7 +39,7 @@ command = ["ox-plugin-mcp", "--config", "/path/to/mcp.toml"]
 
 You can also pass servers directly on the command line without a config file:
 
-```toml
+```toml title="config.toml"
 [[plugins]]
 name = "mcp"
 command = [
@@ -51,7 +51,7 @@ command = [
 
 For single-file setups, configure MCP servers directly under `[mcp]` in `config.toml` (explicit `[[plugins]]` entries for `name = "mcp"` take precedence when both are present):
 
-```toml
+```toml title="config.toml"
 [mcp]
 timeout_ms = 60000
 startup_timeout_ms = 15000
@@ -62,7 +62,7 @@ command = ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
 
 Inline `[[plugins]].config` tables follow the same schema as the configuration file and are merged on top of `--config` during startup:
 
-```toml
+```toml title="config.toml"
 [[plugins]]
 name = "mcp"
 
@@ -78,13 +78,15 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 
 ### TOML Example
 
-```toml
+```toml title="mcp.toml"
 defer_tools = true
 timeout_ms = 60000
 startup_timeout_ms = 15000
 
 [servers.fs]
-command = ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/workspace"]
+command = [
+  "npx", "-y", "@modelcontextprotocol/server-filesystem", "/workspace",
+]
 timeout_ms = 30000
 env = { NODE_ENV = "production" }
 
@@ -97,7 +99,7 @@ headers = { Authorization = "Bearer token" }
 
 ### JSON Example
 
-```json
+```json title="mcp.json"
 {
   "mcpServers": {
     "git": {

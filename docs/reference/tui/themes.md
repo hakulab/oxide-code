@@ -1,17 +1,17 @@
 ---
 title: Themes
-description: Built-in color palettes and custom TOML theme files for ox-tui.
+description: Built-in color palettes and custom TOML theme files for the interactive TUI.
 sidebar:
   order: 4
 ---
 
-`ox-tui` supports built-in color palettes and custom TOML theme files loaded with `Theme::from_toml` or `Theme::load_file`. Built-in palettes dogfood the same TOML schema and live in [`crates/ox-tui/themes/`][themes-dir].
+The `ox` TUI supports built-in color palettes and custom TOML theme files. Built-in palettes use the same TOML schema and live in [`crates/ox-tui/themes/`][themes-dir].
 
 ## Selecting a Theme
 
 Set the top-level `theme` key in `config.toml` to a built-in palette name, a bare `themes/<name>.toml` stem (from the configuration root or a `package_roots` directory), or the path to a custom TOML theme file:
 
-```toml
+```toml title="config.toml"
 # Built-in palette
 theme = "catppuccin-mocha"
 
@@ -56,7 +56,7 @@ Start from an optional `inherits` parent theme, which defaults to `catppuccin-mo
 
 See [TUI] for supported `[tui]` subsections, presets, and [precedence][tui-precedence] with user overrides.
 
-```toml
+```toml title="themes/custom.toml"
 inherits = "catppuccin-mocha"
 
 [message.user_prefix]
@@ -87,7 +87,16 @@ Each slot table accepts any subset of these optional fields (omitted fields inhe
 ### Color Values
 
 - **True-color hex**: 6-digit `#RRGGBB`.
-- **Named ANSI**: `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `gray` / `grey`, `dark-gray` (`dark_gray`, `darkgray`), `light-red` (`light_red`), `light-green` (`light_green`), `light-yellow` (`light_yellow`), `light-blue` (`light_blue`), `light-magenta` (`light_magenta`), `light-cyan` (`light_cyan`), `white`, `reset`.
+
+- **Named ANSI**: Standard 16-color names and `reset` (hyphenated and underscored bright variants are accepted):
+
+  ```text
+  black, red, green, yellow, blue, magenta, cyan, white, reset
+  gray (grey), dark-gray (dark_gray, darkgray)
+  light-red (light_red), light-green (light_green),
+  light-yellow (light_yellow), light-blue (light_blue),
+  light-magenta (light_magenta), light-cyan (light_cyan)
+  ```
 
 ## Semantic Slots
 

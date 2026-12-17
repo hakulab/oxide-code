@@ -1,11 +1,11 @@
 ---
 title: TUI
-description: Declarative layout, input box, transcript chrome, and glyph customization for ox-tui.
+description: Declarative layout, input box, transcript chrome, and glyph customization for the interactive TUI.
 sidebar:
   order: 1
 ---
 
-`ox-tui` supports declarative layout, input box, transcript chrome, and glyph customization under `[tui]` in `config.toml` and in standalone preset files under `tui/<name>.toml`. Built-in presets use the same TOML schema and live in [`crates/ox-tui/tui/`][tui-dir].
+The `ox` TUI supports declarative layout, input box, transcript chrome, and glyph customization under `[tui]` in `config.toml` and in standalone preset files under `tui/<name>.toml`. Built-in presets use the same TOML schema and live in [`crates/ox-tui/tui/`][tui-dir].
 
 ## Precedence
 
@@ -20,7 +20,7 @@ Effective TUI settings resolve from lowest to highest precedence:
 
 Set `preset` under `[tui]` in `config.toml` to select a built-in preset, a bare `tui/<name>.toml` stem (from the configuration root or a `package_roots` directory), or a path to a custom TOML preset file:
 
-```toml
+```toml title="config.toml"
 [tui]
 preset = "nerd"
 
@@ -49,7 +49,7 @@ Defaults below come from [`default.toml`][preset-default]. See [`ascii.toml`][pr
 | `slots`     | `string[]` | `["transcript", "input", "statusline"]` | Ordered vertical slots: `"header"`, `"transcript"`, `"input"`, `"statusline"`, and `"hints"`                   |
 | `diff_pane` | `boolean`  | `false`                                 | Open the right-hand `/diff` Git sidebar by default on wide terminals (`≥ 100` columns), leaving focus in input |
 
-```toml
+```toml title="config.toml"
 [tui.layout]
 # Default slot order
 slots = ["transcript", "input", "statusline"]
@@ -110,7 +110,7 @@ Configures the first-line and continuation prefix for each transcript message ro
 - **Empty string (`""`)**: Renders both first and continuation lines at column 0 with no leading space.
 - **Table (`{ first, continuation? }`)**: Sets `first` and an optional `continuation` string (omitting `continuation` uses the same hanging-indent rule).
 
-```toml
+```toml title="config.toml"
 [tui.chrome.prefixes]
 user = "❯ "
 thinking = { first = "▎ ", continuation = "▎ " }
@@ -162,7 +162,7 @@ Controls the background task strip rendered below the composer, including visibl
 
 ![Vertical background task strip scrolling with overflow hints and opening fullscreen task preview](../../assets/tui/task-strip.webp)
 
-```toml
+```toml title="config.toml"
 [tui.tasks]
 # Default segment order and visible row limit
 segments = ["model", "elapsed", "summary"]

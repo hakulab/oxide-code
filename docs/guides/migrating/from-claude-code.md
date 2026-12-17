@@ -27,7 +27,7 @@ This guide covers switching from [Claude Code] to `oxide-code` (`ox`), including
 
 ### Prompt Caching & Native Memory
 
-`ox` compiles to a stripped native Rust binary with deterministic `SystemPromptBuilder` sections (see [Performance]). This avoids:
+`ox` compiles to a stripped native Rust binary with deterministic named system prompt sections (see [Performance]). This avoids:
 
 - [Prompt-cache TTL drops][claude-code-46829] and [full cache rebuilds on `--resume`][claude-code-34629]
 - [Multi-GB memory leaks][claude-code-67433] and [long-session RAM growth][claude-code-24644] in bundled Bun
@@ -70,8 +70,8 @@ Each Claude Code surface maps onto one of `ox`'s orthogonal primitives or out-of
 | Command hooks (`settings.json`)              | `[[hooks]]` in `config.toml` or `hooks/<name>.toml` ([Command Hooks])                                | Same exit `0` / exit `2` and `hookSpecificOutput` convention                                                  |
 | Prompt / agent hooks                         | `guard.toml` via [`ox-plugin-guard`][Guard Plugin]                                                   | Auto-enabled when `.ox/guard.toml` or `$XDG_CONFIG_HOME/ox/guard.toml` exists                                 |
 | `.mcp.json`                                  | `.ox/mcp.json` or `.ox/mcp.toml` via [`ox-plugin-mcp`][MCP Plugin]                                   | Accepts Claude Code's `mcpServers` JSON key verbatim with `defer_tools = true`                                |
-| `WebSearch` / `WebFetch`                     | External web plugins[^web-tools]                                                                     | Keeps network search and fetch outside `ox-core` via minimal provider passthrough                             |
-| Statusline script                            | `[statusline]` via [`ox-plugin-statusline`][Statusline Plugin] or `command` ([Statusline])           | Receives enriched `StatusLineInput` JSON on stdin or RPC                                                      |
+| `WebSearch` / `WebFetch`                     | External web plugins[^web-tools]                                                                     | Keeps network search and fetch outside the core via minimal provider passthrough                              |
+| Statusline script                            | `[statusline]` via [`ox-plugin-statusline`][Statusline Plugin] or `command` ([Statusline])           | Receives enriched statusline JSON on stdin or RPC                                                             |
 | `/btw`, rewind, and `MEMORY.md`              | `/btw`, `/side`, `/fork`, `/rewind` ([Commands], [Sessions]) and [`ox-plugin-memory`][Memory Plugin] | Non-destructive SQLite history (file snapshots[^snapshots]) and multi-harness memory (`hakulab/agent-memory`) |
 
 ## Migrate with an Agent Skill
@@ -82,7 +82,7 @@ Run `/migrate-from-claude-code` (`.agents/skills/migrate-from-claude-code/SKILL.
 
 Claude Code splits extensibility across shell hooks (where [one invalid matcher can silently disable hooks][claude-code-75071] and [`marketplace.json` errors can break discovery][claude-code-35210]), MCP servers, and in-process JavaScript mods.
 
-In `ox`, third-party extensions run as standalone executables over [`ox-protocol`][Plugin Protocol] (stdio newline-delimited JSON-RPC 2.0):
+In `ox`, third-party extensions run as standalone executables over the [plugin protocol][Plugin Protocol] (stdio newline-delimited JSON-RPC 2.0):
 
 - **Process isolation and language freedom**: Ship extensions in any language without coupling to host internals. Host logs capture plugin stderr in `$XDG_STATE_HOME/ox/logs/ox.log` so diagnostics never corrupt the terminal, and a crashing plugin terminates only its own child process.
 - **Unified capability manifest**: Expose tools, slash commands, `hook/invoke` handlers, prompt sections, and ANSI SGR fullscreen views from a single executable over one JSON-RPC protocol (see [Building Plugins]).
