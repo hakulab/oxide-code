@@ -12,7 +12,7 @@ use thiserror::Error;
 use crate::client::ReasoningEffort;
 use crate::frontmatter::{self, Frontmatter, FrontmatterError};
 
-const ALLOWED_FRONTMATTER_KEYS: &[&str] = &[
+const KNOWN_FRONTMATTER_KEYS: &[&str] = &[
     "name",
     "description",
     "model",
@@ -144,7 +144,7 @@ pub enum ProfileError {
         path: PathBuf,
     },
 
-    /// Markdown frontmatter was unclosed, malformed, or contained unknown or invalid keys.
+    /// Markdown frontmatter was unclosed, malformed, or contained invalid field values.
     #[error("malformed YAML frontmatter in {path}: {reason}")]
     MalformedFrontmatter {
         /// Path to the profile file.
@@ -175,20 +175,30 @@ pub fn parse_profile_file(path: &Path) -> Result<(String, AgentProfile), Profile
 /// Parses a Markdown [`AgentProfile`] from YAML frontmatter and body `content`.
 ///
 /// Uses the trimmed frontmatter `name` as the profile key, or `path.file_stem()` when absent.
+/// Unknown frontmatter keys are ignored and logged at debug level.
 pub fn parse_profile_content(
     path: &Path,
     content: &str,
 ) -> Result<(String, AgentProfile), ProfileError> {
-    let parsed = frontmatter::parse(content).map_err(|err| match err {
-        FrontmatterError::Missing => ProfileError::MissingFrontmatter {
-            path: path.to_path_buf(),
-        },
+    let (parsed, unknown_keys) = frontmatter::parse_for_keys(content, KNOWN_FRONTMATTER_KEYS)
+        .map_err(|err| match err {
+            FrontmatterError::Missing => ProfileError::MissingFrontmatter {
+                path: path.to_path_buf(),
+            },
 
-        FrontmatterError::Malformed(reason) => ProfileError::MalformedFrontmatter {
-            path: path.to_path_buf(),
-            reason,
-        },
-    })?;
+            FrontmatterError::Malformed(reason) => ProfileError::MalformedFrontmatter {
+                path: path.to_path_buf(),
+                reason,
+            },
+        })?;
+
+    for key in &unknown_keys {
+        tracing::debug!(
+            path = %path.display(),
+            key = %key,
+            "ignoring unknown profile frontmatter key"
+        );
+    }
 
     validate_frontmatter_keys(path, &parsed)?;
 
@@ -406,15 +416,6 @@ fn parse_toml_profile_file(path: &Path) -> Result<AgentProfile, ProfileError> {
 }
 
 fn validate_frontmatter_keys(path: &Path, parsed: &Frontmatter<'_>) -> Result<(), ProfileError> {
-    for key in parsed.fields.keys().chain(parsed.lists.keys()) {
-        if !ALLOWED_FRONTMATTER_KEYS.contains(&key.as_str()) {
-            return Err(ProfileError::MalformedFrontmatter {
-                path: path.to_path_buf(),
-                reason: format!("unknown frontmatter key `{key}`"),
-            });
-        }
-    }
-
     for key in parsed.lists.keys() {
         if !LIST_FRONTMATTER_KEYS.contains(&key.as_str()) {
             return Err(ProfileError::MalformedFrontmatter {
@@ -615,31 +616,67 @@ mod tests {
     }
 
     #[test]
-    fn markdown_profile_rejects_unknown_keys_and_invalid_values() {
+    fn markdown_profile_ignores_unknown_keys_including_nested_yaml() {
+        let doc = indoc! {"
+            ---
+            name: portable-reviewer
+            description: Portable agent profile
+            model: fast
+            tools: [read, grep]
+            read_only: true
+            max_turns: 4
+            color: cyan
+            profile: legacy
+            hooks:
+              PreToolUse:
+                - matcher: Bash
+                  command: echo check
+            mcpServers:
+              docs:
+                command: npx
+                args: [-y, mcp-docs]
+            ---
+
+            Review carefully.
+        "};
+
+        let (name, parsed) = parse_profile_content(Path::new("portable.md"), doc)
+            .expect("parse profile with unknown keys");
+
+        assert_eq!(name, "portable-reviewer");
+        assert_eq!(
+            parsed.description.as_deref(),
+            Some("Portable agent profile")
+        );
+        assert_eq!(parsed.model.as_deref(), Some("fast"));
+        assert_eq!(
+            parsed.tools,
+            Some(vec!["read".to_owned(), "grep".to_owned()])
+        );
+        assert!(parsed.read_only);
+        assert_eq!(parsed.max_turns, Some(4));
+        assert_eq!(parsed.system_prompt.as_deref(), Some("Review carefully."));
+    }
+
+    #[test]
+    fn markdown_profile_rejects_invalid_values() {
         let cases = [
             ("missing frontmatter", "just body"),
-            (
-                "unknown key",
-                indoc! {"
-                    ---
-                    extra: 1
-                    ---
-                "},
-            ),
-            (
-                "profile key removed",
-                indoc! {"
-                    ---
-                    profile: fast
-                    ---
-                "},
-            ),
             (
                 "list on scalar key",
                 indoc! {"
                     ---
                     model:
                       - a
+                    ---
+                "},
+            ),
+            (
+                "nested mapping on known key",
+                indoc! {"
+                    ---
+                    model:
+                      primary: fast
                     ---
                 "},
             ),

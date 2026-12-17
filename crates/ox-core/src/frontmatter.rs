@@ -70,6 +70,27 @@ impl Frontmatter<'_> {
 /// then parses it with YAML 1.2 (`saphyr`). Top-level mapping entries must have string keys
 /// and scalar or scalar-sequence values.
 pub fn parse(content: &str) -> Result<Frontmatter<'_>, FrontmatterError> {
+    let (frontmatter, _) = parse_inner(content, None)?;
+    Ok(frontmatter)
+}
+
+/// Parses a leading `---` YAML frontmatter block, extracting only entries whose keys appear in
+/// `known_keys` and returning the skipped unknown key names in document order.
+///
+/// Unknown top-level keys are recorded without validating their YAML values, so nested mappings or
+/// sequences used by other tools do not fail parsing. Known keys still require scalar or
+/// scalar-sequence values.
+pub fn parse_for_keys<'a>(
+    content: &'a str,
+    known_keys: &[&str],
+) -> Result<(Frontmatter<'a>, Vec<String>), FrontmatterError> {
+    parse_inner(content, Some(known_keys))
+}
+
+fn parse_inner<'a>(
+    content: &'a str,
+    known_keys: Option<&[&str]>,
+) -> Result<(Frontmatter<'a>, Vec<String>), FrontmatterError> {
     let Some(rest) = content
         .strip_prefix("---\r\n")
         .or_else(|| content.strip_prefix("---\n"))
@@ -84,6 +105,7 @@ pub fn parse(content: &str) -> Result<Frontmatter<'_>, FrontmatterError> {
 
     let mut fields = BTreeMap::new();
     let mut lists = BTreeMap::new();
+    let mut unknown_keys = Vec::new();
 
     match docs.next() {
         None => {}
@@ -98,6 +120,13 @@ pub fn parse(content: &str) -> Result<Frontmatter<'_>, FrontmatterError> {
                         ));
                     }
                 };
+
+                if let Some(known) = known_keys
+                    && !known.contains(&key.as_str())
+                {
+                    unknown_keys.push(key);
+                    continue;
+                }
 
                 match raw_value {
                     Yaml::Sequence(items) => {
@@ -122,11 +151,14 @@ pub fn parse(content: &str) -> Result<Frontmatter<'_>, FrontmatterError> {
         }
     }
 
-    Ok(Frontmatter {
-        fields,
-        lists,
-        body,
-    })
+    Ok((
+        Frontmatter {
+            fields,
+            lists,
+            body,
+        },
+        unknown_keys,
+    ))
 }
 
 fn split_frontmatter(rest: &str) -> Result<(&str, &str), FrontmatterError> {
@@ -353,6 +385,94 @@ mod tests {
         for (label, doc) in MALFORMED_CASES {
             assert!(
                 matches!(parse(doc), Err(FrontmatterError::Malformed(_))),
+                "case `{label}`"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_for_keys_skips_unknown_scalar_and_nested_yaml_keys() {
+        let doc = indoc! {"
+            ---
+            name: reviewer
+            color: cyan
+            tools:
+              - read
+              - grep
+            hooks:
+              PreToolUse:
+                - matcher: Bash
+                  command: echo check
+            mcpServers:
+              docs:
+                command: npx
+                args:
+                  - -y
+                  - mcp-docs
+            matrix:
+              - [1, 2]
+            ---
+
+            Review carefully.
+        "};
+
+        let (parsed, unknown) = parse_for_keys(doc, &["name", "tools"]).expect("parse known keys");
+
+        assert_eq!(parsed.get("name"), Some("reviewer"));
+        assert_eq!(parsed.get("color"), None);
+        assert_eq!(
+            parsed.get_string_list("tools"),
+            Some(vec!["read".to_owned(), "grep".to_owned()])
+        );
+        assert_eq!(parsed.body, "Review carefully.\n");
+        assert_eq!(
+            unknown,
+            vec![
+                "color".to_owned(),
+                "hooks".to_owned(),
+                "mcpServers".to_owned(),
+                "matrix".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_for_keys_rejects_invalid_values_on_known_keys() {
+        let cases = [
+            (
+                "nested mapping on known key",
+                indoc! {"
+                    ---
+                    model:
+                      name: fast
+                    ---
+                "},
+            ),
+            (
+                "nested sequence on known key",
+                indoc! {"
+                    ---
+                    tools:
+                      - [read, grep]
+                    ---
+                "},
+            ),
+            (
+                "tagged value on known key",
+                indoc! {"
+                    ---
+                    model: !custom fast
+                    ---
+                "},
+            ),
+        ];
+
+        for (label, doc) in cases {
+            assert!(
+                matches!(
+                    parse_for_keys(doc, &["model", "tools"]),
+                    Err(FrontmatterError::Malformed(_))
+                ),
                 "case `{label}`"
             );
         }
