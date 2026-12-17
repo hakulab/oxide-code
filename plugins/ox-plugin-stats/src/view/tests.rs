@@ -450,6 +450,34 @@ fn meter_threshold_pins_pointer_and_flips_label_at_right_edge() {
 }
 
 #[test]
+fn context_meter_uses_effective_threshold_pct_when_capped_below_configured_pct() {
+    let report = sample_report();
+    let mut snapshot = sample_session_context(150_000, 1_000_000);
+    snapshot.auto_compact_threshold_pct = Some(80);
+    snapshot.compaction_threshold_tokens = Some(400_000);
+
+    let ctx = RenderContext::default();
+    let view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &ctx);
+    let context = tab_plain(&view, 3);
+    assert!(
+        context.contains("auto-compact 40% (400.0K)"),
+        "expected effective 40% threshold label in Context tab:\n{context}"
+    );
+    assert!(
+        !context.contains("auto-compact 80%"),
+        "should not display uncapped 80% threshold label when capped at 400k:\n{context}"
+    );
+
+    let marker_line = context
+        .lines()
+        .find(|line| line.contains('▾'))
+        .expect("Context tab should render threshold marker line");
+    let pointer_byte = marker_line.find('▾').expect("marker line should contain ▾");
+    let expected_col = rounded_share_cells(0.4, ctx.width.saturating_sub(1));
+    assert_eq!(marker_line[..pointer_byte].width(), expected_col);
+}
+
+#[test]
 fn build_stats_view_never_overflows_viewport_width_including_narrow_widths() {
     let report = sample_report();
     let snapshot = sample_session_context(42_000, 200_000);

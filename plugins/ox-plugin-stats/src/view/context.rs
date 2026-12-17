@@ -171,8 +171,11 @@ fn render_context_meter(
             Span::styled(summary, ctx.theme.fg),
         ]));
     }
-    if totals.window.is_some()
-        && let Some(threshold) = snapshot.auto_compact_threshold_pct.map(f64::from)
+    if let Some(window) = totals.window
+        && let Some(threshold) = snapshot
+            .compaction_threshold_tokens
+            .map(|tokens| ratio_pct(tokens, window))
+            .or_else(|| snapshot.auto_compact_threshold_pct.map(f64::from))
     {
         meter_lines.push(meter_threshold_line(
             threshold,

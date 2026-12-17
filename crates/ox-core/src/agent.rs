@@ -710,10 +710,6 @@ struct LoopState {
 }
 
 impl LoopState {
-    fn has_remaining_turns(&self) -> bool {
-        self.config.max_turns.is_none_or(|limit| self.turns < limit)
-    }
-
     async fn run(mut self) {
         if is_cancelled(self.external_cancel.as_ref()) {
             return;
@@ -750,6 +746,10 @@ impl LoopState {
             turns: self.turns,
             messages: self.messages,
         });
+    }
+
+    fn has_remaining_turns(&self) -> bool {
+        self.config.max_turns.is_none_or(|limit| self.turns < limit)
     }
 
     async fn step_turn(&mut self) -> StepOutcome {

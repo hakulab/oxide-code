@@ -108,22 +108,26 @@ fn write_context_header(
         _ = writeln!(out, "**Context**: {used_fmt} tokens (window unknown)");
     }
 
-    match (
-        snapshot.compaction_threshold_tokens,
-        snapshot.auto_compact_threshold_pct,
-    ) {
+    let effective_pct = match (snapshot.compaction_threshold_tokens, breakdown.window) {
+        (Some(threshold), Some(window)) => {
+            Some(ratio_pct(threshold, window).clamp(0.0, 100.0).round())
+        }
+        _ => snapshot.auto_compact_threshold_pct.map(f64::from),
+    };
+
+    match (snapshot.compaction_threshold_tokens, effective_pct) {
         (Some(threshold), Some(pct)) => {
             let threshold_fmt = format_tokens(threshold);
             if breakdown.used >= threshold {
                 _ = writeln!(
                     out,
-                    "**Auto-compact**: {threshold_fmt} ({pct}%, at threshold)"
+                    "**Auto-compact**: {threshold_fmt} ({pct:.0}%, at threshold)"
                 );
             } else {
                 let headroom_fmt = format_tokens(threshold.saturating_sub(breakdown.used));
                 _ = writeln!(
                     out,
-                    "**Auto-compact**: {threshold_fmt} ({pct}%, {headroom_fmt} headroom)"
+                    "**Auto-compact**: {threshold_fmt} ({pct:.0}%, {headroom_fmt} headroom)"
                 );
             }
         }
@@ -140,7 +144,7 @@ fn write_context_header(
             }
         }
         (None, Some(pct)) => {
-            _ = writeln!(out, "**Auto-compact**: {pct}% of context window");
+            _ = writeln!(out, "**Auto-compact**: {pct:.0}% of context window");
         }
         (None, None) => {
             _ = writeln!(out, "**Auto-compact**: disabled");
@@ -315,5 +319,24 @@ mod tests {
         .join("\n");
 
         insta::assert_snapshot!(matrix);
+    }
+
+    #[test]
+    fn context_breakdown_uses_effective_threshold_pct_when_capped_below_configured_pct() {
+        let capped = SessionContextSnapshot {
+            model: TEST_MODEL.to_owned(),
+            provider: Some(TEST_PROVIDER.to_owned()),
+            context_window: Some(1_000_000),
+            latest_context_tokens: 150_000,
+            auto_compact_threshold_pct: Some(80),
+            compaction_threshold_tokens: Some(400_000),
+            ..SessionContextSnapshot::default()
+        };
+
+        let out = format_context_breakdown_markdown(&capped);
+        assert!(
+            out.contains("**Auto-compact**: 400.0K (40%, 250.0K headroom)"),
+            "expected effective 40% threshold line, got:\n{out}"
+        );
     }
 }

@@ -56,7 +56,7 @@ config:
 flowchart TD
   Start(["Run Start → SessionStart"]) --> UPS("UserPromptSubmit")
   UPS -->|Block| SE(["SessionEnd → Run Done"])
-  UPS -->|Allow| TurnCheck("turns < max_turns?")
+  UPS -->|Allow| TurnCheck("turns remaining?")
 
   TurnCheck -->|"No / limit"| StopObs["Stop (observational)"] --> SE
   TurnCheck -->|Yes| Turn["PreCompact (if auto) → Model Turn → TurnEnd"] --> HasTools("Tool calls?")
