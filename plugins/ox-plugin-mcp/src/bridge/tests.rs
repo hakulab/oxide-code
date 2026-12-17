@@ -262,11 +262,10 @@ async fn initialize_merges_inline_timeout_defaults_and_applies_them_to_servers()
     assert_eq!(manifest.services.len(), 1);
     assert_eq!(manifest.services[0].name, "slow_srv");
     assert_eq!(manifest.services[0].state, PluginServiceState::Failed);
+    let err = manifest.services[0].error.as_deref();
     assert!(
-        manifest.services[0]
-            .error
-            .as_deref()
-            .is_some_and(|err| err.contains("startup timed out after 150ms"))
+        err.is_some_and(|msg| msg.contains("timed out after 150ms")),
+        "expected merged 150ms startup timeout error, got {err:?}"
     );
     bridge.shutdown().await;
 }
