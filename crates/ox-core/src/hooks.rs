@@ -560,21 +560,23 @@ fn extract_permission_outcome(
     }
 }
 
-/// Returns `true` when `sub` applies to `event` and optional `tool_name`.
+/// Returns `true` when `sub` applies to `event` and optional matcher `target`
+/// (`tool_name` on tool events, or `wait_kind` on [`HookEvent::PromptWait`]).
 pub(crate) fn subscription_matches(
     sub: &PluginHookSubscription,
     event: HookEvent,
-    tool_name: Option<&str>,
+    target: Option<&str>,
 ) -> bool {
-    sub.event == event && matches_tool_matchers(&sub.matchers, tool_name)
+    sub.event == event && matches_tool_matchers(&sub.matchers, target)
 }
 
-/// Matches a list of glob `matchers` patterns against an optional `tool_name`.
-pub(crate) fn matches_tool_matchers(matchers: &[String], tool_name: Option<&str>) -> bool {
+/// Matches a list of glob `matchers` patterns against an optional matcher `target`
+/// (`tool_name` on tool events, or `wait_kind` on [`HookEvent::PromptWait`]).
+pub(crate) fn matches_tool_matchers(matchers: &[String], target: Option<&str>) -> bool {
     if matchers.is_empty() || matchers.iter().any(|pattern| pattern == "*") {
         return true;
     }
-    let Some(name) = tool_name else {
+    let Some(name) = target else {
         return false;
     };
     matchers.iter().any(|pattern| glob_matches(pattern, name))

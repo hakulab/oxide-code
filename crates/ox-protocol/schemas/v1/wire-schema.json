@@ -2461,7 +2461,7 @@
         "description": "Lifecycle event that triggers this hook."
       },
       "matchers": {
-        "description": "Tool name filters (exact names or `globset` globs, such as `[\"write\", \"edit\", \"mcp__*\"]`).\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
+        "description": "Optional matcher filters (exact names or `globset` globs, such as `[\"write\", \"edit\", \"mcp__*\"]`).\nMatches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`].\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
         "items": {
           "type": "string"
         },
@@ -2658,7 +2658,7 @@
             "description": "Lifecycle event that triggers this hook."
           },
           "matchers": {
-            "description": "Tool name filters (exact names or `globset` globs, such as `[\"write\", \"edit\", \"mcp__*\"]`).\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
+            "description": "Optional matcher filters (exact names or `globset` globs, such as `[\"write\", \"edit\", \"mcp__*\"]`).\nMatches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`].\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
             "items": {
               "type": "string"
             },
@@ -3712,7 +3712,7 @@
             "description": "Lifecycle event that triggers this hook."
           },
           "matchers": {
-            "description": "Tool name filters (exact names or `globset` globs, such as `[\"write\", \"edit\", \"mcp__*\"]`).\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
+            "description": "Optional matcher filters (exact names or `globset` globs, such as `[\"write\", \"edit\", \"mcp__*\"]`).\nMatches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`].\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
             "items": {
               "type": "string"
             },
