@@ -1054,6 +1054,7 @@ where
     }
 
     app.cancel_pending_permissions();
+    app.clear_permission_cache();
     Ok(())
 }
 

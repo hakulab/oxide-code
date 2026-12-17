@@ -84,18 +84,22 @@ In the agent loop, `PreToolUse` hooks run before `extract_display_summary`, `Age
 
 ## Interactive Approval
 
-When the interactive TUI prompts for permission, it opens a binary confirmation overlay defaulting to **Deny** (`Esc` also denies):
+When the interactive TUI prompts for permission, it opens a confirmation overlay defaulting to **Deny** (`Esc` also denies):
 
 ![Interactive permission confirmation overlay defaulting to Deny](../../assets/tui/permission-confirm.webp)
 
-| Key | Choice             | Effect                 |
-| --- | ------------------ | ---------------------- |
-| `y` | **Allow**          | Allows this invocation |
-| `n` | **Deny** (default) | Denies this invocation |
+| Key | Choice                    | Effect                                                          |
+| --- | ------------------------- | --------------------------------------------------------------- |
+| `y` | **Allow once**            | Allows this invocation                                          |
+| `a` | **Allow in this session** | Allows matching invocations for the rest of the current session |
+| `n` | **Deny** (default)        | Denies this invocation                                          |
+| `d` | **Deny in this session**  | Denies matching invocations for the rest of the current session |
 
-## Stateful Policy via External Plugins
+When a request is cacheable, the prompt shows the session rule it will record (the tool name for non-shell tools, or the command prefix for plain `bash` commands). Complex shell syntax such as redirections, subshells, variable expansions, wrappers like `sudo` or `sh`, and `exit_plan_mode` fail closed and show only `y` and `n`. Session decisions stay in memory only and clear when you switch sessions or exit.
 
-`ox-core` keeps its built-in permission gate stateless. Teams or workflows that need persistent allowlists, pattern-based rules, or custom policy caches can implement them in external `PermissionRequest` hooks or out-of-process plugins (see [Hooks] and [Plugin Methods]).
+## Persistent Policy via External Plugins
+
+Interactive session choices are ephemeral and never written to disk. Teams or workflows that need persistent allowlists, pattern-based rules, or custom policy caches can implement them in external `PermissionRequest` hooks or out-of-process plugins (see [Hooks] and [Plugin Methods]).
 
 ## Sandbox Control-Surface Invariants
 

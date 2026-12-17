@@ -384,7 +384,9 @@ impl App {
                             let step = self.tui_config.input.mouse.scroll_lines;
                             active.overlay.scroll_info(step, up);
                         }
-                        Overlay::Confirm { .. } | Overlay::Input { .. } => {}
+                        Overlay::Confirm { .. }
+                        | Overlay::Permission { .. }
+                        | Overlay::Input { .. } => {}
                     }
                 }
                 if selection_moved {
@@ -411,6 +413,10 @@ impl App {
                         Some(overlay @ Overlay::Confirm { .. }),
                         Some(HitTarget::ConfirmButton(choice)),
                     ) => overlay.confirm_choice(choice),
+                    (
+                        Some(overlay @ Overlay::Permission { .. }),
+                        Some(HitTarget::PermissionButton(choice)),
+                    ) => overlay.permission_choice(choice),
                     (
                         Some(overlay @ (Overlay::Select { .. } | Overlay::Palette { .. })),
                         Some(HitTarget::OverlayListRow(idx)),

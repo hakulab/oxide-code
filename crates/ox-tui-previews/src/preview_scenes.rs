@@ -472,6 +472,8 @@ fn build_permission_confirm_svg(statusline: &mut StatuslineHelper) -> String {
 
             `{"command":"cargo test -p ox-tui-previews --test tui_previews"}`"#
         },
+        true,
+        Some("bash: cargo test".into()),
     ));
 
     render_app_svg(

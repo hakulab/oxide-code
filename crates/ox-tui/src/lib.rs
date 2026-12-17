@@ -46,7 +46,7 @@ pub use input::keymap::{
 };
 pub use input::overlay::{
     FilterableList, InspectorAction, InspectorItem, InspectorItemId, InspectorState,
-    InspectorStatus, Overlay, OverlayOutcome, PaletteEntry, PaletteTarget,
+    InspectorStatus, Overlay, OverlayOutcome, PaletteEntry, PaletteTarget, PermissionChoice,
 };
 pub use input::trigger::{
     ActiveTrigger, TriggerCandidate, TriggerContext, TriggerRouter, TriggerScope, TriggerSource,

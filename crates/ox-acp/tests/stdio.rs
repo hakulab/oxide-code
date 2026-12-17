@@ -13,7 +13,7 @@ use indoc::indoc;
 use insta::assert_json_snapshot;
 use ox_acp::{AcpServerConfig, AcpSession, AcpSessionRequest, serve_stdio};
 use ox_core::agent::{Agent, AgentConfig};
-use ox_core::catalog::ModelCatalog;
+use ox_core::catalog::{ModelCatalog, ModelPricing};
 use ox_core::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
 };
@@ -332,15 +332,14 @@ async fn streams_tool_call_and_tool_result_updates() -> Result<()> {
         .send_prompt(2, &session_id, json!("read note.txt"))
         .await?;
 
-    let frames: Vec<Value> = vec![
-        harness.read().await?,
-        harness.read().await?,
-        harness.read().await?,
-        harness.read().await?,
-    ]
-    .into_iter()
-    .map(|frame| redact_session_id(frame, &session_id))
-    .collect();
+    let workdir_str = dir.path().display().to_string();
+    let mut frames = Vec::with_capacity(4);
+    for _ in 0..4 {
+        frames.push(redact_workdir(
+            redact_session_id(harness.read().await?, &session_id),
+            &workdir_str,
+        ));
+    }
     assert_json_snapshot!(frames, @r#"
     [
       {
@@ -350,6 +349,11 @@ async fn streams_tool_call_and_tool_result_updates() -> Result<()> {
           "sessionId": "<session-id>",
           "update": {
             "kind": "read",
+            "locations": [
+              {
+                "path": "<workdir>/note.txt"
+              }
+            ],
             "name": "read",
             "rawInput": {
               "path": "note.txt"
@@ -374,6 +378,11 @@ async fn streams_tool_call_and_tool_result_updates() -> Result<()> {
                   "type": "text"
                 },
                 "type": "content"
+              }
+            ],
+            "locations": [
+              {
+                "path": "<workdir>/note.txt"
               }
             ],
             "rawOutput": "hello from disk\n",
@@ -955,8 +964,14 @@ async fn bidirectional_permission_allow_reject_and_cancel_while_awaiting() -> Re
     assert_eq!(perm_req["params"]["toolCall"]["toolCallId"], "call_allow");
     assert_eq!(perm_req["params"]["toolCall"]["kind"], "read");
     assert_eq!(perm_req["params"]["toolCall"]["title"], "read: note.txt");
-    assert_eq!(perm_req["params"]["options"][0]["optionId"], "allow_once");
-    assert_eq!(perm_req["params"]["options"][1]["optionId"], "reject_once");
+    assert_eq!(
+        perm_req["params"]["toolCall"]["locations"],
+        json!([{ "path": dir.path().join("note.txt").display().to_string() }])
+    );
+    assert_eq!(
+        permission_option_ids(&perm_req),
+        ["allow_once", "allow_always", "reject_once", "reject_always"]
+    );
 
     harness
         .send_permission_outcome("ox-perm-1", "allow_once")
@@ -1377,11 +1392,37 @@ impl Wire for NotifyingBlockingWire {
     }
 }
 
+fn permission_option_ids(perm_req: &Value) -> Vec<&str> {
+    perm_req["params"]["options"]
+        .as_array()
+        .expect("options array")
+        .iter()
+        .filter_map(|opt| opt["optionId"].as_str())
+        .collect()
+}
+
 fn redact_session_id(mut value: Value, session_id: &str) -> Value {
     if let Some(sid) = value.pointer_mut("/params/sessionId")
         && sid.as_str() == Some(session_id)
     {
         *sid = Value::String("<session-id>".to_owned());
+    }
+    value
+}
+
+fn redact_workdir(mut value: Value, workdir: &str) -> Value {
+    if let Some(locations) = value
+        .pointer_mut("/params/update/locations")
+        .and_then(Value::as_array_mut)
+    {
+        for loc in locations {
+            if let Some(path) = loc.get_mut("path")
+                && let Some(raw) = path.as_str()
+                && let Some(rest) = raw.strip_prefix(workdir)
+            {
+                *path = Value::String(format!("<workdir>{rest}"));
+            }
+        }
     }
     value
 }
@@ -2411,6 +2452,425 @@ async fn session_set_mode_and_config_option_work_while_prompt_is_in_flight() -> 
     assert_eq!(done["result"]["stopReason"], "end_turn");
 
     harness.finish().await
+}
+
+#[tokio::test]
+async fn permission_session_cache_caches_allow_always_and_reject_always_per_session() -> Result<()>
+{
+    let dir = TempDir::new()?;
+    std::fs::write(dir.path().join("note.txt"), "cached content\n")?;
+    let default_cwd = dir.path().to_path_buf();
+
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "read", json!({ "path": "note.txt" })),
+        tool_call_turn("call_2", "read", json!({ "path": "note.txt" })),
+        text_turn("allowed twice"),
+        tool_call_turn("call_3", "bash", json!({ "command": "cargo test --lib" })),
+        tool_call_turn("call_4", "bash", json!({ "command": "cargo test --doc" })),
+        text_turn("denied twice"),
+    ]));
+
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(StubReadTool));
+        tools.register(Arc::new(StubBashTool));
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| default_cwd.clone()))
+            .wire(Arc::clone(&wire))
+            .tools(tools)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        Ok(AcpSession::new(agent))
+    });
+
+    let session_id = harness.new_session(1).await?;
+
+    harness
+        .send_prompt(2, &session_id, json!("read twice"))
+        .await?;
+    assert_eq!(
+        harness.read().await?["params"]["update"]["sessionUpdate"],
+        "tool_call"
+    );
+    let perm_req = harness.read().await?;
+    assert_eq!(perm_req["method"], "session/request_permission");
+    assert_eq!(
+        perm_req["params"]["options"].as_array().map(Vec::len),
+        Some(4)
+    );
+    harness
+        .send_permission_outcome(perm_req["id"].as_str().expect("id"), "allow_always")
+        .await?;
+
+    assert_eq!(
+        harness.read().await?["params"]["update"]["status"],
+        "completed"
+    );
+    assert_eq!(
+        harness.read().await?["params"]["update"]["toolCallId"],
+        "call_2"
+    );
+    assert_eq!(
+        harness.read().await?["params"]["update"]["status"],
+        "completed"
+    );
+    assert_eq!(
+        harness.read().await?["params"]["update"]["content"]["text"],
+        "allowed twice"
+    );
+    assert_eq!(harness.read().await?["id"], 2);
+
+    harness
+        .send_prompt(3, &session_id, json!("bash twice"))
+        .await?;
+    assert_eq!(
+        harness.read().await?["params"]["update"]["toolCallId"],
+        "call_3"
+    );
+    let bash_perm = harness.read().await?;
+    assert_eq!(bash_perm["method"], "session/request_permission");
+    assert_eq!(
+        bash_perm["params"]["options"].as_array().map(Vec::len),
+        Some(4)
+    );
+    harness
+        .send_permission_outcome(bash_perm["id"].as_str().expect("id"), "reject_always")
+        .await?;
+
+    assert_eq!(
+        harness.read().await?["params"]["update"]["status"],
+        "failed"
+    );
+    assert_eq!(
+        harness.read().await?["params"]["update"]["toolCallId"],
+        "call_4"
+    );
+    let second_fail = harness.read().await?;
+    assert_eq!(second_fail["params"]["update"]["status"], "failed");
+    assert!(
+        second_fail["params"]["update"]["rawOutput"]
+            .as_str()
+            .expect("rawOutput")
+            .contains("Permission denied")
+    );
+    assert_eq!(
+        harness.read().await?["params"]["update"]["content"]["text"],
+        "denied twice"
+    );
+    assert_eq!(harness.read().await?["id"], 3);
+
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn uncacheable_bash_command_emits_two_permission_options_without_caching() -> Result<()> {
+    let dir = TempDir::new()?;
+    let default_cwd = dir.path().to_path_buf();
+
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_sh", "bash", json!({ "command": "sh -c 'echo hi'" })),
+        text_turn("done"),
+    ]));
+
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(StubBashTool));
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| default_cwd.clone()))
+            .wire(Arc::clone(&wire))
+            .tools(tools)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        Ok(AcpSession::new(agent))
+    });
+
+    let session_id = harness.new_session(1).await?;
+    harness.send_prompt(2, &session_id, json!("run sh")).await?;
+    assert_eq!(
+        harness.read().await?["params"]["update"]["sessionUpdate"],
+        "tool_call"
+    );
+    let perm_req = harness.read().await?;
+    assert_eq!(perm_req["method"], "session/request_permission");
+    assert_eq!(
+        perm_req["params"]["options"],
+        json!([
+            { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
+            { "optionId": "reject_once", "name": "Deny", "kind": "reject_once" },
+        ])
+    );
+
+    harness
+        .send_permission_outcome(perm_req["id"].as_str().expect("id"), "allow_once")
+        .await?;
+    assert_eq!(
+        harness.read().await?["params"]["update"]["status"],
+        "completed"
+    );
+    assert_eq!(
+        harness.read().await?["params"]["update"]["content"]["text"],
+        "done"
+    );
+    assert_eq!(harness.read().await?["id"], 2);
+
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn turn_usage_emits_usage_update_and_prompt_response_usage() -> Result<()> {
+    let dir = TempDir::new()?;
+    let default_cwd = dir.path().to_path_buf();
+
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([events_turn([
+        ResponseEvent::TextDelta("hello".to_owned()),
+        ResponseEvent::Usage(Usage {
+            input_tokens: 1_000,
+            output_tokens: 200,
+            reasoning_tokens: 40,
+            cache_read_tokens: 500,
+            cache_write_tokens: 0,
+        }),
+        ResponseEvent::Done(StopReason::EndTurn),
+    ])]));
+
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let mut cfg = AgentConfig::new(TEST_MODEL);
+        cfg.context_window = Some(200_000);
+        cfg.pricing = Some(ModelPricing {
+            input: 3.0,
+            output: 15.0,
+            cache_read: 0.3,
+            cache_write: 3.75,
+        });
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| default_cwd.clone()))
+            .wire(Arc::clone(&wire))
+            .config(cfg)
+            .build();
+        Ok(AcpSession::new(agent))
+    });
+
+    let session_id = harness.new_session(1).await?;
+    harness.send_prompt(2, &session_id, json!("hi")).await?;
+
+    let text = harness.read().await?;
+    assert_eq!(
+        text["params"]["update"]["sessionUpdate"],
+        "agent_message_chunk"
+    );
+
+    let usage_update = harness.read().await?;
+    assert_eq!(
+        usage_update["params"]["update"]["sessionUpdate"],
+        "usage_update"
+    );
+    assert_eq!(usage_update["params"]["update"]["used"], 1_700);
+    assert_eq!(usage_update["params"]["update"]["size"], 200_000);
+    assert_eq!(usage_update["params"]["update"]["cost"]["currency"], "USD");
+
+    let prompt_resp = harness.read().await?;
+    assert_eq!(prompt_resp["id"], 2);
+    assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
+    assert_eq!(
+        prompt_resp["result"]["usage"],
+        json!({
+            "inputTokens": 1_000,
+            "outputTokens": 200,
+            "totalTokens": 1_700,
+            "thoughtTokens": 40,
+            "cachedReadTokens": 500,
+        })
+    );
+
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn edit_and_write_tools_emit_diff_content_and_locations() -> Result<()> {
+    let dir = TempDir::new()?;
+    let default_cwd = dir.path().to_path_buf();
+
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_edit", "edit", json!({ "path": "src/lib.rs" })),
+        tool_call_turn(
+            "call_write",
+            "write",
+            json!({ "path": "new.txt", "content": "alpha\nbeta" }),
+        ),
+        text_turn("updated files"),
+    ]));
+
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(StubDiffTool {
+            name: "edit",
+            diff: indoc! {"
+                @@ -4,3 +5,3 @@
+                 line_a
+                -old_b
+                +new_b
+                 line_c"
+            },
+        }));
+        tools.register(Arc::new(StubWriteCodeTool));
+        let mut cfg = AgentConfig::new(TEST_MODEL);
+        cfg.session_mode = SessionMode::Yolo;
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| default_cwd.clone()))
+            .wire(Arc::clone(&wire))
+            .config(cfg)
+            .tools(tools)
+            .build();
+        Ok(AcpSession::new(agent))
+    });
+
+    let session_id = harness.new_session(1).await?;
+    harness
+        .send_prompt(2, &session_id, json!("edit and write"))
+        .await?;
+
+    let edit_start = harness.read().await?;
+    assert_eq!(edit_start["params"]["update"]["sessionUpdate"], "tool_call");
+    assert_eq!(
+        edit_start["params"]["update"]["locations"],
+        json!([{ "path": dir.path().join("src/lib.rs").display().to_string() }])
+    );
+
+    let edit_done = harness.read().await?;
+    assert_eq!(
+        edit_done["params"]["update"]["sessionUpdate"],
+        "tool_call_update"
+    );
+    assert_eq!(
+        edit_done["params"]["update"]["content"],
+        json!([{
+            "type": "diff",
+            "path": dir.path().join("src/lib.rs").display().to_string(),
+            "oldText": "line_a\nold_b\nline_c",
+            "newText": "line_a\nnew_b\nline_c",
+        }])
+    );
+    assert_eq!(
+        edit_done["params"]["update"]["locations"],
+        json!([{ "path": dir.path().join("src/lib.rs").display().to_string(), "line": 5 }])
+    );
+
+    let write_start = harness.read().await?;
+    assert_eq!(write_start["params"]["update"]["toolCallId"], "call_write");
+    let write_done = harness.read().await?;
+    assert_eq!(
+        write_done["params"]["update"]["content"],
+        json!([{
+            "type": "diff",
+            "path": dir.path().join("new.txt").display().to_string(),
+            "oldText": null,
+            "newText": "alpha\nbeta",
+        }])
+    );
+    assert_eq!(
+        write_done["params"]["update"]["locations"],
+        json!([{ "path": dir.path().join("new.txt").display().to_string(), "line": 1 }])
+    );
+
+    assert_eq!(
+        harness.read().await?["params"]["update"]["content"]["text"],
+        "updated files"
+    );
+    assert_eq!(harness.read().await?["id"], 2);
+
+    harness.finish().await
+}
+
+struct StubBashTool;
+
+#[async_trait]
+impl ox_core::tools::Tool for StubBashTool {
+    fn spec(&self) -> ox_core::message::ToolSpec {
+        ox_core::message::ToolSpec {
+            name: "bash".into(),
+            description: "Runs a stub shell command.".into(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: false,
+            display_arg: Some("command".into()),
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        args: Value,
+    ) -> std::result::Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
+        let cmd = args["command"].as_str().unwrap_or_default();
+        Ok(ox_core::tools::ToolOutput::ok(format!("ran:{cmd}")))
+    }
+}
+
+struct StubDiffTool {
+    name: &'static str,
+    diff: &'static str,
+}
+
+#[async_trait]
+impl ox_core::tools::Tool for StubDiffTool {
+    fn spec(&self) -> ox_core::message::ToolSpec {
+        ox_core::message::ToolSpec {
+            name: self.name.into(),
+            description: "Emits a structured diff display payload.".into(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: false,
+            display_arg: Some("path".into()),
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        args: Value,
+    ) -> std::result::Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
+        let path = args["path"].as_str().unwrap_or("file.txt");
+        Ok(
+            ox_core::tools::ToolOutput::ok(format!("updated {path}")).with_display(json!({
+                "blocks": [{
+                    "type": "diff",
+                    "path": path,
+                    "content": self.diff,
+                }]
+            })),
+        )
+    }
+}
+
+struct StubWriteCodeTool;
+
+#[async_trait]
+impl ox_core::tools::Tool for StubWriteCodeTool {
+    fn spec(&self) -> ox_core::message::ToolSpec {
+        ox_core::message::ToolSpec {
+            name: "write".into(),
+            description: "Emits a DisplayBlock::Code payload like ox-plugin-tools write.".into(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: false,
+            display_arg: Some("path".into()),
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        args: Value,
+    ) -> std::result::Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
+        let path = args["path"].as_str().unwrap_or("file.txt");
+        let content = args["content"].as_str().unwrap_or_default();
+        Ok(
+            ox_core::tools::ToolOutput::ok(format!("wrote {path}")).with_display(json!({
+                "blocks": [{
+                    "type": "code",
+                    "lang": "txt",
+                    "start_line": 1,
+                    "content": content,
+                }]
+            })),
+        )
+    }
 }
 
 struct TestHarness {

@@ -4,6 +4,7 @@ BADF
 bwrap
 cachix
 Catppuccin
+chrt
 clippy
 CLOEXEC
 cmark
@@ -36,11 +37,14 @@ isom
 kbytes
 libiconv
 libwebp
+ltrace
 magick
+mawk
 Menlo
 MFILE
 mkfifo
 MSVC
+nawk
 ncpu
 nixfmt
 nixos
@@ -90,10 +94,12 @@ Swatinem
 syntect
 taiki
 taplo
+tcsh
 tspan
 TSTP
 TTFT
 unanalyzable
+uncacheable
 unpoisoned
 usize
 WakaTime

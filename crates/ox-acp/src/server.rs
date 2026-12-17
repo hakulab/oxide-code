@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -13,11 +13,11 @@ use futures_util::StreamExt as _;
 use ox_core::agent::{
     AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, RunOptions,
 };
-use ox_core::client::StopReason;
+use ox_core::client::{StopReason, Usage};
 use ox_core::compaction::CompactionTrigger;
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
-use ox_core::permissions::SessionMode;
+use ox_core::permissions::{PermissionDecisionScope, SessionMode, SessionPermissionCache};
 use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, ToolRegistry};
 use ox_jsonrpc::{
@@ -38,6 +38,10 @@ use crate::permissions::{
     PendingAcpPermission, classify_tool_kind, format_tool_title, permission_channel,
 };
 use crate::prompt::PromptInput;
+use crate::updates::{
+    ToolResultUpdate, build_prompt_response_usage, build_tool_result_updates, build_usage_update,
+    extract_tool_locations,
+};
 use crate::{AcpServerConfig, AcpSession, AcpSessionRequest};
 
 const ACP_PROTOCOL_VERSION: u32 = 1;
@@ -76,7 +80,30 @@ struct SessionState {
     session: AcpSession,
     messages: Vec<Message>,
     permission_rx: Option<mpsc::UnboundedReceiver<PendingAcpPermission>>,
+    permission_cache: Arc<SessionPermissionCache>,
+    cumulative_usage: Usage,
     needs_title_update: bool,
+}
+
+struct InFlightToolCall {
+    title: String,
+    arguments: Value,
+}
+
+struct ToolCallStartInput<'a> {
+    call_id: &'a str,
+    name: &'a str,
+    summary: Option<&'a str>,
+    arguments: Value,
+}
+
+struct ToolCallStart<'a> {
+    call_id: &'a str,
+    name: &'a str,
+    kind: &'a str,
+    title: &'a str,
+    arguments: Value,
+    locations: Vec<Value>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -233,6 +260,7 @@ where
 
         let session_id = generate_session_id();
         let (permission_handler, permission_rx) = permission_channel();
+        let permission_cache = permission_handler.session_cache();
         let req = AcpSessionRequest {
             session_id: session_id.clone(),
             cwd: parsed.cwd,
@@ -281,6 +309,8 @@ where
                 session,
                 messages: Vec::new(),
                 permission_rx: Some(permission_rx),
+                permission_cache,
+                cumulative_usage: Usage::default(),
                 needs_title_update: true,
             },
         );
@@ -319,27 +349,7 @@ where
             return Ok(());
         };
 
-        let loaded = {
-            let guard = lock_unpoisoned(&store);
-            match guard.get_session(&parsed.session_id) {
-                Ok(Some(record)) => match guard.load_hydrated_active_messages(&parsed.session_id) {
-                    Ok(messages) => Ok((record, messages)),
-                    Err(err) => Err(RpcError::internal_error(format!(
-                        "failed to load messages for session `{}`: {err}",
-                        parsed.session_id
-                    ))),
-                },
-                Ok(None) => Err(RpcError::invalid_params(format!(
-                    "unknown session `{}`",
-                    parsed.session_id
-                ))),
-                Err(err) => Err(RpcError::internal_error(format!(
-                    "failed to load session `{}`: {err}",
-                    parsed.session_id
-                ))),
-            }
-        };
-        let (record, messages) = match loaded {
+        let (record, messages) = match load_persisted_session(&store, &parsed.session_id) {
             Ok(loaded) => loaded,
             Err(err) => {
                 _ = self.write_error(id, err).await?;
@@ -352,6 +362,7 @@ where
             persisted.is_dir().then_some(persisted)
         });
         let (permission_handler, permission_rx) = permission_channel();
+        let permission_cache = permission_handler.session_cache();
         let req = AcpSessionRequest {
             session_id: parsed.session_id.clone(),
             cwd,
@@ -374,8 +385,9 @@ where
             .agent_mut()
             .set_session(Arc::clone(&store), &parsed.session_id);
         let tools = Arc::clone(session.agent().tools());
+        let workdir = session.agent().workdir().to_path_buf();
         if self
-            .replay_session_history(&parsed.session_id, &tools, &messages)
+            .replay_session_history(&parsed.session_id, &tools, &workdir, &messages)
             .await?
             == WriteStatus::Closed
         {
@@ -391,6 +403,8 @@ where
                 session,
                 messages,
                 permission_rx: Some(permission_rx),
+                permission_cache,
+                cumulative_usage: Usage::default(),
                 needs_title_update,
             },
         );
@@ -609,6 +623,7 @@ where
         let CompletedPromptTurn {
             stop_reason,
             final_messages,
+            turn_usage,
             compacted,
             control,
         } = done;
@@ -656,13 +671,14 @@ where
             return Ok(true);
         }
 
-        if let Some(id) = id
-            && self
-                .write_result(id, json!({ "stopReason": stop_reason }))
-                .await?
-                == WriteStatus::Closed
-        {
-            return Ok(true);
+        if let Some(id) = id {
+            let mut result = json!({ "stopReason": stop_reason });
+            if let Some(usage) = turn_usage {
+                result["usage"] = build_prompt_response_usage(usage);
+            }
+            if self.write_result(id, result).await? == WriteStatus::Closed {
+                return Ok(true);
+            }
         }
 
         self.finish_loop_control(control).await
@@ -842,9 +858,10 @@ where
         &mut self,
         session_id: &str,
         tools: &ToolRegistry,
+        workdir: &Path,
         messages: &[Message],
     ) -> Result<WriteStatus> {
-        let mut tool_titles: HashMap<String, String> = HashMap::new();
+        let mut tool_calls: HashMap<String, InFlightToolCall> = HashMap::new();
         for message in messages {
             for block in &message.content {
                 let status = match (message.role, block) {
@@ -878,11 +895,22 @@ where
                             is_error,
                         },
                     ) => {
-                        let title = tool_titles
-                            .remove(call_id)
-                            .unwrap_or_else(|| format_tool_title("tool", None));
-                        self.write_tool_call_result(session_id, call_id, &title, content, *is_error)
-                            .await?
+                        let in_flight = tool_calls.remove(call_id);
+                        let title = in_flight
+                            .as_ref()
+                            .map_or_else(|| format_tool_title("tool", None), |t| t.title.clone());
+                        let update = build_tool_result_updates(
+                            "tool",
+                            in_flight.as_ref().map(|t| &t.arguments),
+                            content,
+                            *is_error,
+                            None,
+                            workdir,
+                        );
+                        self.write_tool_call_result(
+                            session_id, call_id, &title, content, *is_error, update,
+                        )
+                        .await?
                     }
 
                     (Role::Assistant, ContentBlock::Text { text }) => {
@@ -904,18 +932,18 @@ where
                             ..
                         },
                     ) => {
-                        let read_only = tools.is_read_only(name);
-                        let kind = classify_tool_kind(name, read_only);
                         let summary = tools.display_summary(name, arguments);
-                        let title = format_tool_title(name, summary.as_deref());
-                        tool_titles.insert(call_id.clone(), title.clone());
-                        self.write_tool_call_start(
+                        self.record_and_write_tool_call_start(
                             session_id,
-                            call_id,
-                            name,
-                            kind,
-                            &title,
-                            arguments.clone(),
+                            tools,
+                            workdir,
+                            &mut tool_calls,
+                            ToolCallStartInput {
+                                call_id,
+                                name,
+                                summary: summary.as_deref(),
+                                arguments: arguments.clone(),
+                            },
                         )
                         .await?
                     }
@@ -987,9 +1015,11 @@ where
         cancel: CancellationToken,
     ) -> Result<PromptOutcome> {
         let mut pending_permissions: HashMap<String, PendingAcpPermission> = HashMap::new();
-        let mut tool_titles: HashMap<String, String> = HashMap::new();
+        let mut tool_calls: HashMap<String, InFlightToolCall> = HashMap::new();
         let mut compacted = false;
         let mut saw_assistant_output = false;
+        let mut turn_usage = Usage::default();
+        let mut saw_turn_usage = false;
 
         let cancel_control = loop {
             tokio::select! {
@@ -1001,6 +1031,7 @@ where
                         return Ok(PromptOutcome::Done(CompletedPromptTurn {
                             stop_reason: "end_turn",
                             final_messages: None,
+                            turn_usage: saw_turn_usage.then_some(turn_usage),
                             compacted,
                             control: LoopControl::Continue,
                         }));
@@ -1012,6 +1043,7 @@ where
                             return Ok(PromptOutcome::Done(CompletedPromptTurn {
                                 stop_reason: map_stop_reason(&reason),
                                 final_messages: Some(messages),
+                                turn_usage: saw_turn_usage.then_some(turn_usage),
                                 compacted,
                                 control: LoopControl::Continue,
                             }));
@@ -1026,14 +1058,21 @@ where
                             });
                         }
 
-                        other => {
-                            if matches!(other, AgentEvent::Compacted { .. }) {
-                                compacted = true;
-                            } else if is_assistant_output(&other) {
-                                saw_assistant_output = true;
+                        AgentEvent::TurnUsage(usage) => {
+                            turn_usage += usage;
+                            saw_turn_usage = true;
+                            if self.write_usage_update(session_id, usage).await?
+                                == WriteStatus::Closed
+                            {
+                                break LoopControl::OutputClosed;
                             }
+                        }
+
+                        other => {
+                            compacted |= matches!(other, AgentEvent::Compacted { .. });
+                            saw_assistant_output |= is_assistant_output(&other);
                             if self
-                                .write_agent_update(session_id, tools, &mut tool_titles, other)
+                                .write_agent_update(session_id, tools, &mut tool_calls, other)
                                 .await?
                                 == WriteStatus::Closed
                             {
@@ -1057,14 +1096,8 @@ where
                     let Some(line) = line? else {
                         break LoopControl::Eof;
                     };
-
                     match self
-                        .handle_in_flight_line(
-                            &line,
-                            session_id,
-                            prompt_id,
-                            &mut pending_permissions,
-                        )
+                        .handle_in_flight_line(&line, session_id, prompt_id, &mut pending_permissions)
                         .await?
                     {
                         InFlightAction::Continue => {}
@@ -1081,6 +1114,7 @@ where
             &mut pending_permissions,
             &mut stream,
             perm_rx,
+            saw_turn_usage.then_some(turn_usage),
             compacted,
             cancel_control,
         )
@@ -1097,6 +1131,15 @@ where
             return Ok(WriteStatus::Written);
         }
 
+        if let Some(state) = self.sessions.get(session_id)
+            && let Some(cached) = state
+                .permission_cache
+                .lookup(&pending.as_permission_request())
+        {
+            pending.respond(cached);
+            return Ok(WriteStatus::Written);
+        }
+
         let req_id = format!("ox-perm-{}", self.next_perm_request_id);
         self.next_perm_request_id += 1;
 
@@ -1106,6 +1149,8 @@ where
             .unwrap_or_else(|| req_id.clone());
         let title = format_tool_title(&pending.tool_name, pending.summary.as_deref());
         let kind = classify_tool_kind(&pending.tool_name, pending.read_only);
+        let locations =
+            extract_tool_locations(&pending.arguments, &self.session_workdir(session_id));
 
         let mut tool_call = json!({
             "toolCallId": tool_call_id,
@@ -1114,6 +1159,9 @@ where
             "status": "pending",
             "rawInput": pending.arguments,
         });
+        if !locations.is_empty() {
+            tool_call["locations"] = Value::Array(locations);
+        }
         if let Some(reason) = pending
             .reason
             .as_deref()
@@ -1126,30 +1174,15 @@ where
             }]);
         }
 
-        let (allow_name, reject_name) = if pending.tool_name == EXIT_PLAN_MODE_TOOL_NAME {
-            ("Exit plan mode", "Stay in plan mode")
-        } else {
-            ("Allow once", "Reject")
-        };
-
+        let options =
+            build_permission_options(&pending.tool_name, pending.cache_target.is_cacheable());
         let rpc_req = RpcRequest::new(
             req_id.clone(),
             "session/request_permission",
             json!({
                 "sessionId": session_id,
                 "toolCall": tool_call,
-                "options": [
-                    {
-                        "optionId": "allow_once",
-                        "name": allow_name,
-                        "kind": "allow_once",
-                    },
-                    {
-                        "optionId": "reject_once",
-                        "name": reject_name,
-                        "kind": "reject_once",
-                    },
-                ],
+                "options": options,
             }),
         );
 
@@ -1163,11 +1196,29 @@ where
         Ok(WriteStatus::Written)
     }
 
+    async fn write_usage_update(&mut self, session_id: &str, usage: Usage) -> Result<WriteStatus> {
+        let Some((cumulative_usage, context_window, pricing)) =
+            self.sessions.get_mut(session_id).map(|state| {
+                state.cumulative_usage += usage;
+                let config = state.session.agent().config();
+                (
+                    state.cumulative_usage,
+                    config.context_window,
+                    config.pricing,
+                )
+            })
+        else {
+            return Ok(WriteStatus::Written);
+        };
+        let update = build_usage_update(usage, cumulative_usage, context_window, pricing);
+        self.write_session_update(session_id, update).await
+    }
+
     async fn write_agent_update(
         &mut self,
         session_id: &str,
         tools: &ToolRegistry,
-        tool_titles: &mut HashMap<String, String>,
+        tool_calls: &mut HashMap<String, InFlightToolCall>,
         event: AgentEvent,
     ) -> Result<WriteStatus> {
         match event {
@@ -1182,17 +1233,25 @@ where
             }
 
             AgentEvent::ToolCallStart {
-                id: call_id,
+                id,
                 name,
                 arguments,
                 summary,
             } => {
-                let read_only = tools.is_read_only(&name);
-                let kind = classify_tool_kind(&name, read_only);
-                let title = format_tool_title(&name, summary.as_deref());
-                tool_titles.insert(call_id.clone(), title.clone());
-                self.write_tool_call_start(session_id, &call_id, &name, kind, &title, arguments)
-                    .await
+                let workdir = self.session_workdir(session_id);
+                self.record_and_write_tool_call_start(
+                    session_id,
+                    tools,
+                    &workdir,
+                    tool_calls,
+                    ToolCallStartInput {
+                        call_id: &id,
+                        name: &name,
+                        summary: summary.as_deref(),
+                        arguments,
+                    },
+                )
+                .await
             }
 
             AgentEvent::ToolResult {
@@ -1200,13 +1259,25 @@ where
                 name,
                 content,
                 is_error,
-                ..
+                display,
             } => {
-                let title = tool_titles
-                    .remove(&call_id)
-                    .unwrap_or_else(|| format_tool_title(&name, None));
-                self.write_tool_call_result(session_id, &call_id, &title, &content, is_error)
-                    .await
+                let in_flight = tool_calls.remove(&call_id);
+                let title = in_flight
+                    .as_ref()
+                    .map_or_else(|| format_tool_title(&name, None), |t| t.title.clone());
+                let workdir = self.session_workdir(session_id);
+                let update = build_tool_result_updates(
+                    &name,
+                    in_flight.as_ref().map(|t| &t.arguments),
+                    &content,
+                    is_error,
+                    display,
+                    &workdir,
+                );
+                self.write_tool_call_result(
+                    session_id, &call_id, &title, &content, is_error, update,
+                )
+                .await
             }
 
             AgentEvent::Compacting {
@@ -1244,25 +1315,33 @@ where
             }
 
             AgentEvent::SessionModeChanged(mode) => {
-                if self.write_current_mode_update(session_id, mode).await? == WriteStatus::Closed {
-                    return Ok(WriteStatus::Closed);
-                }
-                let config_options = self
-                    .sessions
-                    .get(session_id)
-                    .map(|state| build_config_options(&state.session));
-                if let Some(config_options) = config_options {
-                    self.write_config_option_update(session_id, &config_options)
-                        .await
-                } else {
-                    Ok(WriteStatus::Written)
-                }
+                self.write_mode_and_config_updates(session_id, mode).await
             }
 
             AgentEvent::TurnUsage(_)
             | AgentEvent::SteeringInjected { .. }
             | AgentEvent::Done { .. }
             | AgentEvent::Error(_) => Ok(WriteStatus::Written),
+        }
+    }
+
+    async fn write_mode_and_config_updates(
+        &mut self,
+        session_id: &str,
+        mode: SessionMode,
+    ) -> Result<WriteStatus> {
+        if self.write_current_mode_update(session_id, mode).await? == WriteStatus::Closed {
+            return Ok(WriteStatus::Closed);
+        }
+        let config_options = self
+            .sessions
+            .get(session_id)
+            .map(|state| build_config_options(&state.session));
+        if let Some(config_options) = config_options {
+            self.write_config_option_update(session_id, &config_options)
+                .await
+        } else {
+            Ok(WriteStatus::Written)
         }
     }
 
@@ -1294,20 +1373,7 @@ where
             && value.get("id").is_some()
             && (value.get("result").is_some() || value.get("error").is_some())
         {
-            match serde_json::from_value::<RpcResponse>(value) {
-                Ok(resp) => {
-                    if let Some(id_str) = resp.id.as_str()
-                        && let Some(pending) = pending_permissions.remove(id_str)
-                    {
-                        pending.respond(parse_permission_decision(&resp));
-                    } else {
-                        tracing::debug!(id = %resp.id, "ignoring unmatched JSON-RPC response");
-                    }
-                }
-                Err(err) => {
-                    tracing::debug!(error = %err, "ignoring malformed JSON-RPC response frame");
-                }
-            }
+            self.handle_in_flight_permission_response(session_id, value, pending_permissions);
             return Ok(InFlightAction::Continue);
         }
 
@@ -1377,6 +1443,43 @@ where
         }
 
         Ok(InFlightAction::Continue)
+    }
+
+    fn handle_in_flight_permission_response(
+        &self,
+        session_id: &str,
+        value: Value,
+        pending_permissions: &mut HashMap<String, PendingAcpPermission>,
+    ) {
+        match serde_json::from_value::<RpcResponse>(value) {
+            Ok(resp) => {
+                if let Some(id_str) = resp.id.as_str()
+                    && let Some(pending) = pending_permissions.remove(id_str)
+                {
+                    let (decision, scope) = parse_permission_decision(&resp);
+                    if scope == PermissionDecisionScope::Session
+                        && let Some(state) = self.sessions.get(session_id)
+                    {
+                        _ = state
+                            .permission_cache
+                            .record(&pending.as_permission_request(), decision);
+                    }
+                    pending.respond(decision);
+                } else {
+                    tracing::debug!(id = %resp.id, "ignoring unmatched JSON-RPC response");
+                }
+            }
+            Err(err) => {
+                tracing::debug!(error = %err, "ignoring malformed JSON-RPC response frame");
+            }
+        }
+    }
+
+    fn session_workdir(&self, session_id: &str) -> PathBuf {
+        self.sessions.get(session_id).map_or_else(
+            || PathBuf::from("."),
+            |state| state.session.agent().workdir().to_path_buf(),
+        )
     }
 
     const fn in_flight_status(&self) -> InFlightAction {
@@ -1452,28 +1555,56 @@ where
         .await
     }
 
+    async fn record_and_write_tool_call_start(
+        &mut self,
+        session_id: &str,
+        tools: &ToolRegistry,
+        workdir: &Path,
+        tool_calls: &mut HashMap<String, InFlightToolCall>,
+        input: ToolCallStartInput<'_>,
+    ) -> Result<WriteStatus> {
+        let kind = classify_tool_kind(input.name, tools.is_read_only(input.name));
+        let title = format_tool_title(input.name, input.summary);
+        let locations = extract_tool_locations(&input.arguments, workdir);
+        tool_calls.insert(
+            input.call_id.to_owned(),
+            InFlightToolCall {
+                title: title.clone(),
+                arguments: input.arguments.clone(),
+            },
+        );
+        self.write_tool_call_start(
+            session_id,
+            ToolCallStart {
+                call_id: input.call_id,
+                name: input.name,
+                kind,
+                title: &title,
+                arguments: input.arguments,
+                locations,
+            },
+        )
+        .await
+    }
+
     async fn write_tool_call_start(
         &mut self,
         session_id: &str,
-        call_id: &str,
-        name: &str,
-        kind: &str,
-        title: &str,
-        arguments: Value,
+        start: ToolCallStart<'_>,
     ) -> Result<WriteStatus> {
-        self.write_session_update(
-            session_id,
-            json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": call_id,
-                "kind": kind,
-                "title": title,
-                "name": name,
-                "status": "in_progress",
-                "rawInput": arguments,
-            }),
-        )
-        .await
+        let mut update = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": start.call_id,
+            "kind": start.kind,
+            "title": start.title,
+            "name": start.name,
+            "status": "in_progress",
+            "rawInput": start.arguments,
+        });
+        if !start.locations.is_empty() {
+            update["locations"] = Value::Array(start.locations);
+        }
+        self.write_session_update(session_id, update).await
     }
 
     async fn write_tool_call_result(
@@ -1483,6 +1614,7 @@ where
         title: &str,
         content: &str,
         is_error: bool,
+        rendered: ToolResultUpdate,
     ) -> Result<WriteStatus> {
         let status = if is_error { "failed" } else { "completed" };
         let mut update = json!({
@@ -1492,11 +1624,11 @@ where
             "status": status,
             "rawOutput": content,
         });
-        if !content.is_empty() {
-            update["content"] = json!([{
-                "type": "content",
-                "content": { "type": "text", "text": content },
-            }]);
+        if !rendered.content.is_empty() {
+            update["content"] = Value::Array(rendered.content);
+        }
+        if !rendered.locations.is_empty() {
+            update["locations"] = Value::Array(rendered.locations);
         }
         self.write_session_update(session_id, update).await
     }
@@ -1722,6 +1854,7 @@ struct PreparedPromptTurn {
 struct CompletedPromptTurn {
     stop_reason: &'static str,
     final_messages: Option<Vec<Message>>,
+    turn_usage: Option<Usage>,
     compacted: bool,
     control: LoopControl,
 }
@@ -1740,6 +1873,7 @@ async fn cancel_and_drain(
     pending_permissions: &mut HashMap<String, PendingAcpPermission>,
     stream: &mut AgentEventStream,
     perm_rx: &mut mpsc::UnboundedReceiver<PendingAcpPermission>,
+    turn_usage: Option<Usage>,
     mut compacted: bool,
     control: LoopControl,
 ) -> PromptOutcome {
@@ -1781,6 +1915,7 @@ async fn cancel_and_drain(
     PromptOutcome::Done(CompletedPromptTurn {
         stop_reason: "cancelled",
         final_messages,
+        turn_usage,
         compacted,
         control,
     })
@@ -1842,9 +1977,55 @@ fn deny_all_pending(pending_permissions: &mut HashMap<String, PendingAcpPermissi
     }
 }
 
-fn parse_permission_decision(response: &RpcResponse) -> PermissionDecision {
+fn load_persisted_session(
+    store: &Mutex<SessionStore>,
+    session_id: &str,
+) -> std::result::Result<(ox_core::session::SessionRecord, Vec<Message>), RpcError> {
+    let guard = lock_unpoisoned(store);
+    match guard.get_session(session_id) {
+        Ok(Some(record)) => guard
+            .load_hydrated_active_messages(session_id)
+            .map(|messages| (record, messages))
+            .map_err(|err| {
+                RpcError::internal_error(format!(
+                    "failed to load messages for session `{session_id}`: {err}"
+                ))
+            }),
+        Ok(None) => Err(RpcError::invalid_params(format!(
+            "unknown session `{session_id}`"
+        ))),
+        Err(err) => Err(RpcError::internal_error(format!(
+            "failed to load session `{session_id}`: {err}"
+        ))),
+    }
+}
+
+fn build_permission_options(tool_name: &str, cacheable: bool) -> Value {
+    if tool_name == EXIT_PLAN_MODE_TOOL_NAME {
+        json!([
+            { "optionId": "allow_once", "name": "Exit plan mode", "kind": "allow_once" },
+            { "optionId": "reject_once", "name": "Stay in plan mode", "kind": "reject_once" },
+        ])
+    } else if cacheable {
+        json!([
+            { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
+            { "optionId": "allow_always", "name": "Allow in this session", "kind": "allow_always" },
+            { "optionId": "reject_once", "name": "Deny", "kind": "reject_once" },
+            { "optionId": "reject_always", "name": "Deny in this session", "kind": "reject_always" },
+        ])
+    } else {
+        json!([
+            { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
+            { "optionId": "reject_once", "name": "Deny", "kind": "reject_once" },
+        ])
+    }
+}
+
+fn parse_permission_decision(
+    response: &RpcResponse,
+) -> (PermissionDecision, PermissionDecisionScope) {
     if response.error.is_some() {
-        return PermissionDecision::Deny;
+        return (PermissionDecision::Deny, PermissionDecisionScope::Once);
     }
     let Some(outcome_obj) = response
         .result
@@ -1852,14 +2033,18 @@ fn parse_permission_decision(response: &RpcResponse) -> PermissionDecision {
         .and_then(|result| result.get("outcome"))
         .and_then(Value::as_object)
     else {
-        return PermissionDecision::Deny;
+        return (PermissionDecision::Deny, PermissionDecisionScope::Once);
     };
     let outcome = outcome_obj.get("outcome").and_then(Value::as_str);
     let option_id = outcome_obj.get("optionId").and_then(Value::as_str);
-    if outcome == Some("selected") && option_id == Some("allow_once") {
-        PermissionDecision::Allow
-    } else {
-        PermissionDecision::Deny
+    if outcome != Some("selected") {
+        return (PermissionDecision::Deny, PermissionDecisionScope::Once);
+    }
+    match option_id {
+        Some("allow_once") => (PermissionDecision::Allow, PermissionDecisionScope::Once),
+        Some("allow_always") => (PermissionDecision::Allow, PermissionDecisionScope::Session),
+        Some("reject_always") => (PermissionDecision::Deny, PermissionDecisionScope::Session),
+        _ => (PermissionDecision::Deny, PermissionDecisionScope::Once),
     }
 }
 
@@ -1956,7 +2141,7 @@ mod tests {
         AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, PermissionHandler as _,
         PermissionRequest,
     };
-    use ox_core::client::StopReason;
+    use ox_core::client::{StopReason, Usage};
     use ox_core::hooks::PermissionDecision;
     use ox_core::message::Message;
     use ox_core::session::SessionStore;
@@ -1991,6 +2176,7 @@ mod tests {
                 CompletedPromptTurn {
                     stop_reason: "end_turn",
                     final_messages: Some(vec![Message::user("hello"), Message::assistant("hi")]),
+                    turn_usage: None,
                     compacted: false,
                     control: LoopControl::Continue,
                 },
@@ -2020,6 +2206,7 @@ mod tests {
                 CompletedPromptTurn {
                     stop_reason: "cancelled",
                     final_messages: Some(vec![Message::user("cancelled prompt")]),
+                    turn_usage: None,
                     compacted: false,
                     control: LoopControl::Continue,
                 },
@@ -2059,6 +2246,7 @@ mod tests {
                         Message::user("hello before shutdown"),
                         Message::assistant("hi"),
                     ]),
+                    turn_usage: None,
                     compacted: false,
                     control: LoopControl::Shutdown(Some(json!(99))),
                 },
@@ -2086,6 +2274,7 @@ mod tests {
                         Message::user("hello before eof"),
                         Message::assistant("hi"),
                     ]),
+                    turn_usage: None,
                     compacted: false,
                     control: LoopControl::Eof,
                 },
@@ -2448,7 +2637,8 @@ mod tests {
         session_id: &str,
         messages: Vec<Message>,
     ) {
-        let (_tx, perm_rx) = permission_channel();
+        let (perm_handler, perm_rx) = permission_channel();
+        let permission_cache = perm_handler.session_cache();
         let agent = AgentTestBuilder::new(workdir).build();
         server.sessions.insert(
             session_id.to_owned(),
@@ -2456,6 +2646,8 @@ mod tests {
                 session: AcpSession::new(agent),
                 messages,
                 permission_rx: Some(perm_rx),
+                permission_cache,
+                cumulative_usage: Usage::default(),
                 needs_title_update: true,
             },
         );
