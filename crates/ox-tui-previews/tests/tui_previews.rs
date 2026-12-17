@@ -76,6 +76,11 @@ fn animated_webp_previews_are_up_to_date() {
         );
     }
 
+    assert_demo_frames(&animated_previews);
+    assert_feature_animated_frames(&animated_previews);
+}
+
+fn assert_demo_frames(animated_previews: &animated::AnimatedPreviews) {
     let demo = animated_previews
         .get("demo/ox-demo")
         .expect("demo/ox-demo animated preview must exist");
@@ -104,6 +109,30 @@ fn animated_webp_previews_are_up_to_date() {
             && busy_frames.iter().any(|svg| svg.contains("(9s)")),
         "expected elapsed turn seconds to advance from (0s) to (9s) across busy demo frames"
     );
+    assert!(
+        demo.frames
+            .iter()
+            .any(|(_, svg)| svg.contains("Session rule:") && svg.contains("Allow in this session")),
+        "expected demo/ox-demo to showcase the 4-option permission overlay with session rule"
+    );
+}
+
+fn assert_feature_animated_frames(animated_previews: &animated::AnimatedPreviews) {
+    let compaction_card = animated_previews
+        .get("tui/compaction-card")
+        .expect("tui/compaction-card animated preview must exist");
+    assert!(
+        compaction_card
+            .frames
+            .iter()
+            .any(|(_, svg)| svg.contains("Compaction summary")
+                && svg.contains("Ctrl+O or click to expand"))
+            && compaction_card
+                .frames
+                .iter()
+                .any(|(_, svg)| svg.contains("per-session rule caching")),
+        "expected compaction-card preview to animate collapsed and expanded states"
+    );
 
     let notice_bar = animated_previews
         .get("tui/notice-bar")
@@ -120,8 +149,14 @@ fn animated_webp_previews_are_up_to_date() {
             && notice_bar
                 .frames
                 .iter()
-                .any(|(_, svg)| !svg.contains("ox-plugin-mcp") && !svg.contains("Copied last")),
-        "expected notice-bar preview to animate (+2) -> (+1) -> cleared"
+                .any(|(_, svg)| svg.contains("Queued /compact") && svg.contains("Esc to cancel"))
+            && notice_bar
+                .frames
+                .iter()
+                .any(|(_, svg)| !svg.contains("ox-plugin-mcp")
+                    && !svg.contains("Copied last")
+                    && !svg.contains("Queued /compact")),
+        "expected notice-bar preview to animate (+2) -> (+1) -> queued /compact -> cleared"
     );
 
     let inspector = animated_previews

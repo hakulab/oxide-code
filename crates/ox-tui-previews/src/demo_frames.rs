@@ -5,7 +5,7 @@ use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
-use ox_tui::{ActiveTrigger, App, TriggerCandidate};
+use ox_tui::{ActiveTrigger, App, Overlay, TriggerCandidate};
 use serde_json::json;
 
 use crate::animated::{AnimatedPreview, FrameRecorder};
@@ -40,7 +40,7 @@ fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder<'_>) {
         cache_read_tokens: 0,
         cache_write_tokens: 0,
     }));
-    recorder.capture(app, 1400);
+    recorder.capture(app, 1_200);
 }
 
 fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder<'_>) {
@@ -60,7 +60,7 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
         candidates: file_trigger_candidates(),
         selected: 0,
     }));
-    recorder.capture(app, 1200);
+    recorder.capture(app, 1_100);
 
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '@',
@@ -70,14 +70,14 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
         candidates: file_trigger_candidates(),
         selected: 1,
     }));
-    recorder.capture(app, 900);
+    recorder.capture(app, 950);
 
     let completed = "Fix timeout handling in @crates/ox-core/src/plugin.rs";
     app.set_active_trigger(None);
     app.set_input(completed.to_owned());
-    recorder.capture(app, 650);
+    recorder.capture(app, 600);
 
-    type_input(app, recorder, completed, " and add a test", Some(900));
+    type_input(app, recorder, completed, " and add a test", Some(950));
 }
 
 fn record_scene_3_skill_and_tools(
@@ -131,6 +131,7 @@ fn scene_3_tool_calls() -> [DemoToolCall<'static>; 4] {
                 }),
             running_ms: 720,
             result_ms: 720,
+            permission_session_rule: None,
         },
         DemoToolCall {
             id: "call_2",
@@ -150,7 +151,8 @@ fn scene_3_tool_calls() -> [DemoToolCall<'static>; 4] {
                     omitted_lines: None,
                 }),
             running_ms: 720,
-            result_ms: 720,
+            result_ms: 840,
+            permission_session_rule: None,
         },
         DemoToolCall {
             id: "call_3",
@@ -188,29 +190,35 @@ fn scene_3_tool_calls() -> [DemoToolCall<'static>; 4] {
                     omitted_lines: None,
                 }),
             running_ms: 840,
-            result_ms: 840,
+            result_ms: 1_440,
+            permission_session_rule: None,
         },
-        DemoToolCall {
-            id: "call_4",
-            name: "bash",
-            arguments: json!({ "command": "cargo test -p ox-core plugin::timeout" }),
-            summary: "cargo test -p ox-core plugin::timeout",
-            content: "test plugin::tests::timeout_returns_error ... ok\ntest result: ok. 1 passed; 0 failed",
-            display: ToolDisplay::default()
-                .with_summary("cargo test -p ox-core plugin::timeout")
-                .with_preview("2 lines")
-                .with_block(DisplayBlock::Text {
-                    title: None,
-                    content: "test plugin::tests::timeout_returns_error ... ok\ntest result: ok. 1 passed; 0 failed"
-                        .to_owned(),
-                    is_error: false,
-                    truncated: false,
-                    omitted_lines: None,
-                }),
-            running_ms: 1080,
-            result_ms: 1200,
-        },
+        demo_bash_tool_call(),
     ]
+}
+
+fn demo_bash_tool_call() -> DemoToolCall<'static> {
+    DemoToolCall {
+        id: "call_4",
+        name: "bash",
+        arguments: json!({ "command": "cargo test -p ox-core plugin::timeout" }),
+        summary: "cargo test -p ox-core plugin::timeout",
+        content: "test plugin::tests::timeout_returns_error ... ok\ntest result: ok. 1 passed; 0 failed",
+        display: ToolDisplay::default()
+            .with_summary("cargo test -p ox-core plugin::timeout")
+            .with_preview("2 lines")
+            .with_block(DisplayBlock::Text {
+                title: None,
+                content: "test plugin::tests::timeout_returns_error ... ok\ntest result: ok. 1 passed; 0 failed"
+                    .to_owned(),
+                is_error: false,
+                truncated: false,
+                omitted_lines: None,
+            }),
+        running_ms: 960,
+        result_ms: 1_440,
+        permission_session_rule: Some("bash: cargo test"),
+    }
 }
 
 struct DemoToolCall<'a> {
@@ -222,6 +230,7 @@ struct DemoToolCall<'a> {
     display: ToolDisplay,
     running_ms: u32,
     result_ms: u32,
+    permission_session_rule: Option<&'a str>,
 }
 
 fn record_demo_tool_call(
@@ -230,12 +239,32 @@ fn record_demo_tool_call(
     elapsed_ms: &mut u32,
     call: DemoToolCall<'_>,
 ) {
+    let args_json = call.arguments.to_string();
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: call.id.to_owned(),
         name: call.name.to_owned(),
         arguments: call.arguments,
         summary: Some(call.summary.to_owned()),
     });
+
+    if let Some(session_rule) = call.permission_session_rule {
+        recorder.capture_animated(app, 360, elapsed_ms);
+        let name = call.name;
+        app.open_overlay(Overlay::permission(
+            "Permission Required",
+            format!("Allow tool `{name}` to run?\n\n`{args_json}`"),
+            true,
+            Some(session_rule.to_owned()),
+        ));
+        recorder.capture_animated(app, 1_200, elapsed_ms);
+
+        // Move from default `[n] Deny` to `[a] Allow in this session`.
+        _ = app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        recorder.capture_animated(app, 840, elapsed_ms);
+
+        _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    }
+
     recorder.capture_animated(app, call.running_ms, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::ToolResult {
@@ -296,10 +325,10 @@ fn record_scene_4_summary_and_command(
         turns: 1,
         messages,
     });
-    recorder.capture(app, 3200);
+    recorder.capture(app, 2_800);
 
     app.set_input("/".to_owned());
-    recorder.capture(app, 140);
+    recorder.capture(app, 180);
 
     app.set_input("/s".to_owned());
     app.set_active_trigger(Some(ActiveTrigger {
@@ -310,7 +339,7 @@ fn record_scene_4_summary_and_command(
         candidates: command_trigger_candidates(),
         selected: 0,
     }));
-    recorder.capture(app, 600);
+    recorder.capture(app, 950);
 
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '/',
@@ -320,18 +349,18 @@ fn record_scene_4_summary_and_command(
         candidates: command_trigger_candidates(),
         selected: 1,
     }));
-    recorder.capture(app, 1000);
+    recorder.capture(app, 1_100);
 
     app.set_active_trigger(None);
     app.set_input("/stats:stats".to_owned());
-    recorder.capture(app, 750);
+    recorder.capture(app, 700);
 
     app.set_input(String::new());
     open_preview_stats(app, (COLS, ROWS));
-    recorder.capture(app, 4200);
+    recorder.capture(app, 3_400);
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
-    recorder.capture(app, 3800);
+    recorder.capture(app, 3_600);
 }
 
 fn type_input(
@@ -342,26 +371,39 @@ fn type_input(
     final_delay_ms: Option<u32>,
 ) {
     let mut current = prefix.to_owned();
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
+    let mut prev = prefix.chars().last();
+    let mut chars = text.chars().enumerate().peekable();
+    while let Some((index, ch)) = chars.next() {
         current.push(ch);
         app.set_input(current.clone());
         let delay_ms = if chars.peek().is_none() {
-            final_delay_ms.unwrap_or_else(|| keystroke_delay_ms(ch))
+            final_delay_ms.unwrap_or_else(|| keystroke_delay_ms(index, prev, ch))
         } else {
-            keystroke_delay_ms(ch)
+            keystroke_delay_ms(index, prev, ch)
         };
         recorder.capture(app, delay_ms);
+        prev = Some(ch);
     }
 }
 
-fn keystroke_delay_ms(ch: char) -> u32 {
-    match ch {
-        ' ' => 95,
-        '/' | '@' => 110,
-        '.' | '-' | '_' => 80,
-        _ => 65,
-    }
+fn keystroke_delay_ms(index: usize, prev: Option<char>, ch: char) -> u32 {
+    // Deterministic rhythm offsets avoid metronomic keystroke pacing while keeping frames reproducible.
+    const RHYTHM_MS: [i32; 12] = [-11, 7, -5, 14, -8, 4, 12, -13, 6, -4, 10, -7];
+
+    let base: i32 = match ch {
+        ' ' => 102,
+        '/' | '@' => 128,
+        '.' | '-' | '_' => 88,
+        _ if ch.is_ascii_uppercase() => 84,
+        _ => 66,
+    };
+    let word_onset = if matches!(prev, Some(' ' | '/' | '@')) {
+        14
+    } else {
+        0
+    };
+    let jitter = RHYTHM_MS[index % RHYTHM_MS.len()];
+    u32::try_from((base + word_onset + jitter).max(48)).expect("clamped delay is positive")
 }
 
 fn file_trigger_candidates() -> Vec<TriggerCandidate> {

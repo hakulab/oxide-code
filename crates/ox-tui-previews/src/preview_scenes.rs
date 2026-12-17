@@ -810,6 +810,7 @@ fn preview_stats_context_snapshot() -> SessionContextSnapshot {
         context_window: Some(1_000_000),
         latest_context_tokens: 362_000,
         auto_compact_threshold_pct: Some(80),
+        compaction_threshold_tokens: Some(400_000),
         system_tokens: 18_400,
         tool_schema_tokens: 24_600,
         compaction_summary_tokens: 0,
