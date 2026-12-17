@@ -9,13 +9,17 @@ use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use ox_core::agent::{
-    AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, RunOptions, SteeringMessage,
-    SteeringMode, steering_channel,
+    AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, PreparedCompaction,
+    RunOptions, SteeringMessage, SteeringMode, steering_channel,
 };
 use ox_core::client::{StopReason, Usage};
-use ox_core::commands::{HeadlessCommandAction, HeadlessCommandCatalog, parse_headless_command};
-use ox_core::compaction::CompactionTrigger;
-use ox_core::context::{build_session_context_snapshot, format_context_breakdown_markdown};
+use ox_core::commands::{
+    CommandExecution, HeadlessCommandAction, HeadlessCommandCatalog, parse_headless_command,
+};
+use ox_core::compaction::{CompactionError, CompactionTrigger};
+use ox_core::context::{
+    SessionContextSnapshot, build_session_context_snapshot, format_context_breakdown_markdown,
+};
 use ox_core::doctor::format_doctor_report_markdown;
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
@@ -31,12 +35,12 @@ use tokio::task::JoinHandle;
 
 use crate::AcpSession;
 use crate::commands::{
-    available_commands_from_catalog, build_plugin_command_context, build_session_command_catalog,
-    format_effort_status, format_mode_status, format_model_status, leading_prompt_text,
-    replace_leading_text, resolve_session_provider,
+    build_plugin_command_context, build_session_commands, format_effort_status, format_mode_status,
+    format_model_status, leading_prompt_text, replace_leading_text, resolve_session_provider,
 };
 use crate::config::{
-    SessionConfigOption, apply_config_option, apply_session_mode, build_config_options,
+    CONFIG_ID_MODEL, CONFIG_ID_THOUGHT_LEVEL, SessionConfigOption, THOUGHT_LEVEL_DEFAULT,
+    apply_config_option, apply_session_mode, build_config_options,
 };
 use crate::permissions::{PendingAcpPermission, classify_tool_kind, format_tool_title};
 use crate::updates::{
@@ -839,42 +843,48 @@ impl SessionWorker {
             Err(err) => return self.finish_command_reply(queued.id, &err).await,
         };
 
-        match action {
-            HeadlessCommandAction::Compact { focus } => {
-                self.prompt_queue.push_back(QueuedWork::Compact {
-                    id: queued.id,
-                    focus,
-                });
-                self.write_status()
-            }
+        match action.execution() {
+            CommandExecution::Immediate => match action {
+                HeadlessCommandAction::Plugin {
+                    plugin_name,
+                    command_name,
+                    args,
+                } => {
+                    self.execute_plugin_command(queued, &plugin_name, &command_name, &args)
+                        .await
+                }
 
-            HeadlessCommandAction::Skill { name, args } => {
-                match self.session.agent().skills().load_body(&name) {
-                    Ok(body) => {
-                        replace_leading_text(
-                            &mut queued.user_message,
-                            format_skill_prompt(&name, &body, &args),
-                        );
-                        self.prompt_queue.push_back(QueuedWork::Prompt(queued));
-                        self.write_status()
-                    }
-                    Err(err) => {
-                        let msg = format!("Failed to load skill `{name}`: {err}");
-                        self.finish_command_reply(queued.id, &msg).await
+                immediate => self.execute_immediate_command(queued.id, immediate).await,
+            },
+
+            CommandExecution::Queued => match action {
+                HeadlessCommandAction::Compact { focus } => {
+                    self.prompt_queue.push_back(QueuedWork::Compact {
+                        id: queued.id,
+                        focus,
+                    });
+                    self.write_status()
+                }
+
+                HeadlessCommandAction::Skill { name, args } => {
+                    match self.session.agent().skills().load_body(&name) {
+                        Ok(body) => {
+                            replace_leading_text(
+                                &mut queued.user_message,
+                                format_skill_prompt(&name, &body, &args),
+                            );
+                            self.prompt_queue.push_back(QueuedWork::Prompt(queued));
+                            self.write_status()
+                        }
+                        Err(err) => {
+                            let msg = format!("Failed to load skill `{name}`: {err}");
+                            self.finish_command_reply(queued.id, &msg).await
+                        }
                     }
                 }
-            }
 
-            HeadlessCommandAction::Plugin {
-                plugin_name,
-                command_name,
-                args,
-            } => {
-                self.execute_plugin_command(queued, &plugin_name, &command_name, &args)
-                    .await
-            }
-
-            immediate => self.execute_immediate_command(queued.id, immediate).await,
+                _ => unreachable!("only Compact and Skill are queued actions"),
+            },
         }
     }
 
@@ -913,17 +923,13 @@ impl SessionWorker {
                     Ok(outcome) => outcome,
                     Err(err) => return self.finish_command_reply(id, &err.message).await,
                 };
-                if outcome.changed {
-                    let config_options = build_config_options(&self.session);
-                    if self.write_current_mode_update(outcome.mode).await == WriteStatus::Closed {
-                        return WriteStatus::Closed;
-                    }
-                    if self.write_config_option_update(&config_options).await == WriteStatus::Closed
-                    {
-                        return WriteStatus::Closed;
-                    }
+                if outcome.changed
+                    && self.write_mode_and_config_updates(outcome.mode).await == WriteStatus::Closed
+                {
+                    return WriteStatus::Closed;
                 }
-                let reply = format!("Session mode set to `{}`.", outcome.mode.as_str());
+                let mode_str = outcome.mode.as_str();
+                let reply = format!("Session mode set to `{mode_str}`.");
                 self.finish_command_reply(id, &reply).await
             }
 
@@ -933,7 +939,8 @@ impl SessionWorker {
             }
 
             HeadlessCommandAction::Model(Some(target)) => {
-                let outcome = match apply_config_option(&mut self.session, "model", &target) {
+                let outcome = match apply_config_option(&mut self.session, CONFIG_ID_MODEL, &target)
+                {
                     Ok(outcome) => outcome,
                     Err(err) => return self.finish_command_reply(id, &err.message).await,
                 };
@@ -958,11 +965,11 @@ impl SessionWorker {
             }
 
             HeadlessCommandAction::Effort(Some(level)) => {
-                let outcome = match apply_config_option(&mut self.session, "thought_level", &level)
-                {
-                    Ok(outcome) => outcome,
-                    Err(err) => return self.finish_command_reply(id, &err.message).await,
-                };
+                let outcome =
+                    match apply_config_option(&mut self.session, CONFIG_ID_THOUGHT_LEVEL, &level) {
+                        Ok(outcome) => outcome,
+                        Err(err) => return self.finish_command_reply(id, &err.message).await,
+                    };
                 if outcome.changed {
                     let config_options = build_config_options(&self.session);
                     if self.write_config_option_update(&config_options).await == WriteStatus::Closed
@@ -970,12 +977,10 @@ impl SessionWorker {
                         return WriteStatus::Closed;
                     }
                 }
-                let current = self
-                    .session
-                    .agent()
-                    .config()
-                    .reasoning_effort
-                    .map_or_else(|| "default".to_owned(), |effort| effort.to_string());
+                let current = self.session.agent().config().reasoning_effort.map_or_else(
+                    || THOUGHT_LEVEL_DEFAULT.to_owned(),
+                    |effort| effort.to_string(),
+                );
                 let reply = format!("Reasoning effort set to `{current}`.");
                 self.finish_command_reply(id, &reply).await
             }
@@ -1008,7 +1013,11 @@ impl SessionWorker {
 
         let snapshot = self.session_context_snapshot();
         let ctx = build_plugin_command_context(&self.session, &self.session_id, snapshot);
-        match client.invoke_command(command_name, args, &ctx, None).await {
+        let trusted = self.session.agent().trusted();
+        match client
+            .invoke_command(command_name, args, &ctx, trusted)
+            .await
+        {
             Ok(output) => match output.mode {
                 PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
                     self.finish_command_reply(queued.id, &output.content).await
@@ -1029,35 +1038,149 @@ impl SessionWorker {
     }
 
     async fn run_compact(&mut self, id: Option<Value>, focus: Option<String>) -> bool {
-        let result = self
-            .session
-            .agent_mut()
-            .compact(
-                &mut self.messages,
-                CompactionTrigger::Manual,
-                focus.as_deref(),
-            )
-            .await;
+        let cancel = CancellationToken::new();
+        let session_end_count_before = self.session.agent().session_end_hook_count();
+        let output_closed = self.writer.closed_token();
+        let compact_fut = self.session.agent().compact_detached(
+            self.messages.clone(),
+            CompactionTrigger::Manual,
+            focus,
+            cancel.clone(),
+        );
+        tokio::pin!(compact_fut);
 
+        let control = loop {
+            tokio::select! {
+                biased;
+
+                () = output_closed.cancelled() => {
+                    cancel.cancel();
+                    return true;
+                }
+
+                outcome = &mut compact_fut => {
+                    return self.finish_compact(id, outcome).await;
+                }
+
+                cmd = self.cmd_rx.recv() => {
+                    let Some(cmd) = cmd else {
+                        break WorkerControl::Shutdown;
+                    };
+                    if let Some(ctrl) = self.handle_in_flight_compact_command(cmd, id.as_ref()).await {
+                        break ctrl;
+                    }
+                }
+            }
+        };
+
+        cancel.cancel();
+        if matches!(control, WorkerControl::OutputClosed) {
+            return true;
+        }
+        if let Some(id) = id
+            && self
+                .send_result(id, json!({ "stopReason": "cancelled" }))
+                .await
+                == WriteStatus::Closed
+        {
+            return true;
+        }
+        self.finish_worker_control(session_end_count_before, control)
+            .await
+    }
+
+    async fn handle_in_flight_compact_command(
+        &mut self,
+        cmd: SessionCommand,
+        compact_id: Option<&Value>,
+    ) -> Option<WorkerControl> {
+        match cmd {
+            SessionCommand::Prompt(queued) => (self.handle_prompt_submission(queued).await
+                == WriteStatus::Closed)
+                .then_some(WorkerControl::OutputClosed),
+
+            SessionCommand::Steer { id, .. } => {
+                let session_id = &self.session_id;
+                let msg = format!("session `{session_id}` has no active prompt to steer");
+                (self.send_error(id, RpcError::invalid_request(msg)).await == WriteStatus::Closed)
+                    .then_some(WorkerControl::OutputClosed)
+            }
+
+            SessionCommand::SetMode { id, mode_id } => (self.handle_set_mode(id, &mode_id).await
+                == WriteStatus::Closed)
+                .then_some(WorkerControl::OutputClosed),
+
+            SessionCommand::SetConfigOption {
+                id,
+                config_id,
+                value,
+            } => (self.handle_set_config_option(id, &config_id, &value).await
+                == WriteStatus::Closed)
+                .then_some(WorkerControl::OutputClosed),
+
+            SessionCommand::RefreshCommands => (self.refresh_commands().await
+                == WriteStatus::Closed)
+                .then_some(WorkerControl::OutputClosed),
+
+            SessionCommand::CancelSession { id } => {
+                if let Some(cancel_id) = id
+                    && self.send_result(cancel_id, json!({})).await == WriteStatus::Closed
+                {
+                    return Some(WorkerControl::OutputClosed);
+                }
+                Some(WorkerControl::CancelSession)
+            }
+
+            SessionCommand::CancelRequest { target_id } => {
+                if compact_id == Some(&target_id) {
+                    return Some(WorkerControl::CancelActivePrompt);
+                }
+                (self.cancel_queued_prompt_by_id(&target_id).await == WriteStatus::Closed)
+                    .then_some(WorkerControl::OutputClosed)
+            }
+
+            SessionCommand::Close { id } => Some(WorkerControl::Close(id)),
+
+            SessionCommand::Shutdown => Some(WorkerControl::Shutdown),
+        }
+    }
+
+    async fn finish_compact(
+        &mut self,
+        id: Option<Value>,
+        outcome: Option<Result<PreparedCompaction, CompactionError>>,
+    ) -> bool {
+        let Some(prepared) = outcome else {
+            return match id {
+                Some(id) => {
+                    self.send_result(id, json!({ "stopReason": "cancelled" }))
+                        .await
+                        == WriteStatus::Closed
+                }
+                None => self.writer.is_closed(),
+            };
+        };
+
+        let result = prepared.and_then(|prepared| {
+            self.session
+                .agent_mut()
+                .commit_compaction(prepared, &mut self.messages)
+        });
         match result {
             Ok(outcome) => {
                 self.latest_context_tokens = 0;
                 let summary_chars = outcome.summary.chars().count();
+                let before = outcome.before_messages;
+                let after = outcome.after_messages;
                 if self
-                    .write_compacted(
-                        outcome.before_messages,
-                        outcome.after_messages,
-                        summary_chars,
-                        CompactionTrigger::Manual,
-                    )
+                    .write_compacted(before, after, summary_chars, CompactionTrigger::Manual)
                     .await
                     == WriteStatus::Closed
                 {
                     return true;
                 }
                 let msg = format!(
-                    "Compacted conversation: {} -> {} messages ({summary_chars} chars summary).",
-                    outcome.before_messages, outcome.after_messages
+                    "Compacted conversation: {before} -> {after} messages ({summary_chars} chars summary)."
                 );
                 self.finish_command_reply(id, &msg).await == WriteStatus::Closed
             }
@@ -1070,11 +1193,8 @@ impl SessionWorker {
     }
 
     async fn refresh_commands(&mut self) -> WriteStatus {
-        let has_doctor = self.session.doctor_runner().is_some();
-        let skills = Arc::clone(self.session.agent().skills());
-        let plugins = self.session.agent().plugins().cloned();
-        self.command_catalog = build_session_command_catalog(has_doctor, skills, plugins).await;
-        let available_commands = available_commands_from_catalog(&self.command_catalog);
+        let (catalog, available_commands) = build_session_commands(&self.session).await;
+        self.command_catalog = catalog;
         self.send_session_update(json!({
             "sessionUpdate": "available_commands_update",
             "availableCommands": available_commands,
@@ -1082,7 +1202,7 @@ impl SessionWorker {
         .await
     }
 
-    fn session_context_snapshot(&self) -> ox_core::context::SessionContextSnapshot {
+    fn session_context_snapshot(&self) -> SessionContextSnapshot {
         build_session_context_snapshot(
             self.session.agent(),
             &self.messages,
@@ -1859,6 +1979,7 @@ mod tests {
         PermissionRequest, steering_channel,
     };
     use ox_core::client::{StopReason, Usage};
+    use ox_core::commands::HeadlessCommandCatalog;
     use ox_core::hooks::PermissionDecision;
     use ox_core::message::{AttachmentSource, Message};
     use ox_core::session::SessionStore;
@@ -1910,7 +2031,7 @@ mod tests {
             cumulative_usage: Usage::default(),
             latest_context_tokens: 0,
             needs_title_update: true,
-            command_catalog: super::HeadlessCommandCatalog::default(),
+            command_catalog: HeadlessCommandCatalog::default(),
             prompt_queue: VecDeque::new(),
             cmd_rx,
             writer: outbound,

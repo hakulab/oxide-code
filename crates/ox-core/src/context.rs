@@ -272,7 +272,8 @@ impl ContextBreakdown {
         if self.share_denom == 0 {
             "--".to_owned()
         } else {
-            format!("{:.1}%", ratio_pct(tokens, self.share_denom))
+            let pct = ratio_pct(tokens, self.share_denom);
+            format!("{pct:.1}%")
         }
     }
 }
@@ -411,11 +412,14 @@ fn write_prompt_cache_summary(out: &mut String, snapshot: &SessionContextSnapsho
 
 fn format_tokens(tokens: u64) -> String {
     if tokens >= 1_000_000_000 {
-        format!("{:.2}B", u64_to_f64(tokens) / 1_000_000_000.0)
+        let scaled = u64_to_f64(tokens) / 1_000_000_000.0;
+        format!("{scaled:.2}B")
     } else if tokens >= 1_000_000 {
-        format!("{:.2}M", u64_to_f64(tokens) / 1_000_000.0)
+        let scaled = u64_to_f64(tokens) / 1_000_000.0;
+        format!("{scaled:.2}M")
     } else if tokens >= 1_000 {
-        format!("{:.1}K", u64_to_f64(tokens) / 1_000.0)
+        let scaled = u64_to_f64(tokens) / 1_000.0;
+        format!("{scaled:.1}K")
     } else {
         tokens.to_string()
     }

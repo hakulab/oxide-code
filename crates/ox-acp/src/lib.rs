@@ -195,6 +195,10 @@ impl AcpSession {
         self.provider.as_deref()
     }
 
+    pub(crate) fn set_provider(&mut self, provider: Option<String>) {
+        self.provider = provider;
+    }
+
     pub(crate) fn doctor_runner(&self) -> Option<&Arc<dyn DoctorRunner>> {
         self.doctor_runner.as_ref()
     }

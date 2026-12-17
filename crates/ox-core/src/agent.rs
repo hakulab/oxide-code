@@ -1,6 +1,7 @@
 //! Multi-turn streaming agent loop coordinating a [`Wire`] and [`ToolRegistry`].
 
 mod compaction;
+pub use self::compaction::PreparedCompaction;
 mod hooks;
 mod steering;
 mod tools;
@@ -470,6 +471,11 @@ impl Agent {
     /// Returns the active [`Wire`] attached to this agent.
     pub const fn wire(&self) -> &Arc<dyn Wire> {
         &self.runtime.wire
+    }
+
+    /// Returns whether the workspace bound to this agent is trusted, if known.
+    pub const fn trusted(&self) -> Option<bool> {
+        self.runtime.tool_ctx.trusted
     }
 
     /// Returns the [`SkillRegistry`] attached to this agent.

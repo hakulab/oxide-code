@@ -1,13 +1,17 @@
 //! ACP `available_commands_update` wire DTOs and headless slash-command helpers.
 
+use std::future::Future;
+use std::sync::Arc;
+
 use ox_core::commands::{HeadlessCommandCatalog, collect_plugin_commands};
+use ox_core::context::SessionContextSnapshot;
 use ox_core::message::{ContentBlock, Message};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginCommandContext;
 use serde::Serialize;
 
 use crate::AcpSession;
-use crate::config::build_config_options;
+use crate::config::build_thought_level_config_option;
 
 /// Single command entry advertised inside ACP `available_commands_update`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -45,18 +49,24 @@ pub(crate) fn available_commands_from_catalog(
         .collect()
 }
 
-/// Builds the live [`HeadlessCommandCatalog`], querying plugins via `command/list` with fallback
-/// to manifest declarations.
-pub(crate) async fn build_session_command_catalog(
-    has_doctor: bool,
-    skills: std::sync::Arc<ox_core::skills::SkillRegistry>,
-    plugins: Option<std::sync::Arc<ox_core::plugin::PluginManager>>,
-) -> HeadlessCommandCatalog {
-    let plugin_commands = match plugins.as_deref() {
-        Some(plugins) => collect_plugin_commands(plugins).await,
-        None => Vec::new(),
-    };
-    HeadlessCommandCatalog::build(has_doctor, Some(skills.as_ref()), &plugin_commands)
+/// Builds the live [`HeadlessCommandCatalog`] and ACP `availableCommands` list for `session`
+/// without holding `&AcpSession` across `.await`.
+pub(crate) fn build_session_commands(
+    session: &AcpSession,
+) -> impl Future<Output = (HeadlessCommandCatalog, Vec<AvailableCommand>)> + Send + 'static {
+    let has_doctor = session.doctor_runner().is_some();
+    let skills = Arc::clone(session.agent().skills());
+    let plugins = session.agent().plugins().cloned();
+    async move {
+        let plugin_commands = match plugins.as_deref() {
+            Some(plugins) => collect_plugin_commands(plugins).await,
+            None => Vec::new(),
+        };
+        let catalog =
+            HeadlessCommandCatalog::build(has_doctor, Some(skills.as_ref()), &plugin_commands);
+        let available = available_commands_from_catalog(&catalog);
+        (catalog, available)
+    }
 }
 
 /// Returns the leading text block of `message` if it begins with text.
@@ -84,16 +94,16 @@ pub(crate) fn replace_leading_text(message: &mut Message, replacement: String) {
 #[must_use]
 pub(crate) fn format_mode_status(session: &AcpSession) -> String {
     let agent = session.agent();
-    let current = agent.session_mode();
+    let current = agent.session_mode().as_str();
     let available = SessionMode::available(agent.hooks().has_permission_classifier())
         .iter()
-        .map(|mode| format!("`{}`", mode.as_str()))
+        .map(|mode| {
+            let mode_name = mode.as_str();
+            format!("`{mode_name}`")
+        })
         .collect::<Vec<_>>()
         .join(", ");
-    format!(
-        "Current mode: `{}` (available: {available})",
-        current.as_str()
-    )
+    format!("Current mode: `{current}` (available: {available})")
 }
 
 /// Formats the active model and configured model keys for `/model` without arguments.
@@ -121,8 +131,11 @@ pub(crate) fn format_model_status(session: &AcpSession) -> String {
 /// Formats the active reasoning effort and supported levels for `/effort` without arguments.
 #[must_use]
 pub(crate) fn format_effort_status(session: &AcpSession) -> String {
-    let options = build_config_options(session);
-    let Some(thought) = options.into_iter().find(|opt| opt.id() == "thought_level") else {
+    let Some(thought) = build_thought_level_config_option(
+        session.agent(),
+        session.model_resolver(),
+        session.active_model_key(),
+    ) else {
         let model = &session.agent().config().model;
         return format!("Reasoning effort is not supported for `{model}`.");
     };
@@ -161,7 +174,7 @@ pub(crate) fn resolve_session_provider(session: &AcpSession) -> Option<String> {
 pub(crate) fn build_plugin_command_context(
     session: &AcpSession,
     session_id: &str,
-    snapshot: ox_core::context::SessionContextSnapshot,
+    snapshot: SessionContextSnapshot,
 ) -> PluginCommandContext {
     PluginCommandContext {
         session_id: Some(session_id.to_owned()),

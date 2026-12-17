@@ -28,9 +28,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::commands::{
-    AvailableCommand, available_commands_from_catalog, build_session_command_catalog,
-};
+use crate::commands::{AvailableCommand, build_session_commands};
 use crate::config::{build_config_options, build_mode_state};
 use crate::permissions::{format_tool_title, permission_channel};
 use crate::prompt::PromptInput;
@@ -1178,19 +1176,6 @@ where
                 Ok(None)
             }
         }
-    }
-}
-
-fn build_session_commands(
-    session: &AcpSession,
-) -> impl Future<Output = (HeadlessCommandCatalog, Vec<AvailableCommand>)> + Send + 'static {
-    let has_doctor = session.doctor_runner().is_some();
-    let skills = Arc::clone(session.agent().skills());
-    let plugins = session.agent().plugins().cloned();
-    async move {
-        let catalog = build_session_command_catalog(has_doctor, skills, plugins).await;
-        let available = available_commands_from_catalog(&catalog);
-        (catalog, available)
     }
 }
 

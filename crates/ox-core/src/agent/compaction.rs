@@ -1,5 +1,6 @@
 //! Manual and automatic conversation compaction for [`Agent`].
 
+use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,6 +22,13 @@ use crate::message::Message;
 use crate::plugin::PluginManager;
 use crate::retry::exponential_backoff;
 use crate::session::{SessionError, SessionStore};
+
+/// Output of a detached compaction run ready to be committed via [`Agent::commit_compaction`].
+pub struct PreparedCompaction {
+    original_messages: Vec<Message>,
+    next_messages: Vec<Message>,
+    outcome: CompactionOutcome,
+}
 
 const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(4);
 
@@ -101,6 +109,65 @@ impl Agent {
                 store,
                 session_id,
                 messages,
+                None,
+                &mut outcome,
+                &mut next_messages,
+            )?;
+        }
+
+        *messages = next_messages;
+        _ = refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
+
+        Ok(outcome)
+    }
+
+    /// Runs cancellable compaction without borrowing `self`, returning a [`PreparedCompaction`]
+    /// for [`Agent::commit_compaction`] or `None` when `cancel` fires first.
+    pub fn compact_detached(
+        &self,
+        messages: Vec<Message>,
+        trigger: CompactionTrigger,
+        focus: Option<String>,
+        cancel: CancellationToken,
+    ) -> impl Future<Output = Option<Result<PreparedCompaction, CompactionError>>> + Send + 'static
+    {
+        let runtime = self.runtime.clone();
+        let config = self.config.clone();
+        async move {
+            let result = run_compaction_cancellable(
+                &runtime,
+                &config,
+                &messages,
+                trigger,
+                focus.as_deref(),
+                Some(&cancel),
+            )
+            .await?;
+            Some(result.map(|(next_messages, outcome)| PreparedCompaction {
+                original_messages: messages,
+                next_messages,
+                outcome,
+            }))
+        }
+    }
+
+    /// Persists and applies a [`PreparedCompaction`] produced by [`Agent::compact_detached`].
+    pub fn commit_compaction(
+        &mut self,
+        prepared: PreparedCompaction,
+        messages: &mut Vec<Message>,
+    ) -> Result<CompactionOutcome, CompactionError> {
+        let PreparedCompaction {
+            original_messages,
+            mut next_messages,
+            mut outcome,
+        } = prepared;
+
+        if let Some((store, session_id)) = &self.runtime.session {
+            persist_compaction(
+                store,
+                session_id,
+                &original_messages,
                 None,
                 &mut outcome,
                 &mut next_messages,

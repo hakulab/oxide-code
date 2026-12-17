@@ -10,13 +10,11 @@ use crate::skills::SkillRegistry;
 /// Scheduling class for a slash command when a turn is already in flight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandExecution {
-    /// Read-only inspection, panel commands, and live session configuration that execute
+    /// Read-only inspection, live session configuration, and plugin dispatch that execute
     /// immediately even while a turn is in flight, without mutating LLM history.
     Immediate,
     /// History-mutating or LLM-driving commands that serialize FIFO behind any active turn.
     Queued,
-    /// Destructive TUI-only session transitions that require an idle session.
-    IdleOnly,
 }
 
 /// Origin of a registered slash command.
@@ -97,7 +95,7 @@ pub const BUILTIN_EFFORT: BuiltinCommandMeta = BuiltinCommandMeta {
 /// Built-in `/mode` command metadata.
 pub const BUILTIN_MODE: BuiltinCommandMeta = BuiltinCommandMeta {
     name: "mode",
-    description: "Switch session mode or open mode picker with active hooks and guard rules",
+    description: "Switch or inspect the active session mode",
     usage: Some("[auto|plan|manual|yolo]"),
     execution: CommandExecution::Immediate,
 };
@@ -105,7 +103,7 @@ pub const BUILTIN_MODE: BuiltinCommandMeta = BuiltinCommandMeta {
 /// Built-in `/model` command metadata.
 pub const BUILTIN_MODEL: BuiltinCommandMeta = BuiltinCommandMeta {
     name: "model",
-    description: "Switch active model (or open model picker)",
+    description: "Switch or inspect the active model",
     usage: Some("[name]"),
     execution: CommandExecution::Immediate,
 };
@@ -126,10 +124,10 @@ pub enum HeadlessCommandAction {
         focus: Option<String>,
     },
     Context,
+    Doctor,
+    Effort(Option<String>),
     Mode(Option<SessionMode>),
     Model(Option<String>),
-    Effort(Option<String>),
-    Doctor,
     Skill {
         name: String,
         args: String,
@@ -142,21 +140,138 @@ pub enum HeadlessCommandAction {
 }
 
 impl HeadlessCommandAction {
-    /// Returns the static scheduling class for this command.
+    /// Returns the scheduling class for this command.
     ///
-    /// Plugin commands return [`CommandExecution::Immediate`] so the caller can invoke the plugin
-    /// and handle `Markdown` / `System` outputs immediately while queuing `Prompt` outputs behind
-    /// any active turn.
+    /// Plugin commands return [`CommandExecution::Immediate`] so callers can invoke the plugin
+    /// immediately and handle `Markdown` / `System` outputs inline while queueing `Prompt` outputs
+    /// behind any active turn.
     #[must_use]
     pub const fn execution(&self) -> CommandExecution {
         match self {
-            Self::Context | Self::Mode(_) | Self::Model(_) | Self::Effort(_) | Self::Doctor => {
-                CommandExecution::Immediate
-            }
+            Self::Context
+            | Self::Doctor
+            | Self::Effort(_)
+            | Self::Mode(_)
+            | Self::Model(_)
+            | Self::Plugin { .. } => CommandExecution::Immediate,
             Self::Compact { .. } | Self::Skill { .. } => CommandExecution::Queued,
-            Self::Plugin { .. } => CommandExecution::Immediate,
         }
     }
+}
+
+/// Qualified and deduplicated plugin command ready for registration in any command catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualifiedPluginCommand {
+    pub qualified_name: String,
+    pub plugin_name: String,
+    pub command_name: String,
+    pub description: String,
+    pub usage: Option<String>,
+}
+
+/// Outcome of resolving an unqualified plugin command suffix (`<name>` after `:`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginSuffixMatch<'a, T> {
+    Unique(&'a T),
+    None,
+    Ambiguous(Vec<&'a str>),
+}
+
+/// Normalizes, qualifies, and deduplicates plugin commands across plugins, skipping entries
+/// where `is_taken` reports an existing command or alias collision.
+#[must_use]
+pub fn collect_qualified_plugin_commands(
+    plugin_commands: &[(String, Vec<PluginCommand>)],
+    is_taken: impl Fn(&str) -> bool,
+) -> Vec<QualifiedPluginCommand> {
+    let mut qualified_all = Vec::new();
+    let mut seen_global = HashSet::new();
+
+    for (plugin_name, commands) in plugin_commands {
+        if commands.is_empty() {
+            continue;
+        }
+        let plugin_ns = normalize_plugin_namespace(plugin_name);
+        if plugin_ns.is_empty() {
+            tracing::warn!(
+                plugin = %plugin_name,
+                "skipping plugin commands with empty namespace"
+            );
+            continue;
+        }
+
+        let mut seen_in_plugin = HashSet::new();
+        for cmd in commands {
+            let Some(qualified) = qualify_plugin_command(plugin_name, &plugin_ns, &cmd.name) else {
+                continue;
+            };
+            if !seen_in_plugin.insert(qualified.clone()) {
+                tracing::warn!(
+                    plugin = %plugin_name,
+                    command = %qualified,
+                    "skipping duplicate command declaration in plugin"
+                );
+                continue;
+            }
+            if is_taken(&qualified) || !seen_global.insert(qualified.clone()) {
+                tracing::warn!(
+                    plugin = %plugin_name,
+                    command = %qualified,
+                    "skipping duplicate qualified plugin command"
+                );
+                continue;
+            }
+            qualified_all.push(QualifiedPluginCommand {
+                qualified_name: qualified,
+                plugin_name: plugin_name.clone(),
+                command_name: cmd.name.clone(),
+                description: cmd.description.clone(),
+                usage: format_command_usage(&cmd.arguments),
+            });
+        }
+    }
+
+    qualified_all
+}
+
+/// Resolves an unqualified `name` against plugin command suffixes (`<plugin>:<name>`).
+pub fn resolve_plugin_suffix<'a, T>(
+    name: &str,
+    entries: impl IntoIterator<Item = (&'a CommandSpec, &'a T)>,
+) -> PluginSuffixMatch<'a, T> {
+    if name.is_empty() || name.contains(':') {
+        return PluginSuffixMatch::None;
+    }
+
+    let matches: Vec<(&'a CommandSpec, &'a T)> = entries
+        .into_iter()
+        .filter(|(spec, _)| {
+            matches!(spec.source, CommandSource::Plugin(_))
+                && spec
+                    .name
+                    .split_once(':')
+                    .is_some_and(|(_, suffix)| suffix == name)
+        })
+        .collect();
+
+    match matches.as_slice() {
+        [(_, single)] => PluginSuffixMatch::Unique(single),
+        [] => PluginSuffixMatch::None,
+        many => {
+            PluginSuffixMatch::Ambiguous(many.iter().map(|(spec, _)| spec.name.as_str()).collect())
+        }
+    }
+}
+
+/// Formats an ambiguity diagnostic for a plugin command suffix with multiple matches.
+#[must_use]
+pub fn format_ambiguous_command_error(prefix: char, name: &str, matches: &[&str]) -> String {
+    let list = matches
+        .iter()
+        .map(|qualified| format!("{prefix}{qualified}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("Ambiguous command `{prefix}{name}`, matches: {list}.")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,59 +345,26 @@ impl HeadlessCommandCatalog {
             }
         }
 
-        for (plugin_name, commands) in plugin_commands {
-            if commands.is_empty() {
-                continue;
-            }
-            let plugin_ns = normalize_plugin_namespace(plugin_name);
-            if plugin_ns.is_empty() {
-                tracing::warn!(
-                    plugin = %plugin_name,
-                    "skipping plugin commands with empty namespace"
-                );
-                continue;
-            }
-
-            let mut seen_in_plugin = HashSet::new();
-            for cmd in commands {
-                let Some(qualified) = qualify_plugin_command(plugin_name, &plugin_ns, &cmd.name)
-                else {
-                    continue;
-                };
-                if !seen_in_plugin.insert(qualified.clone()) {
-                    tracing::warn!(
-                        plugin = %plugin_name,
-                        command = %qualified,
-                        "skipping duplicate command declaration in plugin"
-                    );
-                    continue;
-                }
-                if catalog.entries.contains_key(&qualified) {
-                    tracing::warn!(
-                        plugin = %plugin_name,
-                        command = %qualified,
-                        "skipping duplicate qualified plugin command"
-                    );
-                    continue;
-                }
-                let usage = format_command_usage(&cmd.arguments);
-                catalog.entries.insert(
-                    qualified.clone(),
-                    CatalogEntry {
-                        spec: CommandSpec {
-                            name: qualified,
-                            description: cmd.description.clone(),
-                            usage,
-                            source: CommandSource::Plugin(plugin_name.clone()),
-                            execution: CommandExecution::Queued,
-                        },
-                        kind: CatalogEntryKind::Plugin {
-                            plugin_name: plugin_name.clone(),
-                            command_name: cmd.name.clone(),
-                        },
+        let qualified = collect_qualified_plugin_commands(plugin_commands, |name| {
+            catalog.entries.contains_key(name)
+        });
+        for cmd in qualified {
+            catalog.entries.insert(
+                cmd.qualified_name.clone(),
+                CatalogEntry {
+                    spec: CommandSpec {
+                        name: cmd.qualified_name,
+                        description: cmd.description,
+                        usage: cmd.usage,
+                        source: CommandSource::Plugin(cmd.plugin_name.clone()),
+                        execution: CommandExecution::Immediate,
                     },
-                );
-            }
+                    kind: CatalogEntryKind::Plugin {
+                        plugin_name: cmd.plugin_name,
+                        command_name: cmd.command_name,
+                    },
+                },
+            );
         }
 
         catalog
@@ -299,33 +381,11 @@ impl HeadlessCommandCatalog {
             return Ok(Some(entry));
         }
 
-        if name.is_empty() || name.contains(':') {
-            return Ok(None);
-        }
-
-        let matches: Vec<&CatalogEntry> = self
-            .entries
-            .values()
-            .filter(|entry| {
-                matches!(entry.spec.source, CommandSource::Plugin(_))
-                    && entry
-                        .spec
-                        .name
-                        .split_once(':')
-                        .is_some_and(|(_, suffix)| suffix == name)
-            })
-            .collect();
-
-        match matches.as_slice() {
-            [single] => Ok(Some(single)),
-            [] => Ok(None),
-            many => {
-                let list = many
-                    .iter()
-                    .map(|entry| format!("/{}", entry.spec.name))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                Err(format!("Ambiguous command `/{name}`, matches: {list}."))
+        match resolve_plugin_suffix(name, self.entries.values().map(|e| (&e.spec, e))) {
+            PluginSuffixMatch::Unique(entry) => Ok(Some(entry)),
+            PluginSuffixMatch::None => Ok(None),
+            PluginSuffixMatch::Ambiguous(matches) => {
+                Err(format_ambiguous_command_error('/', name, &matches))
             }
         }
     }
@@ -407,13 +467,15 @@ pub fn parse_headless_command(
     })
 }
 
-/// Queries live commands from every plugin in `plugins` via `command/list`, falling back to each
-/// plugin's static manifest declarations when `command/list` fails or is unsupported.
+/// Queries live commands from plugins in `plugins` that declare static commands or negotiate
+/// `dynamic_commands`, falling back to manifest declarations when `command/list` fails.
 pub async fn collect_plugin_commands(plugins: &PluginManager) -> Vec<(String, Vec<PluginCommand>)> {
     let mut collected = Vec::with_capacity(plugins.plugins().len());
     for client in plugins.plugins() {
         let manifest = client.manifest();
-        if manifest.commands.is_empty() {
+        if manifest.commands.is_empty()
+            && !client.negotiated_protocol().capabilities.dynamic_commands
+        {
             continue;
         }
         let name = manifest.name.clone();
@@ -433,15 +495,11 @@ pub async fn collect_plugin_commands(plugins: &PluginManager) -> Vec<(String, Ve
     collected
 }
 
-/// Normalizes a plugin manifest name into a slash-command namespace prefix.
-#[must_use]
-pub fn normalize_plugin_namespace(raw: &str) -> String {
+fn normalize_plugin_namespace(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join("-")
 }
 
-/// Qualifies `raw_cmd` under `plugin_ns`, returning `None` when the name is empty or malformed.
-#[must_use]
-pub fn qualify_plugin_command(plugin_name: &str, plugin_ns: &str, raw_cmd: &str) -> Option<String> {
+fn qualify_plugin_command(plugin_name: &str, plugin_ns: &str, raw_cmd: &str) -> Option<String> {
     let norm_cmd = normalize_command_name(raw_cmd);
     if norm_cmd.is_empty() {
         tracing::warn!(
@@ -467,9 +525,7 @@ pub fn qualify_plugin_command(plugin_name: &str, plugin_ns: &str, raw_cmd: &str)
     }
 }
 
-/// Strips leading slashes and collapses whitespace into hyphens for command names.
-#[must_use]
-pub fn normalize_command_name(raw: &str) -> String {
+fn normalize_command_name(raw: &str) -> String {
     raw.trim()
         .trim_start_matches('/')
         .split_whitespace()
@@ -477,17 +533,16 @@ pub fn normalize_command_name(raw: &str) -> String {
         .join("-")
 }
 
-/// Formats plugin command argument declarations into a `<required> [optional]` usage hint.
-#[must_use]
-pub fn format_command_usage(arguments: &[PluginCommandArg]) -> Option<String> {
+fn format_command_usage(arguments: &[PluginCommandArg]) -> Option<String> {
     (!arguments.is_empty()).then(|| {
         arguments
             .iter()
             .map(|arg| {
+                let arg_name = &arg.name;
                 if arg.required {
-                    format!("<{}>", arg.name)
+                    format!("<{arg_name}>")
                 } else {
-                    format!("[{}]", arg.name)
+                    format!("[{arg_name}]")
                 }
             })
             .collect::<Vec<_>>()
@@ -507,15 +562,6 @@ mod tests {
     use crate::permissions::SessionMode;
     use crate::plugin::{PluginCommand, PluginCommandArg};
     use crate::skills::{SKILL_FILENAME, SkillRegistry};
-
-    fn plugin_cmd(name: &str, description: &str, args: Vec<PluginCommandArg>) -> PluginCommand {
-        PluginCommand {
-            name: name.to_owned(),
-            description: description.to_owned(),
-            default_keybinding: None,
-            arguments: args,
-        }
-    }
 
     #[test]
     fn catalog_orders_builtins_skills_and_plugins_and_gates_doctor() {
@@ -613,17 +659,12 @@ mod tests {
             .expect("plugin spec");
         assert_eq!(plugin_spec.usage.as_deref(), Some("[range]"));
         assert_eq!(plugin_spec.source, CommandSource::Plugin("stats".into()));
+        assert_eq!(plugin_spec.execution, CommandExecution::Immediate);
     }
 
     #[test]
     fn parse_headless_command_handles_builtins_and_uncataloged_paths() {
         let catalog = HeadlessCommandCatalog::build(true, None, &[]);
-
-        assert_eq!(parse_headless_command(&catalog, "hello world"), None);
-        assert_eq!(parse_headless_command(&catalog, "/Users/foo/bar"), None);
-        assert_eq!(parse_headless_command(&catalog, "/tmp/test.txt"), None);
-        assert_eq!(parse_headless_command(&catalog, "/unknown arg"), None);
-        assert_eq!(parse_headless_command(&catalog, "/"), None);
 
         assert_eq!(
             parse_headless_command(&catalog, "/compact"),
@@ -643,10 +684,6 @@ mod tests {
             parse_headless_command(&catalog, "/doctor"),
             Some(Ok(HeadlessCommandAction::Doctor))
         );
-        assert!(matches!(
-            parse_headless_command(&catalog, "/doctor extra"),
-            Some(Err(msg)) if msg.contains("usage: /doctor")
-        ));
         assert_eq!(
             parse_headless_command(&catalog, "/mode"),
             Some(Ok(HeadlessCommandAction::Mode(None)))
@@ -655,10 +692,6 @@ mod tests {
             parse_headless_command(&catalog, "/mode plan"),
             Some(Ok(HeadlessCommandAction::Mode(Some(SessionMode::Plan))))
         );
-        assert!(matches!(
-            parse_headless_command(&catalog, "/mode bogus"),
-            Some(Err(_))
-        ));
         assert_eq!(
             parse_headless_command(&catalog, "/model fast"),
             Some(Ok(HeadlessCommandAction::Model(Some("fast".into()))))
@@ -667,6 +700,21 @@ mod tests {
             parse_headless_command(&catalog, "/effort high"),
             Some(Ok(HeadlessCommandAction::Effort(Some("high".into()))))
         );
+
+        assert_eq!(parse_headless_command(&catalog, "hello world"), None);
+        assert_eq!(parse_headless_command(&catalog, "/Users/foo/bar"), None);
+        assert_eq!(parse_headless_command(&catalog, "/tmp/test.txt"), None);
+        assert_eq!(parse_headless_command(&catalog, "/unknown arg"), None);
+        assert_eq!(parse_headless_command(&catalog, "/"), None);
+        assert!(matches!(
+            parse_headless_command(&catalog, "/doctor extra"),
+            Some(Err(msg)) if msg.contains("usage: /doctor")
+        ));
+        assert!(matches!(
+            parse_headless_command(&catalog, "/mode bogus"),
+            Some(Err(_))
+        ));
+
         assert_eq!(
             HeadlessCommandAction::Context.execution(),
             CommandExecution::Immediate
@@ -729,5 +777,14 @@ mod tests {
                     && msg.contains("/alpha:shared")
                     && msg.contains("/beta:shared")
         ));
+    }
+
+    fn plugin_cmd(name: &str, description: &str, args: Vec<PluginCommandArg>) -> PluginCommand {
+        PluginCommand {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            default_keybinding: None,
+            arguments: args,
+        }
     }
 }

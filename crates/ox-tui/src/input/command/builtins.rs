@@ -39,7 +39,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         "clear",
         "Clear transcript and conversation history",
         None,
-        CommandExecution::IdleOnly,
+        CommandExecution::Queued,
         |_, _| CommandEffect::ClearTranscript,
     );
     register_spec(
@@ -96,11 +96,21 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "fork",
         "Fork the active session (optionally up to a user turn index)",
         None,
-        CommandExecution::IdleOnly,
+        CommandExecution::Queued,
         |args, _| handle_fork_command(args),
     );
-    register_builtin_meta(registry, BUILTIN_MODE, handle_mode_command);
-    register_builtin_meta(registry, BUILTIN_MODEL, handle_model_command);
+    register_builtin_meta_with_description(
+        registry,
+        BUILTIN_MODE,
+        "Switch session mode or open mode picker with active hooks and guard rules",
+        handle_mode_command,
+    );
+    register_builtin_meta_with_description(
+        registry,
+        BUILTIN_MODEL,
+        "Switch active model (or open model picker)",
+        handle_model_command,
+    );
     register_spec(
         registry,
         "palette",
@@ -130,7 +140,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "resume",
         "Resume another session (or open searchable session picker)",
         Some("[id]"),
-        CommandExecution::IdleOnly,
+        CommandExecution::Queued,
         handle_resume_command,
     );
     register_spec(
@@ -138,7 +148,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "rewind",
         "Rewind conversation to an earlier user turn",
         None,
-        CommandExecution::IdleOnly,
+        CommandExecution::Queued,
         |args, _| handle_rewind_command(args),
     );
     register_spec(
@@ -174,6 +184,19 @@ where
     F: Fn(&str, &CommandContext<'_>) -> CommandEffect + Send + Sync + 'static,
 {
     registry.register_with_context(meta.to_spec(), handler);
+}
+
+fn register_builtin_meta_with_description<F>(
+    registry: &mut CommandRegistry,
+    meta: BuiltinCommandMeta,
+    description: &str,
+    handler: F,
+) where
+    F: Fn(&str, &CommandContext<'_>) -> CommandEffect + Send + Sync + 'static,
+{
+    let mut spec = meta.to_spec();
+    description.clone_into(&mut spec.description);
+    registry.register_with_context(spec, handler);
 }
 
 fn register_spec<F>(

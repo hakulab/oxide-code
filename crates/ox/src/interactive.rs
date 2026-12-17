@@ -54,7 +54,8 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
         },
     )
     .await?;
-    let session_store = open_shared_session_store(!acp.session.no_session, acp.session.session_db)?;
+    let session_db = acp.session.session_db;
+    let session_store = open_shared_session_store(!acp.session.no_session, session_db.clone())?;
     let (plugin_lifecycle_tx, plugin_lifecycle_rx) = mpsc::unbounded_channel();
     let plugins = ws
         .start_plugins(PluginChannels {
@@ -73,6 +74,7 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
         ws,
         plugins,
         session_store,
+        session_db,
         explicit_system: acp.workspace.provider.system,
         cli_reasoning_effort: acp.workspace.provider.reasoning_effort,
         max_turns: acp.workspace.max_turns,
@@ -93,6 +95,7 @@ struct AcpSessionFactory {
     ws: WorkspaceRuntime,
     plugins: WorkspacePlugins,
     session_store: Option<Arc<Mutex<SessionStore>>>,
+    session_db: Option<PathBuf>,
     explicit_system: Option<String>,
     cli_reasoning_effort: Option<ReasoningEffort>,
     max_turns: Option<usize>,
@@ -228,7 +231,7 @@ impl AcpSessionFactory {
             config: self.ws.runtime.tui.source_path.clone(),
             cwd: Some(agent.workdir().to_path_buf()),
             trust: is_trusted,
-            session_db: None,
+            session_db: self.session_db.clone(),
             stats_db: None,
             json: false,
         };
@@ -1153,6 +1156,7 @@ mod tests {
                     attachment_resolver: None,
                 },
                 session_store: None,
+                session_db: None,
                 explicit_system: Some("BASE_ACP_PROMPT".to_owned()),
                 cli_reasoning_effort: None,
                 max_turns: None,
@@ -1214,6 +1218,7 @@ mod tests {
                 attachment_resolver: None,
             },
             session_store: None,
+            session_db: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: None,
@@ -1310,6 +1315,7 @@ mod tests {
                 attachment_resolver: None,
             },
             session_store: None,
+            session_db: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: None,
@@ -1381,6 +1387,7 @@ mod tests {
                 attachment_resolver: None,
             },
             session_store: Some(Arc::clone(&store)),
+            session_db: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: None,
@@ -1464,6 +1471,7 @@ mod tests {
                 attachment_resolver: None,
             },
             session_store: Some(store),
+            session_db: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: None,
@@ -1565,6 +1573,7 @@ mod tests {
                 attachment_resolver: None,
             },
             session_store: None,
+            session_db: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: None,
