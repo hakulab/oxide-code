@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use ox_protocol::plugin::{
     HookErrorPolicy, HookEvent, PluginHookSubscription, ReasoningEffort, SessionMode,
 };
@@ -162,6 +162,17 @@ impl FileEditsConfig {
     }
 }
 
+fn extend_unique<I>(target: &mut Vec<String>, items: I)
+where
+    I: IntoIterator<Item = String>,
+{
+    for item in items {
+        if !target.iter().any(|existing| existing == &item) {
+            target.push(item);
+        }
+    }
+}
+
 fn validate_file_edit_patterns(field: &str, patterns: &[String]) -> Result<()> {
     for pattern in patterns {
         let trimmed = pattern.trim();
@@ -173,23 +184,16 @@ fn validate_file_edit_patterns(field: &str, patterns: &[String]) -> Result<()> {
                 .strip_prefix("$WORKSPACE/")
                 .or_else(|| trimmed.strip_prefix("~/"))
                 .map_or_else(|| trimmed.to_owned(), |rest| format!("/workspace/{rest}"));
-            Glob::new(&normalized).with_context(|| {
-                format!("[file_edits] `{field}` has invalid glob pattern `{pattern}`")
-            })?;
+            GlobBuilder::new(&normalized)
+                .literal_separator(true)
+                .backslash_escape(true)
+                .build()
+                .with_context(|| {
+                    format!("[file_edits] `{field}` has invalid glob pattern `{pattern}`")
+                })?;
         }
     }
     Ok(())
-}
-
-fn extend_unique<I>(target: &mut Vec<String>, items: I)
-where
-    I: IntoIterator<Item = String>,
-{
-    for item in items {
-        if !target.iter().any(|existing| existing == &item) {
-            target.push(item);
-        }
-    }
 }
 
 /// Opt-in `[auto_classifier]` preset configuration that expands into a curated
@@ -495,7 +499,7 @@ impl GuardConfig {
         Ok(config)
     }
 
-    /// Validates all configured guard rules.
+    /// Validates all configured guard rules, `[file_edits]`, and `[auto_classifier]`.
     pub fn validate(&self) -> Result<()> {
         for (idx, rule) in self.rules.iter().enumerate() {
             let label = rule.label(idx);
@@ -582,7 +586,8 @@ impl GuardConfig {
         })
     }
 
-    /// Aggregates rule declarations into at most one [`PluginHookSubscription`] per [`HookEvent`].
+    /// Aggregates `[file_edits]` and rule declarations into at most one [`PluginHookSubscription`]
+    /// per [`HookEvent`].
     ///
     /// - Preserves first-seen event order.
     /// - Emits empty `matchers` when any rule for an event has empty matchers or `"*"`.

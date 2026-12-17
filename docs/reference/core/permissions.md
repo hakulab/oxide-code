@@ -55,7 +55,7 @@ To approve routine workspace file edits (`edit` / `write`) deterministically wit
 enabled = true
 ```
 
-By default, `[file_edits]` applies to `["manual", "auto"]`, allows canonicalized paths inside `$WORKSPACE`, and requires confirmation (`ask`) for protected paths (`**/.git/hooks/**`, `**/.ox/**`, and `~/.ssh/**`), blocking `..` and symlink escapes outside allowed roots. Use `allow_paths_append` / `deny_paths_append` to extend defaults (or set `allow_paths = ["*"]` for all non-denied paths). When both `$XDG_CONFIG_HOME/ox/guard.toml` and a trusted `<workdir>/.ox/guard.toml` exist, `ox` layers the project file onto the global baseline while preserving all global `deny_paths`.
+By default, `[file_edits]` allows canonicalized paths inside `$WORKSPACE` in manual and auto modes while requiring confirmation (`ask`) for sensitive paths and blocking `..` or symlink escapes outside allowed roots. Extend defaults with `allow_paths_append` / `deny_paths_append` (or allow all non-denied paths with `allow_paths = ["*"]`). When both `$XDG_CONFIG_HOME/ox/guard.toml` and a trusted `<workdir>/.ox/guard.toml` exist, `ox` layers the project file onto the global baseline while preserving all global `deny_paths`. See [ox-plugin-guard README](../../../plugins/ox-plugin-guard/README.md#workspace-file-edit-policy-file_edits) for the full `[file_edits]` schema and default path lists.
 
 To pair deterministic file edits with an LLM-based classifier for other mutating tools (such as `bash`), enable `[auto_classifier]` in `guard.toml` and point it at a fast profile or small model:
 

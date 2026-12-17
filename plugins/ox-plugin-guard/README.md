@@ -180,7 +180,7 @@ Final response:
 
 ## Protocol Behavior
 
-- **`initialize`**: Loads and layers `--config <path>` files in order, merges any inline `config.rules`, `config.file_edits`, and `config.auto_classifier`, validates the result, and returns a `PluginManifest` named `"ox-plugin-guard"` with `capabilities.permission_classifier = true` whenever `[file_edits]` covers `auto` mode, `[auto_classifier]` is enabled, or any `PermissionRequest` rule covering `auto` mode (`session_modes` empty or containing `"auto"`) is configured, along with at most one aggregated `PluginHookSubscription` per `HookEvent`.
+- **`initialize`**: Loads and layers `--config <path>` files in order, merges any inline `config.rules`, `config.file_edits`, and `config.auto_classifier`, validates the result, and returns a `PluginManifest` named `"ox-plugin-guard"` with `capabilities.permission_classifier = true` whenever `[file_edits]` is enabled and covers `auto` mode, `[auto_classifier]` is enabled, or any `PermissionRequest` rule covering `auto` mode (`session_modes` empty or containing `"auto"`) is configured, along with at most one aggregated `PluginHookSubscription` per `HookEvent`.
 - **`hook/invoke`**: Evaluates `[file_edits]` first on `PermissionRequest` hooks for `edit` and `write`, then matching `[[rules]]` and `[auto_classifier]` in declaration order, short-circuiting on the first block or permission decision (`allow` / `deny` / `ask`) and returning a [`PluginHookResult`][Plugin Methods].
 - **`shutdown`**: Replies `{}` and exits cleanly.
 

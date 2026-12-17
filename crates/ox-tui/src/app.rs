@@ -356,7 +356,7 @@ impl App {
         let notice = Notice::new(
             SESSION_MODE_NOTICE_KEY,
             NoticeSeverity::Warn,
-            "Auto mode requires a permission classifier: enable [auto_classifier] in guard.toml (ox-plugin-guard) or configure a PermissionRequest hook",
+            "Auto mode requires a permission classifier: enable [file_edits] or [auto_classifier] in guard.toml (ox-plugin-guard) or configure a PermissionRequest hook",
         )
         .queued_for(SESSION_SWITCH_NOTICE_TTL);
         self.notices.upsert(notice);

@@ -374,21 +374,51 @@ fn finalize_chat_app(
 }
 
 fn collect_guard_rule_summaries(ws: &WorkspaceRuntime) -> Vec<String> {
-    let mut rules = Vec::new();
-    for plugin in &ws.runtime.extensions.plugins {
+    collect_guard_rule_summaries_from_plugins(&ws.runtime.extensions.plugins, &ws.workdir)
+}
+
+fn collect_guard_rule_summaries_from_plugins(
+    plugins: &[PluginConfig],
+    workdir: &Path,
+) -> Vec<String> {
+    let mut summaries = Vec::new();
+    for plugin in plugins {
         if !plugin.is_enabled() || !is_guard_plugin(plugin) {
             continue;
         }
-        if let Some(path) = extract_guard_config_path(&plugin.command, &ws.workdir)
-            && let Ok(raw) = std::fs::read_to_string(&path)
-            && let Ok(table) = raw.parse::<toml::Table>()
-            && let Ok(value) = serde_json::to_value(&table)
-        {
-            extract_guard_rules_from_json(&value, &mut rules);
+        let mut explicit_rules = Vec::new();
+        let mut file_edits_enabled: Option<bool> = None;
+        let mut auto_classifier_enabled: Option<bool> = None;
+
+        for path in extract_guard_config_paths(&plugin.command, workdir) {
+            if let Ok(raw) = std::fs::read_to_string(&path)
+                && let Ok(table) = raw.parse::<toml::Table>()
+                && let Ok(value) = serde_json::to_value(&table)
+            {
+                extract_guard_rules_from_json(
+                    &value,
+                    &mut explicit_rules,
+                    &mut file_edits_enabled,
+                    &mut auto_classifier_enabled,
+                );
+            }
         }
-        extract_guard_rules_from_json(&plugin.config, &mut rules);
+        extract_guard_rules_from_json(
+            &plugin.config,
+            &mut explicit_rules,
+            &mut file_edits_enabled,
+            &mut auto_classifier_enabled,
+        );
+
+        if file_edits_enabled == Some(true) {
+            summaries.push("file-edits (PermissionRequest)".to_owned());
+        }
+        summaries.extend(explicit_rules);
+        if auto_classifier_enabled == Some(true) {
+            summaries.push("auto-classifier (PermissionRequest)".to_owned());
+        }
     }
-    rules
+    summaries
 }
 
 fn is_guard_plugin(plugin: &PluginConfig) -> bool {
@@ -403,29 +433,37 @@ fn is_guard_plugin(plugin: &PluginConfig) -> bool {
         .is_some_and(|name| name == "ox-plugin-guard")
 }
 
-fn extract_guard_config_path(command: &[String], workdir: &Path) -> Option<PathBuf> {
-    let args = command.get(1..)?;
+fn extract_guard_config_paths(command: &[String], workdir: &Path) -> Vec<PathBuf> {
+    let Some(args) = command.get(1..) else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
     let mut iter = args.iter();
-    let mut raw_path = None;
     while let Some(arg) = iter.next() {
-        if arg == "--config" || arg == "-c" {
-            raw_path = iter.next().map(String::as_str);
-        } else if let Some(rest) = arg
-            .strip_prefix("--config=")
-            .or_else(|| arg.strip_prefix("-c="))
-        {
-            raw_path = Some(rest);
+        let raw = if arg == "--config" || arg == "-c" {
+            iter.next().map(String::as_str)
+        } else {
+            arg.strip_prefix("--config=")
+                .or_else(|| arg.strip_prefix("-c="))
+        };
+        if let Some(raw_path) = raw {
+            let path = PathBuf::from(raw_path);
+            if path.is_relative() {
+                paths.push(workdir.join(path));
+            } else {
+                paths.push(path);
+            }
         }
     }
-    let path = PathBuf::from(raw_path?);
-    if path.is_relative() {
-        Some(workdir.join(path))
-    } else {
-        Some(path)
-    }
+    paths
 }
 
-fn extract_guard_rules_from_json(value: &serde_json::Value, out: &mut Vec<String>) {
+fn extract_guard_rules_from_json(
+    value: &serde_json::Value,
+    out: &mut Vec<String>,
+    file_edits_enabled: &mut Option<bool>,
+    auto_classifier_enabled: &mut Option<bool>,
+) {
     if let Some(entries) = value.get("rules").and_then(serde_json::Value::as_array) {
         for (idx, entry) in entries.iter().enumerate() {
             let Some(rule) = entry.as_object() else {
@@ -444,13 +482,19 @@ fn extract_guard_rules_from_json(value: &serde_json::Value, out: &mut Vec<String
             out.push(format!("{label} ({event})"));
         }
     }
-    if value
+    if let Some(enabled) = value
+        .get("file_edits")
+        .and_then(|section| section.get("enabled"))
+        .and_then(serde_json::Value::as_bool)
+    {
+        *file_edits_enabled = Some(enabled);
+    }
+    if let Some(enabled) = value
         .get("auto_classifier")
         .and_then(|section| section.get("enabled"))
         .and_then(serde_json::Value::as_bool)
-        == Some(true)
     {
-        out.push("auto-classifier (PermissionRequest)".to_owned());
+        *auto_classifier_enabled = Some(enabled);
     }
 }
 
@@ -2535,5 +2579,72 @@ mod tests {
             .find(|c| c.name == "config")
             .expect("expected config check");
         assert_eq!(config_check.status, DoctorCheckStatus::Pass);
+    }
+
+    #[test]
+    fn collect_guard_rule_summaries_layers_repeatable_configs_and_deduplicates_presets() {
+        let dir = TempDir::new().expect("tempdir");
+        let global_cfg = dir.path().join("global.toml");
+        let project_cfg = dir.path().join("project.toml");
+
+        std::fs::write(
+            &global_cfg,
+            indoc! {r#"
+                [file_edits]
+                enabled = true
+
+                [auto_classifier]
+                enabled = true
+
+                [[rules]]
+                name = "global-stop"
+                event = "Stop"
+                prompt = "Check."
+            "#},
+        )
+        .expect("write global.toml");
+
+        std::fs::write(
+            &project_cfg,
+            indoc! {r#"
+                [file_edits]
+                allow_paths_append = ["../shared"]
+
+                [auto_classifier]
+                enabled = true
+
+                [[rules]]
+                name = "project-bash"
+                event = "PreToolUse"
+                prompt = "Check."
+            "#},
+        )
+        .expect("write project.toml");
+
+        let plugin = ox_core::plugin::PluginConfig {
+            name: "guard".to_owned(),
+            command: vec![
+                "ox-plugin-guard".to_owned(),
+                "--config".to_owned(),
+                global_cfg.to_string_lossy().into_owned(),
+                "-c".to_owned(),
+                "project.toml".to_owned(),
+            ],
+            enabled: Some(true),
+            timeout_ms: Some(0),
+            env: std::collections::BTreeMap::new(),
+            config: serde_json::json!({}),
+        };
+
+        let summaries = super::collect_guard_rule_summaries_from_plugins(&[plugin], dir.path());
+        assert_eq!(
+            summaries,
+            vec![
+                "file-edits (PermissionRequest)",
+                "global-stop (Stop)",
+                "project-bash (PreToolUse)",
+                "auto-classifier (PermissionRequest)",
+            ]
+        );
     }
 }
