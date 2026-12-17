@@ -1,6 +1,6 @@
 # ox-plugin-guard
 
-`ox-plugin-guard` is the official declarative guard hooks plugin for `oxide-code`. It implements `hook/invoke` over the [Plugin Methods] protocol to evaluate TOML `[[rules]]` on subscribed lifecycle events, delegating single-shot `prompt` checks to `host/complete` and multi-turn `agent` checks to `host/invoke_tool` (`invoke_subagent`). See [Command Hooks] for lifecycle events, blocking semantics, and `max_stop_blocks`.
+`ox-plugin-guard` is the official guard hooks plugin for `oxide-code`. It evaluates declarative TOML rules on lifecycle events using deterministic path checks, single-shot model prompts, or multi-turn subagent checks, and can unlock `Auto` mode as a permission classifier. See [Command Hooks] for lifecycle events, blocking behavior, and `max_stop_blocks`.
 
 ## Building
 
@@ -11,7 +11,7 @@ nix build '.#ox-plugin-guard'
 
 ## Rule Evaluation
 
-Both `prompt` and `agent` rules expect a JSON verdict object returned as raw JSON or inside a fenced code block:
+Standard `prompt` and `agent` rules expect a JSON verdict object returned as raw JSON or inside a fenced code block:
 
 ```json
 {
@@ -22,10 +22,18 @@ Both `prompt` and `agent` rules expect a JSON verdict object returned as raw JSO
 }
 ```
 
-- When `ok` is `false`, `ox-plugin-guard` short-circuits remaining rules and returns `block: true` with `reason`.
-- When `ok` is `true`, `ox-plugin-guard` accumulates `systemMessage` and `additionalContext` across matching rules in declaration order.
-- On `PermissionRequest` rules, evaluators return a three-way permission verdict (`{"decision": "allow" | "deny" | "ask", "reason": "..."}`), which emits `hookSpecificOutput.permissionDecision` and short-circuits remaining rules. Legacy `{"ok": false, "reason": "..."}` responses are also accepted as `"deny"`.
-- When a rule fails with an RPC error, timeout, tool error, or malformed verdict, `ox-plugin-guard` emits a `warn` log via `host/log` and blocks (`on_error = "block"`), degrades to interactive confirmation (`on_error = "ask"`, valid on `PermissionRequest` rules), or continues (`on_error = "allow"`).
+When `ok` is `false`, `ox-plugin-guard` stops evaluating remaining rules and blocks the event with `reason`. When `ok` is `true`, it accumulates `systemMessage` and `additionalContext` across matching rules in declaration order.
+
+On `PermissionRequest` rules, evaluators return a three-way permission verdict (`"allow"`, `"deny"`, or `"ask"`) that short-circuits remaining rules. Legacy `ok: false` verdicts are also treated as `"deny"`:
+
+```json
+{
+  "decision": "allow",
+  "reason": "Routine workspace build command."
+}
+```
+
+When a rule fails with an error, timeout, or malformed verdict, `ox-plugin-guard` logs a warning and applies `on_error`: `"block"` rejects the event, `"ask"` falls back to interactive confirmation (valid on `PermissionRequest` rules), and `"allow"` continues.
 
 ## Configuration
 
@@ -64,7 +72,7 @@ matchers = ["bash"]
 prompt = "Reject destructive shell commands: {{tool_input}}"
 ```
 
-Inline `[[plugins]].config.rules` entries follow the same schema as `guard.toml` and are merged after `--config` during `initialize`:
+Inline `[[plugins]].config.rules` entries follow the same schema as `guard.toml` and are merged after `--config` during startup:
 
 ```toml
 [[plugins]]
@@ -89,12 +97,12 @@ Declare rules in `guard.toml` as `[[rules]]` entries, in `config.toml` as `[[gua
 | ------------------ | ---------- | -------------- | ------------------------------------------------------------------------------------------------ |
 | `name`             | `string`   | None           | Identifier used in warning logs and error messages                                               |
 | `event`            | `string`   | Required       | Lifecycle event name (see [Lifecycle Events])                                                    |
-| `kind`             | `string`   | `"prompt"`     | Evaluation mode: `"prompt"` (`host/complete`) or `"agent"` (`invoke_subagent`)                   |
-| `matchers`         | `string[]` | `[]`           | Tool name filters using exact names or `globset` globs                                           |
+| `kind`             | `string`   | `"prompt"`     | Evaluation mode: `"prompt"` (single-shot completion) or `"agent"` (multi-turn subagent)          |
+| `matchers`         | `string[]` | `[]`           | Tool name filters using exact names or glob patterns                                             |
 | `session_modes`    | `string[]` | `[]`           | Session mode filters (`"auto"`, `"plan"`, `"manual"`, `"yolo"`). Empty matches all modes         |
-| `mutating_only`    | `boolean`  | `false`        | When `true`, skips tools declared read-only (`tool_read_only == true`)                           |
+| `mutating_only`    | `boolean`  | `false`        | When `true`, skips tools declared read-only                                                      |
 | `on_error`         | `string`   | `"allow"`      | Error policy (`"allow"`, `"block"`, or `"ask"` on `PermissionRequest` rules) applied on failures |
-| `prompt`           | `string`   | Required       | Prompt template rendered with `{{field}}` placeholders from `HookInput`                          |
+| `prompt`           | `string`   | Required       | Prompt template rendered with `{{field}}` placeholders from the hook payload                     |
 | `system`           | `string`   | Default prompt | Optional system prompt override (supports `{{field}}` placeholders)                              |
 | `profile`          | `string`   | None           | Named model profile from host `[profiles]` (mutually exclusive with `model`)                     |
 | `model`            | `string`   | None           | Model key or wire model identifier override (mutually exclusive with `profile`)                  |
@@ -128,17 +136,22 @@ When layering trusted `<workdir>/.ox/guard.toml` onto global `$XDG_CONFIG_HOME/o
 
 ### Auto-Mode Classifier Preset (`[auto_classifier]`)
 
-Enable the built-in `[auto_classifier]` preset in `guard.toml`, `[guard.auto_classifier]` in `config.toml`, or inline under `[[plugins]].config.auto_classifier` to unlock `SessionMode::Auto` with a fast small-model classifier:
+Enable `[auto_classifier]` in `guard.toml`, `[guard.auto_classifier]` in `config.toml`, or inline under `[[plugins]].config.auto_classifier` to unlock `Auto` mode with a fast model classifier. When enabled, `ox-plugin-guard` expands it into a `PermissionRequest` rule for mutating tools in `Auto` mode, evaluated after any explicit `[[rules]]`:
 
 ```toml
 [auto_classifier]
 enabled = true
-profile = "fast"
+profile = "fast"            # or model = "<fast-model-id>" (mutually exclusive)
+# Optional overrides (values below are the defaults):
+# reasoning_effort = "low"
+# max_tokens = 1024
+# timeout_ms = 15000
+# on_error = "ask"          # "ask", "block", or "allow"
+# system = "..."
+# prompt = "..."
 ```
 
-When `enabled = true`, `ox-plugin-guard` expands `[auto_classifier]` during `initialize` into a curated `PermissionRequest` rule appended after explicit `[[rules]]` entries, with defaults `session_modes = ["auto"]`, `mutating_only = true`, `on_error = "ask"`, `reasoning_effort = "low"`, `max_tokens = 1024`, and `timeout_ms = 15000`. Optional overrides accepted in `[auto_classifier]`: `profile` (or `model`), `reasoning_effort`, `max_tokens`, `timeout_ms`, `on_error`, `system`, and `prompt`.
-
-Pair `profile = "fast"` with a fast model profile in `config.toml` (or specify `model = "<fast-model-id>"` directly):
+Pair `profile = "fast"` with a fast model profile in `config.toml`:
 
 ```toml
 [profiles.fast]
@@ -146,11 +159,18 @@ model = "haiku"
 reasoning_effort = "low"
 ```
 
-Any explicit `PermissionRequest` rule that covers `auto` mode (`session_modes` empty or containing `"auto"`), or another deterministic rule-based allow / deny list classifier plugin, also unlocks `SessionMode::Auto`.
+Any explicit `PermissionRequest` rule covering `auto` mode (`session_modes` empty or containing `"auto"`), or another deterministic rule-based classifier plugin, also unlocks `Auto` mode.
 
 ### Template Placeholders
 
-`prompt` and `system` support single-pass `{{field}}` expansion from the `HookInput` JSON payload (`event`, `cwd`, `trusted`, `session_id`, `session_mode`, `prompt`, `tool_name`, `tool_input`, `tool_read_only`, `tool_output`, `tool_is_error`, `reason`, `trigger`, `custom_instructions`, `turn`, `last_assistant_message`, `stop_block_count`, `wait_kind`, `model`, `provider`, `usage`, `duration_ms`, `ttft_ms`, and `is_error`). Missing recognized fields expand to an empty string, while unrecognized `{{...}}` sequences remain literal.
+`prompt` and `system` support single-pass `{{field}}` expansion from the hook payload (see [Stdin Payload] for full field semantics). Missing recognized fields expand to an empty string, while unrecognized `{{...}}` sequences remain literal.
+
+| Category    | Placeholders                                                                           |
+| ----------- | -------------------------------------------------------------------------------------- |
+| Session     | `event`, `cwd`, `trusted`, `session_id`, `session_mode`, `prompt`, `wait_kind`         |
+| Tool        | `tool_name`, `tool_input`, `tool_read_only`, `tool_output`, `tool_is_error`, `reason`  |
+| Turn / Stop | `turn`, `last_assistant_message`, `stop_block_count`, `trigger`, `custom_instructions` |
+| Metrics     | `model`, `provider`, `usage`, `duration_ms`, `ttft_ms`, `is_error`                     |
 
 ### Prompt Rule Example
 
@@ -198,8 +218,14 @@ Final response:
 
 ## Protocol Behavior
 
-- **`initialize`**: Loads and layers `--config <path>` files in order, merges any inline `config.rules`, `config.file_edits`, and `config.auto_classifier`, validates the result, and returns a `PluginManifest` named `"ox-plugin-guard"` with `capabilities.permission_classifier = true` whenever `[file_edits]` is enabled and covers `auto` mode, `[auto_classifier]` is enabled, or any `PermissionRequest` rule covering `auto` mode (`session_modes` empty or containing `"auto"`) is configured, along with at most one aggregated `PluginHookSubscription` per `HookEvent`.
-- **`hook/invoke`**: Evaluates `[file_edits]` first on `PermissionRequest` hooks for `edit` and `write`, then matching `[[rules]]` and `[auto_classifier]` in declaration order, short-circuiting on the first block or permission decision (`allow` / `deny` / `ask`) and returning a [`PluginHookResult`][Plugin Methods].
+- **`initialize`**:
+
+  - **Config loading**: Loads and layers `--config <path>` files in order, merges inline `config.rules`, `config.file_edits`, and `config.auto_classifier`, and validates the result.
+  - **Auto-mode capability**: Advertises `capabilities.permission_classifier = true` whenever `[file_edits]` is enabled for `auto` mode, `[auto_classifier]` is enabled, or any `PermissionRequest` rule covers `auto` mode.
+  - **Subscriptions**: Returns a plugin manifest named `"ox-plugin-guard"` with at most one aggregated hook subscription per lifecycle event.
+
+- **`hook/invoke`**: Evaluates `[file_edits]` first on `PermissionRequest` hooks for `edit` and `write`, then matching `[[rules]]` and `[auto_classifier]` in declaration order, short-circuiting on the first block or permission decision (`allow` / `deny` / `ask`). Delegates `prompt` rules to `host/complete`, `agent` rules to `host/invoke_tool` (`invoke_subagent`), and error warnings to `host/log`, returning a [hook result][Plugin Methods].
+
 - **`shutdown`**: Replies `{}` and exits cleanly.
 
 [Command Hooks]: ../../docs/reference/extensions/hooks.md
@@ -207,3 +233,4 @@ Final response:
 [Lifecycle Events]: ../../docs/reference/extensions/hooks.md#lifecycle-events
 [Official Plugins]: ../../docs/reference/plugins/index.md
 [Plugin Methods]: ../../docs/reference/plugins/methods.md#hookinvoke
+[Stdin Payload]: ../../docs/reference/extensions/hooks.md#stdin-payload

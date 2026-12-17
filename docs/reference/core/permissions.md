@@ -1,86 +1,108 @@
 ---
 title: Permissions
-description: Unified tool permission gate, post-PreToolUse display ordering, interactive approval, and sandbox control-surface invariants.
+description: Session modes, tool permission evaluation, classifier setup, interactive approval, and sandbox boundaries.
 sidebar:
   order: 6
 ---
 
-Every tool invocation in `oxide-code`, whether issued by the root agent, a spawned subagent, or a plugin via `host/invoke_tool`, passes through the same unified permission gate before executing.
+Every tool call in `oxide-code`, whether issued by the main agent, a spawned subagent, or a plugin, passes through the same unified permission gate before executing.
 
 ## Session Modes
 
-Execution and approval posture is unified into a single `SessionMode`, switched only by direct human input (`Shift+Tab` or `/mode [auto|plan|manual|yolo]`):
+Execution and approval posture is controlled by a single session mode, switched only by direct human input (`Shift+Tab` or `/mode [auto|plan|manual|yolo]`):
 
-| Mode     | Tool access                             | Approval behavior                                                                                                                                |
-| -------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Manual` | All registered tools                    | Safe default without a classifier. Allows `read_only` tools and prompts before non-`read_only` tools unless a hook explicitly allows or denies   |
-| `Auto`   | All registered tools                    | Unlocked (and default) when any permission classifier is active. Delegates mutating approvals to `PermissionRequest` hooks and degrades to `Ask` |
-| `Plan`   | `read_only` tools plus `exit_plan_mode` | Injects planning guidance and requires interactive `Overlay::Confirm` approval to leave Plan mode                                                |
-| `YOLO`   | All registered tools                    | Bypasses `PermissionRequest` checks while still running `PreToolUse` safety hooks, with a high-contrast warning badge and queued TUI notice      |
+| Mode     | Tool access                           | Approval behavior                                                                                                                                      |
+| -------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Manual` | All registered tools                  | Safe default without a classifier. Allows read-only tools and prompts before mutating tools unless a hook explicitly allows or denies                  |
+| `Auto`   | All registered tools                  | Unlocked (and default) when any permission classifier is active. Delegates mutating approvals to `PermissionRequest` hooks and falls back to prompting |
+| `Plan`   | Read-only tools plus `exit_plan_mode` | Injects planning guidance and requires interactive confirmation to leave Plan mode                                                                     |
+| `YOLO`   | All registered tools                  | Bypasses `PermissionRequest` checks while still running `PreToolUse` safety hooks, with a high-contrast warning badge and TUI notice                   |
 
-`ox-core` is mechanism-agnostic about how a permission classifier decides. Any active plugin advertising `PluginCapabilities.permission_classifier = true` or any registered `PermissionRequest` hook (LLM classifiers such as `ox-plugin-guard` `[auto_classifier]`, deterministic rule-based allow / deny list plugins, hybrid plugins, or custom command hooks) unlocks `Auto` mode.
+`ox` is mechanism-agnostic about how a permission classifier decides. Any active permission classifier plugin (such as `ox-plugin-guard` with `[file_edits]` or `[auto_classifier]`, or deterministic rule-based plugins) or custom `PermissionRequest` command hook unlocks `Auto` mode.
 
-When no permission classifier plugin or `PermissionRequest` hook is active, `ox` defaults to `Manual`, hides `Auto` from `/mode` and `Shift+Tab` (cycling `Manual → Plan → YOLO → Manual`), and shows an actionable setup hint if you run `/mode auto`.
+When no permission classifier plugin or `PermissionRequest` hook is active, `ox` defaults to `Manual`, hides `Auto` from `/mode` and `Shift+Tab` (cycling `Manual → Plan → YOLO → Manual`), and shows a setup hint if you run `/mode auto`.
 
-Mode transitions are human-only: no tool can set `SessionMode` directly. In `Plan` mode, the model can only call `exit_plan_mode`, which bypasses `PermissionRequest` hooks and consults the interactive `PermissionHandler` directly (failing closed when none is attached) to confirm leaving `Plan` for `Auto` (when a classifier is active) or `Manual`.
+Mode transitions are human-only: no tool can change the session mode directly. In `Plan` mode, the model can only call `exit_plan_mode`, which bypasses `PermissionRequest` hooks and requires interactive confirmation (failing closed in headless runs) to leave `Plan` for `Auto` (when a classifier is active) or `Manual`.
 
 ## Evaluation Precedence
 
 ```mermaid
-flowchart LR
-  Start(["Tool Call"]) --> Yolo("YOLO mode?")
+---
+config:
+  flowchart:
+    nodeSpacing: 18
+    rankSpacing: 18
+    padding: 6
+    wrappingWidth: 200
+---
+flowchart TD
+  Start(["Tool call"]) --> Yolo("YOLO mode?")
   Yolo -->|Yes| Allow(["Allow"])
   Yolo -->|No| Hooks("PermissionRequest hooks")
   Hooks -->|Allow| Allow
   Hooks -->|Deny| Deny(["Deny"])
-  Hooks -->|"None + read_only"| Allow
-  Hooks -->|"Ask / non-read_only"| Handler("PermissionHandler?")
-  Handler -->|None| FailClosed(["Ask → Fail Closed"])
-  Handler -->|Some| Prompt["Prompt user"]
-  Prompt -->|Allow| Allow
-  Prompt -->|Deny / Ask| Deny
+  Hooks -->|"None + read-only"| Allow
+  Hooks -->|"Ask / mutating"| Interactive("Interactive?")
+  Interactive -->|No| FailClosed(["Deny (headless)"])
+  Interactive -->|Yes| Cache("Session rule?")
+  Cache -->|Allow| Allow
+  Cache -->|Deny| Deny
+  Cache -->|None| Ask["Prompt user"]
+  Ask -->|Allow| Allow
+  Ask -->|Deny| Deny
 ```
 
-1. **`YOLO` bypass**: When `SessionMode::Yolo` is active, the gate immediately returns `Allow` without invoking `PermissionRequest` hooks or fallback handlers. `PreToolUse` safety hooks still run beforehand.
-2. **`PermissionRequest` hooks**: Command and plugin hooks run in order with `session_mode` and `tool_read_only` attached on `HookInput`. `allow` permits execution immediately, `deny` blocks it immediately, and `ask` delegates to the fallback handler. For plugin callbacks (`host/invoke_tool`, `host/ask_permission`), the calling plugin is excluded to prevent self-deadlock.
-3. **Read-only pass-through**: When no hook decides and no handler opts into unspecified checks (`handles_unspecified() == false`, as in the TUI), tools declared `read_only: true` are allowed without prompting. Non-`read_only` tools in both `Manual` and `Auto` modes (including when a classifier returns no opinion, times out, or errors) and explicit `host/ask_permission` calls skip pass-through and degrade to `Ask`.
-4. **Fallback `PermissionHandler`**: An attached handler prompts the user. Without a handler (such as headless runs), the gate returns `Ask` and callers fail closed.
+1. **`YOLO` bypass**: In `YOLO` mode, the gate allows the call immediately without running `PermissionRequest` hooks or prompting. `PreToolUse` safety hooks still run beforehand.
+2. **`PermissionRequest` hooks**: Command and plugin hooks run in order with the current session mode and read-only status. Returning `allow` permits execution immediately, `deny` blocks it immediately, and `ask` falls back to prompting. When a plugin invokes a tool or requests permission, that plugin is excluded from handling its own request to prevent self-deadlock.
+3. **Read-only pass-through**: When no hook decides and no custom handler opts into inspecting every call, tools declared read-only are allowed without prompting. Mutating tools in both `Manual` and `Auto` modes (including when a classifier returns no opinion, times out, or errors) and explicit permission requests skip pass-through and fall back to prompting.
+4. **Interactive prompt or fail closed**: In an interactive session, `ox` checks the in-memory session rule cache first and prompts the user when no rule matches. In headless runs without an interactive prompt, unresolved requests fail closed and are denied.
 
 ## Auto-Mode Classifier Setup
 
-To approve routine workspace file edits (`edit` / `write`) deterministically with zero LLM latency, enable `[file_edits]` in `$XDG_CONFIG_HOME/ox/guard.toml` (or trusted `<workdir>/.ox/guard.toml`):
+To approve routine workspace file edits (`edit` / `write`) deterministically with zero LLM latency, enable `[file_edits]` in `$XDG_CONFIG_HOME/ox/guard.toml` or a trusted `<workdir>/.ox/guard.toml` (or inline under `[guard.file_edits]` in `config.toml`):
 
-```toml
+```toml title="guard.toml"
 [file_edits]
 enabled = true
+# Defaults:
+# session_modes = ["manual", "auto"]
+# allow_paths = ["$WORKSPACE"]
+# deny_paths = [
+#   "**/.git/hooks/**",
+#   "**/.ox/**",
+#   "~/.ssh/**",
+# ]
+# Extend defaults without replacing them:
+# allow_paths_append = ["~/shared-docs/**"]
+# deny_paths_append = ["**/secrets/**"]
 ```
 
-By default, `[file_edits]` allows canonicalized paths inside `$WORKSPACE` in manual and auto modes while requiring confirmation (`ask`) for sensitive paths and blocking `..` or symlink escapes outside allowed roots. Extend defaults with `allow_paths_append` / `deny_paths_append` (or allow all non-denied paths with `allow_paths = ["*"]`). When both `$XDG_CONFIG_HOME/ox/guard.toml` and a trusted `<workdir>/.ox/guard.toml` exist, `ox` layers the project file onto the global baseline while preserving all global `deny_paths`. See [ox-plugin-guard README](../../../plugins/ox-plugin-guard/README.md#workspace-file-edit-policy-file_edits) for the full `[file_edits]` schema and default path lists.
+Target paths are canonicalized across `..` segments and symlinks so escapes outside allowed roots cannot bypass checks. When both `$XDG_CONFIG_HOME/ox/guard.toml` and a trusted `<workdir>/.ox/guard.toml` exist, `ox` layers the project file onto the global baseline while preserving all global `deny_paths`, so a project config can only extend (never weaken) global protections. See [ox-plugin-guard README](../../../plugins/ox-plugin-guard/README.md#workspace-file-edit-policy-file_edits) for the full `[file_edits]` schema.
 
-To pair deterministic file edits with an LLM-based classifier for other mutating tools (such as `bash`), enable `[auto_classifier]` in `guard.toml` and point it at a fast profile or small model:
+To pair deterministic file edits with an LLM classifier for other mutating tools (such as `bash`), enable `[auto_classifier]` in `guard.toml` (or `[guard.auto_classifier]` in `config.toml`) and point it at a fast profile or small model:
 
-```toml
+```toml title="guard.toml"
 [auto_classifier]
 enabled = true
-profile = "fast"
+profile = "fast" # or model = "<fast-model-id>"
 ```
 
-Define the matching `fast` profile in `config.toml` (or set `model = "<fast-model-id>"` directly in `[auto_classifier]`):
+Define the matching `fast` profile in `config.toml`:
 
-```toml
+```toml title="config.toml"
 [profiles.fast]
 model = "haiku"
 reasoning_effort = "low"
 ```
 
-Deterministic rule-based allow / deny list plugins, hybrid plugins, and custom `PermissionRequest` command hooks also unlock `Auto` mode without requiring an LLM classifier. See [ox-plugin-guard README](../../../plugins/ox-plugin-guard/README.md) for full `[file_edits]`, `[auto_classifier]`, and custom `PermissionRequest` options.
+Deterministic rule-based plugins and custom `PermissionRequest` command hooks also unlock `Auto` mode without an LLM classifier. See [ox-plugin-guard README](../../../plugins/ox-plugin-guard/README.md) for all `[file_edits]`, `[auto_classifier]`, and custom `PermissionRequest` options.
 
 ## Post-`PreToolUse` Ordering
 
-In the agent loop, `PreToolUse` hooks run before `extract_display_summary`, `AgentEvent::ToolCallStart`, and the permission gate:
+In the agent loop, `PreToolUse` hooks run before the transcript summary is built, before the tool call is displayed, and before the permission gate:
 
-- If a `PreToolUse` hook rewrites tool input via `updatedInput`, both the transcript summary and the TUI approval prompt operate on the rewritten arguments.
-- If a `PreToolUse` hook blocks the call, `ox` still emits a 1:1 `ToolCallStart` followed by an error `ToolResult` without invoking the permission gate or tool.
+- If a `PreToolUse` hook rewrites tool arguments via `updatedInput`, both the transcript summary and the TUI approval prompt display the rewritten arguments.
+- If a `PreToolUse` hook blocks the call, `ox` records the blocked tool call and an error result without invoking the permission gate or executing the tool.
 
 ## Interactive Approval
 
@@ -95,7 +117,7 @@ When the interactive TUI prompts for permission, it opens a confirmation overlay
 | `n` | **Deny** (default)        | Denies this invocation                                          |
 | `d` | **Deny in this session**  | Denies matching invocations for the rest of the current session |
 
-When a request is cacheable, the prompt shows the session rule it will record (the tool name for non-shell tools, or the command prefix for plain `bash` commands). Complex shell syntax such as redirections, subshells, variable expansions, wrappers like `sudo` or `sh`, and `exit_plan_mode` fail closed and show only `y` and `n`. Session decisions stay in memory only and clear when you switch sessions or exit.
+When a request is cacheable, the prompt shows the session rule it will record (the tool name for non-shell tools, or the command prefix for plain `bash` commands). Complex shell syntax (redirections, subshells, variable expansions, wrappers like `sudo` or `sh`) and `exit_plan_mode` cannot be cached and show only `y` and `n`. Session decisions stay in memory only and clear when you switch sessions or exit.
 
 ## Persistent Policy via External Plugins
 
@@ -106,7 +128,7 @@ Interactive session choices are ephemeral and never written to disk. Teams or wo
 When running `ox` alongside OS-level or container sandboxes, treat the host policy and persistence files as control surfaces outside the sandboxed write boundary:
 
 - **Read-only / outside writable workspace**: `config.toml`, hook scripts, plugin binaries, `$XDG_STATE_HOME/ox/trusted.toml`, and `$XDG_STATE_HOME/ox/stats.db` must not be writable by untrusted tools executed inside the sandbox.
-- **No self-escalation via plugins**: Plugin `host/invoke_tool` calls pass through the same unified gate and propagate the parent's `PermissionHandler` into spawned subagents.
+- **No self-escalation via plugins**: Tool calls initiated by plugins pass through the same unified gate, and spawned subagents inherit the parent session's interactive approval channel.
 
 [Hooks]: ../extensions/hooks.md
 [Plugin Methods]: ../plugins/methods.md
