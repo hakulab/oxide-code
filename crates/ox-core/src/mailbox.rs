@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::Notify;
 
-use crate::agent::{SteeringMode, SteeringSender};
+use crate::agent::{SteeringMessage, SteeringMode, SteeringSender};
 
 pub use self::ipc::{
     PeerBridge, PeerList, PeerRegistry, PeerSenderMeta, PeerSessionHandle, PeerSessionRecord,
@@ -195,9 +195,10 @@ impl AgentMailbox {
         };
         slot.steering = steering;
         for msg in &slot.inbox {
-            _ = slot
-                .steering
-                .send(msg.format_for_agent(), SteeringMode::Queue);
+            _ = slot.steering.send(
+                SteeringMessage::peer_mail(msg.format_for_agent()),
+                SteeringMode::Queue,
+            );
         }
     }
 
@@ -389,9 +390,10 @@ impl AgentMailbox {
 fn deliver_to_slot(slot: &mut PeerSlot, msg: &PeerMessage) {
     slot.inbox.push_back(msg.clone());
     // Ignore closed steering channels: idle peers read from their inbox once woken by `notify`.
-    _ = slot
-        .steering
-        .send(msg.format_for_agent(), SteeringMode::Queue);
+    _ = slot.steering.send(
+        SteeringMessage::peer_mail(msg.format_for_agent()),
+        SteeringMode::Queue,
+    );
     slot.notify.notify_one();
 }
 

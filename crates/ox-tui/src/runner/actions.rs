@@ -31,8 +31,8 @@ use super::{
     SinglePluginTaskOutcome, cancel_all_active, prune_injected_peer_mail, reload_plugins_in_place,
 };
 use crate::app::{
-    App, AppAction, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY,
-    PluginLoadKind, TaskId, with_session_store,
+    App, AppAction, BUSY_COMMAND_NOTICE_KEY, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL,
+    MODEL_SWITCH_NOTICE_KEY, PluginLoadKind, TaskId, with_session_store,
 };
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
 use crate::diff::{DiffScope, load_diff_snapshot};
@@ -264,6 +264,10 @@ fn start_btw_question<B: Backend, H: RunnerHost<B>>(
     active_btw: &mut ActiveBtw,
     host: &mut H,
 ) {
+    if app.has_active_permission_overlay() {
+        app.notify_permission_pending();
+        return;
+    }
     active_btw.cancel_and_clear();
     let cancel = CancellationToken::new();
     let history = app.messages().to_vec();
@@ -573,6 +577,7 @@ where
 {
     match switch_session(session_id) {
         Ok(messages) => {
+            app.clear_pending_compact();
             app.clear_permission_cache();
             app.set_session_id(session_id.to_owned());
             app.replace_transcript_from_messages(messages);
@@ -632,6 +637,7 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
             let new_title = (!forked.record.title.trim().is_empty()).then_some(forked.record.title);
             match host.switch_session(&new_id) {
                 Ok(messages) => {
+                    app.clear_pending_compact();
                     app.clear_permission_cache();
                     app.set_session_id(&new_id);
                     if replace_messages {
@@ -1053,8 +1059,10 @@ pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
 
                 PluginCommandOutputMode::Prompt => {
                     if app.is_busy() {
-                        app.push_system_message(
-                            "cannot submit plugin prompt while a turn is in progress",
+                        app.push_notice(
+                            BUSY_COMMAND_NOTICE_KEY,
+                            NoticeSeverity::Warn,
+                            "Cannot submit plugin prompt while the agent is busy.",
                         );
                     } else if app.is_loading_plugins() {
                         app.queue_pending_submit(output.content, Vec::new());

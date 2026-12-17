@@ -18,6 +18,16 @@ pub enum SteeringMode {
     Interrupt,
 }
 
+/// Source of a mid-stream steering message.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SteeringOrigin {
+    /// Submitted directly by the user.
+    #[default]
+    User,
+    /// Delivered from an [`AgentMailbox`](crate::mailbox::AgentMailbox) peer.
+    PeerMail,
+}
+
 /// User steering payload submitted while an [`Agent`](super::Agent) turn is running.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteeringMessage {
@@ -25,6 +35,8 @@ pub struct SteeringMessage {
     pub text: String,
     /// Staged attachment content blocks submitted alongside the prompt.
     pub attachments: Vec<ContentBlock>,
+    /// Source of this steering message.
+    pub origin: SteeringOrigin,
 }
 
 impl SteeringMessage {
@@ -34,6 +46,7 @@ impl SteeringMessage {
         Self {
             text: text.into(),
             attachments: Vec::new(),
+            origin: SteeringOrigin::User,
         }
     }
 
@@ -43,6 +56,17 @@ impl SteeringMessage {
         Self {
             text: text.into(),
             attachments,
+            origin: SteeringOrigin::User,
+        }
+    }
+
+    /// Creates a peer-mail [`SteeringMessage`].
+    #[must_use]
+    pub fn peer_mail(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            attachments: Vec::new(),
+            origin: SteeringOrigin::PeerMail,
         }
     }
 
@@ -214,6 +238,7 @@ pub(super) fn inject_steering(
     let queued = receiver.drain_and_reset();
     let count = queued.len();
     for (steering_msg, mode) in queued {
+        let origin = steering_msg.origin;
         let message = steering_msg.to_message();
         if ctx.runtime.persist_steering_messages
             && let Some((store, session_id)) = &ctx.runtime.session
@@ -235,7 +260,11 @@ pub(super) fn inject_steering(
         messages.push(message.clone());
         if ctx
             .tx
-            .send(AgentEvent::SteeringInjected { message, mode })
+            .send(AgentEvent::SteeringInjected {
+                message,
+                mode,
+                origin,
+            })
             .is_err()
         {
             return Err(());

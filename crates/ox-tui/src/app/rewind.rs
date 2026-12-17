@@ -5,7 +5,8 @@ use std::cell::Cell;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::events::is_rewindable_user_turn;
-use super::{App, AppAction, FullscreenMode, RewindState, message_text};
+use super::{App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode, RewindState, message_text};
+use crate::notices::NoticeSeverity;
 
 impl RewindState {
     const fn new(turn_count: usize, prefill: bool, saved_expanded: bool) -> Self {
@@ -53,7 +54,11 @@ impl RewindState {
 impl App {
     pub(super) fn open_rewind_picker(&mut self, prefill: bool) {
         if self.is_busy() {
-            self.push_system_message("Cannot rewind while the agent is busy.");
+            self.push_notice(
+                BUSY_COMMAND_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                "Cannot rewind while the agent is busy.",
+            );
             return;
         }
         let turn_count = self

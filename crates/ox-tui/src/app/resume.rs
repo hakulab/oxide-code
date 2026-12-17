@@ -12,10 +12,11 @@ use ox_core::session::{
 
 use super::events::messages_to_transcript_entries;
 use super::{
-    App, AppAction, FullscreenMode, ResumePreviewTarget, ResumeState, TopScrollState,
-    TranscriptEntry,
+    App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode, ResumePreviewTarget, ResumeState,
+    TopScrollState, TranscriptEntry,
 };
 use crate::input::overlay::{clamp_move, handle_text_cursor_key};
+use crate::notices::NoticeSeverity;
 
 const RESUME_PREVIEW_LIMIT: usize = 12;
 
@@ -1003,7 +1004,11 @@ pub(crate) fn with_session_store<T, E: std::fmt::Display>(
 impl App {
     pub fn open_resume_picker(&mut self, sessions: Vec<SessionSummary>) {
         if self.is_busy() {
-            self.push_system_message("Cannot resume session while the agent is busy.");
+            self.push_notice(
+                BUSY_COMMAND_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                "Cannot resume session while the agent is busy.",
+            );
             return;
         }
         self.clear_overlay();
@@ -1021,7 +1026,11 @@ impl App {
 
     pub(super) fn open_resume_from_store(&mut self) {
         if self.is_busy() {
-            self.push_system_message("Cannot resume session while the agent is busy.");
+            self.push_notice(
+                BUSY_COMMAND_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                "Cannot resume session while the agent is busy.",
+            );
             return;
         }
         let Some(store) = self.session.session_store.as_ref() else {

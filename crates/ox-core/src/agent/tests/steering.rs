@@ -64,6 +64,7 @@ async fn steering_injects_at_tool_boundary_and_persists_to_session() {
         AgentEvent::SteeringInjected {
             message,
             mode: SteeringMode::Queue,
+            ..
         } if message == &Message::user("Also check formatting.")
     )));
 
@@ -151,6 +152,7 @@ async fn steering_pre_completion_cases() {
                     AgentEvent::SteeringInjected {
                         message,
                         mode: SteeringMode::Queue,
+                        ..
                     } if message == &Message::user(expected)
                 )),
                 "case `{label}` expected SteeringInjected(`{expected}`)"
@@ -364,6 +366,7 @@ async fn interrupt_cancels_in_flight_stream_preserves_partial_text_and_starts_ne
         AgentEvent::SteeringInjected {
             message,
             mode: SteeringMode::Interrupt,
+            ..
         } if message == &Message::user("Switch direction.")
     )));
     assert!(matches!(
@@ -529,6 +532,7 @@ async fn interrupt_during_tool_execution_emits_cancelled_tool_results_and_inject
         AgentEvent::SteeringInjected {
             message,
             mode: SteeringMode::Interrupt,
+            ..
         } if message == &Message::user("Abort tools and summarize.")
     )));
     assert!(matches!(
@@ -602,6 +606,7 @@ async fn run_with_steering_and_cancel_redirects_on_interrupt_then_aborts_on_canc
         AgentEvent::SteeringInjected {
             message,
             mode: SteeringMode::Interrupt,
+            ..
         } if message == &Message::user("Redirect to tool.")
     )));
     assert!(events.iter().any(|event| matches!(
@@ -734,6 +739,7 @@ async fn steering_with_attachments_persists_blobs_and_delivers_wire_message() {
         AgentEvent::SteeringInjected {
             message,
             mode: SteeringMode::Queue,
+            ..
         } if message == &expected_msg
     )));
 
@@ -821,6 +827,7 @@ async fn queued_steering_does_not_interrupt_in_flight_tool_call() {
         AgentEvent::SteeringInjected {
             message,
             mode: SteeringMode::Queue,
+            ..
         } if message == &Message::user("Queue after tool finishes.")
     )));
     assert!(matches!(
@@ -897,7 +904,7 @@ async fn steering_interrupt_during_auto_compaction_injects_without_burning_turn_
 
     assert!(events.iter().any(|ev| matches!(
         ev,
-        AgentEvent::SteeringInjected { message, mode: SteeringMode::Interrupt }
+        AgentEvent::SteeringInjected { message, mode: SteeringMode::Interrupt, .. }
             if message == &Message::user("Interrupt during compaction")
     )));
     assert!(matches!(

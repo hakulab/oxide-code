@@ -41,7 +41,8 @@ use crate::subagent::ResolvedModelTarget;
 use crate::tools::{ToolContext, ToolRegistry, exit_plan_mode_spec, load_tool_schemas_spec};
 
 pub use self::steering::{
-    SteeringMessage, SteeringMode, SteeringReceiver, SteeringSender, steering_channel,
+    SteeringMessage, SteeringMode, SteeringOrigin, SteeringReceiver, SteeringSender,
+    steering_channel,
 };
 pub use crate::permissions::{PermissionRequest, SessionMode};
 pub use tokio_util::sync::CancellationToken;
@@ -170,6 +171,8 @@ pub enum AgentEvent {
         message: Message,
         /// Delivery mode used to inject the steering message.
         mode: SteeringMode,
+        /// Source of the injected steering message.
+        origin: SteeringOrigin,
     },
     /// Automatic conversation compaction attempt is starting.
     Compacting {

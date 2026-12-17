@@ -407,6 +407,7 @@ fn submit_while_busy_emits_queue_steering_and_ctrl_enter_emits_interrupt() {
     app.apply_agent_event(AgentEvent::SteeringInjected {
         message: Message::user("stop and switch"),
         mode: SteeringMode::Interrupt,
+        origin: ox_core::agent::SteeringOrigin::User,
     });
     assert_eq!(
         app.entries().last(),

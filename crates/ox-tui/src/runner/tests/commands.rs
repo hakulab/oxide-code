@@ -833,16 +833,21 @@ async fn apply_plugin_reload_outcome_handles_empty_success_partial_failure_and_b
     assert_eq!(idle_action, Some(AppAction::ReloadPlugins));
 
     app.submit_user_message("working".into(), Vec::new());
+    let entry_count = app.entries().len();
     app.set_input("/plugin reload".into());
     let action = app.handle_key(crossterm::event::KeyEvent::from(
         crossterm::event::KeyCode::Enter,
     ));
     assert_eq!(action, None);
+    assert_eq!(app.entries().len(), entry_count);
+    let notice = app
+        .notices()
+        .get("command.busy")
+        .expect("busy /plugin reload should emit a notice");
+    assert_eq!(notice.severity, crate::notices::NoticeSeverity::Warn);
     assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(
-            "Cannot reload plugins while the agent is busy.".into()
-        ))
+        notice.message,
+        "Cannot reload plugins while the agent is busy."
     );
 }
 

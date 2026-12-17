@@ -379,6 +379,7 @@ fn steering_injected_followed_by_error_keeps_messages_and_rewind_in_sync() {
     app.apply_agent_event(AgentEvent::SteeringInjected {
         message: Message::user("steered turn"),
         mode: SteeringMode::Queue,
+        origin: ox_core::agent::SteeringOrigin::User,
     });
     app.apply_agent_event(AgentEvent::Error("wire dropped".into()));
 
@@ -412,6 +413,7 @@ fn steering_injected_followed_by_done_does_not_duplicate_messages() {
     app.apply_agent_event(AgentEvent::SteeringInjected {
         message: Message::user("steered turn"),
         mode: SteeringMode::Queue,
+        origin: ox_core::agent::SteeringOrigin::User,
     });
     assert_eq!(app.messages().len(), 2);
 

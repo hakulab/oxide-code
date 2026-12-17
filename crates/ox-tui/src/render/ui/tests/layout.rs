@@ -903,6 +903,7 @@ fn render_pending_steering_strip_above_input() {
     app.apply_agent_event(AgentEvent::SteeringInjected {
         message: Message::user("injected"),
         mode: SteeringMode::Queue,
+        origin: ox_core::agent::SteeringOrigin::User,
     });
     assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
 
@@ -918,15 +919,20 @@ fn render_pending_steering_strip_above_input() {
 
     app.submit_user_message("turn 2".into(), Vec::new());
     app.set_active_steering(Some(tx.clone()));
+    tx.send("leftover on error", SteeringMode::Queue)
+        .expect("queue leftover on error");
     assert!(render_to_string(&app, 80, 14).contains("Queued:"));
     app.apply_agent_event(AgentEvent::Error("boom".into()));
     assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
 
     app.submit_user_message("turn 3".into(), Vec::new());
-    app.set_active_steering(Some(tx));
+    app.set_active_steering(Some(tx.clone()));
+    tx.send("leftover on interrupt", SteeringMode::Queue)
+        .expect("queue leftover on interrupt");
     assert!(render_to_string(&app, 80, 14).contains("Queued:"));
     assert!(app.handle_key(ctrl('c')).is_some());
     assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
+    drop(tx);
     drop(rx);
 }
 
