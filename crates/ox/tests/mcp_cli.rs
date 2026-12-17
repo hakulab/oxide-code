@@ -8,7 +8,7 @@ mod common;
 
 use std::io::Write as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ use tokio::io::AsyncReadExt as _;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
-use crate::common::{build_sibling_plugin, ox_bin};
+use crate::common::{build_sibling_plugin, isolated_ox_cmd, ox_bin};
 
 struct MockMcpResponder;
 
@@ -104,6 +104,7 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     let plugin_bin = ox_bin.with_file_name("ox-plugin-mcp");
 
     let dir = tempfile::tempdir().expect("tempdir");
+    let sandbox = tempfile::tempdir().expect("sandbox tempdir");
     let sock = dir.path().join("mcp.sock");
 
     let mut plugin = tokio::process::Command::new(&plugin_bin)
@@ -137,7 +138,7 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     assert!(sock.exists(), "ox-plugin-mcp did not create socket file");
 
     // `ox mcp list --socket <sock>`
-    let list_out = Command::new(ox_bin)
+    let list_out = isolated_ox_cmd(sandbox.path())
         .args(["mcp", "list", "--socket", sock.to_str().expect("utf8")])
         .output()
         .expect("run ox mcp list");
@@ -150,7 +151,7 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     assert!(list_stdout.contains("demo__echo\tEcho back the provided text"));
 
     // `OX_MCP_SOCK=<sock> ox mcp list --json`
-    let list_json_out = Command::new(ox_bin)
+    let list_json_out = isolated_ox_cmd(sandbox.path())
         .args(["mcp", "list", "--json"])
         .env("OX_MCP_SOCK", &sock)
         .output()
@@ -160,7 +161,7 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     assert_eq!(tools.as_array().map(Vec::len), Some(2));
 
     // `echo '{"text":"hello pipe"}' | OX_MCP_SOCK=<sock> ox mcp call demo__echo`
-    let mut call_child = Command::new(ox_bin)
+    let mut call_child = isolated_ox_cmd(sandbox.path())
         .args(["mcp", "call", "demo__echo"])
         .env("OX_MCP_SOCK", &sock)
         .stdin(Stdio::piped())
@@ -186,7 +187,7 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     );
 
     // Non-zero exit code on `is_error: true`
-    let fail_out = Command::new(ox_bin)
+    let fail_out = isolated_ox_cmd(sandbox.path())
         .args(["mcp", "call", "demo__fail", "{}"])
         .env("OX_MCP_SOCK", &sock)
         .output()

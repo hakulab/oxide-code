@@ -15,8 +15,8 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request};
 
 use crate::common::{
-    anthropic_text_sse, anthropic_tool_call_sse, ensure_tools_plugin_built, ox_bin, sse_response,
-    write_mock_config,
+    anthropic_text_sse, anthropic_tool_call_sse, ensure_tools_plugin_built, isolated_ox_cmd,
+    sse_response, write_mock_config,
 };
 
 #[tokio::test]
@@ -168,12 +168,12 @@ async fn run_session_lifecycle() {
     harness.run_ok("second turn", &["--continue", "--session-db", db_arg]);
     harness.run_ok("third turn", &["--fork", "--session-db", db_arg]);
 
-    let session_ids = CliHarness::list_session_ids(&db_path);
+    let session_ids = harness.list_session_ids(&db_path);
     assert_eq!(session_ids.len(), 2, "expected 2 sessions after fork");
 
-    CliHarness::sessions_ok(&db_path, &["delete", &session_ids[0]]);
+    harness.sessions_ok(&db_path, &["delete", &session_ids[0]]);
 
-    let remaining = CliHarness::list_session_ids(&db_path);
+    let remaining = harness.list_session_ids(&db_path);
     assert_eq!(remaining.len(), 1, "expected 1 remaining session");
 }
 
@@ -324,6 +324,7 @@ const TINY_PNG: &[u8] = &[
 struct CliHarness {
     server: MockServer,
     tmp: TempDir,
+    sandbox: TempDir,
     config: PathBuf,
 }
 
@@ -339,11 +340,13 @@ impl CliHarness {
     async fn with_extra_toml_fn(extra_toml: impl FnOnce(&Path) -> String) -> Self {
         let server = MockServer::start().await;
         let tmp = TempDir::new().expect("create temp dir");
+        let sandbox = TempDir::new().expect("create sandbox dir");
         let extra = extra_toml(tmp.path());
         let config = write_mock_config(tmp.path(), "anthropic", &server.uri(), &extra);
         Self {
             server,
             tmp,
+            sandbox,
             config,
         }
     }
@@ -357,7 +360,7 @@ impl CliHarness {
     }
 
     fn run_cmd(&self, prompt: &str) -> Command {
-        let mut cmd = Command::new(ox_bin());
+        let mut cmd = isolated_ox_cmd(self.sandbox.path());
         cmd.args(["run", "-p", prompt])
             .arg("--config")
             .arg(&self.config)
@@ -380,8 +383,8 @@ impl CliHarness {
         output
     }
 
-    fn sessions_ok(db_path: &Path, args: &[&str]) -> Output {
-        let output = Command::new(ox_bin())
+    fn sessions_ok(&self, db_path: &Path, args: &[&str]) -> Output {
+        let output = isolated_ox_cmd(self.sandbox.path())
             .arg("sessions")
             .args(args)
             .arg("--session-db")
@@ -396,8 +399,8 @@ impl CliHarness {
         output
     }
 
-    fn list_session_ids(db_path: &Path) -> Vec<String> {
-        let output = Self::sessions_ok(db_path, &["list"]);
+    fn list_session_ids(&self, db_path: &Path) -> Vec<String> {
+        let output = self.sessions_ok(db_path, &["list"]);
         String::from_utf8_lossy(&output.stdout)
             .lines()
             .filter_map(|line| line.split_whitespace().next())

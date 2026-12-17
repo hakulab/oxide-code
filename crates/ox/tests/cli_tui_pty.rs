@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 use tempfile::TempDir;
 
-use crate::common::{ox_bin, write_mock_config};
+use crate::common::{ISOLATED_ENV_REMOVALS, ox_bin, prepare_xdg_sandbox, write_mock_config};
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const PTY_COLS: u16 = 120;
@@ -28,11 +28,6 @@ const SHOW_CURSOR: &[u8] = b"\x1b[?25h";
 fn chat_tui_real_pty_smoke() {
     let tmp = TempDir::new().expect("create temp dir");
     let workdir = create_dir(tmp.path(), "workdir");
-    let home = create_dir(tmp.path(), "home");
-    let xdg_config = create_dir(tmp.path(), "xdg-config");
-    let xdg_data = create_dir(tmp.path(), "xdg-data");
-    let xdg_state = create_dir(tmp.path(), "xdg-state");
-    let xdg_cache = create_dir(tmp.path(), "xdg-cache");
     let config_path = write_mock_config(tmp.path(), "anthropic", "http://127.0.0.1:1", "");
 
     let mut cmd = CommandBuilder::new(ox_bin());
@@ -41,11 +36,12 @@ fn chat_tui_real_pty_smoke() {
     cmd.arg(&config_path);
     cmd.arg("-C");
     cmd.arg(&workdir);
-    cmd.env("HOME", &home);
-    cmd.env("XDG_CONFIG_HOME", &xdg_config);
-    cmd.env("XDG_DATA_HOME", &xdg_data);
-    cmd.env("XDG_STATE_HOME", &xdg_state);
-    cmd.env("XDG_CACHE_HOME", &xdg_cache);
+    for (key, path) in prepare_xdg_sandbox(tmp.path()) {
+        cmd.env(key, path);
+    }
+    for key in ISOLATED_ENV_REMOVALS {
+        cmd.env_remove(key);
+    }
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
 

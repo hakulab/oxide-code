@@ -19,7 +19,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request};
 
 use crate::common::{
-    anthropic_text_sse, anthropic_tool_call_sse, ox_bin, sse_response, write_mock_config,
+    anthropic_text_sse, anthropic_tool_call_sse, isolated_ox_cmd, sse_response, write_mock_config,
 };
 
 const PEER_TEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -51,8 +51,7 @@ impl Drop for ChildGuard {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_ox_processes_discover_and_exchange_peer_messages() {
     let dir = TempDir::new().expect("create temp dir");
-    let runtime_dir = dir.path().join("run");
-    std::fs::create_dir_all(&runtime_dir).expect("create runtime dir");
+    let sandbox = TempDir::new().expect("create sandbox dir");
 
     let receiver_server = MockServer::start().await;
     let sender_server = MockServer::start().await;
@@ -63,7 +62,7 @@ async fn two_ox_processes_discover_and_exchange_peer_messages() {
         mount_receiver_mock(&receiver_server).await;
 
     let receiver_child = ChildGuard(Some(
-        isolated_ox_cmd(dir.path(), &runtime_dir)
+        isolated_peer_cmd(dir.path(), sandbox.path())
             .args(["run", "-p", "start receiver", "--config"])
             .arg(&receiver_cfg)
             .args(["-C"])
@@ -84,7 +83,7 @@ async fn two_ox_processes_discover_and_exchange_peer_messages() {
     .await
     .expect("join ready wait");
 
-    let live_before = run_sessions_live_json(dir.path(), &runtime_dir).await;
+    let live_before = run_sessions_live_json(dir.path(), sandbox.path()).await;
     assert_eq!(
         live_before.len(),
         1,
@@ -104,7 +103,7 @@ async fn two_ox_processes_discover_and_exchange_peer_messages() {
 
     let sender_output = run_ox_process(
         dir.path(),
-        &runtime_dir,
+        sandbox.path(),
         &sender_cfg,
         "discover and message peer",
     )
@@ -154,7 +153,7 @@ async fn two_ox_processes_discover_and_exchange_peer_messages() {
     );
     assert_eq!(receiver_turns.load(Ordering::SeqCst), 2);
 
-    let live_after = run_sessions_live_json(dir.path(), &runtime_dir).await;
+    let live_after = run_sessions_live_json(dir.path(), sandbox.path()).await;
     assert!(
         live_after.is_empty(),
         "expected peer registry to be empty after both processes exit: {live_after:?}"
@@ -215,24 +214,17 @@ async fn mount_receiver_mock(
     (ready_rx, release_tx, turns)
 }
 
-fn isolated_ox_cmd(home_dir: &Path, runtime_dir: &Path) -> Command {
-    let mut cmd = Command::new(ox_bin());
-    cmd.current_dir(home_dir)
-        .env("HOME", home_dir)
-        .env("XDG_CONFIG_HOME", home_dir.join("config"))
-        .env("XDG_DATA_HOME", home_dir.join("data"))
-        .env("XDG_STATE_HOME", home_dir.join("state"))
-        .env("XDG_CACHE_HOME", home_dir.join("cache"))
-        .env("XDG_RUNTIME_DIR", runtime_dir)
-        .env("OX_LOG", "error");
+fn isolated_peer_cmd(workdir: &Path, sandbox_root: &Path) -> Command {
+    let mut cmd = isolated_ox_cmd(sandbox_root);
+    cmd.current_dir(workdir).env("OX_LOG", "error");
     cmd
 }
 
-async fn run_sessions_live_json(home_dir: &Path, runtime_dir: &Path) -> Vec<Value> {
-    let home = home_dir.to_path_buf();
-    let runtime = runtime_dir.to_path_buf();
+async fn run_sessions_live_json(workdir: &Path, sandbox_root: &Path) -> Vec<Value> {
+    let workdir = workdir.to_path_buf();
+    let sandbox_root = sandbox_root.to_path_buf();
     let output = tokio::task::spawn_blocking(move || {
-        isolated_ox_cmd(&home, &runtime)
+        isolated_peer_cmd(&workdir, &sandbox_root)
             .args(["sessions", "live", "--json"])
             .output()
             .expect("run ox sessions live --json")
@@ -298,21 +290,21 @@ async fn mount_sender_mock(server: &MockServer, target_peer_id: String) -> Arc<A
 }
 
 async fn run_ox_process(
-    home_dir: &Path,
-    runtime_dir: &Path,
+    workdir: &Path,
+    sandbox_root: &Path,
     config_path: &Path,
     prompt: &str,
 ) -> Output {
-    let home = home_dir.to_path_buf();
-    let runtime = runtime_dir.to_path_buf();
+    let workdir = workdir.to_path_buf();
+    let sandbox_root = sandbox_root.to_path_buf();
     let config = config_path.to_path_buf();
     let prompt = prompt.to_owned();
     tokio::task::spawn_blocking(move || {
-        isolated_ox_cmd(&home, &runtime)
+        isolated_peer_cmd(&workdir, &sandbox_root)
             .args(["run", "-p", &prompt, "--config"])
             .arg(&config)
             .args(["-C"])
-            .arg(&home)
+            .arg(&workdir)
             .arg("--no-session")
             .output()
             .expect("run ox process")

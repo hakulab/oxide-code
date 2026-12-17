@@ -6,20 +6,18 @@
 )]
 mod common;
 
-use std::process::Command;
-
 use indoc::indoc;
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn ox_cmd() -> Command {
-    Command::new(common::ox_bin())
-}
-
 #[test]
 fn help_lists_subcommands() {
-    let output = ox_cmd().arg("--help").output().expect("run ox --help");
+    let sandbox = TempDir::new().expect("create sandbox dir");
+    let output = common::isolated_ox_cmd(sandbox.path())
+        .arg("--help")
+        .output()
+        .expect("run ox --help");
 
     assert!(output.status.success(), "expected exit 0");
     let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
@@ -32,7 +30,8 @@ fn help_lists_subcommands() {
 
 #[test]
 fn invalid_cli_arguments_return_non_zero() {
-    let output = ox_cmd()
+    let sandbox = TempDir::new().expect("create sandbox dir");
+    let output = common::isolated_ox_cmd(sandbox.path())
         .arg("--unknown-flag-for-test")
         .output()
         .expect("run ox with unknown flag");
@@ -41,7 +40,7 @@ fn invalid_cli_arguments_return_non_zero() {
     let stderr = String::from_utf8(output.stderr).expect("utf8 stderr");
     assert!(stderr.contains("unexpected argument"));
 
-    let conflict = ox_cmd()
+    let conflict = common::isolated_ox_cmd(sandbox.path())
         .args(["run", "-p", "hi", "--continue", "--no-session"])
         .output()
         .expect("run ox with conflicting flags");
@@ -55,9 +54,10 @@ fn invalid_cli_arguments_return_non_zero() {
 #[test]
 fn sessions_delete_missing_exits_non_zero() {
     let dir = TempDir::new().expect("create temp dir");
+    let sandbox = TempDir::new().expect("create sandbox dir");
     let db_path = dir.path().join("sessions.db");
 
-    let missing = ox_cmd()
+    let missing = common::isolated_ox_cmd(sandbox.path())
         .args(["sessions", "delete", "session-missing", "--session-db"])
         .arg(&db_path)
         .output()
@@ -89,11 +89,13 @@ async fn complete_and_run_stream_from_mock_server() {
         .await;
 
     let config_dir = TempDir::new().expect("create temp config dir");
+    let sandbox = TempDir::new().expect("create sandbox dir");
     let config_file = common::write_mock_config(config_dir.path(), "openai", &server.uri(), "");
 
     let config_path = config_file.clone();
+    let sandbox_path = sandbox.path().to_path_buf();
     let complete_output = tokio::task::spawn_blocking(move || {
-        ox_cmd()
+        common::isolated_ox_cmd(&sandbox_path)
             .args(["complete", "--config"])
             .arg(&config_path)
             .args(["-p", "say hello"])
@@ -116,8 +118,9 @@ async fn complete_and_run_stream_from_mock_server() {
     let workdir = TempDir::new().expect("create temp workdir");
     let config_path = config_file;
     let workdir_path = workdir.path().to_path_buf();
+    let sandbox_path = sandbox.path().to_path_buf();
     let run_output = tokio::task::spawn_blocking(move || {
-        ox_cmd()
+        common::isolated_ox_cmd(&sandbox_path)
             .args(["run", "--no-session", "--config"])
             .arg(&config_path)
             .arg("-C")

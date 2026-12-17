@@ -1,13 +1,19 @@
 //! Opt-in live end-to-end CLI tests against a real LLM provider endpoint.
 
+#[expect(
+    dead_code,
+    reason = "shared helpers are used by sibling integration tests"
+)]
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use indoc::indoc;
 use tempfile::TempDir;
 
-const OX_BIN: &str = env!("CARGO_BIN_EXE_ox");
+use crate::common::isolated_ox_cmd;
 
 #[test]
 #[ignore = "requires live provider config (OX_LIVE_CONFIG)"]
@@ -91,7 +97,8 @@ fn load_live_cli_target() -> LiveCliTarget {
 }
 
 fn run_ox(target: &LiveCliTarget, workdir: &Path, extra_args: &[&str], prompt: &str) -> Output {
-    let mut cmd = Command::new(OX_BIN);
+    let sandbox = TempDir::new().expect("create sandbox dir");
+    let mut cmd = isolated_ox_cmd(sandbox.path());
     cmd.arg("run").arg("--config").arg(&target.config_path);
     if let Some(model) = &target.model {
         cmd.arg("--model").arg(model);
