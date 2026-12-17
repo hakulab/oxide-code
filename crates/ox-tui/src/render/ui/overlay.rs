@@ -1796,4 +1796,37 @@ mod tests {
         assert_eq!(visible, "文");
         assert_eq!(cursor_col, 2);
     }
+
+    #[test]
+    fn fit_status_row_styles_detail_separator_with_detail_style() {
+        let selected = Theme::default().overlay.selected;
+        let row = super::StatusRow {
+            indent: "> ",
+            icon: "!",
+            icon_style: Style::default(),
+            name: "plugins",
+            name_style: selected,
+            version: None,
+            detail: "1 plugin degraded",
+            detail_style: selected,
+        };
+
+        let line = super::fit_status_row(&row, 60, false);
+        let detail_span = line
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "  1 plugin degraded")
+            .expect("separator and detail should be rendered in one styled span");
+        assert_eq!(detail_span.style.fg, selected.fg);
+        assert_eq!(detail_span.style.bg, selected.bg);
+        assert_eq!(detail_span.style.add_modifier, selected.add_modifier);
+        assert!(
+            !line
+                .spans
+                .iter()
+                .any(|span| span.content.as_ref() == "  " && span.style != selected),
+            "separator between name and detail must not be an unstyled gap: {:?}",
+            line.spans
+        );
+    }
 }
