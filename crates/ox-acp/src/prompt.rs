@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use ox_core::agent::SteeringMessage;
 use ox_core::attachments::{decoded_base64_len, load_attachment_from_path};
 use ox_core::message::{AttachmentSource, ContentBlock};
 use serde::Deserialize;
@@ -27,6 +28,27 @@ impl PromptInput {
                 .map(|block| block.into_content_block(attachment_max_bytes))
                 .collect(),
         }
+    }
+
+    pub(crate) fn into_steering_message(
+        self,
+        attachment_max_bytes: usize,
+    ) -> Result<SteeringMessage, String> {
+        let blocks = self.into_content_blocks(attachment_max_bytes)?;
+        let mut text_parts = Vec::new();
+        let mut attachments = Vec::new();
+        for block in blocks {
+            match block {
+                ContentBlock::Text { text } => text_parts.push(text),
+                attachment @ ContentBlock::Attachment { .. } => attachments.push(attachment),
+                _ => {}
+            }
+        }
+        let message = SteeringMessage::new(text_parts.join("\n"), attachments);
+        if message.is_empty() {
+            return Err("steering prompt must not be empty".to_owned());
+        }
+        Ok(message)
     }
 }
 
@@ -474,6 +496,46 @@ mod tests {
                 err.contains(expected_err),
                 "invalid URI case `{name}`: expected `{expected_err}`, got `{err}`"
             );
+        }
+    }
+
+    #[test]
+    fn into_steering_message_joins_text_collects_attachments_and_rejects_empty() {
+        let plain: PromptInput = serde_json::from_value(json!("switch to plan B")).expect("valid");
+        let msg = plain.into_steering_message(1024).expect("steering message");
+        assert_eq!(msg.text, "switch to plan B");
+        assert_eq!(msg.attachments, Vec::new());
+
+        let mixed: PromptInput = serde_json::from_value(json!([
+            { "type": "text", "text": "line 1" },
+            { "type": "image", "data": "aGVsbG8=", "mimeType": "image/png" },
+            { "type": "text", "text": "line 2" },
+        ]))
+        .expect("valid");
+        let msg = mixed.into_steering_message(1024).expect("steering message");
+        assert_eq!(msg.text, "line 1\nline 2");
+        assert_eq!(msg.attachments.len(), 1);
+
+        let attachment_only: PromptInput = serde_json::from_value(json!([
+            { "type": "image", "data": "aGVsbG8=", "mimeType": "image/png" },
+        ]))
+        .expect("valid");
+        let msg = attachment_only
+            .into_steering_message(1024)
+            .expect("attachment-only steering message");
+        assert_eq!(msg.text, "");
+        assert_eq!(msg.attachments.len(), 1);
+
+        for empty_payload in [
+            json!("   "),
+            json!([]),
+            json!([{ "type": "text", "text": "  \n " }]),
+        ] {
+            let input: PromptInput = serde_json::from_value(empty_payload).expect("valid");
+            let err = input
+                .into_steering_message(1024)
+                .expect_err("empty steering prompt must fail");
+            assert!(err.contains("empty"), "unexpected error: {err}");
         }
     }
 }

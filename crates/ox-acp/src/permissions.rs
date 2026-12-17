@@ -22,6 +22,7 @@ pub(crate) struct PendingAcpPermission {
     pub(crate) summary: Option<String>,
     pub(crate) read_only: Option<bool>,
     pub(crate) cache_target: PermissionCacheTarget,
+    cache: Arc<SessionPermissionCache>,
     reply_tx: oneshot::Sender<PermissionDecision>,
 }
 
@@ -32,6 +33,14 @@ impl PendingAcpPermission {
             .with_tool_call_id(self.tool_call_id.as_deref())
             .with_summary(self.summary.as_deref())
             .with_read_only(self.read_only)
+    }
+
+    pub(crate) fn lookup_cached(&self) -> Option<PermissionDecision> {
+        self.cache.lookup(&self.as_permission_request())
+    }
+
+    pub(crate) fn record_session_decision(&self, decision: PermissionDecision) {
+        _ = self.cache.record(&self.as_permission_request(), decision);
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
@@ -48,12 +57,6 @@ impl PendingAcpPermission {
 pub(crate) struct AcpPermissionHandler {
     tx: mpsc::UnboundedSender<PendingAcpPermission>,
     cache: Arc<SessionPermissionCache>,
-}
-
-impl AcpPermissionHandler {
-    pub(crate) fn session_cache(&self) -> Arc<SessionPermissionCache> {
-        Arc::clone(&self.cache)
-    }
 }
 
 #[async_trait]
@@ -76,6 +79,7 @@ impl PermissionHandler for AcpPermissionHandler {
             summary: request.summary.map(str::to_owned),
             read_only: request.read_only,
             cache_target,
+            cache: Arc::clone(&self.cache),
             reply_tx,
         };
         if self.tx.send(pending).is_err() {

@@ -1,0 +1,222 @@
+//! Single-owner outbound NDJSON writer task and cloneable channel handle for `ox-acp`.
+
+use std::io;
+
+use anyhow::Result;
+use ox_core::agent::CancellationToken;
+use ox_jsonrpc::{
+    Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse, RpcError,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncWrite, AsyncWriteExt as _};
+use tokio::sync::mpsc;
+
+const OUTBOUND_CHANNEL_CAPACITY: usize = 256;
+
+/// Result of queuing a serialized JSON-RPC frame onto the outbound stdio writer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteStatus {
+    Written,
+    Closed,
+}
+
+/// Cloneable handle for queuing newline-delimited JSON-RPC frames to the writer task.
+#[derive(Clone)]
+pub(crate) struct OutboundWriter {
+    tx: mpsc::Sender<String>,
+    output_closed: CancellationToken,
+}
+
+impl OutboundWriter {
+    /// Creates a paired [`OutboundWriter`], frame receiver, and output-closed token.
+    pub(crate) fn channel() -> (Self, mpsc::Receiver<String>, CancellationToken) {
+        let (tx, rx) = mpsc::channel(OUTBOUND_CHANNEL_CAPACITY);
+        let output_closed = CancellationToken::new();
+        let writer = Self {
+            tx,
+            output_closed: output_closed.clone(),
+        };
+        (writer, rx, output_closed)
+    }
+
+    /// Returns `true` when the writer loop has exited or encountered a closed pipe.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.output_closed.is_cancelled() || self.tx.is_closed()
+    }
+
+    /// Returns a clone of the token cancelled when the outbound stream closes.
+    pub(crate) fn closed_token(&self) -> CancellationToken {
+        self.output_closed.clone()
+    }
+
+    /// Serializes `payload` on the caller task and enqueues the JSON line for writing.
+    pub(crate) async fn send_wire<T: Serialize + ?Sized>(
+        &self,
+        payload: &T,
+    ) -> Result<WriteStatus> {
+        if self.is_closed() {
+            return Ok(WriteStatus::Closed);
+        }
+        let line = serde_json::to_string(payload)?;
+        tokio::select! {
+            biased;
+            () = self.output_closed.cancelled() => Ok(WriteStatus::Closed),
+            res = self.tx.send(line) => Ok(if res.is_ok() {
+                WriteStatus::Written
+            } else {
+                WriteStatus::Closed
+            }),
+        }
+    }
+
+    /// Sends a JSON-RPC success response for `id`.
+    pub(crate) async fn send_result(&self, id: Value, result: Value) -> Result<WriteStatus> {
+        let response = RpcResponse::ok(id, result);
+        self.send_wire(&response).await
+    }
+
+    /// Sends a JSON-RPC error response when `id` is present, and ignores notifications.
+    pub(crate) async fn send_error(
+        &self,
+        id: Option<Value>,
+        error: RpcError,
+    ) -> Result<WriteStatus> {
+        let Some(id) = id else {
+            return Ok(if self.is_closed() {
+                WriteStatus::Closed
+            } else {
+                WriteStatus::Written
+            });
+        };
+        let response = RpcResponse::err(id, error);
+        self.send_wire(&response).await
+    }
+
+    /// Sends a `session/update` notification for `session_id`.
+    pub(crate) async fn send_session_update(
+        &self,
+        session_id: &str,
+        update: Value,
+    ) -> Result<WriteStatus> {
+        let notification = RpcNotification::new(
+            "session/update",
+            json!({
+                "sessionId": session_id,
+                "update": update,
+            }),
+        );
+        self.send_wire(&notification).await
+    }
+
+    /// Sends a server-to-client JSON-RPC request.
+    pub(crate) async fn send_request(&self, request: &RpcRequest) -> Result<WriteStatus> {
+        self.send_wire(request).await
+    }
+}
+
+/// Drains serialized JSON lines from `rx` into `writer`, flushing after every frame.
+///
+/// Treats [`io::ErrorKind::BrokenPipe`] and [`io::ErrorKind::ConnectionReset`] as a clean shutdown,
+/// cancelling `output_closed` and dropping `rx` so callers stop promptly.
+pub(crate) async fn run_writer_loop<W: AsyncWrite + Unpin>(
+    mut writer: W,
+    mut rx: mpsc::Receiver<String>,
+    output_closed: CancellationToken,
+) -> Result<()> {
+    while let Some(mut line) = rx.recv().await {
+        line.push('\n');
+        if let Err(err) = write_and_flush(&mut writer, line.as_bytes()).await {
+            output_closed.cancel();
+            drop(rx);
+            if matches!(
+                err.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+            ) {
+                return Ok(());
+            }
+            return Err(err.into());
+        }
+    }
+    Ok(())
+}
+
+async fn write_and_flush<W: AsyncWrite + Unpin>(writer: &mut W, bytes: &[u8]) -> io::Result<()> {
+    writer.write_all(bytes).await?;
+    writer.flush().await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use serde_json::{Value, json};
+    use tokio::io::AsyncWrite;
+
+    use super::{OutboundWriter, WriteStatus, run_writer_loop};
+
+    struct BrokenPipeWriter;
+
+    impl AsyncWrite for BrokenPipeWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed")))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn writer_loop_drains_queued_frames_on_drop() {
+        let (outbound, rx, closed) = OutboundWriter::channel();
+        let mut buf = Vec::new();
+
+        let status = outbound
+            .send_result(json!(1), json!({ "ok": true }))
+            .await
+            .expect("send result");
+        assert_eq!(status, WriteStatus::Written);
+        drop(outbound);
+
+        run_writer_loop(&mut buf, rx, closed)
+            .await
+            .expect("writer exits cleanly");
+        let lines: Vec<Value> = String::from_utf8(buf)
+            .expect("utf-8")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("json"))
+            .collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["id"], json!(1));
+        assert_eq!(lines[0]["result"], json!({ "ok": true }));
+    }
+
+    #[tokio::test]
+    async fn writer_loop_marks_output_closed_on_broken_pipe() {
+        let (outbound, rx, closed) = OutboundWriter::channel();
+        let writer_task = tokio::spawn(run_writer_loop(BrokenPipeWriter, rx, closed.clone()));
+
+        _ = outbound.send_result(json!(1), json!({})).await;
+        writer_task.await.expect("join").expect("clean broken pipe");
+
+        assert!(outbound.is_closed());
+        assert_eq!(
+            outbound
+                .send_result(json!(2), json!({}))
+                .await
+                .expect("closed status"),
+            WriteStatus::Closed
+        );
+    }
+}

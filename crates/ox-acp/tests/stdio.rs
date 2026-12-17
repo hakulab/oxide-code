@@ -738,7 +738,7 @@ async fn session_cancel_split_across_stream_events_preserves_partial_bytes() -> 
 }
 
 #[tokio::test]
-async fn in_flight_prompt_rejects_invalid_version_other_session_cancel_and_concurrent_requests()
+async fn in_flight_prompt_rejects_invalid_version_while_allowing_other_session_requests()
 -> Result<()> {
     let dir = TempDir::new()?;
     let mut harness =
@@ -762,14 +762,14 @@ async fn in_flight_prompt_rejects_invalid_version_other_session_cancel_and_concu
     assert_eq!(version_err["error"]["code"], INVALID_REQUEST);
 
     harness.send_cancel(5, &other_session_id).await?;
-    let wrong_session_err = harness.read().await?;
-    assert_eq!(wrong_session_err["id"], 5);
-    assert_eq!(wrong_session_err["error"]["code"], INVALID_REQUEST);
+    let other_cancel_ok = harness.read().await?;
+    assert_eq!(other_cancel_ok["id"], 5);
+    assert_eq!(other_cancel_ok["result"], json!({}));
 
     harness.send_rpc(6, "session/new", Some(json!({}))).await?;
-    let concurrent_err = harness.read().await?;
-    assert_eq!(concurrent_err["id"], 6);
-    assert_eq!(concurrent_err["error"]["code"], INVALID_REQUEST);
+    let new_session_ok = harness.read().await?;
+    assert_eq!(new_session_ok["id"], 6);
+    assert!(new_session_ok["result"]["sessionId"].as_str().is_some());
 
     harness.send_cancel(7, &session_id).await?;
     let cancel_resp = harness.read().await?;
@@ -3416,9 +3416,14 @@ async fn session_close_in_flight_cancels_prompt_fires_session_end_once_and_keeps
     harness
         .send_rpc(4, "session/close", Some(json!({ "sessionId": session_2 })))
         .await?;
-    let other_err = harness.read().await?;
-    assert_eq!(other_err["id"], 4);
-    assert_eq!(other_err["error"]["code"], INVALID_REQUEST);
+    let close_2 = harness.read().await?;
+    assert_eq!(close_2["id"], 4);
+    assert_eq!(close_2["result"], json!({}));
+    assert_eq!(
+        std::fs::read_to_string(&marker)?,
+        "ended\n",
+        "closing idle session_2 while session_1 is busy must fire SessionEnd once"
+    );
 
     harness
         .send_rpc(5, "session/close", Some(json!({ "sessionId": session_1 })))
@@ -3433,8 +3438,8 @@ async fn session_close_in_flight_cancels_prompt_fires_session_end_once_and_keeps
 
     assert_eq!(
         std::fs::read_to_string(&marker)?,
-        "ended\n",
-        "in-flight session/close must fire SessionEnd exactly once"
+        "ended\nended\n",
+        "in-flight session/close must fire SessionEnd exactly once for session_1"
     );
 
     harness
@@ -3444,19 +3449,547 @@ async fn session_close_in_flight_cancels_prompt_fires_session_end_once_and_keeps
     assert_eq!(evicted["id"], 6);
     assert_eq!(evicted["error"]["code"], INVALID_PARAMS);
 
-    harness
-        .send_rpc(7, "session/close", Some(json!({ "sessionId": session_2 })))
-        .await?;
-    let close_2 = harness.read().await?;
-    assert_eq!(close_2["id"], 7);
-    assert_eq!(close_2["result"], json!({}));
-
     harness.send_rpc(8, "shutdown", None).await?;
     let shutdown = harness.read().await?;
     assert_eq!(shutdown["id"], 8);
     assert_eq!(shutdown["result"], json!({}));
 
     harness.finish().await
+}
+
+#[tokio::test]
+async fn concurrent_sessions_run_in_parallel_with_independent_permissions_and_non_blocking_close()
+-> Result<()> {
+    let dir = TempDir::new()?;
+    let default_cwd = dir.path().to_path_buf();
+    let per_session_wires: Arc<Mutex<Vec<Arc<dyn Wire>>>> = Arc::new(Mutex::new(vec![
+        Arc::new(ScriptedWire::from_turns([
+            tool_call_turn("c-a", "write_stub", json!({})),
+            text_turn("done A"),
+        ])),
+        Arc::new(ScriptedWire::from_turns([
+            tool_call_turn("c-b", "write_stub", json!({})),
+            text_turn("done B"),
+        ])),
+        Arc::new(BlockingWire),
+    ]));
+    let wires_for_factory = Arc::clone(&per_session_wires);
+
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let wire = wires_for_factory.lock().expect("lock wires").remove(0);
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(StubWriteTool));
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| default_cwd.clone()))
+            .wire(wire)
+            .tools(tools)
+            .session_mode(SessionMode::Manual)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        Ok(AcpSession::new(agent))
+    });
+
+    let session_a = harness.new_session(1).await?;
+    let session_b = harness.new_session(2).await?;
+    let session_c = harness.new_session(3).await?;
+
+    harness.send_prompt(10, &session_a, json!("run A")).await?;
+    harness.send_prompt(11, &session_b, json!("run B")).await?;
+
+    let mut perm_a: Option<String> = None;
+    let mut perm_b: Option<String> = None;
+    while perm_a.is_none() || perm_b.is_none() {
+        let frame = harness.read().await?;
+        if frame.get("method") == Some(&json!("session/request_permission")) {
+            let req_id = frame["id"].as_str().expect("perm id").to_owned();
+            let sid = frame["params"]["sessionId"]
+                .as_str()
+                .expect("sessionId")
+                .to_owned();
+            if sid == session_a {
+                perm_a = Some(req_id);
+            } else if sid == session_b {
+                perm_b = Some(req_id);
+            }
+        }
+    }
+    let perm_a = perm_a.expect("perm_a");
+    let perm_b = perm_b.expect("perm_b");
+    assert_ne!(perm_a, perm_b);
+
+    harness
+        .send_rpc(12, "session/close", Some(json!({ "sessionId": session_c })))
+        .await?;
+
+    harness
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": perm_b,
+            "result": { "outcome": { "outcome": "selected", "optionId": "allow_once" } },
+        }))
+        .await?;
+    harness
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": perm_a,
+            "result": { "outcome": { "outcome": "selected", "optionId": "allow_once" } },
+        }))
+        .await?;
+
+    let mut responses: BTreeMap<i64, Value> = BTreeMap::new();
+    while responses.len() < 3 {
+        let frame = harness.read().await?;
+        if let Some(id) = frame.get("id").and_then(Value::as_i64)
+            && matches!(id, 10..=12)
+        {
+            responses.insert(id, frame);
+        }
+    }
+    assert_eq!(responses[&10]["result"]["stopReason"], "end_turn");
+    assert_eq!(responses[&11]["result"]["stopReason"], "end_turn");
+    assert_eq!(responses[&12]["result"], json!({}));
+
+    harness.send_rpc(13, "shutdown", None).await?;
+    let shutdown = harness.read().await?;
+    assert_eq!(shutdown["id"], 13);
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn per_session_prompt_queue_runs_fifo_after_mid_turn_compaction() -> Result<()> {
+    let dir = TempDir::new()?;
+    std::fs::write(dir.path().join("note.txt"), "data\n")?;
+    let default_cwd = dir.path().to_path_buf();
+    let manifest: PluginManifest = serde_json::from_value(json!({
+        "name": "compactor",
+        "version": "0.1.0",
+        "compaction": true,
+    }))?;
+    let compactor = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("compaction/compact", |_| {
+                ScriptedReply::Result(json!({ "summary": "compacted summary of turn 1" }))
+            })
+            .connect()
+            .await
+            .expect("connect compactor plugin"),
+    );
+    let plugins = Arc::new(PluginManager::from_clients(vec![compactor]));
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("history reply"),
+        events_turn([
+            ResponseEvent::Usage(Usage {
+                input_tokens: 900,
+                output_tokens: 100,
+                ..Usage::default()
+            }),
+            ResponseEvent::ToolCall {
+                id: "c1".to_owned(),
+                name: "read".to_owned(),
+                arguments: json!({ "path": "note.txt" }),
+                thought_signature: None,
+            },
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]),
+        events_turn([
+            ResponseEvent::Usage(Usage {
+                input_tokens: 950,
+                output_tokens: 50,
+                ..Usage::default()
+            }),
+            ResponseEvent::TextDelta("compacted turn done".to_owned()),
+            ResponseEvent::Done(StopReason::EndTurn),
+        ]),
+        text_turn("queued prompt reply"),
+    ]));
+    let wire_for_factory = Arc::clone(&wire) as Arc<dyn Wire>;
+
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let mut config = AgentConfig::new(TEST_MODEL);
+        config.context_window = Some(1_000);
+        config.compaction = CompactionConfig {
+            enabled: true,
+            auto_compact_pct: 80,
+            reserve_tokens: 100,
+            keep_recent_tokens: 0,
+            ..CompactionConfig::default()
+        };
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(StubReadTool));
+        let agent = Agent::new(
+            Arc::clone(&wire_for_factory),
+            Arc::new(tools),
+            ToolContext::new(req.cwd.unwrap_or_else(|| default_cwd.clone())),
+            config,
+        )
+        .with_plugins(Arc::clone(&plugins));
+        Ok(AcpSession::new(agent))
+    });
+
+    let session_id = harness.new_session(1).await?;
+    harness
+        .send_prompt(2, &session_id, json!("setup history"))
+        .await?;
+    while harness.read().await?.get("id") != Some(&json!(2)) {}
+
+    harness
+        .send_prompt(3, &session_id, json!("trigger compact"))
+        .await?;
+    harness
+        .send_prompt(4, &session_id, json!("queued follow-up"))
+        .await?;
+
+    let mut completion_order = Vec::new();
+    while completion_order.len() < 2 {
+        let frame = harness.read().await?;
+        if let Some(id) = frame.get("id").and_then(Value::as_i64)
+            && matches!(id, 3..=4)
+        {
+            assert_eq!(frame["result"]["stopReason"], "end_turn");
+            completion_order.push(id);
+        }
+    }
+    assert_eq!(completion_order, vec![3, 4]);
+
+    let recorded = wire.recorded_requests();
+    assert_eq!(recorded.len(), 4);
+    let queued_req_text = collect_message_text(&recorded[3].messages);
+    assert!(queued_req_text.contains("compacted summary of turn 1"));
+    assert!(queued_req_text.contains("queued follow-up"));
+
+    harness.send_rpc(5, "shutdown", None).await?;
+    assert_eq!(harness.read().await?["id"], 5);
+    harness.finish().await
+}
+
+fn collect_message_text(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn session_cancel_clears_queue_while_cancel_request_targets_single_prompt() -> Result<()> {
+    let dir = TempDir::new()?;
+    let default_cwd = dir.path().to_path_buf();
+    let (_gate_tx, gate_rx) = tokio::sync::mpsc::channel(4);
+    let wire = Arc::new(TwoPhaseWire {
+        first_reply: Mutex::new(None),
+        second_rx: Mutex::new(Some(gate_rx)),
+        third_reply: Mutex::new(Some("third completed".to_owned())),
+    });
+    let mut harness = TestHarness::spawn_with_wire(wire, default_cwd);
+
+    let session_id = harness.new_session(1).await?;
+
+    harness
+        .send_prompt(10, &session_id, json!("active prompt"))
+        .await?;
+    harness
+        .send_prompt(11, &session_id, json!("queued to cancel"))
+        .await?;
+    harness
+        .send_prompt(12, &session_id, json!("queued to keep"))
+        .await?;
+
+    harness
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "method": "$/cancel_request",
+            "params": { "requestId": 11 },
+        }))
+        .await?;
+    let cancelled_queued = harness.read().await?;
+    assert_eq!(cancelled_queued["id"], 11);
+    assert_eq!(cancelled_queued["result"]["stopReason"], "cancelled");
+
+    harness
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "method": "$/cancel_request",
+            "params": { "requestId": 10 },
+        }))
+        .await?;
+
+    let mut results: BTreeMap<i64, Value> = BTreeMap::new();
+    while results.len() < 2 {
+        let frame = harness.read().await?;
+        if let Some(id) = frame.get("id").and_then(Value::as_i64)
+            && matches!(id, 10 | 12)
+        {
+            results.insert(id, frame);
+        }
+    }
+    assert_eq!(results[&10]["result"]["stopReason"], "cancelled");
+    assert_eq!(results[&12]["result"]["stopReason"], "end_turn");
+
+    harness.send_rpc(20, "shutdown", None).await?;
+    let shutdown = harness.read().await?;
+    assert_eq!(shutdown["id"], 20);
+    harness.finish().await?;
+
+    let dir2 = TempDir::new()?;
+    let mut harness2 =
+        TestHarness::spawn_with_wire(Arc::new(BlockingWire), dir2.path().to_path_buf());
+    let s2 = harness2.new_session(1).await?;
+    harness2.send_prompt(21, &s2, json!("active")).await?;
+    harness2.send_prompt(22, &s2, json!("queued 1")).await?;
+    harness2.send_prompt(23, &s2, json!("queued 2")).await?;
+
+    harness2.send_cancel(24, &s2).await?;
+
+    let mut cancel_all: BTreeMap<i64, Value> = BTreeMap::new();
+    while cancel_all.len() < 4 {
+        let frame = harness2.read().await?;
+        if let Some(id) = frame.get("id").and_then(Value::as_i64)
+            && matches!(id, 21..=24)
+        {
+            cancel_all.insert(id, frame);
+        }
+    }
+    assert_eq!(cancel_all[&24]["result"], json!({}));
+    assert_eq!(cancel_all[&21]["result"]["stopReason"], "cancelled");
+    assert_eq!(cancel_all[&22]["result"]["stopReason"], "cancelled");
+    assert_eq!(cancel_all[&23]["result"]["stopReason"], "cancelled");
+
+    harness2.send_rpc(25, "shutdown", None).await?;
+    let shutdown2 = harness2.read().await?;
+    assert_eq!(shutdown2["id"], 25);
+    harness2.finish().await
+}
+
+#[tokio::test]
+async fn session_steering_advertises_capability_and_validates_errors() -> Result<()> {
+    let dir = TempDir::new()?;
+    let mut harness =
+        TestHarness::spawn_with_wire(Arc::new(BlockingWire), dir.path().to_path_buf());
+
+    harness.send_rpc(1, "initialize", None).await?;
+    let init = harness.read().await?;
+    assert_eq!(
+        init["result"]["agentCapabilities"]["_meta"]["steering"],
+        true
+    );
+
+    let session_id = harness.new_session(2).await?;
+
+    harness
+        .send_rpc(
+            3,
+            "_session/steering",
+            Some(json!({ "sessionId": session_id, "prompt": "too early" })),
+        )
+        .await?;
+    let idle_err = harness.read().await?;
+    assert_eq!(idle_err["id"], 3);
+    assert_eq!(idle_err["error"]["code"], INVALID_REQUEST);
+
+    harness
+        .send_rpc(
+            4,
+            "_session/steering",
+            Some(json!({ "sessionId": "missing", "prompt": "nope" })),
+        )
+        .await?;
+    let unknown_err = harness.read().await?;
+    assert_eq!(unknown_err["id"], 4);
+    assert_eq!(unknown_err["error"]["code"], INVALID_REQUEST);
+
+    harness
+        .send_rpc(
+            5,
+            "_session/steering",
+            Some(json!({
+                "sessionId": session_id,
+                "prompt": "bad mode",
+                "mode": "sideways"
+            })),
+        )
+        .await?;
+    let bad_mode = harness.read().await?;
+    assert_eq!(bad_mode["id"], 5);
+    assert_eq!(bad_mode["error"]["code"], INVALID_PARAMS);
+
+    harness
+        .send_rpc(
+            6,
+            "_session/steering",
+            Some(json!({ "sessionId": session_id, "prompt": "   " })),
+        )
+        .await?;
+    let empty_err = harness.read().await?;
+    assert_eq!(empty_err["id"], 6);
+    assert_eq!(empty_err["error"]["code"], INVALID_PARAMS);
+
+    harness.send_rpc(7, "shutdown", None).await?;
+    assert_eq!(harness.read().await?["id"], 7);
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn session_steering_supports_queue_and_interrupt_modes() -> Result<()> {
+    let dir = TempDir::new()?;
+    let default_cwd = dir.path().to_path_buf();
+
+    let (tool_started_tx, tool_started_rx) = tokio::sync::oneshot::channel();
+    let (tool_release_tx, tool_release_rx) = tokio::sync::oneshot::channel();
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call-steer-1", "gate_tool", json!({})),
+        text_turn("steered queue reply"),
+        tool_call_turn("call-steer-2", "block_forever", json!({})),
+        text_turn("steered interrupt reply"),
+    ]));
+    let wire_for_factory = Arc::clone(&wire) as Arc<dyn Wire>;
+    let tool_started = Arc::new(Mutex::new(Some(tool_started_tx)));
+    let tool_release = Arc::new(Mutex::new(Some(tool_release_rx)));
+    let (block_started_tx, block_started_rx) = tokio::sync::oneshot::channel();
+    let (block_dropped_tx, block_dropped_rx) = tokio::sync::oneshot::channel();
+    let block_started = Arc::new(Mutex::new(Some(block_started_tx)));
+    let block_dropped = Arc::new(Mutex::new(Some(block_dropped_tx)));
+
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(GatedTool {
+            started: Arc::clone(&tool_started),
+            release: Arc::clone(&tool_release),
+        }));
+        tools.register(Arc::new(BlockingTool {
+            started: Mutex::new(block_started.lock().expect("lock").take()),
+            dropped: Mutex::new(block_dropped.lock().expect("lock").take()),
+        }));
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| default_cwd.clone()))
+            .wire(Arc::clone(&wire_for_factory))
+            .tools(tools)
+            .session_mode(SessionMode::Yolo)
+            .build();
+        Ok(AcpSession::new(agent))
+    });
+
+    let session_id = harness.new_session(1).await?;
+
+    harness
+        .send_prompt(10, &session_id, json!("start queue steer"))
+        .await?;
+    tool_started_rx.await.expect("gate tool started");
+    harness
+        .send_rpc(
+            11,
+            "_session/steering",
+            Some(json!({
+                "sessionId": session_id,
+                "prompt": "follow up after tool",
+                "mode": "queue",
+            })),
+        )
+        .await?;
+    while harness.read().await?.get("id") != Some(&json!(11)) {}
+    _ = tool_release_tx.send(());
+    expect_steered_turn(&mut harness, 10, None, "queue", "follow up after tool").await?;
+
+    harness
+        .send_prompt(20, &session_id, json!("start interrupt steer"))
+        .await?;
+    block_started_rx.await.expect("blocking tool started");
+    harness
+        .send_rpc(
+            21,
+            "_session/steering",
+            Some(json!({
+                "sessionId": session_id,
+                "prompt": "stop tool and pivot",
+                "mode": "interrupt",
+            })),
+        )
+        .await?;
+    block_dropped_rx
+        .await
+        .expect("interrupt steering must cancel active tool");
+    expect_steered_turn(
+        &mut harness,
+        20,
+        Some(21),
+        "interrupt",
+        "stop tool and pivot",
+    )
+    .await?;
+
+    harness.send_rpc(30, "shutdown", None).await?;
+    assert_eq!(harness.read().await?["id"], 30);
+    harness.finish().await
+}
+
+async fn expect_steered_turn(
+    harness: &mut TestHarness,
+    prompt_id: i64,
+    steer_id: Option<i64>,
+    expected_mode: &str,
+    expected_text: &str,
+) -> Result<()> {
+    let mut saw_steer_ack = steer_id.is_none();
+    let mut saw_update = false;
+    loop {
+        let frame = harness.read().await?;
+        if let Some(sid) = steer_id
+            && frame.get("id") == Some(&json!(sid))
+        {
+            assert_eq!(frame["result"], json!({}));
+            saw_steer_ack = true;
+        } else if let Some(update) = frame.pointer("/params/update")
+            && update["sessionUpdate"] == "steering_injected"
+        {
+            assert_eq!(update["mode"], expected_mode);
+            assert_eq!(
+                update["content"],
+                json!([{ "type": "text", "text": expected_text }])
+            );
+            saw_update = true;
+        } else if frame.get("id") == Some(&json!(prompt_id)) {
+            assert_eq!(frame["result"]["stopReason"], "end_turn");
+            break;
+        }
+    }
+    assert!(saw_steer_ack);
+    assert!(saw_update);
+    Ok(())
+}
+
+struct GatedTool {
+    started: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    release: Arc<Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>,
+}
+
+#[async_trait]
+impl ox_core::tools::Tool for GatedTool {
+    fn spec(&self) -> ox_core::message::ToolSpec {
+        ox_core::message::ToolSpec {
+            name: "gate_tool".into(),
+            description: "Waits until released by test.".into(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: true,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        _args: Value,
+    ) -> std::result::Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
+        if let Some(tx) = self.started.lock().expect("lock started").take() {
+            _ = tx.send(());
+        }
+        let rx = self.release.lock().expect("lock release").take();
+        if let Some(rx) = rx {
+            _ = rx.await;
+        }
+        Ok(ox_core::tools::ToolOutput::ok("released"))
+    }
 }
 
 fn session_end_marker_hooks(marker: &std::path::Path) -> HookRunner {
