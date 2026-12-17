@@ -179,6 +179,7 @@ impl SkillRegistry {
     /// 2. `<cwd>/.ox/skills`
     /// 3. `$XDG_CONFIG_HOME/ox/skills`
     /// 4. `~/.config/ox/skills`
+    /// 5. `~/.agents/skills`
     pub fn default_roots(cwd: &Path) -> Vec<PathBuf> {
         let xdg = std::env::var_os("XDG_CONFIG_HOME");
         let home = std::env::var_os("HOME");
@@ -479,6 +480,13 @@ fn default_roots_from_env(
         let fallback = home_config_dir.join("ox").join("skills");
         if !roots.contains(&fallback) {
             roots.push(fallback);
+        }
+    }
+
+    if let Some(home_dir) = home.filter(|value| !value.is_empty()).map(Path::new) {
+        let agents_skills = home_dir.join(".agents").join("skills");
+        if !roots.contains(&agents_skills) {
+            roots.push(agents_skills);
         }
     }
 

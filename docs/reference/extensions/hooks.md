@@ -20,13 +20,13 @@ timeout_ms = 5000
 on_error = "block"
 ```
 
-| Field        | Type       | Default   | Description                                                              |
-| ------------ | ---------- | --------- | ------------------------------------------------------------------------ |
-| `event`      | `string`   | Required  | Lifecycle event name (see [Lifecycle Events])                            |
-| `command`    | `string[]` | Required  | Executable path and arguments invoked when the hook fires                |
-| `matchers`   | `string[]` | `[]`      | Optional tool name filters using exact names or `globset` globs          |
-| `on_error`   | `string`   | `"allow"` | Error policy (`"allow"` or `"block"`) honored on blocking-capable events |
-| `timeout_ms` | `integer`  | `30000`   | Maximum execution time in milliseconds before the process is killed      |
+| Field        | Type                  | Default   | Description                                                                                                     |
+| ------------ | --------------------- | --------- | --------------------------------------------------------------------------------------------------------------- |
+| `event`      | `string`              | Required  | Lifecycle event name (see [Lifecycle Events])                                                                   |
+| `command`    | `string` / `string[]` | Required  | Executable path (string) or argv array invoked when the hook fires                                              |
+| `matchers`   | `string[]`            | `[]`      | Optional filters using exact names or `globset` globs (`tool_name` on tool events, `wait_kind` on `PromptWait`) |
+| `on_error`   | `string`              | `"allow"` | Error policy (`"allow"` or `"block"`) honored on blocking-capable events                                        |
+| `timeout_ms` | `integer`             | `30000`   | Maximum execution time in milliseconds before the process is killed                                             |
 
 ## Lifecycle Events
 
@@ -143,7 +143,15 @@ Optional and event-specific fields are omitted when absent:
 
 ## Matcher Globs
 
-When `matchers` is omitted, empty, or contains `"*"`, the hook matches every invocation of its event. Otherwise, the hook matches when any entry in `matchers` matches the tool name using `globset` glob syntax (`*`, `**`, `?`, `{a,b}`).
+When `matchers` is omitted, empty, or contains `"*"`, the hook matches every invocation of its event. Otherwise, the hook matches when any entry in `matchers` matches the event target using `globset` glob syntax (`*`, `**`, `?`, `{a,b}`): `tool_name` on tool events, or `wait_kind` (`"idle_prompt"` or `"permission_confirm"`) on `PromptWait`.
+
+```toml
+[[hooks]]
+event = "PromptWait"
+matchers = ["permission_confirm"]
+# Single-string command runs the executable with no extra arguments.
+command = "/usr/local/bin/notify-permission.sh"
+```
 
 ## Diagnostic Logging
 

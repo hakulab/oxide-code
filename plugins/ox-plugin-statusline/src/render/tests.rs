@@ -296,3 +296,24 @@ fn ansi_command_segment_preserves_embedded_colors_unless_overridden() {
         .expect("overridden command span");
     assert_eq!(combined.style.fg, Some(rgb(0xff, 0xff, 0xff)));
 }
+
+#[test]
+fn default_right_segments_render_status_before_expanded_when_busy() {
+    let cfg = StatusLineConfig::default().with_style(StatusLineStyle::Plain);
+    let mut input = sample_input();
+    input.width = 60;
+    input.status = "tool:bash".to_owned();
+
+    let busy = strip_ansi(&render_statusline_line(&cfg, &input, &BTreeMap::new()));
+    assert!(
+        busy.ends_with("bash · expanded "),
+        "expected default right segments to render status before expanded: {busy:?}"
+    );
+
+    input.status = "idle".to_owned();
+    let idle = strip_ansi(&render_statusline_line(&cfg, &input, &BTreeMap::new()));
+    assert!(
+        !idle.contains("bash") && idle.ends_with(" expanded "),
+        "expected idle status to stay hidden while keeping expanded: {idle:?}"
+    );
+}
