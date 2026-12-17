@@ -13,6 +13,7 @@ use serde_json::error::Category;
 use tokio::process::Command;
 
 use super::ConfigError;
+use crate::catalog::ModelPricing;
 use crate::client::ReasoningEffort;
 
 const DEFAULT_AUTH_COMMAND_TIMEOUT_MS: u64 = 30_000;
@@ -367,16 +368,22 @@ impl fmt::Debug for ProviderConfig {
 }
 
 /// Model entry binding a provider name to a wire model identifier.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelConfig {
     /// Key into [`super::Config::providers`].
     pub provider: String,
     /// Wire-level model identifier.
     pub model: String,
+    /// Optional catalog model identifier to inherit metadata from.
+    pub extends: Option<String>,
+    /// Optional input context window override in tokens.
+    pub context_window: Option<u32>,
     /// Optional default output token cap.
     pub max_output_tokens: Option<u32>,
     /// Optional default reasoning effort level.
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// Optional per-model token pricing rates in USD per million tokens.
+    pub pricing: Option<ModelPricing>,
 }
 
 #[cfg(test)]

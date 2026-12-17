@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::client::{ReasoningEffort, Usage};
-use crate::config::ProviderWire;
+use crate::config::{ModelConfig, ProviderWire};
 
 pub use ox_protocol::plugin::InputModality;
 
@@ -33,12 +33,57 @@ pub enum CatalogError {
         /// Underlying TOML parse error.
         source: toml::de::Error,
     },
+    /// A catalog entry or model config referenced an unknown `extends` base model.
+    #[error("{}", format_unknown_base_error(.path.as_deref(), .id, .extends))]
+    UnknownBaseModel {
+        /// Path to the catalog file, when loaded from disk.
+        path: Option<PathBuf>,
+        /// Identifier of the model entry declaring `extends`.
+        id: String,
+        /// Unresolved base model identifier.
+        extends: String,
+    },
+    /// A standalone catalog entry omitted required fields and had no base model to inherit from.
+    #[error("{}", format_incomplete_model_error(.path.as_deref(), .id, .missing))]
+    IncompleteModel {
+        /// Path to the catalog file, when loaded from disk.
+        path: Option<PathBuf>,
+        /// Identifier of the incomplete model entry.
+        id: String,
+        /// Required fields missing from the entry.
+        missing: Vec<&'static str>,
+    },
 }
 
 fn format_toml_error(path: Option<&Path>, source: &toml::de::Error) -> String {
     match path {
         Some(path) => format!("failed to parse model catalog {}: {source}", path.display()),
         None => format!("failed to parse model catalog: {source}"),
+    }
+}
+
+fn format_unknown_base_error(path: Option<&Path>, id: &str, extends: &str) -> String {
+    match path {
+        Some(path) => {
+            let path = path.display();
+            format!("model `{id}` in {path} extends unknown base model `{extends}`")
+        }
+        None => format!("model `{id}` extends unknown base model `{extends}`"),
+    }
+}
+
+fn format_incomplete_model_error(
+    path: Option<&Path>,
+    id: &str,
+    missing: &[&'static str],
+) -> String {
+    let fields = missing.join(", ");
+    match path {
+        Some(path) => {
+            let path = path.display();
+            format!("model `{id}` in {path} is missing required fields: {fields}")
+        }
+        None => format!("model `{id}` is missing required fields: {fields}"),
     }
 }
 
@@ -284,9 +329,26 @@ impl CatalogModel {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawCatalogModel {
+    id: String,
+    extends: Option<String>,
+    name: Option<String>,
+    #[serde(rename = "provider_wire")]
+    wire: Option<ProviderWire>,
+    context_window: Option<u32>,
+    max_output_tokens: Option<u32>,
+    supports_reasoning: Option<bool>,
+    supported_efforts: Option<Vec<ReasoningEffort>>,
+    input_modalities: Option<Vec<InputModality>>,
+    max_attachment_bytes: Option<u64>,
+    pricing: Option<ModelPricing>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawCatalog {
     #[serde(default)]
-    models: Vec<CatalogModel>,
+    models: Vec<RawCatalogModel>,
 }
 
 /// Collection of [`CatalogModel`] entries keyed by model identifier.
@@ -304,25 +366,116 @@ impl ModelCatalog {
 
     /// Parses a [`ModelCatalog`] from TOML data.
     pub fn from_toml(input: &str) -> Result<Self, CatalogError> {
-        Self::from_toml_with_path(input, None)
+        let mut catalog = Self::default();
+        catalog.apply_toml_with_path(input, None)?;
+        Ok(catalog)
     }
 
-    fn from_toml_with_path(input: &str, path: Option<&Path>) -> Result<Self, CatalogError> {
+    fn apply_toml_with_path(
+        &mut self,
+        input: &str,
+        source_path: Option<&Path>,
+    ) -> Result<(), CatalogError> {
         let raw: RawCatalog = toml::from_str(input).map_err(|source| CatalogError::Toml {
-            path: path.map(Path::to_path_buf),
+            path: source_path.map(Path::to_path_buf),
             source,
         })?;
-        let mut models = BTreeMap::new();
-        for model in raw.models {
-            models.insert(model.id.clone(), model);
+        for overlay in raw.models {
+            let mut entry = self.resolve_overlay_base(&overlay, source_path)?;
+            entry.id = overlay.id;
+            if let Some(name) = overlay.name {
+                entry.name = Some(name);
+            }
+            if let Some(wire) = overlay.wire {
+                entry.wire = wire;
+            }
+            if let Some(context_window) = overlay.context_window {
+                entry.context_window = context_window;
+            }
+            if let Some(max_output_tokens) = overlay.max_output_tokens {
+                entry.max_output_tokens = max_output_tokens;
+            }
+            if let Some(supports_reasoning) = overlay.supports_reasoning {
+                entry.supports_reasoning = supports_reasoning;
+            }
+            if let Some(supported_efforts) = overlay.supported_efforts {
+                entry.supported_efforts = supported_efforts;
+            }
+            if let Some(input_modalities) = overlay.input_modalities {
+                entry.input_modalities = input_modalities;
+            }
+            if let Some(max_attachment_bytes) = overlay.max_attachment_bytes {
+                entry.max_attachment_bytes = Some(max_attachment_bytes);
+            }
+            if let Some(pricing) = overlay.pricing {
+                entry.pricing = Some(pricing);
+            }
+            self.models.insert(entry.id.clone(), entry);
         }
-        Ok(Self { models })
+        Ok(())
+    }
+
+    fn resolve_overlay_base(
+        &self,
+        overlay: &RawCatalogModel,
+        source_path: Option<&Path>,
+    ) -> Result<CatalogModel, CatalogError> {
+        if let Some(extends) = overlay.extends.as_deref() {
+            return self
+                .get(extends)
+                .cloned()
+                .ok_or_else(|| CatalogError::UnknownBaseModel {
+                    path: source_path.map(Path::to_path_buf),
+                    id: overlay.id.clone(),
+                    extends: extends.to_owned(),
+                });
+        }
+
+        if let Some(existing) = self.get(&overlay.id) {
+            return Ok(existing.clone());
+        }
+
+        let (Some(wire), Some(context_window), Some(max_output_tokens)) = (
+            overlay.wire,
+            overlay.context_window,
+            overlay.max_output_tokens,
+        ) else {
+            let mut missing = Vec::new();
+            if overlay.wire.is_none() {
+                missing.push("provider_wire");
+            }
+            if overlay.context_window.is_none() {
+                missing.push("context_window");
+            }
+            if overlay.max_output_tokens.is_none() {
+                missing.push("max_output_tokens");
+            }
+            return Err(CatalogError::IncompleteModel {
+                path: source_path.map(Path::to_path_buf),
+                id: overlay.id.clone(),
+                missing,
+            });
+        };
+
+        Ok(CatalogModel {
+            id: overlay.id.clone(),
+            name: None,
+            wire,
+            context_window,
+            max_output_tokens,
+            supports_reasoning: false,
+            supported_efforts: Vec::new(),
+            input_modalities: default_input_modalities(),
+            max_attachment_bytes: None,
+            pricing: None,
+        })
     }
 
     /// Loads the built-in catalog merged with explicit optional user and project override files.
     ///
     /// Missing files are ignored. Project entries take precedence over user entries, which take
-    /// precedence over built-in entries.
+    /// precedence over built-in entries. Entries may omit unchanged fields when patching an
+    /// existing model or declaring `extends`.
     pub fn load_from(
         user_path: Option<&Path>,
         project_path: Option<&Path>,
@@ -333,10 +486,41 @@ impl ModelCatalog {
                 path: path.to_path_buf(),
                 source,
             })? {
-                catalog.merge(Self::from_toml_with_path(&raw, Some(path))?);
+                catalog.apply_toml_with_path(&raw, Some(path))?;
             }
         }
         Ok(catalog)
+    }
+
+    /// Validates that every explicit `extends` target declared in `[models.<key>]` resolves in
+    /// this catalog.
+    pub fn validate_model_configs(
+        &self,
+        models: &BTreeMap<String, ModelConfig>,
+    ) -> Result<(), CatalogError> {
+        for model_cfg in models.values() {
+            if let Some(extends) = model_cfg.extends.as_deref()
+                && self.get(extends).is_none()
+            {
+                return Err(CatalogError::UnknownBaseModel {
+                    path: None,
+                    id: model_cfg.model.clone(),
+                    extends: extends.to_owned(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolves the base [`CatalogModel`] for `model_cfg`, checking `model_cfg.extends` first and
+    /// falling back to `model_cfg.model`.
+    #[must_use]
+    pub fn resolve_for_config(&self, model_cfg: &ModelConfig) -> Option<&CatalogModel> {
+        model_cfg
+            .extends
+            .as_deref()
+            .and_then(|base| self.get(base))
+            .or_else(|| self.get(&model_cfg.model))
     }
 
     /// Merges another catalog into `self`, overriding entries with matching IDs.
@@ -371,10 +555,24 @@ impl ModelCatalog {
         }
     }
 
-    /// Looks up a model by its identifier.
+    /// Looks up a model by exact identifier, falling back to the longest matching slash-separated
+    /// suffix when `id` contains `'/'` with non-empty segments.
     #[must_use]
     pub fn get(&self, id: &str) -> Option<&CatalogModel> {
-        self.models.get(id)
+        if let Some(model) = self.models.get(id) {
+            return Some(model);
+        }
+        let mut rest = id;
+        while let Some((prefix, suffix)) = rest.split_once('/') {
+            if prefix.is_empty() || suffix.is_empty() {
+                break;
+            }
+            if let Some(model) = self.models.get(suffix) {
+                return Some(model);
+            }
+            rest = suffix;
+        }
+        None
     }
 
     /// Iterates over all models in deterministic ID order.
@@ -616,6 +814,218 @@ mod tests {
                 .to_string()
                 .contains(&bad_toml.display().to_string())
         );
+    }
+
+    #[test]
+    fn load_from_applies_partial_overlays_and_extends_in_precedence_order() {
+        let dir = TempDir::new().unwrap();
+        let user_path = dir.path().join("user-models.toml");
+        let project_path = dir.path().join("project-models.toml");
+        let builtin = ModelCatalog::builtin();
+        let base = builtin.models().next().unwrap().clone();
+        let base_id = &base.id;
+
+        std::fs::write(
+            &user_path,
+            formatdoc! {r#"
+                [[models]]
+                id = "{base_id}"
+                pricing = {{ input = 1.5, output = 6.0 }}
+
+                [[models]]
+                id = "gateway/{base_id}"
+                pricing = {{ input = 2.0, output = 8.0 }}
+
+                [[models]]
+                id = "custom-deployment"
+                extends = "{base_id}"
+                context_window = 500000
+            "#},
+        )
+        .unwrap();
+
+        std::fs::write(
+            &project_path,
+            indoc! {r#"
+                [[models]]
+                id = "project-deployment"
+                extends = "custom-deployment"
+                pricing = { input = 0.5, output = 2.5 }
+            "#},
+        )
+        .unwrap();
+
+        let catalog = ModelCatalog::load_from(Some(&user_path), Some(&project_path)).unwrap();
+
+        let patched_builtin = catalog.get(base_id).unwrap();
+        assert_eq!(patched_builtin.wire, base.wire);
+        assert_eq!(patched_builtin.context_window, base.context_window);
+        assert_eq!(patched_builtin.max_output_tokens, base.max_output_tokens);
+        assert_eq!(
+            patched_builtin.pricing,
+            Some(ModelPricing {
+                input: 1.5,
+                output: 6.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+            })
+        );
+
+        let gateway_entry = catalog.get(&format!("gateway/{base_id}")).unwrap();
+        assert_eq!(gateway_entry.id, format!("gateway/{base_id}"));
+        assert_eq!(gateway_entry.context_window, base.context_window);
+        assert_eq!(gateway_entry.pricing.unwrap().input, 2.0);
+
+        let project_entry = catalog.get("project-deployment").unwrap();
+        assert_eq!(project_entry.id, "project-deployment");
+        assert_eq!(project_entry.wire, base.wire);
+        assert_eq!(project_entry.context_window, 500_000);
+        assert_eq!(project_entry.max_output_tokens, base.max_output_tokens);
+        assert_eq!(project_entry.pricing.unwrap().output, 2.5);
+    }
+
+    #[test]
+    fn load_from_rejects_unknown_base_and_incomplete_standalone_models() {
+        let dir = TempDir::new().unwrap();
+        let unknown_base_path = dir.path().join("unknown-base.toml");
+        let incomplete_path = dir.path().join("incomplete.toml");
+
+        std::fs::write(
+            &unknown_base_path,
+            indoc! {r#"
+                [[models]]
+                id = "custom-alias"
+                extends = "nonexistent-base"
+            "#},
+        )
+        .unwrap();
+
+        let unknown_err = ModelCatalog::load_from(Some(&unknown_base_path), None).unwrap_err();
+        assert!(matches!(
+            &unknown_err,
+            CatalogError::UnknownBaseModel {
+                path: Some(path),
+                id,
+                extends,
+            } if path == &unknown_base_path && id == "custom-alias" && extends == "nonexistent-base"
+        ));
+
+        std::fs::write(
+            &incomplete_path,
+            indoc! {r#"
+                [[models]]
+                id = "brand-new-partial"
+                context_window = 64000
+            "#},
+        )
+        .unwrap();
+
+        let incomplete_err = ModelCatalog::load_from(None, Some(&incomplete_path)).unwrap_err();
+        assert!(matches!(
+            &incomplete_err,
+            CatalogError::IncompleteModel {
+                path: Some(path),
+                id,
+                missing,
+            } if path == &incomplete_path
+                && id == "brand-new-partial"
+                && missing == &["provider_wire", "max_output_tokens"]
+        ));
+    }
+
+    #[test]
+    fn validate_model_configs_and_resolve_for_config_keep_shared_wire_aliases_independent() {
+        let catalog = ModelCatalog::from_toml(indoc! {r#"
+            [[models]]
+            id = "base-reasoning"
+            name = "Base Reasoning"
+            provider_wire = "anthropic"
+            context_window = 200000
+            max_output_tokens = 32768
+            supports_reasoning = true
+            supported_efforts = ["low", "medium", "high"]
+
+            [[models]]
+            id = "base-plain"
+            name = "Base Plain"
+            provider_wire = "openai"
+            context_window = 64000
+            max_output_tokens = 8192
+            supports_reasoning = false
+        "#})
+        .unwrap();
+
+        let alias_a = ModelConfig {
+            provider: "relay".to_owned(),
+            model: "shared-deployment".to_owned(),
+            extends: Some("base-reasoning".to_owned()),
+            context_window: Some(128_000),
+            max_output_tokens: Some(4_096),
+            reasoning_effort: Some(ReasoningEffort::Low),
+            pricing: Some(ModelPricing {
+                input: 1.0,
+                output: 5.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+            }),
+        };
+        let alias_b = ModelConfig {
+            provider: "relay".to_owned(),
+            model: "shared-deployment".to_owned(),
+            extends: Some("base-plain".to_owned()),
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+        };
+        let alias_unknown = ModelConfig {
+            provider: "local".to_owned(),
+            model: "completely-unknown".to_owned(),
+            extends: None,
+            context_window: Some(32_000),
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+        };
+        let models = BTreeMap::from([
+            ("a".to_owned(), alias_a.clone()),
+            ("b".to_owned(), alias_b.clone()),
+            ("unknown".to_owned(), alias_unknown.clone()),
+        ]);
+
+        catalog.validate_model_configs(&models).unwrap();
+
+        assert_eq!(
+            catalog.resolve_for_config(&alias_a).unwrap().id,
+            "base-reasoning"
+        );
+        assert_eq!(
+            catalog.resolve_for_config(&alias_b).unwrap().id,
+            "base-plain"
+        );
+        assert_eq!(catalog.resolve_for_config(&alias_unknown), None);
+        assert_eq!(catalog.get("shared-deployment"), None);
+
+        let bad_models = BTreeMap::from([(
+            "broken".to_owned(),
+            ModelConfig {
+                provider: "relay".to_owned(),
+                model: "broken-wire".to_owned(),
+                extends: Some("missing-base".to_owned()),
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: None,
+                pricing: None,
+            },
+        )]);
+        assert!(matches!(
+            catalog.validate_model_configs(&bad_models).unwrap_err(),
+            CatalogError::UnknownBaseModel {
+                path: None,
+                id,
+                extends,
+            } if id == "broken-wire" && extends == "missing-base"
+        ));
     }
 
     #[test]
@@ -919,5 +1329,54 @@ mod tests {
         assert_eq!(model.estimate_cost_micros(&usage), None);
         model.pricing = Some(pricing);
         assert_eq!(model.estimate_cost_micros(&usage), Some(12_075));
+    }
+
+    #[test]
+    fn get_falls_back_to_longest_slash_suffix_and_prefers_exact_match() {
+        let catalog = ModelCatalog::from_toml(indoc! {r#"
+            [[models]]
+            id = "base-model"
+            provider_wire = "openai"
+            context_window = 128000
+            max_output_tokens = 8192
+
+            [[models]]
+            id = "vendor/base-model"
+            provider_wire = "openai"
+            context_window = 256000
+            max_output_tokens = 16384
+
+            [[models]]
+            id = "relay/vendor/base-model"
+            provider_wire = "openai"
+            context_window = 512000
+            max_output_tokens = 32768
+        "#})
+        .unwrap();
+
+        assert_eq!(
+            catalog
+                .get("relay/vendor/base-model")
+                .unwrap()
+                .context_window,
+            512_000
+        );
+        assert_eq!(
+            catalog.get("other-relay/vendor/base-model").unwrap().id,
+            "vendor/base-model"
+        );
+        assert_eq!(
+            catalog
+                .get("other-relay/other-vendor/base-model")
+                .unwrap()
+                .id,
+            "base-model"
+        );
+        assert_eq!(catalog.get("other-relay/unknown-model"), None);
+        assert_eq!(catalog.get("base-model/"), None);
+        assert_eq!(catalog.get("/base-model"), None);
+        assert_eq!(catalog.get("relay//base-model"), None);
+        assert_eq!(catalog.get("/"), None);
+        assert_eq!(catalog.get(""), None);
     }
 }

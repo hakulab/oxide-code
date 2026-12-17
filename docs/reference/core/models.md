@@ -26,19 +26,22 @@ input_modalities = ["text", "image"]
 | Field                  | Type       | Default    | Description                                                          |
 | ---------------------- | ---------- | ---------- | -------------------------------------------------------------------- |
 | `id`                   | `string`   | Required   | Unique wire model identifier                                         |
+| `extends`              | `string`   | None       | Optional base catalog model ID to inherit unspecified fields from    |
 | `name`                 | `string`   | None       | Optional human-friendly display name for the TUI                     |
-| `provider_wire`        | `string`   | Required   | Wire protocol (`google`, `openai`, or `anthropic`)                   |
-| `context_window`       | `integer`  | Required   | Maximum input context window in tokens                               |
-| `max_output_tokens`    | `integer`  | Required   | Maximum output tokens per response                                   |
+| `provider_wire`        | `string`   | Required\* | Wire protocol (`google`, `openai`, or `anthropic`)                   |
+| `context_window`       | `integer`  | Required\* | Maximum input context window in tokens                               |
+| `max_output_tokens`    | `integer`  | Required\* | Maximum output tokens per response                                   |
 | `supports_reasoning`   | `boolean`  | `false`    | Whether reasoning effort controls apply                              |
 | `supported_efforts`    | `string[]` | `[]`       | Optional list of accepted `reasoning_effort` levels                  |
 | `input_modalities`     | `string[]` | `["text"]` | Accepted input modalities (`text`, `image`, `pdf`, `audio`, `video`) |
 | `max_attachment_bytes` | `integer`  | None       | Optional maximum attachment payload size in bytes                    |
 | `pricing`              | `table`    | None       | Optional per-model token pricing rates in USD per million tokens     |
 
+\* Required only for standalone entries that neither match an existing model nor declare `extends`.
+
 ## Local Catalog Overrides
 
-`ModelCatalog::load_from` merges these layers in ascending precedence (later layers replace matching `id` entries and add new `id` entries):
+`ModelCatalog::load_from` merges these layers in ascending precedence (later layers patch or replace matching `id` entries and add new `id` entries):
 
 | Layer    | Path                              | Description                                                       |
 | -------- | --------------------------------- | ----------------------------------------------------------------- |
@@ -46,11 +49,28 @@ input_modalities = ["text", "image"]
 | User     | `$XDG_CONFIG_HOME/ox/models.toml` | User overrides                                                    |
 | Project  | `.ox/models.toml`                 | Project overrides in the working directory, taking top precedence |
 
+Catalog lookups check exact IDs first. When no exact match exists and the identifier contains `/`, `ModelCatalog::get` strips leading `segment/` prefixes left-to-right and returns the longest matching suffix, so gateway-prefixed identifiers inherit built-in capabilities automatically.
+
+Override entries can omit unchanged fields when `id` matches an existing entry (exact or slash-suffix) or when `extends` references an existing base model:
+
+```toml
+# Patch pricing on a built-in model without repeating its capabilities
+[[models]]
+id = "gemini-4-neon"
+pricing = { input = 1.25, output = 5.0 }
+
+# Derive a custom deployment ID from a built-in model
+[[models]]
+id = "corp/custom-deployment"
+extends = "gemini-4-neon"
+context_window = 500000
+```
+
 Missing override files are skipped. Project-local `.ox/` overrides require workspace trust (`--trust` or `trusted.toml`, see [Project Trust]). You can also parse a standalone TOML snippet with `ModelCatalog::from_toml` and merge it into `ModelCatalog::builtin()` via `ModelCatalog::merge`.
 
 ## Optional Custom Pricing
 
-The bundled catalog intentionally omits vendor pricing because rates change independently of releases. Define a `[models.pricing]` table (or inline `pricing = { ... }`) in `$XDG_CONFIG_HOME/ox/models.toml` or `.ox/models.toml` to enable local cost estimation:
+The bundled catalog intentionally omits vendor pricing because rates change independently of releases. Define a `[models.pricing]` table (or inline `pricing = { ... }`) in `$XDG_CONFIG_HOME/ox/models.toml` or `.ox/models.toml`, or set `pricing` directly on `[models.<name>]` in `config.toml`, to enable local cost estimation:
 
 ```toml
 [[models]]

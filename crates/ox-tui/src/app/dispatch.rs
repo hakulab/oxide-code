@@ -1337,7 +1337,17 @@ impl App {
     }
 
     fn supported_efforts_or_warn(&mut self) -> Option<Vec<ox_core::client::ReasoningEffort>> {
-        let levels = self.model_catalog().supported_efforts(&self.session.model);
+        let entry = match &self.model_resolver {
+            Some(slot) => slot.0.catalog_model_for(
+                self.session.active_model_key.as_deref(),
+                &self.session.model,
+            ),
+            None => self.model_catalog().get(&self.session.model),
+        };
+        let levels = match entry {
+            Some(model) => model.effective_supported_efforts(),
+            None => ox_core::client::ReasoningEffort::ALL.to_vec(),
+        };
         if levels.is_empty() {
             let model = self.model_display_name().to_owned();
             self.queue_model_warning(

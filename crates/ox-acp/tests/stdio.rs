@@ -2692,8 +2692,11 @@ fn make_test_model_resolver(wire: Arc<dyn Wire>) -> Arc<ConfigModelResolver> {
         ModelConfig {
             provider: "test-provider".to_owned(),
             model: TEST_MODEL.to_owned(),
+            extends: None,
+            context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            pricing: None,
         },
     );
     models.insert(
@@ -2701,8 +2704,11 @@ fn make_test_model_resolver(wire: Arc<dyn Wire>) -> Arc<ConfigModelResolver> {
         ModelConfig {
             provider: "test-provider".to_owned(),
             model: TEST_MODEL_ALT.to_owned(),
+            extends: None,
+            context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            pricing: None,
         },
     );
 

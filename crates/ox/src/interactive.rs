@@ -109,15 +109,10 @@ impl AcpSessionFactory {
         );
         let profiles = self.ws.runtime.subagent.profiles_for_workdir(project_root);
         let catalog = match project_root {
-            Some(root) => load_session_model_catalog(Some(root))?,
+            Some(root) => load_session_model_catalog(Some(root), &self.ws.runtime.subagent.models)?,
             None => self.ws.runtime.subagent.catalog.clone(),
         };
-        let reasoning_effort = resolve_reasoning_effort(
-            &catalog,
-            &self.ws.runtime.model.wire_model,
-            self.cli_reasoning_effort,
-            self.ws.runtime.model.reasoning_effort,
-        );
+        let reasoning_effort = self.resolve_session_reasoning_effort(&catalog);
         let config_model_resolver = self.ws.runtime.build_config_model_resolver_with_profiles(
             Arc::clone(&self.ws.wire),
             reasoning_effort,
@@ -189,6 +184,27 @@ impl AcpSessionFactory {
             permission_handler,
             req.session_id,
         ))
+    }
+
+    fn resolve_session_reasoning_effort(
+        &self,
+        catalog: &ox_core::catalog::ModelCatalog,
+    ) -> Option<ReasoningEffort> {
+        let active_model_id = self
+            .ws
+            .runtime
+            .model
+            .config_key
+            .as_deref()
+            .and_then(|key| self.ws.runtime.subagent.models.get(key))
+            .and_then(|cfg| cfg.extends.as_deref())
+            .unwrap_or(&self.ws.runtime.model.wire_model);
+        resolve_reasoning_effort(
+            catalog,
+            active_model_id,
+            self.cli_reasoning_effort,
+            self.ws.runtime.model.reasoning_effort,
+        )
     }
 
     fn wrap_acp_session(
@@ -773,7 +789,7 @@ fn apply_optional_app_metadata(
     if let Some(window) = model.context_window {
         app = app.with_context_window(window);
     }
-    if let Some(pricing) = model.catalog_model.as_ref().and_then(|entry| entry.pricing) {
+    if let Some(pricing) = model.pricing {
         app = app.with_model_pricing(pricing);
     }
     if let Some(effort) = model.reasoning_effort {
@@ -2483,8 +2499,11 @@ mod tests {
             ox_core::config::ModelConfig {
                 provider: "openai".to_owned(),
                 model: TEST_MODEL.to_owned(),
+                extends: None,
+                context_window: None,
                 max_output_tokens: None,
                 reasoning_effort: None,
+                pricing: None,
             },
         );
 
@@ -2593,8 +2612,11 @@ mod tests {
             ox_core::config::ModelConfig {
                 provider: "test-provider".to_owned(),
                 model: TEST_MODEL.to_owned(),
+                extends: None,
+                context_window: None,
                 max_output_tokens: None,
                 reasoning_effort: None,
+                pricing: None,
             },
         );
         runtime.subagent.models.insert(
@@ -2602,8 +2624,11 @@ mod tests {
             ox_core::config::ModelConfig {
                 provider: "test-provider".to_owned(),
                 model: TEST_MODEL_ALT.to_owned(),
+                extends: None,
+                context_window: None,
                 max_output_tokens: None,
                 reasoning_effort: None,
+                pricing: None,
             },
         );
         runtime
@@ -2628,6 +2653,7 @@ mod tests {
                 },
                 wire_model: TEST_MODEL.to_owned(),
                 display_name: None,
+                pricing: None,
                 context_window: None,
                 max_output_tokens: None,
                 reasoning_effort: None,

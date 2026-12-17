@@ -1355,7 +1355,8 @@ pub(super) fn switch_agent_model(
         .models()
         .contains_key(target)
         .then(|| target.to_owned());
-    let catalog_model = resolver.catalog().get(&switched.model);
+    let catalog_model = resolver.catalog_model_for(active_model_key.as_deref(), &switched.model);
+    resolver.set_default_target_with_key(switched.clone(), active_model_key.clone());
     agent.apply_model_target(&switched, catalog_model);
     Ok(ModelSwitchOutcome {
         target: switched,
@@ -1369,7 +1370,9 @@ where
     B: Backend,
     H: RunnerHost<B>,
 {
-    let clamped = ctx.host.set_reasoning_effort(requested);
+    let clamped = ctx
+        .host
+        .set_reasoning_effort(requested, ctx.app.active_model_key());
     ctx.app.set_reasoning_effort(clamped);
     let display = ctx.app.model_display_name().to_owned();
     let (severity, message) = format_effort_switch_notice(&display, requested, clamped);
@@ -1418,13 +1421,16 @@ fn upsert_model_notice(
 pub(super) fn set_agent_reasoning_effort(
     agent: &mut Agent,
     resolver: Option<&ConfigModelResolver>,
+    active_model_key: Option<&str>,
     requested: ReasoningEffort,
 ) -> Option<ReasoningEffort> {
-    let catalog = match resolver {
-        Some(resolver) => resolver.catalog(),
-        None => crate::app::builtin_catalog(),
+    let entry = match resolver {
+        Some(resolver) => resolver.catalog_model_for(active_model_key, &agent.config().model),
+        None => crate::app::builtin_catalog().get(&agent.config().model),
     };
-    let clamped = catalog.clamp_reasoning_effort(&agent.config().model, Some(requested));
+    let clamped = entry.map_or(Some(requested), |model| {
+        model.clamp_reasoning_effort(requested)
+    });
     agent.set_reasoning_effort(clamped);
     clamped
 }

@@ -983,8 +983,11 @@ fn test_model_config(
     ox_core::config::ModelConfig {
         provider: provider.to_owned(),
         model: model.to_owned(),
+        extends: None,
+        context_window: None,
         max_output_tokens: None,
         reasoning_effort,
+        pricing: None,
     }
 }
 
@@ -1197,10 +1200,12 @@ impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
     fn set_reasoning_effort(
         &mut self,
         requested: ox_core::client::ReasoningEffort,
+        active_model_key: Option<&str>,
     ) -> Option<ox_core::client::ReasoningEffort> {
         super::super::actions::set_agent_reasoning_effort(
             &mut self.agent,
             Some(&self.resolver),
+            active_model_key,
             requested,
         )
     }
@@ -1266,6 +1271,7 @@ fn switch_agent_model_and_effort_rebuild_wire_clamp_and_preserve_on_error() {
     let clamped = super::super::actions::set_agent_reasoning_effort(
         &mut agent,
         Some(&resolver),
+        Some("alt"),
         ReasoningEffort::Max,
     );
     assert_eq!(clamped, Some(ReasoningEffort::Medium));
@@ -1290,6 +1296,98 @@ fn switch_agent_model_and_effort_rebuild_wire_clamp_and_preserve_on_error() {
             .expect("broken provider should fail");
     assert!(err.contains("missing-provider"), "unexpected error: {err}");
     assert_eq!(agent.config().model, "plain-model");
+}
+
+#[test]
+fn switch_agent_model_and_effort_use_extends_catalog_entry() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let catalog = ModelCatalog::from_toml(indoc! {r#"
+        [[models]]
+        id = "bounded-base"
+        name = "Bounded Base"
+        provider_wire = "anthropic"
+        context_window = 200000
+        max_output_tokens = 32768
+        supports_reasoning = true
+        supported_efforts = ["low", "medium"]
+        input_modalities = ["text", "image"]
+    "#})
+    .expect("parse catalog");
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let providers = BTreeMap::from([(
+        "relay".to_owned(),
+        test_provider_config(ProviderWire::Anthropic, "relay-key"),
+    )]);
+    let models = BTreeMap::from([(
+        "corp".to_owned(),
+        ox_core::config::ModelConfig {
+            provider: "relay".to_owned(),
+            model: "corp/custom-deployment".to_owned(),
+            extends: Some("bounded-base".to_owned()),
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+        },
+    )]);
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&wire),
+        model: TEST_MODEL.to_owned(),
+        provider: Some("anthropic".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort: None,
+    };
+    let resolver = ConfigModelResolver::new(
+        Arc::clone(&wire),
+        Some("relay".to_owned()),
+        default_target,
+        providers,
+        models,
+        BTreeMap::new(),
+        catalog,
+    );
+    let mut agent = ox_core::test_support::AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .model(TEST_MODEL)
+        .build()
+        .with_attachment_resolver(Arc::new(ox_core::attachments::AttachmentResolver::new(
+            ox_core::config::AttachmentsConfig::default(),
+            ox_core::test_support::test_catalog_model(
+                vec![ox_core::catalog::InputModality::Text],
+                None,
+            ),
+        )));
+
+    let outcome = super::super::actions::switch_agent_model(
+        &mut agent,
+        Some(&resolver),
+        "corp",
+        Some(ReasoningEffort::Xhigh),
+    )
+    .expect("switch to extends alias should succeed");
+    assert_eq!(outcome.active_model_key.as_deref(), Some("corp"));
+    assert_eq!(
+        outcome.target.reasoning_effort,
+        Some(ReasoningEffort::Medium)
+    );
+    assert!(
+        agent
+            .attachment_resolver()
+            .expect("attachment resolver should remain attached")
+            .model()
+            .supports_media_type("image/png")
+    );
+
+    let clamped = super::super::actions::set_agent_reasoning_effort(
+        &mut agent,
+        Some(&resolver),
+        Some("corp"),
+        ReasoningEffort::Max,
+    );
+    assert_eq!(clamped, Some(ReasoningEffort::Medium));
 }
 
 #[tokio::test]

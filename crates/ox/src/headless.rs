@@ -1372,6 +1372,7 @@ mod tests {
                     },
                     wire_model: TEST_MODEL.to_owned(),
                     display_name: None,
+                    pricing: None,
                     context_window: None,
                     max_output_tokens: None,
                     reasoning_effort: None,

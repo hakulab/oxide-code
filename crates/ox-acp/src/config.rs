@@ -103,9 +103,11 @@ pub(crate) fn build_config_options(session: &AcpSession) -> Vec<SessionConfigOpt
         session.model_resolver(),
         session.active_model_key(),
     ));
-    if let Some(thought_level) =
-        build_thought_level_config_option(session.agent(), session.model_resolver())
-    {
+    if let Some(thought_level) = build_thought_level_config_option(
+        session.agent(),
+        session.model_resolver(),
+        session.active_model_key(),
+    ) {
         options.push(thought_level);
     }
     options
@@ -236,9 +238,9 @@ fn build_model_config_option(
 fn build_thought_level_config_option(
     agent: &Agent,
     resolver: Option<&ConfigModelResolver>,
+    active_model_key: Option<&str>,
 ) -> Option<SessionConfigOption> {
-    let catalog = catalog_for(resolver);
-    let levels = catalog.supported_efforts(&agent.config().model);
+    let levels = supported_efforts_for_active_model(agent, resolver, active_model_key);
     if levels.is_empty() {
         return None;
     }
@@ -324,8 +326,8 @@ fn apply_model_option(
             other => RpcError::internal_error(other.to_string()),
         })?;
     let next_active_key = Some(target.to_owned());
-    let catalog_model = resolver.catalog().get(&switched.model);
-    resolver.set_default_target(switched.clone());
+    let catalog_model = resolver.catalog_model_for(Some(target), &switched.model);
+    resolver.set_default_target_with_key(switched.clone(), next_active_key.clone());
     session
         .agent_mut()
         .apply_model_target(&switched, catalog_model);
@@ -346,7 +348,11 @@ fn apply_thought_level_option(
     raw_value: &str,
 ) -> Result<ConfigChangeResult, RpcError> {
     let model = session.agent().config().model.clone();
-    let supported = catalog_for(session.model_resolver()).supported_efforts(&model);
+    let supported = supported_efforts_for_active_model(
+        session.agent(),
+        session.model_resolver(),
+        session.active_model_key(),
+    );
     if supported.is_empty() {
         return Err(RpcError::invalid_params(format!(
             "model `{model}` does not support reasoning effort"
@@ -377,6 +383,21 @@ fn apply_thought_level_option(
         changed: previous != requested,
         mode_changed: None,
     })
+}
+
+fn supported_efforts_for_active_model(
+    agent: &Agent,
+    resolver: Option<&ConfigModelResolver>,
+    active_model_key: Option<&str>,
+) -> Vec<ReasoningEffort> {
+    let active_entry = match resolver {
+        Some(resolver) => resolver.catalog_model_for(active_model_key, &agent.config().model),
+        None => catalog_for(None).get(&agent.config().model),
+    };
+    match active_entry {
+        Some(model) => model.effective_supported_efforts(),
+        None => ReasoningEffort::ALL.to_vec(),
+    }
 }
 
 fn resolve_current_model_value(
@@ -652,8 +673,11 @@ mod tests {
             ModelConfig {
                 provider: "test-provider".to_owned(),
                 model: TEST_MODEL.to_owned(),
+                extends: None,
+                context_window: None,
                 max_output_tokens: None,
                 reasoning_effort: primary_default_effort,
+                pricing: None,
             },
         );
         models.insert(
@@ -661,8 +685,11 @@ mod tests {
             ModelConfig {
                 provider: "test-provider".to_owned(),
                 model: TEST_MODEL_ALT.to_owned(),
+                extends: None,
+                context_window: None,
                 max_output_tokens: None,
                 reasoning_effort: None,
+                pricing: None,
             },
         );
 
