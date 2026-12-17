@@ -676,12 +676,13 @@ mod tests {
         fs::create_dir_all(&shared).expect("create shared");
         symlink(&shared, &linked).expect("symlink shared");
 
+        let linked_str = linked.to_string_lossy();
         let policy = CompiledFileEdits::from_config(&FileEditsConfig {
             enabled: Some(true),
             allow_paths: Some(vec![
                 "src/*.rs".to_owned(),
                 "../shared/*.rs".to_owned(),
-                format!("{}/**/*.toml", linked.to_string_lossy()),
+                format!("{linked_str}/**/*.toml"),
             ]),
             ..FileEditsConfig::default()
         })
