@@ -472,17 +472,19 @@ impl Agent {
         &self.runtime.wire
     }
 
-    pub(crate) const fn skills(&self) -> &Arc<SkillRegistry> {
+    /// Returns the [`SkillRegistry`] attached to this agent.
+    pub const fn skills(&self) -> &Arc<SkillRegistry> {
         &self.runtime.skills
+    }
+
+    /// Returns the [`PluginManager`] attached to this agent, if any.
+    pub fn plugins(&self) -> Option<&Arc<PluginManager>> {
+        self.runtime.plugins.as_ref()
     }
 
     pub(crate) const fn without_steering_persistence(mut self) -> Self {
         self.runtime.persist_steering_messages = false;
         self
-    }
-
-    pub(crate) fn plugins(&self) -> Option<&Arc<PluginManager>> {
-        self.runtime.plugins.as_ref()
     }
 
     /// Returns the active [`AttachmentResolver`] attached to this agent, if any.

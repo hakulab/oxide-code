@@ -4,6 +4,10 @@ use std::path::PathBuf;
 use std::str::FromStr as _;
 
 use ox_core::client::ReasoningEffort;
+use ox_core::commands::{
+    BUILTIN_COMPACT, BUILTIN_CONTEXT, BUILTIN_DOCTOR, BUILTIN_EFFORT, BUILTIN_MODE, BUILTIN_MODEL,
+    BuiltinCommandMeta, CommandExecution,
+};
 use ox_core::permissions::SessionMode;
 
 use super::{
@@ -27,31 +31,35 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         "btw",
         "Ask an ephemeral read-only side question without changing history",
         Some("<question>"),
+        CommandExecution::Immediate,
         handle_btw_command,
     );
-    registry.register("clear", "Clear transcript and conversation history", |_| {
-        CommandEffect::ClearTranscript
-    });
-    registry.register(
+    register_spec(
+        registry,
+        "clear",
+        "Clear transcript and conversation history",
+        None,
+        CommandExecution::IdleOnly,
+        |_, _| CommandEffect::ClearTranscript,
+    );
+    register_spec(
+        registry,
         "clear-screen",
         "Redraw screen and hide earlier turns (keeps history)",
-        handle_clear_screen_command,
+        None,
+        CommandExecution::Immediate,
+        |args, _| handle_clear_screen_command(args),
     );
-    registry.register(
-        "compact",
-        "Compact conversation history ([focus])",
-        handle_compact_command,
-    );
-    registry.register(
-        "context",
-        "Show current context window token breakdown",
-        |_| CommandEffect::OpenContext,
-    );
+    register_builtin_meta(registry, BUILTIN_COMPACT, |args, _| {
+        handle_compact_command(args)
+    });
+    register_builtin_meta(registry, BUILTIN_CONTEXT, |_, _| CommandEffect::OpenContext);
     register_spec(
         registry,
         "copy",
         "Copy last assistant message or a code block to clipboard",
         Some("[code [n]]"),
+        CommandExecution::Immediate,
         handle_copy_command,
     );
     register_spec(
@@ -59,6 +67,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         "export",
         "Export conversation transcript to a Markdown file",
         Some("[path]"),
+        CommandExecution::Immediate,
         handle_export_command,
     );
     register_spec(
@@ -66,6 +75,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         "help",
         "Show available slash commands and keybindings",
         None,
+        CommandExecution::Immediate,
         |_, ctx| CommandEffect::MarkdownMessage(ctx.registry.format_help_markdown(ctx.keymap)),
     );
 }
@@ -76,54 +86,43 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "diff",
         "Toggle the right-hand git diff sidebar",
         Some("[close | refresh]"),
+        CommandExecution::Immediate,
         handle_diff_command,
     );
+    register_builtin_meta(registry, BUILTIN_DOCTOR, handle_doctor_command);
+    register_builtin_meta(registry, BUILTIN_EFFORT, handle_effort_command);
     register_spec(
         registry,
-        "doctor",
-        "Run offline environment, config, and plugin diagnostics",
-        None,
-        handle_doctor_command,
-    );
-    register_spec(
-        registry,
-        "effort",
-        "Select or set reasoning effort level",
-        Some("[level]"),
-        handle_effort_command,
-    );
-    registry.register(
         "fork",
         "Fork the active session (optionally up to a user turn index)",
-        handle_fork_command,
+        None,
+        CommandExecution::IdleOnly,
+        |args, _| handle_fork_command(args),
+    );
+    register_builtin_meta(registry, BUILTIN_MODE, handle_mode_command);
+    register_builtin_meta(registry, BUILTIN_MODEL, handle_model_command);
+    register_spec(
+        registry,
+        "palette",
+        "Open searchable command palette",
+        None,
+        CommandExecution::Immediate,
+        |_, _| CommandEffect::OpenPalette,
     );
     register_spec(
         registry,
-        "mode",
-        "Switch session mode or open mode picker with active hooks and guard rules",
-        Some("[auto|plan|manual|yolo]"),
-        handle_mode_command,
-    );
-    register_spec(
-        registry,
-        "model",
-        "Switch active model (or open model picker)",
-        Some("[name]"),
-        handle_model_command,
-    );
-    registry.register("palette", "Open searchable command palette", |_| {
-        CommandEffect::OpenPalette
-    });
-    registry.register(
         "peers",
         "List active in-process peers and other running ox sessions",
-        |_| CommandEffect::ListPeers,
+        None,
+        CommandExecution::Immediate,
+        |_, _| CommandEffect::ListPeers,
     );
     register_spec(
         registry,
         "plugin",
         "Show plugin status overlay or reload active plugins",
         Some("[reload]"),
+        CommandExecution::Immediate,
         handle_plugin_command,
     );
     register_spec(
@@ -131,18 +130,23 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "resume",
         "Resume another session (or open searchable session picker)",
         Some("[id]"),
+        CommandExecution::IdleOnly,
         handle_resume_command,
     );
-    registry.register(
+    register_spec(
+        registry,
         "rewind",
         "Rewind conversation to an earlier user turn",
-        handle_rewind_command,
+        None,
+        CommandExecution::IdleOnly,
+        |args, _| handle_rewind_command(args),
     );
     register_spec(
         registry,
         "side",
         "Open, list, or close the concurrent side-chat pane",
         Some("[topic | list | close]"),
+        CommandExecution::Immediate,
         handle_side_command,
     );
     register_spec(
@@ -150,11 +154,26 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "theme",
         "Preview and switch TUI theme for this session",
         Some("[name]"),
+        CommandExecution::Immediate,
         handle_theme_command,
     );
-    registry.register("quit", "Exit the TUI", |_| CommandEffect::Quit);
+    register_spec(
+        registry,
+        "quit",
+        "Exit the TUI",
+        None,
+        CommandExecution::Immediate,
+        |_, _| CommandEffect::Quit,
+    );
     registry.register_alias("exit", "quit");
     registry.register_alias("q", "quit");
+}
+
+fn register_builtin_meta<F>(registry: &mut CommandRegistry, meta: BuiltinCommandMeta, handler: F)
+where
+    F: Fn(&str, &CommandContext<'_>) -> CommandEffect + Send + Sync + 'static,
+{
+    registry.register_with_context(meta.to_spec(), handler);
 }
 
 fn register_spec<F>(
@@ -162,6 +181,7 @@ fn register_spec<F>(
     name: &str,
     description: &str,
     usage: Option<&str>,
+    execution: CommandExecution,
     handler: F,
 ) where
     F: Fn(&str, &CommandContext<'_>) -> CommandEffect + Send + Sync + 'static,
@@ -172,6 +192,7 @@ fn register_spec<F>(
             description: description.into(),
             usage: usage.map(str::to_owned),
             source: CommandSource::BuiltIn,
+            execution,
         },
         handler,
     );

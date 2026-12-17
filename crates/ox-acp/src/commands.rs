@@ -1,0 +1,267 @@
+//! ACP `available_commands_update` wire DTOs and headless slash-command helpers.
+
+use ox_core::commands::{HeadlessCommandCatalog, collect_plugin_commands};
+use ox_core::message::{ContentBlock, Message};
+use ox_core::permissions::SessionMode;
+use ox_core::plugin::PluginCommandContext;
+use serde::Serialize;
+
+use crate::AcpSession;
+use crate::config::build_config_options;
+
+/// Single command entry advertised inside ACP `available_commands_update`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AvailableCommand {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) input: Option<AvailableCommandInput>,
+}
+
+/// Optional argument hint advertised on an [`AvailableCommand`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AvailableCommandInput {
+    pub(crate) hint: String,
+}
+
+/// Converts a deterministic [`HeadlessCommandCatalog`] into ACP `availableCommands` wire entries.
+#[must_use]
+pub(crate) fn available_commands_from_catalog(
+    catalog: &HeadlessCommandCatalog,
+) -> Vec<AvailableCommand> {
+    catalog
+        .specs()
+        .into_iter()
+        .map(|spec| AvailableCommand {
+            name: spec.name.clone(),
+            description: spec.description.clone(),
+            input: spec
+                .usage
+                .as_ref()
+                .map(|hint| AvailableCommandInput { hint: hint.clone() }),
+        })
+        .collect()
+}
+
+/// Builds the live [`HeadlessCommandCatalog`], querying plugins via `command/list` with fallback
+/// to manifest declarations.
+pub(crate) async fn build_session_command_catalog(
+    has_doctor: bool,
+    skills: std::sync::Arc<ox_core::skills::SkillRegistry>,
+    plugins: Option<std::sync::Arc<ox_core::plugin::PluginManager>>,
+) -> HeadlessCommandCatalog {
+    let plugin_commands = match plugins.as_deref() {
+        Some(plugins) => collect_plugin_commands(plugins).await,
+        None => Vec::new(),
+    };
+    HeadlessCommandCatalog::build(has_doctor, Some(skills.as_ref()), &plugin_commands)
+}
+
+/// Returns the leading text block of `message` if it begins with text.
+#[must_use]
+pub(crate) fn leading_prompt_text(message: &Message) -> Option<&str> {
+    match message.content.first() {
+        Some(ContentBlock::Text { text }) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+/// Replaces the leading text block of `message` with `replacement` while preserving any trailing
+/// attachment or resource blocks intact.
+pub(crate) fn replace_leading_text(message: &mut Message, replacement: String) {
+    if let Some(ContentBlock::Text { text }) = message.content.first_mut() {
+        *text = replacement;
+    } else {
+        message
+            .content
+            .insert(0, ContentBlock::Text { text: replacement });
+    }
+}
+
+/// Formats the current session mode and available mode names for `/mode` without arguments.
+#[must_use]
+pub(crate) fn format_mode_status(session: &AcpSession) -> String {
+    let agent = session.agent();
+    let current = agent.session_mode();
+    let available = SessionMode::available(agent.hooks().has_permission_classifier())
+        .iter()
+        .map(|mode| format!("`{}`", mode.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Current mode: `{}` (available: {available})",
+        current.as_str()
+    )
+}
+
+/// Formats the active model and configured model keys for `/model` without arguments.
+#[must_use]
+pub(crate) fn format_model_status(session: &AcpSession) -> String {
+    let active = session
+        .active_model_key()
+        .unwrap_or_else(|| session.agent().config().model.as_str());
+    let Some(resolver) = session.model_resolver() else {
+        return format!("Current model: `{active}`");
+    };
+    let keys: Vec<String> = resolver
+        .models()
+        .keys()
+        .map(|key| format!("`{key}`"))
+        .collect();
+    if keys.is_empty() {
+        format!("Current model: `{active}`")
+    } else {
+        let available = keys.join(", ");
+        format!("Current model: `{active}` (available: {available})")
+    }
+}
+
+/// Formats the active reasoning effort and supported levels for `/effort` without arguments.
+#[must_use]
+pub(crate) fn format_effort_status(session: &AcpSession) -> String {
+    let options = build_config_options(session);
+    let Some(thought) = options.into_iter().find(|opt| opt.id() == "thought_level") else {
+        let model = &session.agent().config().model;
+        return format!("Reasoning effort is not supported for `{model}`.");
+    };
+    let current = thought.current_value();
+    let available = thought
+        .option_values()
+        .map(|value| format!("`{value}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("Current reasoning effort: `{current}` (available: {available})")
+}
+
+/// Resolves the provider name for `session`, preferring an explicit override and falling back to
+/// the active model's configured provider.
+#[must_use]
+pub(crate) fn resolve_session_provider(session: &AcpSession) -> Option<String> {
+    if let Some(provider) = session.provider() {
+        return Some(provider.to_owned());
+    }
+    let resolver = session.model_resolver()?;
+    if let Some(key) = session.active_model_key()
+        && let Some(cfg) = resolver.models().get(key)
+    {
+        return Some(cfg.provider.clone());
+    }
+    let active_model = &session.agent().config().model;
+    resolver
+        .models()
+        .values()
+        .find(|cfg| &cfg.model == active_model)
+        .map(|cfg| cfg.provider.clone())
+}
+
+/// Builds a headless [`PluginCommandContext`] for plugin slash-command execution over ACP.
+#[must_use]
+pub(crate) fn build_plugin_command_context(
+    session: &AcpSession,
+    session_id: &str,
+    snapshot: ox_core::context::SessionContextSnapshot,
+) -> PluginCommandContext {
+    PluginCommandContext {
+        session_id: Some(session_id.to_owned()),
+        cwd: Some(session.agent().workdir().to_path_buf()),
+        model: Some(session.agent().config().model.clone()),
+        provider: resolve_session_provider(session),
+        session_context: Some(snapshot),
+        render: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ox_core::commands::HeadlessCommandCatalog;
+    use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
+    use ox_core::plugin::{PluginCommand, PluginCommandArg};
+    use serde_json::json;
+
+    use super::{available_commands_from_catalog, leading_prompt_text, replace_leading_text};
+
+    #[test]
+    fn available_commands_wire_format_omits_leading_slash_and_empty_input() {
+        let plugins = vec![(
+            "stats".to_owned(),
+            vec![PluginCommand {
+                name: "summary".to_owned(),
+                description: "Show usage summary".to_owned(),
+                default_keybinding: None,
+                arguments: vec![PluginCommandArg {
+                    name: "range".to_owned(),
+                    description: None,
+                    required: false,
+                }],
+            }],
+        )];
+        let catalog = HeadlessCommandCatalog::build(false, None, &plugins);
+        let commands = available_commands_from_catalog(&catalog);
+
+        let context = commands
+            .iter()
+            .find(|cmd| cmd.name == "context")
+            .expect("context command");
+        assert_eq!(
+            serde_json::to_value(context).expect("serialize context"),
+            json!({
+                "name": "context",
+                "description": "Show current context window token breakdown"
+            })
+        );
+
+        let plugin = commands
+            .iter()
+            .find(|cmd| cmd.name == "stats:summary")
+            .expect("plugin command");
+        assert_eq!(
+            serde_json::to_value(plugin).expect("serialize plugin"),
+            json!({
+                "name": "stats:summary",
+                "description": "Show usage summary",
+                "input": { "hint": "[range]" }
+            })
+        );
+        assert!(commands.iter().all(|cmd| !cmd.name.starts_with('/')));
+    }
+
+    #[test]
+    fn replace_leading_text_preserves_trailing_attachments() {
+        let mut message = Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::Text {
+                    text: "/review check this".to_owned(),
+                },
+                ContentBlock::Attachment {
+                    media_type: "image/png".to_owned(),
+                    filename: Some("screen.png".to_owned()),
+                    source: AttachmentSource::Base64 {
+                        data: "aGVsbG8=".to_owned(),
+                    },
+                },
+            ],
+        };
+
+        assert_eq!(leading_prompt_text(&message), Some("/review check this"));
+        replace_leading_text(&mut message, "Expanded skill prompt".to_owned());
+
+        assert_eq!(
+            message.content,
+            vec![
+                ContentBlock::Text {
+                    text: "Expanded skill prompt".to_owned(),
+                },
+                ContentBlock::Attachment {
+                    media_type: "image/png".to_owned(),
+                    filename: Some("screen.png".to_owned()),
+                    source: AttachmentSource::Base64 {
+                        data: "aGVsbG8=".to_owned(),
+                    },
+                },
+            ]
+        );
+    }
+}

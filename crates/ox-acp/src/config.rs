@@ -50,6 +50,20 @@ pub(crate) struct SessionConfigOption {
     options: Vec<SessionConfigSelectOption>,
 }
 
+impl SessionConfigOption {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn current_value(&self) -> &str {
+        &self.current_value
+    }
+
+    pub(crate) fn option_values(&self) -> impl Iterator<Item = &str> {
+        self.options.iter().map(|opt| opt.value.as_str())
+    }
+}
+
 /// Single choice inside [`SessionConfigOption::options`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

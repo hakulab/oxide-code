@@ -414,6 +414,7 @@ pub(super) enum OverlayKind {
     PermissionConfirm,
     PluginInspector,
     DoctorInspector,
+    ContextBreakdown,
 }
 
 #[derive(Debug, Clone)]

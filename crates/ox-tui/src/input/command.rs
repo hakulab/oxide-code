@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ox_core::client::ReasoningEffort;
+pub use ox_core::commands::{CommandExecution, CommandSource, CommandSpec};
+use ox_core::commands::{format_command_usage, normalize_plugin_namespace, qualify_plugin_command};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginClient;
 use ox_core::skills::SkillRegistry;
@@ -16,23 +18,6 @@ use crate::app::TranscriptEntry;
 use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::Overlay;
 use crate::render::markdown::CodeBlockSnippet;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommandSource {
-    BuiltIn,
-    Skill,
-    /// Carries the owning plugin name.
-    Plugin(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommandSpec {
-    /// Command name without the leading `/`.
-    pub name: String,
-    pub description: String,
-    pub usage: Option<String>,
-    pub source: CommandSource,
-}
 
 pub struct CommandContext<'a> {
     pub entries: &'a [TranscriptEntry],
@@ -159,6 +144,7 @@ impl CommandRegistry {
             description: description.into(),
             usage: None,
             source: CommandSource::BuiltIn,
+            execution: CommandExecution::Immediate,
         };
         self.register_with_context(spec, move |args, _| handler(args));
     }
@@ -236,6 +222,7 @@ impl CommandRegistry {
                         description: cmd.description.clone(),
                         usage,
                         source: CommandSource::Plugin(plugin_name.clone()),
+                        execution: CommandExecution::Queued,
                     },
                     move |args, _| CommandEffect::InvokePluginCommand {
                         plugin: plugin.clone(),
@@ -272,6 +259,7 @@ impl CommandRegistry {
                     description: skill.description.clone(),
                     usage: None,
                     source: CommandSource::Skill,
+                    execution: CommandExecution::Queued,
                 },
                 move |args, _| match registry.load_body(&skill_name) {
                     Ok(body) => CommandEffect::SubmitPrompt(ox_core::skills::format_skill_prompt(
@@ -447,60 +435,6 @@ impl CommandRegistry {
 
         lines.join("\n")
     }
-}
-
-fn normalize_plugin_namespace(raw: &str) -> String {
-    raw.split_whitespace().collect::<Vec<_>>().join("-")
-}
-
-fn qualify_plugin_command(plugin_name: &str, plugin_ns: &str, raw_cmd: &str) -> Option<String> {
-    let norm_cmd = normalize_command_name(raw_cmd);
-    if norm_cmd.is_empty() {
-        tracing::warn!(
-            plugin = %plugin_name,
-            command = %raw_cmd,
-            "skipping plugin command with empty name"
-        );
-        return None;
-    }
-
-    if let Some((ns, name)) = norm_cmd.split_once(':') {
-        if ns.is_empty() || name.is_empty() {
-            tracing::warn!(
-                plugin = %plugin_name,
-                command = %raw_cmd,
-                "skipping plugin command with invalid qualified name"
-            );
-            return None;
-        }
-        Some(norm_cmd)
-    } else {
-        Some(format!("{plugin_ns}:{norm_cmd}"))
-    }
-}
-
-fn normalize_command_name(raw: &str) -> String {
-    raw.trim()
-        .trim_start_matches('/')
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join("-")
-}
-
-fn format_command_usage(arguments: &[ox_core::plugin::PluginCommandArg]) -> Option<String> {
-    (!arguments.is_empty()).then(|| {
-        arguments
-            .iter()
-            .map(|arg| {
-                if arg.required {
-                    format!("<{}>", arg.name)
-                } else {
-                    format!("[{}]", arg.name)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    })
 }
 
 #[cfg(test)]

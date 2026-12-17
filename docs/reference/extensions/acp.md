@@ -55,7 +55,7 @@ Pass `--config <path>` or `--model <id>` inside `"args"` when you need to overri
 | `$/cancel_request` / `$/cancelRequest` | Client → Server | Cancels a specific active or queued prompt matching `params.requestId` or `params.id` without cancelling other queued prompts (no-op when unmatched)                                    |
 | `shutdown`                             | Client → Server | Cancels active sessions, waits for clean teardown, acknowledges shutdown, and exits the stdio server loop                                                                               |
 | `session/request_permission`           | Server → Client | Requests per-call or per-session approval for tool calls and `exit_plan_mode` transitions from the ACP client                                                                           |
-| `session/update`                       | Server → Client | Streams text, reasoning, tool lifecycle (with locations and diffs), steering injections, usage, mode, config option, and compaction notifications                                       |
+| `session/update`                       | Server → Client | Streams text, reasoning, tool lifecycle (with locations and diffs), steering injections, usage, mode, config option, available commands, and compaction notifications                   |
 
 ## Concurrent Sessions, Queueing, and Steering
 
@@ -75,6 +75,18 @@ Each live ACP session runs on its own background worker task, and outbound frame
 
 Clients can switch modes with `session/set_mode` (`{ sessionId, modeId }`) or update any option with `session/set_config_option` (`{ sessionId, configId, value }`). Both methods validate against the active session's available options, reject unknown IDs or unsupported values with `-32602`, and emit `session/update` notifications (`current_mode_update` when the mode changes and `config_option_update` with the refreshed `configOptions` array).
 
+## Slash Commands, Skills, and Plugin Commands
+
+Immediately after responding to `session/new`, `session/load`, `session/resume`, or `session/fork`, `ox acp` emits an `available_commands_update` notification containing a deterministically sorted `availableCommands` array (without leading `/`, with optional `input.hint` argument hints). When a plugin restarts (`PluginLifecycleEvent::Restarted`), `ox acp` refreshes plugin commands via `command/list` (falling back to manifest declarations) and re-emits `available_commands_update` across all live sessions.
+
+Advertised commands include headless built-ins (`/compact`, `/context`, `/effort`, `/mode`, `/model`, plus `/doctor` when a diagnostic runner is attached), `user_invocable` skills (`/<skill>`), and qualified plugin commands (`/<plugin>:<command>`, also invocable by unique suffix). TUI-only commands (`/clear`, `/quit`, `/theme`, `/diff`, `/palette`, `/help`, etc.) are omitted.
+
+When `session/prompt` begins with a cataloged slash command:
+
+- **Immediate commands** (`/context`, `/doctor`, `/mode`, `/model`, `/effort`, and plugin commands returning `markdown` or `system` output) execute immediately — even while another prompt turn is in flight — without mutating conversation history or waiting behind `prompt_queue`, emitting `agent_message_chunk` (plus `current_mode_update` / `config_option_update` when configuration changes) and returning `stopReason = "end_turn"`.
+- **Queued commands** (`/compact`, `user_invocable` skills, and plugin commands returning `prompt` output) serialize FIFO behind any active turn. Skill and plugin `prompt` expansions replace the leading text block while preserving trailing attachments.
+- **Pass-through**: Uncataloged inputs starting with `/` (such as file paths like `/Users/example/path`) are never intercepted and pass through to the model untouched.
+
 ## Permissions
 
 When a tool call is not resolved by a `PermissionRequest` hook or the session cache, `ox acp` sends a `session/request_permission` request to the ACP client with `locations` attached when the tool targets a file path. Cacheable requests offer four options (`allow_once`, `allow_always`, `reject_once`, and `reject_always`), where `allow_always` and `reject_always` cache the decision in memory for matching calls in the active ACP session. Uncacheable shell commands fail closed and offer only `allow_once` and `reject_once`. Any error, cancellation, unknown option, or closed channel denies the tool call. Cached decisions are never persisted across reconnects, `session/load`, `session/resume`, `session/fork`, or `session/close`.
@@ -93,6 +105,7 @@ During `session/prompt` and `session/load` history replay, `ox acp` emits `sessi
 - `usage_update`: context window usage (`used` and `size`) and optional cumulative USD `cost` emitted after each model turn that reports token usage.
 - `current_mode_update`: active `SessionMode` change with `currentModeId`, emitted on `session/set_mode`, `session/set_config_option` (`mode`), and agent-initiated `exit_plan_mode` transitions.
 - `config_option_update`: refreshed `configOptions` array emitted when `mode`, `model`, or `thought_level` changes.
+- `available_commands_update`: deterministically ordered `availableCommands` array emitted after `session/new`, `session/load`, `session/resume`, `session/fork`, and plugin restarts.
 - `steering_injected`: emitted when a mid-turn `_session/steering` message is injected into the conversation, carrying `mode` (`"queue"` or `"interrupt"`) and the encoded `content` block array.
 - `compaction_update` and `notice`: emitted when the client advertises `clientCapabilities.session.compaction` or `clientCapabilities.session.notices` during `initialize`. Clients that do not advertise these capabilities receive concise `[compaction]` `agent_thought_chunk` updates instead.
 

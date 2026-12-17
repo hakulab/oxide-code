@@ -40,7 +40,10 @@ impl App {
                 self.activity.set_busy(AppStatus::RunningTool(name));
             }
             Ok(StreamEntryUpdate::Unchanged) => {}
-            Err(AgentEvent::TurnUsage(turn)) => self.usage.record_turn(turn),
+            Err(AgentEvent::TurnUsage(turn)) => {
+                self.usage.record_turn(turn);
+                self.sync_live_overlay();
+            }
             Err(AgentEvent::SteeringInjected { message, .. }) => {
                 self.apply_steering_injected(message);
             }
@@ -117,6 +120,7 @@ impl App {
         self.transcript.push_system_message(format!(
             "Compacted context ({trigger_label}): {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
         ));
+        self.sync_live_overlay();
     }
 
     fn apply_compaction_failed(&mut self, error: &str, attempts: u32) {

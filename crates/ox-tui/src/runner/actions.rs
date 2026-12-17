@@ -1635,7 +1635,7 @@ where
     };
     let tx = ctx.background_tx.clone();
     tokio::spawn(async move {
-        let result = runner.run().await.map_err(|err| format!("{err:#}"));
+        let result = runner.run().await;
         _ = tx.send(BackgroundEvent::Doctor(DoctorRunOutcome {
             generation,
             result,

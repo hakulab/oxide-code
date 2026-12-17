@@ -9,9 +9,11 @@ use anyhow::Result;
 use futures_util::future::join_all;
 use jiff::Timestamp;
 use ox_core::agent::{CancellationToken, SteeringMode};
+use ox_core::commands::HeadlessCommandCatalog;
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::permissions::PermissionDecisionScope;
+use ox_core::plugin::PluginLifecycleEvent;
 use ox_core::session::{
     ForkPoint, SessionError, SessionListCursor, SessionRecord, SessionStore, generate_session_id,
 };
@@ -23,8 +25,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::commands::{
+    AvailableCommand, available_commands_from_catalog, build_session_command_catalog,
+};
 use crate::config::{build_config_options, build_mode_state};
 use crate::permissions::{format_tool_title, permission_channel};
 use crate::prompt::PromptInput;
@@ -62,6 +68,7 @@ where
         output_closed: output_closed.clone(),
         attachment_max_bytes: config.attachment_max_bytes,
         session_store: config.session_store,
+        plugin_lifecycle_rx: config.plugin_lifecycle_rx,
         factory,
         sessions: HashMap::new(),
         closing_tasks: Vec::new(),
@@ -85,6 +92,7 @@ struct Server<R, F> {
     output_closed: CancellationToken,
     attachment_max_bytes: usize,
     session_store: Option<Arc<Mutex<SessionStore>>>,
+    plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
     factory: F,
     sessions: HashMap<String, SessionHandle>,
     closing_tasks: Vec<JoinHandle<()>>,
@@ -112,6 +120,20 @@ where
             let line = tokio::select! {
                 biased;
                 () = self.output_closed.cancelled() => break,
+                event = recv_plugin_lifecycle(&mut self.plugin_lifecycle_rx) => {
+                    match event {
+                        Some(PluginLifecycleEvent::Restarted { .. }) => {
+                            for handle in self.sessions.values() {
+                                _ = handle.cmd_tx.send(SessionCommand::RefreshCommands);
+                            }
+                        }
+                        Some(_) => {}
+                        None => {
+                            self.plugin_lifecycle_rx = None;
+                        }
+                    }
+                    continue;
+                }
                 line = self.reader.read_line() => match line? {
                     Some(line) => line,
                     None => break,
@@ -354,7 +376,15 @@ where
         }
         let modes = build_mode_state(session.agent());
         let config_options = build_config_options(&session);
-        self.register_session(session_id.clone(), session, Vec::new(), permission_rx, true);
+        let (command_catalog, available_commands) = build_session_commands(&session).await;
+        self.register_session(
+            session_id.clone(),
+            session,
+            Vec::new(),
+            permission_rx,
+            true,
+            command_catalog,
+        );
 
         if let Some(id) = id {
             _ = self
@@ -369,6 +399,8 @@ where
                 )
                 .await?;
         }
+        self.send_available_commands_update(&session_id, &available_commands)
+            .await?;
         Ok(())
     }
 
@@ -551,13 +583,15 @@ where
 
         let modes = build_mode_state(session.agent());
         let config_options = build_config_options(&session);
+        let (command_catalog, available_commands) = build_session_commands(&session).await;
         let needs_title_update = record.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
         self.register_session(
-            parsed.session_id,
+            parsed.session_id.clone(),
             session,
             messages,
             permission_rx,
             needs_title_update,
+            command_catalog,
         );
 
         if let Some(id) = id {
@@ -572,6 +606,8 @@ where
                 )
                 .await?;
         }
+        self.send_available_commands_update(&parsed.session_id, &available_commands)
+            .await?;
         Ok(())
     }
 
@@ -653,6 +689,7 @@ where
             .set_session(Arc::clone(&store), &forked.id);
         let modes = build_mode_state(session.agent());
         let config_options = build_config_options(&session);
+        let (command_catalog, available_commands) = build_session_commands(&session).await;
         let needs_title_update = forked.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
         self.register_session(
             forked.id.clone(),
@@ -660,6 +697,7 @@ where
             messages,
             permission_rx,
             needs_title_update,
+            command_catalog,
         );
 
         if let Some(id) = id {
@@ -675,6 +713,8 @@ where
                 )
                 .await?;
         }
+        self.send_available_commands_update(&forked.id, &available_commands)
+            .await?;
         Ok(())
     }
 
@@ -918,6 +958,24 @@ where
         Ok(())
     }
 
+    async fn send_available_commands_update(
+        &mut self,
+        session_id: &str,
+        available_commands: &[AvailableCommand],
+    ) -> Result<()> {
+        _ = self
+            .writer
+            .send_session_update(
+                session_id,
+                json!({
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": available_commands,
+                }),
+            )
+            .await?;
+        Ok(())
+    }
+
     fn register_session(
         &mut self,
         session_id: String,
@@ -927,6 +985,7 @@ where
             crate::permissions::PendingAcpPermission,
         >,
         needs_title_update: bool,
+        command_catalog: HeadlessCommandCatalog,
     ) {
         if let Some(old) = self.sessions.remove(&session_id) {
             _ = old.cmd_tx.send(SessionCommand::Shutdown);
@@ -938,6 +997,7 @@ where
             messages,
             permission_rx,
             needs_title_update,
+            command_catalog,
             writer: self.writer.clone(),
             permissions: Arc::clone(&self.permissions),
             session_store: self.session_store.clone(),
@@ -1118,6 +1178,28 @@ where
                 Ok(None)
             }
         }
+    }
+}
+
+fn build_session_commands(
+    session: &AcpSession,
+) -> impl Future<Output = (HeadlessCommandCatalog, Vec<AvailableCommand>)> + Send + 'static {
+    let has_doctor = session.doctor_runner().is_some();
+    let skills = Arc::clone(session.agent().skills());
+    let plugins = session.agent().plugins().cloned();
+    async move {
+        let catalog = build_session_command_catalog(has_doctor, skills, plugins).await;
+        let available = available_commands_from_catalog(&catalog);
+        (catalog, available)
+    }
+}
+
+async fn recv_plugin_lifecycle(
+    rx: &mut Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
+) -> Option<PluginLifecycleEvent> {
+    match rx.as_mut() {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1350,6 +1432,7 @@ mod tests {
             output_closed,
             attachment_max_bytes: 1024,
             session_store: None,
+            plugin_lifecycle_rx: None,
             factory: dummy_factory as DummyFactory,
             sessions: HashMap::new(),
             closing_tasks: Vec::new(),

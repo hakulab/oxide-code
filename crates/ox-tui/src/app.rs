@@ -26,20 +26,20 @@ use std::time::{Duration, Instant};
 use ox_core::agent::{SteeringMessage, SteeringSender};
 use ox_core::catalog::{ModelCatalog, ModelPricing};
 use ox_core::client::{ReasoningEffort, Usage};
-use ox_core::compaction::{estimate_message_tokens, estimate_text_tokens, extract_prior_summary};
+use ox_core::context::accumulate_messages_into_snapshot;
 use ox_core::hooks::PermissionDecision;
 use ox_core::mailbox::{AgentMailbox, PeerSessionHandle};
-use ox_core::message::{ContentBlock, Message, Role};
+use ox_core::message::{ContentBlock, Message};
 use ox_core::permissions::{PermissionDecisionScope, SessionMode, SessionPermissionCache};
 use ox_core::plugin::{
     PluginClient, PluginCommandContext, PluginHint, PluginLifecycleEvent, PluginTaskEvent,
     SessionContextSnapshot,
 };
 use ox_core::prompt::PromptTokenBreakdown;
-use ox_core::session::{SessionStore, SessionSummary, is_user_turn};
+use ox_core::session::{SessionStore, SessionSummary};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle};
-use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME};
+use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
 use ox_protocol::plugin::PluginServiceState;
 use ratatui::text::Line;
 use serde_json::Value;
@@ -355,6 +355,7 @@ impl App {
         if mode != SessionMode::Yolo {
             self.notices.remove(YOLO_MODE_NOTICE_KEY);
         }
+        self.sync_live_overlay();
     }
 
     /// Queues a `NoticeBar` warning explaining that `Auto` mode requires an active permission
@@ -391,6 +392,7 @@ impl App {
                 None,
             );
         }
+        self.sync_live_overlay();
     }
 
     /// Queues a `NoticeBar` toast reminding the user that a runtime switch applies to the current
@@ -855,15 +857,17 @@ impl App {
         self
     }
 
-    pub const fn set_auto_compact_threshold_pct(&mut self, pct: Option<u8>) {
+    pub fn set_auto_compact_threshold_pct(&mut self, pct: Option<u8>) {
         self.usage.auto_compact_threshold_pct = pct;
+        self.sync_live_overlay();
     }
 
-    pub const fn set_compaction_threshold_tokens(&mut self, tokens: Option<u64>) {
+    pub fn set_compaction_threshold_tokens(&mut self, tokens: Option<u64>) {
         self.usage.compaction_threshold_tokens = tokens;
+        self.sync_live_overlay();
     }
 
-    pub const fn set_context_metadata(
+    pub fn set_context_metadata(
         &mut self,
         system_tokens: u64,
         tool_schema_tokens: u64,
@@ -875,13 +879,15 @@ impl App {
         self.usage.mcp_index_tokens = 0;
         self.usage.tool_schema_tokens = tool_schema_tokens;
         self.usage.tool_count = tool_count;
+        self.sync_live_overlay();
     }
 
-    pub const fn set_prompt_breakdown(&mut self, breakdown: PromptTokenBreakdown) {
+    pub fn set_prompt_breakdown(&mut self, breakdown: PromptTokenBreakdown) {
         self.usage.system_tokens = breakdown.total_tokens;
         self.usage.instructions_tokens = breakdown.instructions_tokens;
         self.usage.skills_tokens = breakdown.skills_tokens;
         self.usage.mcp_index_tokens = breakdown.mcp_index_tokens;
+        self.sync_live_overlay();
     }
 
     #[must_use]
@@ -962,10 +968,12 @@ impl App {
         self.session.reasoning_effort = target.reasoning_effort;
         self.usage.context_window = target.context_window;
         self.usage.model_pricing = target.pricing;
+        self.sync_live_overlay();
     }
 
-    pub const fn set_reasoning_effort(&mut self, effort: Option<ReasoningEffort>) {
+    pub fn set_reasoning_effort(&mut self, effort: Option<ReasoningEffort>) {
         self.session.reasoning_effort = effort;
+        self.sync_live_overlay();
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -2110,101 +2118,25 @@ impl App {
         self.active_permission = Some((id, request));
         self.open_overlay_with_kind(overlay, OverlayKind::PermissionConfirm);
     }
-}
 
-fn accumulate_messages_into_snapshot(messages: &[Message], snapshot: &mut SessionContextSnapshot) {
-    const ATTACHMENT_TOKENS: u64 = 256;
-
-    let has_compaction_summary = extract_prior_summary(messages).is_some();
-    let mut call_names: HashMap<&str, &str> = HashMap::new();
-    let mut loaded_deferred: BTreeSet<&str> = BTreeSet::new();
-
-    for (idx, message) in messages.iter().enumerate() {
-        if idx == 0 && has_compaction_summary {
-            snapshot.compaction_summary_tokens = estimate_message_tokens(message);
-            continue;
-        }
-        if is_user_turn(message) {
-            snapshot.user_turns = snapshot.user_turns.saturating_add(1);
-        } else if message.role == Role::Assistant {
-            snapshot.assistant_messages = snapshot.assistant_messages.saturating_add(1);
-        }
-
-        for block in &message.content {
-            match block {
-                ContentBlock::Text { text } => {
-                    let tokens = estimate_text_tokens(text);
-                    match message.role {
-                        Role::User => {
-                            snapshot.user_tokens = snapshot.user_tokens.saturating_add(tokens);
-                        }
-                        Role::Assistant => {
-                            snapshot.assistant_tokens =
-                                snapshot.assistant_tokens.saturating_add(tokens);
-                        }
-                    }
-                }
-
-                ContentBlock::Reasoning { text, .. } => {
-                    snapshot.reasoning_tokens = snapshot
-                        .reasoning_tokens
-                        .saturating_add(estimate_text_tokens(text));
-                }
-
-                ContentBlock::RedactedReasoning { data } => {
-                    snapshot.reasoning_tokens = snapshot
-                        .reasoning_tokens
-                        .saturating_add(estimate_text_tokens(data));
-                }
-
-                ContentBlock::ToolCall {
-                    id,
-                    name,
-                    arguments,
-                    ..
-                } => {
-                    call_names.insert(id.as_str(), name.as_str());
-                    if name == LOAD_TOOL_SCHEMAS_NAME
-                        && let Some(names) = arguments.get("names").and_then(|v| v.as_array())
-                    {
-                        for item in names.iter().filter_map(|v| v.as_str()) {
-                            loaded_deferred.insert(item);
-                        }
-                    }
-                    let tokens = estimate_text_tokens(name)
-                        .saturating_add(estimate_text_tokens(&arguments.to_string()));
-                    snapshot.assistant_tokens = snapshot.assistant_tokens.saturating_add(tokens);
-                }
-
-                ContentBlock::ToolResult {
-                    call_id, content, ..
-                } => {
-                    let tokens = estimate_text_tokens(content);
-                    snapshot.tool_output_tokens =
-                        snapshot.tool_output_tokens.saturating_add(tokens);
-                    snapshot.tool_result_count = snapshot.tool_result_count.saturating_add(1);
-                    let tool_name = call_names
-                        .get(call_id.as_str())
-                        .copied()
-                        .unwrap_or("unknown");
-                    if snapshot
-                        .largest_tool_output
-                        .as_ref()
-                        .is_none_or(|(_, max_tokens)| tokens > *max_tokens)
-                    {
-                        snapshot.largest_tool_output = Some((tool_name.to_owned(), tokens));
-                    }
-                }
-
-                ContentBlock::Attachment { .. } => {
-                    snapshot.attachment_tokens =
-                        snapshot.attachment_tokens.saturating_add(ATTACHMENT_TOKENS);
-                }
+    /// Refreshes any open snapshot-backed overlay in place after live session state updates.
+    pub(super) fn sync_live_overlay(&mut self) {
+        let Some(active) = self.overlay.as_ref() else {
+            return;
+        };
+        if matches!(active.kind, OverlayKind::ContextBreakdown) {
+            let updated_body = crate::render::context::format_context_breakdown_markdown(
+                &self.session_context_snapshot(),
+            );
+            if let Some(ActiveOverlay {
+                overlay: Overlay::Info { body, .. },
+                ..
+            }) = self.overlay.as_mut()
+            {
+                *body = updated_body;
             }
         }
     }
-
-    snapshot.deferred_tools_loaded = loaded_deferred.len() as u64;
 }
 
 fn format_mode_policy_details(policy: &ModePolicySummary) -> Vec<String> {
