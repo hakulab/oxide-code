@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use async_trait::async_trait;
 use clap::Args;
 use ox_core::catalog::InputModality;
@@ -206,7 +206,7 @@ fn resolve_target_plugin(args: &PluginTestArgs) -> Result<PluginConfig> {
             let binary = resolve_official_plugin_binary(&args.target)
                 .or_else(|| resolve_plugin_binary(&args.target))
                 .ok_or_else(|| {
-                    anyhow::anyhow!(
+                    anyhow!(
                         "plugin `{}` has no command in config and no matching binary was found",
                         args.target
                     )
@@ -223,7 +223,7 @@ fn resolve_target_plugin(args: &PluginTestArgs) -> Result<PluginConfig> {
     let binary = resolve_official_plugin_binary(&args.target)
         .or_else(|| resolve_plugin_binary(&args.target))
         .ok_or_else(|| {
-            anyhow::anyhow!(
+            anyhow!(
                 "could not resolve plugin `{}` in config, official plugins, or PATH",
                 args.target
             )

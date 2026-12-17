@@ -1,6 +1,7 @@
 use std::io;
 use std::sync::Arc;
 
+use anyhow::{anyhow, bail};
 use crossterm::event::{Event, KeyCode};
 use futures_util::stream;
 use ox_core::agent::{AgentEvent, AgentStopReason, steering_channel};
@@ -119,7 +120,7 @@ async fn run_loop_handles_fork_ok_none_and_error() {
                         )))
                     }
                     1 => Ok(None),
-                    _ => Err(anyhow::anyhow!("sqlite busy")),
+                    _ => Err(anyhow!("sqlite busy")),
                 }
             }),
             switch_session: Box::new(|sid| {
@@ -172,9 +173,7 @@ fn handle_switch_session_updates_state_and_reports_errors() {
         Some(&TranscriptEntry::System("Resumed session s-new".into()))
     );
 
-    super::super::handle_switch_session(&mut app, "s-missing", &mut |_| {
-        anyhow::bail!("session not found")
-    });
+    super::super::handle_switch_session(&mut app, "s-missing", &mut |_| bail!("session not found"));
     assert_eq!(app.session_id(), Some("s-new"));
     assert!(matches!(
         app.entries().last(),
@@ -235,7 +234,7 @@ fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success
         fork_session: Box::new(move |source_id, at, title| {
             fork_from_store(&store_switch_err, source_id.unwrap_or("s-src"), at, title)
         }),
-        switch_session: Box::new(|_| anyhow::bail!("switch error")),
+        switch_session: Box::new(|_| bail!("switch error")),
         ..TestHost::default()
     };
     super::super::handle_fork_session(

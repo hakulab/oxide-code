@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use anyhow::bail;
 use async_trait::async_trait;
 use crossterm::event::{Event, KeyCode};
 use futures_util::{Stream, stream};
@@ -156,7 +157,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
             on_rewind: Box::new(|_| Ok(())),
             open_editor: Box::new(|_, initial| Ok(EditorOutcome::Updated(initial.to_owned()))),
             fork_session: Box::new(|_, _, _| Ok(None)),
-            switch_session: Box::new(|_| anyhow::bail!("no session store configured")),
+            switch_session: Box::new(|_| bail!("no session store configured")),
             on_compact: Box::new(|_, _| Box::pin(async { Err(CompactionError::NothingToCompact) })),
             plugin_reloader: None,
             doctor_runner: None,

@@ -557,7 +557,7 @@ async fn prepare_error_clears_loading_notice_surfaces_error_and_dispatches_queue
         .await;
 
         gate_tx
-            .send(Err(anyhow::anyhow!("plugin discovery failed")))
+            .send(Err(anyhow!("plugin discovery failed")))
             .expect("release prepare gate with error");
 
         let dispatched = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, turn_rx.recv())

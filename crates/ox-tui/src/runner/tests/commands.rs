@@ -3,6 +3,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::anyhow;
 use indoc::indoc;
 use ox_core::agent::{
     Agent, AgentConfig, AgentEvent, AgentEventStream, CancellationToken, SteeringReceiver,
@@ -753,7 +754,7 @@ async fn spawn_clipboard_paste_with_forwards_content() {
 #[tokio::test]
 async fn spawn_clipboard_paste_with_forwards_reader_error() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    spawn_clipboard_paste_with(&tx, || Err(anyhow::anyhow!("clipboard unavailable")));
+    spawn_clipboard_paste_with(&tx, || Err(anyhow!("clipboard unavailable")));
     let Some(BackgroundEvent::ClipboardPaste(outcome)) = rx.recv().await else {
         panic!("expected BackgroundEvent::ClipboardPaste");
     };
@@ -987,7 +988,7 @@ fn test_model_config(
     }
 }
 
-const TEST_SWITCHING_CATALOG: &str = indoc::indoc! {r#"
+const TEST_SWITCHING_CATALOG: &str = indoc! {r#"
     [[models]]
     id = "test-model"
     name = "OpenAI Reasoning"

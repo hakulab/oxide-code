@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::stream;
+use indoc::indoc;
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -835,7 +836,7 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
         crate::test_support::text_turn("catalog done"),
         crate::test_support::text_turn("fallback done"),
     ]));
-    let catalog = crate::catalog::ModelCatalog::from_toml(indoc::indoc! {r#"
+    let catalog = crate::catalog::ModelCatalog::from_toml(indoc! {r#"
         [[models]]
         id = "named-wire-model"
         name = "Display Test Model"

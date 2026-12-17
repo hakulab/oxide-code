@@ -1,6 +1,6 @@
 //! Structured JSON verdict parsing for guard hook model responses.
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use ox_protocol::plugin::{HookSpecificOutput, PermissionDecision, PluginHookResult};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -116,7 +116,7 @@ fn parse_json_payload<T: DeserializeOwned>(raw: &str, label: &str) -> Result<T> 
         bail!("{label} was empty");
     }
     try_parse_json_payload(trimmed)
-        .ok_or_else(|| anyhow::anyhow!("{label} did not contain a valid JSON verdict object"))
+        .ok_or_else(|| anyhow!("{label} did not contain a valid JSON verdict object"))
 }
 
 fn try_parse_json_payload<T: DeserializeOwned>(trimmed: &str) -> Option<T> {

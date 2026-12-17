@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use indoc::indoc;
@@ -1132,9 +1134,6 @@ async fn initialize_supports_prompts_only_and_minimal_capability_servers() {
 
 #[tokio::test]
 async fn service_restart_validates_name_before_lazy_init_and_avoids_double_connect() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let init_calls = Arc::new(AtomicUsize::new(0));
     let init_calls_hook = Arc::clone(&init_calls);
     let server = MockServer::start().await;

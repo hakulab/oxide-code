@@ -637,7 +637,7 @@ pub(crate) fn handle_text_cursor_key(
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::KeyCode;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 
     use super::{
@@ -748,8 +748,6 @@ mod tests {
 
     #[test]
     fn permission_rejects_modified_confirm_and_navigation_keys() {
-        use crossterm::event::{KeyEvent, KeyModifiers};
-
         let mut overlay = Overlay::permission("Permission Required", "Allow `bash`?");
         for modified in [
             KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
