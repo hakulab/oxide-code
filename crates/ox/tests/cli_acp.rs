@@ -24,7 +24,8 @@ use wiremock::{Mock, MockServer, Request};
 
 use crate::common::{
     anthropic_text_sse, anthropic_tool_call_sse_with_tokens as anthropic_tool_call_sse,
-    build_sibling_plugin, ensure_tools_plugin_built, ox_bin, sse_response, write_mock_config,
+    build_sibling_plugin, ensure_tools_plugin_built, isolate_xdg_env, ox_bin, sse_response,
+    write_mock_config,
 };
 
 #[tokio::test]
@@ -743,27 +744,14 @@ fn spawn_acp_child_with_args(
     trust: bool,
     extra_args: &[OsString],
 ) -> tokio::process::Child {
-    let home = sandbox_root.join("home");
-    let xdg_config = sandbox_root.join("xdg_config");
-    let xdg_data = sandbox_root.join("xdg_data");
-    let xdg_state = sandbox_root.join("xdg_state");
-    let xdg_cache = sandbox_root.join("xdg_cache");
-    for dir in [&home, &xdg_config, &xdg_data, &xdg_state, &xdg_cache] {
-        std::fs::create_dir_all(dir).expect("create sandbox dir");
-    }
-
     let mut cmd = Command::new(ox_bin());
+    isolate_xdg_env(cmd.as_std_mut(), sandbox_root);
     cmd.arg("acp")
         .arg("--config")
         .arg(config)
         .arg("-C")
         .arg(cwd)
         .args(extra_args)
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", &xdg_config)
-        .env("XDG_DATA_HOME", &xdg_data)
-        .env("XDG_STATE_HOME", &xdg_state)
-        .env("XDG_CACHE_HOME", &xdg_cache)
         .env("PATH", hermetic_path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

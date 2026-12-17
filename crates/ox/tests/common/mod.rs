@@ -1,6 +1,8 @@
-//! Shared helpers for offline `ox` CLI integration tests.
+//! Shared helpers for `ox` CLI integration tests.
 
 use std::fmt::Write as _;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
@@ -13,6 +15,60 @@ use wiremock::ResponseTemplate;
 /// Path to the compiled `ox` binary under test.
 pub fn ox_bin() -> &'static str {
     env!("CARGO_BIN_EXE_ox")
+}
+
+/// Environment overrides cleared when isolating an `ox` child process.
+pub const ISOLATED_ENV_REMOVALS: &[&str] = &["OX_STATS_DB", "OX_STATUSLINE_SOCK"];
+
+/// Builds an `ox` command isolated to `HOME` and XDG subdirectories under `root`.
+pub fn isolated_ox_cmd(root: &Path) -> Command {
+    let mut cmd = Command::new(ox_bin());
+    isolate_xdg_env(&mut cmd, root);
+    cmd
+}
+
+/// Isolates `HOME`, XDG directories, and plugin overrides for an `ox` child process under `root`.
+pub fn isolate_xdg_env(cmd: &mut Command, root: &Path) {
+    for (key, path) in prepare_xdg_sandbox(root) {
+        cmd.env(key, path);
+    }
+    for key in ISOLATED_ENV_REMOVALS {
+        cmd.env_remove(key);
+    }
+}
+
+/// Creates isolated `HOME` and XDG subdirectories under `root` and returns their env pairs.
+pub fn prepare_xdg_sandbox(root: &Path) -> [(&'static str, PathBuf); 6] {
+    let home = root.join("home");
+    let xdg_config = root.join("xdg_config");
+    let xdg_data = root.join("xdg_data");
+    let xdg_state = root.join("xdg_state");
+    let xdg_cache = root.join("xdg_cache");
+    let xdg_runtime = root.join("xdg_runtime");
+
+    for dir in [
+        &home,
+        &xdg_config,
+        &xdg_data,
+        &xdg_state,
+        &xdg_cache,
+        &xdg_runtime,
+    ] {
+        std::fs::create_dir_all(dir).expect("create sandbox dir");
+    }
+
+    #[cfg(unix)]
+    std::fs::set_permissions(&xdg_runtime, std::fs::Permissions::from_mode(0o700))
+        .expect("set xdg_runtime permissions");
+
+    [
+        ("HOME", home),
+        ("XDG_CONFIG_HOME", xdg_config),
+        ("XDG_DATA_HOME", xdg_data),
+        ("XDG_STATE_HOME", xdg_state),
+        ("XDG_CACHE_HOME", xdg_cache),
+        ("XDG_RUNTIME_DIR", xdg_runtime),
+    ]
 }
 
 /// Writes an isolated TOML config pointing a `wire` provider at `base_url`.
