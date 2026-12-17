@@ -31,15 +31,19 @@ Both `prompt` and `agent` rules expect a JSON verdict object returned as raw JSO
 
 `ox` auto-enables `ox-plugin-guard` under `name = "guard"` with `timeout_ms = 0` when the binary is installed and any of the following applies:
 
-- A `guard.toml` file exists in a trusted `<workdir>/.ox/guard.toml` or `$XDG_CONFIG_HOME/ox/guard.toml` (project config takes precedence over user config).
+- A `guard.toml` file exists in `$XDG_CONFIG_HOME/ox/guard.toml` or a trusted `<workdir>/.ox/guard.toml`. When both exist in a trusted workspace, `ox` passes both `--config` flags in order so `<workdir>/.ox/guard.toml` layers onto `$XDG_CONFIG_HOME/ox/guard.toml`.
 - Inline `[[plugins]]` configuration sets `config` or `enabled = true` for `name = "guard"`.
 
-To point to a custom config path:
+To point to one or more custom config paths (layered in order):
 
 ```toml
 [[plugins]]
 name = "guard"
-command = ["ox-plugin-guard", "--config", "/path/to/guard.toml"]
+command = [
+  "ox-plugin-guard",
+  "--config", "/path/to/global-guard.toml",
+  "--config", "/path/to/project-guard.toml",
+]
 ```
 
 Inline `[[plugins]].config.rules` entries follow the same schema as `guard.toml` and are merged after `--config` during `initialize`:
@@ -81,6 +85,28 @@ Declare rules in `guard.toml` as `[[rules]]` entries (or inline under `[[plugins
 | `allowed_tools`    | `string[]` | None           | Tool allowlist for `agent` rules                                                                 |
 | `max_turns`        | `integer`  | `5`            | Maximum turn cap for `agent` rules (must be at least `1`)                                        |
 | `timeout_ms`       | `integer`  | None           | Per-rule timeout in milliseconds (`0` or omitted leaves execution unbounded)                     |
+
+### Workspace File-Edit Policy (`[file_edits]`)
+
+Enable `[file_edits]` in `guard.toml` (or inline under `[[plugins]].config.file_edits`) to evaluate `PermissionRequest` hooks for `edit` and `write` deterministically with zero LLM latency:
+
+```toml
+[file_edits]
+enabled = true
+```
+
+Target paths are resolved against `cwd`, expanded for `~/`, and canonicalized across symlinks (including broken symlinks) and `..` segments before matching. Precedence is `deny_paths` (returns `ask` so the user confirms sensitive edits) → `allow_paths` (returns `allow`) → custom `[[rules]]` → `[auto_classifier]` → fallback `ask`.
+
+| Field                | Type       | Default                                          | Description                                                                                   |
+| -------------------- | ---------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `enabled`            | `boolean`  | `false`                                          | Enables deterministic `edit` / `write` evaluation                                             |
+| `session_modes`      | `string[]` | `["manual", "auto"]`                             | Session modes covered (`"auto"`, `"plan"`, `"manual"`, `"yolo"`). Empty matches all modes     |
+| `allow_paths`        | `string[]` | `["$WORKSPACE"]`                                 | Allowed roots or globs (`$WORKSPACE`, explicit paths, `~/...`, or `"*"` for all paths)        |
+| `deny_paths`         | `string[]` | `["**/.git/hooks/**", "**/.ox/**", "~/.ssh/**"]` | Protected roots or globs that always return `ask` before `allow_paths` or `[auto_classifier]` |
+| `allow_paths_append` | `string[]` | `[]`                                             | Extra allowed roots or globs appended to `allow_paths` without replacing defaults             |
+| `deny_paths_append`  | `string[]` | `[]`                                             | Extra protected roots or globs appended to `deny_paths` without replacing defaults            |
+
+When layering trusted `<workdir>/.ox/guard.toml` onto global `$XDG_CONFIG_HOME/ox/guard.toml`, project `allow_paths_append`, `deny_paths_append`, and `[[rules]]` compose cleanly onto the global baseline, while global effective `deny_paths` are always preserved so a project config can only extend (never weaken or remove) them.
 
 ### Auto-Mode Classifier Preset (`[auto_classifier]`)
 
@@ -147,15 +173,15 @@ Final response:
 
 ## CLI Flags
 
-| Flag              | Value  | Description                                  |
-| ----------------- | ------ | -------------------------------------------- |
-| `-c`, `--config`  | `PATH` | Load rules from a TOML guard config file     |
-| `-V`, `--version` | None   | Print the plugin name and version, then exit |
+| Flag              | Value  | Description                                                    |
+| ----------------- | ------ | -------------------------------------------------------------- |
+| `-c`, `--config`  | `PATH` | Load rules from a TOML guard config file (repeatable, layered) |
+| `-V`, `--version` | None   | Print the plugin name and version, then exit                   |
 
 ## Protocol Behavior
 
-- **`initialize`**: Merges rules loaded from `--config <path>` with any inline `config.rules` and `config.auto_classifier`, validates all rules, and returns a `PluginManifest` named `"ox-plugin-guard"` with `capabilities.permission_classifier = true` whenever `[auto_classifier]` is enabled or any `PermissionRequest` rule covering `auto` mode (`session_modes` empty or containing `"auto"`) is configured, along with at most one aggregated `PluginHookSubscription` per `HookEvent`.
-- **`hook/invoke`**: Evaluates matching rules in declaration order, short-circuiting on the first block or permission decision (`allow` / `deny` / `ask`) and returning a [`PluginHookResult`][Plugin Methods].
+- **`initialize`**: Loads and layers `--config <path>` files in order, merges any inline `config.rules`, `config.file_edits`, and `config.auto_classifier`, validates the result, and returns a `PluginManifest` named `"ox-plugin-guard"` with `capabilities.permission_classifier = true` whenever `[file_edits]` is enabled and covers `auto` mode, `[auto_classifier]` is enabled, or any `PermissionRequest` rule covering `auto` mode (`session_modes` empty or containing `"auto"`) is configured, along with at most one aggregated `PluginHookSubscription` per `HookEvent`.
+- **`hook/invoke`**: Evaluates `[file_edits]` first on `PermissionRequest` hooks for `edit` and `write`, then matching `[[rules]]` and `[auto_classifier]` in declaration order, short-circuiting on the first block or permission decision (`allow` / `deny` / `ask`) and returning a [`PluginHookResult`][Plugin Methods].
 - **`shutdown`**: Replies `{}` and exits cleanly.
 
 [Command Hooks]: ../../docs/reference/extensions/hooks.md

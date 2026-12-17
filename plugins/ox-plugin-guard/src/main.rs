@@ -13,18 +13,15 @@ use ox_plugin_guard::{GuardConfig, serve};
     about = "Declarative prompt and agent guard hooks plugin for oxide-code"
 )]
 struct Cli {
-    /// Path to a TOML guard configuration file.
+    /// Path(s) to TOML guard configuration files, layered in order.
     #[arg(short, long, value_name = "PATH")]
-    config: Option<PathBuf>,
+    config: Vec<PathBuf>,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let config = match cli.config {
-        Some(path) => GuardConfig::from_file(&path)?,
-        None => GuardConfig::default(),
-    };
+    let config = GuardConfig::from_files(&cli.config)?;
 
     serve(tokio::io::stdin(), tokio::io::stdout(), config).await
 }
