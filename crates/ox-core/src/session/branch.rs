@@ -44,9 +44,10 @@ pub enum RewindTarget {
 
 impl SessionStore {
     /// Rewinds `session_id` to `target`, deleting subsequent messages (and the target turn itself
-    /// for [`RewindTarget::BeforeUserTurn`]), pruning superseded compactions, and bumping the
-    /// session's `updated_at` timestamp. Tool-result-only user messages are excluded from user turn
-    /// counts. Returns the number of deleted message rows.
+    /// for [`RewindTarget::BeforeUserTurn`] and [`RewindTarget::BeforeActiveUserTurn`]), pruning
+    /// superseded compactions, and bumping the session's `updated_at` timestamp. Tool-result-only
+    /// user messages are excluded from user turn counts. Returns the number of deleted message
+    /// rows.
     pub fn rewind(&self, session_id: &str, target: RewindTarget) -> Result<usize, SessionError> {
         let now = now_millis();
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
@@ -240,7 +241,7 @@ fn resolve_user_turn_seq(
 ) -> Result<i64, SessionError> {
     let min_seq: Option<i64> = if active_only {
         tx.query_row(
-            "SELECT up_to_seq FROM compactions WHERE session_id = ?1 ORDER BY id DESC LIMIT 1",
+            "SELECT up_to_seq FROM compactions WHERE session_id = ?1 ORDER BY up_to_seq DESC, id DESC LIMIT 1",
             params![session_id],
             |row| row.get(0),
         )

@@ -606,13 +606,13 @@ fn active_user_turn_rewind_and_fork_preserve_compaction_boundary() {
     let a1 = store
         .append_message("session-active", &Message::assistant("a1"))
         .expect("append a1");
+    let summary = indoc! {"
+        <compaction-summary>
+        Archived u0..a1
+        </compaction-summary>"
+    };
     store
-        .record_compaction(
-            "session-active",
-            a1.seq,
-            "<compaction-summary>\nArchived u0..a1\n</compaction-summary>",
-            "manual",
-        )
+        .record_compaction("session-active", a1.seq, summary, "manual")
         .expect("record compaction");
     store
         .append_message("session-active", &Message::user("u2"))
@@ -635,10 +635,7 @@ fn active_user_turn_rewind_and_fork_preserve_compaction_boundary() {
         store
             .load_active_messages(&forked.id)
             .expect("load forked active"),
-        vec![
-            Message::user("<compaction-summary>\nArchived u0..a1\n</compaction-summary>"),
-            Message::user("u2"),
-        ]
+        vec![Message::user(summary), Message::user("u2")]
     );
     assert_eq!(
         store
@@ -658,7 +655,7 @@ fn active_user_turn_rewind_and_fork_preserve_compaction_boundary() {
             .load_active_messages("session-active")
             .expect("load rewound active"),
         vec![
-            Message::user("<compaction-summary>\nArchived u0..a1\n</compaction-summary>"),
+            Message::user(summary),
             Message::user("u2"),
             Message::assistant("a2"),
         ]
