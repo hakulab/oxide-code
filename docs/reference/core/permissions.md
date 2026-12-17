@@ -27,19 +27,27 @@ Mode transitions are human-only: no tool can change the session mode directly. I
 ## Evaluation Precedence
 
 ```mermaid
-flowchart LR
+---
+config:
+  flowchart:
+    nodeSpacing: 18
+    rankSpacing: 18
+    padding: 6
+    wrappingWidth: 200
+---
+flowchart TD
   Start(["Tool call"]) --> Yolo("YOLO mode?")
   Yolo -->|Yes| Allow(["Allow"])
   Yolo -->|No| Hooks("PermissionRequest hooks")
   Hooks -->|Allow| Allow
   Hooks -->|Deny| Deny(["Deny"])
-  Hooks -->|"No decision + read-only"| Allow
-  Hooks -->|"Ask / mutating"| Interactive("Interactive prompt?")
-  Interactive -->|No| FailClosed(["Deny (fail closed)"])
-  Interactive -->|Yes| Cache("Session rule cached?")
+  Hooks -->|"None + read-only"| Allow
+  Hooks -->|"Ask / mutating"| Interactive("Interactive?")
+  Interactive -->|No| FailClosed(["Deny (headless)"])
+  Interactive -->|Yes| Cache("Session rule?")
   Cache -->|Allow| Allow
   Cache -->|Deny| Deny
-  Cache -->|No| Ask["Prompt user"]
+  Cache -->|None| Ask["Prompt user"]
   Ask -->|Allow| Allow
   Ask -->|Deny| Deny
 ```
@@ -53,14 +61,17 @@ flowchart LR
 
 To approve routine workspace file edits (`edit` / `write`) deterministically with zero LLM latency, enable `[file_edits]` in `$XDG_CONFIG_HOME/ox/guard.toml` or a trusted `<workdir>/.ox/guard.toml` (or inline under `[guard.file_edits]` in `config.toml`):
 
-```toml
-# $XDG_CONFIG_HOME/ox/guard.toml (or trusted <workdir>/.ox/guard.toml)
+```toml title="guard.toml"
 [file_edits]
 enabled = true
 # Defaults:
 # session_modes = ["manual", "auto"]
 # allow_paths = ["$WORKSPACE"]
-# deny_paths = ["**/.git/hooks/**", "**/.ox/**", "~/.ssh/**"]
+# deny_paths = [
+#   "**/.git/hooks/**",
+#   "**/.ox/**",
+#   "~/.ssh/**",
+# ]
 # Extend defaults without replacing them:
 # allow_paths_append = ["~/shared-docs/**"]
 # deny_paths_append = ["**/secrets/**"]
@@ -70,8 +81,7 @@ Target paths are canonicalized across `..` segments and symlinks so escapes outs
 
 To pair deterministic file edits with an LLM classifier for other mutating tools (such as `bash`), enable `[auto_classifier]` in `guard.toml` (or `[guard.auto_classifier]` in `config.toml`) and point it at a fast profile or small model:
 
-```toml
-# guard.toml
+```toml title="guard.toml"
 [auto_classifier]
 enabled = true
 profile = "fast" # or model = "<fast-model-id>"
@@ -79,8 +89,7 @@ profile = "fast" # or model = "<fast-model-id>"
 
 Define the matching `fast` profile in `config.toml`:
 
-```toml
-# config.toml
+```toml title="config.toml"
 [profiles.fast]
 model = "haiku"
 reasoning_effort = "low"
