@@ -1036,6 +1036,59 @@ fn prompt_wait_parses_from_toml_and_serializes_wait_kind() {
 }
 
 #[test]
+fn hook_config_deserializes_command_from_string_or_list() {
+    let single: HookConfig = toml::from_str(indoc! {r#"
+        event = "PromptWait"
+        command = "/path/to/hook"
+    "#})
+    .expect("parse single-string command");
+    assert_eq!(single.command, vec!["/path/to/hook"]);
+
+    let list: HookConfig = toml::from_str(indoc! {r#"
+        event = "PromptWait"
+        command = ["cmd", "arg"]
+    "#})
+    .expect("parse list command");
+    assert_eq!(list.command, vec!["cmd", "arg"]);
+}
+
+#[tokio::test]
+async fn prompt_wait_matchers_filter_by_wait_kind() {
+    let dir = tempdir().expect("create tempdir");
+    let marker = dir.path().join("fired.log");
+    let marker_path = marker.display();
+    let script = format!("echo fired >> '{marker_path}'");
+
+    let runner = HookRunner::new(vec![sh_hook(
+        HookEvent::PromptWait,
+        Some("permission_confirm"),
+        &script,
+    )]);
+
+    let idle = HookInput::prompt_wait(dir.path(), Some("s1".into()), PromptWaitKind::IdlePrompt);
+    _ = runner.run(&idle).await;
+    assert!(
+        !marker.exists(),
+        "permission_confirm matcher must skip idle_prompt"
+    );
+
+    let perm = HookInput::prompt_wait_permission(
+        dir.path(),
+        Some("s1".into()),
+        "bash",
+        json!({ "command": "ls" }),
+        None,
+    );
+    _ = runner.run(&perm).await;
+    assert_eq!(
+        std::fs::read_to_string(&marker)
+            .expect("read marker")
+            .trim(),
+        "fired"
+    );
+}
+
+#[test]
 fn runner_emits_structured_tracing_events_by_severity() {
     let dir = tempdir().expect("create tempdir");
     let captured = Arc::new(std::sync::Mutex::new(Vec::new()));

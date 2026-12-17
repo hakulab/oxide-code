@@ -237,6 +237,7 @@ fn default_roots_orders_project_before_global_and_deduplicates_home() {
             PathBuf::from("/repo/.ox/skills"),
             PathBuf::from("/xdg/ox/skills"),
             PathBuf::from("/home/user/.config/ox/skills"),
+            PathBuf::from("/home/user/.agents/skills"),
         ]
     );
 
@@ -251,7 +252,68 @@ fn default_roots_orders_project_before_global_and_deduplicates_home() {
             PathBuf::from("/repo/.agents/skills"),
             PathBuf::from("/repo/.ox/skills"),
             PathBuf::from("/home/user/.config/ox/skills"),
+            PathBuf::from("/home/user/.agents/skills"),
         ]
+    );
+}
+
+#[test]
+fn discover_loads_home_agents_skills_with_ox_skills_precedence() {
+    let temp = TempDir::new().expect("tempdir");
+    let cwd = temp.path().join("repo");
+    let xdg = temp.path().join("xdg");
+    let home = temp.path().join("home");
+
+    write_skill(
+        &xdg.join("ox").join("skills"),
+        "shared",
+        indoc! {"
+            ---
+            name: shared
+            description: From ox skills
+            ---
+
+            Ox body.
+        "},
+    );
+    write_skill(
+        &home.join(".agents").join("skills"),
+        "shared",
+        indoc! {"
+            ---
+            name: shared
+            description: From home agents skills
+            ---
+
+            Agents body.
+        "},
+    );
+    write_skill(
+        &home.join(".agents").join("skills"),
+        "agents-only",
+        indoc! {"
+            ---
+            name: agents-only
+            description: Only in home agents skills
+            ---
+
+            Agents-only body.
+        "},
+    );
+
+    let roots = default_roots_from_env(&cwd, Some(xdg.as_os_str()), Some(home.as_os_str()));
+    let registry = SkillRegistry::discover(&roots);
+
+    assert_eq!(
+        registry.get("shared").expect("shared").description,
+        "From ox skills"
+    );
+    assert_eq!(
+        registry
+            .get("agents-only")
+            .expect("agents-only")
+            .description,
+        "Only in home agents skills"
     );
 }
 

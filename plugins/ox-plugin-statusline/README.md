@@ -30,7 +30,7 @@ nix build '.#ox-plugin-statusline'
 By default, `ox-plugin-statusline` renders pill badges split into left and right groups:
 
 - **Left**: Active model display name (falling back to the wire model ID) and context usage formatted as `<pct>%` (or `Ctx: <pct>%` in `plain` and `powerline` styles) when the context window size is known, or `<used>k` otherwise. Context usage changes color across three configurable thresholds (`context_thresholds.warn_pct` and `context_thresholds.error_pct`, defaulting to `50` and `80`).
-- **Right**: `expanded` when tool details are expanded (`Ctrl+O`).
+- **Right**: Active agent `status` when busy (`thinking`, `streaming`, or active tool name) and `expanded` when tool details are expanded (`Ctrl+O`).
 
 All fields under `[statusline]` other than `enabled` and `command` are forwarded verbatim by `ox-tui` inside `StatusLineInput.config`.
 
@@ -72,7 +72,7 @@ warn_pct = 50
 error_pct = 80
 ```
 
-To show turn status only in the statusline, include `"status"` in `left` or `right` and set `activity_indicator = false` under [`[tui.chrome]`][TUI Chrome].
+To show turn status only in the statusline, keep `"status"` in `left` or `right` (included in `right` by default) and set `activity_indicator = false` under [`[tui.chrome]`][TUI Chrome].
 
 ### Segment Colors and Styling
 

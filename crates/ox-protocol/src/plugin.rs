@@ -991,7 +991,8 @@ pub struct PluginCommandOutput {
 pub struct PluginHookSubscription {
     /// Lifecycle event that triggers this hook.
     pub event: HookEvent,
-    /// Tool name filters (exact names or `globset` globs, such as `["write", "edit", "mcp__*"]`).
+    /// Optional matcher filters (exact names or `globset` globs, such as `["write", "edit", "mcp__*"]`).
+    /// Matches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`].
     /// Empty or containing `"*"` matches all invocations of [`Self::event`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub matchers: Vec<String>,

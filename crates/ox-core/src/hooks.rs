@@ -41,11 +41,16 @@ pub struct PermissionHookOutcome {
 pub struct HookConfig {
     /// Lifecycle event that triggers this hook.
     pub event: HookEvent,
-    /// Optional tool name filters (exact names or `globset` globs, such as `["write", "edit"]`).
+    /// Optional matcher filters (exact names or `globset` globs, such as `["write", "edit"]`).
+    /// Matches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`].
     /// Empty or containing `"*"` matches all invocations of [`Self::event`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub matchers: Vec<String>,
     /// Executable and arguments invoked when the hook fires.
+    ///
+    /// Deserializes from either an argv array (`["cmd", "arg"]`) or a single executable string
+    /// (`"/path/to/hook"`), normalized to a one-element `Vec<String>`.
+    #[serde(deserialize_with = "deserialize_command")]
     pub command: Vec<String>,
     /// Optional execution timeout in milliseconds (defaults to [`DEFAULT_HOOK_TIMEOUT_MS`]).
     pub timeout_ms: Option<u64>,
@@ -55,14 +60,37 @@ pub struct HookConfig {
 }
 
 impl HookConfig {
-    /// Returns `true` when this hook applies to `event` and optional `tool_name`.
-    pub fn matches(&self, event: HookEvent, tool_name: Option<&str>) -> bool {
-        self.event == event && matches_tool_matchers(&self.matchers, tool_name)
+    /// Returns `true` when this hook applies to `event` and optional matcher `target`
+    /// (`tool_name` on tool events, or `wait_kind` on [`HookEvent::PromptWait`]).
+    pub fn matches(&self, event: HookEvent, target: Option<&str>) -> bool {
+        self.event == event && matches_tool_matchers(&self.matchers, target)
+    }
+
+    /// Returns `true` when this hook applies to `input`.
+    pub fn matches_input(&self, input: &HookInput) -> bool {
+        self.matches(input.event, matcher_target(input))
     }
 
     /// Returns the effective timeout duration for this hook.
     pub fn timeout(&self) -> Duration {
         Duration::from_millis(self.timeout_ms.unwrap_or(DEFAULT_HOOK_TIMEOUT_MS))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CommandRepr {
+    List(Vec<String>),
+    Single(String),
+}
+
+fn deserialize_command<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match CommandRepr::deserialize(deserializer)? {
+        CommandRepr::List(argv) => Ok(argv),
+        CommandRepr::Single(program) => Ok(vec![program]),
     }
 }
 
@@ -295,7 +323,7 @@ impl HookRunner {
         ) -> HookDispatchOutcome<T>,
     ) -> Option<T> {
         for hook in &self.hooks {
-            if !hook.matches(input.event, input.tool_name.as_deref()) {
+            if !hook.matches_input(input.as_ref()) {
                 continue;
             }
 
@@ -327,7 +355,7 @@ impl HookRunner {
 
         for plugin in &self.plugins {
             for sub in &plugin.manifest().hooks {
-                if !subscription_matches(sub, input.event, input.tool_name.as_deref()) {
+                if !subscription_matches(sub, input.event, matcher_target(input.as_ref())) {
                     continue;
                 }
 
@@ -532,21 +560,23 @@ fn extract_permission_outcome(
     }
 }
 
-/// Returns `true` when `sub` applies to `event` and optional `tool_name`.
+/// Returns `true` when `sub` applies to `event` and optional matcher `target`
+/// (`tool_name` on tool events, or `wait_kind` on [`HookEvent::PromptWait`]).
 pub(crate) fn subscription_matches(
     sub: &PluginHookSubscription,
     event: HookEvent,
-    tool_name: Option<&str>,
+    target: Option<&str>,
 ) -> bool {
-    sub.event == event && matches_tool_matchers(&sub.matchers, tool_name)
+    sub.event == event && matches_tool_matchers(&sub.matchers, target)
 }
 
-/// Matches a list of glob `matchers` patterns against an optional `tool_name`.
-pub(crate) fn matches_tool_matchers(matchers: &[String], tool_name: Option<&str>) -> bool {
+/// Matches a list of glob `matchers` patterns against an optional matcher `target`
+/// (`tool_name` on tool events, or `wait_kind` on [`HookEvent::PromptWait`]).
+pub(crate) fn matches_tool_matchers(matchers: &[String], target: Option<&str>) -> bool {
     if matchers.is_empty() || matchers.iter().any(|pattern| pattern == "*") {
         return true;
     }
-    let Some(name) = tool_name else {
+    let Some(name) = target else {
         return false;
     };
     matchers.iter().any(|pattern| glob_matches(pattern, name))
@@ -637,6 +667,20 @@ fn permission_log_outcome(
         }) => ("ask", false),
         None if had_error => ("error", false),
         None => ("none", false),
+    }
+}
+
+fn matcher_target(input: &HookInput) -> Option<&str> {
+    match input.event {
+        HookEvent::PromptWait => input.wait_kind.map(prompt_wait_kind_name),
+        _ => input.tool_name.as_deref(),
+    }
+}
+
+const fn prompt_wait_kind_name(kind: PromptWaitKind) -> &'static str {
+    match kind {
+        PromptWaitKind::IdlePrompt => "idle_prompt",
+        PromptWaitKind::PermissionConfirm => "permission_confirm",
     }
 }
 
