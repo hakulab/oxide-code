@@ -62,7 +62,7 @@ flowchart TD
 
 Profiles are shared across `--profile` on the CLI, `invoke_subagent`, and `host/complete`. A profile can be declared inline in `config.toml` (`[profiles]` string shorthand or `[profiles.<name>]` table), as `profiles/<name>.toml`, or as a Markdown file with YAML frontmatter under `profiles/<name>.md`:
 
-```markdown
+```markdown title="profiles/explorer.md"
 ---
 name: explorer
 description: Fast read-only codebase explorer
@@ -74,7 +74,7 @@ read_only: true
 skills: ['rust']
 ---
 
-Inspect files carefully and summarize findings with exact file paths.
+Inspect files carefully and summarize findings with exact paths.
 ```
 
 Markdown frontmatter accepts the same profile fields documented in [Configuration][profiles-config], plus an optional `name` key (defaulting to the filename stem when omitted). Unknown frontmatter keys (including nested YAML mappings or sequences from other tools) are ignored, while invalid values on known keys fail parsing. The trimmed Markdown body populates `system_prompt`.

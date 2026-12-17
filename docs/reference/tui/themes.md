@@ -87,15 +87,16 @@ Each slot table accepts any subset of these optional fields (omitted fields inhe
 ### Color Values
 
 - **True-color hex**: 6-digit `#RRGGBB`.
+
 - **Named ANSI**: Standard 16-color names and `reset` (hyphenated and underscored bright variants are accepted):
 
-```text
-black, red, green, yellow, blue, magenta, cyan, white, reset
-gray (grey), dark-gray (dark_gray, darkgray)
-light-red (light_red), light-green (light_green),
-light-yellow (light_yellow), light-blue (light_blue),
-light-magenta (light_magenta), light-cyan (light_cyan)
-```
+  ```text
+  black, red, green, yellow, blue, magenta, cyan, white, reset
+  gray (grey), dark-gray (dark_gray, darkgray)
+  light-red (light_red), light-green (light_green),
+  light-yellow (light_yellow), light-blue (light_blue),
+  light-magenta (light_magenta), light-cyan (light_cyan)
+  ```
 
 ## Semantic Slots
 

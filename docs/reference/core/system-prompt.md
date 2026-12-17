@@ -30,20 +30,9 @@ The `instructions` section is assembled before directory overrides run by concat
 
 Missing and whitespace-only files are skipped. Files resolving to the same canonical path are included once (first-seen wins), and unreadable or non-UTF-8 files log a warning without blocking sibling files.
 
-## Programmatic Overrides
-
-Each registered section supports four override operations:
-
-| Operation | Effect                                                          |
-| --------- | --------------------------------------------------------------- |
-| Replace   | Replaces the section body with new content                      |
-| Append    | Appends content after the existing body (separated by `\n\n`)   |
-| Prepend   | Prepends content before the existing body (separated by `\n\n`) |
-| Remove    | Removes the section from the rendered prompt                    |
-
 ## Declarative Directory Overrides
 
-Place `<section-name>.md` files in a `prompts/` directory to replace, add, or remove individual sections:
+Place `<section-name>.md` files in a `prompts/` directory to replace, extend, add, or remove individual sections. Include `{{default}}` in a file to prepend or append around the built-in section text:
 
 ```text
 .ox/prompts/
