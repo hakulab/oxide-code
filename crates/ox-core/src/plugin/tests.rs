@@ -1497,6 +1497,60 @@ async fn call_raw_and_notify_exchange_arbitrary_jsonrpc_messages() {
 }
 
 #[tokio::test]
+async fn idle_dead_plugin_restarts_before_sending_next_request() {
+    let dir = tempdir().expect("tempdir");
+    let count_file = dir.path().join("spawn-count");
+    let cfg = RestartPluginFixture::new("idle-exit", &count_file)
+        .exit_after_first_init()
+        .content_prefix("recovered-idle")
+        .with_ping_tool()
+        .build();
+
+    let disconnected = Arc::new(Notify::new());
+    let callback = Arc::new(DisconnectCallback {
+        disconnected: Arc::clone(&disconnected),
+    });
+    let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
+    let client = PluginClient::spawn(&cfg, callback)
+        .await
+        .expect("initial spawn")
+        .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS])
+        .with_lifecycle_sender(lifecycle_tx);
+
+    tokio::time::timeout(Duration::from_secs(5), disconnected.notified())
+        .await
+        .expect("idle child exit should mark transport closed before next RPC");
+
+    let out = client
+        .call_tool("ping", json!({}), ToolCallOptions::default())
+        .await
+        .expect("next RPC should restart closed transport and succeed");
+    assert_eq!(out, ToolOutput::ok("recovered-idle-2"));
+    assert!(!client.is_unavailable());
+    assert_eq!(read_spawn_count(&count_file), "2");
+
+    let mut events = Vec::new();
+    while let Ok(event) = lifecycle_rx.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(
+        events,
+        vec![
+            PluginLifecycleEvent::Restarting {
+                plugin: "idle-exit".into(),
+                attempt: 1,
+                max_attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
+            },
+            PluginLifecycleEvent::Restarted {
+                plugin: "idle-exit".into(),
+            },
+        ]
+    );
+
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn crashed_plugin_restarts_with_backoff_and_retries_call() {
     let dir = tempdir().expect("tempdir");
     let count_file = dir.path().join("spawn-count");

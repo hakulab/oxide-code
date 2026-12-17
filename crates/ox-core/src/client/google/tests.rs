@@ -9,7 +9,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::*;
 use crate::config::ProviderWire;
 use crate::message::AttachmentSource;
-use crate::test_support::test_provider_config;
+use crate::test_support::{TEST_MODEL, test_provider_config};
 
 #[tokio::test]
 async fn streams_reasoning_text_tool_call_and_usage() {
@@ -233,6 +233,60 @@ async fn tool_call_and_finish_reason_in_separate_chunks_yields_tool_use() {
 }
 
 #[tokio::test]
+async fn synthesizes_missing_tool_call_ids_and_maps_non_stop_finish_reasons() {
+    let cases = [
+        (
+            "id-less args-less function calls with MAX_TOKENS",
+            vec![
+                indoc! {r#"
+                    data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"list_dir"}}]}}]}
+
+                "#},
+                indoc! {r#"
+                    data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"get_status"}}]},"finishReason":"MAX_TOKENS"}]}
+
+                "#},
+            ],
+            vec![
+                ResponseEvent::ToolCall {
+                    id: "call_1".into(),
+                    name: "list_dir".into(),
+                    arguments: json!({}),
+                    thought_signature: None,
+                },
+                ResponseEvent::ToolCall {
+                    id: "call_2".into(),
+                    name: "get_status".into(),
+                    arguments: json!({}),
+                    thought_signature: None,
+                },
+                ResponseEvent::Done(StopReason::MaxTokens),
+            ],
+        ),
+        (
+            "unknown finish reason maps to Other",
+            vec![indoc! {r#"
+                data: {"candidates":[{"finishReason":"SAFETY"}]}
+
+            "#}],
+            vec![ResponseEvent::Done(StopReason::Other("SAFETY".into()))],
+        ),
+    ];
+
+    for (label, chunks, expected) in cases {
+        let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+            chunks.into_iter().map(|c| c.as_bytes().to_vec()).collect(),
+            GoogleSseParser::default(),
+        )
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+        assert_eq!(events, expected, "case `{label}`");
+    }
+}
+
+#[tokio::test]
 async fn standalone_thought_signature_without_text_emits_reasoning_delta() {
     let chunk = indoc! {r#"
         data: {"candidates":[{"content":{"role":"model","parts":[{"thoughtSignature":"sig-only"}]}}]}
@@ -350,6 +404,48 @@ fn tool_result_resolves_originating_tool_name() {
       }
     }
     "#);
+}
+
+#[test]
+fn serializes_reasoning_block_with_thought_flag_and_signature() {
+    let req = Request {
+        model: TEST_MODEL.into(),
+        system: None,
+        messages: vec![Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::Reasoning {
+                    text: "step by step".into(),
+                    signature: Some("sig-reason".into()),
+                },
+                ContentBlock::Reasoning {
+                    text: "plain thought".into(),
+                    signature: None,
+                },
+            ],
+        }],
+        tools: Vec::new(),
+        max_output_tokens: None,
+        reasoning_effort: None,
+    };
+
+    let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();
+    let parts = &encoded["contents"][0]["parts"];
+    assert_eq!(
+        parts[0],
+        json!({
+            "text": "step by step",
+            "thought": true,
+            "thoughtSignature": "sig-reason",
+        })
+    );
+    assert_eq!(
+        parts[1],
+        json!({
+            "text": "plain thought",
+            "thought": true,
+        })
+    );
 }
 
 #[test]

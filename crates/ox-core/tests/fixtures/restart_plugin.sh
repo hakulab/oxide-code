@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: restart_plugin.sh <plugin_name> <count_file> [--fail-spawns <min>-<max>] [--crash-first-tool] [--hang-init-after-first <marker_file>] [--content-prefix <prefix>] [--with-ping-tool]
+# Usage: restart_plugin.sh <plugin_name> <count_file> [--fail-spawns <min>-<max>] [--crash-first-tool] [--exit-after-first-init] [--hang-init-after-first <marker_file>] [--content-prefix <prefix>] [--with-ping-tool]
 
 set -eu
 
@@ -10,6 +10,7 @@ shift 2
 fail_min=0
 fail_max=0
 crash_first_tool=0
+exit_after_first_init=0
 hang_init_marker=
 content_prefix="ok"
 tools_json=
@@ -23,6 +24,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --crash-first-tool)
       crash_first_tool=1
+      shift
+      ;;
+    --exit-after-first-init)
+      exit_after_first_init=1
       shift
       ;;
     --hang-init-after-first)
@@ -78,6 +83,9 @@ while IFS= read -r line; do
     *'"method":"initialize"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"name":"%s","version":"0.1.0"%s}}\n' \
         "$id" "$plugin_name" "$tools_json"
+      if [ "$exit_after_first_init" -eq 1 ] && [ "$count" -eq 1 ]; then
+        exit 0
+      fi
       ;;
     *'"method":"tool/call"'*)
       if [ "$crash_first_tool" -eq 1 ] && [ "$count" -eq 1 ]; then

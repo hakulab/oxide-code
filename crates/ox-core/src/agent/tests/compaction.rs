@@ -151,6 +151,83 @@ async fn manual_compact_reports_unavailable_plugin_rpc_and_empty_summary_errors(
 }
 
 #[tokio::test]
+async fn detached_compact_and_commit_compaction_persists_epoch_and_updates_messages() {
+    let dir = tempdir().expect("create tempdir");
+    let mut history = vec![
+        Message::user("first"),
+        Message::assistant("reply"),
+        Message::user("second"),
+    ];
+    let store = SessionSeed::new("session-detached")
+        .title("Detached")
+        .messages(history.clone())
+        .into_shared_store();
+    let plugins = compactor_plugin("## Goal\nDetached summary").await;
+
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.compaction.keep_recent_tokens = 0;
+
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .config(cfg)
+        .build()
+        .with_session(Arc::clone(&store), "session-detached")
+        .with_plugins(plugins)
+        .with_system_refresher(Arc::new(|| Some("refreshed detached system".into())));
+
+    let prepared = agent
+        .compact_detached(
+            history.clone(),
+            CompactionTrigger::Manual,
+            Some("focus on detached".into()),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("detached compaction should not be cancelled")
+        .expect("prepare detached compaction");
+
+    let outcome = agent
+        .commit_compaction(prepared, &mut history)
+        .expect("commit compaction");
+
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1], Message::user("second"));
+    assert_eq!(outcome.before_messages, 3);
+    assert_eq!(outcome.after_messages, 2);
+    assert_eq!(
+        agent.config.system.as_deref(),
+        Some("refreshed detached system")
+    );
+
+    let guard = store.lock().expect("lock store");
+    let latest = guard
+        .latest_compaction("session-detached")
+        .expect("load latest compaction")
+        .expect("persisted compaction");
+    assert_eq!(latest.up_to_seq, 1);
+    assert_eq!(latest.trigger, "manual");
+    let parsed = parse_compaction_summary(&latest.summary).expect("parse persisted summary");
+    assert_eq!(parsed.summary, "## Goal\nDetached summary");
+    assert_eq!(
+        parsed.archived_session_id.as_deref(),
+        Some("session-detached")
+    );
+    assert_eq!(parsed.archived_seq_range, Some((0, 1)));
+    assert_eq!(parse_compaction_summary(&outcome.summary), Some(parsed));
+
+    let reloaded = guard
+        .load_active_messages("session-detached")
+        .expect("reload active messages");
+    assert_eq!(reloaded, history);
+
+    let epochs = guard
+        .list_session_epochs("session-detached")
+        .expect("list session epochs");
+    assert_eq!(epochs.len(), 2);
+    assert!(!epochs[0].is_current);
+    assert!(epochs[1].is_current);
+}
+
+#[tokio::test]
 async fn auto_compact_respects_threshold_and_enabled_flag() {
     let cases = [
         (

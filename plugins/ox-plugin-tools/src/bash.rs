@@ -927,6 +927,26 @@ mod tests {
                     [exit status: 1]"
                 },
             ),
+            (
+                "signaled_unnamed",
+                "",
+                "",
+                false,
+                Termination::Signaled(30),
+                None,
+                64,
+                "[terminated by signal 30]",
+            ),
+            (
+                "signaled_unknown",
+                "",
+                "",
+                false,
+                Termination::Signaled(0),
+                None,
+                64,
+                "[terminated by signal]",
+            ),
         ];
 
         for (name, stdout, stderr, stderr_truncated, term, spill, max_bytes, expected) in cases {
@@ -936,6 +956,18 @@ mod tests {
                 "case `{name}`"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn bash_reports_signal_terminated_command() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+
+        let out = execute(&ctx, json!({ "command": "echo before; kill -9 $$" }))
+            .await
+            .expect("signaled command");
+        assert!(out.is_error);
+        assert_eq!(out.content, "before\n[terminated by signal 9 (SIGKILL)]");
     }
 
     #[tokio::test]

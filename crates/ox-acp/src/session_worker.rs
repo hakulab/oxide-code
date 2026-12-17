@@ -1928,10 +1928,10 @@ mod tests {
     use futures_util::stream;
     use ox_core::agent::{
         AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, PermissionHandler as _,
-        PermissionRequest, steering_channel,
+        PermissionRequest, SteeringMessage, SteeringMode, steering_channel,
     };
     use ox_core::client::{StopReason, Usage};
-    use ox_core::commands::HeadlessCommandCatalog;
+    use ox_core::commands::{HeadlessCommandAction, HeadlessCommandCatalog};
     use ox_core::hooks::PermissionDecision;
     use ox_core::message::{AttachmentSource, Message};
     use ox_core::session::SessionStore;
@@ -2331,6 +2331,79 @@ mod tests {
                 PermissionDecision::Allow
             );
         }
+    }
+
+    #[tokio::test]
+    async fn handle_in_flight_command_steer_rejects_unavailable_prompt() {
+        let dir = TempDir::new().expect("tempdir");
+        let cases = [
+            (
+                "closed steering channel",
+                true,
+                "no longer accepting steering",
+            ),
+            ("no active prompt", false, "has no active prompt to steer"),
+        ];
+
+        for (index, (label, closed_sender, expected_fragment)) in cases.into_iter().enumerate() {
+            let (mut worker, _cmd_tx, mut out_rx, _, _) =
+                make_worker(dir.path(), "s-steer", Vec::new(), None, false);
+            let req_id = json!(index + 1);
+            let cmd = SessionCommand::Steer {
+                id: Some(req_id.clone()),
+                message: SteeringMessage::new("redirect", Vec::new()),
+                mode: SteeringMode::Queue,
+            };
+
+            let closed_tx = closed_sender.then(|| {
+                let (tx, rx) = steering_channel();
+                drop(rx);
+                tx
+            });
+            let control = worker
+                .handle_in_flight_command(cmd, None, closed_tx.as_ref())
+                .await;
+
+            assert!(control.is_none(), "case `{label}`");
+            let lines = drain_outbound(&mut out_rx);
+            assert_eq!(lines.len(), 1, "case `{label}`");
+            assert_eq!(lines[0]["id"], req_id, "case `{label}`");
+            assert_eq!(lines[0]["error"]["code"], json!(-32600), "case `{label}`");
+            let message = lines[0]["error"]["message"]
+                .as_str()
+                .expect("error message");
+            assert!(
+                message.contains("s-steer") && message.contains(expected_fragment),
+                "case `{label}`: unexpected error message `{message}`"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_immediate_command_doctor_reports_unavailable_without_runner() {
+        let dir = TempDir::new().expect("tempdir");
+        let (mut worker, _cmd_tx, mut out_rx, _, _) =
+            make_worker(dir.path(), "s-doctor", Vec::new(), None, false);
+
+        let status = worker
+            .execute_immediate_command(Some(json!(1)), HeadlessCommandAction::Doctor)
+            .await;
+
+        assert_eq!(status, WriteStatus::Written);
+        let lines = drain_outbound(&mut out_rx);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0]["params"]["update"]["sessionUpdate"],
+            json!("agent_message_chunk")
+        );
+        assert_eq!(
+            lines[0]["params"]["update"]["content"]["text"],
+            json!("Doctor diagnostics are unavailable.")
+        );
+        assert_eq!(
+            (&lines[1]["id"], &lines[1]["result"]["stopReason"]),
+            (&json!(1), &json!("end_turn"))
+        );
     }
 
     #[tokio::test]

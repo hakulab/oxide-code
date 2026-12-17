@@ -683,50 +683,70 @@ mod tests {
                 "src/*.rs".to_owned(),
                 "../shared/*.rs".to_owned(),
                 format!("{linked_str}/**/*.toml"),
+                "*.env".to_owned(),
+                "/*.env".to_owned(),
             ]),
             ..FileEditsConfig::default()
         })
         .expect("enabled policy");
         let cwd = workspace.to_string_lossy();
 
-        let direct_rs = policy.evaluate_with_home(
-            Some("edit"),
-            Some(SessionMode::Auto),
-            Some(&cwd),
-            Some(&json!({ "path": "src/lib.rs" })),
-            None,
-        );
-        assert!(matches!(direct_rs, Some(FileEditsDecision::Allow { .. })));
+        let cases = [
+            ("direct child glob", "src/lib.rs".to_owned(), true),
+            (
+                "single star does not cross slash",
+                "src/nested/foo.rs".to_owned(),
+                false,
+            ),
+            (
+                "relative parent glob",
+                shared.join("api.rs").to_string_lossy().into_owned(),
+                true,
+            ),
+            (
+                "symlinked double-star glob",
+                shared.join("sub/cfg.toml").to_string_lossy().into_owned(),
+                true,
+            ),
+            (
+                "bare relative glob matches cwd",
+                "prod.env".to_owned(),
+                true,
+            ),
+            (
+                "bare relative glob excludes other dir",
+                shared.join("prod.env").to_string_lossy().into_owned(),
+                false,
+            ),
+            (
+                "root-anchored glob matches root",
+                "/prod.env".to_owned(),
+                true,
+            ),
+            (
+                "root-anchored glob excludes nested dir",
+                "/other/prod.env".to_owned(),
+                false,
+            ),
+        ];
 
-        let nested_rs = policy.evaluate_with_home(
-            Some("edit"),
-            Some(SessionMode::Auto),
-            Some(&cwd),
-            Some(&json!({ "path": "src/nested/foo.rs" })),
-            None,
-        );
-        assert_eq!(
-            nested_rs, None,
-            "single * must not match across / with literal_separator(true)"
-        );
-
-        let shared_rs = policy.evaluate_with_home(
-            Some("edit"),
-            Some(SessionMode::Auto),
-            Some(&cwd),
-            Some(&json!({ "path": shared.join("api.rs").to_string_lossy() })),
-            None,
-        );
-        assert!(matches!(shared_rs, Some(FileEditsDecision::Allow { .. })));
-
-        let linked_toml = policy.evaluate_with_home(
-            Some("edit"),
-            Some(SessionMode::Auto),
-            Some(&cwd),
-            Some(&json!({ "path": shared.join("sub/cfg.toml").to_string_lossy() })),
-            None,
-        );
-        assert!(matches!(linked_toml, Some(FileEditsDecision::Allow { .. })));
+        for (label, path, expect_allow) in cases {
+            let decision = policy.evaluate_with_home(
+                Some("edit"),
+                Some(SessionMode::Auto),
+                Some(&cwd),
+                Some(&json!({ "path": path })),
+                None,
+            );
+            if expect_allow {
+                assert!(
+                    matches!(decision, Some(FileEditsDecision::Allow { .. })),
+                    "case `{label}`: got {decision:?}"
+                );
+            } else {
+                assert_eq!(decision, None, "case `{label}`");
+            }
+        }
     }
 
     #[test]
