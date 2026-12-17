@@ -1256,6 +1256,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn host_invoke_tool_enforces_plan_manual_and_yolo_session_modes() {
+        let dir = TempDir::new().expect("create temp dir");
+        let cb = test_callback(dir.path());
+
+        let write_calls = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(
+            ox_core::test_support::StubTool::new("read").read_only(),
+        ));
+        registry.register(Arc::new(CountingTool {
+            name: "write",
+            calls: Arc::clone(&write_calls),
+        }));
+        cb.set_tools(Arc::new(registry));
+
+        let handler_calls = Arc::new(AtomicUsize::new(0));
+        let interactive_handler = Arc::new(InteractiveCallbackHandler {
+            decision: PermissionDecision::Allow,
+            calls: Arc::clone(&handler_calls),
+        });
+        cb.set_permission_handler(interactive_handler);
+
+        *cb.session_mode_handle().write().unwrap() = SessionMode::Plan;
+        let blocked = invoke_tool_result(&cb, "write").await;
+        assert!(blocked.is_error);
+        assert!(blocked.content.contains("disabled in Plan mode"));
+        assert_eq!(write_calls.load(Ordering::SeqCst), 0);
+
+        let allowed_ro = invoke_tool_result(&cb, "read").await;
+        assert!(!allowed_ro.is_error);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 0);
+
+        *cb.session_mode_handle().write().unwrap() = SessionMode::Manual;
+        let manual_readonly = invoke_tool_result(&cb, "read").await;
+        assert!(!manual_readonly.is_error);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 0);
+
+        let manual_mutating = invoke_tool_result(&cb, "write").await;
+        assert!(!manual_mutating.is_error);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(write_calls.load(Ordering::SeqCst), 1);
+
+        let deny_hooks = HookRunner::new(vec![HookConfig {
+            event: HookEvent::PermissionRequest,
+            matchers: vec!["write".into()],
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny"}}\n'"#.into(),
+            ],
+            timeout_ms: Some(5_000),
+            on_error: HookErrorPolicy::default(),
+        }]);
+        cb.set_hooks(deny_hooks);
+        *cb.session_mode_handle().write().unwrap() = SessionMode::Yolo;
+        let yolo_rw = invoke_tool_result(&cb, "write").await;
+        assert!(!yolo_rw.is_error);
+        assert_eq!(write_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn workspace_host_callback_invoke_tool_excludes_calling_plugin_from_permission_hooks() {
         let dir = TempDir::new().expect("create temp dir");
         let hook_calls = Arc::new(AtomicUsize::new(0));
@@ -2549,20 +2611,6 @@ mod tests {
         assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
     }
 
-    fn test_task_callback(
-        workdir: &std::path::Path,
-        task_tx: tokio::sync::mpsc::UnboundedSender<PluginTaskEvent>,
-    ) -> (Arc<WorkspaceHostCallback>, Arc<AgentMailbox>) {
-        let callback = Arc::new(test_callback(workdir).with_task_event_sender(Some(task_tx)));
-        let mailbox = Arc::new(AgentMailbox::new());
-        let (root_tx, _root_rx) = steering_channel();
-        let (worker_tx, _worker_rx) = steering_channel();
-        _ = mailbox.register(ROOT_PEER_ID, root_tx);
-        _ = mailbox.register("worker-1", worker_tx);
-        callback.set_mailbox(Some(Arc::clone(&mailbox)));
-        (callback, mailbox)
-    }
-
     fn test_callback(workdir: &std::path::Path) -> WorkspaceHostCallback {
         WorkspaceHostCallback::new(
             workdir.to_path_buf(),
@@ -2625,6 +2673,20 @@ mod tests {
             BTreeMap::from([(profile_name.to_owned(), profile)]),
             ModelCatalog::default(),
         ))
+    }
+
+    fn test_task_callback(
+        workdir: &std::path::Path,
+        task_tx: tokio::sync::mpsc::UnboundedSender<PluginTaskEvent>,
+    ) -> (Arc<WorkspaceHostCallback>, Arc<AgentMailbox>) {
+        let callback = Arc::new(test_callback(workdir).with_task_event_sender(Some(task_tx)));
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (root_tx, _root_rx) = steering_channel();
+        let (worker_tx, _worker_rx) = steering_channel();
+        _ = mailbox.register(ROOT_PEER_ID, root_tx);
+        _ = mailbox.register("worker-1", worker_tx);
+        callback.set_mailbox(Some(Arc::clone(&mailbox)));
+        (callback, mailbox)
     }
 
     struct StubTool {
@@ -2691,66 +2753,15 @@ mod tests {
         calls: Arc<AtomicUsize>,
     }
 
-    #[tokio::test]
-    async fn host_invoke_tool_enforces_plan_manual_and_yolo_session_modes() {
-        let dir = tempfile::TempDir::new().expect("create temp dir");
-        let cb = test_callback(dir.path());
-
-        let write_calls = Arc::new(AtomicUsize::new(0));
-        let mut registry = ToolRegistry::new();
-        registry.register(Arc::new(
-            ox_core::test_support::StubTool::new("read").read_only(),
-        ));
-        registry.register(Arc::new(CountingTool {
-            name: "write",
-            calls: Arc::clone(&write_calls),
-        }));
-        cb.set_tools(Arc::new(registry));
-
-        let handler_calls = Arc::new(AtomicUsize::new(0));
-        let interactive_handler = Arc::new(InteractiveCallbackHandler {
-            decision: PermissionDecision::Allow,
-            calls: Arc::clone(&handler_calls),
-        });
-        cb.set_permission_handler(interactive_handler);
-
-        *cb.session_mode_handle().write().unwrap() = SessionMode::Plan;
-        let blocked = invoke_tool_result(&cb, "write").await;
-        assert!(blocked.is_error);
-        assert!(blocked.content.contains("disabled in Plan mode"));
-        assert_eq!(write_calls.load(Ordering::SeqCst), 0);
-
-        let allowed_ro = invoke_tool_result(&cb, "read").await;
-        assert!(!allowed_ro.is_error);
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 0);
-
-        *cb.session_mode_handle().write().unwrap() = SessionMode::Manual;
-        let manual_readonly = invoke_tool_result(&cb, "read").await;
-        assert!(!manual_readonly.is_error);
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 0);
-
-        let manual_mutating = invoke_tool_result(&cb, "write").await;
-        assert!(!manual_mutating.is_error);
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(write_calls.load(Ordering::SeqCst), 1);
-
-        let deny_hooks = HookRunner::new(vec![HookConfig {
-            event: HookEvent::PermissionRequest,
-            matchers: vec!["write".into()],
-            command: vec![
-                "sh".into(),
-                "-c".into(),
-                r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny"}}\n'"#.into(),
-            ],
-            timeout_ms: Some(5_000),
-            on_error: HookErrorPolicy::default(),
-        }]);
-        cb.set_hooks(deny_hooks);
-        *cb.session_mode_handle().write().unwrap() = SessionMode::Yolo;
-        let yolo_rw = invoke_tool_result(&cb, "write").await;
-        assert!(!yolo_rw.is_error);
-        assert_eq!(write_calls.load(Ordering::SeqCst), 2);
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 1);
+    #[async_trait]
+    impl ox_core::agent::PermissionHandler for CountingCallbackHandler {
+        async fn check(
+            &self,
+            _request: &ox_core::agent::PermissionRequest<'_>,
+        ) -> PermissionDecision {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.decision
+        }
     }
 
     struct InteractiveCallbackHandler {
@@ -2764,17 +2775,6 @@ mod tests {
             false
         }
 
-        async fn check(
-            &self,
-            _request: &ox_core::agent::PermissionRequest<'_>,
-        ) -> PermissionDecision {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            self.decision
-        }
-    }
-
-    #[async_trait]
-    impl ox_core::agent::PermissionHandler for CountingCallbackHandler {
         async fn check(
             &self,
             _request: &ox_core::agent::PermissionRequest<'_>,

@@ -516,17 +516,6 @@ mod tests {
     };
     use crate::SessionShowArgs;
 
-    fn persist_new_messages(
-        store: &SessionStore,
-        session_id: &str,
-        new_messages: &[Message],
-    ) -> anyhow::Result<()> {
-        for message in new_messages {
-            store.append_message(session_id, message)?;
-        }
-        Ok(())
-    }
-
     #[test]
     fn resolve_session_db_path_honors_override_and_env_default() {
         let override_path = PathBuf::from("/tmp/custom-sessions.db");
@@ -1309,5 +1298,16 @@ mod tests {
         let session = prepare_session(store, mode, &ctx, &mut stderr)?;
         let stderr = String::from_utf8(stderr).expect("utf8");
         Ok((session, stderr))
+    }
+
+    fn persist_new_messages(
+        store: &SessionStore,
+        session_id: &str,
+        new_messages: &[Message],
+    ) -> anyhow::Result<()> {
+        for message in new_messages {
+            store.append_message(session_id, message)?;
+        }
+        Ok(())
     }
 }
