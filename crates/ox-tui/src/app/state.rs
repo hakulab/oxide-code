@@ -285,11 +285,7 @@ impl TranscriptState {
         self.scroll.scroll_by(lines, up);
     }
 
-    pub(super) fn replace_transcript_from_messages(&mut self, messages: &[Message]) {
-        self.replace_transcript_owned(messages.to_vec());
-    }
-
-    pub(super) fn replace_transcript_owned(&mut self, messages: Vec<Message>) {
+    pub(super) fn replace_transcript_from_messages(&mut self, messages: Vec<Message>) {
         self.entries = messages_to_transcript_entries(&messages);
         self.visible_start = 0;
         self.hidden_turns = 0;
@@ -371,7 +367,7 @@ impl TranscriptState {
             .messages
             .iter()
             .enumerate()
-            .filter(|(_, message)| is_rewindable_user_turn(message))
+            .filter(|&(idx, message)| is_rewindable_user_turn(idx, message))
             .nth(turn_index)?;
         let prompt = message_text(msg);
 
@@ -383,18 +379,9 @@ impl TranscriptState {
             .nth(turn_index)
             .map(|(idx, _)| idx);
 
-        let keep_shell_entries = entry_idx.is_some_and(|idx| {
-            self.entries[..idx]
-                .iter()
-                .any(|entry| matches!(entry, TranscriptEntry::Shell { .. }))
-        });
-
-        let remaining = self.messages[..msg_idx].to_vec();
-        if keep_shell_entries {
-            self.messages = remaining;
-            if let Some(idx) = entry_idx {
-                self.entries.truncate(idx);
-            }
+        if let Some(idx) = entry_idx {
+            self.messages.truncate(msg_idx);
+            self.entries.truncate(idx);
             self.visible_start = self.visible_start.min(self.entries.len());
             self.hidden_turns = self
                 .entries
@@ -404,7 +391,9 @@ impl TranscriptState {
                 .count();
             self.scroll.reset();
         } else {
-            self.replace_transcript_from_messages(&remaining);
+            self.messages.truncate(msg_idx);
+            let remaining = std::mem::take(&mut self.messages);
+            self.replace_transcript_from_messages(remaining);
         }
 
         Some(prompt)

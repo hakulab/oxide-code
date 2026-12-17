@@ -60,7 +60,8 @@ impl App {
             .transcript
             .messages
             .iter()
-            .filter(|message| is_rewindable_user_turn(message))
+            .enumerate()
+            .filter(|&(idx, message)| is_rewindable_user_turn(idx, message))
             .count();
         if turn_count == 0 {
             self.push_system_message("no user turns to rewind to");
@@ -128,11 +129,12 @@ impl App {
         self.last_click = None;
         self.transcript.expanded = state.saved_expanded;
         if state.prefill
-            && let Some(msg) = self
+            && let Some((_, msg)) = self
                 .transcript
                 .messages
                 .iter()
-                .filter(|message| is_rewindable_user_turn(message))
+                .enumerate()
+                .filter(|&(idx, message)| is_rewindable_user_turn(idx, message))
                 .nth(state.selected_turn)
         {
             self.set_input(message_text(msg));

@@ -727,8 +727,9 @@ fn render_compaction_summary_card_toggles_via_ctrl_o_and_mouse_click() {
         Message::assistant("follow-up answer"),
     ]);
 
-    assert!(!app.expanded());
     let collapsed = render_to_string(&app, 96, 16);
+
+    assert!(!app.expanded());
     assert!(
         collapsed.contains("▸") && collapsed.contains("Compaction summary"),
         "collapsed card should show fold marker and header:\n{collapsed}"
@@ -740,7 +741,7 @@ fn render_compaction_summary_card_toggles_via_ctrl_o_and_mouse_click() {
     assert!(
         collapsed.contains("seq 1..=12")
             && collapsed.contains("ox sessions show session-42 --full")
-            && collapsed.contains("Ctrl+O to expand"),
+            && collapsed.contains("Ctrl+O or click to expand"),
         "collapsed card should show seq badge, archival pointer, and expand hint:\n{collapsed}"
     );
     assert!(
@@ -755,8 +756,9 @@ fn render_compaction_summary_card_toggles_via_ctrl_o_and_mouse_click() {
         .expect("compaction summary card should register TranscriptToggleExpand hit target");
 
     app.handle_key(ctrl('o'));
-    assert!(app.expanded());
     let expanded = render_to_string(&app, 96, 18);
+
+    assert!(app.expanded());
     assert!(
         expanded.contains("▾") && expanded.contains("Compaction summary"),
         "expanded card should show expanded marker and header:\n{expanded}"
@@ -776,6 +778,7 @@ fn render_compaction_summary_card_toggles_via_ctrl_o_and_mouse_click() {
         row: hit_row,
         modifiers: KeyModifiers::NONE,
     };
+
     assert_eq!(app.handle_mouse(click), None);
     assert!(
         !app.expanded(),
@@ -787,7 +790,9 @@ fn render_compaction_summary_card_toggles_via_ctrl_o_and_mouse_click() {
         In-memory compaction without SQLite archive.
         </compaction-summary>"
     })]);
+
     let no_ptr_screen = render_to_string(&without_pointer, 96, 12);
+
     assert!(
         no_ptr_screen.contains("Compaction summary")
             && no_ptr_screen.contains("Ctrl+O or click to expand"),

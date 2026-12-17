@@ -113,7 +113,7 @@ async fn run_loop_handles_fork_ok_none_and_error() {
                 match current {
                     0 => {
                         assert_eq!(source_id, None);
-                        assert_eq!(at, ForkPoint::UserTurn(0));
+                        assert_eq!(at, ForkPoint::ActiveUserTurn(0));
                         assert_eq!(title, None);
                         Ok(Some(test_forked_session(
                             "fork-1",
@@ -542,10 +542,12 @@ fn resume_and_manual_compact_project_compaction_summary_card_identically() {
         Message::assistant("stale pre-resume reply"),
     ]);
     let resumed_messages = active_messages.clone();
+
     super::super::handle_switch_session(&mut resumed_app, "s-compact", &mut |id| {
         assert_eq!(id, "s-compact");
         Ok(resumed_messages.clone())
     });
+
     assert_eq!(resumed_app.messages(), active_messages.as_slice());
     assert_eq!(&resumed_app.entries()[..3], expected_prefix.as_slice());
     assert_eq!(
@@ -559,6 +561,7 @@ fn resume_and_manual_compact_project_compaction_summary_card_identically() {
         Message::user("old turn 2"),
         Message::assistant("old reply 2"),
     ]);
+
     super::super::actions::apply_compact_result(
         &mut compacted_app,
         Ok((
@@ -572,6 +575,7 @@ fn resume_and_manual_compact_project_compaction_summary_card_identically() {
             },
         )),
     );
+
     assert_eq!(compacted_app.messages(), active_messages.as_slice());
     assert_eq!(&compacted_app.entries()[..3], expected_prefix.as_slice());
     assert!(matches!(

@@ -589,6 +589,90 @@ fn rewind_compaction_boundary_retains_inclusive_and_drops_exclusive() {
 }
 
 #[test]
+fn active_user_turn_rewind_and_fork_preserve_compaction_boundary() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("session-active", "Compacted", "model-a", "/work")
+        .expect("create session-active");
+    store
+        .append_message("session-active", &Message::user("u0"))
+        .expect("append u0");
+    store
+        .append_message("session-active", &Message::assistant("a0"))
+        .expect("append a0");
+    store
+        .append_message("session-active", &Message::user("u1"))
+        .expect("append u1");
+    let a1 = store
+        .append_message("session-active", &Message::assistant("a1"))
+        .expect("append a1");
+    store
+        .record_compaction(
+            "session-active",
+            a1.seq,
+            "<compaction-summary>\nArchived u0..a1\n</compaction-summary>",
+            "manual",
+        )
+        .expect("record compaction");
+    store
+        .append_message("session-active", &Message::user("u2"))
+        .expect("append u2");
+    store
+        .append_message("session-active", &Message::assistant("a2"))
+        .expect("append a2");
+    store
+        .append_message("session-active", &Message::user("u3"))
+        .expect("append u3");
+    store
+        .append_message("session-active", &Message::assistant("a3"))
+        .expect("append a3");
+
+    let forked = store
+        .fork_session("session-active", ForkPoint::ActiveUserTurn(0))
+        .expect("fork at active turn 0");
+
+    assert_eq!(
+        store
+            .load_active_messages(&forked.id)
+            .expect("load forked active"),
+        vec![
+            Message::user("<compaction-summary>\nArchived u0..a1\n</compaction-summary>"),
+            Message::user("u2"),
+        ]
+    );
+    assert_eq!(
+        store
+            .latest_compaction(&forked.id)
+            .expect("query forked compaction")
+            .map(|c| c.up_to_seq),
+        Some(a1.seq)
+    );
+
+    let deleted = store
+        .rewind("session-active", RewindTarget::BeforeActiveUserTurn(1))
+        .expect("rewind before active turn 1");
+
+    assert_eq!(deleted, 2);
+    assert_eq!(
+        store
+            .load_active_messages("session-active")
+            .expect("load rewound active"),
+        vec![
+            Message::user("<compaction-summary>\nArchived u0..a1\n</compaction-summary>"),
+            Message::user("u2"),
+            Message::assistant("a2"),
+        ]
+    );
+    assert_eq!(
+        store
+            .latest_compaction("session-active")
+            .expect("query retained compaction")
+            .map(|c| c.up_to_seq),
+        Some(a1.seq)
+    );
+}
+
+#[test]
 fn append_message_deduplicates_blobs_and_hydrates_round_trip() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store

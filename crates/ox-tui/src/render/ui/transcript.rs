@@ -800,11 +800,11 @@ fn render_compaction_summary_entry(
         }
     } else {
         let hint = match archived_session_id {
-            Some(session_id) => format!(
-                "{} {} Ctrl+O to expand",
-                format_archive_pointer_hint(session_id, archived_seq_range),
-                glyphs.status_separator.trim()
-            ),
+            Some(session_id) => {
+                let archive = format_archive_pointer_hint(session_id, archived_seq_range);
+                let sep = glyphs.status_separator.trim();
+                format!("{archive} {sep} Ctrl+O or click to expand")
+            }
             None => "Ctrl+O or click to expand".to_owned(),
         };
         super::tool_call::push_gutter_line(
@@ -816,11 +816,12 @@ fn render_compaction_summary_entry(
 }
 
 fn format_archive_pointer_hint(session_id: &str, archived_seq_range: Option<(i64, i64)>) -> String {
+    let clean_id = super::tool_call::sanitize_body_line(session_id);
     match archived_seq_range {
         Some((start, end)) => {
-            format!("Archived seq {start}..={end}: ox sessions show {session_id} --full")
+            format!("Archived seq {start}..={end}: ox sessions show {clean_id} --full")
         }
-        None => format!("Archived history: ox sessions show {session_id} --full"),
+        None => format!("Archived history: ox sessions show {clean_id} --full"),
     }
 }
 

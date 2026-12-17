@@ -19,7 +19,7 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 | `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`        | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                                                           |
 | `Esc Esc`                     | `open-rewind`        | Open fullscreen transcript rewind mode (same as `/rewind`)                                                                                      |
 | `Ctrl+L`                      | `clear-screen`       | Redraw the terminal and hide earlier turns while keeping recent turns and history (same as `/clear-screen`)                                     |
-| `Ctrl+O`                      | `toggle-expand`      | Toggle expanded thinking blocks and tool call details                                                                                           |
+| `Ctrl+O`                      | `toggle-expand`      | Toggle expanded thinking blocks, tool call details, shell output, and compaction summary cards                                                  |
 | `Alt+S`                       | `toggle-side-chat`   | Open the concurrent side-chat pane or switch focus between it and main                                                                          |
 | `Ctrl+X Ctrl+D`               | `toggle-diff-pane`   | Toggle the right-hand Git diff side pane (same as `/diff`)                                                                                      |
 | `Alt+M`                       | `select-model`       | Open the filterable model picker to switch the active model for the current session (same as `/model`)                                          |
@@ -229,7 +229,7 @@ Incoming permission confirmation prompts close the preview automatically so appr
 | `PageDown` | Scroll the preview output down by one page                                                            |
 | `Home`     | Jump to the top of the preview output                                                                 |
 | `End`      | Jump to the bottom (live tail) of the preview output                                                  |
-| `Ctrl+O`   | Toggle expanded thinking blocks, tool call details, and shell output                                  |
+| `Ctrl+O`   | Toggle expanded thinking blocks, tool call details, shell output, and compaction summary cards        |
 | `m`        | Open inline follow-up message input for an active subagent (`Enter` sends via mailbox, `Esc` cancels) |
 | `k`        | Cancel the viewed active background task                                                              |
 | `Esc`, `q` | Close the fullscreen preview                                                                          |
@@ -238,18 +238,18 @@ Incoming permission confirmation prompts close the preview automatically so appr
 
 When mouse capture is enabled (the default), scrolling, clicking controls (buttons, rows, and footer actions), and clicking outside popups or overlays to dismiss them work across interactive surfaces. Additional interactions:
 
-| Surface               | Action                                | Behavior                                                                                              |
-| --------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Transcript, `/rewind` | Click tool call or multi-line thought | Toggle expanded thinking blocks and tool call details                                                 |
-| Composer              | Click staged attachment chip          | Remove the attachment while idle                                                                      |
-| `/rewind`, `/resume`  | Double-click turn, session, or epoch  | Rewind to the turn, switch to the session, or fork from the archived epoch (single click selects)     |
-| `/resume`             | Click fold chevron                    | Expand or collapse a session's child branches and archived epochs                                     |
-| `/resume`             | Click scope badge                     | Toggle between the current working directory and all projects                                         |
-| Side Chat pane        | Click pane or scroll wheel            | Focus the side-chat pane on click (click main to return focus) or scroll its transcript independently |
-| Diff side pane        | Click file, scope badge, or wheel     | Focus the diff pane, select a file, toggle `Working` vs `Branch vs main`, or scroll the unified diff  |
-| Background task strip | Click task row                        | Open the fullscreen live preview for that background task                                             |
-| Notice bar            | Click notice pill                     | Open the inline `/plugin` inspector for plugin or MCP notices, or dismiss other notices               |
-| Task preview          | Scroll wheel or click controls        | Scroll the preview output, toggle expanded blocks, or trigger footer actions                          |
+| Surface               | Action                                                                   | Behavior                                                                                              |
+| --------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| Transcript, `/rewind` | Click tool call, shell output, compaction summary, or multi-line thought | Toggle expanded thinking blocks, tool call details, shell output, and compaction summary cards        |
+| Composer              | Click staged attachment chip                                             | Remove the attachment while idle                                                                      |
+| `/rewind`, `/resume`  | Double-click turn, session, or epoch                                     | Rewind to the turn, switch to the session, or fork from the archived epoch (single click selects)     |
+| `/resume`             | Click fold chevron                                                       | Expand or collapse a session's child branches and archived epochs                                     |
+| `/resume`             | Click scope badge                                                        | Toggle between the current working directory and all projects                                         |
+| Side Chat pane        | Click pane or scroll wheel                                               | Focus the side-chat pane on click (click main to return focus) or scroll its transcript independently |
+| Diff side pane        | Click file, scope badge, or wheel                                        | Focus the diff pane, select a file, toggle `Working` vs `Branch vs main`, or scroll the unified diff  |
+| Background task strip | Click task row                                                           | Open the fullscreen live preview for that background task                                             |
+| Notice bar            | Click notice pill                                                        | Open the inline `/plugin` inspector for plugin or MCP notices, or dismiss other notices               |
+| Task preview          | Scroll wheel or click controls                                           | Scroll the preview output, toggle expanded blocks, or trigger footer actions                          |
 
 Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) to bypass mouse capture for native terminal text selection. Set `capture = false` under [`[tui.input.mouse]`][tui-input-mouse] in `config.toml` to disable mouse capture completely.
 

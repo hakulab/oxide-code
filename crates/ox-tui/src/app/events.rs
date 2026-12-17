@@ -64,7 +64,7 @@ impl App {
                 after_messages,
                 summary_chars,
                 trigger.as_str(),
-                &messages,
+                messages,
             ),
             Err(AgentEvent::CompactionFailed { error, attempts }) => {
                 self.apply_compaction_failed(&error, attempts);
@@ -105,7 +105,7 @@ impl App {
         after_messages: usize,
         summary_chars: usize,
         trigger_label: &str,
-        messages: &[Message],
+        messages: Vec<Message>,
     ) {
         if matches!(self.activity.status(), AppStatus::Compacting { .. }) {
             self.activity.set_busy(AppStatus::Thinking);
@@ -165,13 +165,9 @@ impl App {
     }
 
     /// Clears the active transcript and projects `messages` into transcript entries,
-    /// rendering `<compaction-summary>` messages as collapsible summary cards.
-    pub fn replace_transcript_from_messages(&mut self, messages: &[Message]) {
+    /// rendering a leading `<compaction-summary>` message as a collapsible summary card.
+    pub fn replace_transcript_from_messages(&mut self, messages: Vec<Message>) {
         self.transcript.replace_transcript_from_messages(messages);
-    }
-
-    pub fn replace_messages(&mut self, messages: Vec<Message>) {
-        self.transcript.replace_transcript_owned(messages);
     }
 
     pub fn push_system_message(&mut self, msg: impl Into<String>) {
@@ -389,20 +385,23 @@ pub(crate) fn format_attachment_label(media_type: &str, filename: Option<&str>) 
     }
 }
 
-pub(super) fn is_rewindable_user_turn(message: &Message) -> bool {
-    is_user_turn(message) && extract_prior_summary(std::slice::from_ref(message)).is_none()
+pub(super) fn is_rewindable_user_turn(index: usize, message: &Message) -> bool {
+    is_user_turn(message)
+        && (index > 0 || extract_prior_summary(std::slice::from_ref(message)).is_none())
 }
 
 pub(super) fn messages_to_transcript_entries(messages: &[Message]) -> Vec<TranscriptEntry> {
     let mut entries = Vec::new();
-    for msg in messages {
+    for (idx, msg) in messages.iter().enumerate() {
         let text = message_text(msg);
         if text.is_empty() {
             continue;
         }
         match msg.role {
             Role::User => {
-                if let Some(parsed) = parse_compaction_summary(&text) {
+                if idx == 0
+                    && let Some(parsed) = parse_compaction_summary(&text)
+                {
                     entries.push(TranscriptEntry::CompactionSummary {
                         summary: parsed.summary,
                         archived_session_id: parsed.archived_session_id,

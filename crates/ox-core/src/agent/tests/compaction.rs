@@ -550,13 +550,23 @@ async fn auto_compact_retries_transient_failure_and_succeeds() {
         })
         .collect();
     assert_eq!(compacting, vec![(1, 3), (2, 3)]);
-    assert!(events.iter().any(|ev| matches!(
-        ev,
+    let compacted_messages = events.iter().find_map(|ev| match ev {
         AgentEvent::Compacted {
             trigger: CompactionTrigger::Auto,
+            messages,
             ..
-        }
-    )));
+        } => Some(messages),
+        _ => None,
+    });
+    let compacted_messages = compacted_messages.expect("expected auto-compacted event");
+    assert!(
+        crate::compaction::extract_prior_summary(compacted_messages).is_some(),
+        "Compacted event messages must start with <compaction-summary>"
+    );
+    assert!(
+        compacted_messages.len() >= 2,
+        "Compacted event messages must retain kept recent turns"
+    );
     assert!(
         !events
             .iter()
