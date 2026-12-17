@@ -1243,10 +1243,9 @@ fn fit_status_row(row: &StatusRow<'_>, max_width: usize, ascii: bool) -> Line<'s
     }
 
     if !row.detail.is_empty() && remaining > 2 {
-        spans.push(Span::raw("  "));
         remaining -= 2;
         spans.push(Span::styled(
-            truncate_to_width(row.detail, remaining, ascii),
+            format!("  {}", truncate_to_width(row.detail, remaining, ascii)),
             row.detail_style,
         ));
     }

@@ -106,15 +106,15 @@ In the agent loop, `PreToolUse` hooks run before the transcript summary is built
 
 ## Interactive Approval
 
-When the interactive TUI prompts for permission, it opens a confirmation overlay defaulting to **Deny** (`Esc` also denies):
+When the interactive TUI prompts for permission, it opens a confirmation overlay defaulting to **Allow once** (`Esc` denies):
 
-![Interactive permission confirmation overlay defaulting to Deny](../../assets/tui/permission-confirm.webp)
+![Interactive permission confirmation overlay defaulting to Allow once](../../assets/tui/permission-confirm.webp)
 
 | Key | Choice                    | Effect                                                          |
 | --- | ------------------------- | --------------------------------------------------------------- |
-| `y` | **Allow once**            | Allows this invocation                                          |
+| `y` | **Allow once** (default)  | Allows this invocation                                          |
 | `a` | **Allow in this session** | Allows matching invocations for the rest of the current session |
-| `n` | **Deny** (default)        | Denies this invocation                                          |
+| `n` | **Deny**                  | Denies this invocation                                          |
 | `d` | **Deny in this session**  | Denies matching invocations for the rest of the current session |
 
 When a request is cacheable, the prompt shows the session rule it will record (the tool name for non-shell tools, or the command prefix for plain `bash` commands). Complex shell syntax (redirections, subshells, variable expansions, wrappers like `sudo` or `sh`) and `exit_plan_mode` cannot be cached and show only `y` and `n`. Session decisions stay in memory only and clear when you switch sessions or exit.

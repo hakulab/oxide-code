@@ -262,8 +262,8 @@ fn record_demo_tool_call(
         ));
         recorder.capture_animated(app, 1_200, elapsed_ms);
 
-        // Move from default `[n] Deny` to `[a] Allow in this session`.
-        _ = app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        // Move from default `[y] Allow once` to `[a] Allow in this session`.
+        _ = app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
         recorder.capture_animated(app, 840, elapsed_ms);
 
         _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -361,10 +361,10 @@ fn record_scene_4_summary_and_command(
 
     app.set_input(String::new());
     open_preview_stats(app, (COLS, ROWS));
-    recorder.capture(app, 3_400);
+    recorder.capture(app, 3_600);
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
-    recorder.capture(app, 3_600);
+    recorder.capture(app, 3_800);
 }
 
 fn type_input(

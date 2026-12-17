@@ -472,7 +472,7 @@ fn seed_task_strip_tasks(app: &mut App) {
     let t_reviewer = origin + Duration::from_secs(47);
     let t_docs = origin + Duration::from_secs(54);
 
-    seed_reviewer_task(app, anthropic, t_reviewer);
+    seed_reviewer_task(app, google, t_reviewer);
 
     app.apply_team_event_at(
         TeamEvent::Spawned(TeammateSnapshot {
@@ -493,7 +493,7 @@ fn seed_task_strip_tasks(app: &mut App) {
             name: "doc-writer".to_owned(),
             description: "Tighten docs/reference/tui/tui.md".to_owned(),
             profile: Some("doc-writer".to_owned()),
-            model: google.to_owned(),
+            model: anthropic.to_owned(),
             lifecycle: SpawnLifecycle::OneShot,
             state: TeammateState::Running,
             turns: 1,
@@ -522,7 +522,7 @@ fn seed_task_strip_tasks(app: &mut App) {
             name: "bench".to_owned(),
             description: "Startup and RSS benchmark passed (18.4ms, 14.2 MiB)".to_owned(),
             profile: None,
-            model: anthropic.to_owned(),
+            model: google.to_owned(),
             lifecycle: SpawnLifecycle::OneShot,
             state: TeammateState::Running,
             turns: 1,

@@ -229,7 +229,7 @@ async fn permission_confirm_allows_tool_and_fires_prompt_wait_once() {
 }
 
 #[tokio::test]
-async fn permission_confirm_denies_tool_on_default_enter_and_fires_prompt_wait_once() {
+async fn permission_confirm_allows_tool_on_default_enter_and_fires_prompt_wait_once() {
     let (handler, permission_rx) = permission_channel();
     let mut app = test_app().with_permission_receiver(permission_rx);
 
@@ -240,8 +240,8 @@ async fn permission_confirm_denies_tool_on_default_enter_and_fires_prompt_wait_o
     )]);
     let agent = AgentTestBuilder::new(".")
         .turns([
-            tool_call_turn("c1", "echo_tool", json!({ "msg": "deny me" })),
-            text_turn("denied"),
+            tool_call_turn("c1", "echo_tool", json!({ "msg": "allow me" })),
+            text_turn("allowed"),
         ])
         .tools(echo_tool_registry("echo_tool"))
         .build()
@@ -253,21 +253,21 @@ async fn permission_confirm_denies_tool_on_default_enter_and_fires_prompt_wait_o
     let recorded_cb = Arc::clone(&recorded);
 
     let tx_render = tx.clone();
-    let sent_deny = Arc::new(Mutex::new(false));
+    let sent_confirm = Arc::new(Mutex::new(false));
     let backend = QuitOnRenderBackend::new(80, 16, tx.clone(), move |text| {
         if text.contains("Permission Required") {
-            let mut flag = sent_deny.lock().expect("lock deny flag");
+            let mut flag = sent_confirm.lock().expect("lock confirm flag");
             if !*flag {
                 *flag = true;
                 _ = tx_render.send(Ok(Event::Key(key(KeyCode::Enter))));
             }
             return false;
         }
-        text.contains("denied") && !text.contains("Thinking...")
+        text.contains("allowed") && !text.contains("Thinking...")
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
 
-    tx.send(Ok(Event::Key(key('d')))).expect("send key");
+    tx.send(Ok(Event::Key(key('a')))).expect("send key");
     tx.send(Ok(Event::Key(key(KeyCode::Enter))))
         .expect("send enter");
 
@@ -300,9 +300,9 @@ async fn permission_confirm_denies_tool_on_default_enter_and_fires_prompt_wait_o
         entry,
         TranscriptEntry::ToolCall {
             name,
-            status: ToolCallStatus::Error(msg),
+            status: ToolCallStatus::Ok(msg),
             ..
-        } if name == "echo_tool" && msg.contains("Permission denied")
+        } if name == "echo_tool" && msg.contains("allow me")
     )));
 
     let fired = recorded.lock().expect("lock recorded");
