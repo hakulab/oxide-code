@@ -433,7 +433,10 @@ async fn build_http_client(config: &HttpServerConfig) -> Result<reqwest::Client,
         extra_certs.extend(certs);
     }
     if !extra_certs.is_empty() {
-        builder = builder.tls_certs_merge(extra_certs);
+        // Use `tls_certs_only` so rustls / webpki verifies directly against these roots.
+        // In reqwest 0.13, `tls_certs_merge` routes through rustls-platform-verifier / macOS
+        // `SecTrustEvaluateWithError`, which rejects private-CA leaf certs >398 days (-67901).
+        builder = builder.tls_certs_only(extra_certs);
     }
 
     if config.no_proxy {
