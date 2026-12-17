@@ -1602,6 +1602,9 @@ pub struct HostAskPermissionParams {
     /// Optional human-readable reason for the request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Optional session identifier for routing in multi-session hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// Result returned by the host for a `host/ask_permission` callback request.
@@ -1623,6 +1626,9 @@ pub struct HostInvokeToolParams {
     pub name: String,
     /// JSON arguments passed to the tool.
     pub arguments: Value,
+    /// Optional session identifier for routing in multi-session hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// Result returned by the host for a `host/invoke_tool` callback request.
@@ -1657,6 +1663,9 @@ pub struct HostCompleteParams {
     /// Optional maximum output token limit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
+    /// Optional session identifier for routing in multi-session hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// Result returned by the host for a `host/complete` callback request.
@@ -2315,6 +2324,7 @@ mod tests {
                 tool_name: "bash".into(),
                 arguments: json!({ "cmd": "ls" }),
                 reason: Some("inspect".into()),
+                session_id: None,
             }))
         );
 
@@ -2327,6 +2337,7 @@ mod tests {
             Some(HostRequest::InvokeTool(HostInvokeToolParams {
                 name: "read".into(),
                 arguments: json!({ "path": "a.rs" }),
+                session_id: None,
             }))
         );
 
@@ -2343,6 +2354,7 @@ mod tests {
                 profile: None,
                 reasoning_effort: None,
                 max_tokens: Some(64),
+                session_id: None,
             }))
         );
 

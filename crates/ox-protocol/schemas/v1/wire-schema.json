@@ -1289,6 +1289,10 @@
         "description": "Optional human-readable reason for the request.",
         "type": ["string", "null"]
       },
+      "session_id": {
+        "description": "Optional session identifier for routing in multi-session hosts.",
+        "type": ["string", "null"]
+      },
       "tool_name": {
         "description": "Name of the tool requesting permission.",
         "type": "string"
@@ -1426,6 +1430,10 @@
         ],
         "description": "Optional reasoning effort level override."
       },
+      "session_id": {
+        "description": "Optional session identifier for routing in multi-session hosts.",
+        "type": ["string", "null"]
+      },
       "system": {
         "description": "Optional system prompt override for the completion.",
         "type": ["string", "null"]
@@ -1458,6 +1466,10 @@
       "name": {
         "description": "Name of the registered host tool to invoke.",
         "type": "string"
+      },
+      "session_id": {
+        "description": "Optional session identifier for routing in multi-session hosts.",
+        "type": ["string", "null"]
       }
     },
     "required": ["name", "arguments"],

@@ -1,0 +1,1968 @@
+//! Per-session ACP worker task, FIFO prompt queue, mid-turn steering, and permission registry.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use futures_util::StreamExt as _;
+use ox_core::agent::{
+    AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, RunOptions, SteeringMessage,
+    SteeringMode, steering_channel,
+};
+use ox_core::client::{StopReason, Usage};
+use ox_core::compaction::CompactionTrigger;
+use ox_core::hooks::PermissionDecision;
+use ox_core::message::{AttachmentSource, ContentBlock, Message};
+use ox_core::permissions::SessionMode;
+use ox_core::session::SessionStore;
+use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, ToolRegistry};
+use ox_jsonrpc::{Request as RpcRequest, RpcError};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+use crate::AcpSession;
+use crate::config::{
+    SessionConfigOption, apply_config_option, apply_session_mode, build_config_options,
+};
+use crate::permissions::{PendingAcpPermission, classify_tool_kind, format_tool_title};
+use crate::updates::{
+    ToolResultUpdate, build_prompt_response_usage, build_tool_result_updates, build_usage_update,
+    extract_tool_locations,
+};
+use crate::writer::{OutboundWriter, WriteStatus};
+
+const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_TITLE_CHARS: usize = 60;
+
+/// Client-advertised session notification capabilities negotiated during `initialize`.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct ClientSessionCapabilities {
+    pub(crate) compaction: bool,
+    pub(crate) notices: bool,
+}
+
+/// Shared registry mapping `ox-perm-*` JSON-RPC request IDs to pending permission checks.
+#[derive(Debug)]
+pub(crate) struct PendingPermissionRegistry {
+    next_id: AtomicU64,
+    pending: Mutex<HashMap<String, PendingAcpPermission>>,
+}
+
+impl PendingPermissionRegistry {
+    pub(crate) fn new() -> Self {
+        Self {
+            next_id: AtomicU64::new(1),
+            pending: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Removes and returns the pending permission registered under `id`, if present.
+    pub(crate) fn take(&self, id: &str) -> Option<PendingAcpPermission> {
+        lock_unpoisoned(&self.pending).remove(id)
+    }
+
+    fn register(&self, pending: PendingAcpPermission) -> String {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let req_id = format!("ox-perm-{id}");
+        lock_unpoisoned(&self.pending).insert(req_id.clone(), pending);
+        req_id
+    }
+}
+
+/// A decoded `session/prompt` request waiting to execute on its session worker.
+pub(crate) struct QueuedPrompt {
+    pub(crate) id: Option<Value>,
+    pub(crate) user_message: Message,
+}
+
+/// Control and request messages sent from the stdio server loop to a [`SessionWorker`].
+pub(crate) enum SessionCommand {
+    Prompt(QueuedPrompt),
+    Steer {
+        id: Option<Value>,
+        message: SteeringMessage,
+        mode: SteeringMode,
+    },
+    SetMode {
+        id: Option<Value>,
+        mode_id: String,
+    },
+    SetConfigOption {
+        id: Option<Value>,
+        config_id: String,
+        value: String,
+    },
+    CancelSession {
+        id: Option<Value>,
+    },
+    CancelRequest {
+        target_id: Value,
+    },
+    Close {
+        id: Option<Value>,
+    },
+    Shutdown,
+}
+
+/// Handle retained by the stdio server loop for an active session worker task.
+pub(crate) struct SessionHandle {
+    pub(crate) cmd_tx: mpsc::UnboundedSender<SessionCommand>,
+    pub(crate) join: JoinHandle<()>,
+}
+
+/// Parameters required to spawn a new [`SessionWorker`].
+pub(crate) struct SessionWorkerInit {
+    pub(crate) session_id: String,
+    pub(crate) session: AcpSession,
+    pub(crate) messages: Vec<Message>,
+    pub(crate) permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
+    pub(crate) needs_title_update: bool,
+    pub(crate) writer: OutboundWriter,
+    pub(crate) permissions: Arc<PendingPermissionRegistry>,
+    pub(crate) session_store: Option<Arc<Mutex<SessionStore>>>,
+    pub(crate) client_session_caps: ClientSessionCapabilities,
+}
+
+/// Spawns a dedicated background worker task for one ACP session.
+pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let worker = SessionWorker {
+        session_id: init.session_id,
+        session: init.session,
+        messages: init.messages,
+        permission_rx: init.permission_rx,
+        cumulative_usage: Usage::default(),
+        needs_title_update: init.needs_title_update,
+        prompt_queue: VecDeque::new(),
+        cmd_rx,
+        writer: init.writer,
+        permissions: init.permissions,
+        session_store: init.session_store,
+        client_session_caps: init.client_session_caps,
+    };
+    let join = tokio::spawn(worker.run());
+    SessionHandle { cmd_tx, join }
+}
+
+pub(crate) struct InFlightToolCall {
+    pub(crate) title: String,
+    pub(crate) arguments: Value,
+}
+
+pub(crate) struct ToolCallStartInput<'a> {
+    pub(crate) call_id: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) summary: Option<&'a str>,
+    pub(crate) arguments: Value,
+}
+
+struct ToolCallStart<'a> {
+    call_id: &'a str,
+    name: &'a str,
+    kind: &'a str,
+    title: &'a str,
+    arguments: Value,
+    locations: Vec<Value>,
+}
+
+struct SessionWorker {
+    session_id: String,
+    session: AcpSession,
+    messages: Vec<Message>,
+    permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
+    cumulative_usage: Usage,
+    needs_title_update: bool,
+    prompt_queue: VecDeque<QueuedPrompt>,
+    cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
+    writer: OutboundWriter,
+    permissions: Arc<PendingPermissionRegistry>,
+    session_store: Option<Arc<Mutex<SessionStore>>>,
+    client_session_caps: ClientSessionCapabilities,
+}
+
+impl SessionWorker {
+    async fn run(mut self) {
+        let output_closed = self.writer.closed_token();
+        loop {
+            if self.writer.is_closed() || self.drain_ready_commands().await {
+                break;
+            }
+            if let Some(queued) = self.prompt_queue.pop_front() {
+                if self.run_prompt(queued).await {
+                    break;
+                }
+                continue;
+            }
+
+            let cmd = tokio::select! {
+                biased;
+                () = output_closed.cancelled() => break,
+                cmd = self.cmd_rx.recv() => match cmd {
+                    Some(cmd) => cmd,
+                    None => break,
+                },
+            };
+
+            if self.handle_idle_command(cmd).await {
+                break;
+            }
+        }
+
+        while let Ok(stale) = self.permission_rx.try_recv() {
+            stale.respond(PermissionDecision::Deny);
+        }
+    }
+
+    /// Drains immediately ready commands before starting the next queued prompt.
+    async fn drain_ready_commands(&mut self) -> bool {
+        loop {
+            match self.cmd_rx.try_recv() {
+                Ok(cmd) => {
+                    if self.handle_idle_command(cmd).await {
+                        return true;
+                    }
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => return false,
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => return true,
+            }
+        }
+    }
+
+    /// Processes a command while no prompt stream is active, returning `true` when the worker must exit.
+    async fn handle_idle_command(&mut self, cmd: SessionCommand) -> bool {
+        match cmd {
+            SessionCommand::Prompt(queued) => {
+                self.prompt_queue.push_back(queued);
+                false
+            }
+
+            SessionCommand::Steer { id, .. } => {
+                let session_id = &self.session_id;
+                let msg = format!("session `{session_id}` has no active prompt to steer");
+                self.send_error(id, RpcError::invalid_request(msg)).await == WriteStatus::Closed
+            }
+
+            SessionCommand::SetMode { id, mode_id } => {
+                self.handle_set_mode(id, &mode_id).await == WriteStatus::Closed
+            }
+
+            SessionCommand::SetConfigOption {
+                id,
+                config_id,
+                value,
+            } => self.handle_set_config_option(id, &config_id, &value).await == WriteStatus::Closed,
+
+            SessionCommand::CancelSession { id } => {
+                if let Some(id) = id
+                    && self.send_result(id, json!({})).await == WriteStatus::Closed
+                {
+                    return true;
+                }
+                self.cancel_queued_prompts().await == WriteStatus::Closed
+            }
+
+            SessionCommand::CancelRequest { target_id } => {
+                self.cancel_queued_prompt_by_id(&target_id).await == WriteStatus::Closed
+            }
+
+            SessionCommand::Close { id } => {
+                _ = self.cancel_queued_prompts().await;
+                self.session.agent().run_session_end_hooks().await;
+                if let Some(id) = id {
+                    _ = self.send_result(id, json!({})).await;
+                }
+                true
+            }
+
+            SessionCommand::Shutdown => {
+                _ = self.cancel_queued_prompts().await;
+                true
+            }
+        }
+    }
+
+    /// Executes one queued prompt turn and returns `true` when the worker must exit.
+    async fn run_prompt(&mut self, queued: QueuedPrompt) -> bool {
+        let QueuedPrompt { id, user_message } = queued;
+        let pre_turn_len = self.messages.len();
+        let mut turn_messages = Vec::with_capacity(pre_turn_len + 1);
+        turn_messages.extend(self.messages.iter().cloned());
+        turn_messages.push(user_message.clone());
+
+        let cancel = CancellationToken::new();
+        let (steering_tx, steering_rx) = steering_channel();
+        let session_end_count_before = self.session.agent().session_end_hook_count();
+        self.session.activate();
+        let tools = Arc::clone(self.session.agent().tools());
+        let stream = self.session.agent().run(
+            turn_messages,
+            RunOptions::default()
+                .with_cancel(cancel.clone())
+                .with_steering(steering_rx),
+        );
+
+        let outcome = self
+            .drive_prompt_stream(id.as_ref(), &tools, stream, cancel, steering_tx)
+            .await;
+
+        while let Ok(stale) = self.permission_rx.try_recv() {
+            stale.respond(PermissionDecision::Deny);
+        }
+
+        match outcome {
+            PromptOutcome::Error {
+                message,
+                compacted,
+                saw_steering_injected,
+                saw_assistant_output,
+            } => {
+                if compacted || saw_steering_injected {
+                    self.reload_session_messages(user_message);
+                } else if saw_assistant_output {
+                    self.persist_submitted_user_message(user_message);
+                }
+                let status = self.send_error(id, RpcError::internal_error(message)).await;
+                status == WriteStatus::Closed
+            }
+
+            PromptOutcome::Done(done) => {
+                self.finish_prompt_turn(
+                    id,
+                    pre_turn_len,
+                    session_end_count_before,
+                    user_message,
+                    done,
+                )
+                .await
+            }
+        }
+    }
+
+    async fn drive_prompt_stream(
+        &mut self,
+        prompt_id: Option<&Value>,
+        tools: &ToolRegistry,
+        mut stream: AgentEventStream,
+        cancel: CancellationToken,
+        steering_tx: ox_core::agent::SteeringSender,
+    ) -> PromptOutcome {
+        let mut active_perm_ids: HashSet<String> = HashSet::new();
+        let mut state = ActiveTurnState::default();
+        let output_closed = self.writer.closed_token();
+
+        let control = loop {
+            tokio::select! {
+                biased;
+
+                () = output_closed.cancelled() => {
+                    break WorkerControl::OutputClosed;
+                }
+
+                event = stream.next() => {
+                    match self
+                        .handle_stream_event(event, tools, &mut active_perm_ids, &mut state)
+                        .await
+                    {
+                        StreamStep::Continue => {}
+                        StreamStep::Finish(outcome) => return outcome,
+                        StreamStep::Stop(control) => break control,
+                    }
+                }
+
+                Some(pending) = self.permission_rx.recv() => {
+                    if self
+                        .send_permission_request(pending, &mut active_perm_ids)
+                        .await
+                        == WriteStatus::Closed
+                    {
+                        break WorkerControl::OutputClosed;
+                    }
+                }
+
+                cmd = self.cmd_rx.recv() => {
+                    let Some(cmd) = cmd else {
+                        break WorkerControl::Shutdown;
+                    };
+                    if let Some(control) = self
+                        .handle_in_flight_command(cmd, prompt_id, &steering_tx)
+                        .await
+                    {
+                        break control;
+                    }
+                }
+            }
+        };
+
+        self.cancel_and_drain(&cancel, &mut active_perm_ids, &mut stream, state, control)
+            .await
+    }
+
+    async fn cancel_and_drain(
+        &mut self,
+        cancel: &CancellationToken,
+        active_perm_ids: &mut HashSet<String>,
+        stream: &mut AgentEventStream,
+        mut state: ActiveTurnState,
+        control: WorkerControl,
+    ) -> PromptOutcome {
+        deny_active_permissions(&self.permissions, active_perm_ids);
+        cancel.cancel();
+
+        let mut final_messages = None;
+        let drain_result = tokio::time::timeout(CANCEL_DRAIN_TIMEOUT, async {
+            loop {
+                tokio::select! {
+                    biased;
+
+                    event = stream.next() => {
+                        match event {
+                            Some(AgentEvent::Done { messages, .. }) => {
+                                final_messages = Some(messages);
+                                break;
+                            }
+                            Some(AgentEvent::Compacted { .. }) => {
+                                state.compacted = true;
+                            }
+                            Some(AgentEvent::SteeringInjected { .. }) => {
+                                state.saw_steering_injected = true;
+                            }
+                            Some(AgentEvent::Error(_)) | None => break,
+                            Some(_) => {}
+                        }
+                    }
+
+                    Some(pending) = self.permission_rx.recv() => {
+                        pending.respond(PermissionDecision::Deny);
+                    }
+                }
+            }
+        })
+        .await;
+
+        if drain_result.is_err() {
+            tracing::debug!("timed out draining agent stream after cancellation");
+        }
+
+        PromptOutcome::Done(CompletedPromptTurn {
+            stop_reason: "cancelled",
+            final_messages,
+            turn_usage: state.turn_usage,
+            compacted: state.compacted,
+            saw_steering_injected: state.saw_steering_injected,
+            control,
+        })
+    }
+
+    async fn handle_stream_event(
+        &mut self,
+        event: Option<AgentEvent>,
+        tools: &ToolRegistry,
+        active_perm_ids: &mut HashSet<String>,
+        state: &mut ActiveTurnState,
+    ) -> StreamStep {
+        let Some(event) = event else {
+            deny_active_permissions(&self.permissions, active_perm_ids);
+            return StreamStep::Finish(PromptOutcome::Done(CompletedPromptTurn {
+                stop_reason: "end_turn",
+                final_messages: None,
+                turn_usage: state.turn_usage,
+                compacted: state.compacted,
+                saw_steering_injected: state.saw_steering_injected,
+                control: WorkerControl::Continue,
+            }));
+        };
+
+        match event {
+            AgentEvent::Done {
+                reason, messages, ..
+            } => {
+                deny_active_permissions(&self.permissions, active_perm_ids);
+                StreamStep::Finish(PromptOutcome::Done(CompletedPromptTurn {
+                    stop_reason: map_stop_reason(&reason),
+                    final_messages: Some(messages),
+                    turn_usage: state.turn_usage,
+                    compacted: state.compacted,
+                    saw_steering_injected: state.saw_steering_injected,
+                    control: WorkerControl::Continue,
+                }))
+            }
+
+            AgentEvent::Error(message) => {
+                deny_active_permissions(&self.permissions, active_perm_ids);
+                StreamStep::Finish(PromptOutcome::Error {
+                    message,
+                    compacted: state.compacted,
+                    saw_steering_injected: state.saw_steering_injected,
+                    saw_assistant_output: state.saw_assistant_output,
+                })
+            }
+
+            AgentEvent::TurnUsage(usage) => {
+                *state.turn_usage.get_or_insert_default() += usage;
+                if self.write_usage_update(usage).await == WriteStatus::Closed {
+                    StreamStep::Stop(WorkerControl::OutputClosed)
+                } else {
+                    StreamStep::Continue
+                }
+            }
+
+            other => {
+                state.compacted |= matches!(other, AgentEvent::Compacted { .. });
+                state.saw_steering_injected |= matches!(other, AgentEvent::SteeringInjected { .. });
+                state.saw_assistant_output |= is_assistant_output(&other);
+                if self
+                    .write_agent_update(tools, &mut state.tool_calls, other)
+                    .await
+                    == WriteStatus::Closed
+                {
+                    StreamStep::Stop(WorkerControl::OutputClosed)
+                } else {
+                    StreamStep::Continue
+                }
+            }
+        }
+    }
+
+    async fn handle_in_flight_command(
+        &mut self,
+        cmd: SessionCommand,
+        prompt_id: Option<&Value>,
+        steering_tx: &ox_core::agent::SteeringSender,
+    ) -> Option<WorkerControl> {
+        match cmd {
+            SessionCommand::Prompt(queued) => {
+                self.prompt_queue.push_back(queued);
+                None
+            }
+
+            SessionCommand::Steer { id, message, mode } => {
+                let status = if steering_tx.send(message, mode).is_ok() {
+                    match id {
+                        Some(id) => self.send_result(id, json!({})).await,
+                        None => self.write_status(),
+                    }
+                } else {
+                    let session_id = &self.session_id;
+                    let msg =
+                        format!("session `{session_id}` prompt is no longer accepting steering");
+                    self.send_error(id, RpcError::invalid_request(msg)).await
+                };
+                (status == WriteStatus::Closed).then_some(WorkerControl::OutputClosed)
+            }
+
+            SessionCommand::SetMode { id, mode_id } => (self.handle_set_mode(id, &mode_id).await
+                == WriteStatus::Closed)
+                .then_some(WorkerControl::OutputClosed),
+
+            SessionCommand::SetConfigOption {
+                id,
+                config_id,
+                value,
+            } => (self.handle_set_config_option(id, &config_id, &value).await
+                == WriteStatus::Closed)
+                .then_some(WorkerControl::OutputClosed),
+
+            SessionCommand::CancelSession { id } => {
+                if let Some(cancel_id) = id
+                    && self.send_result(cancel_id, json!({})).await == WriteStatus::Closed
+                {
+                    return Some(WorkerControl::OutputClosed);
+                }
+                Some(WorkerControl::CancelSession)
+            }
+
+            SessionCommand::CancelRequest { target_id } => {
+                if prompt_id == Some(&target_id) {
+                    return Some(WorkerControl::CancelActivePrompt);
+                }
+                (self.cancel_queued_prompt_by_id(&target_id).await == WriteStatus::Closed)
+                    .then_some(WorkerControl::OutputClosed)
+            }
+
+            SessionCommand::Close { id } => Some(WorkerControl::Close(id)),
+
+            SessionCommand::Shutdown => Some(WorkerControl::Shutdown),
+        }
+    }
+
+    async fn finish_prompt_turn(
+        &mut self,
+        id: Option<Value>,
+        pre_turn_len: usize,
+        session_end_count_before: u64,
+        user_message: Message,
+        done: CompletedPromptTurn,
+    ) -> bool {
+        let CompletedPromptTurn {
+            stop_reason,
+            final_messages,
+            turn_usage,
+            compacted,
+            saw_steering_injected,
+            control,
+        } = done;
+
+        if let Some(updated) = final_messages {
+            let persist_err = self.session_store.as_ref().and_then(|store| {
+                lock_unpoisoned(store)
+                    .append_turn_messages(&self.session_id, &updated, pre_turn_len, compacted)
+                    .err()
+            });
+            if let Some(err) = persist_err {
+                if stop_reason == "cancelled" || matches!(control, WorkerControl::OutputClosed) {
+                    tracing::warn!(
+                        session_id = %self.session_id,
+                        error = %err,
+                        "failed to persist ACP turn messages"
+                    );
+                } else {
+                    if self
+                        .send_error(
+                            id,
+                            RpcError::internal_error(format!(
+                                "failed to persist turn messages: {err}"
+                            )),
+                        )
+                        .await
+                        == WriteStatus::Closed
+                    {
+                        return true;
+                    }
+                    return self
+                        .finish_worker_control(session_end_count_before, control)
+                        .await;
+                }
+            }
+            self.maybe_update_session_title(&user_message);
+            self.messages = updated;
+        } else if compacted || saw_steering_injected {
+            self.reload_session_messages(user_message);
+        } else {
+            self.persist_submitted_user_message(user_message);
+        }
+
+        if matches!(control, WorkerControl::OutputClosed) {
+            return true;
+        }
+
+        if let Some(id) = id {
+            let mut result = json!({ "stopReason": stop_reason });
+            if let Some(usage) = turn_usage {
+                result["usage"] = build_prompt_response_usage(usage);
+            }
+            if self.send_result(id, result).await == WriteStatus::Closed {
+                return true;
+            }
+        }
+
+        self.finish_worker_control(session_end_count_before, control)
+            .await
+    }
+
+    async fn finish_worker_control(
+        &mut self,
+        session_end_count_before: u64,
+        control: WorkerControl,
+    ) -> bool {
+        match control {
+            WorkerControl::Continue | WorkerControl::CancelActivePrompt => self.writer.is_closed(),
+
+            WorkerControl::CancelSession => {
+                self.cancel_queued_prompts().await == WriteStatus::Closed
+            }
+
+            WorkerControl::OutputClosed => true,
+
+            WorkerControl::Close(close_id) => {
+                _ = self.cancel_queued_prompts().await;
+                if self.session.agent().session_end_hook_count() == session_end_count_before {
+                    self.session.agent().run_session_end_hooks().await;
+                }
+                if let Some(cid) = close_id {
+                    _ = self.send_result(cid, json!({})).await;
+                }
+                true
+            }
+
+            WorkerControl::Shutdown => {
+                _ = self.cancel_queued_prompts().await;
+                true
+            }
+        }
+    }
+
+    async fn cancel_queued_prompts(&mut self) -> WriteStatus {
+        while let Some(queued) = self.prompt_queue.pop_front() {
+            if let Some(id) = queued.id
+                && self
+                    .send_result(id, json!({ "stopReason": "cancelled" }))
+                    .await
+                    == WriteStatus::Closed
+            {
+                return WriteStatus::Closed;
+            }
+        }
+        self.write_status()
+    }
+
+    async fn cancel_queued_prompt_by_id(&mut self, target_id: &Value) -> WriteStatus {
+        if let Some(pos) = self
+            .prompt_queue
+            .iter()
+            .position(|queued| queued.id.as_ref() == Some(target_id))
+            && let Some(removed) = self.prompt_queue.remove(pos)
+            && let Some(removed_id) = removed.id
+        {
+            return self
+                .send_result(removed_id, json!({ "stopReason": "cancelled" }))
+                .await;
+        }
+        self.write_status()
+    }
+
+    async fn handle_set_mode(&mut self, id: Option<Value>, mode_id: &str) -> WriteStatus {
+        let outcome = match apply_session_mode(self.session.agent_mut(), mode_id) {
+            Ok(outcome) => outcome,
+            Err(err) => return self.send_error(id, err).await,
+        };
+        let config_options = outcome.changed.then(|| build_config_options(&self.session));
+
+        if let Some(config_options) = config_options {
+            if self.write_current_mode_update(outcome.mode).await == WriteStatus::Closed {
+                return WriteStatus::Closed;
+            }
+            if self.write_config_option_update(&config_options).await == WriteStatus::Closed {
+                return WriteStatus::Closed;
+            }
+        }
+
+        match id {
+            Some(id) => self.send_result(id, json!({})).await,
+            None => self.write_status(),
+        }
+    }
+
+    async fn handle_set_config_option(
+        &mut self,
+        id: Option<Value>,
+        config_id: &str,
+        value: &str,
+    ) -> WriteStatus {
+        let outcome = match apply_config_option(&mut self.session, config_id, value) {
+            Ok(outcome) => outcome,
+            Err(err) => return self.send_error(id, err).await,
+        };
+        let config_options = build_config_options(&self.session);
+
+        if let Some(mode) = outcome.mode_changed
+            && self.write_current_mode_update(mode).await == WriteStatus::Closed
+        {
+            return WriteStatus::Closed;
+        }
+        if outcome.changed
+            && self.write_config_option_update(&config_options).await == WriteStatus::Closed
+        {
+            return WriteStatus::Closed;
+        }
+
+        match id {
+            Some(id) => {
+                self.send_result(id, json!({ "configOptions": config_options }))
+                    .await
+            }
+            None => self.write_status(),
+        }
+    }
+
+    async fn send_permission_request(
+        &mut self,
+        pending: PendingAcpPermission,
+        active_perm_ids: &mut HashSet<String>,
+    ) -> WriteStatus {
+        if pending.is_cancelled() {
+            return WriteStatus::Written;
+        }
+        if let Some(cached) = pending.lookup_cached() {
+            pending.respond(cached);
+            return WriteStatus::Written;
+        }
+
+        let workdir = self.session.agent().workdir();
+        let title = format_tool_title(&pending.tool_name, pending.summary.as_deref());
+        let kind = classify_tool_kind(&pending.tool_name, pending.read_only);
+        let locations = extract_tool_locations(&pending.arguments, workdir);
+        let options =
+            build_permission_options(&pending.tool_name, pending.cache_target.is_cacheable());
+        let explicit_tool_call_id = pending.tool_call_id.clone();
+        let arguments = pending.arguments.clone();
+        let reason = pending
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let req_id = self.permissions.register(pending);
+        let tool_call_id = explicit_tool_call_id.unwrap_or_else(|| req_id.clone());
+
+        let mut tool_call = json!({
+            "toolCallId": tool_call_id,
+            "title": title,
+            "kind": kind,
+            "status": "pending",
+            "rawInput": arguments,
+        });
+        if !locations.is_empty() {
+            tool_call["locations"] = Value::Array(locations);
+        }
+        if let Some(reason) = reason {
+            tool_call["content"] = json!([{
+                "type": "content",
+                "content": { "type": "text", "text": reason },
+            }]);
+        }
+
+        let rpc_req = RpcRequest::new(
+            req_id.clone(),
+            "session/request_permission",
+            json!({
+                "sessionId": self.session_id,
+                "toolCall": tool_call,
+                "options": options,
+            }),
+        );
+
+        active_perm_ids.insert(req_id.clone());
+        let status = match self.writer.send_request(&rpc_req).await {
+            Ok(status) => status,
+            Err(err) => {
+                tracing::warn!(
+                    session_id = %self.session_id,
+                    error = %format_args!("{err:#}"),
+                    "failed to serialize ACP permission request"
+                );
+                WriteStatus::Closed
+            }
+        };
+        if status == WriteStatus::Closed {
+            active_perm_ids.remove(&req_id);
+            if let Some(pending) = self.permissions.take(&req_id) {
+                pending.respond(PermissionDecision::Deny);
+            }
+            return WriteStatus::Closed;
+        }
+        WriteStatus::Written
+    }
+
+    async fn write_usage_update(&mut self, usage: Usage) -> WriteStatus {
+        self.cumulative_usage += usage;
+        let config = self.session.agent().config();
+        let update = build_usage_update(
+            usage,
+            self.cumulative_usage,
+            config.context_window,
+            config.pricing,
+        );
+        self.send_session_update(update).await
+    }
+
+    async fn write_agent_update(
+        &mut self,
+        tools: &ToolRegistry,
+        tool_calls: &mut HashMap<String, InFlightToolCall>,
+        event: AgentEvent,
+    ) -> WriteStatus {
+        match event {
+            AgentEvent::TextDelta(text) => {
+                write_text_chunk(&self.writer, &self.session_id, "agent_message_chunk", &text).await
+            }
+
+            AgentEvent::ThinkingDelta(text) => {
+                write_text_chunk(&self.writer, &self.session_id, "agent_thought_chunk", &text).await
+            }
+
+            AgentEvent::ToolCallStart {
+                id,
+                name,
+                arguments,
+                summary,
+            } => {
+                let workdir = self.session.agent().workdir();
+                record_and_write_tool_call_start(
+                    &self.writer,
+                    &self.session_id,
+                    tools,
+                    workdir,
+                    tool_calls,
+                    ToolCallStartInput {
+                        call_id: &id,
+                        name: &name,
+                        summary: summary.as_deref(),
+                        arguments,
+                    },
+                )
+                .await
+            }
+
+            AgentEvent::ToolResult {
+                call_id,
+                name,
+                content,
+                is_error,
+                display,
+            } => {
+                let in_flight = tool_calls.remove(&call_id);
+                let title = in_flight
+                    .as_ref()
+                    .map_or_else(|| format_tool_title(&name, None), |t| t.title.clone());
+                let workdir = self.session.agent().workdir();
+                let update = build_tool_result_updates(
+                    &name,
+                    in_flight.as_ref().map(|t| &t.arguments),
+                    &content,
+                    is_error,
+                    display,
+                    workdir,
+                );
+                write_tool_call_result(
+                    &self.writer,
+                    &self.session_id,
+                    &call_id,
+                    &title,
+                    &content,
+                    is_error,
+                    update,
+                )
+                .await
+            }
+
+            AgentEvent::SteeringInjected { message, mode, .. } => {
+                self.write_steering_injected(&message, mode).await
+            }
+
+            AgentEvent::Compacting {
+                attempt,
+                max_attempts,
+            } => self.write_compacting(attempt, max_attempts).await,
+
+            AgentEvent::Compacted {
+                before_messages,
+                after_messages,
+                summary_chars,
+                trigger,
+                ..
+            } => {
+                self.write_compacted(before_messages, after_messages, summary_chars, trigger)
+                    .await
+            }
+
+            AgentEvent::CompactionFailed { error, attempts } => {
+                self.write_compaction_failed(&error, attempts).await
+            }
+
+            AgentEvent::CompactionWarning(warning) => self.write_compaction_warning(&warning).await,
+
+            AgentEvent::SessionModeChanged(mode) => self.write_mode_and_config_updates(mode).await,
+
+            AgentEvent::TurnUsage(_) | AgentEvent::Done { .. } | AgentEvent::Error(_) => {
+                WriteStatus::Written
+            }
+        }
+    }
+
+    async fn write_steering_injected(
+        &mut self,
+        message: &Message,
+        mode: SteeringMode,
+    ) -> WriteStatus {
+        let mode_str = match mode {
+            SteeringMode::Queue => "queue",
+            SteeringMode::Interrupt => "interrupt",
+        };
+        let content: Vec<Value> = message
+            .content
+            .iter()
+            .filter_map(encode_user_content_block)
+            .collect();
+        self.send_session_update(json!({
+            "sessionUpdate": "steering_injected",
+            "mode": mode_str,
+            "content": content,
+        }))
+        .await
+    }
+
+    async fn write_compacting(&mut self, attempt: u32, max_attempts: u32) -> WriteStatus {
+        if self.client_session_caps.compaction {
+            self.send_session_update(json!({
+                "sessionUpdate": "compaction_update",
+                "status": "in_progress",
+                "attempt": attempt,
+                "maxAttempts": max_attempts,
+            }))
+            .await
+        } else {
+            write_text_chunk(
+                &self.writer,
+                &self.session_id,
+                "agent_thought_chunk",
+                &format!(
+                    "[compaction] Compacting conversation (attempt {attempt}/{max_attempts})..."
+                ),
+            )
+            .await
+        }
+    }
+
+    async fn write_compacted(
+        &mut self,
+        before_messages: usize,
+        after_messages: usize,
+        summary_chars: usize,
+        trigger: CompactionTrigger,
+    ) -> WriteStatus {
+        if self.client_session_caps.compaction {
+            self.send_session_update(json!({
+                "sessionUpdate": "compaction_update",
+                "status": "completed",
+                "beforeMessages": before_messages,
+                "afterMessages": after_messages,
+                "summaryChars": summary_chars,
+                "trigger": trigger.as_str(),
+            }))
+            .await
+        } else {
+            write_text_chunk(
+                &self.writer,
+                &self.session_id,
+                "agent_thought_chunk",
+                &format!("[compaction] Compacted {before_messages} messages to {after_messages}."),
+            )
+            .await
+        }
+    }
+
+    async fn write_compaction_failed(&mut self, error: &str, attempts: u32) -> WriteStatus {
+        if self.client_session_caps.compaction {
+            self.send_session_update(json!({
+                "sessionUpdate": "compaction_update",
+                "status": "failed",
+                "error": error,
+                "attempts": attempts,
+            }))
+            .await
+        } else {
+            write_text_chunk(
+                &self.writer,
+                &self.session_id,
+                "agent_thought_chunk",
+                &format!("[compaction] Compaction failed after {attempts} attempt(s): {error}"),
+            )
+            .await
+        }
+    }
+
+    async fn write_compaction_warning(&mut self, warning: &str) -> WriteStatus {
+        if self.client_session_caps.notices {
+            self.send_session_update(json!({
+                "sessionUpdate": "notice",
+                "level": "warning",
+                "message": warning,
+            }))
+            .await
+        } else {
+            write_text_chunk(
+                &self.writer,
+                &self.session_id,
+                "agent_thought_chunk",
+                &format!("[compaction] {warning}"),
+            )
+            .await
+        }
+    }
+
+    async fn write_mode_and_config_updates(&mut self, mode: SessionMode) -> WriteStatus {
+        if self.write_current_mode_update(mode).await == WriteStatus::Closed {
+            return WriteStatus::Closed;
+        }
+        let config_options = build_config_options(&self.session);
+        self.write_config_option_update(&config_options).await
+    }
+
+    async fn write_current_mode_update(&mut self, mode: SessionMode) -> WriteStatus {
+        self.send_session_update(json!({
+            "sessionUpdate": "current_mode_update",
+            "currentModeId": mode.as_str(),
+        }))
+        .await
+    }
+
+    async fn write_config_option_update(
+        &mut self,
+        config_options: &[SessionConfigOption],
+    ) -> WriteStatus {
+        self.send_session_update(json!({
+            "sessionUpdate": "config_option_update",
+            "configOptions": config_options,
+        }))
+        .await
+    }
+
+    async fn send_session_update(&mut self, update: Value) -> WriteStatus {
+        match self
+            .writer
+            .send_session_update(&self.session_id, update)
+            .await
+        {
+            Ok(status) => status,
+            Err(err) => {
+                tracing::warn!(
+                    session_id = %self.session_id,
+                    error = %format_args!("{err:#}"),
+                    "failed to serialize ACP session/update"
+                );
+                WriteStatus::Closed
+            }
+        }
+    }
+
+    async fn send_result(&mut self, id: Value, result: Value) -> WriteStatus {
+        match self.writer.send_result(id, result).await {
+            Ok(status) => status,
+            Err(err) => {
+                tracing::warn!(
+                    session_id = %self.session_id,
+                    error = %format_args!("{err:#}"),
+                    "failed to serialize ACP JSON-RPC result"
+                );
+                WriteStatus::Closed
+            }
+        }
+    }
+
+    async fn send_error(&mut self, id: Option<Value>, error: RpcError) -> WriteStatus {
+        match self.writer.send_error(id, error).await {
+            Ok(status) => status,
+            Err(err) => {
+                tracing::warn!(
+                    session_id = %self.session_id,
+                    error = %format_args!("{err:#}"),
+                    "failed to serialize ACP JSON-RPC error"
+                );
+                WriteStatus::Closed
+            }
+        }
+    }
+
+    fn write_status(&self) -> WriteStatus {
+        if self.writer.is_closed() {
+            WriteStatus::Closed
+        } else {
+            WriteStatus::Written
+        }
+    }
+
+    fn persist_submitted_user_message(&mut self, user_message: Message) {
+        if let Some(store) = &self.session_store
+            && let Err(err) = lock_unpoisoned(store).append_message(&self.session_id, &user_message)
+        {
+            tracing::warn!(
+                session_id = %self.session_id,
+                error = %err,
+                "failed to persist ACP prompt message"
+            );
+        }
+        self.maybe_update_session_title(&user_message);
+        self.messages.push(user_message);
+    }
+
+    fn maybe_update_session_title(&mut self, user_message: &Message) {
+        if !self.needs_title_update {
+            return;
+        }
+        let Some(title) = derive_prompt_title(user_message) else {
+            return;
+        };
+        if let Some(store) = &self.session_store
+            && let Err(err) = lock_unpoisoned(store).update_title(&self.session_id, &title)
+        {
+            tracing::warn!(
+                session_id = %self.session_id,
+                error = %err,
+                "failed to update ACP session title"
+            );
+        }
+        self.needs_title_update = false;
+    }
+
+    fn reload_session_messages(&mut self, user_message: Message) {
+        self.maybe_update_session_title(&user_message);
+        let reloaded = self
+            .session_store
+            .as_ref()
+            .map(|store| lock_unpoisoned(store).load_hydrated_active_messages(&self.session_id));
+        match reloaded {
+            Some(Ok(messages)) => {
+                self.messages = messages;
+                return;
+            }
+            Some(Err(err)) => {
+                tracing::warn!(
+                    session_id = %self.session_id,
+                    error = %err,
+                    "failed to reload ACP session messages after compaction or steering"
+                );
+            }
+            None => {}
+        }
+        self.messages.push(user_message);
+    }
+}
+
+#[derive(Default)]
+struct ActiveTurnState {
+    tool_calls: HashMap<String, InFlightToolCall>,
+    compacted: bool,
+    saw_steering_injected: bool,
+    saw_assistant_output: bool,
+    turn_usage: Option<Usage>,
+}
+
+enum StreamStep {
+    Continue,
+    Finish(PromptOutcome),
+    Stop(WorkerControl),
+}
+
+enum WorkerControl {
+    Continue,
+    CancelActivePrompt,
+    CancelSession,
+    Close(Option<Value>),
+    Shutdown,
+    OutputClosed,
+}
+
+struct CompletedPromptTurn {
+    stop_reason: &'static str,
+    final_messages: Option<Vec<Message>>,
+    turn_usage: Option<Usage>,
+    compacted: bool,
+    saw_steering_injected: bool,
+    control: WorkerControl,
+}
+
+enum PromptOutcome {
+    Done(CompletedPromptTurn),
+    Error {
+        message: String,
+        compacted: bool,
+        saw_steering_injected: bool,
+        saw_assistant_output: bool,
+    },
+}
+
+fn deny_active_permissions(
+    permissions: &PendingPermissionRegistry,
+    active_perm_ids: &mut HashSet<String>,
+) {
+    for req_id in active_perm_ids.drain() {
+        if let Some(pending) = permissions.take(&req_id) {
+            pending.respond(PermissionDecision::Deny);
+        }
+    }
+}
+
+pub(crate) async fn write_text_chunk(
+    writer: &OutboundWriter,
+    session_id: &str,
+    session_update: &str,
+    text: &str,
+) -> WriteStatus {
+    if text.is_empty() {
+        return WriteStatus::Written;
+    }
+    writer
+        .send_session_update(
+            session_id,
+            json!({
+                "sessionUpdate": session_update,
+                "content": { "type": "text", "text": text },
+            }),
+        )
+        .await
+        .unwrap_or(WriteStatus::Closed)
+}
+
+pub(crate) async fn record_and_write_tool_call_start(
+    writer: &OutboundWriter,
+    session_id: &str,
+    tools: &ToolRegistry,
+    workdir: &Path,
+    tool_calls: &mut HashMap<String, InFlightToolCall>,
+    input: ToolCallStartInput<'_>,
+) -> WriteStatus {
+    let kind = classify_tool_kind(input.name, tools.is_read_only(input.name));
+    let title = format_tool_title(input.name, input.summary);
+    let locations = extract_tool_locations(&input.arguments, workdir);
+    tool_calls.insert(
+        input.call_id.to_owned(),
+        InFlightToolCall {
+            title: title.clone(),
+            arguments: input.arguments.clone(),
+        },
+    );
+    write_tool_call_start(
+        writer,
+        session_id,
+        ToolCallStart {
+            call_id: input.call_id,
+            name: input.name,
+            kind,
+            title: &title,
+            arguments: input.arguments,
+            locations,
+        },
+    )
+    .await
+}
+
+async fn write_tool_call_start(
+    writer: &OutboundWriter,
+    session_id: &str,
+    start: ToolCallStart<'_>,
+) -> WriteStatus {
+    let mut update = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": start.call_id,
+        "kind": start.kind,
+        "title": start.title,
+        "name": start.name,
+        "status": "in_progress",
+        "rawInput": start.arguments,
+    });
+    if !start.locations.is_empty() {
+        update["locations"] = Value::Array(start.locations);
+    }
+    writer
+        .send_session_update(session_id, update)
+        .await
+        .unwrap_or(WriteStatus::Closed)
+}
+
+pub(crate) async fn write_tool_call_result(
+    writer: &OutboundWriter,
+    session_id: &str,
+    call_id: &str,
+    title: &str,
+    content: &str,
+    is_error: bool,
+    rendered: ToolResultUpdate,
+) -> WriteStatus {
+    let status = if is_error { "failed" } else { "completed" };
+    let mut update = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": call_id,
+        "title": title,
+        "status": status,
+        "rawOutput": content,
+    });
+    if !rendered.content.is_empty() {
+        update["content"] = Value::Array(rendered.content);
+    }
+    if !rendered.locations.is_empty() {
+        update["locations"] = Value::Array(rendered.locations);
+    }
+    writer
+        .send_session_update(session_id, update)
+        .await
+        .unwrap_or(WriteStatus::Closed)
+}
+
+pub(crate) fn encode_user_attachment_content(
+    media_type: &str,
+    filename: Option<&str>,
+    source: &AttachmentSource,
+) -> Option<Value> {
+    let AttachmentSource::Base64 { data } = source else {
+        return None;
+    };
+    let content = if media_type.starts_with("image/") {
+        json!({
+            "type": "image",
+            "data": data,
+            "mimeType": media_type,
+        })
+    } else if media_type.starts_with("audio/") {
+        json!({
+            "type": "audio",
+            "data": data,
+            "mimeType": media_type,
+        })
+    } else {
+        let name = filename
+            .map(|name| name.trim_start_matches('/'))
+            .filter(|name| !name.is_empty())
+            .unwrap_or("attachment");
+        let encoded = percent_encode_uri_path(name);
+        json!({
+            "type": "resource",
+            "resource": {
+                "uri": format!("file:///{encoded}"),
+                "mimeType": media_type,
+                "blob": data,
+            },
+        })
+    };
+    Some(content)
+}
+
+fn encode_user_content_block(block: &ContentBlock) -> Option<Value> {
+    match block {
+        ContentBlock::Text { text } if !text.is_empty() => Some(json!({
+            "type": "text",
+            "text": text,
+        })),
+        ContentBlock::Attachment {
+            media_type,
+            filename,
+            source,
+        } => encode_user_attachment_content(media_type, filename.as_deref(), source),
+        _ => None,
+    }
+}
+
+pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn percent_encode_uri_path(path: &str) -> String {
+    let mut encoded = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            encoded.push(char::from(byte));
+        } else {
+            _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
+fn is_assistant_output(event: &AgentEvent) -> bool {
+    matches!(
+        event,
+        AgentEvent::TextDelta(text) | AgentEvent::ThinkingDelta(text) if !text.is_empty()
+    ) || matches!(event, AgentEvent::ToolCallStart { .. })
+}
+
+fn derive_prompt_title(message: &Message) -> Option<String> {
+    let mut normalized = String::new();
+    for block in &message.content {
+        if let ContentBlock::Text { text } = block {
+            for word in text.split_whitespace() {
+                if !normalized.is_empty() {
+                    normalized.push(' ');
+                }
+                normalized.push_str(word);
+            }
+        }
+    }
+    if normalized.is_empty() {
+        return None;
+    }
+
+    let mut chars = normalized.chars();
+    let prefix: String = chars.by_ref().take(MAX_TITLE_CHARS).collect();
+    if chars.next().is_some() {
+        Some(format!("{prefix}..."))
+    } else {
+        Some(prefix)
+    }
+}
+
+fn build_permission_options(tool_name: &str, cacheable: bool) -> Value {
+    if tool_name == EXIT_PLAN_MODE_TOOL_NAME {
+        json!([
+            { "optionId": "allow_once", "name": "Exit plan mode", "kind": "allow_once" },
+            { "optionId": "reject_once", "name": "Stay in plan mode", "kind": "reject_once" },
+        ])
+    } else if cacheable {
+        json!([
+            { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
+            { "optionId": "allow_always", "name": "Allow in this session", "kind": "allow_always" },
+            { "optionId": "reject_once", "name": "Deny", "kind": "reject_once" },
+            { "optionId": "reject_always", "name": "Deny in this session", "kind": "reject_always" },
+        ])
+    } else {
+        json!([
+            { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
+            { "optionId": "reject_once", "name": "Deny", "kind": "reject_once" },
+        ])
+    }
+}
+
+fn map_stop_reason(reason: &AgentStopReason) -> &'static str {
+    match reason {
+        AgentStopReason::Completed(StopReason::MaxTokens) => "max_tokens",
+        AgentStopReason::Completed(_) => "end_turn",
+        AgentStopReason::MaxTurnsReached => "max_turn_requests",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    use futures_util::stream;
+    use ox_core::agent::{
+        AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, PermissionHandler as _,
+        PermissionRequest, steering_channel,
+    };
+    use ox_core::client::{StopReason, Usage};
+    use ox_core::hooks::PermissionDecision;
+    use ox_core::message::{AttachmentSource, Message};
+    use ox_core::session::SessionStore;
+    use ox_core::test_support::{AgentTestBuilder, TEST_MODEL};
+    use ox_core::tools::ToolRegistry;
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+    use tokio::sync::mpsc;
+
+    use super::{
+        ClientSessionCapabilities, CompletedPromptTurn, PendingPermissionRegistry, PromptOutcome,
+        SessionCommand, SessionWorker, WorkerControl, encode_user_attachment_content,
+    };
+    use crate::AcpSession;
+    use crate::permissions::permission_channel;
+    use crate::writer::{OutboundWriter, WriteStatus};
+
+    fn drain_outbound(rx: &mut mpsc::Receiver<String>) -> Vec<Value> {
+        let mut out = Vec::new();
+        while let Ok(line) = rx.try_recv() {
+            out.push(serde_json::from_str(&line).expect("valid json-rpc line"));
+        }
+        out
+    }
+
+    fn make_worker(
+        workdir: &std::path::Path,
+        session_id: &str,
+        messages: Vec<Message>,
+        session_store: Option<Arc<Mutex<SessionStore>>>,
+        compaction_cap: bool,
+    ) -> (
+        SessionWorker,
+        mpsc::UnboundedSender<SessionCommand>,
+        mpsc::Receiver<String>,
+        Arc<PendingPermissionRegistry>,
+        Arc<crate::permissions::AcpPermissionHandler>,
+    ) {
+        let (outbound, out_rx, _closed) = OutboundWriter::channel();
+        let (perm_handler, permission_rx) = permission_channel();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let permissions = Arc::new(PendingPermissionRegistry::new());
+        let agent = AgentTestBuilder::new(workdir).build();
+        let worker = SessionWorker {
+            session_id: session_id.to_owned(),
+            session: AcpSession::new(agent),
+            messages,
+            permission_rx,
+            cumulative_usage: Usage::default(),
+            needs_title_update: true,
+            prompt_queue: VecDeque::new(),
+            cmd_rx,
+            writer: outbound,
+            permissions: Arc::clone(&permissions),
+            session_store,
+            client_session_caps: ClientSessionCapabilities {
+                compaction: compaction_cap,
+                notices: false,
+            },
+        };
+        (worker, cmd_tx, out_rx, permissions, perm_handler)
+    }
+
+    #[tokio::test]
+    async fn finish_prompt_turn_and_persist_helpers_handle_store_errors() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open store"),
+        ));
+        let (mut worker, _cmd_tx, mut out_rx, _, _) =
+            make_worker(dir.path(), "s-missing", Vec::new(), Some(store), false);
+
+        let exit = worker
+            .finish_prompt_turn(
+                Some(json!(1)),
+                0,
+                0,
+                Message::user("hello"),
+                CompletedPromptTurn {
+                    stop_reason: "end_turn",
+                    final_messages: Some(vec![Message::user("hello"), Message::assistant("hi")]),
+                    turn_usage: None,
+                    compacted: false,
+                    saw_steering_injected: false,
+                    control: WorkerControl::Continue,
+                },
+            )
+            .await;
+        assert!(!exit);
+
+        let lines = drain_outbound(&mut out_rx);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["id"], json!(1));
+        assert_eq!(lines[0]["error"]["code"], json!(-32603));
+        assert!(
+            lines[0]["error"]["message"]
+                .as_str()
+                .expect("error message")
+                .contains("failed to persist turn messages")
+        );
+
+        let exit = worker
+            .finish_prompt_turn(
+                Some(json!(2)),
+                0,
+                0,
+                Message::user("cancelled prompt"),
+                CompletedPromptTurn {
+                    stop_reason: "cancelled",
+                    final_messages: Some(vec![Message::user("cancelled prompt")]),
+                    turn_usage: None,
+                    compacted: false,
+                    saw_steering_injected: false,
+                    control: WorkerControl::Continue,
+                },
+            )
+            .await;
+        assert!(!exit);
+        let lines = drain_outbound(&mut out_rx);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["result"]["stopReason"], json!("cancelled"));
+
+        worker.persist_submitted_user_message(Message::user("fallback user"));
+        assert_eq!(
+            worker.messages.last(),
+            Some(&Message::user("fallback user"))
+        );
+    }
+
+    #[tokio::test]
+    async fn finish_worker_control_close_fires_session_end_only_when_agent_did_not() {
+        let dir = TempDir::new().expect("tempdir");
+        let marker = dir.path().join("close_hook.log");
+        let marker_path = marker.display();
+        let make_hooks = || {
+            ox_core::hooks::HookRunner::new(vec![ox_core::hooks::HookConfig {
+                event: ox_core::hooks::HookEvent::SessionEnd,
+                matchers: Vec::new(),
+                command: vec![
+                    "sh".to_owned(),
+                    "-c".to_owned(),
+                    format!(r"printf 'ended\n' >> '{marker_path}'"),
+                ],
+                timeout_ms: Some(5_000),
+                on_error: ox_core::hooks::HookErrorPolicy::default(),
+            }])
+        };
+
+        let (mut worker, _cmd_tx, mut out_rx, _, _) =
+            make_worker(dir.path(), "s-early-cancel", Vec::new(), None, false);
+        worker.session = AcpSession::new(
+            AgentTestBuilder::new(dir.path())
+                .build()
+                .with_hooks(make_hooks()),
+        );
+        let before = worker.session.agent().session_end_hook_count();
+
+        let exit = worker
+            .finish_worker_control(before, WorkerControl::Close(Some(json!(10))))
+            .await;
+        assert!(exit);
+        assert_eq!(
+            std::fs::read_to_string(&marker).expect("read marker"),
+            "ended\n",
+            "WorkerControl::Close must fire SessionEnd when Agent::run exited before running hooks"
+        );
+        let lines = drain_outbound(&mut out_rx);
+        assert_eq!(lines[0]["id"], json!(10));
+
+        let (mut worker2, _cmd_tx2, _, _, _) =
+            make_worker(dir.path(), "s-already-fired", Vec::new(), None, false);
+        worker2.session = AcpSession::new(
+            AgentTestBuilder::new(dir.path())
+                .build()
+                .with_hooks(make_hooks()),
+        );
+        let before2 = worker2.session.agent().session_end_hook_count();
+        worker2.session.agent().run_session_end_hooks().await;
+
+        let exit2 = worker2
+            .finish_worker_control(before2, WorkerControl::Close(Some(json!(11))))
+            .await;
+        assert!(exit2);
+        assert_eq!(
+            std::fs::read_to_string(&marker).expect("read marker"),
+            "ended\nended\n",
+            "WorkerControl::Close must not double-fire SessionEnd when Agent::run already ran it"
+        );
+    }
+
+    #[test]
+    fn replay_attachment_percent_encodes_resource_uri() {
+        let cases = [
+            (
+                Some("dir/my report 100% #1?v=2.pdf"),
+                "file:///dir/my%20report%20100%25%20%231%3Fv%3D2.pdf",
+            ),
+            (Some(""), "file:///attachment"),
+            (Some("///"), "file:///attachment"),
+        ];
+
+        for (filename, expected_uri) in cases {
+            let content = encode_user_attachment_content(
+                "application/pdf",
+                filename,
+                &AttachmentSource::Base64 {
+                    data: "AAAA".to_owned(),
+                },
+            )
+            .expect("encoded attachment");
+            assert_eq!(content["resource"]["uri"], json!(expected_uri));
+        }
+    }
+
+    #[test]
+    fn reload_session_messages_replaces_cached_messages_from_store() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open store"),
+        ));
+        {
+            let guard = store.lock().expect("lock store");
+            guard
+                .create_session("s-1", "Test", TEST_MODEL, "/tmp")
+                .expect("create session");
+            guard
+                .append_message("s-1", &Message::user("persisted-1"))
+                .expect("append msg 1");
+            guard
+                .append_message("s-1", &Message::assistant("persisted-2"))
+                .expect("append msg 2");
+        }
+
+        let (mut worker, _cmd_tx, _, _, _) = make_worker(
+            dir.path(),
+            "s-1",
+            vec![Message::user("stale")],
+            Some(store),
+            false,
+        );
+
+        worker.reload_session_messages(Message::user("fallback"));
+
+        assert_eq!(
+            worker.messages,
+            vec![
+                Message::user("persisted-1"),
+                Message::assistant("persisted-2")
+            ]
+        );
+    }
+
+    #[test]
+    fn reload_session_messages_preserves_user_message_for_ephemeral_and_store_errors() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let (mut ephemeral, _cmd_tx, _, _, _) = make_worker(
+            dir.path(),
+            "s-ephemeral",
+            vec![Message::user("earlier")],
+            None,
+            false,
+        );
+        ephemeral.reload_session_messages(Message::user("prompt after compaction"));
+        assert_eq!(
+            ephemeral.messages,
+            vec![
+                Message::user("earlier"),
+                Message::user("prompt after compaction")
+            ]
+        );
+        assert!(!ephemeral.needs_title_update);
+
+        let store = Arc::new(Mutex::new(
+            SessionStore::open(dir.path().join("sessions.db")).expect("open store"),
+        ));
+        {
+            let guard = store.lock().expect("lock store");
+            guard
+                .create_session("s-corrupt", "Corrupt", TEST_MODEL, "/tmp")
+                .expect("create session");
+            let dangling = Message {
+                role: ox_core::message::Role::User,
+                content: vec![ox_core::message::ContentBlock::Attachment {
+                    media_type: "text/plain".to_owned(),
+                    filename: None,
+                    source: ox_core::message::AttachmentSource::BlobRef {
+                        sha256: "missing-blob-hash".to_owned(),
+                        size_bytes: 1,
+                    },
+                }],
+            };
+            guard
+                .append_message("s-corrupt", &dangling)
+                .expect("append dangling attachment message");
+        }
+        let (mut backed, _cmd_tx2, _, _, _) =
+            make_worker(dir.path(), "s-corrupt", Vec::new(), Some(store), false);
+        backed.reload_session_messages(Message::user("preserved on error"));
+        assert_eq!(backed.messages, vec![Message::user("preserved on error")]);
+    }
+
+    #[tokio::test]
+    async fn drive_prompt_stream_denies_only_own_pending_permissions_on_stream_termination() {
+        let dir = TempDir::new().expect("tempdir");
+        let cases: [(&str, Option<AgentEvent>); 3] = [
+            (
+                "done event",
+                Some(AgentEvent::Done {
+                    reason: AgentStopReason::Completed(StopReason::EndTurn),
+                    turns: 1,
+                    messages: Vec::new(),
+                }),
+            ),
+            ("error event", Some(AgentEvent::Error("boom".into()))),
+            ("unexpected stream end", None),
+        ];
+
+        for (label, terminal_event) in cases {
+            let (mut worker, _cmd_tx, mut out_rx, permissions, perm_handler) =
+                make_worker(dir.path(), "s-1", Vec::new(), None, false);
+
+            let (other_handler, mut other_rx) = permission_channel();
+            let other_check = tokio::spawn(async move {
+                other_handler
+                    .check(&PermissionRequest {
+                        tool_call_id: Some("other-call"),
+                        tool_name: "bash",
+                        arguments: &json!({ "command": "pwd" }),
+                        summary: Some("pwd"),
+                        read_only: Some(false),
+                        reason: None,
+                    })
+                    .await
+            });
+            let other_pending = other_rx.recv().await.expect("other pending");
+            let other_req_id = permissions.register(other_pending);
+
+            let check_task = tokio::spawn(async move {
+                perm_handler
+                    .check(&PermissionRequest {
+                        tool_call_id: Some("call-1"),
+                        tool_name: "bash",
+                        arguments: &json!({ "command": "ls" }),
+                        summary: Some("ls"),
+                        read_only: Some(false),
+                        reason: Some("needs approval"),
+                    })
+                    .await
+            });
+
+            let (tx, rx) = mpsc::unbounded_channel();
+            let emitter = tokio::spawn(async move {
+                let line = out_rx.recv().await.expect("permission request line");
+                let msg: Value = serde_json::from_str(&line).expect("valid json-rpc line");
+                assert_eq!(
+                    msg.get("method"),
+                    Some(&json!("session/request_permission"))
+                );
+                if let Some(ev) = terminal_event {
+                    _ = tx.send(ev);
+                }
+            });
+
+            let agent_stream: AgentEventStream =
+                Box::pin(stream::unfold(rx, |mut rx| async move {
+                    let item = rx.recv().await?;
+                    Some((item, rx))
+                }));
+            let (steering_tx, _steering_rx) = steering_channel();
+            let outcome = worker
+                .drive_prompt_stream(
+                    Some(&json!(1)),
+                    &ToolRegistry::new(),
+                    agent_stream,
+                    CancellationToken::new(),
+                    steering_tx,
+                )
+                .await;
+
+            emitter.await.expect("join emitter");
+            let decision = check_task.await.expect("permission check should resolve");
+            assert_eq!(decision, PermissionDecision::Deny, "case `{label}`");
+            match label {
+                "error event" => assert!(matches!(outcome, PromptOutcome::Error { .. })),
+                _ => assert!(matches!(outcome, PromptOutcome::Done(_))),
+            }
+
+            let still_pending = permissions
+                .take(&other_req_id)
+                .expect("other session's permission must remain registered");
+            still_pending.respond(PermissionDecision::Allow);
+            assert_eq!(
+                other_check.await.expect("other check"),
+                PermissionDecision::Allow
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn write_compaction_failed_respects_client_compaction_capability() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let (mut cap_worker, _cmd_tx, mut cap_rx, _, _) =
+            make_worker(dir.path(), "s-1", Vec::new(), None, true);
+        let status = cap_worker
+            .write_compaction_failed("upstream timeout", 3)
+            .await;
+        assert_eq!(status, WriteStatus::Written);
+        let cap_lines = drain_outbound(&mut cap_rx);
+        assert_eq!(cap_lines.len(), 1);
+        assert_eq!(
+            cap_lines[0]["params"]["update"],
+            json!({
+                "sessionUpdate": "compaction_update",
+                "status": "failed",
+                "error": "upstream timeout",
+                "attempts": 3,
+            })
+        );
+
+        let (mut fallback_worker, _cmd_tx2, mut fallback_rx, _, _) =
+            make_worker(dir.path(), "s-1", Vec::new(), None, false);
+        let status = fallback_worker
+            .write_compaction_failed("upstream timeout", 3)
+            .await;
+        assert_eq!(status, WriteStatus::Written);
+        let fallback_lines = drain_outbound(&mut fallback_rx);
+        assert_eq!(fallback_lines.len(), 1);
+        assert_eq!(
+            fallback_lines[0]["params"]["update"]["sessionUpdate"],
+            json!("agent_thought_chunk")
+        );
+        let text = fallback_lines[0]["params"]["update"]["content"]["text"]
+            .as_str()
+            .expect("thought text");
+        assert!(text.contains("3 attempt(s)"));
+        assert!(text.contains("upstream timeout"));
+    }
+}

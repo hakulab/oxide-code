@@ -46,15 +46,24 @@ Pass `--config <path>` or `--model <id>` inside `"args"` when you need to overri
 | `session/load`                         | Client → Server | Loads a persisted session by `sessionId`, replays history via `session/update`, and returns `{ modes, configOptions }` (`-32601` when `--no-session`)                                   |
 | `session/resume`                       | Client → Server | Reopens a persisted session by `sessionId` without replaying history and returns `{ modes, configOptions }` (`-32601` when `--no-session`)                                              |
 | `session/fork`                         | Client → Server | Forks a persisted session into a new session with copied history, optional `cwd`, and no history replay, returning `{ sessionId, modes, configOptions }` (`-32601` when `--no-session`) |
-| `session/close`                        | Client → Server | Cancels any active prompt on the session, runs `SessionEnd` hooks, and releases in-memory state while keeping persisted records intact                                                  |
+| `session/close`                        | Client → Server | Cancels any active and queued prompts on the session, runs `SessionEnd` hooks, and releases in-memory state while keeping persisted records intact                                      |
 | `session/set_mode`                     | Client → Server | Updates the session's `SessionMode` (`auto`, `plan`, `manual`, `yolo`) and emits `current_mode_update` and `config_option_update`                                                       |
 | `session/set_config_option`            | Client → Server | Updates `mode`, `model`, or `thought_level`, emits `config_option_update` (and `current_mode_update` for `mode`), and returns `{ configOptions }`                                       |
-| `session/prompt`                       | Client → Server | Runs a prompt turn, streams `session/update`, and returns `stopReason` and optional `usage`                                                                                             |
-| `session/cancel`                       | Client → Server | Cancels an active prompt turn or acknowledges an idle session                                                                                                                           |
-| `$/cancel_request` / `$/cancelRequest` | Client → Server | Cancels an active prompt matching `params.requestId` or `params.id` (no-op when idle)                                                                                                   |
-| `shutdown`                             | Client → Server | Acknowledges shutdown and exits the stdio server loop                                                                                                                                   |
+| `session/prompt`                       | Client → Server | Runs or queues a prompt turn on the target session, streams `session/update`, and returns `stopReason` and optional `usage`                                                             |
+| `_session/steering`                    | Client → Server | Injects a mid-turn steering message (`queue` or `interrupt`) into an active prompt turn (`-32600` when idle or unknown, `-32602` on invalid mode or empty payload)                      |
+| `session/cancel`                       | Client → Server | Cancels the session's active prompt and any queued prompts, or acknowledges an idle session                                                                                             |
+| `$/cancel_request` / `$/cancelRequest` | Client → Server | Cancels a specific active or queued prompt matching `params.requestId` or `params.id` without cancelling other queued prompts (no-op when unmatched)                                    |
+| `shutdown`                             | Client → Server | Cancels active sessions, waits for clean teardown, acknowledges shutdown, and exits the stdio server loop                                                                               |
 | `session/request_permission`           | Server → Client | Requests per-call or per-session approval for tool calls and `exit_plan_mode` transitions from the ACP client                                                                           |
-| `session/update`                       | Server → Client | Streams text, reasoning, tool lifecycle (with locations and diffs), usage, mode, config option, and compaction notifications                                                            |
+| `session/update`                       | Server → Client | Streams text, reasoning, tool lifecycle (with locations and diffs), steering injections, usage, mode, config option, and compaction notifications                                       |
+
+## Concurrent Sessions, Queueing, and Steering
+
+Each live ACP session runs on its own background worker task, and outbound frames are serialized through a single writer task:
+
+- **Concurrent sessions**: Multiple sessions can execute `session/prompt` turns, await independent `session/request_permission` responses, update modes or config options, and close independently without blocking one another.
+- **Per-session FIFO prompt queueing**: Sending `session/prompt` to a session that already has an active turn queues the prompt in FIFO order and executes it after the active turn completes (including after mid-turn auto-compaction) against the updated conversation history. `session/cancel` cancels both the active turn and all queued prompts on that session, whereas `$/cancel_request` / `$/cancelRequest` cancels only the targeted active or queued request ID.
+- **Mid-turn steering (`_session/steering`)**: `initialize` advertises `agentCapabilities._meta.steering = true`. Clients can send `_session/steering` with `{ sessionId, prompt, mode }` while a turn is active, where `prompt` accepts the same string or content-block array as `session/prompt` and `mode` is `"queue"` (default, injected at the next agent loop boundary) or `"interrupt"` (cancels the active stream or tool batch and injects immediately). Invalid modes or empty payloads return `-32602`, and unknown or idle sessions return `-32600`.
 
 ## Session Modes and Configuration Options
 
@@ -84,6 +93,7 @@ During `session/prompt` and `session/load` history replay, `ox acp` emits `sessi
 - `usage_update`: context window usage (`used` and `size`) and optional cumulative USD `cost` emitted after each model turn that reports token usage.
 - `current_mode_update`: active `SessionMode` change with `currentModeId`, emitted on `session/set_mode`, `session/set_config_option` (`mode`), and agent-initiated `exit_plan_mode` transitions.
 - `config_option_update`: refreshed `configOptions` array emitted when `mode`, `model`, or `thought_level` changes.
+- `steering_injected`: emitted when a mid-turn `_session/steering` message is injected into the conversation, carrying `mode` (`"queue"` or `"interrupt"`) and the encoded `content` block array.
 - `compaction_update` and `notice`: emitted when the client advertises `clientCapabilities.session.compaction` or `clientCapabilities.session.notices` during `initialize`. Clients that do not advertise these capabilities receive concise `[compaction]` `agent_thought_chunk` updates instead.
 
 ## Stop Reasons and Usage

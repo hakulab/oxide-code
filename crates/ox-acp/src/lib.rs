@@ -7,7 +7,9 @@ mod config;
 mod permissions;
 mod prompt;
 mod server;
+mod session_worker;
 mod updates;
+mod writer;
 
 use std::future::Future;
 use std::path::PathBuf;
