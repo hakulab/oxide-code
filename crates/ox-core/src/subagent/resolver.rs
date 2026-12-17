@@ -154,10 +154,16 @@ impl ConfigModelResolver {
         let wire = self.resolve_provider_wire(&model_cfg.provider, provider_cfg)?;
         let catalog_entry = self.catalog.get(&model_cfg.model);
         let display_name = catalog_entry.map(|entry| entry.display_name().to_owned());
-        let context_window = catalog_entry.map(|entry| u64::from(entry.context_window));
+        let context_window = model_cfg
+            .context_window
+            .map(u64::from)
+            .or_else(|| catalog_entry.map(|entry| u64::from(entry.context_window)));
         let max_output_tokens = model_cfg
             .max_output_tokens
             .or_else(|| catalog_entry.map(|entry| entry.max_output_tokens));
+        let pricing = model_cfg
+            .pricing
+            .or_else(|| catalog_entry.and_then(|entry| entry.pricing));
         let reasoning_effort = self.catalog.clamp_reasoning_effort(
             &model_cfg.model,
             reasoning_effort.or(model_cfg.reasoning_effort),
@@ -167,7 +173,7 @@ impl ConfigModelResolver {
             wire,
             model: model_cfg.model.clone(),
             provider: Some(provider_cfg.wire.as_str().to_owned()),
-            pricing: catalog_entry.and_then(|entry| entry.pricing),
+            pricing,
             display_name,
             context_window,
             max_output_tokens,
@@ -258,9 +264,10 @@ mod tests {
     use std::sync::Arc;
 
     use super::{ConfigModelResolver, ModelResolver as _, ResolvedModelTarget};
-    use crate::catalog::ModelCatalog;
+    use crate::catalog::{ModelCatalog, ModelPricing};
     use crate::client::Wire;
-    use crate::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT};
+    use crate::config::{ModelConfig, ProviderWire};
+    use crate::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, test_provider_config};
 
     #[test]
     fn resolve_raw_model_uses_switched_default_target_wire_and_provider() {
@@ -304,5 +311,59 @@ mod tests {
         assert_eq!(raw.model, "raw-custom-model");
         assert_eq!(raw.provider.as_deref(), Some("anthropic"));
         assert!(Arc::ptr_eq(&raw.wire, &switched_wire));
+    }
+
+    #[test]
+    fn resolve_model_config_applies_inline_context_window_and_pricing_without_catalog_entry() {
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let pricing = ModelPricing {
+            input: 0.4,
+            output: 1.6,
+            cache_read: 0.0,
+            cache_write: 0.0,
+        };
+        let default_target = ResolvedModelTarget {
+            wire: Arc::clone(&wire),
+            model: TEST_MODEL.to_owned(),
+            provider: Some("openai".to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+        };
+        let providers = BTreeMap::from([(
+            "primary".to_owned(),
+            test_provider_config(ProviderWire::OpenAi),
+        )]);
+        let models = BTreeMap::from([(
+            "local-custom".to_owned(),
+            ModelConfig {
+                provider: "primary".to_owned(),
+                model: "brand-new-unknown-model".to_owned(),
+                extends: None,
+                context_window: Some(96_000),
+                max_output_tokens: Some(4_096),
+                reasoning_effort: None,
+                pricing: Some(pricing),
+            },
+        )]);
+        let resolver = ConfigModelResolver::new(
+            wire,
+            Some("primary".to_owned()),
+            default_target,
+            providers,
+            models,
+            BTreeMap::new(),
+            ModelCatalog::default(),
+        );
+
+        let target = resolver
+            .resolve(None, Some("local-custom"), None)
+            .expect("unknown model with inline overrides should resolve");
+        assert_eq!(target.model, "brand-new-unknown-model");
+        assert_eq!(target.context_window, Some(96_000));
+        assert_eq!(target.max_output_tokens, Some(4_096));
+        assert_eq!(target.pricing, Some(pricing));
     }
 }

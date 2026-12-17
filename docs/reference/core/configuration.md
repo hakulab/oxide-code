@@ -186,12 +186,26 @@ Caching and precedence behavior:
 
 Each table under `[models.<name>]` binds a provider name to a wire-level model identifier.
 
-| Field               | Type      | Default  | Description                      |
-| ------------------- | --------- | -------- | -------------------------------- |
-| `provider`          | `string`  | Required | Key into `[providers.<name>]`    |
-| `model`             | `string`  | Required | Wire-level model identifier      |
-| `max_output_tokens` | `integer` | None     | Default maximum output token cap |
-| `reasoning_effort`  | `string`  | None     | Default [reasoning effort]       |
+| Field               | Type      | Default  | Description                                                                     |
+| ------------------- | --------- | -------- | ------------------------------------------------------------------------------- |
+| `provider`          | `string`  | Required | Key into `[providers.<name>]`                                                   |
+| `model`             | `string`  | Required | Wire-level model identifier                                                     |
+| `extends`           | `string`  | None     | Optional catalog model ID to inherit capabilities from (see [Models])           |
+| `context_window`    | `integer` | None     | Optional input context window override in tokens                                |
+| `max_output_tokens` | `integer` | None     | Default maximum output token cap                                                |
+| `reasoning_effort`  | `string`  | None     | Default [reasoning effort]                                                      |
+| `pricing`           | `table`   | None     | Optional per-model token pricing rates in USD per million tokens (see [Models]) |
+
+Inline `extends`, `context_window`, and `pricing` overrides let you configure custom deployments or local models directly in `config.toml` without creating a separate `models.toml`:
+
+```toml
+[models.corp-fast]
+provider = "openai"
+model = "corp/custom-deployment"
+extends = "gemini-4-neon"
+context_window = 500000
+pricing = { input = 1.25, output = 5.0 }
+```
 
 ### `[profiles]`
 

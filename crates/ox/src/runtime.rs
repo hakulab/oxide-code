@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
 use ox_core::agent::{AgentConfig, DEFAULT_MAX_STOP_BLOCKS, DEFAULT_MAX_TURNS};
-use ox_core::catalog::{CatalogModel, ModelCatalog};
+use ox_core::catalog::{CatalogModel, ModelCatalog, ModelPricing};
 use ox_core::client::{ReasoningEffort, Wire};
 use ox_core::config::{
     AgentProfile, AttachmentsConfig, CompactionConfig, Config, ConfigError, LoadedConfig,
@@ -28,6 +28,7 @@ pub(crate) struct ModelRuntime {
     pub(crate) provider: ProviderConfig,
     pub(crate) wire_model: String,
     pub(crate) display_name: Option<String>,
+    pub(crate) pricing: Option<ModelPricing>,
     pub(crate) context_window: Option<u64>,
     pub(crate) max_output_tokens: Option<u32>,
     pub(crate) reasoning_effort: Option<ReasoningEffort>,
@@ -95,7 +96,7 @@ impl ResolvedRuntime {
         AgentConfig {
             model: self.model.wire_model.clone(),
             provider: Some(self.model.provider.wire.as_str().to_owned()),
-            pricing: self.model.catalog_model.as_ref().and_then(|m| m.pricing),
+            pricing: self.model.pricing,
             context_window: self.model.context_window,
             max_output_tokens: self.model.max_output_tokens,
             reasoning_effort: self.model.reasoning_effort,
@@ -186,7 +187,7 @@ impl ResolvedRuntime {
             wire: Arc::clone(&parent_wire),
             model: self.model.wire_model.clone(),
             provider: Some(self.model.provider.wire.as_str().to_owned()),
-            pricing: self.model.catalog_model.as_ref().and_then(|m| m.pricing),
+            pricing: self.model.pricing,
             display_name: self.model.display_name.clone(),
             context_window: self.model.context_window,
             max_output_tokens: self.model.max_output_tokens,
@@ -230,10 +231,15 @@ pub(crate) fn resolve_workdir(cwd: Option<PathBuf>) -> Result<PathBuf> {
     Ok(workdir)
 }
 
-pub(crate) fn load_session_model_catalog(project_root: Option<&Path>) -> Result<ModelCatalog> {
+pub(crate) fn load_session_model_catalog(
+    project_root: Option<&Path>,
+    models: &BTreeMap<String, ModelConfig>,
+) -> Result<ModelCatalog> {
     let user_path =
         ox_sys::xdg::config_home().map(|dir| dir.join(CONFIG_DIR_NAME).join(MODELS_FILENAME));
-    load_model_catalog(user_path.as_deref(), project_root)
+    let mut catalog = load_model_catalog(user_path.as_deref(), project_root)?;
+    catalog.apply_model_configs(models)?;
+    Ok(catalog)
 }
 
 pub(crate) fn resolve_reasoning_effort(
@@ -270,7 +276,7 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
             .with_context(|| format!("failed to read config {}", path.display()))?;
 
         if !is_empty_dir_fallback(is_dir_fallback, &loaded) {
-            return resolve_runtime_from_config(loaded, &path, lookup, &catalog);
+            return resolve_runtime_from_config(loaded, &path, lookup, catalog);
         }
     }
 
@@ -317,6 +323,7 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
             },
             wire_model: model,
             display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
+            pricing: catalog_entry.and_then(|entry| entry.pricing),
             context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
             max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),
             reasoning_effort,
@@ -338,7 +345,7 @@ fn resolve_runtime_from_config(
     mut loaded: LoadedConfig,
     path: &Path,
     lookup: ProviderLookup<'_>,
-    catalog: &ModelCatalog,
+    mut catalog: ModelCatalog,
 ) -> Result<ResolvedRuntime> {
     let tui = resolve_tui_from_loaded(&mut loaded, path);
     let user_skills_dir = loaded.skills_dir.clone();
@@ -350,6 +357,10 @@ fn resolve_runtime_from_config(
     let prompt_dirs = loaded.prompt_dirs();
     let instruction_files = loaded.instruction_files();
     let cfg = loaded.config;
+
+    catalog
+        .apply_model_configs(&cfg.models)
+        .with_context(|| format!("failed to apply model overrides from {}", path.display()))?;
 
     let base_profiles = cfg.profiles;
     let profiles = overlay_project_profiles(&base_profiles, lookup.project_root);
@@ -382,7 +393,13 @@ fn resolve_runtime_from_config(
     let max_output_tokens = model_cfg
         .max_output_tokens
         .or_else(|| catalog_entry.map(|entry| entry.max_output_tokens));
-    let context_window = catalog_entry.map(|entry| u64::from(entry.context_window));
+    let context_window = model_cfg
+        .context_window
+        .map(u64::from)
+        .or_else(|| catalog_entry.map(|entry| u64::from(entry.context_window)));
+    let pricing = model_cfg
+        .pricing
+        .or_else(|| catalog_entry.and_then(|entry| entry.pricing));
     let requested_effort = lookup
         .reasoning_effort_arg
         .or_else(|| active_profile.as_ref().and_then(|p| p.reasoning_effort))
@@ -396,6 +413,7 @@ fn resolve_runtime_from_config(
             provider: provider_cfg,
             wire_model,
             display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
+            pricing,
             context_window,
             max_output_tokens,
             reasoning_effort,
@@ -420,7 +438,7 @@ fn resolve_runtime_from_config(
             base_profiles,
             profiles,
             active_provider: Some(active_provider),
-            catalog: catalog.clone(),
+            catalog,
         },
     })
 }
@@ -658,8 +676,8 @@ mod tests {
         )
         .expect("write project models.toml");
 
-        let catalog =
-            load_session_model_catalog(Some(project_dir.path())).expect("load project catalog");
+        let catalog = load_session_model_catalog(Some(project_dir.path()), &BTreeMap::new())
+            .expect("load project catalog");
         assert_eq!(
             resolve_reasoning_effort(&catalog, "bounded-model", None, None),
             None
@@ -1501,6 +1519,97 @@ mod tests {
         assert!(!Arc::ptr_eq(&fast.wire, &parent_wire));
         assert_eq!(fast.model, TEST_MODEL_ALT);
         assert_eq!(fast.max_output_tokens, Some(2048));
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_applies_inline_extends_and_unknown_model_overrides() {
+        let builtin_id = builtin_model_id(ProviderWire::Anthropic);
+        let builtin_entry = ModelCatalog::builtin()
+            .get(&builtin_id)
+            .expect("builtin model")
+            .clone();
+        let toml = formatdoc! {r#"
+            default_model = "extended"
+
+            [providers.relay]
+            wire = "anthropic"
+            api_key = "relay-key"
+
+            [models.extended]
+            provider = "relay"
+            model = "corp/custom-deployment"
+            extends = "{builtin_id}"
+            context_window = 500000
+            pricing = {{ input = 2.0, output = 10.0 }}
+
+            [models.brand_new]
+            provider = "relay"
+            model = "totally-unknown-model"
+            context_window = 64000
+            max_output_tokens = 4096
+            pricing = {{ input = 0.5, output = 1.5 }}
+        "#};
+
+        let extended = resolve_provider_from_toml(&toml, ProviderLookup::default())
+            .await
+            .expect("resolve extended model");
+        assert_eq!(extended.model.wire_model, "corp/custom-deployment");
+        assert_eq!(
+            extended.model.display_name.as_deref(),
+            Some(builtin_entry.display_name())
+        );
+        assert_eq!(extended.model.context_window, Some(500_000));
+        assert_eq!(
+            extended.model.max_output_tokens,
+            Some(builtin_entry.max_output_tokens)
+        );
+        assert_eq!(extended.model.pricing.unwrap().input, 2.0);
+        assert_eq!(
+            extended
+                .subagent
+                .catalog
+                .get("corp/custom-deployment")
+                .expect("synthesized catalog entry")
+                .context_window,
+            500_000
+        );
+        let agent_cfg = extended.agent_config(None, None);
+        assert_eq!(agent_cfg.context_window, Some(500_000));
+        assert_eq!(agent_cfg.pricing.unwrap().output, 10.0);
+
+        let brand_new = resolve_provider_from_toml(
+            &toml,
+            ProviderLookup {
+                model_arg: Some("brand_new"),
+                ..ProviderLookup::default()
+            },
+        )
+        .await
+        .expect("resolve brand-new model with inline overrides");
+        assert_eq!(brand_new.model.context_window, Some(64_000));
+        assert_eq!(brand_new.model.max_output_tokens, Some(4_096));
+        assert_eq!(brand_new.model.pricing.unwrap().input, 0.5);
+        assert!(brand_new.model.catalog_model.is_none());
+        let brand_new_agent = brand_new.agent_config(None, None);
+        assert_eq!(brand_new_agent.context_window, Some(64_000));
+        assert_eq!(brand_new_agent.pricing.unwrap().output, 1.5);
+
+        let bad_toml = indoc! {r#"
+            default_model = "broken"
+
+            [providers.relay]
+            wire = "openai"
+            api_key = "relay-key"
+
+            [models.broken]
+            provider = "relay"
+            model = "broken-deployment"
+            extends = "does-not-exist"
+        "#};
+        let err = resolve_provider_from_toml(bad_toml, ProviderLookup::default())
+            .await
+            .expect_err("unknown extends must fail");
+        assert!(format!("{err:#}").contains("does-not-exist"));
     }
 
     fn empty_provider_config(wire: ProviderWire) -> ProviderConfig {

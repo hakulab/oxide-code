@@ -652,8 +652,11 @@ mod tests {
             ModelConfig {
                 provider: "test-provider".to_owned(),
                 model: TEST_MODEL.to_owned(),
+                extends: None,
+                context_window: None,
                 max_output_tokens: None,
                 reasoning_effort: primary_default_effort,
+                pricing: None,
             },
         );
         models.insert(
@@ -661,8 +664,11 @@ mod tests {
             ModelConfig {
                 provider: "test-provider".to_owned(),
                 model: TEST_MODEL_ALT.to_owned(),
+                extends: None,
+                context_window: None,
                 max_output_tokens: None,
                 reasoning_effort: None,
+                pricing: None,
             },
         );
 

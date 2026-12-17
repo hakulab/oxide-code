@@ -1891,39 +1891,24 @@ fn test_config_resolver(parent_wire: Arc<dyn Wire>) -> ConfigModelResolver {
     let models = BTreeMap::from([
         (
             "same-provider".to_owned(),
-            ModelConfig {
-                provider: "openai".to_owned(),
-                model: "parent-model".to_owned(),
-                max_output_tokens: Some(1024),
-                reasoning_effort: Some(ReasoningEffort::High),
-            },
+            test_model_cfg(
+                "openai",
+                "parent-model",
+                Some(1024),
+                Some(ReasoningEffort::High),
+            ),
         ),
         (
             "cross-provider".to_owned(),
-            ModelConfig {
-                provider: "anthropic".to_owned(),
-                model: "alt-fast".to_owned(),
-                max_output_tokens: None,
-                reasoning_effort: Some(ReasoningEffort::Medium),
-            },
+            test_model_cfg("anthropic", "alt-fast", None, Some(ReasoningEffort::Medium)),
         ),
         (
             "missing-provider-model".to_owned(),
-            ModelConfig {
-                provider: "ghost".to_owned(),
-                model: "ghost-1".to_owned(),
-                max_output_tokens: None,
-                reasoning_effort: None,
-            },
+            test_model_cfg("ghost", "ghost-1", None, None),
         ),
         (
             "broken-wire-model".to_owned(),
-            ModelConfig {
-                provider: "broken".to_owned(),
-                model: "broken-1".to_owned(),
-                max_output_tokens: None,
-                reasoning_effort: None,
-            },
+            test_model_cfg("broken", "broken-1", None, None),
         ),
     ]);
     let prompt_only = AgentProfile {
@@ -1957,6 +1942,23 @@ fn test_config_resolver(parent_wire: Arc<dyn Wire>) -> ConfigModelResolver {
         profiles,
         catalog,
     )
+}
+
+fn test_model_cfg(
+    provider: &str,
+    model: &str,
+    max_output_tokens: Option<u32>,
+    reasoning_effort: Option<ReasoningEffort>,
+) -> ModelConfig {
+    ModelConfig {
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+        extends: None,
+        context_window: None,
+        max_output_tokens,
+        reasoning_effort,
+        pricing: None,
+    }
 }
 
 fn stub_registry(names: &[&'static str]) -> ToolRegistry {

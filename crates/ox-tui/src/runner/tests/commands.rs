@@ -983,8 +983,11 @@ fn test_model_config(
     ox_core::config::ModelConfig {
         provider: provider.to_owned(),
         model: model.to_owned(),
+        extends: None,
+        context_window: None,
         max_output_tokens: None,
         reasoning_effort,
+        pricing: None,
     }
 }
 

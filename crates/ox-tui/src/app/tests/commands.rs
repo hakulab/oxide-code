@@ -615,8 +615,11 @@ fn test_model_resolver() -> Arc<ConfigModelResolver> {
         ModelConfig {
             provider: "openai".to_owned(),
             model: TEST_MODEL.to_owned(),
+            extends: None,
+            context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            pricing: None,
         },
     );
     models.insert(
@@ -624,8 +627,11 @@ fn test_model_resolver() -> Arc<ConfigModelResolver> {
         ModelConfig {
             provider: "anthropic".to_owned(),
             model: TEST_MODEL_ALT.to_owned(),
+            extends: None,
+            context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            pricing: None,
         },
     );
 
