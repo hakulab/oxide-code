@@ -1835,6 +1835,7 @@ async fn run_loop_prunes_injected_peer_mail_on_error_and_interrupt_without_repla
                     let injected = AgentEvent::SteeringInjected {
                         message: Message::user(msg.format_for_agent()),
                         mode: SteeringMode::Queue,
+                        origin: ox_core::agent::SteeringOrigin::PeerMail,
                     };
                     if turn_count == 1 {
                         Box::pin(stream::iter([

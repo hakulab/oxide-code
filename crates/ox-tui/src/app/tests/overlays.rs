@@ -372,7 +372,7 @@ fn bare_plugin_command_opens_status_overlay_reloads_and_closes() {
         .notices()
         .get("command.busy")
         .expect("busy inspector reload should emit a notice");
-    assert_eq!(notice.severity, crate::notices::NoticeSeverity::Warn);
+    assert_eq!(notice.severity, NoticeSeverity::Warn);
     assert_eq!(
         notice.message,
         "Cannot reload plugins while the agent is busy."

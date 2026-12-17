@@ -139,8 +139,8 @@ pub struct PendingSubmit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingCompact {
-    pub focus: Option<String>,
+pub(crate) struct PendingCompact {
+    pub(crate) focus: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

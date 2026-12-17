@@ -21,8 +21,8 @@ use crossterm::event::{Event, EventStream};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::{FutureExt as _, Stream, StreamExt as _};
 use ox_core::agent::{
-    Agent, AgentEvent, AgentEventStream, CancellationToken, RunOptions, SteeringReceiver,
-    SteeringSender,
+    Agent, AgentEvent, AgentEventStream, CancellationToken, RunOptions, SteeringOrigin,
+    SteeringReceiver, SteeringSender,
 };
 use ox_core::client::ReasoningEffort;
 use ox_core::compaction::{
@@ -31,7 +31,7 @@ use ox_core::compaction::{
 };
 use ox_core::hooks::{HookEvent, HookInput, HookOutcome, HookRunner, PromptWaitKind};
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
-use ox_core::message::{ContentBlock, Message};
+use ox_core::message::Message;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     PluginClient, PluginCommandOutput, PluginError, PluginHint, PluginTaskEvent,
@@ -1057,39 +1057,6 @@ where
     Ok(())
 }
 
-async fn handle_agent_select<B, H>(
-    maybe_agent: Option<AgentEvent>,
-    terminal: &mut Terminal<B>,
-    app: &mut App,
-    state: &mut LoopState,
-    host: &mut H,
-    redraw_timer: Pin<&mut tokio::time::Sleep>,
-) -> Result<()>
-where
-    B: SyncOutputBackend,
-    B::Error: Send + Sync + 'static,
-    H: RunnerHost<B>,
-{
-    let immediate = drain_agent_events(
-        maybe_agent,
-        app,
-        &mut state.active_turn,
-        host,
-        &state.background_tx,
-    );
-    if !app.is_busy()
-        && state.active_turn.stream.is_none()
-        && let Some(pending) = app.take_pending_compact()
-    {
-        let mut ctx = state.context(terminal, app, host);
-        _ = handle_app_action(AppAction::Compact(pending.focus), &mut ctx).await?;
-        state.redraw.needs_redraw = true;
-    } else {
-        schedule_agent_redraw(immediate, &mut state.redraw, redraw_timer);
-    }
-    Ok(())
-}
-
 async fn handle_terminal_select<B, H>(
     maybe_event: Option<io::Result<Event>>,
     terminal: &mut Terminal<B>,
@@ -1114,6 +1081,40 @@ where
     }
     state.redraw.needs_redraw = true;
     Ok(LoopControl::Continue)
+}
+
+async fn handle_agent_select<B, H>(
+    maybe_agent: Option<AgentEvent>,
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    state: &mut LoopState,
+    host: &mut H,
+    redraw_timer: Pin<&mut tokio::time::Sleep>,
+) -> Result<()>
+where
+    B: SyncOutputBackend,
+    B::Error: Send + Sync + 'static,
+    H: RunnerHost<B>,
+{
+    let immediate = drain_agent_events(
+        maybe_agent,
+        app,
+        &mut state.active_turn,
+        host,
+        &state.background_tx,
+    );
+    if !app.is_busy()
+        && state.active_turn.stream.is_none()
+        && let Some(pending) = app.take_pending_compact()
+    {
+        draw_synchronized(terminal, app)?;
+        let mut ctx = state.context(terminal, app, host);
+        _ = handle_app_action(AppAction::Compact(pending.focus), &mut ctx).await?;
+        state.redraw.needs_redraw = true;
+    } else {
+        schedule_agent_redraw(immediate, &mut state.redraw, redraw_timer);
+    }
+    Ok(())
 }
 
 fn handle_plugin_task_select(
@@ -1846,13 +1847,8 @@ fn handle_agent_event(
             app.record_turn_throughput(usage.output_tokens, duration_ms);
         }
 
-        AgentEvent::SteeringInjected { message, .. } => {
-            if message.content.iter().any(|block| {
-                matches!(
-                    block,
-                    ContentBlock::Text { text } if text.starts_with("[Message from ")
-                )
-            }) {
+        AgentEvent::SteeringInjected { origin, .. } => {
+            if *origin == SteeringOrigin::PeerMail {
                 active_turn.peer_steering_injected += 1;
             }
             active_turn.reset_model_turn();

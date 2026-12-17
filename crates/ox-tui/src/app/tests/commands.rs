@@ -22,7 +22,7 @@ use super::super::{App, AppAction, TranscriptEntry};
 use super::{alt, ctrl, key, test_app, type_text};
 use crate::ModePolicySummary;
 use crate::input::overlay::Overlay;
-use crate::notices::NoticeSeverity;
+use crate::notices::{NoticeLifetime, NoticeSeverity};
 use crate::permissions::PendingPermissionRequest;
 use crate::style::config::TuiConfig;
 use crate::test_support::{mock_plugin, plugin_cmd};
@@ -367,7 +367,7 @@ fn busy_guards_reject_mutating_slash_commands() {
 }
 
 #[test]
-fn compact_queues_while_busy_updates_focus_and_clears_on_cancel_or_clear() {
+fn compact_queues_while_busy_updates_focus_and_clears_on_cancel() {
     let mut app = test_app();
     app.submit_user_message("working".into(), Vec::new());
     let entry_count = app.entries().len();
@@ -384,6 +384,8 @@ fn compact_queues_while_busy_updates_focus_and_clears_on_cancel_or_clear() {
         .primary()
         .expect("queuing /compact should emit a notice");
     assert_eq!(notice.severity, NoticeSeverity::Info);
+    assert_eq!(notice.lifetime, NoticeLifetime::Persistent);
+    assert_eq!(notice.action_hint.as_deref(), Some("Esc to cancel"));
     assert_eq!(
         notice.message,
         "Queued /compact for after the current turn."
@@ -494,12 +496,15 @@ fn unconsumed_pending_steering_restores_into_composer_on_turn_end() {
         )
         .expect("send first steering");
         tx.send(
-            SteeringMessage::text("[Message from peer]: ignore me"),
+            SteeringMessage::peer_mail("[Message from peer]: ignore me"),
             SteeringMode::Queue,
         )
         .expect("send peer mail");
-        tx.send(SteeringMessage::text("second queued"), SteeringMode::Queue)
-            .expect("send second steering");
+        tx.send(
+            SteeringMessage::text("[Message from user]: keep literal prefix"),
+            SteeringMode::Queue,
+        )
+        .expect("send second steering");
         app.set_input("draft in composer".into());
 
         finish(&mut app);
@@ -507,7 +512,7 @@ fn unconsumed_pending_steering_restores_into_composer_on_turn_end() {
         assert!(app.pending_steering().is_empty(), "{label}");
         assert_eq!(
             app.input(),
-            "first queued\nsecond queued\ndraft in composer",
+            "first queued\n[Message from user]: keep literal prefix\ndraft in composer",
             "{label}"
         );
         assert_eq!(app.pending_attachments().len(), 1, "{label}");

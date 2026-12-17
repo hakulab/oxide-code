@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::agent::{AgentEvent, AgentStopReason, SteeringOrigin};
 use ox_core::compaction::{extract_prior_summary, parse_compaction_summary};
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::PluginHint;
@@ -175,7 +175,7 @@ impl App {
         let mut pending_texts = Vec::new();
         let mut pending_attachments = Vec::new();
         for msg in pending {
-            if msg.attachments.is_empty() && msg.text.starts_with("[Message from ") {
+            if msg.origin == SteeringOrigin::PeerMail {
                 continue;
             }
             if !msg.text.is_empty() {

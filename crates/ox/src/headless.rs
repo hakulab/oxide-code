@@ -1092,6 +1092,7 @@ mod tests {
             AgentEvent::TextDelta("partial".into()),
             AgentEvent::SteeringInjected {
                 mode: ox_core::agent::SteeringMode::Queue,
+                origin: ox_core::agent::SteeringOrigin::User,
                 message: injected,
             },
             AgentEvent::TextDelta("done".into()),

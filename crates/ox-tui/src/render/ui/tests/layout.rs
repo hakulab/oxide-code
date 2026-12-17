@@ -903,6 +903,7 @@ fn render_pending_steering_strip_above_input() {
     app.apply_agent_event(AgentEvent::SteeringInjected {
         message: Message::user("injected"),
         mode: SteeringMode::Queue,
+        origin: ox_core::agent::SteeringOrigin::User,
     });
     assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
 
