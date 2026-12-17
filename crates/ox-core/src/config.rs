@@ -211,6 +211,12 @@ pub struct Config {
     /// Optional long-lived stdio JSON-RPC plugins.
     #[serde(default)]
     pub plugins: Vec<PluginConfig>,
+    /// Opaque layered MCP config (`[mcp]` in `config.toml`), forwarded to `ox-plugin-mcp`.
+    #[serde(default)]
+    pub mcp: toml::Table,
+    /// Opaque layered guard config (`[guard]` in `config.toml`), forwarded to `ox-plugin-guard`.
+    #[serde(default)]
+    pub guard: toml::Table,
     /// Multimodal attachment resolution configuration (`[attachments]` in `config.toml`).
     #[serde(default)]
     pub attachments: AttachmentsConfig,

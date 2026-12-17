@@ -55,6 +55,10 @@ pub struct McpConfig {
     /// Whether discovered MCP tools are marked `deferred: true` by default.
     #[serde(default = "default_defer_tools")]
     pub defer_tools: bool,
+    /// Default per-request timeout in milliseconds for servers that omit `timeout_ms`.
+    pub timeout_ms: Option<u64>,
+    /// Default startup timeout in milliseconds for servers that omit `startup_timeout_ms`.
+    pub startup_timeout_ms: Option<u64>,
     /// Configured MCP servers keyed by namespace name.
     #[serde(default, alias = "mcpServers")]
     pub servers: BTreeMap<String, McpServerConfig>,
@@ -64,6 +68,8 @@ impl Default for McpConfig {
     fn default() -> Self {
         Self {
             defer_tools: default_defer_tools(),
+            timeout_ms: None,
+            startup_timeout_ms: None,
             servers: BTreeMap::new(),
         }
     }
@@ -330,6 +336,30 @@ impl McpConfig {
         server.defer_tools().unwrap_or(self.defer_tools)
     }
 
+    /// Returns a copy of `server` with top-level timeout defaults applied.
+    pub fn resolve_server(&self, server: &McpServerConfig) -> McpServerConfig {
+        let mut resolved = server.clone();
+        match &mut resolved {
+            McpServerConfig::Stdio(stdio) => {
+                stdio.startup_timeout_ms = stdio
+                    .startup_timeout_ms
+                    .or(self.startup_timeout_ms)
+                    .or(stdio.timeout_ms)
+                    .or(self.timeout_ms);
+                stdio.timeout_ms = stdio.timeout_ms.or(self.timeout_ms);
+            }
+            McpServerConfig::Http(http) => {
+                http.startup_timeout_ms = http
+                    .startup_timeout_ms
+                    .or(self.startup_timeout_ms)
+                    .or(http.timeout_ms)
+                    .or(self.timeout_ms);
+                http.timeout_ms = http.timeout_ms.or(self.timeout_ms);
+            }
+        }
+        resolved
+    }
+
     /// Validates all configured server entries.
     pub fn validate(&self) -> Result<(), ConfigError> {
         for (name, server) in &self.servers {
@@ -562,6 +592,77 @@ mod tests {
 
         assert!(config.add_stdio_cli("missing_equals").is_err());
         assert_eq!(config.servers.len(), 2);
+    }
+
+    #[test]
+    fn resolve_server_applies_top_level_timeouts_and_respects_per_server_overrides() {
+        let cfg: McpConfig = toml::from_str(indoc! {r#"
+            timeout_ms = 60000
+            startup_timeout_ms = 15000
+
+            [servers.inherited_stdio]
+            command = ["mcp-local"]
+
+            [servers.override_stdio]
+            command = ["mcp-local"]
+            timeout_ms = 20000
+            startup_timeout_ms = 5000
+
+            [servers.inherited_http]
+            url = "https://mcp.example.com/rpc"
+
+            [servers.timeout_only_http]
+            url = "https://mcp.example.com/rpc"
+            timeout_ms = 12000
+        "#})
+        .expect("parse toml with top-level timeouts");
+
+        let McpServerConfig::Stdio(inherited_stdio) =
+            cfg.resolve_server(&cfg.servers["inherited_stdio"])
+        else {
+            panic!("expected stdio");
+        };
+        assert_eq!(inherited_stdio.timeout(), Duration::from_secs(60));
+        assert_eq!(inherited_stdio.startup_timeout(), Duration::from_secs(15));
+
+        let McpServerConfig::Stdio(override_stdio) =
+            cfg.resolve_server(&cfg.servers["override_stdio"])
+        else {
+            panic!("expected stdio");
+        };
+        assert_eq!(override_stdio.timeout(), Duration::from_secs(20));
+        assert_eq!(override_stdio.startup_timeout(), Duration::from_secs(5));
+
+        let McpServerConfig::Http(inherited_http) =
+            cfg.resolve_server(&cfg.servers["inherited_http"])
+        else {
+            panic!("expected http");
+        };
+        assert_eq!(inherited_http.timeout(), Duration::from_secs(60));
+        assert_eq!(inherited_http.startup_timeout(), Duration::from_secs(15));
+
+        let McpServerConfig::Http(timeout_only_http) =
+            cfg.resolve_server(&cfg.servers["timeout_only_http"])
+        else {
+            panic!("expected http");
+        };
+        assert_eq!(timeout_only_http.timeout(), Duration::from_secs(12));
+        assert_eq!(timeout_only_http.startup_timeout(), Duration::from_secs(15));
+
+        let timeout_only_top: McpConfig = toml::from_str(indoc! {r#"
+            timeout_ms = 45000
+
+            [servers.local]
+            command = ["mcp-local"]
+        "#})
+        .expect("parse top-level timeout_ms only");
+        let McpServerConfig::Stdio(local) =
+            timeout_only_top.resolve_server(&timeout_only_top.servers["local"])
+        else {
+            panic!("expected stdio");
+        };
+        assert_eq!(local.timeout(), Duration::from_secs(45));
+        assert_eq!(local.startup_timeout(), Duration::from_secs(45));
     }
 
     #[test]

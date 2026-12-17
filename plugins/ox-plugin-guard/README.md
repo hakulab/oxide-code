@@ -32,6 +32,7 @@ Both `prompt` and `agent` rules expect a JSON verdict object returned as raw JSO
 `ox` auto-enables `ox-plugin-guard` under `name = "guard"` with `timeout_ms = 0` when the binary is installed and any of the following applies:
 
 - A `guard.toml` file exists in `$XDG_CONFIG_HOME/ox/guard.toml` or a trusted `<workdir>/.ox/guard.toml`. When both exist in a trusted workspace, `ox` passes both `--config` flags in order so `<workdir>/.ox/guard.toml` layers onto `$XDG_CONFIG_HOME/ox/guard.toml`.
+- A top-level `[guard]` table is present in `config.toml` (set `enabled = false` inside `[guard]` to opt out).
 - Inline `[[plugins]]` configuration sets `config` or `enabled = true` for `name = "guard"`.
 
 To point to one or more custom config paths (layered in order):
@@ -44,6 +45,23 @@ command = [
   "--config", "/path/to/global-guard.toml",
   "--config", "/path/to/project-guard.toml",
 ]
+```
+
+For single-file setups, configure guard rules and presets directly under `[guard]` in `config.toml` (explicit `[[plugins]]` entries for `name = "guard"` take precedence when both are present):
+
+```toml
+[guard.file_edits]
+enabled = true
+
+[guard.auto_classifier]
+enabled = true
+profile = "fast"
+
+[[guard.rules]]
+name = "guard-bash"
+event = "PreToolUse"
+matchers = ["bash"]
+prompt = "Reject destructive shell commands: {{tool_input}}"
 ```
 
 Inline `[[plugins]].config.rules` entries follow the same schema as `guard.toml` and are merged after `--config` during `initialize`:

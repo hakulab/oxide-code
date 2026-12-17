@@ -30,8 +30,8 @@ use crate::runtime::{
 };
 use crate::sessions::resolve_session_db_path;
 use crate::workspace::{
-    collect_skill_roots, fold_configured_plugins, resolve_effective_plugins,
-    resolve_workspace_trust,
+    collect_skill_roots, fold_configured_plugins, merge_inline_plugin_tables,
+    resolve_effective_plugins, resolve_workspace_trust,
 };
 
 const PROXY_ENV_VARS: &[&str] = &[
@@ -175,10 +175,26 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
         trust,
     ));
 
-    let configured_plugins: &[PluginConfig] = loaded_config
-        .as_ref()
-        .map_or(&[], |loaded| loaded.config.plugins.as_slice());
-    let effective_plugins = resolve_effective_plugins(configured_plugins, &workdir, trust);
+    let configured_plugins = match loaded_config.as_ref() {
+        Some(loaded) => match merge_inline_plugin_tables(
+            &loaded.config.plugins,
+            &loaded.config.mcp,
+            &loaded.config.guard,
+        ) {
+            Ok(plugins) => plugins,
+            Err(err) => {
+                checks.push(DiagnosticCheck {
+                    name: "plugins:inline".to_owned(),
+                    status: CheckStatus::Fail,
+                    summary: "invalid inline plugin table configuration".to_owned(),
+                    details: vec![err.to_string()],
+                });
+                loaded.config.plugins.clone()
+            }
+        },
+        None => Vec::new(),
+    };
+    let effective_plugins = resolve_effective_plugins(&configured_plugins, &workdir, trust);
     let (plugin_checks, plugin_hook_count) = check_plugins(&effective_plugins).await;
     checks.extend(plugin_checks);
 
@@ -196,7 +212,7 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
     checks.push(check_session_storage(args.session_db.clone()));
     checks.push(check_stats_storage(
         args.stats_db.clone(),
-        configured_plugins,
+        &configured_plugins,
     ));
 
     checks.push(check_tls_proxy(loaded_config.as_ref()));
@@ -1784,6 +1800,43 @@ mod tests {
         assert_eq!(
             redact_proxy_url("socks5://user@127.0.0.1:1080"),
             "socks5://[REDACTED]@127.0.0.1:1080"
+        );
+    }
+
+    #[tokio::test]
+    async fn collect_report_flags_invalid_inline_plugin_table() {
+        let dir = TempDir::new().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            indoc! {r#"
+                [mcp]
+                enabled = "yes"
+            "#},
+        )
+        .expect("write config");
+
+        let report = collect_report(&DoctorArgs {
+            config: Some(cfg_path),
+            cwd: Some(dir.path().to_path_buf()),
+            session_db: Some(dir.path().join("sessions.db")),
+            stats_db: Some(dir.path().join("stats.db")),
+            ..DoctorArgs::default()
+        })
+        .await
+        .expect("collect report");
+
+        let inline_check = report
+            .checks
+            .iter()
+            .find(|check| check.name == "plugins:inline")
+            .expect("plugins:inline check");
+        assert_eq!(inline_check.status, CheckStatus::Fail);
+        assert!(
+            inline_check
+                .details
+                .iter()
+                .any(|line| line.contains("[mcp].enabled must be a boolean"))
         );
     }
 }

@@ -410,8 +410,8 @@ fn extract_package_roots(table: &toml::Table) -> Vec<PathBuf> {
 }
 
 // Packages may contribute additive / mergeable tables (`providers`, `models`, `profiles`, `hooks`,
-// `plugins`, `tui`, `statusline`, `keybindings`, `compaction`, `attachments.converters`) but must
-// not hijack user-owned top-level scalars or workspace-wide policies.
+// `plugins`, `mcp`, `guard`, `tui`, `statusline`, `keybindings`, `compaction`,
+// `attachments.converters`) but must not hijack user-owned top-level scalars or workspace policies.
 fn reject_package_scalars(
     package: &str,
     path: &Path,

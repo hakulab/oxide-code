@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use futures_util::future::join_all;
 use ox_core::agent::{Agent, PermissionHandler};
 use ox_core::attachments::AttachmentResolver;
@@ -100,6 +100,50 @@ pub(crate) fn resolve_official_plugin_binary(name: &str) -> Option<PathBuf> {
         .iter()
         .find(|spec| spec.name == name || spec.binary == name)?;
     ox_core::plugin::resolve_plugin_binary(spec.binary)
+}
+
+pub(crate) fn merge_inline_plugin_tables(
+    plugins: &[PluginConfig],
+    mcp: &toml::Table,
+    guard: &toml::Table,
+) -> Result<Vec<PluginConfig>> {
+    let mut merged = Vec::with_capacity(plugins.len() + 2);
+    for (name, table) in [("mcp", mcp), ("guard", guard)] {
+        if table.is_empty() {
+            continue;
+        }
+        merged.push(inline_plugin_table_to_config(name, table)?);
+    }
+    merged.extend(plugins.iter().cloned());
+    Ok(merged)
+}
+
+fn inline_plugin_table_to_config(name: &str, table: &toml::Table) -> Result<PluginConfig> {
+    let mut payload = table.clone();
+    let enabled = match payload.remove("enabled") {
+        Some(toml::Value::Boolean(flag)) => Some(flag),
+        Some(other) => {
+            bail!(
+                "[{name}].enabled must be a boolean, got {}",
+                other.type_str()
+            );
+        }
+        None => None,
+    };
+    let config = if payload.is_empty() {
+        Value::Null
+    } else {
+        serde_json::to_value(payload)
+            .with_context(|| format!("failed to serialize [{name}] configuration table"))?
+    };
+    Ok(PluginConfig {
+        name: name.to_owned(),
+        command: Vec::new(),
+        enabled,
+        timeout_ms: None,
+        env: BTreeMap::new(),
+        config,
+    })
 }
 
 pub(crate) fn resolve_effective_plugins(
@@ -628,6 +672,103 @@ mod tests {
     use crate::workspace::prompt::{
         SystemPromptInputs, build_system_prompt_and_refresher, discover_skills,
     };
+
+    #[test]
+    fn merge_inline_plugin_tables_auto_enables_respects_enabled_and_lets_plugins_override() {
+        let workdir = TempDir::new().expect("workdir");
+        let exe_dir = TempDir::new().expect("exe dir");
+        let mcp_bin = write_executable(exe_dir.path(), "ox-plugin-mcp");
+        let guard_bin = write_executable(exe_dir.path(), "ox-plugin-guard");
+        let ctx = super::PluginDiscoveryContext {
+            workdir: workdir.path(),
+            trust: TrustDecision::Untrusted,
+            exe_dir: Some(exe_dir.path()),
+            path_env: None,
+            xdg_config_home: None,
+        };
+
+        let mcp: toml::Table = toml::from_str(indoc! {r#"
+            timeout_ms = 60000
+
+            [servers.local]
+            command = ["mcp-local"]
+        "#})
+        .expect("parse mcp table");
+        let guard: toml::Table = toml::from_str(indoc! {"
+            enabled = true
+
+            [file_edits]
+            enabled = true
+        "})
+        .expect("parse guard table");
+
+        let merged = super::merge_inline_plugin_tables(&[], &mcp, &guard).expect("merge tables");
+        let resolved = super::resolve_effective_plugins_with_ctx(&merged, &ctx);
+
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[0].name, "guard");
+        assert_eq!(
+            resolved[0].command,
+            vec![guard_bin.to_string_lossy().into_owned()]
+        );
+        assert_eq!(resolved[0].enabled, Some(true));
+        assert_eq!(
+            resolved[0].config,
+            json!({ "file_edits": { "enabled": true } })
+        );
+        assert_eq!(resolved[1].name, "mcp");
+        assert_eq!(
+            resolved[1].command,
+            vec![mcp_bin.to_string_lossy().into_owned()]
+        );
+        assert_eq!(resolved[1].enabled, None);
+        assert_eq!(
+            resolved[1].config,
+            json!({
+                "timeout_ms": 60_000,
+                "servers": { "local": { "command": ["mcp-local"] } }
+            })
+        );
+
+        let disabled_guard: toml::Table = toml::from_str("enabled = false\n").expect("parse");
+        let merged_disabled =
+            super::merge_inline_plugin_tables(&[], &toml::Table::new(), &disabled_guard)
+                .expect("merge disabled guard");
+        assert_eq!(
+            super::resolve_effective_plugins_with_ctx(&merged_disabled, &ctx),
+            []
+        );
+
+        let explicit = vec![
+            PluginConfig {
+                enabled: Some(false),
+                ..plugin_entry("guard")
+            },
+            PluginConfig {
+                timeout_ms: Some(45_000),
+                ..plugin_entry("mcp")
+            },
+        ];
+        let overridden =
+            super::merge_inline_plugin_tables(&explicit, &mcp, &guard).expect("merge override");
+        let resolved_override = super::resolve_effective_plugins_with_ctx(&overridden, &ctx);
+
+        assert_eq!(resolved_override.len(), 1);
+        assert_eq!(resolved_override[0].name, "mcp");
+        assert_eq!(resolved_override[0].timeout_ms, Some(45_000));
+        assert_eq!(
+            resolved_override[0].config,
+            json!({
+                "timeout_ms": 60_000,
+                "servers": { "local": { "command": ["mcp-local"] } }
+            })
+        );
+
+        let invalid: toml::Table = toml::from_str("enabled = \"yes\"\n").expect("parse");
+        let err = super::merge_inline_plugin_tables(&[], &invalid, &toml::Table::new())
+            .expect_err("non-boolean enabled must fail");
+        assert!(err.to_string().contains("[mcp].enabled must be a boolean"));
+    }
 
     #[test]
     fn resolve_effective_plugins_prefers_sibling_exe_dir_over_path_and_skips_missing() {

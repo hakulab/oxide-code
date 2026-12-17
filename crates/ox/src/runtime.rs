@@ -411,6 +411,8 @@ fn resolve_runtime_from_config(
         catalog_entry.map_or(Some(effort), |entry| entry.clamp_reasoning_effort(effort))
     });
     let wire_model = model_cfg.model.clone();
+    let plugins = crate::workspace::merge_inline_plugin_tables(&cfg.plugins, &cfg.mcp, &cfg.guard)
+        .with_context(|| format!("invalid inline plugin configuration in {}", path.display()))?;
 
     Ok(ResolvedRuntime {
         model: ModelRuntime {
@@ -428,7 +430,7 @@ fn resolve_runtime_from_config(
         extensions: WorkspaceExtensions {
             hooks: cfg.hooks,
             max_stop_blocks: cfg.max_stop_blocks,
-            plugins: cfg.plugins,
+            plugins,
             attachments: cfg.attachments,
             compaction: cfg.compaction,
             user_skills_dir,

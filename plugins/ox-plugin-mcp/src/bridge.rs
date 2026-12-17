@@ -36,6 +36,8 @@ struct InitializeParams {
 #[derive(Debug, Default, Deserialize)]
 struct InlineMcpConfig {
     defer_tools: Option<bool>,
+    timeout_ms: Option<u64>,
+    startup_timeout_ms: Option<u64>,
     #[serde(default, alias = "mcpServers")]
     servers: BTreeMap<String, McpServerConfig>,
 }
@@ -376,13 +378,14 @@ impl McpBridge {
         }
         let (server_config, deferred, old_client) = {
             let mut guard = bridge.lock().await;
-            let Some(server_config) = guard.config.servers.get(&params.name).cloned() else {
+            let Some(raw_server_config) = guard.config.servers.get(&params.name) else {
                 return RpcResponse::err(
                     id,
                     RpcError::invalid_params(format!("unknown MCP server `{}`", params.name)),
                 );
             };
-            let deferred = guard.config.should_defer_tools(&server_config);
+            let deferred = guard.config.should_defer_tools(raw_server_config);
+            let server_config = guard.config.resolve_server(raw_server_config);
             let old_client = guard.clients.remove(&params.name);
             guard.failed_servers.remove(&params.name);
             guard.tools_by_server.remove(&params.name);
@@ -483,7 +486,8 @@ impl McpBridge {
                 .iter()
                 .map(|(name, server_config)| {
                     let deferred = guard.config.should_defer_tools(server_config);
-                    (name.clone(), server_config.clone(), deferred)
+                    let resolved = guard.config.resolve_server(server_config);
+                    (name.clone(), resolved, deferred)
                 })
                 .collect();
             (old_clients, server_entries)
@@ -565,12 +569,18 @@ impl McpBridge {
         let Some(inline) = parsed.config else {
             return Ok(());
         };
-        if inline.defer_tools.is_none() && inline.servers.is_empty() {
+        if inline.defer_tools.is_none()
+            && inline.timeout_ms.is_none()
+            && inline.startup_timeout_ms.is_none()
+            && inline.servers.is_empty()
+        {
             return Ok(());
         }
 
         let candidate = McpConfig {
             defer_tools: inline.defer_tools.unwrap_or(self.config.defer_tools),
+            timeout_ms: inline.timeout_ms.or(self.config.timeout_ms),
+            startup_timeout_ms: inline.startup_timeout_ms.or(self.config.startup_timeout_ms),
             servers: inline.servers,
         };
         candidate
@@ -579,6 +589,12 @@ impl McpBridge {
 
         if let Some(defer_tools) = inline.defer_tools {
             self.config.defer_tools = defer_tools;
+        }
+        if let Some(timeout_ms) = inline.timeout_ms {
+            self.config.timeout_ms = Some(timeout_ms);
+        }
+        if let Some(startup_timeout_ms) = inline.startup_timeout_ms {
+            self.config.startup_timeout_ms = Some(startup_timeout_ms);
         }
         self.config.servers.extend(candidate.servers);
         Ok(())
