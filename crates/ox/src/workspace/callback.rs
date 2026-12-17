@@ -2931,44 +2931,6 @@ mod tests {
         }
     }
 
-    fn register_test_session(
-        callback: &WorkspaceHostCallback,
-        session_id: &str,
-        workdir: std::path::PathBuf,
-        mode: SessionMode,
-        wire: Arc<dyn Wire>,
-        model: &str,
-        permission_decision: PermissionDecision,
-    ) -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {
-        let tool_calls = Arc::new(AtomicUsize::new(0));
-        let perm_calls = Arc::new(AtomicUsize::new(0));
-        let mut tools = ToolRegistry::new();
-        tools.register(Arc::new(CountingTool {
-            name: "write_stub",
-            calls: Arc::clone(&tool_calls),
-        }));
-        let tools = Arc::new(tools);
-        let spawner = AgentSpawner::new(Arc::clone(&wire), Arc::clone(&tools), model);
-        callback.register_session(
-            session_id.to_owned(),
-            SessionContextUpdate {
-                workdir,
-                trusted: Some(true),
-                tools,
-                base_spawner: spawner,
-                session_mode: Arc::new(RwLock::new(mode)),
-                wire,
-                model: model.to_owned(),
-                model_resolver: None,
-            },
-            Arc::new(CountingCallbackHandler {
-                decision: permission_decision,
-                calls: Arc::clone(&perm_calls),
-            }),
-        );
-        (tool_calls, perm_calls)
-    }
-
     #[tokio::test]
     async fn registered_sessions_isolate_mode_workdir_model_and_permission_handler() {
         let dir_a = tempfile::tempdir().expect("dir_a");
@@ -3047,5 +3009,43 @@ mod tests {
 
         callback.unregister_session("session-a");
         callback.unregister_session("session-b");
+    }
+
+    fn register_test_session(
+        callback: &WorkspaceHostCallback,
+        session_id: &str,
+        workdir: std::path::PathBuf,
+        mode: SessionMode,
+        wire: Arc<dyn Wire>,
+        model: &str,
+        permission_decision: PermissionDecision,
+    ) -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let tool_calls = Arc::new(AtomicUsize::new(0));
+        let perm_calls = Arc::new(AtomicUsize::new(0));
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(CountingTool {
+            name: "write_stub",
+            calls: Arc::clone(&tool_calls),
+        }));
+        let tools = Arc::new(tools);
+        let spawner = AgentSpawner::new(Arc::clone(&wire), Arc::clone(&tools), model);
+        callback.register_session(
+            session_id.to_owned(),
+            SessionContextUpdate {
+                workdir,
+                trusted: Some(true),
+                tools,
+                base_spawner: spawner,
+                session_mode: Arc::new(RwLock::new(mode)),
+                wire,
+                model: model.to_owned(),
+                model_resolver: None,
+            },
+            Arc::new(CountingCallbackHandler {
+                decision: permission_decision,
+                calls: Arc::clone(&perm_calls),
+            }),
+        );
+        (tool_calls, perm_calls)
     }
 }
