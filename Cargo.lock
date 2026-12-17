@@ -1965,6 +1965,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "futures-util",
+ "indoc",
  "insta",
  "ox-core",
  "ox-jsonrpc",

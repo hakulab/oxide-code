@@ -184,6 +184,25 @@ impl WorkspaceHostCallback {
         state.model_resolver = update.model_resolver;
     }
 
+    pub(crate) fn set_model_for_session(
+        &self,
+        session_id: &str,
+        wire: Arc<dyn Wire>,
+        model: String,
+    ) {
+        if self.current_session_id().as_deref() != Some(session_id) {
+            return;
+        }
+        let mut state = self.write_state();
+        state.wire = wire;
+        state.model = model;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_model(&self) -> String {
+        self.read_state().model.clone()
+    }
+
     pub(crate) fn session_mode_handle(&self) -> Arc<RwLock<SessionMode>> {
         Arc::clone(&self.read_state().session_mode)
     }

@@ -174,20 +174,7 @@ impl ResolvedRuntime {
         )
     }
 
-    pub(crate) fn build_model_resolver_with_profiles(
-        &self,
-        parent_wire: Arc<dyn Wire>,
-        default_reasoning_effort: Option<ReasoningEffort>,
-        profiles: BTreeMap<String, AgentProfile>,
-    ) -> Arc<dyn ModelResolver> {
-        self.build_config_model_resolver_with_profiles(
-            parent_wire,
-            default_reasoning_effort,
-            profiles,
-        )
-    }
-
-    fn build_config_model_resolver_with_profiles(
+    pub(crate) fn build_config_model_resolver_with_profiles(
         &self,
         parent_wire: Arc<dyn Wire>,
         default_reasoning_effort: Option<ReasoningEffort>,

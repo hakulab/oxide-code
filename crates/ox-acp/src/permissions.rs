@@ -5,6 +5,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ox_core::agent::{PermissionHandler, PermissionRequest};
 use ox_core::hooks::PermissionDecision;
+use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
@@ -77,6 +78,7 @@ pub(crate) fn classify_tool_kind(name: &str, read_only: Option<bool>) -> &'stati
         "glob" | "grep" => "search",
         "edit" | "write" => "edit",
         "bash" | "bash_stop" => "execute",
+        EXIT_PLAN_MODE_TOOL_NAME => "switch_mode",
         _ if read_only == Some(true) => "read",
         _ => "other",
     }
@@ -113,6 +115,7 @@ mod tests {
             ("write", None, "edit"),
             ("bash", None, "execute"),
             ("bash_stop", None, "execute"),
+            ("exit_plan_mode", Some(true), "switch_mode"),
             ("custom_reader", Some(true), "read"),
             ("custom_writer", Some(false), "other"),
             ("custom_unknown", None, "other"),
