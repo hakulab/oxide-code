@@ -1,6 +1,39 @@
 ---
 import { Card, CardGrid } from '@astrojs/starlight/components';
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+
+const migrationCards = [
+  {
+    href: '/guides/migrating/from-claude-code/',
+    title: 'Claude Code',
+    desc: 'Settings, rules, skills, hooks, MCP & sessions',
+  },
+  {
+    href: '/guides/migrating/from-codex/',
+    title: 'Codex',
+    desc: 'AGENTS.md layers, profiles, prompts & rollout sessions',
+  },
+  {
+    href: '/guides/migrating/from-pi/',
+    title: 'Pi / OMP',
+    desc: 'Prompt templates, packages, skills & sessions',
+  },
+  {
+    href: '/guides/migrating/from-opencode/',
+    title: 'OpenCode',
+    desc: 'Configs, commands, agents, MCP & OMO setups',
+  },
+  {
+    href: '/guides/migrating/from-dsh/',
+    title: 'DeepSeek Harness (DSH)',
+    desc: 'Provider relays, skills, hooks, MCP & sessions',
+  },
+  {
+    href: '/guides/migrating/',
+    title: 'Full Comparison',
+    desc: 'Side-by-side matrix & migration overview',
+  },
+] as const;
 ---
 
 <StarlightPage
@@ -122,71 +155,22 @@ import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
       <h2 id="migration-heading">Switching from another harness?</h2>
       <p>
         Compare architectures and migrate your configs, skills, hooks, MCP servers, and sessions
-        with built-in migration skills.
+        with agent-driven migration skills.
       </p>
     </div>
 
     <ul class="migration-grid">
-      <li>
-        <a class="migration-card" href="/guides/migrating/from-claude-code/">
-          <span class="migration-card-title">Claude Code</span>
-          <span class="migration-card-desc">
-            Settings, rules, skills, hooks, MCP &amp; sessions
-          </span>
-          <span class="migration-card-arrow" aria-hidden="true">
-            →
-          </span>
-        </a>
-      </li>
-      <li>
-        <a class="migration-card" href="/guides/migrating/from-codex/">
-          <span class="migration-card-title">Codex</span>
-          <span class="migration-card-desc">
-            AGENTS.md layers, profiles, prompts &amp; rollout sessions
-          </span>
-          <span class="migration-card-arrow" aria-hidden="true">
-            →
-          </span>
-        </a>
-      </li>
-      <li>
-        <a class="migration-card" href="/guides/migrating/from-pi/">
-          <span class="migration-card-title">Pi / OMP</span>
-          <span class="migration-card-desc">Prompt templates, packages, skills &amp; sessions</span>
-          <span class="migration-card-arrow" aria-hidden="true">
-            →
-          </span>
-        </a>
-      </li>
-      <li>
-        <a class="migration-card" href="/guides/migrating/from-opencode/">
-          <span class="migration-card-title">OpenCode</span>
-          <span class="migration-card-desc">Configs, commands, agents, MCP &amp; OMO setups</span>
-          <span class="migration-card-arrow" aria-hidden="true">
-            →
-          </span>
-        </a>
-      </li>
-      <li>
-        <a class="migration-card" href="/guides/migrating/from-dsh/">
-          <span class="migration-card-title">DeepSeek Harness (DSH)</span>
-          <span class="migration-card-desc">
-            Provider relays, skills, hooks, MCP &amp; sessions
-          </span>
-          <span class="migration-card-arrow" aria-hidden="true">
-            →
-          </span>
-        </a>
-      </li>
-      <li>
-        <a class="migration-card" href="/guides/migrating/">
-          <span class="migration-card-title">Full Comparison</span>
-          <span class="migration-card-desc">Side-by-side matrix &amp; migration overview</span>
-          <span class="migration-card-arrow" aria-hidden="true">
-            →
-          </span>
-        </a>
-      </li>
+      {migrationCards.map((card) => (
+        <li>
+          <a class="migration-card" href={card.href}>
+            <span class="migration-card-title">{card.title}</span>
+            <span class="migration-card-desc">{card.desc}</span>
+            <span class="migration-card-arrow" aria-hidden="true">
+              →
+            </span>
+          </a>
+        </li>
+      ))}
     </ul>
   </section>
 </StarlightPage>

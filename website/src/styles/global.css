@@ -13,7 +13,7 @@
   --sl-content-width: 50rem;
 }
 
-@media (min-width: 72rem) {
+@media screen and (min-width: 72rem) {
   .right-sidebar-container {
     width: max(
       var(--ox-toc-width),
@@ -101,10 +101,13 @@
   overflow-wrap: break-word;
 }
 
-.sl-markdown-content
-  tr:has(> :nth-child(3)):not(:has(> :nth-child(5)))
-  :is(td:last-child:not([align='right']), td:nth-child(3):has(~ td[align='right'])) {
-  min-width: 11rem;
+.sl-markdown-content .table-scroll th,
+.sl-markdown-content .table-scroll td[data-col='compact'] {
+  white-space: nowrap;
+}
+
+.sl-markdown-content .table-scroll td[data-col='prose'] {
+  min-width: 10rem;
 }
 
 .card code {
