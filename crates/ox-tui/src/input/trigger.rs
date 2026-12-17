@@ -10,7 +10,7 @@ use crate::input::command::CommandRegistry;
 use crate::input::is_subsequence;
 use crate::style::config::TuiTriggerConfig;
 
-const MAX_FILE_WALK_ENTRIES: usize = 500;
+const MAX_FILE_WALK_ENTRIES: usize = 5_000;
 const SKIPPED_DIRS: &[&str] = &[".git", "target", "node_modules"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -179,10 +179,10 @@ pub trait Wire: Send + Sync {
 }
 
 /// Default maximum number of retry attempts for transient failures.
-pub const DEFAULT_MAX_RETRIES: u32 = 2;
+pub const DEFAULT_MAX_RETRIES: u32 = 4;
 
 /// Default base backoff delay in milliseconds between retry attempts.
-pub const DEFAULT_RETRY_BASE_DELAY_MS: u64 = 250;
+pub const DEFAULT_RETRY_BASE_DELAY_MS: u64 = 1_000;
 
 /// Maximum byte length of a single SSE line before failing with [`ClientError::StreamParse`].
 const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;

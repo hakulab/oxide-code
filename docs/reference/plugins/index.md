@@ -38,15 +38,15 @@ At runtime, `ox` looks for each official plugin binary beside the `ox` executabl
 
 Config-gated plugins check trusted `<workdir>/.ox/` and `$XDG_CONFIG_HOME/ox/` for their config files, and also activate when inline `config` or `enabled = true` is set:
 
-| Name         | Binary                 | Host      | Auto-enable policy                                                                        |
-| ------------ | ---------------------- | --------- | ----------------------------------------------------------------------------------------- |
-| `compaction` | `ox-plugin-compaction` | `ox-core` | Always enabled when installed                                                             |
-| `memory`     | `ox-plugin-memory`     | `ox-core` | Always enabled when installed                                                             |
-| `stats`      | `ox-plugin-stats`      | `ox-core` | Always enabled when installed                                                             |
-| `tools`      | `ox-plugin-tools`      | `ox-core` | Always enabled when installed (defaults `timeout_ms = 0` so `bash` honors `timeout_secs`) |
-| `guard`      | `ox-plugin-guard`      | `ox-core` | Enabled (with `timeout_ms = 0`) when `guard.toml` is discovered or configured inline      |
-| `mcp`        | `ox-plugin-mcp`        | `ox-core` | Enabled when `mcp.toml` / `mcp.json` is discovered or configured inline                   |
-| `statusline` | `ox-plugin-statusline` | `ox-tui`  | Launched directly by `ox-tui` unless `[statusline].enabled = false` or `command` is set   |
+| Name         | Binary                 | Host      | Auto-enable policy                                                                              |
+| ------------ | ---------------------- | --------- | ----------------------------------------------------------------------------------------------- |
+| `compaction` | `ox-plugin-compaction` | `ox-core` | Always enabled when installed (with `timeout_ms = 0`)                                           |
+| `memory`     | `ox-plugin-memory`     | `ox-core` | Always enabled when installed                                                                   |
+| `stats`      | `ox-plugin-stats`      | `ox-core` | Always enabled when installed                                                                   |
+| `tools`      | `ox-plugin-tools`      | `ox-core` | Always enabled when installed (defaults `timeout_ms = 0` so `bash` honors `timeout_secs`)       |
+| `guard`      | `ox-plugin-guard`      | `ox-core` | Enabled (with `timeout_ms = 0`) when `guard.toml` is discovered or configured inline            |
+| `mcp`        | `ox-plugin-mcp`        | `ox-core` | Enabled (with `timeout_ms = 0`) when `mcp.toml` / `mcp.json` is discovered or configured inline |
+| `statusline` | `ox-plugin-statusline` | `ox-tui`  | Launched directly by `ox-tui` unless `[statusline].enabled = false` or `command` is set         |
 
 Missing official plugin binaries are skipped silently. Non-official binaries are never auto-discovered.
 

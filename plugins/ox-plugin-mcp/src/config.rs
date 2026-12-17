@@ -12,8 +12,8 @@ use crate::protocol::{COMMAND_NAME_SEPARATOR, TOOL_NAME_SEPARATOR};
 
 /// Default per-request timeout for MCP server calls (30 seconds).
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
-/// Default per-server startup timeout for connecting and discovering tools and prompts (10 seconds).
-const DEFAULT_STARTUP_TIMEOUT_MS: u64 = 10_000;
+/// Default per-server startup timeout for connecting and discovering tools and prompts (30 seconds).
+const DEFAULT_STARTUP_TIMEOUT_MS: u64 = 30_000;
 
 const fn default_defer_tools() -> bool {
     true

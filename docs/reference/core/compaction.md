@@ -42,8 +42,10 @@ flowchart LR
 Controlled by `[compaction]` in `config.toml` (see [Configuration] for fields and defaults). After a turn finishes, `ox` checks latest-turn context usage against the effective threshold:
 
 ```text
-min(window * auto_compact_pct / 100, window - reserve_tokens)
+min(window * auto_compact_pct / 100, window - reserve_tokens, threshold_tokens)
 ```
+
+Setting `threshold_tokens = 0` disables the absolute token ceiling so only the percentage and reserve limits apply.
 
 When `[compaction].enabled = false`, automatic compaction is disabled while manual `/compact` remains available.
 

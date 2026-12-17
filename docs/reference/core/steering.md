@@ -28,7 +28,7 @@ Frontends create a channel with `steering_channel() -> (SteeringSender, Steering
 
 Each entry carries a `SteeringMessage` (optional prompt text and `ContentBlock::Attachment` blocks) and a `SteeringMode` (`Queue` or `Interrupt`). Messages with neither non-whitespace text nor attachments are ignored.
 
-- `SteeringMode::Queue`: drains at the next tool-loop boundary (after appending tool results, without interrupting in-flight tools) or pre-completion check (no tool calls and `turns < config.max_turns`). In the TUI, `Enter` while busy queues a steering message with staged attachments.
+- `SteeringMode::Queue`: drains at the next tool-loop boundary (after appending tool results, without interrupting in-flight tools) or pre-completion check (no tool calls and turns remaining under `config.max_turns`, when set). In the TUI, `Enter` while busy queues a steering message with staged attachments.
 - `SteeringMode::Interrupt`: cancels the active stream or tool batch immediately and injects the steering message before the next turn. In the TUI, `Ctrl+Enter` (`steer-interrupt`) interrupts the active turn.
 
 ## Inspection and Atomic Recall

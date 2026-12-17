@@ -386,6 +386,36 @@ async fn tool_error_is_returned_to_model_without_crashing() {
 }
 
 #[tokio::test]
+async fn unlimited_max_turns_continues_past_32_turns() {
+    let dir = tempdir().expect("create tempdir");
+    let mut turns: Vec<_> = (1..=35)
+        .map(|idx| tool_call_turn(format!("call_{idx}"), "nonexistent", json!({})))
+        .collect();
+    turns.push(text_turn("done"));
+    let wire = Arc::new(ScriptedWire::from_turns(turns));
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .build();
+    assert_eq!(agent.config().max_turns, None);
+
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("loop")], RunOptions::default())
+        .collect()
+        .await;
+
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 36,
+            ..
+        })
+    ));
+    assert_eq!(wire.recorded_requests().len(), 36);
+}
+
+#[tokio::test]
 async fn stops_when_max_turns_reached() {
     let dir = tempdir().expect("create tempdir");
     let wire = Arc::new(ScriptedWire::from_turns([

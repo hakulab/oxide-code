@@ -501,7 +501,7 @@ fn serializes_tool_result_and_thinking_replay_request() {
       "cache_control": {
         "type": "ephemeral"
       },
-      "max_tokens": 8192,
+      "max_tokens": 16384,
       "messages": [
         {
           "content": [

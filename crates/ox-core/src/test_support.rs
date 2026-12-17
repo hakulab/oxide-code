@@ -210,7 +210,7 @@ impl AgentTestBuilder {
     /// Overrides the maximum number of turns per run.
     #[must_use]
     pub fn max_turns(mut self, max_turns: usize) -> Self {
-        self.config.max_turns = max_turns;
+        self.config.max_turns = Some(max_turns);
         self
     }
 

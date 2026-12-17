@@ -26,7 +26,7 @@ sidebar:
 | `allowed_tools`    | `Option<Vec<String>>`     | All registered tools          | Optional allowlist of tool names exposed to the child agent                            |
 | `read_only`        | `bool`                    | `false`                       | Keep only tools declaring `read_only: true` before applying allowlists                 |
 | `fire_hooks`       | `bool`                    | `true`                        | Whether lifecycle and subagent hooks fire for this run                                 |
-| `max_turns`        | `Option<usize>`           | Spawner default (`32`)        | Maximum model turns before the child loop stops                                        |
+| `max_turns`        | `Option<usize>`           | Spawner default (unlimited)   | Maximum model turns before the child loop stops                                        |
 | `max_stop_blocks`  | `Option<usize>`           | Spawner default (`3`)         | Maximum `Stop` hook blocks before completion proceeds                                  |
 | `max_depth`        | `Option<usize>`           | Spawner default (`3`)         | Maximum nesting depth for recursive delegation                                         |
 | `trusted`          | `Option<bool>`            | Inherited from spawner        | Optional workspace trust state propagated to the child `ToolContext`                   |

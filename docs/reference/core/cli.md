@@ -32,7 +32,7 @@ Agent-loop commands (`acp`, `chat`, and `run`) accept these flags:
 | Flag                  | Description                                                                                           |
 | --------------------- | ----------------------------------------------------------------------------------------------------- |
 | `-C`, `--cwd <path>`  | Working directory for tools and workspace resources (defaults to current)                             |
-| `--max-turns <count>` | Maximum number of model turns per prompt (`≥ 1`, defaults to profile `max_turns` or `32`)             |
+| `--max-turns <count>` | Maximum number of model turns per prompt (`≥ 1`, defaults to profile `max_turns` or unlimited)        |
 | `--trust`             | Trust the working directory for this invocation to load project-local resources (see [Project Trust]) |
 
 ### Session Flags

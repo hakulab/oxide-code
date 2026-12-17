@@ -15,7 +15,7 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio_util::sync::CancellationToken;
 
 /// Grace period between `SIGTERM` and `SIGKILL` when terminating a process group.
-pub const TERM_GRACE_PERIOD: Duration = Duration::from_millis(200);
+pub const TERM_GRACE_PERIOD: Duration = Duration::from_millis(500);
 
 /// Returns whether a process with raw Unix identifier `pid` currently exists.
 ///
@@ -52,16 +52,20 @@ pub async fn wait_for_pid_file(path: &std::path::Path) -> u32 {
 }
 
 /// Polls until process `pid` no longer exists, panicking with `context` if it stays alive beyond
-/// 400 ms.
+/// `TERM_GRACE_PERIOD + 500 ms`.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn assert_process_exits(pid: u32, context: &str) {
-    for _ in 0..40 {
+    let deadline = tokio::time::Instant::now() + TERM_GRACE_PERIOD + Duration::from_millis(500);
+    loop {
         if !is_pid_alive(pid) {
             return;
         }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{context}: process {pid} still alive"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("{context}: process {pid} still alive");
 }
 
 /// Outcome of awaiting a [`ProcessGroupChild`] with optional timeout and cancellation.

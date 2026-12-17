@@ -57,9 +57,6 @@ pub const PLAN_MODE_GUIDANCE: &str = indoc! {"
     summary to request user confirmation before leaving Plan mode."
 };
 
-/// Default maximum number of model turns before an [`Agent`] stops.
-pub const DEFAULT_MAX_TURNS: usize = 32;
-
 /// Default maximum number of [`HookEvent::Stop`] blocks allowed in a single run.
 ///
 /// [`HookEvent::Stop`]: crate::hooks::HookEvent::Stop
@@ -90,8 +87,8 @@ pub struct AgentConfig {
     pub system_breakdown: Option<PromptTokenBreakdown>,
     /// Skill names pinned at session start from the attached [`SkillRegistry`].
     pub pinned_skills: Vec<String>,
-    /// Maximum number of model turns before stopping.
-    pub max_turns: usize,
+    /// Optional maximum number of model turns before stopping (`None` means unlimited).
+    pub max_turns: Option<usize>,
     /// Maximum number of [`HookEvent::Stop`](crate::hooks::HookEvent::Stop) hook blocks allowed
     /// before the agent stops anyway. Set to `0` to disable blocking `Stop` hooks.
     pub max_stop_blocks: usize,
@@ -102,7 +99,7 @@ pub struct AgentConfig {
 }
 
 impl AgentConfig {
-    /// Creates an [`AgentConfig`] for `model` with [`DEFAULT_MAX_TURNS`] and
+    /// Creates an [`AgentConfig`] for `model` with unlimited turns (`max_turns: None`) and
     /// [`DEFAULT_MAX_STOP_BLOCKS`].
     pub fn new(model: impl Into<String>) -> Self {
         Self {
@@ -115,7 +112,7 @@ impl AgentConfig {
             system: None,
             system_breakdown: None,
             pinned_skills: Vec::new(),
-            max_turns: DEFAULT_MAX_TURNS,
+            max_turns: None,
             max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
             compaction: CompactionConfig::default(),
             session_mode: SessionMode::default(),
@@ -713,6 +710,10 @@ struct LoopState {
 }
 
 impl LoopState {
+    fn has_remaining_turns(&self) -> bool {
+        self.config.max_turns.is_none_or(|limit| self.turns < limit)
+    }
+
     async fn run(mut self) {
         if is_cancelled(self.external_cancel.as_ref()) {
             return;
@@ -731,7 +732,7 @@ impl LoopState {
         }
         self.session_start_context = start.session_start_context;
 
-        while self.turns < self.config.max_turns {
+        while self.has_remaining_turns() {
             match self.step_turn().await {
                 StepOutcome::Continue => {}
                 StepOutcome::Finished => return,
@@ -908,7 +909,7 @@ impl LoopState {
     }
 
     async fn finish_no_tools(&mut self, stop_reason: StopReason) -> StepOutcome {
-        if self.turns < self.config.max_turns {
+        if self.has_remaining_turns() {
             match inject_steering(
                 &self.ctx,
                 &mut self.steering,
@@ -924,9 +925,7 @@ impl LoopState {
         if let HookOutcome::Block { reason } =
             run_stop_hook(&self.ctx, &self.messages, self.stop_block_count).await
         {
-            if self.stop_block_count < self.config.max_stop_blocks
-                && self.turns < self.config.max_turns
-            {
+            if self.stop_block_count < self.config.max_stop_blocks && self.has_remaining_turns() {
                 self.stop_block_count += 1;
                 self.messages
                     .push(Message::user(format!("Stop blocked by hook: {reason}")));
@@ -980,7 +979,7 @@ impl LoopState {
             content: tool_results,
         });
 
-        if self.turns < self.config.max_turns
+        if self.has_remaining_turns()
             && inject_steering(
                 &self.ctx,
                 &mut self.steering,

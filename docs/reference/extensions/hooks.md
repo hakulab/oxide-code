@@ -137,7 +137,7 @@ Optional and event-specific fields are omitted when absent:
 - **Exit `2` (block)**: Short-circuits the hook chain and blocks the operation on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, and `Stop`:
 
   - Trimmed stderr (falling back to stdout) is returned as the block reason.
-  - On `Stop`, when `stop_block_count < max_stop_blocks` (see [Configuration]) and `turns < max_turns`, `ox` injects `"Stop blocked by hook: <reason>"` as a user message and continues the agent loop without firing `SessionEnd`.
+  - On `Stop`, when `stop_block_count < max_stop_blocks` (see [Configuration]) and turns remain under `max_turns` (when set), `ox` injects `"Stop blocked by hook: <reason>"` as a user message and continues the agent loop without firing `SessionEnd`.
 
 - **Any other exit code, spawn failure, or timeout**: Controlled by `on_error`. With `"allow"` (default), the hook fails open and execution continues. With `"block"` on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, or `Stop`, the error is converted into a block so guard hooks fail closed.
 

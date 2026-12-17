@@ -17,10 +17,10 @@ use crate::render::DEFAULT_AUTO_CLASSIFIER_PROMPT;
 pub const DEFAULT_AGENT_MAX_TURNS: usize = 5;
 
 /// Default maximum output token budget for the `[auto_classifier]` preset.
-pub const DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS: u32 = 256;
+pub const DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS: u32 = 1_024;
 
 /// Default timeout in milliseconds for the `[auto_classifier]` preset.
-pub const DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS: u64 = 10_000;
+pub const DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS: u64 = 15_000;
 
 /// Default built-in `allow_paths` for `[file_edits]`.
 pub const DEFAULT_FILE_EDITS_ALLOW_PATHS: &[&str] = &["$WORKSPACE"];

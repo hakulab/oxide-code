@@ -136,7 +136,7 @@ enabled = true
 profile = "fast"
 ```
 
-When `enabled = true`, `ox-plugin-guard` expands `[auto_classifier]` during `initialize` into a curated `PermissionRequest` rule appended after explicit `[[rules]]` entries, with defaults `session_modes = ["auto"]`, `mutating_only = true`, `on_error = "ask"`, `reasoning_effort = "low"`, `max_tokens = 256`, and `timeout_ms = 10000`. Optional overrides accepted in `[auto_classifier]`: `profile` (or `model`), `reasoning_effort`, `max_tokens`, `timeout_ms`, `on_error`, `system`, and `prompt`.
+When `enabled = true`, `ox-plugin-guard` expands `[auto_classifier]` during `initialize` into a curated `PermissionRequest` rule appended after explicit `[[rules]]` entries, with defaults `session_modes = ["auto"]`, `mutating_only = true`, `on_error = "ask"`, `reasoning_effort = "low"`, `max_tokens = 1024`, and `timeout_ms = 15000`. Optional overrides accepted in `[auto_classifier]`: `profile` (or `model`), `reasoning_effort`, `max_tokens`, `timeout_ms`, `on_error`, `system`, and `prompt`.
 
 Pair `profile = "fast"` with a fast model profile in `config.toml` (or specify `model = "<fast-model-id>"` directly):
 

@@ -875,7 +875,7 @@ async fn steering_interrupt_during_auto_compaction_injects_without_burning_turn_
     ]));
 
     let mut cfg = AgentConfig::new(TEST_MODEL);
-    cfg.max_turns = 2;
+    cfg.max_turns = Some(2);
     cfg.context_window = Some(10_000);
     cfg.compaction.enabled = true;
     cfg.compaction.auto_compact_pct = 80;
