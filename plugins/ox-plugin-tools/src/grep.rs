@@ -724,39 +724,98 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn grep_byte_budget_truncation_drops_incomplete_context_hunk() {
+    async fn grep_files_only_truncates_at_limit() {
         let dir = tempdir().expect("tempdir");
-        let pad = "p".repeat(300);
-        let mut content = String::new();
-        for idx in 0..80 {
-            _ = writeln!(content, "pre-a-{idx} {pad}");
-            _ = writeln!(content, "pre-b-{idx} {pad}");
-            _ = writeln!(content, "match-{idx} {pad}");
-            _ = writeln!(content, "post-a-{idx} {pad}");
-            _ = writeln!(content, "post-b-{idx} {pad}");
-            _ = writeln!(content, "gap-{idx}");
-        }
-        fs::write(dir.path().join("big.txt"), content).expect("write big.txt");
+        fs::write(dir.path().join("a.txt"), "match alpha\n").expect("write a.txt");
+        fs::write(dir.path().join("b.txt"), "match beta\n").expect("write b.txt");
+        fs::write(dir.path().join("c.txt"), "match gamma\n").expect("write c.txt");
 
         let ctx = ToolContext::new(dir.path());
         let out = execute(
             &ctx,
-            json!({ "pattern": "match-", "path": "big.txt", "context": 2, "limit": 500 }),
+            json!({ "pattern": "match", "files_only": true, "limit": 2 }),
         )
         .await
-        .expect("byte-budget grep");
+        .expect("files_only with limit");
 
         let (body, footer) = out
             .content
             .rsplit_once("\n[Output truncated at ")
-            .expect("truncation footer");
-        assert!(footer.contains("matches."));
-        let last_line = body.lines().last().expect("non-empty body");
-        assert_ne!(last_line, "--", "must not leave dangling separator");
-        assert!(
-            !last_line.contains("pre-a-") && !last_line.contains("pre-b-"),
-            "must not leave orphaned before-context line: {last_line}"
-        );
+            .expect("files_only truncation footer");
+        assert_eq!(body.lines().collect::<Vec<_>>(), vec!["a.txt", "b.txt"]);
+        assert!(footer.starts_with("2 files."));
+    }
+
+    #[tokio::test]
+    async fn grep_byte_budget_truncation_drops_incomplete_context_hunk() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+        let body_budget = MAX_OUTPUT_BYTES.saturating_sub(TRUNCATION_FOOTER_RESERVE);
+
+        let cases = [
+            ("overflows on hunk separator", 2usize),
+            ("overflows on before-context line", 12usize),
+            ("overflows on match line after before-context", 130usize),
+        ];
+
+        for (label, remaining) in cases {
+            let mut content = String::new();
+            let mut rendered_len = 0usize;
+            let mut line_no = 0usize;
+            let chunk = "p".repeat(300);
+
+            loop {
+                let next_no = line_no + 1;
+                let line = format!("match-{next_no} {chunk}");
+                let rendered = format!("ctx.txt:{next_no}:{line}");
+                let add = rendered.len() + usize::from(rendered_len > 0);
+                if rendered_len + add + remaining + 120 > body_budget {
+                    break;
+                }
+                line_no = next_no;
+                _ = writeln!(content, "{line}");
+                rendered_len += add;
+            }
+
+            let pad_no = line_no + 1;
+            let after1 = format!("ctx.txt-{}-after-1", pad_no + 1);
+            let after2 = format!("ctx.txt-{}-after-2", pad_no + 2);
+            let target_len = body_budget - remaining;
+            let prefix = format!("ctx.txt:{pad_no}:match-pad ");
+            let fixed_tail = 1 + prefix.len() + 1 + after1.len() + 1 + after2.len();
+            let pad_needed = target_len - rendered_len - fixed_tail;
+            _ = writeln!(content, "match-pad {}", "q".repeat(pad_needed));
+            _ = writeln!(content, "after-1");
+            _ = writeln!(content, "after-2");
+            _ = writeln!(content, "gap");
+            _ = writeln!(content, "pre-a {}", "r".repeat(40));
+            _ = writeln!(content, "pre-b {}", "r".repeat(40));
+            _ = writeln!(content, "match-final {}", "s".repeat(40));
+
+            let file_path = dir.path().join("ctx.txt");
+            fs::write(&file_path, &content).expect("write ctx.txt");
+
+            let out = execute(
+                &ctx,
+                json!({ "pattern": "match-", "path": "ctx.txt", "context": 2, "limit": 500 }),
+            )
+            .await
+            .expect("byte-budget grep");
+
+            let (body, footer) = out
+                .content
+                .rsplit_once("\n[Output truncated at ")
+                .unwrap_or_else(|| panic!("case `{label}`: expected truncation footer"));
+            assert!(footer.contains("matches."), "case `{label}`: {footer}");
+            let last_line = body
+                .lines()
+                .last()
+                .unwrap_or_else(|| panic!("case `{label}`: non-empty body"));
+            assert_eq!(
+                last_line, after2,
+                "case `{label}`: rollback must drop incomplete hunk back to previous after-context"
+            );
+        }
     }
 
     #[tokio::test]
@@ -773,6 +832,33 @@ mod tests {
         assert!(out.content.starts_with("long.txt:1:..."));
         assert!(out.content.contains("needle"), "content={}", out.content);
         assert!(out.content.len() < long.len());
+
+        let before_utf8 = "漢".repeat(200);
+        let match_utf8 = format!("needle {}", "漢".repeat(200));
+        let after_utf8 = "é".repeat(300);
+        fs::write(
+            dir.path().join("utf8.txt"),
+            format!("{before_utf8}\n{match_utf8}\n{after_utf8}\n"),
+        )
+        .expect("write utf8.txt");
+
+        let utf8_out = execute(
+            &ctx,
+            json!({ "pattern": "needle", "path": "utf8.txt", "context": 1 }),
+        )
+        .await
+        .expect("grep utf8 context");
+        let lines: Vec<&str> = utf8_out.content.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("utf8.txt-1-漢"));
+        assert!(lines[0].ends_with("..."));
+        assert!(lines[0].len() <= "utf8.txt-1-".len() + MAX_LINE_BYTES + "...".len());
+        assert!(lines[1].starts_with("utf8.txt:2:needle 漢"));
+        assert!(lines[1].ends_with("..."));
+        assert!(lines[1].len() <= "utf8.txt:2:".len() + MAX_LINE_BYTES + "...".len());
+        assert!(lines[2].starts_with("utf8.txt-3-é"));
+        assert!(lines[2].ends_with("..."));
+        assert!(lines[2].len() <= "utf8.txt-3-".len() + MAX_LINE_BYTES + "...".len());
     }
 
     #[tokio::test]

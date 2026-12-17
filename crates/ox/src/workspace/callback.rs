@@ -1040,7 +1040,7 @@ mod tests {
     use ox_core::agent::{SteeringMode, steering_channel};
     use ox_core::catalog::ModelCatalog;
     use ox_core::client::{ClientError, ReasoningEffort, ResponseEvent, StopReason, Wire};
-    use ox_core::config::AgentProfile;
+    use ox_core::config::{AgentProfile, ModelConfig};
     use ox_core::hooks::{
         HookConfig, HookErrorPolicy, HookEvent, HookInput, HookRunner, PermissionDecision,
     };
@@ -1060,7 +1060,7 @@ mod tests {
     };
     use ox_core::subagent::{
         AgentSpawner, ConfigModelResolver, INVOKE_SUBAGENT_TOOL_NAME, ModelResolver,
-        ResolvedModelTarget, TeamEvent, TeamHandle, TeammateState,
+        ResolvedModelTarget, SpawnError, TeamEvent, TeamHandle, TeammateState,
     };
     use ox_core::test_support::{
         ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, error_turn,
@@ -1886,6 +1886,103 @@ mod tests {
             Some(ReasoningEffort::High)
         );
         assert_eq!(resolved_requests[1].max_output_tokens, None);
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_complete_maps_resolver_errors_to_rpc_codes() {
+        struct InternalErrorResolver;
+
+        impl ModelResolver for InternalErrorResolver {
+            fn resolve(
+                &self,
+                _profile: Option<&str>,
+                _model: Option<&str>,
+                _reasoning_effort: Option<ReasoningEffort>,
+            ) -> Result<ResolvedModelTarget, SpawnError> {
+                Err(SpawnError::WireError("tls init failed".to_owned()))
+            }
+        }
+
+        let dir = TempDir::new().expect("create temp dir");
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let broken_model = ModelConfig {
+            provider: "missing-provider".to_owned(),
+            model: TEST_MODEL.to_owned(),
+            extends: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+        };
+        let resolver = Arc::new(ConfigModelResolver::new(
+            Arc::clone(&wire),
+            None,
+            ResolvedModelTarget {
+                wire: Arc::clone(&wire),
+                model: TEST_MODEL.to_owned(),
+                provider: None,
+                pricing: None,
+                display_name: None,
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: None,
+            },
+            BTreeMap::new(),
+            BTreeMap::from([("broken-alias".to_owned(), broken_model)]),
+            BTreeMap::new(),
+            ModelCatalog::default(),
+        ));
+        let callback = WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&wire),
+            TEST_MODEL.to_owned(),
+            Some(resolver),
+            None,
+        );
+
+        let invalid_cases = [
+            (
+                "unknown profile",
+                json!({ "prompt": "hi", "profile": "missing-profile" }),
+                "missing-profile",
+            ),
+            (
+                "unknown provider",
+                json!({ "prompt": "hi", "model": "broken-alias" }),
+                "missing-provider",
+            ),
+        ];
+
+        for (label, params, expected_substr) in invalid_cases {
+            let err = callback
+                .handle_request(HOST_METHOD_COMPLETE, params)
+                .await
+                .expect_err("resolver param error should fail");
+            assert_eq!(err.code, RPC_INVALID_PARAMS, "case `{label}`");
+            assert!(
+                err.message.contains(expected_substr),
+                "case `{label}`: expected {:?} in {:?}",
+                expected_substr,
+                err.message
+            );
+        }
+
+        let internal_callback = WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            wire,
+            TEST_MODEL.to_owned(),
+            Some(Arc::new(InternalErrorResolver)),
+            None,
+        );
+        let internal_err = internal_callback
+            .handle_request(
+                HOST_METHOD_COMPLETE,
+                json!({ "prompt": "hi", "profile": "any" }),
+            )
+            .await
+            .expect_err("non-param resolver error should fail");
+        assert_eq!(internal_err.code, INTERNAL_ERROR);
+        assert!(internal_err.message.contains("tls init failed"));
     }
 
     #[tokio::test]

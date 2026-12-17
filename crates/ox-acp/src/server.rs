@@ -1391,11 +1391,13 @@ mod tests {
     use std::sync::Arc;
 
     use anyhow::anyhow;
-    use ox_jsonrpc::LineReader;
+    use ox_core::hooks::PermissionDecision;
+    use ox_core::permissions::PermissionDecisionScope;
+    use ox_jsonrpc::{LineReader, Response as RpcResponse, RpcError};
     use serde_json::{Value, json};
     use tokio::sync::mpsc;
 
-    use super::{DispatchOutcome, Server};
+    use super::{DispatchOutcome, Server, parse_permission_decision};
     use crate::session_worker::{ClientSessionCapabilities, PendingPermissionRegistry};
     use crate::writer::OutboundWriter;
     use crate::{AcpSession, AcpSessionRequest};
@@ -1466,6 +1468,39 @@ mod tests {
                 lines[0]["error"]["code"],
                 json!(expected_code),
                 "line {line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_permission_decision_fails_closed_on_error_malformed_and_cancelled() {
+        let cases = [
+            (
+                "json-rpc error",
+                RpcResponse::err(json!("perm-1"), RpcError::internal_error("client failed")),
+            ),
+            (
+                "missing outcome object",
+                RpcResponse::ok(json!("perm-2"), json!({})),
+            ),
+            (
+                "non-object outcome",
+                RpcResponse::ok(json!("perm-3"), json!({ "outcome": "selected" })),
+            ),
+            (
+                "cancelled outcome",
+                RpcResponse::ok(
+                    json!("perm-4"),
+                    json!({ "outcome": { "outcome": "cancelled" } }),
+                ),
+            ),
+        ];
+
+        for (label, response) in cases {
+            assert_eq!(
+                parse_permission_decision(&response),
+                (PermissionDecision::Deny, PermissionDecisionScope::Once),
+                "case `{label}`"
             );
         }
     }

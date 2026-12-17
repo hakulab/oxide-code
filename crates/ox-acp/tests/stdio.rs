@@ -3988,6 +3988,13 @@ async fn session_steering_advertises_capability_and_validates_errors() -> Result
     let idle_err = harness.read().await?;
     assert_eq!(idle_err["id"], 3);
     assert_eq!(idle_err["error"]["code"], INVALID_REQUEST);
+    let idle_msg = idle_err["error"]["message"]
+        .as_str()
+        .expect("idle steering error message");
+    assert!(
+        idle_msg.contains(&session_id),
+        "expected session id `{session_id}` in `{idle_msg}`"
+    );
 
     harness
         .send_rpc(
@@ -4223,6 +4230,110 @@ async fn immediate_slash_commands_execute_mid_turn_without_waiting_on_prompt_que
 
     harness.send_rpc(9, "shutdown", None).await?;
     assert_eq!(harness.read().await?["id"], 9);
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn immediate_slash_commands_report_status_and_validation_errors() -> Result<()> {
+    let dir = TempDir::new()?;
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let resolver = make_test_model_resolver(Arc::clone(&wire));
+    let cwd = dir.path().to_path_buf();
+
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| cwd.clone()))
+            .wire(Arc::clone(&wire))
+            .build();
+        Ok(AcpSession::new(agent)
+            .with_model_resolver(Arc::clone(&resolver))
+            .with_active_model_key("primary"))
+    });
+
+    let session_id = harness.new_session(1).await?;
+
+    let cases = [
+        (
+            2,
+            "mode status",
+            "/mode",
+            &[][..],
+            "Current mode: `manual` (available: `manual`, `plan`, `yolo`)",
+        ),
+        (
+            3,
+            "model status",
+            "/model",
+            &[][..],
+            "Current model: `primary` (available: `plain`, `primary`)",
+        ),
+        (
+            4,
+            "effort status",
+            "/effort",
+            &[][..],
+            "Current reasoning effort: `default` (available: `default`, `low`, `medium`, `high`)",
+        ),
+        (
+            5,
+            "switch to plain model",
+            "/model plain",
+            &["config_option_update"][..],
+            "Active model set to `plain`.",
+        ),
+        (
+            6,
+            "effort unsupported status",
+            "/effort",
+            &[][..],
+            "Reasoning effort is not supported for `test-model-alt`.",
+        ),
+    ];
+
+    for (id, label, command, expected_updates, expected) in cases {
+        let reply =
+            send_prompt_and_read_reply(&mut harness, id, &session_id, command, expected_updates)
+                .await?;
+        assert_eq!(reply, expected, "case `{label}`");
+    }
+
+    let error_cases = [
+        (7, "invalid mode", "/mode bogus", "bogus"),
+        (8, "invalid model", "/model bogus", "bogus"),
+        (
+            9,
+            "effort on unsupported model",
+            "/effort bogus",
+            "does not support reasoning effort",
+        ),
+    ];
+
+    for (id, label, command, expected_fragment) in error_cases {
+        let reply = send_prompt_and_read_reply(&mut harness, id, &session_id, command, &[]).await?;
+        assert!(
+            reply.contains(expected_fragment),
+            "case `{label}`: expected `{expected_fragment}` in `{reply}`"
+        );
+    }
+
+    let switched_back = send_prompt_and_read_reply(
+        &mut harness,
+        10,
+        &session_id,
+        "/model primary",
+        &["config_option_update"],
+    )
+    .await?;
+    assert_eq!(switched_back, "Active model set to `primary`.");
+
+    let effort_err =
+        send_prompt_and_read_reply(&mut harness, 11, &session_id, "/effort bogus", &[]).await?;
+    assert!(
+        effort_err.contains("bogus"),
+        "case `invalid effort`: expected `bogus` in `{effort_err}`"
+    );
+
+    harness.send_rpc(12, "shutdown", None).await?;
+    assert_eq!(harness.read().await?["id"], 12);
     harness.finish().await
 }
 

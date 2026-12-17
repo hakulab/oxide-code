@@ -203,6 +203,35 @@ fn completion_acceptance_mid_line_preserves_trailing_suffix_and_cursor() {
 }
 
 #[test]
+fn file_trigger_enter_accepts_partial_token_and_submits_exact_match() {
+    let temp = TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(temp.path().join("src")).expect("create src");
+    std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").expect("write main.rs");
+
+    let mut app = test_app().with_cwd(temp.path().to_string_lossy());
+    type_text(&mut app, "inspect @src/ma");
+    assert!(app.active_trigger().is_some());
+
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.input(), "inspect @src/main.rs ");
+    assert!(app.active_trigger().is_none());
+
+    app.set_input(String::new());
+    type_text(&mut app, "inspect @src/main.rs");
+    assert!(app.active_trigger().is_some());
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::Submit {
+            text: "inspect @src/main.rs".into(),
+            attachments: Vec::new(),
+        })
+    );
+    assert!(app.active_trigger().is_none());
+    assert_eq!(app.input(), "");
+}
+
+#[test]
 fn copy_command_copies_last_assistant_message_or_reports_empty() {
     let mut app = test_app();
     app.set_input("/copy".into());

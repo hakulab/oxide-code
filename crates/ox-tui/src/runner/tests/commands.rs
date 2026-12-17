@@ -27,6 +27,7 @@ use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
+use super::super::actions::spawn_plugin_view_resize_refresh;
 use super::super::{
     ActiveTurn, BackgroundEvent, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome, PluginReloadOutcome,
     apply_clipboard_paste_outcome, apply_compact_result, apply_plugin_command_outcome,
@@ -35,8 +36,12 @@ use super::super::{
     spawn_clipboard_paste_with, spawn_plugin_command, write_file_and_report,
 };
 use super::TestHost;
-use crate::app::{App, AppAction, TranscriptEntry};
+use crate::app::{
+    App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode, PluginLoadKind, TranscriptEntry,
+};
 use crate::clipboard::ClipboardContent;
+use crate::notices::NoticeSeverity;
+use crate::render::plugin_view_types::CachedPluginView;
 
 #[test]
 fn apply_compact_result_replaces_messages_and_resets_context_tokens() {
@@ -450,6 +455,54 @@ fn spawn_plugin_command_reports_missing_plugin() {
     assert!(rx.try_recv().is_err());
 }
 
+#[tokio::test]
+async fn spawn_plugin_view_resize_refresh_forwards_generation_and_ignores_missing_plugin() {
+    let expected = PluginCommandOutput {
+        content: "## Resized".into(),
+        description: None,
+        mode: PluginCommandOutputMode::Markdown,
+        view: Some(serde_json::json!({
+            "title": "Stats",
+            "active_filter": "resized",
+            "tabs": [
+                { "id": "overview", "label": "Overview", "filterable": true, "lines": ["row 1"] },
+            ],
+        })),
+    };
+    let client = mock_command_plugin("ox-stats", "stats", expected).await;
+    let mut app = App::new(TEST_MODEL).with_plugins(vec![client]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+
+    spawn_plugin_view_resize_refresh(
+        &mut app,
+        &tx,
+        "ox-stats".into(),
+        "stats".into(),
+        "week".into(),
+        (120, 30),
+        7,
+    );
+
+    let BackgroundEvent::PluginCommand(outcome) = rx.recv().await.expect("resize outcome") else {
+        panic!("expected BackgroundEvent::PluginCommand");
+    };
+    assert_eq!(outcome.resize_generation, Some(7));
+    assert_eq!(outcome.viewport, (120, 30));
+    assert!(outcome.parsed_view.is_some());
+
+    spawn_plugin_view_resize_refresh(
+        &mut app,
+        &tx,
+        "ox-missing".into(),
+        "stats".into(),
+        String::new(),
+        (120, 30),
+        8,
+    );
+    assert_eq!(app.entries(), []);
+    assert!(rx.try_recv().is_err());
+}
+
 #[test]
 fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() {
     let cases = [
@@ -556,6 +609,85 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
     drop(host);
     assert_eq!(started.len(), 1);
     assert!(active_turn.stream.is_some());
+}
+
+#[test]
+fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_plugins() {
+    let prompt_outcome = |content: &str| PluginCommandOutcome {
+        plugin: "ox-prompts".into(),
+        command: "review".into(),
+        args: String::new(),
+        viewport: (104, 25),
+        resize_generation: None,
+        parsed_view: None,
+        result: Ok(PluginCommandOutput {
+            content: content.into(),
+            description: None,
+            mode: PluginCommandOutputMode::Prompt,
+            view: None,
+        }),
+    };
+
+    let mut busy_app = App::new(TEST_MODEL);
+    busy_app.submit_user_message("in flight".into(), Vec::new());
+    let mut active_turn = ActiveTurn::default();
+    active_turn.stream = Some(Box::pin(futures_util::stream::empty()));
+    let mut busy_started = 0usize;
+    let mut busy_host = TestHost::<TestBackend> {
+        start_turn: Box::new(|_, _, _| {
+            busy_started += 1;
+            Box::pin(futures_util::stream::empty()) as AgentEventStream
+        }),
+        ..TestHost::default()
+    };
+
+    apply_plugin_command_outcome(
+        prompt_outcome("Review this PR"),
+        &mut busy_app,
+        &mut active_turn,
+        &mut busy_host,
+    );
+    drop(busy_host);
+
+    assert_eq!(busy_started, 0);
+    assert!(active_turn.stream.is_some());
+    assert!(busy_app.pending_submit().is_none());
+    let notice = busy_app
+        .notices()
+        .get(BUSY_COMMAND_NOTICE_KEY)
+        .expect("busy warning notice");
+    assert_eq!(notice.severity, NoticeSeverity::Warn);
+    assert_eq!(
+        notice.message,
+        "Cannot submit plugin prompt while the agent is busy."
+    );
+
+    let mut loading_app = App::new(TEST_MODEL);
+    loading_app.begin_plugin_load(PluginLoadKind::Startup);
+    let mut idle_turn = ActiveTurn::default();
+    let mut loading_started = 0usize;
+    let mut loading_host = TestHost::<TestBackend> {
+        start_turn: Box::new(|_, _, _| {
+            loading_started += 1;
+            Box::pin(futures_util::stream::empty()) as AgentEventStream
+        }),
+        ..TestHost::default()
+    };
+
+    apply_plugin_command_outcome(
+        prompt_outcome("Queued plugin prompt"),
+        &mut loading_app,
+        &mut idle_turn,
+        &mut loading_host,
+    );
+    drop(loading_host);
+
+    assert_eq!(loading_started, 0);
+    assert!(idle_turn.stream.is_none());
+    assert_eq!(
+        loading_app.pending_submit().map(|p| p.text.as_str()),
+        Some("Queued plugin prompt")
+    );
 }
 
 #[test]
@@ -668,6 +800,76 @@ fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
         app.entries().last(),
         Some(&TranscriptEntry::Markdown("## Fallback Markdown".into()))
     );
+}
+
+#[test]
+fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
+    let make_view = |filter: &str| {
+        CachedPluginView::from_value(serde_json::json!({
+            "title": "Stats",
+            "active_filter": filter,
+            "tabs": [
+                { "id": "overview", "label": "Overview", "filterable": true, "lines": ["row 1"] },
+            ],
+        }))
+        .expect("valid view")
+    };
+
+    let mut app = App::new(TEST_MODEL);
+    let mut active_turn = ActiveTurn::default();
+    let mut host = TestHost::<TestBackend>::default();
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        make_view("initial"),
+        "week".into(),
+        (104, 25),
+    );
+    let (_, _, _, current_gen) = app
+        .begin_plugin_view_resize((120, 30))
+        .expect("resize should advance generation");
+
+    let resize_outcome =
+        |generation: u64, filter: &str, viewport: (u16, u16)| PluginCommandOutcome {
+            plugin: "ox-stats".into(),
+            command: "stats".into(),
+            args: "week".into(),
+            viewport,
+            resize_generation: Some(generation),
+            parsed_view: Some(make_view(filter)),
+            result: Ok(PluginCommandOutput {
+                content: String::new(),
+                description: None,
+                mode: PluginCommandOutputMode::Markdown,
+                view: None,
+            }),
+        };
+
+    apply_plugin_command_outcome(
+        resize_outcome(current_gen - 1, "stale", (80, 20)),
+        &mut app,
+        &mut active_turn,
+        &mut host,
+    );
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::PluginView(state))
+            if state.view.active_filter.as_deref() == Some("initial")
+                && state.rendered_viewport == (104, 25)
+    ));
+
+    apply_plugin_command_outcome(
+        resize_outcome(current_gen, "resized", (120, 30)),
+        &mut app,
+        &mut active_turn,
+        &mut host,
+    );
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::PluginView(state))
+            if state.view.active_filter.as_deref() == Some("resized")
+                && state.rendered_viewport == (120, 30)
+    ));
 }
 
 #[test]
