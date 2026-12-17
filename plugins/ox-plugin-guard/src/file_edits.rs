@@ -738,11 +738,14 @@ mod tests {
                 Some(&json!({ "path": path })),
                 None,
             );
-            assert_eq!(
-                matches!(decision, Some(FileEditsDecision::Allow { .. })),
-                expect_allow,
-                "case `{label}`: got {decision:?}"
-            );
+            if expect_allow {
+                assert!(
+                    matches!(decision, Some(FileEditsDecision::Allow { .. })),
+                    "case `{label}`: got {decision:?}"
+                );
+            } else {
+                assert_eq!(decision, None, "case `{label}`");
+            }
         }
     }
 
