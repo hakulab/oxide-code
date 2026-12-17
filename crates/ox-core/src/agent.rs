@@ -8,6 +8,7 @@ mod turn;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::task::{Context, Poll};
 
@@ -283,6 +284,7 @@ pub(super) struct AgentRuntime {
     pub(super) persist_steering_messages: bool,
     pub(super) shared_session_id: Option<Arc<RwLock<Option<String>>>>,
     pub(super) session_mode: Arc<RwLock<SessionMode>>,
+    pub(super) session_end_count: Arc<AtomicU64>,
 }
 
 impl AgentRuntime {
@@ -330,6 +332,7 @@ impl Agent {
                 persist_steering_messages: true,
                 shared_session_id: None,
                 session_mode,
+                session_end_count: Arc::new(AtomicU64::new(0)),
             },
             config,
         }
@@ -600,6 +603,12 @@ impl Agent {
     /// this agent's active session context.
     pub async fn run_session_end_hooks(&self) {
         run_session_end_for_runtime(&self.runtime).await;
+    }
+
+    /// Returns the number of times [`HookEvent::SessionEnd`](crate::hooks::HookEvent::SessionEnd)
+    /// hooks have been invoked for this agent instance.
+    pub fn session_end_hook_count(&self) -> u64 {
+        self.runtime.session_end_count.load(Ordering::Acquire)
     }
 
     /// Starts the multi-turn agent loop with `messages` and `options`, returning a stream of

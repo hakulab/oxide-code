@@ -131,7 +131,9 @@ impl SessionListCursor {
     /// Encodes this cursor as an opaque URL-safe base64 token without padding.
     #[must_use]
     pub fn encode(&self) -> String {
-        BASE64_URL_SAFE_NO_PAD.encode(format!("{}:{}", self.updated_at, self.id))
+        let updated_at = self.updated_at;
+        let id = &self.id;
+        BASE64_URL_SAFE_NO_PAD.encode(format!("{updated_at}:{id}"))
     }
 
     /// Decodes a cursor token previously produced by [`Self::encode`].
@@ -377,7 +379,8 @@ impl SessionStore {
     }
 
     /// Lists a page of sessions ordered by `updated_at` descending, breaking ties by `id`
-    /// ascending, optionally filtered to an exact `working_dir` match and resuming after `cursor`.
+    /// ascending, optionally filtered to a `working_dir` match (matching both the given path and
+    /// its canonicalized path when they differ) and resuming after `cursor`.
     pub fn list_sessions_page(
         &self,
         cwd: Option<&str>,
@@ -391,6 +394,12 @@ impl SessionStore {
             });
         }
 
+        let canonical_cwd = cwd.and_then(|dir| {
+            std::fs::canonicalize(dir)
+                .ok()
+                .map(|path| path.display().to_string())
+                .filter(|canonical| canonical != dir)
+        });
         let fetch_limit = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
         let cursor_ts = cursor.map(|c| c.updated_at);
         let cursor_id = cursor.map(|c| c.id.as_str());
@@ -399,14 +408,14 @@ impl SessionStore {
             SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
                    created_at, updated_at
             FROM sessions
-            WHERE (?1 IS NULL OR working_dir = ?1)
-              AND (?2 IS NULL OR updated_at < ?2 OR (updated_at = ?2 AND id > ?3))
+            WHERE (?1 IS NULL OR working_dir = ?1 OR (?2 IS NOT NULL AND working_dir = ?2))
+              AND (?3 IS NULL OR updated_at < ?3 OR (updated_at = ?3 AND id > ?4))
             ORDER BY updated_at DESC, id ASC
-            LIMIT ?4
+            LIMIT ?5
         "})?;
 
         let rows = stmt.query_map(
-            params![cwd, cursor_ts, cursor_id, fetch_limit],
+            params![cwd, canonical_cwd, cursor_ts, cursor_id, fetch_limit],
             row_to_session,
         )?;
         let mut sessions = rows

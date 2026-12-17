@@ -20,7 +20,7 @@ use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
 use ox_core::permissions::{PermissionDecisionScope, SessionMode, SessionPermissionCache};
 use ox_core::session::{
-    ForkPoint, SessionError, SessionListCursor, SessionStore, generate_session_id,
+    ForkPoint, SessionError, SessionListCursor, SessionRecord, SessionStore, generate_session_id,
 };
 use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, ToolRegistry};
 use ox_jsonrpc::{
@@ -318,7 +318,7 @@ where
 
         if let Some(store) = self.session_store.clone() {
             let model = session.agent().config().model.clone();
-            let workdir = session.agent().workdir().display().to_string();
+            let workdir = canonical_workdir(session.agent().workdir());
             let created = lock_unpoisoned(&store).create_session(
                 &session_id,
                 DEFAULT_ACP_SESSION_TITLE,
@@ -402,12 +402,7 @@ where
             None
         };
 
-        let cwd_filter = parsed.cwd.map(|dir| {
-            std::fs::canonicalize(&dir)
-                .unwrap_or(dir)
-                .display()
-                .to_string()
-        });
+        let cwd_filter = parsed.cwd.map(|dir| dir.display().to_string());
 
         let listed = lock_unpoisoned(&store).list_sessions_page(
             cwd_filter.as_deref(),
@@ -624,7 +619,7 @@ where
         };
 
         if cwd_override {
-            let workdir = session.agent().workdir().display().to_string();
+            let workdir = canonical_workdir(session.agent().workdir());
             if workdir != forked.working_dir
                 && let Err(err) = lock_unpoisoned(&store).update_working_dir(&forked.id, &workdir)
             {
@@ -682,10 +677,11 @@ where
         };
 
         let Some(state) = self.sessions.remove(&parsed.session_id) else {
+            let session_id = &parsed.session_id;
             _ = self
                 .write_error(
                     id,
-                    RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
+                    RpcError::invalid_params(format!("unknown session `{session_id}`")),
                 )
                 .await?;
             return Ok(());
@@ -829,7 +825,7 @@ where
         };
 
         let cancel = CancellationToken::new();
-        let (stream, tools, mut permission_rx) = {
+        let (stream, tools, mut permission_rx, session_end_count_before) = {
             let state = self
                 .sessions
                 .get_mut(&session_id)
@@ -840,11 +836,12 @@ where
                 .permission_rx
                 .take()
                 .expect("session permission_rx present between prompts");
+            let session_end_count_before = state.session.agent().session_end_hook_count();
             let stream = state.session.agent().run(
                 turn_messages,
                 RunOptions::default().with_cancel(cancel.clone()),
             );
-            (stream, tools, permission_rx)
+            (stream, tools, permission_rx, session_end_count_before)
         };
 
         let outcome = self
@@ -883,8 +880,15 @@ where
                 Ok(self.output_closed)
             }
             PromptOutcome::Done(done) => {
-                self.finish_prompt_turn(id, &session_id, pre_turn_len, user_message, done)
-                    .await
+                self.finish_prompt_turn(
+                    id,
+                    &session_id,
+                    pre_turn_len,
+                    session_end_count_before,
+                    user_message,
+                    done,
+                )
+                .await
             }
         }
     }
@@ -894,6 +898,7 @@ where
         id: Option<Value>,
         session_id: &str,
         pre_turn_len: usize,
+        session_end_count_before: u64,
         user_message: Message,
         done: CompletedPromptTurn,
     ) -> Result<bool> {
@@ -931,7 +936,9 @@ where
                     {
                         return Ok(true);
                     }
-                    return self.finish_loop_control(session_id, control).await;
+                    return self
+                        .finish_loop_control(session_id, session_end_count_before, control)
+                        .await;
                 }
             }
             self.maybe_update_session_title(session_id, &user_message);
@@ -958,19 +965,26 @@ where
             }
         }
 
-        self.finish_loop_control(session_id, control).await
+        self.finish_loop_control(session_id, session_end_count_before, control)
+            .await
     }
 
     async fn finish_loop_control(
         &mut self,
         session_id: &str,
+        session_end_count_before: u64,
         control: LoopControl,
     ) -> Result<bool> {
         match control {
             LoopControl::Continue => Ok(self.output_closed),
             LoopControl::Eof | LoopControl::OutputClosed => Ok(true),
             LoopControl::Close(close_id) => {
-                _ = self.sessions.remove(session_id);
+                if let Some(state) = self.sessions.remove(session_id) {
+                    if state.session.agent().session_end_hook_count() == session_end_count_before {
+                        state.session.agent().run_session_end_hooks().await;
+                    }
+                    drop(state);
+                }
                 if let Some(cid) = close_id {
                     _ = self.write_result(cid, json!({})).await?;
                 }
@@ -1740,36 +1754,6 @@ where
         Ok(InFlightAction::Continue)
     }
 
-    async fn handle_in_flight_close(
-        &mut self,
-        id: Option<Value>,
-        params: Option<Value>,
-        active_session_id: &str,
-    ) -> Result<InFlightAction> {
-        let Some(parsed) = self
-            .parse_params::<SessionCancelParams>(id.as_ref(), params)
-            .await?
-        else {
-            return Ok(self.in_flight_status());
-        };
-        if parsed.session_id == active_session_id {
-            return Ok(InFlightAction::Close(id));
-        }
-        if self
-            .write_error(
-                id,
-                RpcError::invalid_request(
-                    "cannot handle `session/close` for another session while a prompt is in flight",
-                ),
-            )
-            .await?
-            == WriteStatus::Closed
-        {
-            return Ok(InFlightAction::OutputClosed);
-        }
-        Ok(InFlightAction::Continue)
-    }
-
     fn handle_in_flight_permission_response(
         &self,
         session_id: &str,
@@ -1798,6 +1782,36 @@ where
                 tracing::debug!(error = %err, "ignoring malformed JSON-RPC response frame");
             }
         }
+    }
+
+    async fn handle_in_flight_close(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+        active_session_id: &str,
+    ) -> Result<InFlightAction> {
+        let Some(parsed) = self
+            .parse_params::<SessionCancelParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(self.in_flight_status());
+        };
+        if parsed.session_id == active_session_id {
+            return Ok(InFlightAction::Close(id));
+        }
+        if self
+            .write_error(
+                id,
+                RpcError::invalid_request(
+                    "cannot handle `session/close` for another session while a prompt is in flight",
+                ),
+            )
+            .await?
+            == WriteStatus::Closed
+        {
+            return Ok(InFlightAction::OutputClosed);
+        }
+        Ok(InFlightAction::Continue)
     }
 
     fn session_workdir(&self, session_id: &str) -> PathBuf {
@@ -2304,10 +2318,17 @@ fn deny_all_pending(pending_permissions: &mut HashMap<String, PendingAcpPermissi
     }
 }
 
+fn canonical_workdir(path: &Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .display()
+        .to_string()
+}
+
 fn load_persisted_session(
     store: &Mutex<SessionStore>,
     session_id: &str,
-) -> std::result::Result<(ox_core::session::SessionRecord, Vec<Message>), RpcError> {
+) -> std::result::Result<(SessionRecord, Vec<Message>), RpcError> {
     let guard = lock_unpoisoned(store);
     match guard.get_session(session_id) {
         Ok(Some(record)) => guard
@@ -2330,7 +2351,7 @@ fn load_persisted_session(
 fn fork_persisted_session(
     store: &Mutex<SessionStore>,
     source_id: &str,
-) -> std::result::Result<(ox_core::session::SessionRecord, Vec<Message>), RpcError> {
+) -> std::result::Result<(SessionRecord, Vec<Message>), RpcError> {
     let guard = lock_unpoisoned(store);
     let forked = match guard.fork_session(source_id, ForkPoint::Head) {
         Ok(record) => record,
@@ -2349,9 +2370,9 @@ fn fork_persisted_session(
         Ok(messages) => messages,
         Err(err) => {
             _ = guard.delete_session(&forked.id);
+            let forked_id = &forked.id;
             return Err(RpcError::internal_error(format!(
-                "failed to load messages for forked session `{}`: {err}",
-                forked.id
+                "failed to load messages for forked session `{forked_id}`: {err}"
             )));
         }
     };
@@ -2556,6 +2577,7 @@ mod tests {
                 Some(json!(1)),
                 "s-missing",
                 0,
+                0,
                 Message::user("hello"),
                 CompletedPromptTurn {
                     stop_reason: "end_turn",
@@ -2585,6 +2607,7 @@ mod tests {
             .finish_prompt_turn(
                 Some(json!(2)),
                 "s-missing",
+                0,
                 0,
                 Message::user("cancelled prompt"),
                 CompletedPromptTurn {
@@ -2623,6 +2646,7 @@ mod tests {
                 Some(json!(3)),
                 "s-missing",
                 0,
+                0,
                 Message::user("hello before shutdown"),
                 CompletedPromptTurn {
                     stop_reason: "end_turn",
@@ -2651,6 +2675,7 @@ mod tests {
                 Some(json!(4)),
                 "s-missing",
                 0,
+                0,
                 Message::user("hello before eof"),
                 CompletedPromptTurn {
                     stop_reason: "end_turn",
@@ -2670,6 +2695,96 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["id"], json!(4));
         assert_eq!(lines[0]["error"]["code"], json!(-32603));
+    }
+
+    #[tokio::test]
+    async fn finish_loop_control_close_fires_session_end_only_when_agent_did_not() {
+        let dir = TempDir::new().expect("tempdir");
+        let marker = dir.path().join("close_hook.log");
+        let marker_path = marker.display();
+        let make_hooks = || {
+            ox_core::hooks::HookRunner::new(vec![ox_core::hooks::HookConfig {
+                event: ox_core::hooks::HookEvent::SessionEnd,
+                matchers: Vec::new(),
+                command: vec![
+                    "sh".to_owned(),
+                    "-c".to_owned(),
+                    format!(r"printf 'ended\n' >> '{marker_path}'"),
+                ],
+                timeout_ms: Some(5_000),
+                on_error: ox_core::hooks::HookErrorPolicy::default(),
+            }])
+        };
+
+        let mut server = test_server(None, false);
+        let (perm_handler, perm_rx) = permission_channel();
+        let permission_cache = perm_handler.session_cache();
+        let agent = AgentTestBuilder::new(dir.path())
+            .build()
+            .with_hooks(make_hooks());
+        let before = agent.session_end_hook_count();
+        server.sessions.insert(
+            "s-early-cancel".to_owned(),
+            SessionState {
+                session: AcpSession::new(agent),
+                messages: Vec::new(),
+                permission_rx: Some(perm_rx),
+                permission_cache,
+                cumulative_usage: Usage::default(),
+                needs_title_update: true,
+            },
+        );
+
+        let closed = server
+            .finish_loop_control(
+                "s-early-cancel",
+                before,
+                LoopControl::Close(Some(json!(10))),
+            )
+            .await
+            .expect("close when agent exited before SessionEnd");
+        assert!(!closed);
+        assert!(!server.sessions.contains_key("s-early-cancel"));
+        assert_eq!(
+            std::fs::read_to_string(&marker).expect("read marker"),
+            "ended\n",
+            "LoopControl::Close must fire SessionEnd when Agent::run exited before running hooks"
+        );
+
+        let (perm_handler2, perm_rx2) = permission_channel();
+        let permission_cache2 = perm_handler2.session_cache();
+        let agent2 = AgentTestBuilder::new(dir.path())
+            .build()
+            .with_hooks(make_hooks());
+        let before2 = agent2.session_end_hook_count();
+        agent2.run_session_end_hooks().await;
+        server.sessions.insert(
+            "s-already-fired".to_owned(),
+            SessionState {
+                session: AcpSession::new(agent2),
+                messages: Vec::new(),
+                permission_rx: Some(perm_rx2),
+                permission_cache: permission_cache2,
+                cumulative_usage: Usage::default(),
+                needs_title_update: true,
+            },
+        );
+
+        let closed2 = server
+            .finish_loop_control(
+                "s-already-fired",
+                before2,
+                LoopControl::Close(Some(json!(11))),
+            )
+            .await
+            .expect("close when agent already ran SessionEnd");
+        assert!(!closed2);
+        assert!(!server.sessions.contains_key("s-already-fired"));
+        assert_eq!(
+            std::fs::read_to_string(&marker).expect("read marker"),
+            "ended\nended\n",
+            "LoopControl::Close must not double-fire SessionEnd when Agent::run already ran it"
+        );
     }
 
     #[test]

@@ -1505,12 +1505,6 @@ fn list_sessions_page_paginates_with_keyset_tie_breaking_and_cwd_filter() {
             .expect("set updated_at");
     }
 
-    let empty = store
-        .list_sessions_page(None, None, 0)
-        .expect("limit 0 page");
-    assert_eq!(empty.sessions, Vec::new());
-    assert!(empty.next_cursor.is_none());
-
     let page1 = store.list_sessions_page(None, None, 2).expect("page 1");
     let page1_ids: Vec<&str> = page1.sessions.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(page1_ids, vec!["s-1", "s-2"]);
@@ -1550,6 +1544,12 @@ fn list_sessions_page_paginates_with_keyset_tie_breaking_and_cwd_filter() {
     let filtered_p2_ids: Vec<&str> = filtered_p2.sessions.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(filtered_p2_ids, vec!["s-3", "s-5"]);
     assert!(filtered_p2.next_cursor.is_none());
+
+    let empty = store
+        .list_sessions_page(None, None, 0)
+        .expect("limit 0 page");
+    assert_eq!(empty.sessions, Vec::new());
+    assert!(empty.next_cursor.is_none());
 }
 
 #[test]

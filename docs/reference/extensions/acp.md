@@ -38,23 +38,23 @@ Pass `--config <path>` or `--model <id>` inside `"args"` when you need to overri
 
 ## Supported Methods
 
-| Method                                 | Direction       | Description                                                                                                                                           |
-| -------------------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                           | Client → Server | Returns `protocolVersion`, `agentInfo`, `agentCapabilities`, and `authMethods`                                                                        |
-| `session/new`                          | Client → Server | Creates a session with an optional `cwd` and returns `{ sessionId, modes, configOptions }`                                                            |
-| `session/list`                         | Client → Server | Lists persisted sessions ordered by recency with optional `cwd` filtering and cursor pagination (`-32601` when `--no-session`)                        |
-| `session/load`                         | Client → Server | Loads a persisted session by `sessionId`, replays history via `session/update`, and returns `{ modes, configOptions }` (`-32601` when `--no-session`) |
-| `session/resume`                       | Client → Server | Reopens a persisted session by `sessionId` without replaying history and returns `{ modes, configOptions }` (`-32601` when `--no-session`)            |
-| `session/fork`                         | Client → Server | Forks a persisted session into a new session with copied history, optional `cwd`, and no history replay (`-32601` when `--no-session`)                |
-| `session/close`                        | Client → Server | Cancels any active prompt on the session, runs `SessionEnd` hooks, and releases in-memory state while keeping persisted records intact                |
-| `session/set_mode`                     | Client → Server | Updates the session's `SessionMode` (`auto`, `plan`, `manual`, `yolo`) and emits `current_mode_update` and `config_option_update`                     |
-| `session/set_config_option`            | Client → Server | Updates `mode`, `model`, or `thought_level`, emits `config_option_update` (and `current_mode_update` for `mode`), and returns `{ configOptions }`     |
-| `session/prompt`                       | Client → Server | Runs a prompt turn, streams `session/update`, and returns `stopReason` and optional `usage`                                                           |
-| `session/cancel`                       | Client → Server | Cancels an active prompt turn or acknowledges an idle session                                                                                         |
-| `$/cancel_request` / `$/cancelRequest` | Client → Server | Cancels an active prompt matching `params.requestId` or `params.id` (no-op when idle)                                                                 |
-| `shutdown`                             | Client → Server | Acknowledges shutdown and exits the stdio server loop                                                                                                 |
-| `session/request_permission`           | Server → Client | Requests per-call or per-session approval for tool calls and `exit_plan_mode` transitions from the ACP client                                         |
-| `session/update`                       | Server → Client | Streams text, reasoning, tool lifecycle (with locations and diffs), usage, mode, config option, and compaction notifications                          |
+| Method                                 | Direction       | Description                                                                                                                                                                             |
+| -------------------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`                           | Client → Server | Returns `protocolVersion`, `agentInfo`, `agentCapabilities`, and `authMethods`                                                                                                          |
+| `session/new`                          | Client → Server | Creates a session with an optional `cwd` and returns `{ sessionId, modes, configOptions }`                                                                                              |
+| `session/list`                         | Client → Server | Lists persisted sessions ordered by recency with optional `cwd` filtering and cursor pagination (`-32601` when `--no-session`)                                                          |
+| `session/load`                         | Client → Server | Loads a persisted session by `sessionId`, replays history via `session/update`, and returns `{ modes, configOptions }` (`-32601` when `--no-session`)                                   |
+| `session/resume`                       | Client → Server | Reopens a persisted session by `sessionId` without replaying history and returns `{ modes, configOptions }` (`-32601` when `--no-session`)                                              |
+| `session/fork`                         | Client → Server | Forks a persisted session into a new session with copied history, optional `cwd`, and no history replay, returning `{ sessionId, modes, configOptions }` (`-32601` when `--no-session`) |
+| `session/close`                        | Client → Server | Cancels any active prompt on the session, runs `SessionEnd` hooks, and releases in-memory state while keeping persisted records intact                                                  |
+| `session/set_mode`                     | Client → Server | Updates the session's `SessionMode` (`auto`, `plan`, `manual`, `yolo`) and emits `current_mode_update` and `config_option_update`                                                       |
+| `session/set_config_option`            | Client → Server | Updates `mode`, `model`, or `thought_level`, emits `config_option_update` (and `current_mode_update` for `mode`), and returns `{ configOptions }`                                       |
+| `session/prompt`                       | Client → Server | Runs a prompt turn, streams `session/update`, and returns `stopReason` and optional `usage`                                                                                             |
+| `session/cancel`                       | Client → Server | Cancels an active prompt turn or acknowledges an idle session                                                                                                                           |
+| `$/cancel_request` / `$/cancelRequest` | Client → Server | Cancels an active prompt matching `params.requestId` or `params.id` (no-op when idle)                                                                                                   |
+| `shutdown`                             | Client → Server | Acknowledges shutdown and exits the stdio server loop                                                                                                                                   |
+| `session/request_permission`           | Server → Client | Requests per-call or per-session approval for tool calls and `exit_plan_mode` transitions from the ACP client                                                                           |
+| `session/update`                       | Server → Client | Streams text, reasoning, tool lifecycle (with locations and diffs), usage, mode, config option, and compaction notifications                                                            |
 
 ## Session Modes and Configuration Options
 
@@ -93,7 +93,7 @@ During `session/prompt` and `session/load` history replay, `ox acp` emits `sessi
 - `end_turn`: model finished the turn normally.
 - `max_tokens`: model hit the configured output token limit.
 - `max_turn_requests`: agent reached `--max-turns`.
-- `cancelled`: cancelled by `session/cancel`, `$/cancel_request`, `$/cancelRequest`, `shutdown`, or client EOF.
+- `cancelled`: cancelled by `session/cancel`, `session/close`, `$/cancel_request`, `$/cancelRequest`, `shutdown`, or client EOF.
 
 [Permissions]: ../core/permissions.md#session-modes
 [Provider]: ../core/cli.md#provider-flags

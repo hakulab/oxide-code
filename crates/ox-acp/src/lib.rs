@@ -24,7 +24,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub struct AcpServerConfig {
     /// Maximum decoded byte size allowed for inline or file-backed prompt attachments.
     pub attachment_max_bytes: usize,
-    /// Optional SQLite session store enabling persisted sessions and `session/load`.
+    /// Optional SQLite session store enabling persisted sessions and `session/list`,
+    /// `session/load`, `session/resume`, and `session/fork`.
     pub session_store: Option<Arc<Mutex<SessionStore>>>,
 }
 
@@ -38,7 +39,8 @@ impl AcpServerConfig {
         }
     }
 
-    /// Attaches a persistent [`SessionStore`], enabling `loadSession` and `session/load`.
+    /// Attaches a persistent [`SessionStore`], enabling `loadSession` and `session/list`,
+    /// `session/load`, `session/resume`, and `session/fork`.
     #[must_use]
     pub fn with_session_store(mut self, store: Arc<Mutex<SessionStore>>) -> Self {
         self.session_store = Some(store);
@@ -46,7 +48,8 @@ impl AcpServerConfig {
     }
 }
 
-/// Inputs supplied to the `session/new` and `session/load` factory callback.
+/// Inputs supplied to the `session/new`, `session/load`, `session/resume`, and `session/fork`
+/// factory callback.
 pub struct AcpSessionRequest {
     /// ACP session identifier being created or loaded.
     pub session_id: String,
@@ -153,9 +156,9 @@ impl AcpSession {
 
 /// Runs the ACP JSON-RPC 2.0 server on process stdin and stdout.
 ///
-/// The `factory` closure builds an [`AcpSession`] for each `session/new` or `session/load`
-/// request, receiving the session identifier, optional working directory override, and ACP
-/// permission handler.
+/// The `factory` closure builds an [`AcpSession`] for each `session/new`, `session/load`,
+/// `session/resume`, or `session/fork` request, receiving the session identifier, optional working
+/// directory override, and ACP permission handler.
 pub async fn run_stdio<F, Fut>(config: AcpServerConfig, factory: F) -> Result<()>
 where
     F: FnMut(AcpSessionRequest) -> Fut,
