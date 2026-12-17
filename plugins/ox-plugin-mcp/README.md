@@ -15,11 +15,11 @@ Every discovered MCP tool is namespaced as `<server>__<tool>` to prevent collisi
 
 ## Deferred Tool Discovery
 
-By default (`defer_tools = true`), discovered MCP tools are advertised with `deferred: true` so their full JSON input schemas are omitted from model requests until needed. Alongside the tool list, `ox-plugin-mcp` publishes a compact `mcp_tools` prompt section grouping deferred tools by server with one-line descriptions and instructions to call `load_tool_schemas`.
+By default (`defer_tools = true`), `ox-plugin-mcp` omits full MCP tool schemas from initial model requests and publishes a compact index grouped by server with one-line descriptions. When the model needs a tool, it calls `load_tool_schemas` to load the full schema on demand.
 
-Set `defer_tools = false` at the top level of the config file to load all MCP tool schemas eagerly into model requests, or set `defer_tools` on an individual server entry to override the top-level setting for that server. Eager tools (`deferred: false`) are omitted from the `mcp_tools` prompt section, and the section itself is omitted when no deferred tools remain.
+Set `defer_tools = false` at the top level of the config file to load all MCP tool schemas eagerly, or set `defer_tools` on an individual server entry to override the top-level default for that server. Eager tools are omitted from the compact index, and the index itself is omitted when no deferred tools remain.
 
-When the model calls `load_tool_schemas` with one or more tool names, `ox-core` activates those tools and includes their full schemas in subsequent turns. On auto-compaction, recently used deferred tool schemas are retained within a character budget, and evicted tools return to the compact index so they can be reloaded later.
+After the model loads a tool's schema, `ox` includes it in subsequent turns. On auto-compaction, recently used schemas stay loaded within a character budget, and evicted tools return to the compact index so they can be reloaded later.
 
 ## Configuration
 
@@ -60,7 +60,7 @@ startup_timeout_ms = 15000
 command = ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
 ```
 
-Inline `[[plugins]].config` tables follow the same schema as the configuration file and are merged on top of `--config` during `initialize`:
+Inline `[[plugins]].config` tables follow the same schema as the configuration file and are merged on top of `--config` during startup:
 
 ```toml
 [[plugins]]
@@ -118,7 +118,7 @@ headers = { Authorization = "Bearer token" }
 
 | Field                | Type               | Default | Description                                                                                                              |
 | -------------------- | ------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `defer_tools`        | `boolean`          | `true`  | Mark discovered MCP tools `deferred: true` by default unless overridden on a server entry                                |
+| `defer_tools`        | `boolean`          | `true`  | Defer full MCP tool schemas until loaded on demand unless overridden on a server entry                                   |
 | `timeout_ms`         | `integer`          | `30000` | Default per-request timeout in milliseconds inherited by servers that omit `timeout_ms`                                  |
 | `startup_timeout_ms` | `integer`          | `30000` | Default startup timeout in milliseconds inherited by servers that omit `startup_timeout_ms` (falls back to `timeout_ms`) |
 | `servers`            | `map<string, map>` | `{}`    | Map of server namespace names to stdio or Streamable HTTP server entries (alias `mcpServers`)                            |
@@ -151,7 +151,12 @@ headers = { Authorization = "Bearer token" }
 | `startup_timeout_ms` | `integer`             | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then per-server or top-level `timeout_ms`, otherwise `30000`) |
 | `defer_tools`        | `boolean`             | Inherited | Optional per-server override for top-level `defer_tools`                                                                                              |
 
-Header and credential precedence for Streamable HTTP servers is `headers` > `header_files` > `bearer_token_file` > `auth_command`. Environment variable precedence for stdio servers is `env` > `env_files` > inherited environment (after `clear_proxy` strips proxy variables). Secret files and `auth_command` are resolved when connecting to the server, and inline secrets are redacted in debug output.
+Credential and environment precedence (highest to lowest):
+
+- **HTTP headers & auth**: `headers` > `header_files` > `bearer_token_file` > `auth_command`
+- **Stdio environment**: `env` > `env_files` > inherited environment (after `clear_proxy` strips proxy variables)
+
+Secret files and `auth_command` are resolved when connecting to the server, and inline secrets are redacted in debug output.
 
 ## CLI Flags
 
@@ -165,34 +170,19 @@ Header and credential precedence for Streamable HTTP servers is `headers` > `hea
 
 ## Protocol Behavior
 
-- **`initialize`**:
+| Method            | Behavior                                                                                                                                                                                       |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`      | Connects to servers in parallel (`startup_timeout_ms`), discovers tools / prompts[^mcp-optional], marks deferred tools (`deferred: true`), builds `mcp_tools`, and returns the plugin manifest |
+| `tools/list`      | Returns all discovered MCP tools (initializing lazily if needed)                                                                                                                               |
+| `tool/call`       | Splits `<server>__<tool>`, forwards `tools/call`, and flattens content blocks (`text`, `image`, `audio`, `resource`, `resource_link`) and `isError`                                            |
+| `prompt/sections` | Returns the `mcp_tools` prompt section (or an empty list when no deferred tools exist), initializing lazily if needed                                                                          |
+| `command/list`    | Refreshes prompts from all connected servers via `prompts/list` and returns slash commands                                                                                                     |
+| `command/invoke`  | Splits `<server>:<prompt>`, validates required arguments (returning `-32602` on missing ones), forwards `prompts/get`, and flattens message content blocks                                     |
+| `service/restart` | Validates and reconnects the named server (or completes initial startup) and returns the updated service status and refreshed plugin manifest                                                  |
+| `shutdown`        | Closes stdio MCP child processes cleanly, removes the Unix socket if `--listen` was set, and exits                                                                                             |
 
-  1. Connects to configured MCP servers in parallel, completing the MCP `initialize` / `notifications/initialized` handshake and calling `tools/list` and `prompts/list` (following `nextCursor` pagination)[^mcp-optional] within each server's `startup_timeout_ms` budget.
-  2. Isolates per-server connection, discovery, and timeout failures by logging a structured warning and marking that server unavailable while keeping all healthy servers active. Only invalid configuration fails `initialize`.
-  3. Marks discovered tools according to each server's effective `defer_tools` setting (default `true`).
-  4. Builds the `mcp_tools` prompt section for deferred tools, populates `services` with each server's `ready` or `failed` status, and returns the aggregated `PluginManifest`. Clients connected over the `--listen` Unix socket receive `-32600` (`Invalid Request`) when calling `initialize`.
-
-- **`tools/list`**: Returns `{ tools }` for all configured MCP servers, initializing lazily if needed.
-
-- **`tool/call`**: Splits `<server>__<tool>`, forwards `tools/call` to the matching MCP server, and flattens `content` blocks (`text`, `image`, `audio`, `resource`, `resource_link`) and `isError` into `{ content, is_error, display }`.
-
-- **`prompt/sections`**: Returns `{ sections }` containing the compact `mcp_tools` prompt section (or an empty list when no deferred MCP tools are discovered), initializing lazily if needed.
-
-- **`command/list`**: Refreshes prompts from all connected MCP servers via `prompts/list` and returns `{ commands }`.
-
-- **`command/invoke`**: Splits `<server>:<prompt>`, validates required prompt arguments (returning `-32602` naming any missing required arguments), forwards `prompts/get` to the matching MCP server, and flattens message content blocks into `{ content, description }`.
-
-- **`service/restart`**: Validates the named server against the configured servers, reconnects it (or completes initial startup if the bridge has not yet initialized), and returns `{ service, manifest }` with the updated server status and refreshed `PluginManifest`.
-
-- **`shutdown`**: Closes stdio MCP child processes cleanly, removes the Unix socket file if `--listen` was set, and exits. Clients connected over the `--listen` Unix socket receive `-32600` (`Invalid Request`) when calling `shutdown`.
-
-- **Unix socket (`--listen` / `OX_MCP_SOCK`)**:
-
-  1. Creates missing parent directories with `0o700` permissions.
-  2. Removes any stale socket file at the path, failing if a live socket or non-socket file already exists.
-  3. Binds the socket with `0o600` permissions and serves concurrent clients against the shared bridge state.
-  4. Unlinks the socket on shutdown.
-
+- **Error isolation**: Only invalid configuration fails `initialize`. Per-server connection, discovery, or timeout failures log a warning and mark only that server `failed` in `services`.
+- **Unix socket (`--listen` / `OX_MCP_SOCK`)**: Creates missing parent directories with `0o700` permissions, removes any stale socket (failing on a live socket or non-socket file), binds with `0o600` permissions to serve concurrent clients, and unlinks on shutdown. Clients connected over the Unix socket receive `-32600` (`Invalid Request`) for `initialize` and `shutdown`.
 - **Streamable HTTP**: Sends JSON-RPC 2.0 `POST` requests with `Accept: application/json, text/event-stream`, propagates `Mcp-Session-Id` headers when returned by the server, and decodes both JSON and SSE responses.
 
 [^mcp-optional]: MCP servers that return JSON-RPC `-32601` (`method not found`) for `tools/list` or `prompts/list`, or omit `capabilities.prompts`, are treated as having no tools or prompts respectively.

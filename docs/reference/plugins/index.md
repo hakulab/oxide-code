@@ -5,26 +5,24 @@ sidebar:
   order: 1
 ---
 
-Official plugins live under `plugins/` in the workspace, alongside the external [`ox-plugin-memory`][ox-plugin-memory] plugin. Each builds as a standalone executable with no runtime crate dependency on `ox-core`.
+`oxide-code` ships with official plugins for core file and shell tools, conversation compaction, declarative guard hooks, MCP server bridging, usage statistics, and TUI statuslines, alongside the external [`ox-plugin-memory`][ox-plugin-memory] plugin for persistent memory. Each plugin runs as a standalone out-of-process executable over the [Plugin Protocol] (or a shared Unix-socket daemon for the TUI statusline).
 
-Core plugins implement the `ox-core` stdio NDJSON-RPC 2.0 [Plugin Protocol], while TUI plugins serve `ox-tui` over a shared Unix-socket daemon or stdio.
-
-| Plugin / Nix Package                           | Capabilities                                                                                                      |
-| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| [`ox-plugin-compaction`][ox-plugin-compaction] | Handles `compaction/compact` by delegating initial and incremental summarization to `host/complete`               |
-| [`ox-plugin-guard`][ox-plugin-guard]           | Evaluates declarative TOML prompt (`host/complete`) and agent (`invoke_subagent`) lifecycle guard hooks           |
-| [`ox-plugin-mcp`][ox-plugin-mcp]               | Bridges stdio and Streamable HTTP MCP servers as plugin tools, slash commands, and deferred tool indexes          |
-| [`ox-plugin-memory`][ox-plugin-memory]         | External multi-harness persistent memory plugin from [`hakulab/agent-memory`][ox-plugin-memory]                   |
-| [`ox-plugin-stats`][ox-plugin-stats]           | Provides `/stats` with SQLite usage and cost reports and advertises a contextual TUI hint                         |
-| [`ox-plugin-statusline`][ox-plugin-statusline] | Renders ANSI SGR-styled TUI statuslines via a shared Unix-socket daemon or stdio                                  |
-| [`ox-plugin-tools`][ox-plugin-tools]           | Provides core `read`, `write`, `edit`, `glob`, `grep`, and `bash` tools with drift tracking and `$/cancelRequest` |
+| Plugin                                         | Capabilities                                                                                                   |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| [`ox-plugin-compaction`][ox-plugin-compaction] | Summarizes long conversations initially and incrementally during compaction                                    |
+| [`ox-plugin-guard`][ox-plugin-guard]           | Evaluates declarative TOML file-edit policies, prompt checks, and subagent guard hooks                         |
+| [`ox-plugin-mcp`][ox-plugin-mcp]               | Bridges local stdio and remote Streamable HTTP MCP servers as tools, slash commands, and deferred tool indexes |
+| [`ox-plugin-memory`][ox-plugin-memory]         | Persistent cross-harness memory from [`hakulab/agent-memory`][ox-plugin-memory]                                |
+| [`ox-plugin-stats`][ox-plugin-stats]           | Provides `/stats` with SQLite usage and cost reports plus a contextual TUI hint                                |
+| [`ox-plugin-statusline`][ox-plugin-statusline] | Renders styled TUI statuslines over a shared Unix-socket daemon or stdio                                       |
+| [`ox-plugin-tools`][ox-plugin-tools]           | Provides `read`, `write`, `edit`, `glob`, `grep`, and `bash` tools with drift tracking and cancellation        |
 
 ## Installing and Locating Binaries
 
 - **Nix (`packages.<system>.default`)**: Bundles all official plugins, including `ox-plugin-memory`, alongside `ox` (see [Nix]).
-- **Homebrew and release tarballs**: Bundle the workspace plugins alongside `ox` (see [Getting Started]). Install [`agent-memory`][ox-plugin-memory] separately to enable `ox-plugin-memory`.
+- **Homebrew and release tarballs**: Bundle the in-repo official plugins alongside `ox` (see [Getting Started]). Install [`agent-memory`][ox-plugin-memory] separately to enable `ox-plugin-memory`.
 
-To build a workspace plugin from source into `target/release/<binary>`, run:
+To build an in-repo plugin from source into `target/release/<binary>`, run:
 
 ```bash
 cargo build --release -p <binary>
@@ -34,23 +32,23 @@ At runtime, `ox` looks for each official plugin binary beside the `ox` executabl
 
 ## Auto-Enablement and Configuration
 
-`ox` automatically enables `ox-core` official plugins from a built-in allowlist when their binaries exist beside `ox` or on `PATH`. `ox-tui` manages TUI plugins under their own configuration sections.
+`ox` automatically enables core official plugins from a built-in allowlist when their binaries exist beside `ox` or on `PATH`. The TUI manages TUI plugins under their own configuration sections.
 
-Config-gated plugins check trusted `<workdir>/.ox/` and `$XDG_CONFIG_HOME/ox/` for their config files, and also activate when inline `config` or `enabled = true` is set:
+Config-gated plugins check trusted `<workdir>/.ox/` and `$XDG_CONFIG_HOME/ox/` for their config files, and also activate when their top-level table (`[guard]` / `[mcp]`) or inline `[[plugins]]` config is set:
 
-| Name         | Binary                 | Host      | Auto-enable policy                                                                              |
-| ------------ | ---------------------- | --------- | ----------------------------------------------------------------------------------------------- |
-| `compaction` | `ox-plugin-compaction` | `ox-core` | Always enabled when installed (with `timeout_ms = 0`)                                           |
-| `memory`     | `ox-plugin-memory`     | `ox-core` | Always enabled when installed                                                                   |
-| `stats`      | `ox-plugin-stats`      | `ox-core` | Always enabled when installed                                                                   |
-| `tools`      | `ox-plugin-tools`      | `ox-core` | Always enabled when installed (defaults `timeout_ms = 0` so `bash` honors `timeout_secs`)       |
-| `guard`      | `ox-plugin-guard`      | `ox-core` | Enabled (with `timeout_ms = 0`) when `guard.toml` is discovered or configured inline            |
-| `mcp`        | `ox-plugin-mcp`        | `ox-core` | Enabled (with `timeout_ms = 0`) when `mcp.toml` / `mcp.json` is discovered or configured inline |
-| `statusline` | `ox-plugin-statusline` | `ox-tui`  | Launched directly by `ox-tui` unless `[statusline].enabled = false` or `command` is set         |
+| Name         | Binary                 | Host | Auto-enable policy                                                                   |
+| ------------ | ---------------------- | ---- | ------------------------------------------------------------------------------------ |
+| `compaction` | `ox-plugin-compaction` | Core | Always enabled when installed                                                        |
+| `memory`     | `ox-plugin-memory`     | Core | Always enabled when installed                                                        |
+| `stats`      | `ox-plugin-stats`      | Core | Always enabled when installed                                                        |
+| `tools`      | `ox-plugin-tools`      | Core | Always enabled when installed                                                        |
+| `guard`      | `ox-plugin-guard`      | Core | Enabled when `guard.toml`, `[guard]`, or inline `[[plugins]]` config is present      |
+| `mcp`        | `ox-plugin-mcp`        | Core | Enabled when `mcp.toml` / `mcp.json`, `[mcp]`, or inline `[[plugins]]` config is set |
+| `statusline` | `ox-plugin-statusline` | TUI  | Launched by the TUI unless `[statusline].enabled = false` or `command` is set        |
 
 Missing official plugin binaries are skipped silently. Non-official binaries are never auto-discovered.
 
-To opt out of an `ox-core` official plugin, set `enabled = false` under `[[plugins]]` (no `command` needed):
+To opt out of a core official plugin, set `enabled = false` under `[[plugins]]` (no `command` needed):
 
 ```toml
 [[plugins]]
