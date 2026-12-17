@@ -125,31 +125,31 @@ headers = { Authorization = "Bearer token" }
 
 ### Stdio Server Fields
 
-| Field                | Type                   | Default   | Description                                                                                                                                          |
-| -------------------- | ---------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `command`            | `string` or `string[]` | Required  | Executable string or full argv array (must include a non-empty executable)                                                                           |
-| `args`               | `string[]`             | `[]`      | Additional arguments appended after `command`                                                                                                        |
-| `env`                | `map<string, string>`  | `{}`      | Extra environment variables passed to the server process (overrides `env_files` and inherited environment)                                           |
-| `env_files`          | `map<string, string>`  | `{}`      | Map of environment variable names to files whose trimmed UTF-8 contents provide values                                                               |
-| `clear_proxy`        | `boolean`              | `false`   | Strip `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and their lowercase counterparts from the child environment before `env` and `env_files` |
-| `timeout_ms`         | `integer`              | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `30000`)                                                          |
-| `startup_timeout_ms` | `integer`              | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then `timeout_ms`, otherwise `10000`)                        |
-| `defer_tools`        | `boolean`              | Inherited | Optional per-server override for top-level `defer_tools`                                                                                             |
+| Field                | Type                   | Default   | Description                                                                                                                                           |
+| -------------------- | ---------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `command`            | `string` or `string[]` | Required  | Executable string or full argv array (must include a non-empty executable)                                                                            |
+| `args`               | `string[]`             | `[]`      | Additional arguments appended after `command`                                                                                                         |
+| `env`                | `map<string, string>`  | `{}`      | Extra environment variables passed to the server process (overrides `env_files` and inherited environment)                                            |
+| `env_files`          | `map<string, string>`  | `{}`      | Map of environment variable names to files whose trimmed UTF-8 contents provide values                                                                |
+| `clear_proxy`        | `boolean`              | `false`   | Strip `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and their lowercase counterparts from the child environment before `env` and `env_files`  |
+| `timeout_ms`         | `integer`              | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `30000`)                                                           |
+| `startup_timeout_ms` | `integer`              | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then per-server or top-level `timeout_ms`, otherwise `10000`) |
+| `defer_tools`        | `boolean`              | Inherited | Optional per-server override for top-level `defer_tools`                                                                                              |
 
 ### Streamable HTTP Server Fields
 
-| Field                | Type                  | Default   | Description                                                                                                                        |
-| -------------------- | --------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `url`                | `string`              | Required  | Endpoint URL for JSON-RPC `POST` requests (must start with `http://` or `https://`)                                                |
-| `headers`            | `map<string, string>` | `{}`      | Optional HTTP headers attached to every request (overrides `header_files` case-insensitively)                                      |
-| `header_files`       | `map<string, string>` | `{}`      | Map of HTTP header names to files whose trimmed UTF-8 contents provide header values                                               |
-| `bearer_token_file`  | `string`              | Unset     | Path to a secret file whose trimmed UTF-8 contents set `Authorization: Bearer <token>` (ignored if already set)                    |
-| `auth_command`       | `string[]`            | Unset     | Command whose trimmed UTF-8 stdout sets `Authorization: Bearer <token>` (ignored if `Authorization` or `bearer_token_file` is set) |
-| `extra_ca_certs`     | `string[]`            | `[]`      | PEM CA certificate bundle paths (when non-empty, replaces the system trust store for this server)                                  |
-| `no_proxy`           | `boolean`             | `false`   | Disable system and environment HTTP proxies for this server                                                                        |
-| `timeout_ms`         | `integer`             | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `30000`)                                        |
-| `startup_timeout_ms` | `integer`             | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then `timeout_ms`, otherwise `10000`)      |
-| `defer_tools`        | `boolean`             | Inherited | Optional per-server override for top-level `defer_tools`                                                                           |
+| Field                | Type                  | Default   | Description                                                                                                                                           |
+| -------------------- | --------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`                | `string`              | Required  | Endpoint URL for JSON-RPC `POST` requests (must start with `http://` or `https://`)                                                                   |
+| `headers`            | `map<string, string>` | `{}`      | Optional HTTP headers attached to every request (overrides `header_files` case-insensitively)                                                         |
+| `header_files`       | `map<string, string>` | `{}`      | Map of HTTP header names to files whose trimmed UTF-8 contents provide header values                                                                  |
+| `bearer_token_file`  | `string`              | Unset     | Path to a secret file whose trimmed UTF-8 contents set `Authorization: Bearer <token>` (ignored if already set)                                       |
+| `auth_command`       | `string[]`            | Unset     | Command whose trimmed UTF-8 stdout sets `Authorization: Bearer <token>` (ignored if `Authorization` or `bearer_token_file` is set)                    |
+| `extra_ca_certs`     | `string[]`            | `[]`      | PEM CA certificate bundle paths (when non-empty, replaces the system trust store for this server)                                                     |
+| `no_proxy`           | `boolean`             | `false`   | Disable system and environment HTTP proxies for this server                                                                                           |
+| `timeout_ms`         | `integer`             | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `30000`)                                                           |
+| `startup_timeout_ms` | `integer`             | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then per-server or top-level `timeout_ms`, otherwise `10000`) |
+| `defer_tools`        | `boolean`             | Inherited | Optional per-server override for top-level `defer_tools`                                                                                              |
 
 Header and credential precedence for Streamable HTTP servers is `headers` > `header_files` > `bearer_token_file` > `auth_command`. Environment variable precedence for stdio servers is `env` > `env_files` > inherited environment (after `clear_proxy` strips proxy variables). Secret files and `auth_command` are resolved when connecting to the server, and inline secrets are redacted in debug output.
 

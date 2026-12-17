@@ -123,10 +123,8 @@ fn inline_plugin_table_to_config(name: &str, table: &toml::Table) -> Result<Plug
     let enabled = match payload.remove("enabled") {
         Some(toml::Value::Boolean(flag)) => Some(flag),
         Some(other) => {
-            bail!(
-                "[{name}].enabled must be a boolean, got {}",
-                other.type_str()
-            );
+            let kind = other.type_str();
+            bail!("[{name}].enabled must be a boolean, got {kind}");
         }
         None => None,
     };
@@ -764,7 +762,7 @@ mod tests {
             })
         );
 
-        let invalid: toml::Table = toml::from_str("enabled = \"yes\"\n").expect("parse");
+        let invalid: toml::Table = toml::from_str(r#"enabled = "yes""#).expect("parse");
         let err = super::merge_inline_plugin_tables(&[], &invalid, &toml::Table::new())
             .expect_err("non-boolean enabled must fail");
         assert!(err.to_string().contains("[mcp].enabled must be a boolean"));

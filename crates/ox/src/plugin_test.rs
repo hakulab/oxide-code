@@ -22,7 +22,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::runtime::{resolve_config_source, resolve_default_config_path};
-use crate::workspace::{fold_configured_plugins, resolve_official_plugin_binary};
+use crate::workspace::{
+    fold_configured_plugins, merge_inline_plugin_tables, resolve_official_plugin_binary,
+};
 
 const DEFAULT_CONFORMANCE_TIMEOUT_MS: u64 = 5_000;
 const UNKNOWN_METHOD_PROBE: &str = "__ox_conformance/unknown_method";
@@ -253,7 +255,12 @@ fn resolve_from_config(
         .load()
         .with_context(|| format!("failed to load config `{}`", source.path().display()))?;
 
-    let folded = fold_configured_plugins(&loaded.config.plugins);
+    let merged = merge_inline_plugin_tables(
+        &loaded.config.plugins,
+        &loaded.config.mcp,
+        &loaded.config.guard,
+    )?;
+    let folded = fold_configured_plugins(&merged);
     Ok(folded.into_iter().find(|entry| entry.name == target))
 }
 
@@ -1099,6 +1106,48 @@ mod tests {
         let parsed: Value = serde_json::from_slice(&out).expect("parse JSON output");
         assert_eq!(parsed["passed"], 10);
         assert_eq!(parsed["failed"], 0);
+    }
+
+    #[test]
+    fn resolve_from_config_honors_inline_mcp_and_guard_tables() {
+        let dir = TempDir::new().expect("temp dir");
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            indoc! {r#"
+                [mcp]
+                timeout_ms = 60000
+
+                [mcp.servers.local]
+                command = ["mcp-local"]
+
+                [guard]
+                enabled = true
+
+                [guard.file_edits]
+                enabled = true
+            "#},
+        )
+        .expect("write config.toml");
+
+        let mcp = super::resolve_from_config("mcp", Some(&config_path))
+            .expect("resolve inline mcp")
+            .expect("mcp plugin entry");
+        assert_eq!(mcp.name, "mcp");
+        assert_eq!(
+            mcp.config,
+            json!({
+                "timeout_ms": 60_000,
+                "servers": { "local": { "command": ["mcp-local"] } }
+            })
+        );
+
+        let guard = super::resolve_from_config("guard", Some(&config_path))
+            .expect("resolve inline guard")
+            .expect("guard plugin entry");
+        assert_eq!(guard.name, "guard");
+        assert_eq!(guard.enabled, Some(true));
+        assert_eq!(guard.config, json!({ "file_edits": { "enabled": true } }));
     }
 
     #[test]

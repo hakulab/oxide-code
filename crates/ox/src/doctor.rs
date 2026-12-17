@@ -1364,6 +1364,43 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn collect_report_flags_invalid_inline_plugin_table() {
+        let dir = TempDir::new().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            indoc! {r#"
+                [mcp]
+                enabled = "yes"
+            "#},
+        )
+        .expect("write config");
+
+        let report = collect_report(&DoctorArgs {
+            config: Some(cfg_path),
+            cwd: Some(dir.path().to_path_buf()),
+            session_db: Some(dir.path().join("sessions.db")),
+            stats_db: Some(dir.path().join("stats.db")),
+            ..DoctorArgs::default()
+        })
+        .await
+        .expect("collect report");
+
+        let inline_check = report
+            .checks
+            .iter()
+            .find(|check| check.name == "plugins:inline")
+            .expect("plugins:inline check");
+        assert_eq!(inline_check.status, CheckStatus::Fail);
+        assert!(
+            inline_check
+                .details
+                .iter()
+                .any(|line| line.contains("[mcp].enabled must be a boolean"))
+        );
+    }
+
     #[test]
     fn check_config_classifies_valid_missing_unreadable_invalid_and_schema_errors() {
         let dir = TempDir::new().expect("tempdir");
@@ -1800,43 +1837,6 @@ mod tests {
         assert_eq!(
             redact_proxy_url("socks5://user@127.0.0.1:1080"),
             "socks5://[REDACTED]@127.0.0.1:1080"
-        );
-    }
-
-    #[tokio::test]
-    async fn collect_report_flags_invalid_inline_plugin_table() {
-        let dir = TempDir::new().expect("tempdir");
-        let cfg_path = dir.path().join("config.toml");
-        std::fs::write(
-            &cfg_path,
-            indoc! {r#"
-                [mcp]
-                enabled = "yes"
-            "#},
-        )
-        .expect("write config");
-
-        let report = collect_report(&DoctorArgs {
-            config: Some(cfg_path),
-            cwd: Some(dir.path().to_path_buf()),
-            session_db: Some(dir.path().join("sessions.db")),
-            stats_db: Some(dir.path().join("stats.db")),
-            ..DoctorArgs::default()
-        })
-        .await
-        .expect("collect report");
-
-        let inline_check = report
-            .checks
-            .iter()
-            .find(|check| check.name == "plugins:inline")
-            .expect("plugins:inline check");
-        assert_eq!(inline_check.status, CheckStatus::Fail);
-        assert!(
-            inline_check
-                .details
-                .iter()
-                .any(|line| line.contains("[mcp].enabled must be a boolean"))
         );
     }
 }

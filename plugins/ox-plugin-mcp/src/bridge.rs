@@ -587,15 +587,9 @@ impl McpBridge {
             .validate()
             .map_err(|err| RpcError::invalid_params(format!("invalid initialize config: {err}")))?;
 
-        if let Some(defer_tools) = inline.defer_tools {
-            self.config.defer_tools = defer_tools;
-        }
-        if let Some(timeout_ms) = inline.timeout_ms {
-            self.config.timeout_ms = Some(timeout_ms);
-        }
-        if let Some(startup_timeout_ms) = inline.startup_timeout_ms {
-            self.config.startup_timeout_ms = Some(startup_timeout_ms);
-        }
+        self.config.defer_tools = candidate.defer_tools;
+        self.config.timeout_ms = candidate.timeout_ms;
+        self.config.startup_timeout_ms = candidate.startup_timeout_ms;
         self.config.servers.extend(candidate.servers);
         Ok(())
     }

@@ -81,7 +81,7 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 
 ## Configuration File
 
-Declare rules in `guard.toml` as `[[rules]]` entries (or inline under `[[plugins]].config.rules`).
+Declare rules in `guard.toml` as `[[rules]]` entries, in `config.toml` as `[[guard.rules]]`, or inline under `[[plugins]].config.rules`.
 
 ### Rule Schema
 
@@ -106,7 +106,7 @@ Declare rules in `guard.toml` as `[[rules]]` entries (or inline under `[[plugins
 
 ### Workspace File-Edit Policy (`[file_edits]`)
 
-Enable `[file_edits]` in `guard.toml` (or inline under `[[plugins]].config.file_edits`) to evaluate `PermissionRequest` hooks for `edit` and `write` deterministically with zero LLM latency:
+Enable `[file_edits]` in `guard.toml`, `[guard.file_edits]` in `config.toml`, or inline under `[[plugins]].config.file_edits` to evaluate `PermissionRequest` hooks for `edit` and `write` deterministically with zero LLM latency:
 
 ```toml
 [file_edits]
@@ -128,7 +128,7 @@ When layering trusted `<workdir>/.ox/guard.toml` onto global `$XDG_CONFIG_HOME/o
 
 ### Auto-Mode Classifier Preset (`[auto_classifier]`)
 
-Enable the built-in `[auto_classifier]` preset in `guard.toml` (or inline under `[[plugins]].config.auto_classifier`) to unlock `SessionMode::Auto` with a fast small-model classifier:
+Enable the built-in `[auto_classifier]` preset in `guard.toml`, `[guard.auto_classifier]` in `config.toml`, or inline under `[[plugins]].config.auto_classifier` to unlock `SessionMode::Auto` with a fast small-model classifier:
 
 ```toml
 [auto_classifier]

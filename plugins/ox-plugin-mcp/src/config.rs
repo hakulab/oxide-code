@@ -339,24 +339,15 @@ impl McpConfig {
     /// Returns a copy of `server` with top-level timeout defaults applied.
     pub fn resolve_server(&self, server: &McpServerConfig) -> McpServerConfig {
         let mut resolved = server.clone();
-        match &mut resolved {
-            McpServerConfig::Stdio(stdio) => {
-                stdio.startup_timeout_ms = stdio
-                    .startup_timeout_ms
-                    .or(self.startup_timeout_ms)
-                    .or(stdio.timeout_ms)
-                    .or(self.timeout_ms);
-                stdio.timeout_ms = stdio.timeout_ms.or(self.timeout_ms);
-            }
-            McpServerConfig::Http(http) => {
-                http.startup_timeout_ms = http
-                    .startup_timeout_ms
-                    .or(self.startup_timeout_ms)
-                    .or(http.timeout_ms)
-                    .or(self.timeout_ms);
-                http.timeout_ms = http.timeout_ms.or(self.timeout_ms);
-            }
-        }
+        let (timeout_ms, startup_timeout_ms) = match &mut resolved {
+            McpServerConfig::Stdio(stdio) => (&mut stdio.timeout_ms, &mut stdio.startup_timeout_ms),
+            McpServerConfig::Http(http) => (&mut http.timeout_ms, &mut http.startup_timeout_ms),
+        };
+        *startup_timeout_ms = startup_timeout_ms
+            .or(self.startup_timeout_ms)
+            .or(*timeout_ms)
+            .or(self.timeout_ms);
+        *timeout_ms = timeout_ms.or(self.timeout_ms);
         resolved
     }
 
@@ -595,6 +586,62 @@ mod tests {
     }
 
     #[test]
+    fn defer_tools_defaults_to_true_and_supports_overrides() {
+        assert!(McpConfig::default().defer_tools);
+
+        let default_toml: McpConfig = toml::from_str(indoc! {r#"
+            [servers.fs]
+            command = ["mcp-fs"]
+
+            [servers.eager_http]
+            url = "https://mcp.example.com/rpc"
+            defer_tools = false
+        "#})
+        .expect("parse default toml");
+        assert!(default_toml.defer_tools);
+        assert_eq!(default_toml.servers["fs"].defer_tools(), None);
+        assert!(default_toml.should_defer_tools(&default_toml.servers["fs"]));
+        assert_eq!(
+            default_toml.servers["eager_http"].defer_tools(),
+            Some(false)
+        );
+        assert!(!default_toml.should_defer_tools(&default_toml.servers["eager_http"]));
+
+        let eager_toml: McpConfig = toml::from_str(indoc! {r#"
+            defer_tools = false
+
+            [servers.fs]
+            command = ["mcp-fs"]
+
+            [servers.deferred_stdio]
+            command = ["mcp-git"]
+            defer_tools = true
+
+            [servers.eager_http]
+            url = "https://mcp.example.com/rpc"
+        "#})
+        .expect("parse eager toml");
+        assert!(!eager_toml.defer_tools);
+        assert!(!eager_toml.should_defer_tools(&eager_toml.servers["fs"]));
+        assert!(eager_toml.should_defer_tools(&eager_toml.servers["deferred_stdio"]));
+        assert!(!eager_toml.should_defer_tools(&eager_toml.servers["eager_http"]));
+
+        let eager_json: McpConfig = serde_json::from_str(indoc! {r#"
+            {
+              "defer_tools": false,
+              "mcpServers": {
+                "git": { "command": "uvx", "args": ["mcp-server-git"] },
+                "remote": { "url": "https://mcp.example.com/rpc", "defer_tools": true }
+              }
+            }
+        "#})
+        .expect("parse eager json");
+        assert!(!eager_json.defer_tools);
+        assert!(!eager_json.should_defer_tools(&eager_json.servers["git"]));
+        assert!(eager_json.should_defer_tools(&eager_json.servers["remote"]));
+    }
+
+    #[test]
     fn resolve_server_applies_top_level_timeouts_and_respects_per_server_overrides() {
         let cfg: McpConfig = toml::from_str(indoc! {r#"
             timeout_ms = 60000
@@ -663,62 +710,6 @@ mod tests {
         };
         assert_eq!(local.timeout(), Duration::from_secs(45));
         assert_eq!(local.startup_timeout(), Duration::from_secs(45));
-    }
-
-    #[test]
-    fn defer_tools_defaults_to_true_and_supports_overrides() {
-        assert!(McpConfig::default().defer_tools);
-
-        let default_toml: McpConfig = toml::from_str(indoc! {r#"
-            [servers.fs]
-            command = ["mcp-fs"]
-
-            [servers.eager_http]
-            url = "https://mcp.example.com/rpc"
-            defer_tools = false
-        "#})
-        .expect("parse default toml");
-        assert!(default_toml.defer_tools);
-        assert_eq!(default_toml.servers["fs"].defer_tools(), None);
-        assert!(default_toml.should_defer_tools(&default_toml.servers["fs"]));
-        assert_eq!(
-            default_toml.servers["eager_http"].defer_tools(),
-            Some(false)
-        );
-        assert!(!default_toml.should_defer_tools(&default_toml.servers["eager_http"]));
-
-        let eager_toml: McpConfig = toml::from_str(indoc! {r#"
-            defer_tools = false
-
-            [servers.fs]
-            command = ["mcp-fs"]
-
-            [servers.deferred_stdio]
-            command = ["mcp-git"]
-            defer_tools = true
-
-            [servers.eager_http]
-            url = "https://mcp.example.com/rpc"
-        "#})
-        .expect("parse eager toml");
-        assert!(!eager_toml.defer_tools);
-        assert!(!eager_toml.should_defer_tools(&eager_toml.servers["fs"]));
-        assert!(eager_toml.should_defer_tools(&eager_toml.servers["deferred_stdio"]));
-        assert!(!eager_toml.should_defer_tools(&eager_toml.servers["eager_http"]));
-
-        let eager_json: McpConfig = serde_json::from_str(indoc! {r#"
-            {
-              "defer_tools": false,
-              "mcpServers": {
-                "git": { "command": "uvx", "args": ["mcp-server-git"] },
-                "remote": { "url": "https://mcp.example.com/rpc", "defer_tools": true }
-              }
-            }
-        "#})
-        .expect("parse eager json");
-        assert!(!eager_json.defer_tools);
-        assert!(!eager_json.should_defer_tools(&eager_json.servers["git"]));
-        assert!(eager_json.should_defer_tools(&eager_json.servers["remote"]));
     }
 
     #[test]
