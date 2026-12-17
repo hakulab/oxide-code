@@ -90,7 +90,7 @@ api_key_file = "/path/to/openai.key"
 
 [models.gpt]
 provider = "openai"
-model = "gpt-6.2-sol"
+model = "gpt-6.3-astra"
 ```
 
 For quick local testing without creating a key file, omit `api_key_file` and pass `--api-key <key>` on the command line, or set `auth_command` in the provider table. `ox` does not implicitly read provider API key environment variables (see [Credential Resolution Precedence]).

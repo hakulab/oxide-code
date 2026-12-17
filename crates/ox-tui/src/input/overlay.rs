@@ -281,7 +281,7 @@ impl Overlay {
         }
     }
 
-    /// Defaults to [`PermissionChoice::DenyOnce`].
+    /// Defaults to [`PermissionChoice::AllowOnce`].
     pub fn permission(
         title: impl Into<String>,
         message: impl Into<String>,
@@ -293,7 +293,7 @@ impl Overlay {
             message: message.into(),
             session_rule,
             allow_session,
-            selected: PermissionChoice::DenyOnce,
+            selected: PermissionChoice::AllowOnce,
         }
     }
 
@@ -858,19 +858,19 @@ mod tests {
     }
 
     #[test]
-    fn permission_defaults_to_deny_cycles_and_handles_shortcuts() {
+    fn permission_defaults_to_allow_once_cycles_and_handles_shortcuts() {
         let mut two_option =
             Overlay::permission("Permission Required", "Allow `bash`?", false, None);
         assert_eq!(
             two_option.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Permission(PermissionChoice::DenyOnce))
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce))
         );
         assert_eq!(two_option.handle_key(key('a')), None);
         assert_eq!(two_option.handle_key(key('d')), None);
         assert_eq!(two_option.handle_key(key(KeyCode::Tab)), None);
         assert_eq!(
             two_option.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce))
+            Some(OverlayOutcome::Permission(PermissionChoice::DenyOnce))
         );
 
         let mut four_option = Overlay::permission(
@@ -881,27 +881,27 @@ mod tests {
         );
         assert_eq!(
             four_option.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Permission(PermissionChoice::DenyOnce))
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce))
         );
         assert_eq!(four_option.handle_key(key(KeyCode::Right)), None);
         assert_eq!(
             four_option.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Permission(PermissionChoice::DenySession))
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowSession))
         );
         assert_eq!(four_option.handle_key(key(KeyCode::Tab)), None);
         assert_eq!(
             four_option.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce))
+            Some(OverlayOutcome::Permission(PermissionChoice::DenyOnce))
         );
         assert_eq!(four_option.handle_key(key(KeyCode::Down)), None);
         assert_eq!(
             four_option.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Permission(PermissionChoice::AllowSession))
+            Some(OverlayOutcome::Permission(PermissionChoice::DenySession))
         );
         assert_eq!(four_option.handle_key(key(KeyCode::BackTab)), None);
         assert_eq!(
             four_option.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce))
+            Some(OverlayOutcome::Permission(PermissionChoice::DenyOnce))
         );
 
         assert_eq!(four_option.handle_key(key('s')), None);
@@ -960,12 +960,12 @@ mod tests {
 
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Permission(PermissionChoice::DenyOnce)),
-            "default Deny selection must remain untouched by rejected navigation keys"
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce)),
+            "default Allow once selection must remain untouched by rejected navigation keys"
         );
         assert_eq!(
-            overlay.handle_key(KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::SHIFT)),
-            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce))
+            overlay.handle_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT)),
+            Some(OverlayOutcome::Permission(PermissionChoice::DenyOnce))
         );
     }
 

@@ -11,7 +11,7 @@ pub mod preview_scenes;
 pub mod statusline_helper;
 
 pub const SHOWCASE_MODEL_ANTHROPIC: &str = "claude-opus-5-5";
-pub const SHOWCASE_MODEL_OPENAI: &str = "gpt-6.2-sol";
+pub const SHOWCASE_MODEL_OPENAI: &str = "gpt-6.3-astra";
 pub const SHOWCASE_MODEL_GOOGLE: &str = "gemini-4-neon";
 
 pub const SHOWCASE_MODEL_IDS: [&str; 3] = [
