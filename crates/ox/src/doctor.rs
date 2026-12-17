@@ -154,6 +154,7 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
     checks.push(config_check);
 
     checks.push(check_models_catalog(
+        loaded_config.as_ref(),
         default_config_path.as_deref(),
         project_root,
     ));
@@ -350,12 +351,23 @@ fn validate_config_references(cfg: &Config) -> Vec<String> {
 }
 
 fn check_models_catalog(
+    loaded_config: Option<&LoadedConfig>,
     config_path: Option<&Path>,
     project_root: Option<&Path>,
 ) -> DiagnosticCheck {
     let user_path = user_catalog_path_from_config(config_path);
     match load_model_catalog(user_path.as_deref(), project_root) {
         Ok(catalog) => {
+            if let Some(loaded) = loaded_config
+                && let Err(err) = catalog.validate_model_configs(&loaded.config.models)
+            {
+                return DiagnosticCheck {
+                    name: "models_catalog".to_owned(),
+                    status: CheckStatus::Fail,
+                    summary: "invalid model extends reference".to_owned(),
+                    details: vec![err.to_string()],
+                };
+            }
             let mut details = Vec::new();
             if let Some(path) = user_path.filter(|p| p.is_file()) {
                 details.push(format!("user catalog: {}", path.display()));
@@ -977,6 +989,7 @@ mod tests {
     use std::path::PathBuf;
 
     use indoc::{formatdoc, indoc};
+    use ox_core::config::Config;
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
     use ox_core::plugin::PluginConfig;
     use ox_core::sqlite::SqliteInspection;
@@ -987,8 +1000,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        CheckStatus, DoctorArgs, check_config, check_hooks, check_prompts, collect_report,
-        default_stats_db_path, redact_proxy_url, resolve_stats_db_path, run_doctor,
+        CheckStatus, DoctorArgs, check_config, check_hooks, check_models_catalog, check_prompts,
+        collect_report, default_stats_db_path, redact_proxy_url, resolve_stats_db_path, run_doctor,
         storage_check_from_inspection,
     };
     use crate::test_support::{DISABLE_OFFICIAL_PLUGINS_TOML, mock_plugin_script};
@@ -1748,5 +1761,29 @@ mod tests {
             redact_proxy_url("socks5://user@127.0.0.1:1080"),
             "socks5://[REDACTED]@127.0.0.1:1080"
         );
+    }
+
+    #[test]
+    fn check_models_catalog_fails_on_unknown_extends_target() {
+        let dir = TempDir::new().expect("tempdir");
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            indoc! {r#"
+                [providers.relay]
+                wire = "openai"
+
+                [models.broken]
+                provider = "relay"
+                model = "custom-deployment"
+                extends = "nonexistent-base"
+            "#},
+        )
+        .expect("write config");
+        let loaded = Config::load_from_file(&config_path).expect("load config");
+
+        let check = check_models_catalog(Some(&loaded), Some(&config_path), None);
+        assert_eq!(check.status, CheckStatus::Fail);
+        assert!(check.details.iter().any(|d| d.contains("nonexistent-base")));
     }
 }

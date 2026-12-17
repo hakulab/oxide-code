@@ -152,7 +152,7 @@ impl ConfigModelResolver {
                 })?;
 
         let wire = self.resolve_provider_wire(&model_cfg.provider, provider_cfg)?;
-        let catalog_entry = self.catalog.get(&model_cfg.model);
+        let catalog_entry = self.catalog.resolve_for_config(model_cfg);
         let display_name = catalog_entry.map(|entry| entry.display_name().to_owned());
         let context_window = model_cfg
             .context_window
@@ -164,10 +164,11 @@ impl ConfigModelResolver {
         let pricing = model_cfg
             .pricing
             .or_else(|| catalog_entry.and_then(|entry| entry.pricing));
-        let reasoning_effort = self.catalog.clamp_reasoning_effort(
-            &model_cfg.model,
-            reasoning_effort.or(model_cfg.reasoning_effort),
-        );
+        let reasoning_effort = reasoning_effort
+            .or(model_cfg.reasoning_effort)
+            .and_then(|effort| {
+                catalog_entry.map_or(Some(effort), |entry| entry.clamp_reasoning_effort(effort))
+            });
 
         Ok(ResolvedModelTarget {
             wire,
@@ -263,9 +264,11 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    use indoc::indoc;
+
     use super::{ConfigModelResolver, ModelResolver as _, ResolvedModelTarget};
     use crate::catalog::{ModelCatalog, ModelPricing};
-    use crate::client::Wire;
+    use crate::client::{ReasoningEffort, Wire};
     use crate::config::{ModelConfig, ProviderWire};
     use crate::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, test_provider_config};
 
@@ -365,5 +368,104 @@ mod tests {
         assert_eq!(target.context_window, Some(96_000));
         assert_eq!(target.max_output_tokens, Some(4_096));
         assert_eq!(target.pricing, Some(pricing));
+    }
+
+    #[test]
+    fn resolve_model_config_keeps_shared_wire_aliases_independent() {
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let catalog = ModelCatalog::from_toml(indoc! {r#"
+            [[models]]
+            id = "base-reasoning"
+            name = "Base Reasoning"
+            provider_wire = "anthropic"
+            context_window = 200000
+            max_output_tokens = 32768
+            supports_reasoning = true
+            supported_efforts = ["low", "medium"]
+
+            [[models]]
+            id = "base-plain"
+            name = "Base Plain"
+            provider_wire = "openai"
+            context_window = 64000
+            max_output_tokens = 8192
+            supports_reasoning = false
+        "#})
+        .unwrap();
+        let pricing_a = ModelPricing {
+            input: 1.0,
+            output: 4.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+        };
+        let pricing_b = ModelPricing {
+            input: 2.0,
+            output: 8.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+        };
+        let default_target = ResolvedModelTarget {
+            wire: Arc::clone(&wire),
+            model: TEST_MODEL.to_owned(),
+            provider: Some("openai".to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+        };
+        let providers = BTreeMap::from([(
+            "relay".to_owned(),
+            test_provider_config(ProviderWire::OpenAi),
+        )]);
+        let models = BTreeMap::from([
+            (
+                "alias-a".to_owned(),
+                ModelConfig {
+                    provider: "relay".to_owned(),
+                    model: "shared-wire-id".to_owned(),
+                    extends: Some("base-reasoning".to_owned()),
+                    context_window: Some(150_000),
+                    max_output_tokens: Some(4_096),
+                    reasoning_effort: Some(ReasoningEffort::High),
+                    pricing: Some(pricing_a),
+                },
+            ),
+            (
+                "alias-b".to_owned(),
+                ModelConfig {
+                    provider: "relay".to_owned(),
+                    model: "shared-wire-id".to_owned(),
+                    extends: Some("base-plain".to_owned()),
+                    context_window: Some(32_000),
+                    max_output_tokens: Some(2_048),
+                    reasoning_effort: Some(ReasoningEffort::High),
+                    pricing: Some(pricing_b),
+                },
+            ),
+        ]);
+        let resolver = ConfigModelResolver::new(
+            wire,
+            Some("relay".to_owned()),
+            default_target,
+            providers,
+            models,
+            BTreeMap::new(),
+            catalog,
+        );
+
+        let target_a = resolver.resolve(None, Some("alias-a"), None).unwrap();
+        assert_eq!(target_a.display_name.as_deref(), Some("Base Reasoning"));
+        assert_eq!(target_a.context_window, Some(150_000));
+        assert_eq!(target_a.max_output_tokens, Some(4_096));
+        assert_eq!(target_a.pricing, Some(pricing_a));
+        assert_eq!(target_a.reasoning_effort, Some(ReasoningEffort::Medium));
+
+        let target_b = resolver.resolve(None, Some("alias-b"), None).unwrap();
+        assert_eq!(target_b.display_name.as_deref(), Some("Base Plain"));
+        assert_eq!(target_b.context_window, Some(32_000));
+        assert_eq!(target_b.max_output_tokens, Some(2_048));
+        assert_eq!(target_b.pricing, Some(pricing_b));
+        assert_eq!(target_b.reasoning_effort, None);
     }
 }

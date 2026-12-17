@@ -237,8 +237,8 @@ pub(crate) fn load_session_model_catalog(
 ) -> Result<ModelCatalog> {
     let user_path =
         ox_sys::xdg::config_home().map(|dir| dir.join(CONFIG_DIR_NAME).join(MODELS_FILENAME));
-    let mut catalog = load_model_catalog(user_path.as_deref(), project_root)?;
-    catalog.apply_model_configs(models)?;
+    let catalog = load_model_catalog(user_path.as_deref(), project_root)?;
+    catalog.validate_model_configs(models)?;
     Ok(catalog)
 }
 
@@ -345,7 +345,7 @@ fn resolve_runtime_from_config(
     mut loaded: LoadedConfig,
     path: &Path,
     lookup: ProviderLookup<'_>,
-    mut catalog: ModelCatalog,
+    catalog: ModelCatalog,
 ) -> Result<ResolvedRuntime> {
     let tui = resolve_tui_from_loaded(&mut loaded, path);
     let user_skills_dir = loaded.skills_dir.clone();
@@ -359,8 +359,8 @@ fn resolve_runtime_from_config(
     let cfg = loaded.config;
 
     catalog
-        .apply_model_configs(&cfg.models)
-        .with_context(|| format!("failed to apply model overrides from {}", path.display()))?;
+        .validate_model_configs(&cfg.models)
+        .with_context(|| format!("failed to validate model overrides from {}", path.display()))?;
 
     let base_profiles = cfg.profiles;
     let profiles = overlay_project_profiles(&base_profiles, lookup.project_root);
@@ -389,7 +389,7 @@ fn resolve_runtime_from_config(
         .clone();
     apply_provider_overrides(&mut provider_cfg, lookup.base_url, lookup.api_key);
 
-    let catalog_entry = catalog.get(&model_cfg.model);
+    let catalog_entry = catalog.resolve_for_config(model_cfg);
     let max_output_tokens = model_cfg
         .max_output_tokens
         .or_else(|| catalog_entry.map(|entry| entry.max_output_tokens));
@@ -404,7 +404,9 @@ fn resolve_runtime_from_config(
         .reasoning_effort_arg
         .or_else(|| active_profile.as_ref().and_then(|p| p.reasoning_effort))
         .or(model_cfg.reasoning_effort);
-    let reasoning_effort = catalog.clamp_reasoning_effort(&model_cfg.model, requested_effort);
+    let reasoning_effort = requested_effort.and_then(|effort| {
+        catalog_entry.map_or(Some(effort), |entry| entry.clamp_reasoning_effort(effort))
+    });
     let wire_model = model_cfg.model.clone();
 
     Ok(ResolvedRuntime {
@@ -1427,6 +1429,116 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn resolve_provider_applies_inline_extends_and_unknown_model_overrides() {
+        let builtin_id = builtin_model_id(ProviderWire::Anthropic);
+        let builtin_entry = ModelCatalog::builtin()
+            .get(&builtin_id)
+            .expect("builtin model")
+            .clone();
+        let alt_builtin_id = builtin_model_id(ProviderWire::Google);
+        let alt_builtin_entry = ModelCatalog::builtin()
+            .get(&alt_builtin_id)
+            .expect("alt builtin model")
+            .clone();
+        let toml = formatdoc! {r#"
+            default_model = "extended"
+
+            [providers.relay]
+            wire = "anthropic"
+            api_key = "relay-key"
+
+            [models.extended]
+            provider = "relay"
+            model = "corp/custom-deployment"
+            extends = "{builtin_id}"
+            context_window = 500000
+            pricing = {{ input = 2.0, output = 10.0 }}
+
+            [models.extended_alt]
+            provider = "relay"
+            model = "corp/custom-deployment"
+            extends = "{alt_builtin_id}"
+            context_window = 250000
+            pricing = {{ input = 0.75, output = 3.0 }}
+
+            [models.brand_new]
+            provider = "relay"
+            model = "totally-unknown-model"
+            context_window = 64000
+            max_output_tokens = 4096
+            pricing = {{ input = 0.5, output = 1.5 }}
+        "#};
+
+        let extended = resolve_provider_from_toml(&toml, ProviderLookup::default())
+            .await
+            .expect("resolve extended model");
+        assert_eq!(extended.model.wire_model, "corp/custom-deployment");
+        assert_eq!(
+            extended.model.display_name.as_deref(),
+            Some(builtin_entry.display_name())
+        );
+        assert_eq!(extended.model.context_window, Some(500_000));
+        assert_eq!(
+            extended.model.max_output_tokens,
+            Some(builtin_entry.max_output_tokens)
+        );
+        assert_eq!(extended.model.pricing.unwrap().input, 2.0);
+        let agent_cfg = extended.agent_config(None, None);
+        assert_eq!(agent_cfg.context_window, Some(500_000));
+        assert_eq!(agent_cfg.pricing.unwrap().output, 10.0);
+
+        let extended_alt = resolve_provider_from_toml(
+            &toml,
+            ProviderLookup {
+                model_arg: Some("extended_alt"),
+                ..ProviderLookup::default()
+            },
+        )
+        .await
+        .expect("resolve second alias sharing wire model");
+        assert_eq!(
+            extended_alt.model.display_name.as_deref(),
+            Some(alt_builtin_entry.display_name())
+        );
+        assert_eq!(extended_alt.model.context_window, Some(250_000));
+        assert_eq!(extended_alt.model.pricing.unwrap().input, 0.75);
+
+        let brand_new = resolve_provider_from_toml(
+            &toml,
+            ProviderLookup {
+                model_arg: Some("brand_new"),
+                ..ProviderLookup::default()
+            },
+        )
+        .await
+        .expect("resolve brand-new model with inline overrides");
+        assert_eq!(brand_new.model.context_window, Some(64_000));
+        assert_eq!(brand_new.model.max_output_tokens, Some(4_096));
+        assert_eq!(brand_new.model.pricing.unwrap().input, 0.5);
+        assert!(brand_new.model.catalog_model.is_none());
+        let brand_new_agent = brand_new.agent_config(None, None);
+        assert_eq!(brand_new_agent.context_window, Some(64_000));
+        assert_eq!(brand_new_agent.pricing.unwrap().output, 1.5);
+
+        let bad_toml = indoc! {r#"
+            default_model = "broken"
+
+            [providers.relay]
+            wire = "openai"
+            api_key = "relay-key"
+
+            [models.broken]
+            provider = "relay"
+            model = "broken-deployment"
+            extends = "does-not-exist"
+        "#};
+        let err = resolve_provider_from_toml(bad_toml, ProviderLookup::default())
+            .await
+            .expect_err("unknown extends must fail");
+        assert!(format!("{err:#}").contains("does-not-exist"));
+    }
+
     #[test]
     fn apply_provider_overrides_preserves_existing_credential_sources() {
         let mut with_key_file = empty_provider_config(ProviderWire::OpenAi);
@@ -1519,97 +1631,6 @@ mod tests {
         assert!(!Arc::ptr_eq(&fast.wire, &parent_wire));
         assert_eq!(fast.model, TEST_MODEL_ALT);
         assert_eq!(fast.max_output_tokens, Some(2048));
-    }
-
-    #[tokio::test]
-    async fn resolve_provider_applies_inline_extends_and_unknown_model_overrides() {
-        let builtin_id = builtin_model_id(ProviderWire::Anthropic);
-        let builtin_entry = ModelCatalog::builtin()
-            .get(&builtin_id)
-            .expect("builtin model")
-            .clone();
-        let toml = formatdoc! {r#"
-            default_model = "extended"
-
-            [providers.relay]
-            wire = "anthropic"
-            api_key = "relay-key"
-
-            [models.extended]
-            provider = "relay"
-            model = "corp/custom-deployment"
-            extends = "{builtin_id}"
-            context_window = 500000
-            pricing = {{ input = 2.0, output = 10.0 }}
-
-            [models.brand_new]
-            provider = "relay"
-            model = "totally-unknown-model"
-            context_window = 64000
-            max_output_tokens = 4096
-            pricing = {{ input = 0.5, output = 1.5 }}
-        "#};
-
-        let extended = resolve_provider_from_toml(&toml, ProviderLookup::default())
-            .await
-            .expect("resolve extended model");
-        assert_eq!(extended.model.wire_model, "corp/custom-deployment");
-        assert_eq!(
-            extended.model.display_name.as_deref(),
-            Some(builtin_entry.display_name())
-        );
-        assert_eq!(extended.model.context_window, Some(500_000));
-        assert_eq!(
-            extended.model.max_output_tokens,
-            Some(builtin_entry.max_output_tokens)
-        );
-        assert_eq!(extended.model.pricing.unwrap().input, 2.0);
-        assert_eq!(
-            extended
-                .subagent
-                .catalog
-                .get("corp/custom-deployment")
-                .expect("synthesized catalog entry")
-                .context_window,
-            500_000
-        );
-        let agent_cfg = extended.agent_config(None, None);
-        assert_eq!(agent_cfg.context_window, Some(500_000));
-        assert_eq!(agent_cfg.pricing.unwrap().output, 10.0);
-
-        let brand_new = resolve_provider_from_toml(
-            &toml,
-            ProviderLookup {
-                model_arg: Some("brand_new"),
-                ..ProviderLookup::default()
-            },
-        )
-        .await
-        .expect("resolve brand-new model with inline overrides");
-        assert_eq!(brand_new.model.context_window, Some(64_000));
-        assert_eq!(brand_new.model.max_output_tokens, Some(4_096));
-        assert_eq!(brand_new.model.pricing.unwrap().input, 0.5);
-        assert!(brand_new.model.catalog_model.is_none());
-        let brand_new_agent = brand_new.agent_config(None, None);
-        assert_eq!(brand_new_agent.context_window, Some(64_000));
-        assert_eq!(brand_new_agent.pricing.unwrap().output, 1.5);
-
-        let bad_toml = indoc! {r#"
-            default_model = "broken"
-
-            [providers.relay]
-            wire = "openai"
-            api_key = "relay-key"
-
-            [models.broken]
-            provider = "relay"
-            model = "broken-deployment"
-            extends = "does-not-exist"
-        "#};
-        let err = resolve_provider_from_toml(bad_toml, ProviderLookup::default())
-            .await
-            .expect_err("unknown extends must fail");
-        assert!(format!("{err:#}").contains("does-not-exist"));
     }
 
     fn empty_provider_config(wire: ProviderWire) -> ProviderConfig {

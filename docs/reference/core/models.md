@@ -70,7 +70,7 @@ Missing override files are skipped. Project-local `.ox/` overrides require works
 
 ## Optional Custom Pricing
 
-The bundled catalog intentionally omits vendor pricing because rates change independently of releases. Define a `[models.pricing]` table (or inline `pricing = { ... }`) in `$XDG_CONFIG_HOME/ox/models.toml` or `.ox/models.toml` to enable local cost estimation:
+The bundled catalog intentionally omits vendor pricing because rates change independently of releases. Define a `[models.pricing]` table (or inline `pricing = { ... }`) in `$XDG_CONFIG_HOME/ox/models.toml` or `.ox/models.toml`, or set `pricing` directly on `[models.<name>]` in `config.toml`, to enable local cost estimation:
 
 ```toml
 [[models]]

@@ -93,6 +93,27 @@ struct AcpSessionFactory {
 }
 
 impl AcpSessionFactory {
+    fn resolve_session_reasoning_effort(
+        &self,
+        catalog: &ox_core::catalog::ModelCatalog,
+    ) -> Option<ReasoningEffort> {
+        let active_model_id = self
+            .ws
+            .runtime
+            .model
+            .config_key
+            .as_deref()
+            .and_then(|key| self.ws.runtime.subagent.models.get(key))
+            .and_then(|cfg| cfg.extends.as_deref())
+            .unwrap_or(&self.ws.runtime.model.wire_model);
+        resolve_reasoning_effort(
+            catalog,
+            active_model_id,
+            self.cli_reasoning_effort,
+            self.ws.runtime.model.reasoning_effort,
+        )
+    }
+
     async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
         let workdir = match req.cwd {
             Some(dir) => resolve_workdir(Some(dir))?,
@@ -112,12 +133,7 @@ impl AcpSessionFactory {
             Some(root) => load_session_model_catalog(Some(root), &self.ws.runtime.subagent.models)?,
             None => self.ws.runtime.subagent.catalog.clone(),
         };
-        let reasoning_effort = resolve_reasoning_effort(
-            &catalog,
-            &self.ws.runtime.model.wire_model,
-            self.cli_reasoning_effort,
-            self.ws.runtime.model.reasoning_effort,
-        );
+        let reasoning_effort = self.resolve_session_reasoning_effort(&catalog);
         let config_model_resolver = self.ws.runtime.build_config_model_resolver_with_profiles(
             Arc::clone(&self.ws.wire),
             reasoning_effort,
