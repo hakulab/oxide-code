@@ -11,11 +11,13 @@ use ox_core::config::AttachmentsConfig;
 use ox_core::message::{ContentBlock, Message};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginClient;
-use ox_core::session::{SessionStore, is_user_turn};
+use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
 use ratatui::text::Line;
 
-use super::events::{format_attachment_label, message_text, messages_to_transcript_entries};
+use super::events::{
+    format_attachment_label, is_rewindable_user_turn, message_text, messages_to_transcript_entries,
+};
 use super::{
     AppStatus, DEFAULT_CLEAR_KEEP_TURNS, ModePolicySummary, PendingAttachment, TranscriptEntry,
 };
@@ -283,11 +285,16 @@ impl TranscriptState {
         self.scroll.scroll_by(lines, up);
     }
 
-    pub(super) fn replace_messages(&mut self, messages: Vec<Message>) {
+    pub(super) fn replace_transcript_from_messages(&mut self, messages: &[Message]) {
+        self.replace_transcript_owned(messages.to_vec());
+    }
+
+    pub(super) fn replace_transcript_owned(&mut self, messages: Vec<Message>) {
         self.entries = messages_to_transcript_entries(&messages);
         self.visible_start = 0;
         self.hidden_turns = 0;
         self.scroll.reset();
+        self.markdown_caches.borrow_mut().clear();
         self.messages = messages;
     }
 
@@ -364,28 +371,41 @@ impl TranscriptState {
             .messages
             .iter()
             .enumerate()
-            .filter(|(_, message)| is_user_turn(message))
+            .filter(|(_, message)| is_rewindable_user_turn(message))
             .nth(turn_index)?;
         let prompt = message_text(msg);
 
-        self.messages.truncate(msg_idx);
-        if let Some((entry_idx, _)) = self
+        let entry_idx = self
             .entries
             .iter()
             .enumerate()
             .filter(|(_, entry)| entry.is_user_turn_entry())
             .nth(turn_index)
-        {
-            self.entries.truncate(entry_idx);
+            .map(|(idx, _)| idx);
+
+        let keep_shell_entries = entry_idx.is_some_and(|idx| {
+            self.entries[..idx]
+                .iter()
+                .any(|entry| matches!(entry, TranscriptEntry::Shell { .. }))
+        });
+
+        let remaining = self.messages[..msg_idx].to_vec();
+        if keep_shell_entries {
+            self.messages = remaining;
+            if let Some(idx) = entry_idx {
+                self.entries.truncate(idx);
+            }
+            self.visible_start = self.visible_start.min(self.entries.len());
+            self.hidden_turns = self
+                .entries
+                .iter()
+                .take(self.visible_start)
+                .filter(|entry| entry.is_user_turn_entry())
+                .count();
+            self.scroll.reset();
+        } else {
+            self.replace_transcript_from_messages(&remaining);
         }
-        self.visible_start = self.visible_start.min(self.entries.len());
-        self.hidden_turns = self
-            .entries
-            .iter()
-            .take(self.visible_start)
-            .filter(|entry| entry.is_user_turn_entry())
-            .count();
-        self.scroll.reset();
 
         Some(prompt)
     }

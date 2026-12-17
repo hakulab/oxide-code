@@ -789,6 +789,7 @@ fn compacted_event_and_clear_transcript_reset_latest_context_tokens() {
         after_messages: 4,
         summary_chars: 256,
         trigger: CompactionTrigger::Auto,
+        messages: Vec::new(),
     });
     assert_eq!(app.latest_context_tokens(), 0);
     assert_eq!(
@@ -1007,4 +1008,79 @@ fn report_task_cancel_error_surfaces_in_notice_center_or_task_preview() {
         expect_task_preview(&app).notice.as_deref(),
         Some("cancel failed")
     );
+}
+
+#[test]
+fn replace_transcript_from_messages_projects_compaction_summary_across_reset_paths() {
+    let summary_msg = Message::user(indoc::indoc! {r#"
+        <compaction-summary>
+        Earlier turns summarized.
+
+        <archived-transcript session="session-9" seq="1..=6" command="ox sessions show session-9 --full" />
+        </compaction-summary>"#
+    });
+    let expected_entries = vec![
+        TranscriptEntry::CompactionSummary {
+            summary: "Earlier turns summarized.".into(),
+            archived_session_id: Some("session-9".into()),
+            archived_seq_range: Some((1, 6)),
+        },
+        TranscriptEntry::User("kept turn 1".into()),
+        TranscriptEntry::Assistant("kept reply 1".into()),
+    ];
+    let compacted_messages = vec![
+        summary_msg.clone(),
+        Message::user("kept turn 1"),
+        Message::assistant("kept reply 1"),
+    ];
+
+    let mut live_app = test_app();
+    live_app.submit_user_message("old turn 1".into(), Vec::new());
+    live_app.apply_agent_event(AgentEvent::TextDelta("old reply 1".into()));
+    live_app.submit_user_message("old turn 2".into(), Vec::new());
+    live_app.clear_screen(Some(1));
+    assert!(live_app.hidden_turns() > 0);
+
+    live_app.apply_agent_event(AgentEvent::Compacted {
+        before_messages: 8,
+        after_messages: compacted_messages.len(),
+        summary_chars: 120,
+        trigger: CompactionTrigger::Auto,
+        messages: compacted_messages.clone(),
+    });
+    assert_eq!(live_app.hidden_turns(), 0);
+    assert_eq!(live_app.messages(), compacted_messages.as_slice());
+    assert_eq!(&live_app.entries()[..3], expected_entries.as_slice());
+    assert!(matches!(
+        live_app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("Compacted context (auto)")
+    ));
+
+    let cli_app = test_app().with_messages(compacted_messages.clone());
+    assert_eq!(cli_app.entries(), expected_entries.as_slice());
+    assert_eq!(cli_app.messages(), compacted_messages.as_slice());
+
+    let mut rewind_app = test_app().with_messages(vec![
+        summary_msg,
+        Message::user("kept turn 1"),
+        Message::assistant("kept reply 1"),
+        Message::user("kept turn 2"),
+        Message::assistant("kept reply 2"),
+    ]);
+    type_text(&mut rewind_app, "/rewind");
+    assert_eq!(rewind_app.handle_key(key(KeyCode::Enter)), None);
+    match rewind_app.fullscreen() {
+        Some(crate::app::FullscreenMode::Rewind(state)) => {
+            assert_eq!(state.turn_count, 2);
+            assert_eq!(state.selected_turn, 1);
+        }
+        other => panic!("expected fullscreen rewind, got {other:?}"),
+    }
+    assert_eq!(
+        rewind_app.handle_key(key(KeyCode::Enter)),
+        Some(crate::app::AppAction::Rewind(1))
+    );
+    assert_eq!(rewind_app.input(), "kept turn 2");
+    assert_eq!(rewind_app.messages(), compacted_messages.as_slice());
+    assert_eq!(&rewind_app.entries()[..3], expected_entries.as_slice());
 }

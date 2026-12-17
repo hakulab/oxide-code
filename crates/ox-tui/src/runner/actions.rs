@@ -574,7 +574,7 @@ where
     match switch_session(session_id) {
         Ok(messages) => {
             app.set_session_id(session_id.to_owned());
-            app.replace_messages(messages);
+            app.replace_transcript_from_messages(&messages);
             sync_peer_session_metadata(app, session_id, None);
             app.push_system_message(format!("Resumed session {session_id}"));
         }
@@ -633,7 +633,7 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
                 Ok(messages) => {
                     app.set_session_id(&new_id);
                     if replace_messages {
-                        app.replace_messages(messages);
+                        app.replace_transcript_from_messages(&messages);
                     }
                     sync_peer_session_metadata(app, &new_id, new_title);
                     let notice = match (source_id, title, at) {
@@ -720,12 +720,12 @@ where
 pub(super) fn apply_compact_result(app: &mut App, result: CompactResult) {
     match result {
         Ok((messages, outcome)) => {
-            app.replace_messages(messages);
             app.apply_agent_event(AgentEvent::Compacted {
                 before_messages: outcome.before_messages,
                 after_messages: outcome.after_messages,
                 summary_chars: outcome.summary.chars().count(),
                 trigger: outcome.trigger,
+                messages,
             });
         }
 

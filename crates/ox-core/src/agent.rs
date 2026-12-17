@@ -188,6 +188,8 @@ pub enum AgentEvent {
         summary_chars: usize,
         /// Trigger that initiated compaction.
         trigger: CompactionTrigger,
+        /// Active post-compaction conversation messages (summary followed by kept recent turns).
+        messages: Vec<Message>,
     },
     /// Automatic compaction failed after exhausting its configured attempts.
     CompactionFailed {

@@ -117,6 +117,14 @@ fn format_entry(entry: &TranscriptEntry) -> Option<String> {
             ..
         } => Some(format_shell_entry(command, output, *exit_code)),
 
+        TranscriptEntry::CompactionSummary { summary, .. } => Some(formatdoc! {"
+            <details>
+            <summary>Compaction Summary</summary>
+
+            {summary}
+            </details>
+        "}),
+
         TranscriptEntry::Thinking(_)
         | TranscriptEntry::System(_)
         | TranscriptEntry::Markdown(_) => None,

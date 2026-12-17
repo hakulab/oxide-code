@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::compaction::{extract_prior_summary, parse_compaction_summary};
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::PluginHint;
 use ox_core::session::is_user_turn;
@@ -57,11 +58,13 @@ impl App {
                 after_messages,
                 summary_chars,
                 trigger,
+                messages,
             }) => self.apply_compacted(
                 before_messages,
                 after_messages,
                 summary_chars,
                 trigger.as_str(),
+                &messages,
             ),
             Err(AgentEvent::CompactionFailed { error, attempts }) => {
                 self.apply_compaction_failed(&error, attempts);
@@ -102,11 +105,15 @@ impl App {
         after_messages: usize,
         summary_chars: usize,
         trigger_label: &str,
+        messages: &[Message],
     ) {
         if matches!(self.activity.status(), AppStatus::Compacting { .. }) {
             self.activity.set_busy(AppStatus::Thinking);
         }
         self.usage.reset_context();
+        if !messages.is_empty() {
+            self.replace_transcript_from_messages(messages);
+        }
         self.transcript.push_system_message(format!(
             "Compacted context ({trigger_label}): {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
         ));
@@ -157,8 +164,14 @@ impl App {
         self.evaluate_hints();
     }
 
+    /// Clears the active transcript and projects `messages` into transcript entries,
+    /// rendering `<compaction-summary>` messages as collapsible summary cards.
+    pub fn replace_transcript_from_messages(&mut self, messages: &[Message]) {
+        self.transcript.replace_transcript_from_messages(messages);
+    }
+
     pub fn replace_messages(&mut self, messages: Vec<Message>) {
-        self.transcript.replace_messages(messages);
+        self.transcript.replace_transcript_owned(messages);
     }
 
     pub fn push_system_message(&mut self, msg: impl Into<String>) {
@@ -376,6 +389,10 @@ pub(crate) fn format_attachment_label(media_type: &str, filename: Option<&str>) 
     }
 }
 
+pub(super) fn is_rewindable_user_turn(message: &Message) -> bool {
+    is_user_turn(message) && extract_prior_summary(std::slice::from_ref(message)).is_none()
+}
+
 pub(super) fn messages_to_transcript_entries(messages: &[Message]) -> Vec<TranscriptEntry> {
     let mut entries = Vec::new();
     for msg in messages {
@@ -384,7 +401,17 @@ pub(super) fn messages_to_transcript_entries(messages: &[Message]) -> Vec<Transc
             continue;
         }
         match msg.role {
-            Role::User => entries.push(TranscriptEntry::User(text)),
+            Role::User => {
+                if let Some(parsed) = parse_compaction_summary(&text) {
+                    entries.push(TranscriptEntry::CompactionSummary {
+                        summary: parsed.summary,
+                        archived_session_id: parsed.archived_session_id,
+                        archived_seq_range: parsed.archived_seq_range,
+                    });
+                } else {
+                    entries.push(TranscriptEntry::User(text));
+                }
+            }
             Role::Assistant => entries.push(TranscriptEntry::Assistant(text)),
         }
     }

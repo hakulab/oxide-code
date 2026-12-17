@@ -3,8 +3,8 @@
 use std::cell::Cell;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ox_core::session::is_user_turn;
 
+use super::events::is_rewindable_user_turn;
 use super::{App, AppAction, FullscreenMode, RewindState, message_text};
 
 impl RewindState {
@@ -60,7 +60,7 @@ impl App {
             .transcript
             .messages
             .iter()
-            .filter(|message| is_user_turn(message))
+            .filter(|message| is_rewindable_user_turn(message))
             .count();
         if turn_count == 0 {
             self.push_system_message("no user turns to rewind to");
@@ -132,7 +132,7 @@ impl App {
                 .transcript
                 .messages
                 .iter()
-                .filter(|message| is_user_turn(message))
+                .filter(|message| is_rewindable_user_turn(message))
                 .nth(state.selected_turn)
         {
             self.set_input(message_text(msg));

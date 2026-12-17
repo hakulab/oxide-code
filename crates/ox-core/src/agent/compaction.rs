@@ -267,6 +267,7 @@ impl LoopState {
             after_messages: outcome.after_messages,
             summary_chars: outcome.summary.chars().count(),
             trigger: CompactionTrigger::Auto,
+            messages: self.messages.clone(),
         });
     }
 }
