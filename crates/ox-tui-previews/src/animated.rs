@@ -4,8 +4,10 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use indoc::indoc;
 use ox_core::agent::AgentEvent;
 use ox_core::client::Usage;
+use ox_core::message::Message;
 use ox_core::plugin::PluginTaskEvent;
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
@@ -179,12 +181,61 @@ pub fn render_animated_previews() -> AnimatedPreviews {
     let mut statusline = StatuslineHelper::spawn();
     let mut previews = vec![
         demo_frames::render_demo_preview(&mut statusline),
+        build_compaction_card_preview(&mut statusline),
         build_notice_bar_preview(&mut statusline),
         build_inspector_preview(&mut statusline),
         build_task_strip_preview(&mut statusline),
     ];
     previews.sort_by(|a, b| a.rel_stem.cmp(&b.rel_stem));
     AnimatedPreviews { previews }
+}
+
+fn build_compaction_card_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview {
+    let mut recorder = FrameRecorder::new(
+        statusline,
+        PREVIEW_COLS,
+        20,
+        "ox - compaction summary",
+        mocha_canvas(),
+    );
+    let summary_msg = Message::user(indoc! {r#"
+        <compaction-summary>
+        Hardened plugin RPC timeouts and added session permission rules.
+
+        - Wrapped `transport.request` with `tokio::time::timeout` and `PluginError::Timeout`
+        - Added 4-option permission prompts with per-session rule caching
+        - Verified `cargo test --workspace` passes with zero warnings
+
+        <archived-transcript session="s-rpc-timeout" seq="1..=18" command="ox sessions show s-rpc-timeout --full" />
+        </compaction-summary>"#
+    });
+    let mut app = base_app(mocha_theme(), false).with_messages(vec![
+        summary_msg,
+        Message::user("Continue with the remaining ACP session/resume tests."),
+        Message::assistant(
+            "Continuing from the summary: adding `session/resume` coverage in `crates/ox-acp/tests/stdio.rs`.",
+        ),
+    ]);
+    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: 28_000,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+    }));
+
+    // Collapsed by default with single-line preview and archival lookup hint.
+    recorder.capture(&mut app, 2_200);
+
+    // Expand via Ctrl+O to inspect full structured summary.
+    _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    recorder.capture(&mut app, 3_200);
+
+    // Collapse back via Ctrl+O.
+    _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    recorder.capture(&mut app, 1_400);
+
+    recorder.finish("tui/compaction-card", FEATURE_ANIMATED_ZOOM)
 }
 
 fn build_notice_bar_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview {
@@ -260,7 +311,22 @@ fn build_notice_bar_preview(statusline: &mut StatuslineHelper) -> AnimatedPrevie
 
     let after_third = after_second + Duration::from_secs(5);
     _ = app.prune_expired_notices(after_third);
-    recorder.capture_animated(&mut app, 1_200, &mut elapsed_ms);
+    recorder.capture_animated(&mut app, 960, &mut elapsed_ms);
+
+    let compact_at = after_third + Duration::from_secs(1);
+    app.notices_mut().upsert_at(
+        Notice::new(
+            "compact.queued",
+            NoticeSeverity::Info,
+            "Queued /compact for after the current turn.",
+        )
+        .with_action_hint("Esc to cancel"),
+        compact_at,
+    );
+    recorder.capture_animated(&mut app, 1_800, &mut elapsed_ms);
+
+    _ = app.notices_mut().remove("compact.queued");
+    recorder.capture_animated(&mut app, 960, &mut elapsed_ms);
 
     recorder.finish("tui/notice-bar", FEATURE_ANIMATED_ZOOM)
 }
@@ -289,7 +355,7 @@ fn build_inspector_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview
                 DoctorCheck {
                     name: "environment".to_owned(),
                     status: DoctorCheckStatus::Pass,
-                    summary: "ox 0.2.0-alpha.6, rustc 1.88.0".to_owned(),
+                    summary: "ox 0.2.0, rustc 1.96.0".to_owned(),
                     details: vec!["cwd: /workspace/oxide-code".to_owned()],
                 },
                 DoctorCheck {
