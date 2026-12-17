@@ -1345,8 +1345,21 @@ where
             return Ok(InFlightAction::Continue);
         }
 
-        if req.method == "shutdown" {
-            return Ok(InFlightAction::Shutdown(req.id));
+        match req.method.as_str() {
+            "session/set_mode" => {
+                self.handle_session_set_mode(req.id, req.params).await?;
+                return Ok(self.in_flight_status());
+            }
+
+            "session/set_config_option" => {
+                self.handle_session_set_config_option(req.id, req.params)
+                    .await?;
+                return Ok(self.in_flight_status());
+            }
+
+            "shutdown" => return Ok(InFlightAction::Shutdown(req.id)),
+
+            _ => {}
         }
 
         if self
@@ -1364,6 +1377,14 @@ where
         }
 
         Ok(InFlightAction::Continue)
+    }
+
+    const fn in_flight_status(&self) -> InFlightAction {
+        if self.output_closed {
+            InFlightAction::OutputClosed
+        } else {
+            InFlightAction::Continue
+        }
     }
 
     async fn parse_request(&mut self, line: &str) -> Result<Option<RpcRequest>> {

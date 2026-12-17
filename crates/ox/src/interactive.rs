@@ -16,7 +16,7 @@ use ox_core::plugin::{
 use ox_core::prompt::PromptSection;
 use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
-use ox_core::subagent::{ModelResolver, TeamEvent, TeamHandle};
+use ox_core::subagent::{ConfigModelResolver, ModelResolver, TeamEvent, TeamHandle};
 use ox_core::trust::TrustDecision;
 use ox_tui::{
     App, DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner, HintStore, Keymap,
@@ -28,8 +28,8 @@ use tokio::sync::mpsc;
 
 use crate::doctor::{CheckStatus, DoctorArgs, collect_report};
 use crate::runtime::{
-    ModelRuntime, RawTuiConfig, resolve_default_config_path, resolve_reasoning_effort,
-    resolve_workdir,
+    ModelRuntime, RawTuiConfig, load_session_model_catalog, resolve_default_config_path,
+    resolve_reasoning_effort, resolve_workdir,
 };
 use crate::sessions::{
     SessionContext, SessionMode, open_optional_session_store, open_shared_session_store,
@@ -108,19 +108,23 @@ impl AcpSessionFactory {
             &self.ws.runtime.extensions.package_skill_dirs,
         );
         let profiles = self.ws.runtime.subagent.profiles_for_workdir(project_root);
+        let catalog = match project_root {
+            Some(root) => load_session_model_catalog(Some(root))?,
+            None => self.ws.runtime.subagent.catalog.clone(),
+        };
         let reasoning_effort = resolve_reasoning_effort(
-            project_root,
+            &catalog,
             &self.ws.runtime.model.wire_model,
             self.cli_reasoning_effort,
             self.ws.runtime.model.reasoning_effort,
-        )?;
+        );
         let config_model_resolver = self.ws.runtime.build_config_model_resolver_with_profiles(
             Arc::clone(&self.ws.wire),
             reasoning_effort,
             profiles.clone(),
+            catalog,
         );
-        let model_resolver: Arc<dyn ModelResolver> =
-            Arc::clone(&config_model_resolver) as Arc<dyn ModelResolver>;
+        let model_resolver: Arc<dyn ModelResolver> = config_model_resolver.clone();
         let default_mode = ox_core::permissions::SessionMode::default_for_classifier(
             self.plugins.hook_runner.has_permission_classifier(),
         );
@@ -190,7 +194,7 @@ impl AcpSessionFactory {
     fn wrap_acp_session(
         &self,
         mut agent: Agent,
-        config_model_resolver: Arc<ox_core::subagent::ConfigModelResolver>,
+        config_model_resolver: Arc<ConfigModelResolver>,
         session_context: SessionContextUpdate,
         permission_handler: Arc<dyn PermissionHandler>,
         session_id: String,
@@ -1439,10 +1443,11 @@ mod tests {
         let dir_a = tempfile::TempDir::new().expect("dir_a");
         let dir_b = tempfile::TempDir::new().expect("dir_b");
         let wire = Arc::new(ScriptedWire::from_turns([
+            text_turn("host complete reply"),
             text_turn("reply from A"),
             text_turn("reply from B"),
         ]));
-        let wire_dyn: Arc<dyn Wire> = Arc::clone(&wire) as Arc<dyn Wire>;
+        let wire_dyn: Arc<dyn Wire> = wire.clone();
         let host_callback = Arc::new(WorkspaceHostCallback::new(
             dir_a.path().to_path_buf(),
             Arc::clone(&wire_dyn),
@@ -1499,6 +1504,15 @@ mod tests {
             "switching mode must update the shared session_mode handle immediately"
         );
 
+        let complete_res = ox_core::plugin::HostCallback::handle_request(
+            host_callback.as_ref(),
+            "host/complete",
+            serde_json::json!({ "prompt": "check switched model", "reasoning_effort": "low" }),
+        )
+        .await
+        .expect("host/complete after model switch");
+        assert_eq!(complete_res["content"], "host complete reply");
+
         let session_b = client.new_session(4, dir_b.path()).await;
         assert_eq!(host_callback.current_model(), TEST_MODEL);
 
@@ -1525,9 +1539,10 @@ mod tests {
         );
 
         let recorded = wire.recorded_requests();
-        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded.len(), 3);
         assert_eq!(recorded[0].model, TEST_MODEL_ALT);
-        assert_eq!(recorded[1].model, TEST_MODEL);
+        assert_eq!(recorded[1].model, TEST_MODEL_ALT);
+        assert_eq!(recorded[2].model, TEST_MODEL);
 
         client.finish().await;
     }

@@ -13,51 +13,51 @@ use serde::Serialize;
 
 use crate::AcpSession;
 
-pub(crate) const CONFIG_ID_MODE: &str = "mode";
-pub(crate) const CONFIG_ID_MODEL: &str = "model";
-pub(crate) const CONFIG_ID_THOUGHT_LEVEL: &str = "thought_level";
-pub(crate) const THOUGHT_LEVEL_DEFAULT: &str = "default";
+const CONFIG_ID_MODE: &str = "mode";
+const CONFIG_ID_MODEL: &str = "model";
+const CONFIG_ID_THOUGHT_LEVEL: &str = "thought_level";
+const THOUGHT_LEVEL_DEFAULT: &str = "default";
 
 /// ACP `SessionModeState` advertised in `session/new` and `session/load`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionModeState {
-    pub(crate) current_mode_id: String,
-    pub(crate) available_modes: Vec<SessionModeOption>,
+    current_mode_id: String,
+    available_modes: Vec<SessionModeOption>,
 }
 
 /// Single entry inside [`SessionModeState::available_modes`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SessionModeOption {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) description: String,
+struct SessionModeOption {
+    id: String,
+    name: String,
+    description: String,
 }
 
 /// ACP `SessionConfigOption` (`select` kind) advertised in `configOptions`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionConfigOption {
-    pub(crate) id: String,
-    pub(crate) name: String,
+    id: String,
+    name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) description: Option<String>,
-    pub(crate) category: &'static str,
+    description: Option<String>,
+    category: &'static str,
     #[serde(rename = "type")]
-    pub(crate) kind: &'static str,
-    pub(crate) current_value: String,
-    pub(crate) options: Vec<SessionConfigSelectOption>,
+    kind: &'static str,
+    current_value: String,
+    options: Vec<SessionConfigSelectOption>,
 }
 
 /// Single choice inside [`SessionConfigOption::options`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SessionConfigSelectOption {
-    pub(crate) value: String,
-    pub(crate) name: String,
+struct SessionConfigSelectOption {
+    value: String,
+    name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) description: Option<String>,
+    description: Option<String>,
 }
 
 /// Outcome of applying a `session/set_mode` request.
@@ -196,7 +196,8 @@ fn build_model_config_option(
             let description = if key == &cfg.model {
                 cfg.provider.clone()
             } else {
-                format!("{} ({})", cfg.model, cfg.provider)
+                let (model, provider) = (&cfg.model, &cfg.provider);
+                format!("{model} ({provider})")
             };
             options.push(SessionConfigSelectOption {
                 value: key.clone(),
@@ -242,10 +243,14 @@ fn build_thought_level_config_option(
         return None;
     }
 
-    let current_value = agent.config().reasoning_effort.map_or_else(
-        || THOUGHT_LEVEL_DEFAULT.to_owned(),
-        |effort| effort.to_string(),
-    );
+    let current_value = agent
+        .config()
+        .reasoning_effort
+        .filter(|effort| levels.contains(effort))
+        .map_or_else(
+            || THOUGHT_LEVEL_DEFAULT.to_owned(),
+            |effort| effort.to_string(),
+        );
 
     let mut options = Vec::with_capacity(levels.len() + 1);
     options.push(SessionConfigSelectOption {
@@ -290,20 +295,21 @@ fn apply_model_option(
         prev_active_key.as_deref(),
     );
 
+    if target == current_value {
+        return Ok(ConfigChangeResult {
+            changed: false,
+            mode_changed: None,
+        });
+    }
+
     let Some(resolver) = session.model_resolver_arc() else {
-        if target == current_value {
-            return Ok(ConfigChangeResult {
-                changed: false,
-                mode_changed: None,
-            });
-        }
         return Err(RpcError::invalid_params(
             "model switching is unavailable without a model resolver",
         ));
     };
 
     let is_configured = resolver.models().contains_key(target);
-    if !is_configured && target != current_value {
+    if !is_configured {
         return Err(RpcError::invalid_params(format!(
             "unknown model `{target}`"
         )));
@@ -317,8 +323,9 @@ fn apply_model_option(
             }
             other => RpcError::internal_error(other.to_string()),
         })?;
-    let next_active_key = is_configured.then(|| target.to_owned());
+    let next_active_key = Some(target.to_owned());
     let catalog_model = resolver.catalog().get(&switched.model);
+    resolver.set_default_target(switched.clone());
     session
         .agent_mut()
         .apply_model_target(&switched, catalog_model);
@@ -352,10 +359,13 @@ fn apply_thought_level_option(
     } else {
         let effort = ReasoningEffort::from_str(trimmed).map_err(RpcError::invalid_params)?;
         if !supported.contains(&effort) {
-            let allowed: Vec<String> = supported.iter().map(ToString::to_string).collect();
+            let allowed = supported
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(RpcError::invalid_params(format!(
-                "unsupported reasoning effort `{effort}` for model `{model}`: expected default or one of {}",
-                allowed.join(", ")
+                "unsupported reasoning effort `{effort}` for model `{model}`: expected default or one of {allowed}"
             )));
         }
         Some(effort)
@@ -494,7 +504,110 @@ mod tests {
         assert_eq!(with_classifier.session_mode(), SessionMode::Auto);
     }
 
-    fn test_model_resolver(wire: Arc<dyn Wire>) -> Arc<ConfigModelResolver> {
+    #[test]
+    fn build_and_apply_config_options_cover_model_switching_and_thought_level_clamping() {
+        let dir = TempDir::new().expect("tempdir");
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let resolver = test_model_resolver(Arc::clone(&wire), Some(ReasoningEffort::High));
+
+        let observed_models = Arc::new(Mutex::new(Vec::new()));
+        let observed_clone = Arc::clone(&observed_models);
+        let agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
+        let mut session = AcpSession::new(agent)
+            .with_model_resolver(resolver)
+            .with_active_model_key("primary")
+            .with_on_model_change(move |target| {
+                observed_clone
+                    .lock()
+                    .expect("lock observed")
+                    .push(target.model.clone());
+            });
+
+        let initial = build_config_options(&session);
+        assert_eq!(initial.len(), 3);
+        assert_eq!(initial[0].id, CONFIG_ID_MODE);
+        assert_eq!(initial[0].current_value, "manual");
+        assert_eq!(initial[1].id, CONFIG_ID_MODEL);
+        assert_eq!(initial[1].current_value, "primary");
+        assert_eq!(initial[2].id, CONFIG_ID_THOUGHT_LEVEL);
+        assert_eq!(initial[2].current_value, THOUGHT_LEVEL_DEFAULT);
+        let effort_values: Vec<&str> = initial[2]
+            .options
+            .iter()
+            .map(|opt| opt.value.as_str())
+            .collect();
+        assert_eq!(effort_values, vec!["default", "low", "medium", "high"]);
+
+        let reselect = apply_config_option(&mut session, CONFIG_ID_MODEL, "primary")
+            .expect("re-selecting active model should be a no-op");
+        assert!(!reselect.changed);
+        assert_eq!(session.agent().config().reasoning_effort, None);
+        assert!(observed_models.lock().expect("lock observed").is_empty());
+
+        let unsupported_effort = apply_config_option(&mut session, CONFIG_ID_THOUGHT_LEVEL, "max")
+            .expect_err("max is unsupported for bounded primary model");
+        assert_eq!(unsupported_effort.code, INVALID_PARAMS);
+
+        let set_effort = apply_config_option(&mut session, CONFIG_ID_THOUGHT_LEVEL, "high")
+            .expect("high is supported");
+        assert!(set_effort.changed);
+        assert_eq!(
+            session.agent().config().reasoning_effort,
+            Some(ReasoningEffort::High)
+        );
+
+        let reset_effort =
+            apply_config_option(&mut session, CONFIG_ID_THOUGHT_LEVEL, THOUGHT_LEVEL_DEFAULT)
+                .expect("default resets effort to None");
+        assert!(reset_effort.changed);
+        assert_eq!(session.agent().config().reasoning_effort, None);
+
+        let unknown_model = apply_config_option(&mut session, CONFIG_ID_MODEL, "missing")
+            .expect_err("unknown model must fail with INVALID_PARAMS");
+        assert_eq!(unknown_model.code, INVALID_PARAMS);
+
+        let switched = apply_config_option(&mut session, CONFIG_ID_MODEL, "plain")
+            .expect("switching to configured plain model should succeed");
+        assert!(switched.changed);
+        assert_eq!(session.agent().config().model, TEST_MODEL_ALT);
+        assert_eq!(session.active_model_key(), Some("plain"));
+        assert_eq!(
+            *observed_models.lock().expect("lock observed"),
+            vec![TEST_MODEL_ALT.to_owned()]
+        );
+
+        let after_switch = build_config_options(&session);
+        assert_eq!(after_switch.len(), 2);
+        assert_eq!(after_switch[1].current_value, "plain");
+        let err = apply_config_option(&mut session, CONFIG_ID_THOUGHT_LEVEL, "low")
+            .expect_err("thought_level must be rejected on non-reasoning model");
+        assert_eq!(err.code, INVALID_PARAMS);
+
+        let unknown_cfg = apply_config_option(&mut session, "unknown_id", "value")
+            .expect_err("unknown configId must fail");
+        assert_eq!(unknown_cfg.code, INVALID_PARAMS);
+    }
+
+    #[test]
+    fn build_thought_level_falls_back_to_default_when_effort_is_out_of_range() {
+        let dir = TempDir::new().expect("tempdir");
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let resolver = test_model_resolver(Arc::clone(&wire), None);
+        let mut agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
+        agent.set_reasoning_effort(Some(ReasoningEffort::Max));
+        let session = AcpSession::new(agent)
+            .with_model_resolver(resolver)
+            .with_active_model_key("primary");
+
+        let options = build_config_options(&session);
+        assert_eq!(options[2].id, CONFIG_ID_THOUGHT_LEVEL);
+        assert_eq!(options[2].current_value, THOUGHT_LEVEL_DEFAULT);
+    }
+
+    fn test_model_resolver(
+        wire: Arc<dyn Wire>,
+        primary_default_effort: Option<ReasoningEffort>,
+    ) -> Arc<ConfigModelResolver> {
         let catalog = ModelCatalog::from_toml(indoc! {r#"
             [[models]]
             id = "test-model"
@@ -540,7 +653,7 @@ mod tests {
                 provider: "test-provider".to_owned(),
                 model: TEST_MODEL.to_owned(),
                 max_output_tokens: None,
-                reasoning_effort: None,
+                reasoning_effort: primary_default_effort,
             },
         );
         models.insert(
@@ -572,83 +685,5 @@ mod tests {
             BTreeMap::new(),
             catalog,
         ))
-    }
-
-    #[test]
-    fn build_and_apply_config_options_cover_model_switching_and_thought_level_clamping() {
-        let dir = TempDir::new().expect("tempdir");
-        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-        let resolver = test_model_resolver(Arc::clone(&wire));
-
-        let observed_models = Arc::new(Mutex::new(Vec::new()));
-        let observed_clone = Arc::clone(&observed_models);
-        let agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
-        let mut session = AcpSession::new(agent)
-            .with_model_resolver(resolver)
-            .with_active_model_key("primary")
-            .with_on_model_change(move |target| {
-                observed_clone
-                    .lock()
-                    .expect("lock observed")
-                    .push(target.model.clone());
-            });
-
-        let initial = build_config_options(&session);
-        assert_eq!(initial.len(), 3);
-        assert_eq!(initial[0].id, CONFIG_ID_MODE);
-        assert_eq!(initial[0].current_value, "manual");
-        assert_eq!(initial[1].id, CONFIG_ID_MODEL);
-        assert_eq!(initial[1].current_value, "primary");
-        assert_eq!(initial[2].id, CONFIG_ID_THOUGHT_LEVEL);
-        assert_eq!(initial[2].current_value, THOUGHT_LEVEL_DEFAULT);
-        let effort_values: Vec<&str> = initial[2]
-            .options
-            .iter()
-            .map(|opt| opt.value.as_str())
-            .collect();
-        assert_eq!(effort_values, vec!["default", "low", "medium", "high"]);
-
-        let unsupported_effort = apply_config_option(&mut session, CONFIG_ID_THOUGHT_LEVEL, "max")
-            .expect_err("max is unsupported for bounded primary model");
-        assert_eq!(unsupported_effort.code, INVALID_PARAMS);
-
-        let set_effort = apply_config_option(&mut session, CONFIG_ID_THOUGHT_LEVEL, "high")
-            .expect("high is supported");
-        assert!(set_effort.changed);
-        assert_eq!(
-            session.agent().config().reasoning_effort,
-            Some(ReasoningEffort::High)
-        );
-
-        let reset_effort =
-            apply_config_option(&mut session, CONFIG_ID_THOUGHT_LEVEL, THOUGHT_LEVEL_DEFAULT)
-                .expect("default resets effort to None");
-        assert!(reset_effort.changed);
-        assert_eq!(session.agent().config().reasoning_effort, None);
-
-        let unknown_model = apply_config_option(&mut session, CONFIG_ID_MODEL, "missing")
-            .expect_err("unknown model must fail with INVALID_PARAMS");
-        assert_eq!(unknown_model.code, INVALID_PARAMS);
-
-        let switched = apply_config_option(&mut session, CONFIG_ID_MODEL, "plain")
-            .expect("switching to configured plain model should succeed");
-        assert!(switched.changed);
-        assert_eq!(session.agent().config().model, TEST_MODEL_ALT);
-        assert_eq!(session.active_model_key(), Some("plain"));
-        assert_eq!(
-            *observed_models.lock().expect("lock observed"),
-            vec![TEST_MODEL_ALT.to_owned()]
-        );
-
-        let after_switch = build_config_options(&session);
-        assert_eq!(after_switch.len(), 2);
-        assert_eq!(after_switch[1].current_value, "plain");
-        let err = apply_config_option(&mut session, CONFIG_ID_THOUGHT_LEVEL, "low")
-            .expect_err("thought_level must be rejected on non-reasoning model");
-        assert_eq!(err.code, INVALID_PARAMS);
-
-        let unknown_cfg = apply_config_option(&mut session, "unknown_id", "value")
-            .expect_err("unknown configId must fail");
-        assert_eq!(unknown_cfg.code, INVALID_PARAMS);
     }
 }

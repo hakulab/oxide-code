@@ -1,13 +1,13 @@
 //! Cross-provider model and profile resolution for spawned subagents.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use super::SpawnError;
 use crate::catalog::{ModelCatalog, ModelPricing};
 use crate::client::{ReasoningEffort, Wire, build_wire};
 use crate::config::{AgentProfile, ModelConfig, ProviderConfig};
-use crate::lock_unpoisoned;
+use crate::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 
 /// Resolved streaming wire and model parameters for a spawned subagent.
 #[derive(Clone)]
@@ -56,7 +56,7 @@ pub trait ModelResolver: Send + Sync {
 pub struct ConfigModelResolver {
     parent_wire: Arc<dyn Wire>,
     parent_provider: Option<String>,
-    default_target: ResolvedModelTarget,
+    default_target: RwLock<ResolvedModelTarget>,
     providers: BTreeMap<String, ProviderConfig>,
     models: BTreeMap<String, ModelConfig>,
     profiles: BTreeMap<String, AgentProfile>,
@@ -78,13 +78,18 @@ impl ConfigModelResolver {
         Self {
             parent_wire,
             parent_provider,
-            default_target,
+            default_target: RwLock::new(default_target),
             providers,
             models,
             profiles,
             catalog,
             wire_cache: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Updates the inherited default target used when callers omit both `profile` and `model`.
+    pub fn set_default_target(&self, target: ResolvedModelTarget) {
+        *write_unpoisoned(&self.default_target) = target;
     }
 
     /// Returns the model catalog used for metadata lookup and reasoning effort clamping.
@@ -111,7 +116,7 @@ impl ConfigModelResolver {
         &self,
         reasoning_effort: Option<ReasoningEffort>,
     ) -> ResolvedModelTarget {
-        let mut target = self.default_target.clone();
+        let mut target = read_unpoisoned(&self.default_target).clone();
         if reasoning_effort.is_some() {
             target.reasoning_effort = self
                 .catalog
@@ -198,10 +203,11 @@ impl ConfigModelResolver {
         reasoning_effort: Option<ReasoningEffort>,
     ) -> ResolvedModelTarget {
         let catalog_entry = self.catalog.get(wire_model);
+        let default_provider = read_unpoisoned(&self.default_target).provider.clone();
         ResolvedModelTarget {
             wire: Arc::clone(&self.parent_wire),
             model: wire_model.to_owned(),
-            provider: self.default_target.provider.clone(),
+            provider: default_provider,
             pricing: catalog_entry.and_then(|entry| entry.pricing),
             display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
             context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),

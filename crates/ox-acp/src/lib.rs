@@ -67,7 +67,7 @@ pub struct AcpSession {
 }
 
 impl AcpSession {
-    /// Creates a session backed by `agent` with no per-prompt activation callback.
+    /// Creates an `agent` session with no model resolver, active model key, or lifecycle callbacks.
     pub fn new(agent: Agent) -> Self {
         Self {
             agent,
