@@ -18,7 +18,7 @@ Execution and approval posture is controlled by a single session mode, switched 
 | `Plan`   | Read-only tools plus `exit_plan_mode` | Injects planning guidance and requires interactive confirmation to leave Plan mode                                                                     |
 | `YOLO`   | All registered tools                  | Bypasses `PermissionRequest` checks while still running `PreToolUse` safety hooks, with a high-contrast warning badge and TUI notice                   |
 
-`ox` is mechanism-agnostic about how a permission classifier decides. Any active permission classifier plugin (such as `ox-plugin-guard` with `[file_edits]` or `[auto_classifier]`, deterministic rule-based plugins, or custom `PermissionRequest` command hooks) unlocks `Auto` mode.
+`ox` is mechanism-agnostic about how a permission classifier decides. Any active permission classifier plugin (such as `ox-plugin-guard` with `[file_edits]` or `[auto_classifier]`, or deterministic rule-based plugins) or custom `PermissionRequest` command hook unlocks `Auto` mode.
 
 When no permission classifier plugin or `PermissionRequest` hook is active, `ox` defaults to `Manual`, hides `Auto` from `/mode` and `Shift+Tab` (cycling `Manual → Plan → YOLO → Manual`), and shows a setup hint if you run `/mode auto`.
 
@@ -97,7 +97,7 @@ In the agent loop, `PreToolUse` hooks run before the transcript summary is built
 
 ## Interactive Approval
 
-When the interactive TUI prompts for permission, it opens a confirmation overlay defaulting to **Deny once** (`Esc` also denies):
+When the interactive TUI prompts for permission, it opens a confirmation overlay defaulting to **Deny** (`Esc` also denies):
 
 ![Interactive permission confirmation overlay defaulting to Deny](../../assets/tui/permission-confirm.webp)
 
@@ -105,7 +105,7 @@ When the interactive TUI prompts for permission, it opens a confirmation overlay
 | --- | ------------------------- | --------------------------------------------------------------- |
 | `y` | **Allow once**            | Allows this invocation                                          |
 | `a` | **Allow in this session** | Allows matching invocations for the rest of the current session |
-| `n` | **Deny once** (default)   | Denies this invocation                                          |
+| `n` | **Deny** (default)        | Denies this invocation                                          |
 | `d` | **Deny in this session**  | Denies matching invocations for the rest of the current session |
 
 When a request is cacheable, the prompt shows the session rule it will record (the tool name for non-shell tools, or the command prefix for plain `bash` commands). Complex shell syntax (redirections, subshells, variable expansions, wrappers like `sudo` or `sh`) and `exit_plan_mode` cannot be cached and show only `y` and `n`. Session decisions stay in memory only and clear when you switch sessions or exit.

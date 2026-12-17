@@ -36,17 +36,17 @@ At runtime, `ox` looks for each official plugin binary beside the `ox` executabl
 
 Config-gated plugins check trusted `<workdir>/.ox/` and `$XDG_CONFIG_HOME/ox/` for their config files, and also activate when their top-level table (`[guard]` / `[mcp]`) or inline `[[plugins]]` config is set:
 
-| Name         | Binary                 | Host | Auto-enable policy                                                                   |
-| ------------ | ---------------------- | ---- | ------------------------------------------------------------------------------------ |
-| `compaction` | `ox-plugin-compaction` | Core | Always enabled when installed                                                        |
-| `memory`     | `ox-plugin-memory`     | Core | Always enabled when installed                                                        |
-| `stats`      | `ox-plugin-stats`      | Core | Always enabled when installed                                                        |
-| `tools`      | `ox-plugin-tools`      | Core | Always enabled when installed                                                        |
-| `guard`      | `ox-plugin-guard`      | Core | Enabled when `guard.toml`, `[guard]`, or inline `[[plugins]]` config is present      |
-| `mcp`        | `ox-plugin-mcp`        | Core | Enabled when `mcp.toml` / `mcp.json`, `[mcp]`, or inline `[[plugins]]` config is set |
-| `statusline` | `ox-plugin-statusline` | TUI  | Launched by the TUI unless `[statusline].enabled = false` or `command` is set        |
+| Name         | Binary                 | Host | Auto-enable policy                                                                       |
+| ------------ | ---------------------- | ---- | ---------------------------------------------------------------------------------------- |
+| `compaction` | `ox-plugin-compaction` | Core | Always enabled when installed                                                            |
+| `memory`     | `ox-plugin-memory`     | Core | Always enabled when installed                                                            |
+| `stats`      | `ox-plugin-stats`      | Core | Always enabled when installed                                                            |
+| `tools`      | `ox-plugin-tools`      | Core | Always enabled when installed                                                            |
+| `guard`      | `ox-plugin-guard`      | Core | Enabled when `guard.toml`, `[guard]`, or inline `[[plugins]]` config is present          |
+| `mcp`        | `ox-plugin-mcp`        | Core | Enabled when `mcp.toml` / `mcp.json`, `[mcp]`, or inline `[[plugins]]` config is present |
+| `statusline` | `ox-plugin-statusline` | TUI  | Launched by the TUI unless `[statusline].enabled = false` or `command` is set            |
 
-Missing official plugin binaries are skipped silently. Non-official binaries are never auto-discovered.
+When auto-enabled, `compaction`, `tools`, `guard`, and `mcp` default to `timeout_ms = 0` so long-running completions, shell commands, and MCP requests are not cut off by the 30-second RPC default. Missing official plugin binaries are skipped silently. Non-official binaries are never auto-discovered.
 
 To opt out of a core official plugin, set `enabled = false` under `[[plugins]]` (no `command` needed):
 
