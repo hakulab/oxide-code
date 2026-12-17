@@ -10,7 +10,7 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use ox_core::agent::{
     AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, PreparedCompaction,
-    RunOptions, SteeringMessage, SteeringMode, steering_channel,
+    RunOptions, SteeringMessage, SteeringMode, SteeringSender, steering_channel,
 };
 use ox_core::client::{StopReason, Usage};
 use ox_core::commands::{
@@ -437,7 +437,7 @@ impl SessionWorker {
                         break WorkerControl::Shutdown;
                     };
                     if let Some(control) = self
-                        .handle_in_flight_command(cmd, prompt_id, &steering_tx)
+                        .handle_in_flight_command(cmd, prompt_id, Some(&steering_tx))
                         .await
                     {
                         break control;
@@ -579,8 +579,8 @@ impl SessionWorker {
     async fn handle_in_flight_command(
         &mut self,
         cmd: SessionCommand,
-        prompt_id: Option<&Value>,
-        steering_tx: &ox_core::agent::SteeringSender,
+        active_id: Option<&Value>,
+        steering_tx: Option<&SteeringSender>,
     ) -> Option<WorkerControl> {
         match cmd {
             SessionCommand::Prompt(queued) => (self.handle_prompt_submission(queued).await
@@ -588,16 +588,23 @@ impl SessionWorker {
                 .then_some(WorkerControl::OutputClosed),
 
             SessionCommand::Steer { id, message, mode } => {
-                let status = if steering_tx.send(message, mode).is_ok() {
-                    match id {
+                let status = match steering_tx {
+                    Some(tx) if tx.send(message, mode).is_ok() => match id {
                         Some(id) => self.send_result(id, json!({})).await,
                         None => self.write_status(),
+                    },
+                    Some(_) => {
+                        let session_id = &self.session_id;
+                        let msg = format!(
+                            "session `{session_id}` prompt is no longer accepting steering"
+                        );
+                        self.send_error(id, RpcError::invalid_request(msg)).await
                     }
-                } else {
-                    let session_id = &self.session_id;
-                    let msg =
-                        format!("session `{session_id}` prompt is no longer accepting steering");
-                    self.send_error(id, RpcError::invalid_request(msg)).await
+                    None => {
+                        let session_id = &self.session_id;
+                        let msg = format!("session `{session_id}` has no active prompt to steer");
+                        self.send_error(id, RpcError::invalid_request(msg)).await
+                    }
                 };
                 (status == WriteStatus::Closed).then_some(WorkerControl::OutputClosed)
             }
@@ -628,7 +635,7 @@ impl SessionWorker {
             }
 
             SessionCommand::CancelRequest { target_id } => {
-                if prompt_id == Some(&target_id) {
+                if active_id == Some(&target_id) {
                     return Some(WorkerControl::CancelActivePrompt);
                 }
                 (self.cancel_queued_prompt_by_id(&target_id).await == WriteStatus::Closed)
@@ -1066,7 +1073,8 @@ impl SessionWorker {
                     let Some(cmd) = cmd else {
                         break WorkerControl::Shutdown;
                     };
-                    if let Some(ctrl) = self.handle_in_flight_compact_command(cmd, id.as_ref()).await {
+                    if let Some(ctrl) = self.handle_in_flight_command(cmd, id.as_ref(), None).await
+                    {
                         break ctrl;
                     }
                 }
@@ -1087,62 +1095,6 @@ impl SessionWorker {
         }
         self.finish_worker_control(session_end_count_before, control)
             .await
-    }
-
-    async fn handle_in_flight_compact_command(
-        &mut self,
-        cmd: SessionCommand,
-        compact_id: Option<&Value>,
-    ) -> Option<WorkerControl> {
-        match cmd {
-            SessionCommand::Prompt(queued) => (self.handle_prompt_submission(queued).await
-                == WriteStatus::Closed)
-                .then_some(WorkerControl::OutputClosed),
-
-            SessionCommand::Steer { id, .. } => {
-                let session_id = &self.session_id;
-                let msg = format!("session `{session_id}` has no active prompt to steer");
-                (self.send_error(id, RpcError::invalid_request(msg)).await == WriteStatus::Closed)
-                    .then_some(WorkerControl::OutputClosed)
-            }
-
-            SessionCommand::SetMode { id, mode_id } => (self.handle_set_mode(id, &mode_id).await
-                == WriteStatus::Closed)
-                .then_some(WorkerControl::OutputClosed),
-
-            SessionCommand::SetConfigOption {
-                id,
-                config_id,
-                value,
-            } => (self.handle_set_config_option(id, &config_id, &value).await
-                == WriteStatus::Closed)
-                .then_some(WorkerControl::OutputClosed),
-
-            SessionCommand::RefreshCommands => (self.refresh_commands().await
-                == WriteStatus::Closed)
-                .then_some(WorkerControl::OutputClosed),
-
-            SessionCommand::CancelSession { id } => {
-                if let Some(cancel_id) = id
-                    && self.send_result(cancel_id, json!({})).await == WriteStatus::Closed
-                {
-                    return Some(WorkerControl::OutputClosed);
-                }
-                Some(WorkerControl::CancelSession)
-            }
-
-            SessionCommand::CancelRequest { target_id } => {
-                if compact_id == Some(&target_id) {
-                    return Some(WorkerControl::CancelActivePrompt);
-                }
-                (self.cancel_queued_prompt_by_id(&target_id).await == WriteStatus::Closed)
-                    .then_some(WorkerControl::OutputClosed)
-            }
-
-            SessionCommand::Close { id } => Some(WorkerControl::Close(id)),
-
-            SessionCommand::Shutdown => Some(WorkerControl::Shutdown),
-        }
     }
 
     async fn finish_compact(

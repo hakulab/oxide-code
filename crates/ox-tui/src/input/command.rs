@@ -174,7 +174,7 @@ impl CommandRegistry {
     ///
     /// Invalid or duplicate declarations are logged and skipped.
     pub fn register_plugin_commands(&mut self, plugins: &[Arc<PluginClient>]) -> usize {
-        let plugin_commands: Vec<(String, Vec<ox_core::plugin::PluginCommand>)> = plugins
+        let plugin_commands: Vec<_> = plugins
             .iter()
             .map(|client| {
                 let manifest = client.manifest();
