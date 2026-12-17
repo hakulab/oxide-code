@@ -209,7 +209,6 @@ where
         let parsed: SessionNewParams =
             match ox_jsonrpc::parse_optional_params("session/new", params.unwrap_or(Value::Null)) {
                 Ok(parsed) => parsed,
-
                 Err(err) => {
                     _ = self.write_error(id, err).await?;
                     return Ok(());
@@ -225,7 +224,6 @@ where
         };
         let mut session = match (self.factory)(req).await {
             Ok(session) => session,
-
             Err(err) => {
                 _ = self
                     .write_error(
@@ -301,18 +299,15 @@ where
             match guard.get_session(&parsed.session_id) {
                 Ok(Some(record)) => match guard.load_hydrated_active_messages(&parsed.session_id) {
                     Ok(messages) => Ok((record, messages)),
-
                     Err(err) => Err(RpcError::internal_error(format!(
                         "failed to load messages for session `{}`: {err}",
                         parsed.session_id
                     ))),
                 },
-
                 Ok(None) => Err(RpcError::invalid_params(format!(
                     "unknown session `{}`",
                     parsed.session_id
                 ))),
-
                 Err(err) => Err(RpcError::internal_error(format!(
                     "failed to load session `{}`: {err}",
                     parsed.session_id
@@ -321,7 +316,6 @@ where
         };
         let (record, messages) = match loaded {
             Ok(loaded) => loaded,
-
             Err(err) => {
                 _ = self.write_error(id, err).await?;
                 return Ok(());
@@ -340,7 +334,6 @@ where
         };
         let mut session = match (self.factory)(req).await {
             Ok(session) => session,
-
             Err(err) => {
                 _ = self
                     .write_error(
@@ -668,7 +661,6 @@ where
 
         let content = match parsed.prompt.into_content_blocks(self.attachment_max_bytes) {
             Ok(content) => content,
-
             Err(err) => {
                 _ = self
                     .write_error(id.cloned(), RpcError::invalid_params(err))
@@ -1207,7 +1199,6 @@ where
     async fn parse_request(&mut self, line: &str) -> Result<Option<RpcRequest>> {
         match ox_jsonrpc::parse_request(line) {
             Ok(req) => Ok(Some(req)),
-
             Err(err_resp) => {
                 _ = self.write_wire_message(&err_resp).await?;
                 Ok(None)
@@ -1218,7 +1209,6 @@ where
     async fn parse_request_value(&mut self, value: Value) -> Result<Option<RpcRequest>> {
         match ox_jsonrpc::parse_request_value(value) {
             Ok(req) => Ok(Some(req)),
-
             Err(err_resp) => {
                 _ = self.write_wire_message(&err_resp).await?;
                 Ok(None)
@@ -1240,7 +1230,6 @@ where
 
         match serde_json::from_value(value) {
             Ok(parsed) => Ok(Some(parsed)),
-
             Err(err) => {
                 _ = self
                     .write_error(
@@ -1474,7 +1463,6 @@ where
         }
         match ox_jsonrpc::write_message(&mut self.writer, payload).await {
             Ok(()) => Ok(WriteStatus::Written),
-
             Err(err)
                 if matches!(
                     err.kind(),
@@ -1484,7 +1472,6 @@ where
                 self.output_closed = true;
                 Ok(WriteStatus::Closed)
             }
-
             Err(err) => Err(err.into()),
         }
     }
@@ -1550,13 +1537,10 @@ async fn cancel_and_drain(
                             final_messages = Some(messages);
                             break;
                         }
-
                         Some(AgentEvent::Compacted { .. }) => {
                             compacted = true;
                         }
-
                         Some(AgentEvent::Error(_)) | None => break,
-
                         Some(_) => {}
                     }
                 }
@@ -1968,6 +1952,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replay_attachment_percent_encodes_resource_uri() {
+        let cases = [
+            (
+                Some("dir/my report 100% #1?v=2.pdf"),
+                "file:///dir/my%20report%20100%25%20%231%3Fv%3D2.pdf",
+            ),
+            (Some(""), "file:///attachment"),
+            (Some("///"), "file:///attachment"),
+        ];
+
+        for (filename, expected_uri) in cases {
+            let mut server = test_server(None, false);
+
+            let status = server
+                .write_user_attachment_chunk(
+                    "s-1",
+                    "application/pdf",
+                    filename,
+                    &ox_core::message::AttachmentSource::Base64 {
+                        data: "AAAA".to_owned(),
+                    },
+                )
+                .await
+                .expect("replay attachment");
+            assert_eq!(status, WriteStatus::Written);
+
+            let lines = parse_output_lines(&server.writer);
+            assert_eq!(lines.len(), 1);
+            assert_eq!(
+                lines[0]["params"]["update"]["content"]["resource"]["uri"],
+                json!(expected_uri)
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn drive_prompt_stream_denies_pending_permissions_on_stream_termination() {
         let cases: [(&str, Option<AgentEvent>); 3] = [
             (
@@ -2143,42 +2163,6 @@ mod tests {
             .expect("thought text");
         assert!(text.contains("3 attempt(s)"));
         assert!(text.contains("upstream timeout"));
-    }
-
-    #[tokio::test]
-    async fn replay_attachment_percent_encodes_resource_uri() {
-        let cases = [
-            (
-                Some("dir/my report 100% #1?v=2.pdf"),
-                "file:///dir/my%20report%20100%25%20%231%3Fv%3D2.pdf",
-            ),
-            (Some(""), "file:///attachment"),
-            (Some("///"), "file:///attachment"),
-        ];
-
-        for (filename, expected_uri) in cases {
-            let mut server = test_server(None, false);
-
-            let status = server
-                .write_user_attachment_chunk(
-                    "s-1",
-                    "application/pdf",
-                    filename,
-                    &ox_core::message::AttachmentSource::Base64 {
-                        data: "AAAA".to_owned(),
-                    },
-                )
-                .await
-                .expect("replay attachment");
-            assert_eq!(status, WriteStatus::Written);
-
-            let lines = parse_output_lines(&server.writer);
-            assert_eq!(lines.len(), 1);
-            assert_eq!(
-                lines[0]["params"]["update"]["content"]["resource"]["uri"],
-                json!(expected_uri)
-            );
-        }
     }
 
     type DummyFactory = fn(AcpSessionRequest) -> std::future::Ready<anyhow::Result<AcpSession>>;

@@ -516,17 +516,6 @@ mod tests {
     };
     use crate::SessionShowArgs;
 
-    fn persist_new_messages(
-        store: &SessionStore,
-        session_id: &str,
-        new_messages: &[Message],
-    ) -> anyhow::Result<()> {
-        for message in new_messages {
-            store.append_message(session_id, message)?;
-        }
-        Ok(())
-    }
-
     #[test]
     fn resolve_session_db_path_honors_override_and_env_default() {
         let override_path = PathBuf::from("/tmp/custom-sessions.db");
@@ -536,29 +525,6 @@ mod tests {
 
         let default_path = resolve_session_db_path(None).expect("default path should resolve");
         assert!(default_path.ends_with("ox/sessions.db"));
-    }
-
-    #[test]
-    fn derive_session_title_normalizes_and_truncates() {
-        let long_prompt = "a".repeat(80);
-        let expected_long = format!("{}...", "a".repeat(60));
-        let cases = [
-            ("whitespace only", "   \n\t  ", "Untitled"),
-            (
-                "collapses whitespace",
-                "  fix   failing\n tests ",
-                "fix failing tests",
-            ),
-            (
-                "truncates past 60 chars",
-                long_prompt.as_str(),
-                expected_long.as_str(),
-            ),
-        ];
-
-        for (label, prompt, expected) in cases {
-            assert_eq!(derive_session_title(prompt), expected, "case: {label}");
-        }
     }
 
     #[test]
@@ -746,6 +712,29 @@ mod tests {
 
             assert_eq!(prepared.id == created.id, expect_same_id, "mode `{label}`");
             assert_eq!(prepared.prior_messages, expected, "mode `{label}`");
+        }
+    }
+
+    #[test]
+    fn derive_session_title_normalizes_and_truncates() {
+        let long_prompt = "a".repeat(80);
+        let expected_long = format!("{}...", "a".repeat(60));
+        let cases = [
+            ("whitespace only", "   \n\t  ", "Untitled"),
+            (
+                "collapses whitespace",
+                "  fix   failing\n tests ",
+                "fix failing tests",
+            ),
+            (
+                "truncates past 60 chars",
+                long_prompt.as_str(),
+                expected_long.as_str(),
+            ),
+        ];
+
+        for (label, prompt, expected) in cases {
+            assert_eq!(derive_session_title(prompt), expected, "case: {label}");
         }
     }
 
@@ -1309,5 +1298,16 @@ mod tests {
         let session = prepare_session(store, mode, &ctx, &mut stderr)?;
         let stderr = String::from_utf8(stderr).expect("utf8");
         Ok((session, stderr))
+    }
+
+    fn persist_new_messages(
+        store: &SessionStore,
+        session_id: &str,
+        new_messages: &[Message],
+    ) -> anyhow::Result<()> {
+        for message in new_messages {
+            store.append_message(session_id, message)?;
+        }
+        Ok(())
     }
 }

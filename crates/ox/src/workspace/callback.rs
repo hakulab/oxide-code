@@ -545,7 +545,6 @@ impl WorkspaceHostCallback {
                 content: output.content,
                 is_error: output.is_error,
             },
-
             Err(err) => HostInvokeToolResult {
                 content: err.to_string(),
                 is_error: true,
@@ -1256,6 +1255,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn host_invoke_tool_enforces_plan_manual_and_yolo_session_modes() {
+        let dir = TempDir::new().expect("create temp dir");
+        let cb = test_callback(dir.path());
+
+        let write_calls = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(
+            ox_core::test_support::StubTool::new("read").read_only(),
+        ));
+        registry.register(Arc::new(CountingTool {
+            name: "write",
+            calls: Arc::clone(&write_calls),
+        }));
+        cb.set_tools(Arc::new(registry));
+
+        let handler_calls = Arc::new(AtomicUsize::new(0));
+        let interactive_handler = Arc::new(InteractiveCallbackHandler {
+            decision: PermissionDecision::Allow,
+            calls: Arc::clone(&handler_calls),
+        });
+        cb.set_permission_handler(interactive_handler);
+
+        *cb.session_mode_handle().write().unwrap() = SessionMode::Plan;
+        let blocked = invoke_tool_result(&cb, "write").await;
+        assert!(blocked.is_error);
+        assert!(blocked.content.contains("disabled in Plan mode"));
+        assert_eq!(write_calls.load(Ordering::SeqCst), 0);
+
+        let allowed_ro = invoke_tool_result(&cb, "read").await;
+        assert!(!allowed_ro.is_error);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 0);
+
+        *cb.session_mode_handle().write().unwrap() = SessionMode::Manual;
+        let manual_readonly = invoke_tool_result(&cb, "read").await;
+        assert!(!manual_readonly.is_error);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 0);
+
+        let manual_mutating = invoke_tool_result(&cb, "write").await;
+        assert!(!manual_mutating.is_error);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(write_calls.load(Ordering::SeqCst), 1);
+
+        let deny_hooks = HookRunner::new(vec![HookConfig {
+            event: HookEvent::PermissionRequest,
+            matchers: vec!["write".into()],
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny"}}\n'"#.into(),
+            ],
+            timeout_ms: Some(5_000),
+            on_error: HookErrorPolicy::default(),
+        }]);
+        cb.set_hooks(deny_hooks);
+        *cb.session_mode_handle().write().unwrap() = SessionMode::Yolo;
+        let yolo_rw = invoke_tool_result(&cb, "write").await;
+        assert!(!yolo_rw.is_error);
+        assert_eq!(write_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn workspace_host_callback_invoke_tool_excludes_calling_plugin_from_permission_hooks() {
         let dir = TempDir::new().expect("create temp dir");
         let hook_calls = Arc::new(AtomicUsize::new(0));
@@ -1400,6 +1461,96 @@ mod tests {
         assert!(!res.is_error);
         assert_eq!(res.content, "subagent verified");
         assert_eq!(wire.recorded_requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_invoke_tool_spawns_background_subagent_on_shared_team() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = test_callback(dir.path());
+        *callback.session_mode_handle().write().unwrap() = SessionMode::Yolo;
+        let wire: Arc<dyn Wire> =
+            Arc::new(ScriptedWire::from_turns([text_turn("background complete")]));
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (root_tx, _root_rx) = steering_channel();
+        _ = mailbox.register(ROOT_PEER_ID, root_tx);
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+
+        let placeholder =
+            AgentSpawner::new(Arc::clone(&wire), Arc::new(ToolRegistry::new()), TEST_MODEL);
+        let team = Arc::new(
+            TeamHandle::with_mailbox(placeholder, Arc::clone(&mailbox)).with_event_sender(event_tx),
+        );
+        let spawner =
+            AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL).with_team(&team);
+        team.set_spawner(spawner.clone());
+        callback.set_base_spawner(spawner);
+        callback.set_team(Some(Arc::clone(&team)));
+
+        let val = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({
+                    "name": INVOKE_SUBAGENT_TOOL_NAME,
+                    "arguments": {
+                        "prompt": "consolidate notes",
+                        "background": true,
+                        "name": "dream-worker",
+                    },
+                }),
+            )
+            .await
+            .expect("background invoke_subagent should succeed");
+        let res: HostInvokeToolResult =
+            serde_json::from_value(val).expect("deserialize invoke_subagent result");
+        let content = &res.content;
+        assert!(!res.is_error, "unexpected error: {content}");
+        assert!(res.content.contains("dream-worker"));
+
+        loop {
+            let event = event_rx
+                .recv()
+                .await
+                .expect("team event channel should remain open until completion");
+            if matches!(
+                event,
+                TeamEvent::StateChanged {
+                    ref name,
+                    state: TeammateState::Completed,
+                    ..
+                } if name == "dream-worker"
+            ) {
+                break;
+            }
+        }
+
+        let inbox = mailbox.drain_inbox(ROOT_PEER_ID);
+        assert_eq!(inbox.len(), 1);
+        assert!(inbox[0].body.contains("background complete"));
+
+        _ = team.shutdown_all().await;
+
+        callback.set_team(None);
+        let unsupported_val = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({
+                    "name": INVOKE_SUBAGENT_TOOL_NAME,
+                    "arguments": {
+                        "prompt": "should fail",
+                        "background": true,
+                    },
+                }),
+            )
+            .await
+            .expect("unsupported background invocation returns tool error result");
+        let unsupported_res: HostInvokeToolResult =
+            serde_json::from_value(unsupported_val).expect("deserialize unsupported result");
+        assert!(unsupported_res.is_error);
+        assert!(
+            unsupported_res
+                .content
+                .contains("background subagents are not supported in this runtime")
+        );
     }
 
     #[tokio::test]
@@ -2229,96 +2380,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workspace_host_callback_invoke_tool_spawns_background_subagent_on_shared_team() {
-        let dir = TempDir::new().expect("create temp dir");
-        let callback = test_callback(dir.path());
-        *callback.session_mode_handle().write().unwrap() = SessionMode::Yolo;
-        let wire: Arc<dyn Wire> =
-            Arc::new(ScriptedWire::from_turns([text_turn("background complete")]));
-        let mailbox = Arc::new(AgentMailbox::new());
-        let (root_tx, _root_rx) = steering_channel();
-        _ = mailbox.register(ROOT_PEER_ID, root_tx);
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
-
-        let placeholder =
-            AgentSpawner::new(Arc::clone(&wire), Arc::new(ToolRegistry::new()), TEST_MODEL);
-        let team = Arc::new(
-            TeamHandle::with_mailbox(placeholder, Arc::clone(&mailbox)).with_event_sender(event_tx),
-        );
-        let spawner =
-            AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL).with_team(&team);
-        team.set_spawner(spawner.clone());
-        callback.set_base_spawner(spawner);
-        callback.set_team(Some(Arc::clone(&team)));
-
-        let val = callback
-            .handle_request(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({
-                    "name": INVOKE_SUBAGENT_TOOL_NAME,
-                    "arguments": {
-                        "prompt": "consolidate notes",
-                        "background": true,
-                        "name": "dream-worker",
-                    },
-                }),
-            )
-            .await
-            .expect("background invoke_subagent should succeed");
-        let res: HostInvokeToolResult =
-            serde_json::from_value(val).expect("deserialize invoke_subagent result");
-        let content = &res.content;
-        assert!(!res.is_error, "unexpected error: {content}");
-        assert!(res.content.contains("dream-worker"));
-
-        loop {
-            let event = event_rx
-                .recv()
-                .await
-                .expect("team event channel should remain open until completion");
-            if matches!(
-                event,
-                TeamEvent::StateChanged {
-                    ref name,
-                    state: TeammateState::Completed,
-                    ..
-                } if name == "dream-worker"
-            ) {
-                break;
-            }
-        }
-
-        let inbox = mailbox.drain_inbox(ROOT_PEER_ID);
-        assert_eq!(inbox.len(), 1);
-        assert!(inbox[0].body.contains("background complete"));
-
-        _ = team.shutdown_all().await;
-
-        callback.set_team(None);
-        let unsupported_val = callback
-            .handle_request(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({
-                    "name": INVOKE_SUBAGENT_TOOL_NAME,
-                    "arguments": {
-                        "prompt": "should fail",
-                        "background": true,
-                    },
-                }),
-            )
-            .await
-            .expect("unsupported background invocation returns tool error result");
-        let unsupported_res: HostInvokeToolResult =
-            serde_json::from_value(unsupported_val).expect("deserialize unsupported result");
-        assert!(unsupported_res.is_error);
-        assert!(
-            unsupported_res
-                .content
-                .contains("background subagents are not supported in this runtime")
-        );
-    }
-
-    #[tokio::test]
     async fn workspace_host_callback_rejects_unknown_methods() {
         let dir = TempDir::new().expect("create temp dir");
         let callback = test_callback(dir.path());
@@ -2549,20 +2610,6 @@ mod tests {
         assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
     }
 
-    fn test_task_callback(
-        workdir: &std::path::Path,
-        task_tx: tokio::sync::mpsc::UnboundedSender<PluginTaskEvent>,
-    ) -> (Arc<WorkspaceHostCallback>, Arc<AgentMailbox>) {
-        let callback = Arc::new(test_callback(workdir).with_task_event_sender(Some(task_tx)));
-        let mailbox = Arc::new(AgentMailbox::new());
-        let (root_tx, _root_rx) = steering_channel();
-        let (worker_tx, _worker_rx) = steering_channel();
-        _ = mailbox.register(ROOT_PEER_ID, root_tx);
-        _ = mailbox.register("worker-1", worker_tx);
-        callback.set_mailbox(Some(Arc::clone(&mailbox)));
-        (callback, mailbox)
-    }
-
     fn test_callback(workdir: &std::path::Path) -> WorkspaceHostCallback {
         WorkspaceHostCallback::new(
             workdir.to_path_buf(),
@@ -2625,6 +2672,20 @@ mod tests {
             BTreeMap::from([(profile_name.to_owned(), profile)]),
             ModelCatalog::default(),
         ))
+    }
+
+    fn test_task_callback(
+        workdir: &std::path::Path,
+        task_tx: tokio::sync::mpsc::UnboundedSender<PluginTaskEvent>,
+    ) -> (Arc<WorkspaceHostCallback>, Arc<AgentMailbox>) {
+        let callback = Arc::new(test_callback(workdir).with_task_event_sender(Some(task_tx)));
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (root_tx, _root_rx) = steering_channel();
+        let (worker_tx, _worker_rx) = steering_channel();
+        _ = mailbox.register(ROOT_PEER_ID, root_tx);
+        _ = mailbox.register("worker-1", worker_tx);
+        callback.set_mailbox(Some(Arc::clone(&mailbox)));
+        (callback, mailbox)
     }
 
     struct StubTool {
@@ -2691,66 +2752,15 @@ mod tests {
         calls: Arc<AtomicUsize>,
     }
 
-    #[tokio::test]
-    async fn host_invoke_tool_enforces_plan_manual_and_yolo_session_modes() {
-        let dir = tempfile::TempDir::new().expect("create temp dir");
-        let cb = test_callback(dir.path());
-
-        let write_calls = Arc::new(AtomicUsize::new(0));
-        let mut registry = ToolRegistry::new();
-        registry.register(Arc::new(
-            ox_core::test_support::StubTool::new("read").read_only(),
-        ));
-        registry.register(Arc::new(CountingTool {
-            name: "write",
-            calls: Arc::clone(&write_calls),
-        }));
-        cb.set_tools(Arc::new(registry));
-
-        let handler_calls = Arc::new(AtomicUsize::new(0));
-        let interactive_handler = Arc::new(InteractiveCallbackHandler {
-            decision: PermissionDecision::Allow,
-            calls: Arc::clone(&handler_calls),
-        });
-        cb.set_permission_handler(interactive_handler);
-
-        *cb.session_mode_handle().write().unwrap() = SessionMode::Plan;
-        let blocked = invoke_tool_result(&cb, "write").await;
-        assert!(blocked.is_error);
-        assert!(blocked.content.contains("disabled in Plan mode"));
-        assert_eq!(write_calls.load(Ordering::SeqCst), 0);
-
-        let allowed_ro = invoke_tool_result(&cb, "read").await;
-        assert!(!allowed_ro.is_error);
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 0);
-
-        *cb.session_mode_handle().write().unwrap() = SessionMode::Manual;
-        let manual_readonly = invoke_tool_result(&cb, "read").await;
-        assert!(!manual_readonly.is_error);
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 0);
-
-        let manual_mutating = invoke_tool_result(&cb, "write").await;
-        assert!(!manual_mutating.is_error);
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(write_calls.load(Ordering::SeqCst), 1);
-
-        let deny_hooks = HookRunner::new(vec![HookConfig {
-            event: HookEvent::PermissionRequest,
-            matchers: vec!["write".into()],
-            command: vec![
-                "sh".into(),
-                "-c".into(),
-                r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny"}}\n'"#.into(),
-            ],
-            timeout_ms: Some(5_000),
-            on_error: HookErrorPolicy::default(),
-        }]);
-        cb.set_hooks(deny_hooks);
-        *cb.session_mode_handle().write().unwrap() = SessionMode::Yolo;
-        let yolo_rw = invoke_tool_result(&cb, "write").await;
-        assert!(!yolo_rw.is_error);
-        assert_eq!(write_calls.load(Ordering::SeqCst), 2);
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 1);
+    #[async_trait]
+    impl ox_core::agent::PermissionHandler for CountingCallbackHandler {
+        async fn check(
+            &self,
+            _request: &ox_core::agent::PermissionRequest<'_>,
+        ) -> PermissionDecision {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.decision
+        }
     }
 
     struct InteractiveCallbackHandler {
@@ -2764,17 +2774,6 @@ mod tests {
             false
         }
 
-        async fn check(
-            &self,
-            _request: &ox_core::agent::PermissionRequest<'_>,
-        ) -> PermissionDecision {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            self.decision
-        }
-    }
-
-    #[async_trait]
-    impl ox_core::agent::PermissionHandler for CountingCallbackHandler {
         async fn check(
             &self,
             _request: &ox_core::agent::PermissionRequest<'_>,
