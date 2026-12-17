@@ -208,14 +208,7 @@ pub fn build_wire(config: ProviderConfig) -> Result<Arc<dyn Wire>, ClientError> 
 /// Fails with [`ClientError::CaCert`] if the file is unreadable, contains invalid PEM data, or
 /// contains zero certificates.
 pub fn validate_ca_cert_file(path: &Path) -> Result<usize, ClientError> {
-    let certs = load_ca_cert_bundle(path)?;
-    if certs.is_empty() {
-        return Err(ClientError::CaCert {
-            path: path.to_path_buf(),
-            message: "no PEM certificates found".to_owned(),
-        });
-    }
-    Ok(certs.len())
+    Ok(load_ca_cert_bundle(path)?.len())
 }
 
 fn load_ca_cert_bundle(path: &Path) -> Result<Vec<reqwest::Certificate>, ClientError> {
@@ -223,10 +216,17 @@ fn load_ca_cert_bundle(path: &Path) -> Result<Vec<reqwest::Certificate>, ClientE
         path: path.to_path_buf(),
         message: err.to_string(),
     })?;
-    reqwest::Certificate::from_pem_bundle(&pem).map_err(|err| ClientError::CaCert {
+    let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|err| ClientError::CaCert {
         path: path.to_path_buf(),
         message: err.to_string(),
-    })
+    })?;
+    if certs.is_empty() {
+        return Err(ClientError::CaCert {
+            path: path.to_path_buf(),
+            message: "no PEM certificates found".to_owned(),
+        });
+    }
+    Ok(certs)
 }
 
 /// Builds a [`reqwest::Client`] honoring `timeout_ms`, `extra_ca_certs`, `no_proxy`, and
@@ -250,7 +250,10 @@ pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, Cli
         extra_certs.extend(load_ca_cert_bundle(cert_path)?);
     }
     if !extra_certs.is_empty() {
-        builder = builder.tls_certs_merge(extra_certs);
+        // Use `tls_certs_only` so rustls / webpki verifies directly against these roots.
+        // In reqwest 0.13, `tls_certs_merge` routes through rustls-platform-verifier / macOS
+        // `SecTrustEvaluateWithError`, which rejects private-CA leaf certs >398 days (-67901).
+        builder = builder.tls_certs_only(extra_certs);
     }
 
     if !config.extra_headers.is_empty() {

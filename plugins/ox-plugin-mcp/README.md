@@ -130,7 +130,7 @@ headers = { Authorization = "Bearer token" }
 | `header_files`       | `map<string, string>` | `{}`      | Map of HTTP header names to files whose trimmed UTF-8 contents provide header values                                               |
 | `bearer_token_file`  | `string`              | Unset     | Path to a secret file whose trimmed UTF-8 contents set `Authorization: Bearer <token>` (ignored if already set)                    |
 | `auth_command`       | `string[]`            | Unset     | Command whose trimmed UTF-8 stdout sets `Authorization: Bearer <token>` (ignored if `Authorization` or `bearer_token_file` is set) |
-| `extra_ca_certs`     | `string[]`            | `[]`      | PEM CA certificate bundle paths merged into the rustls root store                                                                  |
+| `extra_ca_certs`     | `string[]`            | `[]`      | PEM CA certificate bundle paths (when non-empty, replaces the system trust store for this server)                                  |
 | `no_proxy`           | `boolean`             | `false`   | Disable system and environment HTTP proxies for this server                                                                        |
 | `timeout_ms`         | `integer`             | `30000`   | Per-request timeout in milliseconds                                                                                                |
 | `startup_timeout_ms` | `integer`             | `10000`   | Per-server startup timeout in milliseconds (defaults to `timeout_ms` when set, otherwise `10000`)                                  |

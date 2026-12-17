@@ -369,7 +369,7 @@ fn build_cacheable_system_prompt() -> String {
 
         Reference handbook:
     "});
-    for idx in 1..=70 {
+    for idx in 1..=170 {
         _ = writeln!(
             prompt,
             "Section {idx:02}: When handling workspace automation, keep state deterministic, \

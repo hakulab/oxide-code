@@ -191,7 +191,8 @@ pub struct HttpServerConfig {
     pub bearer_token_file: Option<PathBuf>,
     /// Command printing a bearer token to stdout (args redacted in [`fmt::Debug`]).
     pub auth_command: Option<Vec<String>>,
-    /// Additional PEM CA certificate bundles merged into the rustls root store.
+    /// PEM CA certificate bundles. When non-empty, TLS verifies directly against these roots via
+    /// rustls / webpki.
     #[serde(default)]
     pub extra_ca_certs: Vec<PathBuf>,
     /// Disable system and environment HTTP proxies for this server.

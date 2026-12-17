@@ -131,6 +131,8 @@ fn build_http_client_validates_extra_ca_certs() {
         )
         .expect("write invalid pem");
 
+    let empty_file = tempfile::NamedTempFile::new().expect("create temp pem");
+
     let cases = [
         ("valid pem", valid_file.path().to_path_buf(), true),
         (
@@ -139,6 +141,7 @@ fn build_http_client_validates_extra_ca_certs() {
             false,
         ),
         ("invalid pem", invalid_file.path().to_path_buf(), false),
+        ("empty pem", empty_file.path().to_path_buf(), false),
     ];
 
     for (label, cert_path, expect_ok) in cases {
