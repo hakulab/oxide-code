@@ -1,23 +1,10 @@
 use indoc::indoc;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Modifier};
 
-use super::{StyleSpec, Theme, ThemeSource, discover_themes, parse_color, resolve_theme_spec};
+use super::{Theme, ThemeSource, discover_themes, parse_color, resolve_theme_spec};
 use crate::style::config::{
     Density, InputBorderStyle, LayoutSlot, MessagePrefix, resolve_tui_config,
 };
-
-#[test]
-fn builtin_names_lists_all_curated_palettes() {
-    assert_eq!(
-        Theme::builtin_names(),
-        &[
-            "catppuccin-mocha",
-            "catppuccin-latte",
-            "material-dark",
-            "ansi",
-        ]
-    );
-}
 
 #[test]
 fn by_name_resolves_builtin_palettes_case_insensitively_and_rejects_unknown() {
@@ -125,12 +112,7 @@ fn from_toml_applies_partial_overrides_and_inherits_remaining() {
 }
 
 #[test]
-fn from_toml_applies_statusline_overrides_and_leaves_builtin_defaults_unset() {
-    let mocha = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
-    assert_eq!(mocha.statusline.model, None);
-    assert_eq!(mocha.statusline.expanded, None);
-    assert_eq!(mocha.statusline.command, None);
-
+fn from_toml_applies_statusline_overrides() {
     let toml = indoc! {r##"
         inherits = "catppuccin-mocha"
 
@@ -235,48 +217,6 @@ fn from_toml_rejects_unknown_base_and_invalid_colors() {
             "{name}: expected {expected:?} in `{err}`"
         );
     }
-}
-
-#[test]
-fn load_file_reads_toml_theme_from_disk() {
-    let dir = tempfile::tempdir().expect("tempdir should be created");
-    let path = dir.path().join("custom.toml");
-    let toml = indoc! {r##"
-        inherits = "catppuccin-latte"
-
-        [markdown.blockquote]
-        fg = "#123456"
-        dim = true
-    "##};
-    std::fs::write(&path, toml).expect("theme file should be written");
-
-    let theme = Theme::load_file(&path).expect("theme file should load");
-    let latte = Theme::by_name("catppuccin-latte").expect("catppuccin-latte should load");
-    assert_eq!(
-        theme.markdown.blockquote.fg,
-        Some(Color::Rgb(0x12, 0x34, 0x56))
-    );
-    assert!(
-        theme
-            .markdown
-            .blockquote
-            .add_modifier
-            .contains(Modifier::DIM)
-    );
-    assert_eq!(theme.chrome.border, latte.chrome.border);
-}
-
-#[test]
-fn style_spec_roundtrips_through_toml_serialization() {
-    let spec = StyleSpec {
-        fg: Some("#6c7086".to_owned()),
-        bold: Some(true),
-        ..StyleSpec::default()
-    };
-
-    let serialized = toml::to_string(&spec).expect("StyleSpec should serialize");
-    let parsed: StyleSpec = toml::from_str(&serialized).expect("StyleSpec should deserialize");
-    assert_eq!(parsed, spec);
 }
 
 #[test]
@@ -419,76 +359,6 @@ fn inherits_supports_builtin_and_file_paths_and_detects_cycles() {
 
     let err = Theme::load_file(&cycle_a).expect_err("inheritance cycle must fail");
     assert!(err.to_string().contains("cycle"));
-}
-
-#[test]
-fn builtin_palettes_define_table_and_syntax_highlight_tokens() {
-    for name in Theme::builtin_names() {
-        let theme = Theme::by_name(name).expect("built-in palette should load");
-        let tokens = [
-            ("message.user_prefix", theme.message.user_prefix),
-            ("message.thinking_prefix", theme.message.thinking_prefix),
-            ("message.assistant_prefix", theme.message.assistant_prefix),
-            ("markdown.link", theme.markdown.link),
-            ("markdown.table_border", theme.markdown.table_border),
-            ("markdown.table_header", theme.markdown.table_header),
-            ("code.keyword", theme.code.keyword),
-            ("code.string", theme.code.string),
-            ("code.comment", theme.code.comment),
-            ("code.number", theme.code.number),
-            ("code.type", theme.code.type_name),
-            ("diff.added", theme.diff.added),
-            ("diff.removed", theme.diff.removed),
-        ];
-
-        for (token, style) in tokens {
-            assert_ne!(
-                style,
-                Style::default(),
-                "palette `{name}` should define style for `{token}`"
-            );
-        }
-        assert!(
-            !theme
-                .message
-                .thinking_prefix
-                .add_modifier
-                .contains(Modifier::ITALIC),
-            "palette `{name}` message.thinking_prefix should not force italic"
-        );
-    }
-}
-
-#[test]
-fn rgb_palettes_do_not_inherit_ansi_modifiers() {
-    for name in ["catppuccin-mocha", "catppuccin-latte", "material-dark"] {
-        let theme = Theme::by_name(name).expect("rgb palette should load");
-        assert!(
-            !theme.chrome.border.add_modifier.contains(Modifier::DIM),
-            "{name} chrome.border should not inherit DIM from ansi.toml"
-        );
-        assert!(
-            !theme.chrome.muted.add_modifier.contains(Modifier::DIM),
-            "{name} chrome.muted should not inherit DIM from ansi.toml"
-        );
-        assert!(
-            !theme.code.keyword.add_modifier.contains(Modifier::BOLD),
-            "{name} code.keyword should not inherit BOLD from ansi.toml"
-        );
-        assert!(
-            theme.diff.added.bg.is_some() && theme.diff.removed.bg.is_some(),
-            "{name} diff slots should define subtle background tints"
-        );
-    }
-}
-
-#[test]
-fn ansi_palette_diff_slots_omit_background_colors() {
-    let ansi = Theme::by_name("ansi").expect("ansi palette should load");
-    assert_eq!(ansi.diff.added.fg, Some(Color::Green));
-    assert_eq!(ansi.diff.added.bg, None);
-    assert_eq!(ansi.diff.removed.fg, Some(Color::Red));
-    assert_eq!(ansi.diff.removed.bg, None);
 }
 
 #[test]

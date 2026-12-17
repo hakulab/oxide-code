@@ -50,22 +50,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn qualify_and_split_tool_name_roundtrip() {
-        let qualified = qualify_tool_name("github", "list_issues");
-        assert_eq!(qualified, "github__list_issues");
-        assert_eq!(split_tool_name(&qualified), Some(("github", "list_issues")));
-        assert_eq!(split_tool_name("no_separator"), None);
-        assert_eq!(split_tool_name("__leading"), None);
-        assert_eq!(split_tool_name("trailing__"), None);
-    }
-
-    #[test]
-    fn qualify_and_split_command_name_roundtrip() {
-        let qualified = qualify_command_name("github", "review");
-        assert_eq!(qualified, "github:review");
-        assert_eq!(split_command_name(&qualified), Some(("github", "review")));
-        assert_eq!(split_command_name("no_separator"), None);
-        assert_eq!(split_command_name(":leading"), None);
-        assert_eq!(split_command_name("trailing:"), None);
+    fn qualify_and_split_names_roundtrip_and_reject_invalid() {
+        let tool = qualify_tool_name("github", "list_issues");
+        let cmd = qualify_command_name("github", "review");
+        assert_eq!(
+            (tool.as_str(), cmd.as_str()),
+            ("github__list_issues", "github:review")
+        );
+        assert_eq!(split_tool_name(&tool), Some(("github", "list_issues")));
+        assert_eq!(split_command_name(&cmd), Some(("github", "review")));
+        for invalid in ["no_separator", "__leading", "trailing__"] {
+            assert_eq!(split_tool_name(invalid), None, "tool `{invalid}`");
+        }
+        for invalid in ["no_separator", ":leading", "trailing:"] {
+            assert_eq!(split_command_name(invalid), None, "command `{invalid}`");
+        }
     }
 }

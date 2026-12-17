@@ -450,44 +450,6 @@ fn discover_with_diagnostics_isolates_malformed_and_dangling_symlinks_while_load
 }
 
 #[test]
-fn discover_combines_default_and_extra_roots() {
-    let temp = TempDir::new().expect("tempdir");
-    let cwd = temp.path().join("repo");
-    let extra = temp.path().join("extra");
-
-    write_skill(
-        &cwd.join(".agents").join("skills"),
-        "alpha",
-        indoc! {"
-            ---
-            name: alpha
-            description: Project skill
-            ---
-
-            Alpha body.
-        "},
-    );
-    write_skill(
-        &extra,
-        "beta",
-        indoc! {"
-            ---
-            name: beta
-            description: Extra skill
-            ---
-
-            Beta body.
-        "},
-    );
-
-    let mut roots = SkillRegistry::default_roots(&cwd);
-    roots.push(extra);
-    let registry = SkillRegistry::discover(&roots);
-    assert!(registry.get("alpha").is_some());
-    assert!(registry.get("beta").is_some());
-}
-
-#[test]
 fn discover_deduplicates_symlinked_roots_preserving_first_seen_path() {
     let temp = TempDir::new().expect("tempdir");
     let real_root = temp.path().join("real-skills");

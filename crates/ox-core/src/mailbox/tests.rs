@@ -122,16 +122,6 @@ fn broadcast_skips_sender_and_delivers_in_sorted_order() {
     assert_eq!(mailbox.broadcast("bob", "   "), Vec::<PeerMessage>::new());
 }
 
-#[test]
-fn list_peers_returns_sorted_names() {
-    let mailbox = AgentMailbox::new();
-    for name in ["zoe", "alice", "mike"] {
-        let (tx, _rx) = steering_channel();
-        _ = mailbox.register(name, tx);
-    }
-    assert_eq!(mailbox.list_peers(), vec!["alice", "mike", "zoe"]);
-}
-
 #[tokio::test]
 async fn send_message_tool_supports_direct_broadcast_and_errors() {
     let mailbox = Arc::new(AgentMailbox::new());

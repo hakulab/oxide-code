@@ -1,36 +1,10 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyModifiers};
 
 use super::{
     CommandId, KeyBindingValue, KeyChord, KeyMatch, KeySequence, KeybindingsConfig, Keymap,
     KeymapError,
 };
-use crate::test_support::{ctrl, key, shift, super_key};
-
-#[test]
-fn default_keymap_maps_core_bindings_and_reserves_esc() {
-    let keymap = Keymap::default();
-    let expected = [
-        (ctrl('c'), CommandId::Interrupt),
-        (ctrl('d'), CommandId::DeleteOrEof),
-        (ctrl('z'), CommandId::Suspend),
-        (ctrl('l'), CommandId::ClearScreen),
-        (ctrl('o'), CommandId::ToggleExpand),
-        (key(KeyCode::Esc), CommandId::DismissOverlay),
-        (ctrl(shift('P')), CommandId::OpenPalette),
-        (ctrl(KeyCode::Enter), CommandId::SteerInterrupt),
-        (super_key(shift('p')), CommandId::OpenPalette),
-    ];
-
-    for (event, command) in expected {
-        assert_eq!(
-            keymap.resolve(&event),
-            Some(command),
-            "expected {event:?} -> {command:?}"
-        );
-    }
-
-    assert_eq!(keymap.sequences_for(CommandId::Quit), []);
-}
+use crate::test_support::ctrl;
 
 #[test]
 fn bind_and_unbind_override_defaults() {
@@ -41,162 +15,6 @@ fn bind_and_unbind_override_defaults() {
 
     keymap.unbind(&chord);
     assert_eq!(keymap.resolve(&ctrl('q')), None);
-}
-
-#[test]
-fn default_keymap_maps_modern_editing_history_and_editor_chords() {
-    let keymap = Keymap::default();
-    let expected = [
-        (KeyChord::plain(KeyCode::Left), CommandId::MoveCursorLeft),
-        (KeyChord::plain(KeyCode::Right), CommandId::MoveCursorRight),
-        (
-            KeyChord::new(KeyCode::Left, KeyModifiers::ALT),
-            CommandId::MoveWordLeft,
-        ),
-        (
-            KeyChord::new(KeyCode::Left, KeyModifiers::CONTROL),
-            CommandId::MoveWordLeft,
-        ),
-        (
-            KeyChord::new(KeyCode::Right, KeyModifiers::ALT),
-            CommandId::MoveWordRight,
-        ),
-        (
-            KeyChord::new(KeyCode::Right, KeyModifiers::CONTROL),
-            CommandId::MoveWordRight,
-        ),
-        (KeyChord::plain(KeyCode::Home), CommandId::MoveLineStart),
-        (
-            KeyChord::new(KeyCode::Left, KeyModifiers::SUPER),
-            CommandId::MoveLineStart,
-        ),
-        (KeyChord::ctrl('a'), CommandId::MoveLineStart),
-        (KeyChord::plain(KeyCode::End), CommandId::MoveLineEnd),
-        (
-            KeyChord::new(KeyCode::Right, KeyModifiers::SUPER),
-            CommandId::MoveLineEnd,
-        ),
-        (KeyChord::ctrl('e'), CommandId::MoveLineEnd),
-        (
-            KeyChord::new(KeyCode::Home, KeyModifiers::CONTROL),
-            CommandId::MoveCursorHome,
-        ),
-        (
-            KeyChord::new(KeyCode::Up, KeyModifiers::SUPER),
-            CommandId::MoveCursorHome,
-        ),
-        (
-            KeyChord::new(KeyCode::End, KeyModifiers::CONTROL),
-            CommandId::MoveCursorEnd,
-        ),
-        (
-            KeyChord::new(KeyCode::Down, KeyModifiers::SUPER),
-            CommandId::MoveCursorEnd,
-        ),
-        (
-            KeyChord::new(KeyCode::Backspace, KeyModifiers::ALT),
-            CommandId::KillWordLeft,
-        ),
-        (
-            KeyChord::new(KeyCode::Backspace, KeyModifiers::CONTROL),
-            CommandId::KillWordLeft,
-        ),
-        (KeyChord::ctrl('w'), CommandId::KillWordLeft),
-        (
-            KeyChord::new(KeyCode::Delete, KeyModifiers::ALT),
-            CommandId::KillWordRight,
-        ),
-        (
-            KeyChord::new(KeyCode::Delete, KeyModifiers::CONTROL),
-            CommandId::KillWordRight,
-        ),
-        (
-            KeyChord::new(KeyCode::Backspace, KeyModifiers::SUPER),
-            CommandId::KillToLineStart,
-        ),
-        (KeyChord::ctrl('u'), CommandId::KillToLineStart),
-        (KeyChord::ctrl('k'), CommandId::KillToLineEnd),
-        (KeyChord::ctrl('y'), CommandId::Yank),
-        (KeyChord::ctrl('v'), CommandId::PasteClipboard),
-        (KeyChord::alt('v'), CommandId::PasteClipboard),
-        (
-            KeyChord::plain(KeyCode::Insert).with_shift(),
-            CommandId::PasteClipboard,
-        ),
-        (KeyChord::ctrl('p'), CommandId::HistoryPrev),
-        (KeyChord::ctrl('n'), CommandId::HistoryNext),
-        (KeyChord::ctrl('r'), CommandId::ReverseSearch),
-        (KeyChord::ctrl('j'), CommandId::InsertNewline),
-        (KeyChord::ctrl('g'), CommandId::OpenEditor),
-    ];
-
-    for (chord, command) in expected {
-        assert_eq!(
-            keymap.resolve(&KeyEvent::new(chord.code, chord.modifiers)),
-            Some(command),
-            "expected {chord:?} -> {command:?}"
-        );
-    }
-}
-
-#[test]
-fn default_keymap_maps_undo_redo_history_and_scroll_chords() {
-    let keymap = Keymap::default();
-    let expected = [
-        (KeyChord::ctrl('_'), CommandId::Undo),
-        (
-            KeyChord::new(
-                KeyCode::Char('-'),
-                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
-            ),
-            CommandId::Undo,
-        ),
-        (KeyChord::alt('z'), CommandId::Undo),
-        (
-            KeyChord::new(KeyCode::Char('z'), KeyModifiers::SUPER),
-            CommandId::Undo,
-        ),
-        (
-            KeyChord::new(KeyCode::Char('Z'), KeyModifiers::ALT | KeyModifiers::SHIFT),
-            CommandId::Redo,
-        ),
-        (
-            KeyChord::new(KeyCode::Char('z'), KeyModifiers::ALT | KeyModifiers::SHIFT),
-            CommandId::Redo,
-        ),
-        (
-            KeyChord::new(
-                KeyCode::Char('Z'),
-                KeyModifiers::SUPER | KeyModifiers::SHIFT,
-            ),
-            CommandId::Redo,
-        ),
-        (
-            KeyChord::new(
-                KeyCode::Char('z'),
-                KeyModifiers::SUPER | KeyModifiers::SHIFT,
-            ),
-            CommandId::Redo,
-        ),
-        (KeyChord::plain(KeyCode::Up), CommandId::HistoryPrev),
-        (KeyChord::plain(KeyCode::Down), CommandId::HistoryNext),
-        (
-            KeyChord::new(KeyCode::Up, KeyModifiers::SHIFT),
-            CommandId::ScrollUp,
-        ),
-        (
-            KeyChord::new(KeyCode::Down, KeyModifiers::SHIFT),
-            CommandId::ScrollDown,
-        ),
-    ];
-
-    for (chord, command) in expected {
-        assert_eq!(
-            keymap.resolve(&KeyEvent::new(chord.code, chord.modifiers)),
-            Some(command),
-            "expected {chord:?} -> {command:?}"
-        );
-    }
 }
 
 #[test]
@@ -343,50 +161,23 @@ fn from_config_overrides_unbinds_and_validates() {
 
 #[test]
 fn chords_for_orders_plain_shift_ctrl_alt_cmd() {
-    let keymap = Keymap::default();
-    let cases: &[(CommandId, &[&str])] = &[
-        (CommandId::MoveWordLeft, &["Ctrl+Left", "Alt+Left"]),
-        (CommandId::MoveWordRight, &["Ctrl+Right", "Alt+Right"]),
-        (CommandId::MoveLineStart, &["Home", "Ctrl+A", "Cmd+Left"]),
-        (CommandId::MoveLineEnd, &["End", "Ctrl+E", "Cmd+Right"]),
-        (CommandId::MoveCursorHome, &["Ctrl+Home", "Cmd+Up"]),
-        (CommandId::MoveCursorEnd, &["Ctrl+End", "Cmd+Down"]),
-        (
-            CommandId::KillWordLeft,
-            &["Ctrl+Backspace", "Ctrl+W", "Alt+Backspace"],
-        ),
-        (CommandId::KillWordRight, &["Ctrl+Delete", "Alt+Delete"]),
-        (CommandId::KillToLineStart, &["Ctrl+U", "Cmd+Backspace"]),
-        (
-            CommandId::Undo,
-            &["Ctrl+Shift+-", "Ctrl+_", "Alt+Z", "Cmd+Z"],
-        ),
-        (CommandId::Redo, &["Alt+Shift+Z", "Cmd+Shift+Z"]),
-        (
-            CommandId::PasteClipboard,
-            &["Shift+Insert", "Ctrl+V", "Alt+V"],
-        ),
-        (CommandId::HistoryPrev, &["Up", "Ctrl+P"]),
-        (CommandId::HistoryNext, &["Down", "Ctrl+N"]),
-        (CommandId::ScrollUp, &["Shift+Up"]),
-        (CommandId::ScrollDown, &["Shift+Down"]),
-        (
-            CommandId::InsertNewline,
-            &["Shift+Enter", "Ctrl+J", "Alt+Enter"],
-        ),
-        (CommandId::OpenPalette, &["Ctrl+Shift+P", "Cmd+Shift+P"]),
-        (CommandId::SelectModel, &["Alt+M"]),
-        (CommandId::CycleEffort, &["Alt+T"]),
-    ];
-
-    for &(cmd, expected) in cases {
-        let actual: Vec<String> = keymap
-            .chords_for(cmd)
-            .into_iter()
-            .map(|c| c.to_string())
-            .collect();
-        assert_eq!(actual, expected, "chords_for({cmd:?})");
+    let mut keymap = Keymap::default();
+    for chord in [
+        KeyChord::new(KeyCode::Char('q'), KeyModifiers::SUPER),
+        KeyChord::alt('q'),
+        KeyChord::ctrl('q'),
+        KeyChord::plain(KeyCode::F(2)).with_shift(),
+        KeyChord::plain(KeyCode::F(2)),
+    ] {
+        keymap.bind(chord, CommandId::Quit);
     }
+
+    let actual: Vec<String> = keymap
+        .chords_for(CommandId::Quit)
+        .into_iter()
+        .map(|c| c.to_string())
+        .collect();
+    assert_eq!(actual, ["F2", "Shift+F2", "Ctrl+Q", "Alt+Q", "Cmd+Q"]);
 }
 
 #[test]

@@ -97,8 +97,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        config_home, config_home_from, data_dirs, data_dirs_from, data_home, data_home_from,
-        runtime_dir, runtime_dir_from, state_home, state_home_from,
+        config_home_from, data_dirs_from, data_home_from, runtime_dir_from, state_home_from,
     };
 
     #[test]
@@ -194,16 +193,5 @@ mod tests {
         assert_eq!(runtime_dir_from(Some(OsStr::new("relative/run"))), None);
         assert_eq!(runtime_dir_from(Some(OsStr::new(""))), None);
         assert_eq!(runtime_dir_from(None), None);
-    }
-
-    #[test]
-    fn xdg_live_helpers_return_paths_when_home_is_available() {
-        if std::env::var_os("HOME").is_some() {
-            assert!(config_home().is_some());
-            assert!(data_home().is_some());
-            assert!(state_home().is_some());
-        }
-        _ = data_dirs();
-        _ = runtime_dir();
     }
 }

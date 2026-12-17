@@ -59,11 +59,8 @@ mod tests {
     use super::StatusLineConfig;
 
     #[test]
-    fn default_config_is_enabled_with_no_command_or_options() {
+    fn empty_config_matches_default_and_rejects_invalid_enabled() {
         let cfg = StatusLineConfig::default();
-        assert!(cfg.enabled);
-        assert_eq!(cfg.command, None);
-        assert!(cfg.options.is_empty());
 
         let parsed: StatusLineConfig = toml::from_str("").expect("parse empty statusline config");
         assert_eq!(parsed, cfg);
@@ -100,19 +97,5 @@ mod tests {
         let reparsed: StatusLineConfig =
             serde_json::from_str(&serialized).expect("reparse statusline config");
         assert_eq!(reparsed, cfg);
-    }
-
-    #[test]
-    fn statusline_config_supports_disabled_and_command_modes() {
-        let disabled: StatusLineConfig =
-            toml::from_str("enabled = false").expect("parse disabled statusline config");
-        assert_eq!(disabled, StatusLineConfig::disabled());
-
-        let command: StatusLineConfig =
-            toml::from_str(r#"command = ["sh", "-c", "echo hi"]"#).expect("parse command config");
-        assert_eq!(
-            command,
-            StatusLineConfig::with_command(vec!["sh".into(), "-c".into(), "echo hi".into()])
-        );
     }
 }

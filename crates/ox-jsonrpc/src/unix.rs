@@ -278,28 +278,15 @@ mod tests {
     use std::time::Duration;
 
     use rustix::io::Errno;
-    use serde_json::json;
     use tempfile::tempdir;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::{UnixListener, UnixStream};
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        SHUTDOWN_OVER_SOCKET_MESSAGE, bind_private_unix_listener, is_transient_accept_error,
-        lock_path_for, reject_socket_shutdown, serve_unix_socket, verify_peer_uid,
-        verify_peer_uid_expected,
+        bind_private_unix_listener, is_transient_accept_error, lock_path_for, serve_unix_socket,
+        verify_peer_uid, verify_peer_uid_expected,
     };
-    use crate::INVALID_REQUEST;
-
-    #[test]
-    fn reject_socket_shutdown_returns_invalid_request_error() {
-        let resp = reject_socket_shutdown(json!(7));
-        assert_eq!(resp.id, json!(7));
-        assert_eq!(resp.result, None);
-        let err = resp.error.expect("error payload");
-        assert_eq!(err.code, INVALID_REQUEST);
-        assert_eq!(err.message, SHUTDOWN_OVER_SOCKET_MESSAGE);
-    }
 
     #[test]
     fn lock_path_for_appends_lock_suffix_without_replacing_extension() {

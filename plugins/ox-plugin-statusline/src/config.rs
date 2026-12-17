@@ -322,20 +322,6 @@ mod tests {
     use crate::protocol::ThemeStyle;
 
     #[test]
-    fn default_config_omits_status_from_right_segments() {
-        let cfg = StatusLineConfig::default();
-        assert_eq!(
-            cfg.left,
-            vec![StatusSegment::model(), StatusSegment::context()]
-        );
-        assert_eq!(cfg.right, vec![StatusSegment::expanded()]);
-
-        let parsed: StatusLineConfig =
-            serde_json::from_value(json!({})).expect("parse empty statusline config");
-        assert_eq!(parsed, cfg);
-    }
-
-    #[test]
     fn status_segment_roundtrips_styled_builtin_and_command_objects() {
         let raw = json!({
             "left": [

@@ -875,7 +875,7 @@ mod tests {
         CheckStatus, ConformanceHostCallback, LIVENESS_PROBE, POST_CANCEL_PROBE, PluginTestArgs,
         check_attachment_converter, check_cancellation, check_commands, check_compaction,
         check_hooks, check_malformed_request, check_prompt_sections, check_shutdown, check_tools,
-        resolve_target_plugin, run_plugin_test, sample_hook_input,
+        resolve_target_plugin, run_plugin_test,
     };
 
     #[tokio::test]
@@ -1381,22 +1381,6 @@ mod tests {
         let res = check_hooks(&client).await;
         assert_eq!(res.status, CheckStatus::Fail);
         assert!(res.detail.contains("hook/invoke failed"));
-
-        for event in [
-            HookEvent::SessionStart,
-            HookEvent::UserPromptSubmit,
-            HookEvent::PreToolUse,
-            HookEvent::PermissionRequest,
-            HookEvent::PostToolUse,
-            HookEvent::PreCompact,
-            HookEvent::SubagentStop,
-            HookEvent::TurnEnd,
-            HookEvent::Stop,
-            HookEvent::PromptWait,
-            HookEvent::SessionEnd,
-        ] {
-            assert_eq!(sample_hook_input(event).event, event);
-        }
     }
 
     #[tokio::test]

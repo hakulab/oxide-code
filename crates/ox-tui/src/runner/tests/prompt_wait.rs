@@ -135,6 +135,47 @@ async fn idle_prompt_wait_fires_once_on_turn_completion_without_startup_or_idle_
 
 #[tokio::test]
 async fn permission_confirm_allows_tool_and_fires_prompt_wait_once() {
+    for case in [
+        PermissionConfirmCase {
+            hook_script: r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"needs approval"}}\n'"#,
+            tool_msg: "hello",
+            final_text: "all good",
+            expected_reason: Some("needs approval"),
+            confirm_events: vec![
+                Event::Key(key(KeyCode::Tab)),
+                Event::Resize(82, 16),
+                Event::Key(key('y')),
+            ],
+        },
+        PermissionConfirmCase {
+            hook_script: r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask"}}\n'"#,
+            tool_msg: "allow me",
+            final_text: "allowed",
+            expected_reason: Some("Manual mode requires approval"),
+            confirm_events: vec![Event::Key(key(KeyCode::Enter))],
+        },
+    ] {
+        assert_permission_confirm_allows_tool(case).await;
+    }
+}
+
+struct PermissionConfirmCase {
+    hook_script: &'static str,
+    tool_msg: &'static str,
+    final_text: &'static str,
+    expected_reason: Option<&'static str>,
+    confirm_events: Vec<Event>,
+}
+
+async fn assert_permission_confirm_allows_tool(case: PermissionConfirmCase) {
+    let PermissionConfirmCase {
+        hook_script,
+        tool_msg,
+        final_text,
+        expected_reason,
+        confirm_events,
+    } = case;
+
     let (handler, permission_rx) = permission_channel();
     let mut app = test_app()
         .with_cwd("/workspace")
@@ -144,12 +185,12 @@ async fn permission_confirm_allows_tool_and_fires_prompt_wait_once() {
     let hooks = HookRunner::new(vec![sh_hook(
         HookEvent::PermissionRequest,
         Some("echo_tool"),
-        r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"needs approval"}}\n'"#,
+        hook_script,
     )]);
     let agent = AgentTestBuilder::new(".")
         .turns([
-            tool_call_turn("c1", "echo_tool", json!({ "msg": "hello" })),
-            text_turn("all good"),
+            tool_call_turn("c1", "echo_tool", json!({ "msg": tool_msg })),
+            text_turn(final_text),
         ])
         .tools(echo_tool_registry("echo_tool"))
         .build()
@@ -161,19 +202,19 @@ async fn permission_confirm_allows_tool_and_fires_prompt_wait_once() {
     let recorded_cb = Arc::clone(&recorded);
 
     let tx_render = tx.clone();
-    let sent_approval = Arc::new(Mutex::new(false));
+    let sent_confirm = Arc::new(Mutex::new(false));
     let backend = QuitOnRenderBackend::new(80, 16, tx.clone(), move |text| {
         if text.contains("Permission Required") {
-            let mut flag = sent_approval.lock().expect("lock approval flag");
+            let mut flag = sent_confirm.lock().expect("lock confirm flag");
             if !*flag {
                 *flag = true;
-                _ = tx_render.send(Ok(Event::Key(key(KeyCode::Tab))));
-                _ = tx_render.send(Ok(Event::Resize(82, 16)));
-                _ = tx_render.send(Ok(Event::Key(key('y'))));
+                for ev in &confirm_events {
+                    _ = tx_render.send(Ok(ev.clone()));
+                }
             }
             return false;
         }
-        text.contains("all good") && !text.contains("Thinking...")
+        text.contains(final_text) && !text.contains("Thinking...")
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
 
@@ -206,113 +247,57 @@ async fn permission_confirm_allows_tool_and_fires_prompt_wait_once() {
     .expect("run_loop timed out")
     .expect("run_loop failed");
 
-    assert!(app.entries().iter().any(|entry| matches!(
-        entry,
-        TranscriptEntry::ToolCall {
-            name,
-            status: ToolCallStatus::Ok(_),
-            ..
-        } if name == "echo_tool"
-    )));
+    assert!(
+        app.entries().iter().any(|entry| matches!(
+            entry,
+            TranscriptEntry::ToolCall {
+                name,
+                status: ToolCallStatus::Ok(msg),
+                ..
+            } if name == "echo_tool" && msg.contains(tool_msg)
+        )),
+        "tool_msg {tool_msg:?}: expected echo_tool ok entry"
+    );
 
     let fired = recorded.lock().expect("lock recorded");
-    assert_eq!(
-        fired.len(),
-        2,
-        "expected PermissionConfirm then IdlePrompt: {fired:?}"
-    );
-    assert_eq!(fired[0].wait_kind, Some(PromptWaitKind::PermissionConfirm));
-    assert_eq!(fired[0].tool_name.as_deref(), Some("echo_tool"));
-    assert_eq!(fired[0].tool_input, Some(json!({ "msg": "hello" })));
-    assert_eq!(fired[0].reason.as_deref(), Some("needs approval"));
-    assert_eq!(fired[1].wait_kind, Some(PromptWaitKind::IdlePrompt));
+    assert_permission_confirm_hooks(&fired, tool_msg, expected_reason);
 }
 
-#[tokio::test]
-async fn permission_confirm_allows_tool_on_default_enter_and_fires_prompt_wait_once() {
-    let (handler, permission_rx) = permission_channel();
-    let mut app = test_app().with_permission_receiver(permission_rx);
-
-    let hooks = HookRunner::new(vec![sh_hook(
-        HookEvent::PermissionRequest,
-        Some("echo_tool"),
-        r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask"}}\n'"#,
-    )]);
-    let agent = AgentTestBuilder::new(".")
-        .turns([
-            tool_call_turn("c1", "echo_tool", json!({ "msg": "allow me" })),
-            text_turn("allowed"),
-        ])
-        .tools(echo_tool_registry("echo_tool"))
-        .build()
-        .with_hooks(hooks)
-        .with_permission_handler(handler);
-
-    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
-    let recorded = Arc::new(Mutex::new(Vec::<HookInput>::new()));
-    let recorded_cb = Arc::clone(&recorded);
-
-    let tx_render = tx.clone();
-    let sent_confirm = Arc::new(Mutex::new(false));
-    let backend = QuitOnRenderBackend::new(80, 16, tx.clone(), move |text| {
-        if text.contains("Permission Required") {
-            let mut flag = sent_confirm.lock().expect("lock confirm flag");
-            if !*flag {
-                *flag = true;
-                _ = tx_render.send(Ok(Event::Key(key(KeyCode::Enter))));
-            }
-            return false;
-        }
-        text.contains("allowed") && !text.contains("Thinking...")
-    });
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-
-    tx.send(Ok(Event::Key(key('a')))).expect("send key");
-    tx.send(Ok(Event::Key(key(KeyCode::Enter))))
-        .expect("send enter");
-
-    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
-    let mut signals = stream::pending();
-    let host = TestHost {
-        start_turn: Box::new(move |messages, steering, cancel| {
-            agent.run(
-                messages,
-                RunOptions::default()
-                    .with_steering(steering)
-                    .with_cancel(cancel),
-            )
-        }),
-        on_prompt_wait: Box::new(move |input| {
-            recorded_cb.lock().expect("lock recorded").push(input);
-        }),
-        ..TestHost::default()
-    };
-
-    tokio::time::timeout(
-        RUN_LOOP_TEST_TIMEOUT,
-        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
-    )
-    .await
-    .expect("run_loop timed out")
-    .expect("run_loop failed");
-
-    assert!(app.entries().iter().any(|entry| matches!(
-        entry,
-        TranscriptEntry::ToolCall {
-            name,
-            status: ToolCallStatus::Ok(msg),
-            ..
-        } if name == "echo_tool" && msg.contains("allow me")
-    )));
-
-    let fired = recorded.lock().expect("lock recorded");
+fn assert_permission_confirm_hooks(
+    fired: &[HookInput],
+    tool_msg: &str,
+    expected_reason: Option<&str>,
+) {
     assert_eq!(
         fired.len(),
         2,
-        "expected PermissionConfirm then IdlePrompt: {fired:?}"
+        "tool_msg {tool_msg:?}: expected PermissionConfirm then IdlePrompt: {fired:?}"
     );
-    assert_eq!(fired[0].wait_kind, Some(PromptWaitKind::PermissionConfirm));
-    assert_eq!(fired[1].wait_kind, Some(PromptWaitKind::IdlePrompt));
+    assert_eq!(
+        fired[0].wait_kind,
+        Some(PromptWaitKind::PermissionConfirm),
+        "tool_msg {tool_msg:?}"
+    );
+    assert_eq!(
+        fired[0].tool_name.as_deref(),
+        Some("echo_tool"),
+        "tool_msg {tool_msg:?}"
+    );
+    assert_eq!(
+        fired[0].tool_input,
+        Some(json!({ "msg": tool_msg })),
+        "tool_msg {tool_msg:?}"
+    );
+    assert_eq!(
+        fired[0].reason.as_deref(),
+        expected_reason,
+        "tool_msg {tool_msg:?}"
+    );
+    assert_eq!(
+        fired[1].wait_kind,
+        Some(PromptWaitKind::IdlePrompt),
+        "tool_msg {tool_msg:?}"
+    );
 }
 
 #[tokio::test]

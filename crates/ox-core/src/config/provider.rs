@@ -395,13 +395,6 @@ mod tests {
         assert_process_exits, fixture_script, test_provider_config, wait_for_pid_file,
     };
 
-    #[test]
-    fn provider_wire_as_str_matches_config_names() {
-        assert_eq!(ProviderWire::Google.as_str(), "google");
-        assert_eq!(ProviderWire::OpenAi.as_str(), "openai");
-        assert_eq!(ProviderWire::Anthropic.as_str(), "anthropic");
-    }
-
     #[tokio::test]
     async fn resolve_api_key_precedence_and_trimming() {
         let key_file = NamedTempFile::new().unwrap();

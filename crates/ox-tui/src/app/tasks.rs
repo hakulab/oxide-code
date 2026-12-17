@@ -1147,36 +1147,6 @@ mod tests {
     }
 
     #[test]
-    fn subagent_max_turns_reached_appends_system_notice_and_updates_turn_count() {
-        let now = Instant::now();
-        let mut record = BackgroundTaskRecord::from_snapshot_at(
-            TeammateSnapshot {
-                name: "worker-1".into(),
-                profile: None,
-                model: TEST_MODEL.into(),
-                description: "task".into(),
-                lifecycle: SpawnLifecycle::OneShot,
-                state: TeammateState::Running,
-                turns: 1,
-                session_id: None,
-            },
-            now,
-        );
-
-        record.apply_agent_event(AgentEvent::Done {
-            reason: AgentStopReason::MaxTurnsReached,
-            turns: 5,
-            messages: Vec::new(),
-        });
-
-        assert!(matches!(record.kind, TaskKind::Subagent { turns: 5, .. }));
-        assert!(matches!(
-            record.entries.last(),
-            Some(TranscriptEntry::System(msg)) if msg == "max turns (5) reached"
-        ));
-    }
-
-    #[test]
     fn team_event_max_turns_reached_surfaces_in_app_task_record() {
         let mut app = App::new(TEST_MODEL);
         app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
@@ -1197,6 +1167,10 @@ mod tests {
                 messages: Vec::new(),
             },
         });
+        assert!(matches!(
+            app.tasks.records()[0].kind,
+            TaskKind::Subagent { turns: 3, .. }
+        ));
         assert!(matches!(
             app.tasks.records()[0].entries.last(),
             Some(TranscriptEntry::System(msg)) if msg == "max turns (3) reached"

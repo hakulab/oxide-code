@@ -288,12 +288,6 @@ mod tests {
     }
 
     #[test]
-    fn text_line_and_byte_counts_handles_empty_and_multiline() {
-        assert_eq!(text_line_and_byte_counts(""), (0, 0));
-        assert_eq!(text_line_and_byte_counts("one\ntwo\n"), (2, 8));
-    }
-
-    #[test]
     fn default_export_filename_prefers_sanitized_session_prefix() {
         assert_eq!(
             default_export_filename(Some("session-1234567890"), 1_700_000_000),

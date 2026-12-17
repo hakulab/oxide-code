@@ -1436,50 +1436,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handle_line_returns_parse_error_for_malformed_json() {
-        let (mut server, mut out_rx) = test_server();
+    async fn handle_line_returns_jsonrpc_errors_for_malformed_frames() {
+        let cases = [
+            ("{not valid json", Value::Null, -32700),
+            (
+                r#"{"jsonrpc":"2.0","id":42,"method":123}"#,
+                json!(42),
+                -32600,
+            ),
+            (r#"{"jsonrpc":"2.0","id":42}"#, json!(42), -32600),
+        ];
 
-        let outcome = server
-            .handle_line("{not valid json")
-            .await
-            .expect("handle_line should succeed");
+        for (line, expected_id, expected_code) in cases {
+            let (mut server, mut out_rx) = test_server();
 
-        assert!(matches!(outcome, DispatchOutcome::Continue));
-        let lines = drain_outbound(&mut out_rx);
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0]["id"], Value::Null);
-        assert_eq!(lines[0]["error"]["code"], json!(-32700));
-    }
+            let outcome = server
+                .handle_line(line)
+                .await
+                .expect("handle_line should succeed");
 
-    #[tokio::test]
-    async fn handle_line_returns_invalid_request_preserving_id() {
-        let (mut server, mut out_rx) = test_server();
-
-        let outcome = server
-            .handle_line(r#"{"jsonrpc":"2.0","id":42,"method":123}"#)
-            .await
-            .expect("handle_line should succeed");
-
-        assert!(matches!(outcome, DispatchOutcome::Continue));
-        let lines = drain_outbound(&mut out_rx);
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0]["id"], json!(42));
-        assert_eq!(lines[0]["error"]["code"], json!(-32600));
-    }
-
-    #[tokio::test]
-    async fn handle_line_rejects_malformed_request_missing_method() {
-        let (mut server, mut out_rx) = test_server();
-
-        let outcome = server
-            .handle_line(r#"{"jsonrpc":"2.0","id":42}"#)
-            .await
-            .expect("handle_line");
-
-        assert!(matches!(outcome, DispatchOutcome::Continue));
-        let lines = drain_outbound(&mut out_rx);
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0]["id"], json!(42));
-        assert_eq!(lines[0]["error"]["code"], json!(-32600));
+            assert!(
+                matches!(outcome, DispatchOutcome::Continue),
+                "line {line:?}"
+            );
+            let lines = drain_outbound(&mut out_rx);
+            assert_eq!(lines.len(), 1, "line {line:?}");
+            assert_eq!(lines[0]["id"], expected_id, "line {line:?}");
+            assert_eq!(
+                lines[0]["error"]["code"],
+                json!(expected_code),
+                "line {line:?}"
+            );
+        }
     }
 }
