@@ -59,6 +59,11 @@ pub enum TranscriptEntry {
         exit_code: Option<i32>,
         injected: bool,
     },
+    CompactionSummary {
+        summary: String,
+        archived_session_id: Option<String>,
+        archived_seq_range: Option<(i64, i64)>,
+    },
 }
 
 impl TranscriptEntry {

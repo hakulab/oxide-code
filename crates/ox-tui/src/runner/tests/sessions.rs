@@ -4,8 +4,10 @@ use std::sync::Arc;
 use anyhow::{anyhow, bail};
 use crossterm::event::{Event, KeyCode};
 use futures_util::stream;
+use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason, steering_channel};
 use ox_core::client::StopReason;
+use ox_core::compaction::{CompactionOutcome, CompactionTrigger};
 use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::session::ForkPoint;
@@ -112,7 +114,7 @@ async fn run_loop_handles_fork_ok_none_and_error() {
                 match current {
                     0 => {
                         assert_eq!(source_id, None);
-                        assert_eq!(at, ForkPoint::UserTurn(0));
+                        assert_eq!(at, ForkPoint::ActiveUserTurn(0));
                         assert_eq!(title, None);
                         Ok(Some(test_forked_session(
                             "fork-1",
@@ -508,4 +510,75 @@ async fn handle_switch_and_fork_session_sync_peer_session_handle_metadata() {
     if let Some(handle) = app.take_peer_handle() {
         handle.shutdown().await;
     }
+}
+
+#[test]
+fn resume_and_manual_compact_project_compaction_summary_card_identically() {
+    let wrapped_summary = indoc! {r#"
+        <compaction-summary>
+        Prior session work summarized.
+
+        <archived-transcript session="s-compact" seq="1..=4" command="ox sessions show s-compact --full" />
+        </compaction-summary>"#
+    };
+    let active_messages = vec![
+        Message::user(wrapped_summary),
+        Message::user("recent question"),
+        Message::assistant("recent answer"),
+    ];
+    let expected_prefix = vec![
+        TranscriptEntry::CompactionSummary {
+            summary: "Prior session work summarized.".into(),
+            archived_session_id: Some("s-compact".into()),
+            archived_seq_range: Some((1, 4)),
+        },
+        TranscriptEntry::User("recent question".into()),
+        TranscriptEntry::Assistant("recent answer".into()),
+    ];
+
+    let mut resumed_app = test_app().with_messages(vec![
+        Message::user("stale pre-resume turn"),
+        Message::assistant("stale pre-resume reply"),
+    ]);
+    let resumed_messages = active_messages.clone();
+
+    super::super::handle_switch_session(&mut resumed_app, "s-compact", &mut |id| {
+        assert_eq!(id, "s-compact");
+        Ok(resumed_messages.clone())
+    });
+
+    assert_eq!(resumed_app.messages(), active_messages.as_slice());
+    assert_eq!(&resumed_app.entries()[..3], expected_prefix.as_slice());
+    assert_eq!(
+        resumed_app.entries().last(),
+        Some(&TranscriptEntry::System("Resumed session s-compact".into()))
+    );
+
+    let mut compacted_app = test_app().with_messages(vec![
+        Message::user("old turn 1"),
+        Message::assistant("old reply 1"),
+        Message::user("old turn 2"),
+        Message::assistant("old reply 2"),
+    ]);
+
+    super::super::actions::apply_compact_result(
+        &mut compacted_app,
+        Ok((
+            active_messages.clone(),
+            CompactionOutcome {
+                before_messages: 6,
+                after_messages: active_messages.len(),
+                summary: wrapped_summary.to_owned(),
+                trigger: CompactionTrigger::Manual,
+                compacted_prefix_len: 4,
+            },
+        )),
+    );
+
+    assert_eq!(compacted_app.messages(), active_messages.as_slice());
+    assert_eq!(&compacted_app.entries()[..3], expected_prefix.as_slice());
+    assert!(matches!(
+        compacted_app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("Compacted context (manual)")
+    ));
 }

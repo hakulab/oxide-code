@@ -1,14 +1,16 @@
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use indoc::indoc;
 use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
+use ox_core::message::Message;
 use ox_core::subagent::TeammateState;
 
 use super::{
     ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
     type_text,
 };
+use crate::render::hit_map::HitTarget;
 use crate::style::config::{
     Density, GlyphFrames, MessagePrefix, TuiConfig, load_builtin_tui_preset, resolve_tui_config,
 };
@@ -704,5 +706,96 @@ fn render_clamps_upward_scroll_overshoot_for_transcript_and_side_chat() {
     assert!(
         side_clamped < side_raw,
         "render must clamp side chat scroll to max_scroll, got {side_clamped}"
+    );
+}
+
+#[test]
+fn render_compaction_summary_card_toggles_via_ctrl_o_and_mouse_click() {
+    let summary_msg = Message::user(indoc! {r#"
+        <compaction-summary>
+        Migrated parser to zero-copy slices.
+
+        - Updated lexer tokens
+        - Kept public API stable
+
+        <archived-transcript session="session-42" seq="1..=12" command="ox sessions show session-42 --full" />
+        </compaction-summary>"#
+    });
+    let mut app = test_app().with_messages(vec![
+        summary_msg,
+        Message::user("follow-up question"),
+        Message::assistant("follow-up answer"),
+    ]);
+
+    let collapsed = render_to_string(&app, 96, 16);
+
+    assert!(!app.expanded());
+    assert!(
+        collapsed.contains("▸") && collapsed.contains("Compaction summary"),
+        "collapsed card should show fold marker and header:\n{collapsed}"
+    );
+    assert!(
+        collapsed.contains("Migrated parser to zero-copy slices."),
+        "collapsed card should show single-line summary preview:\n{collapsed}"
+    );
+    assert!(
+        collapsed.contains("seq 1..=12")
+            && collapsed.contains("ox sessions show session-42 --full")
+            && collapsed.contains("Ctrl+O or click to expand"),
+        "collapsed card should show seq badge, archival pointer, and expand hint:\n{collapsed}"
+    );
+    assert!(
+        !collapsed.contains("Updated lexer tokens"),
+        "collapsed card should hide detailed summary body:\n{collapsed}"
+    );
+
+    let hit_row = (0..16)
+        .find(|&row| {
+            app.hit_map().borrow().hit_test(4, row) == Some(HitTarget::TranscriptToggleExpand)
+        })
+        .expect("compaction summary card should register TranscriptToggleExpand hit target");
+
+    app.handle_key(ctrl('o'));
+    let expanded = render_to_string(&app, 96, 18);
+
+    assert!(app.expanded());
+    assert!(
+        expanded.contains("▾") && expanded.contains("Compaction summary"),
+        "expanded card should show expanded marker and header:\n{expanded}"
+    );
+    assert!(
+        expanded.contains("Updated lexer tokens") && expanded.contains("Kept public API stable"),
+        "expanded card should render full summary body:\n{expanded}"
+    );
+    assert!(
+        expanded.contains("ox sessions show session-42 --full"),
+        "expanded card should retain archival pointer hint:\n{expanded}"
+    );
+
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 4,
+        row: hit_row,
+        modifiers: KeyModifiers::NONE,
+    };
+
+    assert_eq!(app.handle_mouse(click), None);
+    assert!(
+        !app.expanded(),
+        "clicking the compaction summary card should collapse it"
+    );
+
+    let without_pointer = test_app().with_messages(vec![Message::user(indoc! {"
+        <compaction-summary>
+        In-memory compaction without SQLite archive.
+        </compaction-summary>"
+    })]);
+
+    let no_ptr_screen = render_to_string(&without_pointer, 96, 12);
+
+    assert!(
+        no_ptr_screen.contains("Compaction summary")
+            && no_ptr_screen.contains("Ctrl+O or click to expand"),
+        "in-memory summary card should render fallback expand hint:\n{no_ptr_screen}"
     );
 }

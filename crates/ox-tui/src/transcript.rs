@@ -55,8 +55,8 @@ pub fn default_export_filename(session_id: Option<&str>, now_secs: u64) -> Strin
     format!("ox-export-{now_secs}.md")
 }
 
-/// Exports `User`, `Assistant`, `ToolCall`, and `Shell` entries, skipping other variants and
-/// returning `None` if none are present.
+/// Exports `User`, `Assistant`, `ToolCall`, `Shell`, and `CompactionSummary` entries, skipping
+/// other variants and returning `None` if none are present.
 #[must_use]
 pub fn format_transcript_markdown(
     entries: &[TranscriptEntry],
@@ -116,6 +116,15 @@ fn format_entry(entry: &TranscriptEntry) -> Option<String> {
             exit_code,
             ..
         } => Some(format_shell_entry(command, output, *exit_code)),
+
+        TranscriptEntry::CompactionSummary { summary, .. } => Some(formatdoc! {"
+            <details>
+            <summary>Compaction Summary</summary>
+
+            {summary}
+
+            </details>
+        "}),
 
         TranscriptEntry::Thinking(_)
         | TranscriptEntry::System(_)
@@ -390,6 +399,42 @@ mod tests {
             ```
         "#};
 
+        assert_eq!(rendered, expected);
+    }
+
+    #[test]
+    fn format_transcript_markdown_renders_compaction_summary() {
+        let entries = vec![
+            TranscriptEntry::CompactionSummary {
+                summary: "Earlier context summarized.".into(),
+                archived_session_id: Some("session-abc".into()),
+                archived_seq_range: Some((1, 8)),
+            },
+            TranscriptEntry::User("next step".into()),
+        ];
+        let meta = ExportMetadata {
+            model: TEST_MODEL,
+            session_id: None,
+        };
+
+        let rendered = format_transcript_markdown(&entries, &meta).expect("expected export");
+
+        let expected = formatdoc! {"
+            # Conversation Export
+
+            - **Model**: `{TEST_MODEL}`
+
+            <details>
+            <summary>Compaction Summary</summary>
+
+            Earlier context summarized.
+
+            </details>
+
+            ## User
+
+            next step
+        "};
         assert_eq!(rendered, expected);
     }
 

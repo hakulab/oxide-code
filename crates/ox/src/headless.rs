@@ -398,6 +398,7 @@ impl<WOut: Write, WErr: Write> StreamRenderer<WOut, WErr> {
                 after_messages,
                 summary_chars,
                 trigger,
+                ..
             } => {
                 self.compacted = true;
                 self.ensure_newline()?;
@@ -1021,6 +1022,7 @@ mod tests {
                 after_messages: 3,
                 summary_chars: 180,
                 trigger: CompactionTrigger::Auto,
+                messages: Vec::new(),
             },
             AgentEvent::CompactionWarning("Post-compaction usage stayed high.".into()),
             AgentEvent::CompactionFailed {

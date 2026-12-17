@@ -15,7 +15,8 @@ use super::super::{
 use super::{compactor_plugin, high_usage_write_turn, sh_hook, stub_file_tools_registry};
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{
-    CompactionError, CompactionTrigger, SUMMARY_OPEN_TAG, parse_compaction_summary,
+    CompactionError, CompactionTrigger, SUMMARY_OPEN_TAG, extract_prior_summary,
+    parse_compaction_summary,
 };
 use crate::hooks::{HookEvent, HookRunner};
 use crate::message::Message;
@@ -550,13 +551,23 @@ async fn auto_compact_retries_transient_failure_and_succeeds() {
         })
         .collect();
     assert_eq!(compacting, vec![(1, 3), (2, 3)]);
-    assert!(events.iter().any(|ev| matches!(
-        ev,
+    let compacted_messages = events.iter().find_map(|ev| match ev {
         AgentEvent::Compacted {
             trigger: CompactionTrigger::Auto,
+            messages,
             ..
-        }
-    )));
+        } => Some(messages),
+        _ => None,
+    });
+    let compacted_messages = compacted_messages.expect("expected auto-compacted event");
+    assert!(
+        extract_prior_summary(compacted_messages).is_some(),
+        "Compacted event messages must start with <compaction-summary>"
+    );
+    assert!(
+        compacted_messages.len() >= 2,
+        "Compacted event messages must retain kept recent turns"
+    );
     assert!(
         !events
             .iter()

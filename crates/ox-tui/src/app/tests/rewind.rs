@@ -37,7 +37,7 @@ fn app_with_two_completed_turns() -> App {
 
 fn app_with_three_turns() -> App {
     let mut app = test_app();
-    app.replace_messages(vec![
+    app.replace_transcript_from_messages(vec![
         Message::user("first turn"),
         Message::assistant("reply 1"),
         Message::user("second turn"),
@@ -71,7 +71,7 @@ fn app_with_keymap_and_two_turns(toml_src: &str) -> App {
     let keymap = crate::Keymap::from_config(&cfg).expect("build keymap");
     let mut app = test_app().with_keymap(keymap);
     app.set_viewport_height(24);
-    app.replace_messages(vec![
+    app.replace_transcript_from_messages(vec![
         Message::user("first turn"),
         Message::assistant("reply 1"),
         Message::user("second turn"),

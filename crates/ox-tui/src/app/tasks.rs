@@ -1031,6 +1031,11 @@ fn transcript_entry_bytes(entry: &TranscriptEntry) -> usize {
         TranscriptEntry::Shell {
             command, output, ..
         } => command.len() + output.len(),
+        TranscriptEntry::CompactionSummary {
+            summary,
+            archived_session_id,
+            ..
+        } => summary.len() + archived_session_id.as_deref().map_or(0, str::len),
     }
 }
 
@@ -1066,6 +1071,14 @@ fn truncate_entry_to_bytes(entry: &mut TranscriptEntry, max_bytes: usize) {
         } => {
             let output_budget = max_bytes.saturating_sub(command.len());
             truncate_tail_utf8(output, output_budget);
+        }
+        TranscriptEntry::CompactionSummary {
+            summary,
+            archived_session_id,
+            ..
+        } => {
+            let fixed = archived_session_id.as_deref().map_or(0, str::len);
+            truncate_tail_utf8(summary, max_bytes.saturating_sub(fixed));
         }
     }
 }

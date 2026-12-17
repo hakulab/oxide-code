@@ -114,6 +114,8 @@ Additional customization hooks into the same pipeline:
 
 Compaction appends a boundary record to the SQLite `compactions` table while leaving all original rows in `messages` intact.
 
+In the TUI, automatic and manual compaction, `/resume`, CLI `--session` / `--continue`, and `/rewind` all project active history through one shared path that clears pre-compaction turns from the active viewport and renders the summary as a collapsible `Compaction summary` card. Each card starts collapsed with a single-line preview and archival lookup hint, and expands or collapses with `Ctrl+O` or a mouse click.
+
 Session resume loads the latest compaction summary followed by messages after that boundary, and `/rewind` and `/fork` continue to operate cleanly across compaction boundaries. See [Sessions] for the SQLite schema and rewind semantics.
 
 [agent-compaction-src]: ../../../crates/ox-core/src/agent/compaction.rs

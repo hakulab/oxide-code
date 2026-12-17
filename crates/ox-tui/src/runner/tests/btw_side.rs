@@ -677,7 +677,7 @@ fn app_with_parent_session() -> (App, Arc<Mutex<SessionStore>>) {
         .messages([Message::user("hello"), Message::assistant("world")])]);
     let messages = switch_from_store(&store, "root-1").unwrap();
     app.set_session_id("root-1");
-    app.replace_messages(messages);
+    app.replace_transcript_from_messages(messages);
     (app, store)
 }
 

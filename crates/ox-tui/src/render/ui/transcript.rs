@@ -435,6 +435,21 @@ fn render_transcript_entry(
             );
             true
         }
+        TranscriptEntry::CompactionSummary {
+            summary,
+            archived_session_id,
+            archived_seq_range,
+        } => {
+            render_compaction_summary_entry(
+                lines,
+                summary,
+                archived_session_id.as_deref(),
+                *archived_seq_range,
+                cache,
+                ctx,
+            );
+            true
+        }
     }
 }
 
@@ -713,6 +728,100 @@ fn render_shell_entry(
         if omitted > 0 {
             super::tool_call::push_truncated_notice(out, Some(omitted), &gutter_ctx);
         }
+    }
+}
+
+fn render_compaction_summary_entry(
+    out: &mut Vec<Line<'static>>,
+    summary: &str,
+    archived_session_id: Option<&str>,
+    archived_seq_range: Option<(i64, i64)>,
+    cache: &mut MarkdownCache,
+    ctx: TranscriptCtx<'_>,
+) {
+    let glyphs = &ctx.config.glyphs;
+    let theme = ctx.render.theme;
+    let marker = if ctx.render.expanded {
+        glyphs.tool_expanded.as_str()
+    } else {
+        glyphs.tool_collapsed.as_str()
+    };
+    let preview = (!ctx.render.expanded)
+        .then(|| {
+            summary
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .map(|line| super::tool_call::sanitize_body_line(line).into_owned())
+        })
+        .flatten();
+    let badge_text = archived_seq_range.map(|(start, end)| format!("seq {start}..={end}"));
+
+    out.push(super::tool_call::build_header_line(
+        super::tool_call::HeaderParts {
+            marker,
+            marker_style: theme.chrome.muted,
+            icon: glyphs.tool_ok.as_str(),
+            name: "Compaction summary",
+            header_style: theme.chrome.border_focused,
+            target: preview.as_deref(),
+            target_style: theme.tool.body,
+            badge: badge_text.as_deref().map(|label| {
+                super::tool_call::HeaderBadge::Text(Cow::Borrowed(label), theme.chrome.muted)
+            }),
+            duration: None,
+        },
+        theme,
+        usize::from(ctx.inner_width),
+        ctx.ascii,
+    ));
+
+    let gutter_ctx =
+        super::tool_call::GutterCtx::new(theme, marker, false, ctx.inner_width, ctx.ascii, None);
+
+    if ctx.render.expanded {
+        let trimmed = summary.trim();
+        if !trimmed.is_empty() {
+            let body_width = u16::try_from(gutter_ctx.body_width).unwrap_or(u16::MAX);
+            let md_opts = MarkdownOptions::new(theme)
+                .width((body_width > 0).then_some(body_width))
+                .ascii(ctx.ascii);
+            for line in render_markdown_incremental(cache, trimmed, &md_opts) {
+                super::tool_call::push_gutter_line(out, line, &gutter_ctx);
+            }
+        }
+        if let Some(session_id) = archived_session_id {
+            let hint = format_archive_pointer_hint(session_id, archived_seq_range);
+            super::tool_call::push_gutter_line(
+                out,
+                Line::from(Span::styled(hint, theme.chrome.muted)),
+                &gutter_ctx,
+            );
+        }
+    } else {
+        let hint = match archived_session_id {
+            Some(session_id) => {
+                let archive = format_archive_pointer_hint(session_id, archived_seq_range);
+                let sep = glyphs.status_separator.trim();
+                format!("{archive} {sep} Ctrl+O or click to expand")
+            }
+            None => "Ctrl+O or click to expand".to_owned(),
+        };
+        super::tool_call::push_gutter_line(
+            out,
+            Line::from(Span::styled(hint, theme.chrome.muted)),
+            &gutter_ctx,
+        );
+    }
+}
+
+fn format_archive_pointer_hint(session_id: &str, archived_seq_range: Option<(i64, i64)>) -> String {
+    let clean_id = super::tool_call::sanitize_body_line(session_id);
+    match archived_seq_range {
+        Some((start, end)) => {
+            format!("Archived seq {start}..={end}: ox sessions show {clean_id} --full")
+        }
+        None => format!("Archived history: ox sessions show {clean_id} --full"),
     }
 }
 

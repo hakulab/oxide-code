@@ -1068,6 +1068,7 @@ where
                 after_messages,
                 summary_chars,
                 trigger,
+                ..
             } => {
                 self.write_compacted(
                     session_id,

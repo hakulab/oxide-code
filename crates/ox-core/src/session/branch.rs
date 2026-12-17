@@ -22,6 +22,10 @@ pub enum ForkPoint {
     BeforeCompaction(i64),
     /// Copy messages up to and including the zero-based human user turn index.
     UserTurn(usize),
+    /// Copy messages up to and including the zero-based active human user turn index
+    /// (counting only turns after the latest compaction boundary, or all turns when no compaction
+    /// exists).
+    ActiveUserTurn(usize),
 }
 
 /// Target position for [`SessionStore::rewind`].
@@ -33,13 +37,17 @@ pub enum RewindTarget {
     AfterUserTurn(usize),
     /// Delete the zero-based human user turn and all subsequent messages.
     BeforeUserTurn(usize),
+    /// Delete the zero-based active human user turn (counting only turns after the latest
+    /// compaction boundary, or all turns when no compaction exists) and all subsequent messages.
+    BeforeActiveUserTurn(usize),
 }
 
 impl SessionStore {
     /// Rewinds `session_id` to `target`, deleting subsequent messages (and the target turn itself
-    /// for [`RewindTarget::BeforeUserTurn`]), pruning superseded compactions, and bumping the
-    /// session's `updated_at` timestamp. Tool-result-only user messages are excluded from user turn
-    /// counts. Returns the number of deleted message rows.
+    /// for [`RewindTarget::BeforeUserTurn`] and [`RewindTarget::BeforeActiveUserTurn`]), pruning
+    /// superseded compactions, and bumping the session's `updated_at` timestamp. Tool-result-only
+    /// user messages are excluded from user turn counts. Returns the number of deleted message
+    /// rows.
     pub fn rewind(&self, session_id: &str, target: RewindTarget) -> Result<usize, SessionError> {
         let now = now_millis();
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
@@ -65,12 +73,17 @@ impl SessionStore {
             }
 
             RewindTarget::AfterUserTurn(user_turn_index) => (
-                resolve_user_turn_seq(&tx, session_id, user_turn_index)?,
+                resolve_user_turn_seq(&tx, session_id, user_turn_index, false)?,
                 false,
             ),
 
             RewindTarget::BeforeUserTurn(user_turn_index) => (
-                resolve_user_turn_seq(&tx, session_id, user_turn_index)?,
+                resolve_user_turn_seq(&tx, session_id, user_turn_index, false)?,
+                true,
+            ),
+
+            RewindTarget::BeforeActiveUserTurn(user_turn_index) => (
+                resolve_user_turn_seq(&tx, session_id, user_turn_index, true)?,
                 true,
             ),
         };
@@ -137,7 +150,14 @@ impl SessionStore {
             ForkPoint::Head => (None, false),
             ForkPoint::Seq(seq) => (Some(seq), false),
             ForkPoint::BeforeCompaction(seq) => (Some(seq), true),
-            ForkPoint::UserTurn(idx) => (Some(resolve_user_turn_seq(&tx, source_id, idx)?), false),
+            ForkPoint::UserTurn(idx) => (
+                Some(resolve_user_turn_seq(&tx, source_id, idx, false)?),
+                false,
+            ),
+            ForkPoint::ActiveUserTurn(idx) => (
+                Some(resolve_user_turn_seq(&tx, source_id, idx, true)?),
+                false,
+            ),
         };
 
         let effective_seq: Option<i64> = tx.query_row(
@@ -217,14 +237,26 @@ fn resolve_user_turn_seq(
     tx: &Transaction<'_>,
     session_id: &str,
     user_turn_index: usize,
+    active_only: bool,
 ) -> Result<i64, SessionError> {
+    let min_seq: Option<i64> = if active_only {
+        tx.query_row(
+            "SELECT up_to_seq FROM compactions WHERE session_id = ?1 ORDER BY up_to_seq DESC, id DESC LIMIT 1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()?
+    } else {
+        None
+    };
+
     let mut stmt = tx.prepare(indoc! {"
         SELECT seq, role, content
         FROM messages
-        WHERE session_id = ?1
+        WHERE session_id = ?1 AND (?2 IS NULL OR seq > ?2)
         ORDER BY seq ASC
     "})?;
-    let rows = stmt.query_map(params![session_id], |row| {
+    let rows = stmt.query_map(params![session_id, min_seq], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,

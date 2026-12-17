@@ -723,7 +723,7 @@ impl App {
 
     #[must_use]
     pub fn with_messages(mut self, messages: Vec<Message>) -> Self {
-        self.replace_messages(messages);
+        self.replace_transcript_from_messages(messages);
         self
     }
 

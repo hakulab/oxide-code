@@ -657,7 +657,7 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
     assert_eq!(message.attachments.len(), 1);
     assert_eq!(app.pending_attachments(), []);
 
-    app.replace_messages(messages);
+    app.replace_transcript_from_messages(messages);
     assert_eq!(
         app.entries(),
         &[TranscriptEntry::User("[image/png: diagram.png]".into())]
@@ -680,7 +680,7 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
 #[test]
 fn chord_sequence_esc_esc_opens_rewind_within_timeout_and_expires_after() {
     let mut app = test_app();
-    app.replace_messages(vec![
+    app.replace_transcript_from_messages(vec![
         Message::user("first turn"),
         Message::assistant("first reply"),
     ]);
