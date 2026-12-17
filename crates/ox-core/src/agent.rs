@@ -19,8 +19,8 @@ use tokio::sync::mpsc;
 
 use self::compaction::AutoCompactionGuard;
 use self::hooks::{
-    TurnEndTelemetry, last_role_text, run_session_end_hook, run_session_start_hooks, run_stop_hook,
-    run_turn_end_hook,
+    TurnEndTelemetry, last_role_text, run_session_end_for_runtime, run_session_end_hook,
+    run_session_start_hooks, run_stop_hook, run_turn_end_hook,
 };
 use self::steering::inject_steering;
 use self::tools::{execute_tools, inject_pinned_skills, preloaded_skills};
@@ -283,6 +283,15 @@ pub(super) struct AgentRuntime {
     pub(super) persist_steering_messages: bool,
     pub(super) shared_session_id: Option<Arc<RwLock<Option<String>>>>,
     pub(super) session_mode: Arc<RwLock<SessionMode>>,
+}
+
+impl AgentRuntime {
+    pub(super) fn session_id(&self) -> Option<String> {
+        self.session
+            .as_ref()
+            .map(|(_, id)| id.clone())
+            .or_else(|| self.tool_ctx.session_id.clone())
+    }
 }
 
 /// Multi-turn streaming agent that coordinates a [`Wire`] and a [`ToolRegistry`].
@@ -587,6 +596,12 @@ impl Agent {
         }
     }
 
+    /// Fires configured [`HookEvent::SessionEnd`](crate::hooks::HookEvent::SessionEnd) hooks for
+    /// this agent's active session context.
+    pub async fn run_session_end_hooks(&self) {
+        run_session_end_for_runtime(&self.runtime).await;
+    }
+
     /// Starts the multi-turn agent loop with `messages` and `options`, returning a stream of
     /// [`AgentEvent`]s.
     pub fn run(&self, messages: Vec<Message>, options: RunOptions) -> AgentEventStream {
@@ -649,11 +664,7 @@ pub(super) struct RunContext {
 
 impl RunContext {
     pub(super) fn session_id(&self) -> Option<String> {
-        self.runtime
-            .session
-            .as_ref()
-            .map(|(_, id)| id.clone())
-            .or_else(|| self.runtime.tool_ctx.session_id.clone())
+        self.runtime.session_id()
     }
 
     pub(super) fn session_mode(&self) -> SessionMode {

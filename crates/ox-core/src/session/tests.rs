@@ -1456,3 +1456,121 @@ fn list_child_sessions_returns_direct_children_in_order_with_counts() {
         Vec::new()
     );
 }
+
+#[test]
+fn session_list_cursor_roundtrips_and_rejects_malformed_tokens() {
+    let cursor = SessionListCursor {
+        updated_at: 1_700_000_000_123,
+        id: "abc:def-001".to_owned(),
+    };
+
+    let encoded = cursor.encode();
+    let decoded = SessionListCursor::decode(&encoded).expect("decode valid cursor");
+
+    assert_eq!(decoded, cursor);
+    for invalid in [
+        "",
+        "not-valid-base64!!!",
+        &BASE64_URL_SAFE_NO_PAD.encode("no-colon"),
+        &BASE64_URL_SAFE_NO_PAD.encode("not-an-int:session-1"),
+        &BASE64_URL_SAFE_NO_PAD.encode("12345:"),
+    ] {
+        assert_eq!(
+            SessionListCursor::decode(invalid),
+            None,
+            "expected malformed token `{invalid}` to be rejected"
+        );
+    }
+}
+
+#[test]
+fn list_sessions_page_paginates_with_keyset_tie_breaking_and_cwd_filter() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    for (id, cwd, updated_at) in [
+        ("s-1", "/work/a", 300),
+        ("s-2", "/work/a", 200),
+        ("s-3", "/work/a", 200),
+        ("s-4", "/work/b", 200),
+        ("s-5", "/work/a", 100),
+    ] {
+        store
+            .create_session(id, id, TEST_MODEL, cwd)
+            .expect("create session");
+        store
+            .conn
+            .execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![updated_at, id],
+            )
+            .expect("set updated_at");
+    }
+
+    let empty = store
+        .list_sessions_page(None, None, 0)
+        .expect("limit 0 page");
+    assert_eq!(empty.sessions, Vec::new());
+    assert!(empty.next_cursor.is_none());
+
+    let page1 = store.list_sessions_page(None, None, 2).expect("page 1");
+    let page1_ids: Vec<&str> = page1.sessions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(page1_ids, vec!["s-1", "s-2"]);
+    let cursor1 = page1.next_cursor.expect("cursor after page 1");
+    assert_eq!(
+        cursor1,
+        SessionListCursor {
+            updated_at: 200,
+            id: "s-2".to_owned(),
+        }
+    );
+
+    let page2 = store
+        .list_sessions_page(None, Some(&cursor1), 2)
+        .expect("page 2");
+    let page2_ids: Vec<&str> = page2.sessions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(page2_ids, vec!["s-3", "s-4"]);
+    let cursor2 = page2.next_cursor.expect("cursor after page 2");
+
+    let page3 = store
+        .list_sessions_page(None, Some(&cursor2), 2)
+        .expect("page 3");
+    let page3_ids: Vec<&str> = page3.sessions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(page3_ids, vec!["s-5"]);
+    assert!(page3.next_cursor.is_none());
+
+    let filtered_p1 = store
+        .list_sessions_page(Some("/work/a"), None, 2)
+        .expect("filtered page 1");
+    let filtered_p1_ids: Vec<&str> = filtered_p1.sessions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(filtered_p1_ids, vec!["s-1", "s-2"]);
+    let filtered_cursor = filtered_p1.next_cursor.expect("filtered cursor");
+
+    let filtered_p2 = store
+        .list_sessions_page(Some("/work/a"), Some(&filtered_cursor), 2)
+        .expect("filtered page 2");
+    let filtered_p2_ids: Vec<&str> = filtered_p2.sessions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(filtered_p2_ids, vec!["s-3", "s-5"]);
+    assert!(filtered_p2.next_cursor.is_none());
+}
+
+#[test]
+fn update_working_dir_updates_directory_and_rejects_missing_session() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    let created = store
+        .create_session("session-1", "Title", TEST_MODEL, "/work/old")
+        .expect("create session");
+
+    store
+        .update_working_dir("session-1", "/work/new")
+        .expect("update working_dir");
+    let updated = store
+        .get_session("session-1")
+        .expect("get session")
+        .expect("session exists");
+    assert_eq!(updated.working_dir, "/work/new");
+    assert!(updated.updated_at >= created.updated_at);
+
+    let err = store
+        .update_working_dir("missing", "/work/new")
+        .expect_err("missing session should fail");
+    assert!(matches!(err, SessionError::NotFound { id } if id == "missing"));
+}
