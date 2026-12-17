@@ -454,7 +454,7 @@ struct CountingDoctorRunner {
 
 #[async_trait]
 impl DoctorRunner for CountingDoctorRunner {
-    async fn run(&self) -> anyhow::Result<DoctorReport> {
+    async fn run(&self) -> Result<DoctorReport, String> {
         let count = self.runs.fetch_add(1, Ordering::SeqCst) + 1;
         Ok(DoctorReport {
             checks: vec![DoctorCheck {

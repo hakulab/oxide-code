@@ -1260,7 +1260,10 @@ impl App {
         let body = crate::render::context::format_context_breakdown_markdown(
             &self.session_context_snapshot(),
         );
-        self.open_overlay(Overlay::info("Context Breakdown", body, false));
+        self.open_overlay_with_kind(
+            Overlay::info("Context Breakdown", body, false),
+            OverlayKind::ContextBreakdown,
+        );
     }
 
     fn open_model_picker(&mut self) {

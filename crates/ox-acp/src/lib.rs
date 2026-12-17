@@ -3,6 +3,7 @@
 //! Speaks newline-delimited JSON-RPC 2.0 over stdio and bridges ACP sessions onto
 //! [`ox_core::agent::Agent`].
 
+mod commands;
 mod config;
 mod permissions;
 mod prompt;
@@ -17,18 +18,23 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use ox_core::agent::{Agent, PermissionHandler};
+use ox_core::doctor::DoctorRunner;
+use ox_core::plugin::PluginLifecycleEvent;
 use ox_core::session::SessionStore;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc;
 
 /// Configuration for the ACP JSON-RPC 2.0 stdio server.
-#[derive(Clone)]
 pub struct AcpServerConfig {
     /// Maximum decoded byte size allowed for inline or file-backed prompt attachments.
     pub attachment_max_bytes: usize,
     /// Optional SQLite session store enabling persisted sessions and `session/list`,
     /// `session/load`, `session/resume`, and `session/fork`.
     pub session_store: Option<Arc<Mutex<SessionStore>>>,
+    /// Optional receiver of plugin lifecycle events used to refresh and re-emit
+    /// `available_commands_update` after plugin restarts.
+    pub plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
 }
 
 impl AcpServerConfig {
@@ -38,6 +44,7 @@ impl AcpServerConfig {
         Self {
             attachment_max_bytes,
             session_store: None,
+            plugin_lifecycle_rx: None,
         }
     }
 
@@ -46,6 +53,17 @@ impl AcpServerConfig {
     #[must_use]
     pub fn with_session_store(mut self, store: Arc<Mutex<SessionStore>>) -> Self {
         self.session_store = Some(store);
+        self
+    }
+
+    /// Attaches a [`PluginLifecycleEvent`] receiver so restarted plugins trigger command catalog
+    /// refreshes across live sessions.
+    #[must_use]
+    pub fn with_plugin_lifecycle_rx(
+        mut self,
+        rx: mpsc::UnboundedReceiver<PluginLifecycleEvent>,
+    ) -> Self {
+        self.plugin_lifecycle_rx = Some(rx);
         self
     }
 }
@@ -68,6 +86,8 @@ pub struct AcpSession {
     agent: Agent,
     model_resolver: Option<Arc<ConfigModelResolver>>,
     active_model_key: Option<String>,
+    provider: Option<String>,
+    doctor_runner: Option<Arc<dyn DoctorRunner>>,
     on_prompt: Option<Box<dyn FnMut() + Send>>,
     on_model_change: Option<ModelChangeCallback>,
 }
@@ -79,9 +99,25 @@ impl AcpSession {
             agent,
             model_resolver: None,
             active_model_key: None,
+            provider: None,
+            doctor_runner: None,
             on_prompt: None,
             on_model_change: None,
         }
+    }
+
+    /// Attaches a [`DoctorRunner`], advertising and enabling the headless `/doctor` command.
+    #[must_use]
+    pub fn with_doctor_runner(mut self, runner: Arc<dyn DoctorRunner>) -> Self {
+        self.doctor_runner = Some(runner);
+        self
+    }
+
+    /// Sets the active provider name shown in `/context` and plugin command contexts.
+    #[must_use]
+    pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
+        self.provider = Some(provider.into());
+        self
     }
 
     /// Attaches a [`ConfigModelResolver`] enabling model enumeration, switching, and catalog-backed
@@ -153,6 +189,18 @@ impl AcpSession {
 
     pub(crate) fn set_active_model_key(&mut self, key: Option<String>) {
         self.active_model_key = key;
+    }
+
+    pub(crate) fn provider(&self) -> Option<&str> {
+        self.provider.as_deref()
+    }
+
+    pub(crate) fn set_provider(&mut self, provider: Option<String>) {
+        self.provider = provider;
+    }
+
+    pub(crate) fn doctor_runner(&self) -> Option<&Arc<dyn DoctorRunner>> {
+        self.doctor_runner.as_ref()
     }
 }
 

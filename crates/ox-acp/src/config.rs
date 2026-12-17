@@ -14,9 +14,9 @@ use serde::Serialize;
 use crate::AcpSession;
 
 const CONFIG_ID_MODE: &str = "mode";
-const CONFIG_ID_MODEL: &str = "model";
-const CONFIG_ID_THOUGHT_LEVEL: &str = "thought_level";
-const THOUGHT_LEVEL_DEFAULT: &str = "default";
+pub(crate) const CONFIG_ID_MODEL: &str = "model";
+pub(crate) const CONFIG_ID_THOUGHT_LEVEL: &str = "thought_level";
+pub(crate) const THOUGHT_LEVEL_DEFAULT: &str = "default";
 
 /// ACP `SessionModeState` advertised in `session/new` and `session/load`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -48,6 +48,16 @@ pub(crate) struct SessionConfigOption {
     kind: &'static str,
     current_value: String,
     options: Vec<SessionConfigSelectOption>,
+}
+
+impl SessionConfigOption {
+    pub(crate) fn current_value(&self) -> &str {
+        &self.current_value
+    }
+
+    pub(crate) fn option_values(&self) -> impl Iterator<Item = &str> {
+        self.options.iter().map(|opt| opt.value.as_str())
+    }
 }
 
 /// Single choice inside [`SessionConfigOption::options`].
@@ -235,7 +245,7 @@ fn build_model_config_option(
     }
 }
 
-fn build_thought_level_config_option(
+pub(crate) fn build_thought_level_config_option(
     agent: &Agent,
     resolver: Option<&ConfigModelResolver>,
     active_model_key: Option<&str>,
@@ -332,6 +342,12 @@ fn apply_model_option(
         .agent_mut()
         .apply_model_target(&switched, catalog_model);
     session.set_active_model_key(next_active_key.clone());
+    let next_provider = resolver
+        .models()
+        .get(target)
+        .map(|cfg| cfg.provider.clone())
+        .or_else(|| switched.provider.clone());
+    session.set_provider(next_provider);
     session.notify_model_change(&switched);
 
     let changed = prev_wire_model != switched.model

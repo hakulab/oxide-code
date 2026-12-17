@@ -25,10 +25,8 @@ use ox_core::agent::{
     SteeringReceiver, SteeringSender,
 };
 use ox_core::client::ReasoningEffort;
-use ox_core::compaction::{
-    CompactionError, CompactionOutcome, CompactionTrigger, estimate_text_tokens,
-    estimate_tool_spec_tokens,
-};
+use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
+use ox_core::context::compute_agent_context_metadata;
 use ox_core::hooks::{HookEvent, HookInput, HookOutcome, HookRunner, PromptWaitKind};
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
@@ -36,7 +34,6 @@ use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     PluginClient, PluginCommandOutput, PluginError, PluginHint, PluginTaskEvent,
 };
-use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::ForkPoint;
 use ox_core::subagent::{
     AgentSpawner, ConfigModelResolver, ForkedSession, ResolvedModelTarget, SpawnContext,
@@ -1886,46 +1883,15 @@ fn elapsed_model_turn_ms(model_turn_started_at: Option<Instant>, app: &App) -> O
 }
 
 fn sync_agent_context_metadata(agent: &Agent, app: &mut App) {
-    let config = agent.config();
-    let breakdown = if config.system.is_none() {
-        PromptTokenBreakdown::default()
-    } else if let Some(breakdown) = config.system_breakdown {
-        breakdown
-    } else {
-        let tokens = config.system.as_deref().map_or(0, estimate_text_tokens);
-        PromptTokenBreakdown {
-            instructions_tokens: tokens,
-            skills_tokens: 0,
-            mcp_index_tokens: 0,
-            total_tokens: tokens,
-        }
-    };
-    let specs = agent.tools().specs();
-    let tool_count = u64::try_from(specs.len()).unwrap_or(u64::MAX);
-    let tool_schema_tokens: u64 = specs
-        .iter()
-        .filter(|spec| !spec.deferred)
-        .map(estimate_tool_spec_tokens)
-        .sum();
-    app.set_context_metadata(breakdown.total_tokens, tool_schema_tokens, tool_count);
-    app.set_prompt_breakdown(breakdown);
-    app.set_auto_compact_threshold_pct(
-        config
-            .compaction
-            .enabled
-            .then_some(config.compaction.auto_compact_pct),
+    let meta = compute_agent_context_metadata(agent);
+    app.set_context_metadata(
+        meta.prompt_breakdown.total_tokens,
+        meta.tool_schema_tokens,
+        meta.tool_count,
     );
-    app.set_compaction_threshold_tokens(
-        config
-            .compaction
-            .enabled
-            .then(|| {
-                config
-                    .context_window
-                    .map(|window| config.compaction.effective_threshold(window))
-            })
-            .flatten(),
-    );
+    app.set_prompt_breakdown(meta.prompt_breakdown);
+    app.set_auto_compact_threshold_pct(meta.auto_compact_threshold_pct);
+    app.set_compaction_threshold_tokens(meta.compaction_threshold_tokens);
     let mut policy = app.mode_policy().clone();
     policy.hooks = summarize_hook_runner(agent.hooks());
     app.set_mode_policy(policy);

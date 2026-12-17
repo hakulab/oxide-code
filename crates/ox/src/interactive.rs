@@ -54,11 +54,19 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
         },
     )
     .await?;
-    let session_store = open_shared_session_store(!acp.session.no_session, acp.session.session_db)?;
-    let plugins = ws.start_plugins(PluginChannels::default()).await?;
+    let session_db = acp.session.session_db;
+    let session_store = open_shared_session_store(!acp.session.no_session, session_db.clone())?;
+    let (plugin_lifecycle_tx, plugin_lifecycle_rx) = mpsc::unbounded_channel();
+    let plugins = ws
+        .start_plugins(PluginChannels {
+            lifecycle: Some(plugin_lifecycle_tx),
+            ..PluginChannels::default()
+        })
+        .await?;
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
     let clients = plugins.clients.clone();
-    let mut server_config = AcpServerConfig::new(attachment_max_bytes);
+    let mut server_config =
+        AcpServerConfig::new(attachment_max_bytes).with_plugin_lifecycle_rx(plugin_lifecycle_rx);
     if let Some(store) = &session_store {
         server_config = server_config.with_session_store(Arc::clone(store));
     }
@@ -66,6 +74,7 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
         ws,
         plugins,
         session_store,
+        session_db,
         explicit_system: acp.workspace.provider.system,
         cli_reasoning_effort: acp.workspace.provider.reasoning_effort,
         max_turns: acp.workspace.max_turns,
@@ -86,6 +95,7 @@ struct AcpSessionFactory {
     ws: WorkspaceRuntime,
     plugins: WorkspacePlugins,
     session_store: Option<Arc<Mutex<SessionStore>>>,
+    session_db: Option<PathBuf>,
     explicit_system: Option<String>,
     cli_reasoning_effort: Option<ReasoningEffort>,
     max_turns: Option<usize>,
@@ -182,6 +192,7 @@ impl AcpSessionFactory {
             config_model_resolver,
             session_context,
             permission_handler,
+            is_trusted,
             req.session_id,
         ))
     }
@@ -213,8 +224,17 @@ impl AcpSessionFactory {
         config_model_resolver: Arc<ConfigModelResolver>,
         session_context: SessionContextUpdate,
         permission_handler: Arc<dyn PermissionHandler>,
+        is_trusted: bool,
         session_id: String,
     ) -> AcpSession {
+        let doctor_args = DoctorArgs {
+            config: self.ws.runtime.tui.source_path.clone(),
+            cwd: Some(agent.workdir().to_path_buf()),
+            trust: is_trusted,
+            session_db: self.session_db.clone(),
+            stats_db: None,
+            json: false,
+        };
         self.plugins.host_callback.register_session(
             session_id.clone(),
             session_context,
@@ -228,6 +248,7 @@ impl AcpSessionFactory {
         };
         let mut session = AcpSession::new(agent)
             .with_model_resolver(config_model_resolver)
+            .with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)))
             .with_on_model_change(move |target| {
                 let _keep_guard = &unregister_guard;
                 model_host_callback.set_model_for_session(
@@ -236,6 +257,9 @@ impl AcpSessionFactory {
                     target.model.clone(),
                 );
             });
+        if let Some(provider) = self.ws.runtime.subagent.active_provider.clone() {
+            session = session.with_provider(provider);
+        }
         if let Some(key) = self.ws.runtime.model.config_key.clone() {
             session = session.with_active_model_key(key);
         }
@@ -724,8 +748,10 @@ impl WorkspaceDoctorRunner {
 
 #[async_trait]
 impl DoctorRunner for WorkspaceDoctorRunner {
-    async fn run(&self) -> Result<DoctorReport> {
-        let report = collect_report(&self.args).await?;
+    async fn run(&self) -> Result<DoctorReport, String> {
+        let report = collect_report(&self.args)
+            .await
+            .map_err(|err| format!("{err:#}"))?;
         let checks = report
             .checks
             .into_iter()
@@ -1130,6 +1156,7 @@ mod tests {
                     attachment_resolver: None,
                 },
                 session_store: None,
+                session_db: None,
                 explicit_system: Some("BASE_ACP_PROMPT".to_owned()),
                 cli_reasoning_effort: None,
                 max_turns: None,
@@ -1191,6 +1218,7 @@ mod tests {
                 attachment_resolver: None,
             },
             session_store: None,
+            session_db: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: None,
@@ -1287,6 +1315,7 @@ mod tests {
                 attachment_resolver: None,
             },
             session_store: None,
+            session_db: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: None,
@@ -1358,6 +1387,7 @@ mod tests {
                 attachment_resolver: None,
             },
             session_store: Some(Arc::clone(&store)),
+            session_db: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: None,
@@ -1441,6 +1471,7 @@ mod tests {
                 attachment_resolver: None,
             },
             session_store: Some(store),
+            session_db: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: None,
@@ -1542,6 +1573,7 @@ mod tests {
                 attachment_resolver: None,
             },
             session_store: None,
+            session_db: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: None,
@@ -1665,10 +1697,21 @@ mod tests {
                 .await
                 .expect("read")
                 .expect("response");
-            serde_json::from_str::<serde_json::Value>(&line).expect("json")["result"]["sessionId"]
+            let session_id = serde_json::from_str::<serde_json::Value>(&line).expect("json")
+                ["result"]["sessionId"]
                 .as_str()
                 .expect("sessionId")
-                .to_owned()
+                .to_owned();
+            let update_line = ox_jsonrpc::read_line(&mut self.rx)
+                .await
+                .expect("read")
+                .expect("available_commands_update");
+            let update: serde_json::Value = serde_json::from_str(&update_line).expect("json");
+            assert_eq!(
+                update["params"]["update"]["sessionUpdate"],
+                "available_commands_update"
+            );
+            session_id
         }
 
         async fn prompt(&mut self, id: u64, session_id: &str, text: &str) {

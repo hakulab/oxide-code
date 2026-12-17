@@ -753,3 +753,36 @@ fn doctor_overlay_reruns_in_place_ignores_stale_results_and_surfaces_errors() {
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.overlay().is_none());
 }
+
+#[test]
+fn context_overlay_refreshes_live_on_turn_usage() {
+    let mut app = test_app().with_context_window(100_000);
+    for ch in "/context".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+
+    let Some(Overlay::Info { title, body, .. }) = app.overlay() else {
+        panic!("expected context breakdown info overlay");
+    };
+    assert_eq!(title, "Context Breakdown");
+    assert!(body.contains("0 / 100.0K (0.0%)"), "initial body: {body}");
+
+    app.apply_agent_event(ox_core::agent::AgentEvent::TurnUsage(
+        ox_core::client::Usage {
+            input_tokens: 25_000,
+            output_tokens: 5_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+        },
+    ));
+
+    let Some(Overlay::Info { body, .. }) = app.overlay() else {
+        panic!("expected context breakdown info overlay to stay open");
+    };
+    assert!(
+        body.contains("30.0K / 100.0K (30.0%)"),
+        "expected live-refreshed context body, got: {body}"
+    );
+}

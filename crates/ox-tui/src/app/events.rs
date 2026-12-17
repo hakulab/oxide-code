@@ -40,7 +40,10 @@ impl App {
                 self.activity.set_busy(AppStatus::RunningTool(name));
             }
             Ok(StreamEntryUpdate::Unchanged) => {}
-            Err(AgentEvent::TurnUsage(turn)) => self.usage.record_turn(turn),
+            Err(AgentEvent::TurnUsage(turn)) => {
+                self.usage.record_turn(turn);
+                self.sync_live_overlay();
+            }
             Err(AgentEvent::SteeringInjected { message, .. }) => {
                 self.apply_steering_injected(message);
             }
@@ -90,6 +93,7 @@ impl App {
 
     fn apply_steering_injected(&mut self, message: Message) {
         self.push_user_message(message);
+        self.sync_live_overlay();
     }
 
     fn push_user_message(&mut self, message: Message) {
@@ -117,6 +121,7 @@ impl App {
         self.transcript.push_system_message(format!(
             "Compacted context ({trigger_label}): {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
         ));
+        self.sync_live_overlay();
     }
 
     fn apply_compaction_failed(&mut self, error: &str, attempts: u32) {
@@ -145,6 +150,7 @@ impl App {
                 )));
         }
         self.evaluate_hints();
+        self.sync_live_overlay();
     }
 
     fn apply_error(&mut self, err: &str) {
@@ -154,6 +160,7 @@ impl App {
             .entries
             .push(TranscriptEntry::System(format!("error: {err}")));
         self.evaluate_hints();
+        self.sync_live_overlay();
     }
 
     /// Transitions to idle, denies pending permissions, cancels running tool calls, and appends
@@ -166,6 +173,7 @@ impl App {
         cancel_running_tool_calls(&mut self.transcript.entries);
         self.transcript.push_system_message("Interrupted.");
         self.evaluate_hints();
+        self.sync_live_overlay();
     }
 
     /// Drains any unconsumed user steering messages from the active turn and restores them into
