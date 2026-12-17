@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
+use anyhow::{anyhow, bail};
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crossterm::execute;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
@@ -277,7 +278,7 @@ async fn run_loop_handles_open_editor_ok_and_err() {
         &mut err_events,
         |_, _, _| Box::pin(stream::empty()),
         |_| Ok(()),
-        |_, _| Ok(EditorOutcome::Failed(anyhow::anyhow!("editor crashed"))),
+        |_, _| Ok(EditorOutcome::Failed(anyhow!("editor crashed"))),
     )
     .await
     .expect("run_loop should handle recoverable editor error");
@@ -296,7 +297,7 @@ async fn run_loop_handles_open_editor_ok_and_err() {
         &mut fatal_events,
         |_, _, _| Box::pin(stream::empty()),
         |_| Ok(()),
-        |_, _| anyhow::bail!("failed to restore terminal"),
+        |_, _| bail!("failed to restore terminal"),
     )
     .await
     .expect_err("fatal terminal error should propagate");

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use ox_core::plugin::resolve_plugin_binary;
 use ox_jsonrpc::{Request, send_request};
 use ox_sys::process::ProcessGroupChild;
@@ -237,7 +237,7 @@ where
         .context("send statusline render request")?;
     let result = response
         .into_result()
-        .map_err(|err| anyhow::anyhow!("statusline render RPC error: {err:?}"))?;
+        .map_err(|err| anyhow!("statusline render RPC error: {err:?}"))?;
     serde_json::from_value(result).context("deserialize statusline render output")
 }
 

@@ -1714,6 +1714,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
+    use anyhow::anyhow;
     use futures_util::stream;
     use ox_core::agent::{
         AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, PermissionHandler as _,
@@ -2168,7 +2169,7 @@ mod tests {
     type DummyFactory = fn(AcpSessionRequest) -> std::future::Ready<anyhow::Result<AcpSession>>;
 
     fn dummy_factory(_req: AcpSessionRequest) -> std::future::Ready<anyhow::Result<AcpSession>> {
-        std::future::ready(Err(anyhow::anyhow!("unused in unit test")))
+        std::future::ready(Err(anyhow!("unused in unit test")))
     }
 
     fn test_server(
