@@ -27,7 +27,7 @@ Every `ox` plugin runs out-of-process over stdio NDJSON-RPC 2.0, and configurati
 
 ### Private Local IPC, Workspace Permissions & Lean Tokens
 
-`ox-core` plugins use private stdio pipes, `ox-tui` talks to `ox-plugin-statusline` over a user-only Unix socket (`0o700` dir, `0o600` socket), and `ox-plugin-mcp --listen` is opt-in. Progressive skills and deferred MCP keep token overhead low (OS sandboxing planned[^sandbox] per [Architectural Principles]). This avoids:
+`ox` plugins use private stdio pipes, the TUI talks to `ox-plugin-statusline` over a user-only Unix socket (`0o700` dir, `0o600` socket), and `ox-plugin-mcp --listen` is opt-in. Progressive skills and deferred MCP keep token overhead low (OS sandboxing planned[^sandbox] per [Architectural Principles]). This avoids:
 
 - [Local control-plane auth bypass (CVE-2026-82533 / GHSA-8m2g-8cgm-3vcp)][ghsa-8m2g-8cgm-3vcp]
 - [Plaintext signing files in read-permissive workspaces][dsh-8678]
@@ -45,7 +45,7 @@ Each DeepSeek Harness surface projects onto `ox`'s orthogonal primitives or out-
 | Skills                   | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Progressive disclosure via `load_skill`, `/<name>`, and `on-files` / `on-tools`              |
 | Lifecycle hooks          | `[[hooks]]` ([Command Hooks]) and [`ox-plugin-guard`][Guard Plugin]                         | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                     |
 | MCP servers              | `.ox/mcp.toml` / `.ox/mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                           | Supports stdio and Streamable HTTP with `defer_tools = true`                                 |
-| Cordis plugins / UI      | `[[plugins]]` ([Plugin Protocol]), [Plugin UI], [`ox-plugin-statusline`][Statusline Plugin] | Standalone executables with zero dependency on `ox-core` internals                           |
+| Cordis plugins / UI      | `[[plugins]]` ([Plugin Protocol]), [Plugin UI], [`ox-plugin-statusline`][Statusline Plugin] | Standalone executables with zero dependency on host internals                                |
 | Sessions                 | SQLite sessions with `/rewind`, `/fork`, `/side`, `/btw` ([Sessions], [Commands])           | Transactional SQLite epochs with non-destructive branching and planned snapshots[^snapshots] |
 
 ## Migrate with an Agent Skill
@@ -58,18 +58,18 @@ See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
 
 DSH's in-process Cordis architecture exposes internal monorepo packages directly to plugins, leading to frequent breaking changes across pre-release updates while [`SlotBoundary` swallows UI exceptions silently][dsh-14186].
 
-`ox` isolates plugins behind [`ox-protocol`][Plugin Protocol]:
+`ox` isolates plugins behind the [plugin protocol][Plugin Protocol]:
 
-- **Narrow wire contract**: Plugins depend only on JSON-RPC 2.0 messages over stdio, with zero coupling to `ox-core` crates or monorepo build tooling.
+- **Narrow wire contract**: Plugins depend only on JSON-RPC 2.0 messages over stdio, with zero coupling to internal host crates or monorepo build tooling.
 
 - **Self-hosted official plugins**: Official plugins exercise the exact same external contracts as third-party code.
 
-  - Core [official plugins][Official Plugins] implement the same `ox-protocol` v1 wire protocol as third-party plugins.
-  - `ox-plugin-statusline` speaks the `ox-tui` `[statusline]` JSON-RPC / stdin contract without an `initialize` handshake.
+  - Core [official plugins][Official Plugins] implement the same v1 plugin wire protocol as third-party plugins.
+  - `ox-plugin-statusline` speaks the TUI `[statusline]` JSON-RPC / stdin contract without an `initialize` handshake.
 
 - **Explicit diagnostics and lifecycle**: Host logs capture plugin stderr, host-side `timeout_ms` bounds hung calls, and `$/cancelRequest` plus `shutdown` provide clean teardown (see [Building Plugins]).
 
-[^desktop-gui]: Planned ACP-backed desktop GUI frontend reusing `ox-core`, tracked in [#1174][Issue 1174].
+[^desktop-gui]: Planned ACP-backed desktop GUI frontend reusing the `ox` core, tracked in [#1174][Issue 1174].
 
 [^sandbox]: Planned OS-level sandboxing for bash and file tools, tracked in [#133][Issue 133].
 

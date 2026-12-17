@@ -11,7 +11,7 @@ Out-of-process command hooks let external scripts observe, guard, rewrite, and i
 
 Declare hooks in `config.toml` as `[[hooks]]` entries:
 
-```toml
+```toml title="config.toml"
 [[hooks]]
 event = "PreToolUse"
 matchers = ["write", "edit", "mcp__*"]
@@ -51,7 +51,7 @@ config:
     nodeSpacing: 18
     rankSpacing: 18
     padding: 6
-    wrappingWidth: 240
+    wrappingWidth: 190
 ---
 flowchart TD
   Start(["Run Start → SessionStart"]) --> UPS("UserPromptSubmit")
@@ -59,11 +59,11 @@ flowchart TD
   UPS -->|Allow| TurnCheck("turns remaining?")
 
   TurnCheck -->|"No / limit"| StopObs["Stop (observational)"] --> SE
-  TurnCheck -->|Yes| Turn["PreCompact (if auto) → Model Turn → TurnEnd"] --> HasTools("Tool calls?")
+  TurnCheck -->|Yes| Turn["PreCompact (if auto)<br/>→ Model Turn → TurnEnd"] --> HasTools("Tool calls?")
 
   HasTools -->|Yes| PreTool("PreToolUse → PermissionRequest")
   PreTool -->|"Block / Deny"| ToolErr[Tool error] --> TurnCheck
-  PreTool -->|"Allow / rewrite"| Exec["Execute Tool (SubagentStop) → PostToolUse"] --> TurnCheck
+  PreTool -->|"Allow / rewrite"| Exec["Execute Tool (SubagentStop)<br/>→ PostToolUse"] --> TurnCheck
 
   HasTools -->|No: steering| TurnCheck
   HasTools -->|No: idle| StopHook("Stop")
@@ -123,8 +123,10 @@ Optional and event-specific fields are omitted when absent:
       // Optional (event-specific)
       "updatedInput": { "command": "echo safe" }, // PreToolUse only
       "additionalContext": "Repository policy requires clean diffs.",
-      "permissionDecision": "allow", // PermissionRequest only: "allow", "deny", or "ask"
-      "permissionDecisionReason": "Approved by local policy.", // PermissionRequest only
+      // PermissionRequest only: "allow", "deny", or "ask"
+      "permissionDecision": "allow",
+      // PermissionRequest only
+      "permissionDecisionReason": "Approved by local policy.",
     },
   }
   ```
@@ -143,9 +145,10 @@ Optional and event-specific fields are omitted when absent:
 
 ## Matcher Globs
 
-When `matchers` is omitted, empty, or contains `"*"`, the hook matches every invocation of its event. Otherwise, the hook matches when any entry in `matchers` matches the event target using `globset` glob syntax (`*`, `**`, `?`, `{a,b}`): `tool_name` on tool events, or `wait_kind` (`"idle_prompt"` or `"permission_confirm"`) on `PromptWait`.
+- **Match all**: When `matchers` is omitted, empty, or contains `"*"`, the hook matches every invocation of its event.
+- **Glob matching**: Otherwise, the hook matches when any entry in `matchers` matches the event target using `globset` glob syntax (`*`, `**`, `?`, `{a,b}`): `tool_name` on tool events, or `wait_kind` (`"idle_prompt"` or `"permission_confirm"`) on `PromptWait`.
 
-```toml
+```toml title="config.toml"
 [[hooks]]
 event = "PromptWait"
 matchers = ["permission_confirm"]
@@ -157,7 +160,7 @@ command = "/usr/local/bin/notify-permission.sh"
 
 `ox` writes a structured event to `$XDG_STATE_HOME/ox/logs/ox.log` for each matching command and plugin hook invocation, following [Logging]. Failures are logged at `warn`, interventions (blocks, denials, and rewritten inputs) at `info`, and normal pass-through outcomes at `debug`. Set `OX_LOG=ox_core::hooks=debug` when troubleshooting pass-through invocations.
 
-[^prompt-wait]: `PromptWait` fires only in the interactive TUI and executes asynchronously without blocking input or delaying exit, so it sits outside the core `ox-core` agent loop diagram below.
+[^prompt-wait]: `PromptWait` fires only in the interactive TUI and executes asynchronously without blocking input or delaying exit, so it sits outside the core `ox` agent loop diagram below.
 
 [Configuration]: ../core/configuration.md#top-level-fields
 [Lifecycle Events]: #lifecycle-events

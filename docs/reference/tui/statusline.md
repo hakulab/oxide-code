@@ -1,6 +1,6 @@
 ---
 title: Statusline
-description: TUI statusline host contract, [statusline] configuration, one-shot external command mode, and StatusLineInput schema.
+description: TUI statusline host contract, [statusline] configuration, one-shot external command mode, and JSON input payload schema.
 sidebar:
   order: 5
 ---
@@ -11,27 +11,27 @@ The `ox` TUI delegates statusline rendering out of process to the official [`ox-
 
 ## Configuration (`[statusline]`)
 
-`ox-tui` reads these host-level fields under `[statusline]` in `config.toml`:
+The `ox` TUI reads these host-level fields under `[statusline]` in `config.toml`:
 
 | Field     | Type       | Default | Description                                                                              |
 | --------- | ---------- | ------- | ---------------------------------------------------------------------------------------- |
 | `enabled` | `boolean`  | `true`  | Set to `false` to disable the statusline and collapse the bar to zero height             |
 | `command` | `string[]` | None    | Optional argv array for one-shot external command mode, replacing `ox-plugin-statusline` |
 
-All other fields under `[statusline]` are forwarded verbatim inside `StatusLineInput.config`. See [Statusline Plugin][ox-plugin-statusline] for `ox-plugin-statusline`'s shared daemon lifecycle, layout styles, built-in and command segments, and narrow-terminal priority options.
+All other fields under `[statusline]` are forwarded verbatim inside the payload's `config` object. See [Statusline Plugin][ox-plugin-statusline] for `ox-plugin-statusline`'s shared daemon lifecycle, layout styles, built-in and command segments, and narrow-terminal priority options.
 
 ## One-Shot External Command Mode
 
 Setting `command` under `[statusline]` replaces `ox-plugin-statusline` and runs that command on each state change, rendering up to 4 stdout lines (dropping empty trailing lines) and sizing the statusline slot to match:
 
-```toml
+```toml title="config.toml"
 [statusline]
 command = ["my-statusline", "--compact"]
 ```
 
 ## `StatusLineInput` Schema
 
-`ox-tui` sends the same enriched `StatusLineInput` JSON payload to `ox-plugin-statusline` `render` RPC calls and to `statusline.command` stdin:
+The TUI sends the same enriched JSON payload to `ox-plugin-statusline` `render` RPC calls and to `statusline.command` stdin:
 
 ```jsonc
 {
@@ -45,7 +45,8 @@ command = ["my-statusline", "--compact"]
     "used_tokens": 12000,
     "window_size": 1048576, // null when unknown
   },
-  "status": "idle", // "idle", "thinking", "streaming", "compacting", or "tool:<name>"
+  // "idle", "thinking", "streaming", "compacting", or "tool:<name>"
+  "status": "idle",
   "width": 104,
   "glyphs": {
     "status_separator": " · ",
@@ -53,15 +54,17 @@ command = ["my-statusline", "--compact"]
     "nerd": true,
   },
   "theme": {
-    // Representative subset of ThemeInput slots
+    // Representative subset of semantic theme slots
     "status_bar": { "fg": "#cdd6f4", "bg": "#313244" },
     "selected": { "fg": "#1e1e2e", "bg": "#b4befe", "bold": true },
   },
   "config": { "style": "pill" },
   // Optional (omitted when unset, false, or zero)
   "reasoning_effort": "high",
-  "cost_usd": 0.0425, // omitted when model pricing is unset or no turn cost is estimated
-  "output_tokens_per_sec": 64.5, // omitted until a turn completes with positive output tokens and duration
+  // Omitted when model pricing is unset or no turn cost is estimated
+  "cost_usd": 0.0425,
+  // Omitted until a turn completes with positive output tokens and duration
+  "output_tokens_per_sec": 64.5,
   "active_tasks": 1, // omitted when zero
   "expanded": true, // omitted when false
 }

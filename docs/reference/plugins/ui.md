@@ -5,7 +5,7 @@ sidebar:
   order: 5
 ---
 
-`ox-core` keeps its wire protocol UI-agnostic, while `ox-tui` and other interactive hosts support ANSI-rendered statuslines, ANSI-rendered fullscreen command views, and semantic `ToolDisplay` blocks on `tool/call` responses. See [Plugin Protocol] for the core stdio NDJSON-RPC 2.0 transport and [Plugin Methods] for capability method schemas.
+The core plugin wire protocol stays UI-agnostic, while the interactive TUI and other UI hosts support ANSI-rendered statuslines, ANSI-rendered fullscreen command views, and semantic `display` blocks on `tool/call` responses. See [Plugin Protocol] for the core stdio NDJSON-RPC 2.0 transport and [Plugin Methods] for capability method schemas.
 
 ## Shared `RenderContext`
 
@@ -21,13 +21,13 @@ Interactive hosts pass a `render` object inside `params.context` on [`command/in
     "nerd": true
   },
   "theme": {
-    // Representative subset of PluginThemeInput slots
+    // Representative subset of semantic theme slots
     "fg": { "fg": "#cdd6f4" },
     "muted": { "fg": "#6c7086" },
     "title": { "fg": "#89b4fa", "bold": true }
   },
   "ansi": {
-    // Pre-rendered SGR prefixes for reset, bold, dim, and every theme slot
+    // Pre-rendered SGR prefixes for reset, bold, dim, and each theme slot
     "reset": "\u001b[0m",
     "bold": "\u001b[1m",
     "dim": "\u001b[2m",
@@ -38,30 +38,39 @@ Interactive hosts pass a `render` object inside `params.context` on [`command/in
 }
 ```
 
-| Field    | Type               | Description                                                                                                                                                                              |
-| -------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `width`  | `integer` (`u16`)  | Available body width in display columns, excluding 1-column horizontal shell padding on each side                                                                                        |
-| `height` | `integer` (`u16`)  | Available body height in display rows, excluding shell header, dividers, and footer                                                                                                      |
-| `glyphs` | `GlyphsInput`      | `{ status_separator, ascii?, nerd? }`, where `ascii` and `nerd` are omitted when `false`                                                                                                 |
-| `theme`  | `PluginThemeInput` | Semantic `ThemeStyle` slots (`fg`, `muted`, `border`, `border_focused`, `selected`, `title`, `heading`, `accent`, `link`, `table_header`, `table_border`, `ok`, `warn`, `error`, `info`) |
-| `ansi`   | `AnsiPalette`      | Pre-rendered ANSI SGR prefixes for `reset`, `bold`, `dim`, and every `theme` slot so script plugins can emit styled text directly                                                        |
+| Field    | Type      | Description                                                                                                                  |
+| -------- | --------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `width`  | `integer` | Available body width in display columns, excluding 1-column horizontal shell padding on each side                            |
+| `height` | `integer` | Available body height in display rows, excluding shell header, dividers, and footer                                          |
+| `glyphs` | `object`  | `{ status_separator, ascii?, nerd? }`, where `ascii` and `nerd` are omitted when `false`                                     |
+| `theme`  | `object`  | Map of 15 semantic style slots (`fg`, `muted`, `border`, `title`, `accent`, `ok`, `warn`, `error`, `info`, and layout roles) |
+| `ansi`   | `object`  | Pre-rendered ANSI SGR prefixes for `reset`, `bold`, `dim`, and every `theme` slot so script plugins can emit styled text     |
 
-Each `ThemeStyle` slot carries optional `fg` and `bg` colors (`#RRGGBB` hex or ANSI color name) and optional `bold`, `dim`, `italic`, and `underlined` boolean modifiers.
+The 15 `theme` style slots are:
+
+```text
+fg, muted, border, border_focused, selected,
+title, heading, accent, link,
+table_header, table_border,
+ok, warn, error, info
+```
+
+Each style slot object carries optional `fg` and `bg` colors (`#RRGGBB` hex or ANSI color name) and optional `bold`, `dim`, `italic`, and `underlined` boolean modifiers.
 
 ## Statusline ANSI Lines
 
-`ox-tui` renders up to 4 ANSI SGR-styled statusline rows (`MAX_EXTERNAL_STATUSLINE_LINES = 4`) from either `ox-plugin-statusline` or a custom one-shot `[statusline].command`:
+The interactive TUI renders up to 4 ANSI SGR-styled statusline rows from either `ox-plugin-statusline` or a custom one-shot `[statusline].command`:
 
-- **RPC daemon / stdio mode (`ox-plugin-statusline`)**: `ox-tui` sends `render` JSON-RPC 2.0 requests with a `StatusLineInput` payload and reads `{ "lines": ["..."] }` from the response.
-- **One-shot command mode (`[statusline].command`)**: `ox-tui` pipes `StatusLineInput` JSON to stdin and renders up to 4 lines from stdout, dropping empty trailing lines.
+- **RPC daemon / stdio mode (`ox-plugin-statusline`)**: The TUI sends `render` JSON-RPC 2.0 requests with the statusline JSON payload and reads `{ "lines": ["..."] }` from the response.
+- **One-shot command mode (`[statusline].command`)**: The TUI pipes the statusline JSON payload to stdin and renders up to 4 lines from stdout, dropping empty trailing lines.
 
-`StatusLineInput` reuses `GlyphsInput` and `ThemeStyle` alongside session, model, context, width, and `[statusline]` configuration (see [Statusline] for the full schema).
+The statusline JSON payload reuses the same `glyphs` and `theme` slot objects alongside session, model, context, width, and `[statusline]` configuration (see [Statusline] for the full schema).
 
 Width-only terminal resizes are debounced by `60ms`. Returned lines support ANSI SGR 16-color, 256-color, 24-bit RGB, and text modifiers.
 
 ## Fullscreen Plugin View Shell
 
-When `command/invoke` returns a `view` object alongside `content` and `mode`, `ox-tui` parses, clamps, and caches the ANSI lines into a fullscreen interactive shell. Headless and non-UI hosts ignore `view` and fall back to `content` and `mode`.
+When `command/invoke` returns a `view` object alongside `content` and `mode`, the interactive TUI parses, clamps, and caches the ANSI lines into a fullscreen interactive shell. Headless and non-UI hosts ignore `view` and fall back to `content` and `mode`.
 
 ![Fullscreen plugin view shell rendering the multi-tab /stats view](../../assets/plugins/stats-command.webp)
 
@@ -144,22 +153,22 @@ Selecting a filter or pressing `r` re-invokes `command/invoke` with the selected
 
 ### Debounced Resize Refresh
 
-Terminal resizes are debounced by `60ms` (`PLUGIN_VIEW_RESIZE_DEBOUNCE`). On resize, `ox-tui` re-invokes `command/invoke` with updated `context.render` dimensions, preserving `active_tab` and clamping `scroll_offset` to the new line count.
+Terminal resizes are debounced by `60ms`. On resize, the TUI re-invokes `command/invoke` with updated `context.render` dimensions, preserving `active_tab` and clamping `scroll_offset` to the new line count.
 
 Each refresh uses a monotonic generation counter so stale responses from overlapping resizes or closed views are dropped.
 
 ### View Safety Caps
 
-Before caching a `view` payload, `ox-tui` strips embedded `\r` and `\n` characters from body lines, sanitizes single-line chrome labels (collapsing control characters and whitespace, appending `"..."` when truncated), and enforces hard caps:
+Before caching a `view` payload, the TUI strips embedded `\r` and `\n` characters from body lines, sanitizes single-line chrome labels (collapsing control characters and whitespace, appending `"..."` when truncated), and enforces these hard caps:
 
-| Constant                 | Cap      | Scope                                                                           |
-| ------------------------ | -------- | ------------------------------------------------------------------------------- |
-| `MAX_VIEW_TABS`          | `8`      | Maximum tabs retained per view                                                  |
-| `MAX_VIEW_FILTERS`       | `8`      | Maximum top-level filter presets retained per view                              |
-| `MAX_VIEW_LINES_PER_TAB` | `2000`   | Maximum ANSI lines retained per tab                                             |
-| `MAX_VIEW_LINE_BYTES`    | `4096`   | Maximum UTF-8 bytes retained per raw ANSI line (sliced at a char boundary)      |
-| `MAX_VIEW_TOTAL_BYTES`   | `524288` | Maximum cumulative UTF-8 bytes (`512 KiB`) across all lines in a view           |
-| `MAX_VIEW_LABEL_CHARS`   | `120`    | Maximum Unicode scalar values for titles, subtitles, footers, tabs, and filters |
+| Limit         | Cap      | Scope                                                                           |
+| ------------- | -------- | ------------------------------------------------------------------------------- |
+| Tabs          | `8`      | Maximum tabs retained per view                                                  |
+| Filters       | `8`      | Maximum top-level filter presets retained per view                              |
+| Lines per tab | `2000`   | Maximum ANSI lines retained per tab                                             |
+| Line size     | `4096`   | Maximum UTF-8 bytes retained per raw ANSI line (sliced at a char boundary)      |
+| Total size    | `524288` | Maximum cumulative UTF-8 bytes (`512 KiB`) across all lines in a view           |
+| Label length  | `120`    | Maximum Unicode scalar values for titles, subtitles, footers, tabs, and filters |
 
 ## `ToolDisplay` Semantic Presentation Blocks
 
@@ -186,7 +195,7 @@ A plugin's [`tool/call`][tool-call] response may include an optional `display` o
 }
 ```
 
-`ToolDisplay` accepts optional `summary` (single-line header target), optional `preview` (compact single-line status or result count), and `blocks` (an array of tagged `DisplayBlock` objects discriminated by `"type"`):
+The `display` object accepts optional `summary` (single-line header target), optional `preview` (compact single-line status or result count), and `blocks` (an array of tagged block objects discriminated by `"type"`):
 
 | `type`     | Fields                                                                                     |
 | ---------- | ------------------------------------------------------------------------------------------ |
@@ -196,10 +205,10 @@ A plugin's [`tool/call`][tool-call] response may include an optional `display` o
 | `fields`   | `fields` (array of `{ key, value }` strings), optional `title`                             |
 | `text`     | `content`, optional `title`, `is_error`, `truncated`, `omitted_lines`                      |
 
-`ToolDisplay::clamp()` enforces these limits before rendering:
+Before rendering, the host clamps `display` payloads to these limits:
 
-- **Single-line fields** (`summary`, `preview`, titles, langs, paths, and `fields` entries): Sanitized and capped at `120` characters (`MAX_SUMMARY_CHARS`).
-- **Block `content`**: Capped at `200` lines (`MAX_DISPLAY_LINES`) and `16 KiB` (`16384` UTF-8 bytes, `MAX_DISPLAY_BYTES`). When shortened, `truncated` is set to `true` and dropped lines accumulate in `omitted_lines`.
+- **Single-line fields** (`summary`, `preview`, titles, langs, paths, and `fields` entries): Sanitized and capped at `120` characters.
+- **Block `content`**: Capped at `200` lines and `16 KiB` (`16384` UTF-8 bytes). When shortened, `truncated` is set to `true` and dropped lines accumulate in `omitted_lines`.
 
 [command-invoke]: methods.md#commandinvoke
 [Plugin Methods]: methods.md

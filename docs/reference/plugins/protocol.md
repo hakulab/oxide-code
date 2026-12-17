@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-`oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON), where each message is a single UTF-8 JSON object terminated by `\n`. The host pipes plugin stderr to `tracing::warn!` in the log file so diagnostics never corrupt the TUI, and terminates the child process on exit.
+`oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON), where each message is a single UTF-8 JSON object terminated by `\n`. The host pipes plugin stderr to warning-level entries in the log file so diagnostics never corrupt the TUI, and terminates the child process on exit.
 
 ```mermaid
 ---
@@ -17,10 +17,10 @@ config:
     height: 44
 ---
 sequenceDiagram
-  participant Host as ox-core Host
+  participant Host as Host (ox)
   participant Plugin as Plugin Process
   Host->>Plugin: initialize (version, config)
-  Plugin-->>Host: PluginManifest (tools, commands, hooks, ...)
+  Plugin-->>Host: Plugin manifest (tools, commands, hooks, ...)
   Host->>Plugin: tool/call, command/invoke, ...
   opt Re-entrant callbacks while request is in flight
     Plugin->>Host: host/* callbacks (log, complete, ...)
@@ -38,7 +38,7 @@ sequenceDiagram
 
 Plugins are configured in `config.toml` via `[[plugins]]` entries:
 
-```toml
+```toml title="config.toml"
 [[plugins]]
 name = "example"
 command = ["/path/to/my-plugin", "--stdio"]
@@ -60,7 +60,7 @@ config = { mode = "strict", retries = 3 }
 
 ### `initialize`
 
-Sent immediately after spawning the plugin. The host advertises `protocol_version`, `supported_protocol_versions`, `capabilities` (`cancellation` and supported `host_callbacks`), and the plugin's `[[plugins]].config` value verbatim (default `{}`). The plugin responds with its `PluginManifest`.
+Sent immediately after spawning the plugin. The host advertises `protocol_version`, `supported_protocol_versions`, `capabilities` (`cancellation` and supported `host_callbacks`), and the plugin's `[[plugins]].config` value verbatim (default `{}`). The plugin responds with its plugin manifest.
 
 Request:
 
@@ -178,22 +178,31 @@ Each entry in `tools` accepts these optional fields:
 
 `command/invoke` always receives the raw `name` declared in the manifest, whether the user invoked `/<plugin>:<name>` or a unique bare `/<name>` suffix. See [Commands] for TUI slash-command namespacing and resolution rules.
 
-Each entry in `services` (`PluginServiceStatus`, omitted when empty) reports the health of a sub-service managed by the plugin:
+Each entry in `services` (omitted when empty) reports the health of a sub-service managed by the plugin:
 
 - `name` (`string`): Stable sub-service identifier within the plugin.
-- `state` (`"ready" | "degraded" | "failed"`, `PluginServiceState`): Current sub-service health state.
+- `state` (`"ready" | "degraded" | "failed"`): Current sub-service health state.
 - `summary` (`string`, optional): Concise readiness detail.
 - `error` (`string`, optional): Failure or degradation detail when `state` is `"degraded"` or `"failed"`.
 
 #### Protocol Version and Capability Negotiation
 
-During `initialize`, the host resolves a shared protocol version from the plugin's `PluginManifest`:
+During `initialize`, the host resolves a shared protocol version from the plugin manifest:
 
-1. If `protocol_version` is present, the host accepts it when listed in `SUPPORTED_PROTOCOL_VERSIONS` and rejects startup otherwise.
+1. If `protocol_version` is present, the host accepts it when supported by the host (`[1]`) and rejects startup otherwise.
 2. Otherwise, if `supported_protocol_versions` is non-empty, the host selects the highest version present in both lists and rejects startup if the sets are disjoint.
 3. Otherwise, the manifest is treated as a legacy v1 plugin (`[1]`) and accepted whenever the host supports v1.
 
-On version mismatch, `ox-core` terminates the child process and returns `PluginError::IncompatibleProtocol`. Optional plugin capabilities (`capabilities.cancellation`, `capabilities.dynamic_commands`, `capabilities.dynamic_prompt_sections`, `capabilities.background_tasks`, `capabilities.service_restart`, and `capabilities.permission_classifier`) default to `false` when omitted. Setting `capabilities.permission_classifier` to `true` advertises that the plugin acts as a permission classifier and unlocks `SessionMode::Auto`.
+On version mismatch, `ox` terminates the child process and reports an incompatible-protocol error. Optional `capabilities` flags all default to `false` when omitted:
+
+| Capability                | Purpose                                                           |
+| ------------------------- | ----------------------------------------------------------------- |
+| `cancellation`            | Handles `$/cancelRequest` notifications for in-flight requests    |
+| `dynamic_commands`        | Supports refreshing slash commands via `command/list`             |
+| `dynamic_prompt_sections` | Supports per-workspace prompt sections via `prompt/sections`      |
+| `background_tasks`        | Streams background task notifications and handles `task/cancel`   |
+| `service_restart`         | Supports restarting individual sub-services via `service/restart` |
+| `permission_classifier`   | Acts as a permission classifier and unlocks `Auto` session mode   |
 
 ### `shutdown`
 
@@ -222,12 +231,12 @@ Response:
 
 ### Crash Recovery and Automatic Restarts
 
-For subprocess-backed plugins spawned via `PluginClient::spawn`, `ox-core` monitors transport health and automatically restarts a plugin when its process crashes or closes stdio unexpectedly:
+For subprocess-backed plugins, `ox` monitors transport health and automatically restarts a plugin when its process crashes or closes stdio unexpectedly:
 
 - Concurrent callers hitting the same crashed generation share a single serialized restart attempt.
 - The host retries up to 3 consecutive times with exponential backoff (`1s`, `2s`, `4s`), re-running `initialize` on each new process and retrying the failed request once after recovery.
-- If all 3 restart attempts fail, the plugin is marked unavailable and subsequent requests fast-fail with `PluginError::Unavailable`, directing users to run `/plugin reload`.
-- Stream-backed clients (`PluginClient::from_io`) and clients explicitly closed via `shutdown()` never auto-restart.
+- If all 3 restart attempts fail, the plugin is marked unavailable and subsequent requests fast-fail, directing users to run `/plugin reload`.
+- Custom stream-backed clients and plugins explicitly closed via `shutdown` never auto-restart.
 - In interactive TUI sessions, restart attempts appear in the notice bar (`Restarting plugin <name> (attempt N/3)...`), and exhaustion appends a transcript notice and a persistent unavailable pill.
 - Run `/plugin` to open the live plugin and child-service status overlay, or `/plugin reload` to restart and reload all configured plugins immediately in the background (rewiring tools, hooks, prompt sections, attachments, and slash commands and clearing unavailable indicators on recovery).
 
@@ -240,7 +249,7 @@ After `initialize`, the host dispatches capability requests according to the plu
 | [`tool/call`][tool-call]                   | Invoke a declared tool with JSON arguments and optional `cwd`, `session_id`, and `agent_id` |
 | [`command/list`][command-list]             | Dynamically refresh the plugin's slash commands                                             |
 | [`command/invoke`][command-invoke]         | Execute a slash command with runtime `context` and optional `view`                          |
-| [`hook/invoke`][hook-invoke]               | Run a subscribed lifecycle hook with `HookInput`                                            |
+| [`hook/invoke`][hook-invoke]               | Run a subscribed lifecycle hook with the event hook payload                                 |
 | [`prompt/sections`][prompt-sections]       | Return dynamic system prompt sections for `cwd`                                             |
 | [`attachment/convert`][attachment-convert] | Convert an unsupported attachment into wire-neutral blocks                                  |
 | [`compaction/compact`][compaction-compact] | Summarize older messages during automatic or manual compaction                              |
@@ -307,7 +316,8 @@ UPDATE_WIRE_SCHEMA=1 cargo test -p ox-protocol
 Validate any out-of-process plugin executable or configured plugin name offline with:
 
 ```bash
-ox plugin test <TARGET> [--config <PATH>] [--timeout-ms <MS>] [--plugin-config <JSON>] [--json] [-- <ARGS>...]
+ox plugin test <TARGET> [--config <PATH>] [--timeout-ms <MS>] \
+  [--plugin-config <JSON>] [--json] [-- <ARGS>...]
 ```
 
 Target resolution checks, in order:

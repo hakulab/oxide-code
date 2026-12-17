@@ -13,17 +13,18 @@ Each compaction pass runs through these steps:
 ---
 config:
   flowchart:
-    nodeSpacing: 24
-    rankSpacing: 32
-    padding: 8
+    nodeSpacing: 18
+    rankSpacing: 18
+    padding: 6
+    wrappingWidth: 200
 ---
-flowchart LR
-  Prep["1–4. Trigger, PreCompact,<br/>cut point & rebuild"] --> Plugin["5. Dispatch<br/>compaction/compact"]
-  Plugin -->|Success| Wrap["6. Wrap, persist &<br/>refresh prompt"]
-  Plugin -->|"Transient error<br/>(auto)"| Retry("Retries left?")
-  Retry -->|"Yes<br/>(backoff)"| Plugin
-  Retry -->|No| Breaker["Trip high-water breaker<br/>(pause auto)"]
-  Wrap --> NextTurn("Next turn at<br/>threshold?")
+flowchart TD
+  Prep["1–4. Trigger, PreCompact, cut point & rebuild"] --> Plugin["5. Dispatch compaction/compact"]
+  Plugin -->|Success| Wrap["6. Wrap, persist & refresh prompt"]
+  Plugin -->|"Transient error (auto)"| Retry("Retries left?")
+  Retry -->|"Yes (backoff)"| Plugin
+  Retry -->|No| Breaker["Trip high-water breaker (pause auto)"]
+  Wrap --> NextTurn("Next turn at threshold?")
   NextTurn -->|No| Ready(["Resume turns"])
   NextTurn -->|"Yes (auto)"| Breaker
 ```
@@ -42,7 +43,11 @@ flowchart LR
 Controlled by `[compaction]` in `config.toml` (see [Configuration] for fields and defaults). After a turn finishes, `ox` checks latest-turn context usage against the effective threshold:
 
 ```text
-min(window * auto_compact_pct / 100, window - reserve_tokens, threshold_tokens)
+min(
+  window * auto_compact_pct / 100,
+  window - reserve_tokens,
+  threshold_tokens
+)
 ```
 
 Setting `threshold_tokens = 0` disables the absolute token ceiling so only the percentage and reserve limits apply.
@@ -66,24 +71,24 @@ Before summarizing, `ox` walks backward through the conversation to find a split
 
 - Each message is estimated using a CJK-aware character heuristic plus a fixed token allowance per attachment (see [`crates/ox-core/src/compaction.rs`][compaction-src] for the exact weights and constants).
 - `ox` accumulates at least `keep_recent_tokens` of recent messages to keep verbatim.
-- The cut always snaps to a human user-turn boundary (`index > 0`), so `ToolCall` / `ToolResult` pairs are never split across the compaction boundary.
+- The cut always snaps to a human user-turn boundary (`index > 0`), so tool calls and their results are never split across the compaction boundary.
 
 If the entire conversation fits within `keep_recent_tokens` or no earlier user-turn boundary exists, compaction stops without modifying history.
 
 ## Deterministic Preservation
 
-`ox-core` owns the `<compaction-summary>` XML sentinel envelope and reconstructs critical session state deterministically alongside the model-generated summary (see [`crates/ox-core/src/compaction.rs`][compaction-src] for character budgets, minimum allocation thresholds, and retention limits):
+`ox` owns the `<compaction-summary>` XML sentinel envelope and reconstructs critical session state deterministically alongside the model-generated summary (see [`crates/ox-core/src/compaction.rs`][compaction-src] for character budgets, minimum allocation thresholds, and retention limits):
 
-- **System prompt (`Request.system`)**: Refreshed from disk on compaction and sent outside the compacted message history, keeping system prompt sections, `AGENTS.md`, `always` skills, pinned profile skills, and `SessionStart` hook context current without duplicating startup context inside conversation messages.
+- **System prompt**: Refreshed from disk on compaction and sent outside the compacted message history, keeping system prompt sections, `AGENTS.md`, `always` skills, pinned profile skills, and `SessionStart` hook context current without duplicating startup context inside conversation messages.
 
-- **Active on-demand skills (`<active-skills>`)**: Rebuilt by `ox-core` and wrapped directly inside `<compaction-summary>`:
+- **Active on-demand skills (`<active-skills>`)**: Rebuilt by the host and wrapped directly inside `<compaction-summary>`:
 
   1. Collects skill names from `load_skill` tool calls, `<skill name="...">` tags, and any prior `<active-skills>` block, then reloads their bodies from disk (skipping `always` skills and pinned skills already injected into the system prompt).
   2. Allocates the preserved-skills character budget across reloaded bodies using fair water-filling allocation.
   3. Keeps small skills intact, truncates oversized skills with `\n[truncated]`, and records skills below the minimum preserved-skill floor as `load_skill("<name>")` pointers.
   4. Resets `loaded_skills` after compaction so `on-files` and `on-tools` skills re-fire when matching activity recurs.
 
-- **Recent subagent outputs (`<subagent-outputs>`)**: Rebuilt by `ox-core` and wrapped directly inside `<compaction-summary>`:
+- **Recent subagent outputs (`<subagent-outputs>`)**: Rebuilt by the host and wrapped directly inside `<compaction-summary>`:
 
   1. Collects prior `<subagent ...>` entries from any earlier summary together with successful, non-empty `invoke_subagent` tool results in the compacted prefix.
   2. Retains the most recent outputs up to the preserved-subagent count and character limits using fair water-filling allocation, truncating oversized outputs with `\n[truncated]`.
@@ -93,14 +98,14 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 
 ## Plugin Dispatch and Customization
 
-`ox-core` delegates summarization to the active compaction plugin via `compaction/compact`, forwarding:
+`ox` delegates summarization to the active compaction plugin via `compaction/compact`, forwarding:
 
 - The compacted message prefix (omitting any leading prior `<compaction-summary>` envelope) and the unwrapped prior summary prose in `previous_summary`.
 - The workspace `cwd` and trust status (`trusted`).
 - Configured prompt overrides (`[compaction].prompt_file`, `[compaction].prompt`, and `[compaction].compact_prompt_append`).
 - Optional user focus and `PreCompact` hook guidance.
 
-Compaction plugins return plain summary prose in `summary`, and `ox-core` wraps and unwraps the `<compaction-summary>` envelope around it before persisting or feeding `previous_summary` into subsequent compactions.
+Compaction plugins return plain summary prose in `summary`, and the host wraps and unwraps the `<compaction-summary>` envelope around it before persisting or feeding `previous_summary` into subsequent compactions.
 
 When no compaction plugin is available, manual `/compact` returns an unavailable error, and automatic compaction logs a warning and continues without compacting.
 

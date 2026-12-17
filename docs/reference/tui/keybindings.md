@@ -257,7 +257,7 @@ Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) to b
 
 Override default global and composer keybindings under [`[keybindings]`][keybindings-config] in `config.toml` by mapping any kebab-case action name from the tables above to a single key string, a list of key strings, or `[]` to unbind the action. Each configured action replaces all default bindings for that action.
 
-```toml
+```toml title="config.toml"
 [keybindings]
 quit = "Ctrl+Q"
 open-palette = ["Ctrl+Shift+P", "Cmd+Shift+P"]

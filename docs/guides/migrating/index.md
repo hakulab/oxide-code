@@ -22,12 +22,12 @@ sidebar:
 
 - **Native binary with predictable resources**: Compiles to a stripped Rust binary with low idle memory and no background updater daemon (see [Performance]).
 - **Read-only, symlink-safe configuration**: Reads layered TOML from `$XDG_CONFIG_HOME/ox/` and `package_roots`, keeps workspace trust in `$XDG_STATE_HOME/ox/trusted.toml`, never writes plaintext shell approvals into project config, supports corporate TLS (`extra_ca_certs`, `no_proxy`), and works cleanly with Nix and Git dotfiles (see [Configuration], [Project Trust], [Nix]).
-- **Deterministic prompts, skills, and MCP context**: Assembles `AGENTS.md` and `.ox/prompts/*.md` through `SystemPromptBuilder`, loads `SKILL.md` via explicit matchers or `load_skill`, and defers MCP tool schemas by default (see [Skills], [MCP Plugin]).
+- **Deterministic prompts, skills, and MCP context**: Assembles `AGENTS.md` and `.ox/prompts/*.md` into named system prompt sections, loads `SKILL.md` via explicit matchers or `load_skill`, and defers MCP tool schemas by default (see [Skills], [MCP Plugin]).
 - **Non-destructive session workflows**: Persists transcripts in transactional SQLite with `/rewind`, `/fork`, `/side`, `/btw`, and `/compact` epochs that refresh instructions from disk, with pre-edit file snapshots[^snapshots], OS-level tool sandboxing[^sandbox], and an ACP-backed desktop GUI[^desktop-gui] planned (see [Commands], [Sessions]).
 
 ## Plugin and Extension Author Perspective
 
-AI models and agent workflows evolve quickly, so `ox` keeps `ox-core` minimal and runs every higher-level capability as an external plugin over [`ox-protocol`][Plugin Protocol] v1 (stdio newline-delimited JSON-RPC 2.0). Teams can customize or replace any layer without inheriting monolithic legacy weight from tightly coupled harnesses like Claude Code and Codex:
+AI models and agent workflows evolve quickly, so `ox` keeps its core minimal and runs every higher-level capability as an external plugin over the [plugin protocol][Plugin Protocol] v1 (stdio newline-delimited JSON-RPC 2.0). Teams can customize or replace any layer without inheriting monolithic legacy weight from tightly coupled harnesses like Claude Code and Codex:
 
 - **Full replaceability**: Swap any capability from a single tool (`edit`) to persistent memory (`ox-plugin-memory`) or compaction (`ox-plugin-compaction`), including replacing official plugins with third-party implementations.
 - **Process isolation in any language**: Write plugins in Rust, Python, TypeScript, Go, or shell scripts. A plugin crash terminates only its child process, and stderr logs cleanly to `$XDG_STATE_HOME/ox/logs/ox.log`.
@@ -54,7 +54,7 @@ Each skill scans local configs and session stores, presents a concise migration 
 - [Migrating from OpenCode] — OMO orchestration and context-cap overhead, XDG-clean TOML, read-only profiles, and MCP deferral
 - [Migrating from DeepSeek Harness (DSH)] — native TUI without Electron OOM, update and ACL stability, private local IPC, and decoupled plugins
 
-[^desktop-gui]: Planned ACP-backed desktop GUI frontend reusing `ox-core`, tracked in [#1174][Issue 1174].
+[^desktop-gui]: Planned ACP-backed desktop GUI frontend reusing the `ox` core, tracked in [#1174][Issue 1174].
 
 [^sandbox]: Planned OS-level sandboxing for bash and file tools, tracked in [#133][Issue 133].
 

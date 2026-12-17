@@ -11,7 +11,7 @@ This guide covers switching from [Pi] or [Oh-My-Pi] to `oxide-code` (`ox`). Both
 
 ### Minimal, Deterministic Prompts
 
-`ox` keeps the default system prompt lean via named `SystemPromptBuilder` sections and `.ox/prompts/<section>.md` overrides (see [System Prompt Sections]). This avoids:
+`ox` keeps the default system prompt lean via named system prompt sections and `.ox/prompts/<section>.md` overrides (see [System Prompt Sections]). This avoids:
 
 - OMP's ~40K-token prompt [degrading tool reliability vs. vanilla Pi][oh-my-pi-1734]
 - [Stacked completion rules trapping models in runaway loops][oh-my-pi-8038]
@@ -25,7 +25,7 @@ This guide covers switching from [Pi] or [Oh-My-Pi] to `oxide-code` (`ox`). Both
 
 ### Stable SQLite, Responsive TUI & Language-Agnostic Plugins
 
-`ox` ships a native Rust binary with transactional SQLite (`BEGIN IMMEDIATE`, WAL, 5s busy timeout) and out-of-process [`ox-protocol`][Plugin Protocol] v1 plugins in any language (see [Performance], [Sessions]). This avoids:
+`ox` ships a native Rust binary with transactional SQLite (`BEGIN IMMEDIATE`, WAL, 5s busy timeout) and out-of-process [plugin protocol][Plugin Protocol] v1 plugins in any language (see [Performance], [Sessions]). This avoids:
 
 - In-process TypeScript / JavaScript extension lock-in (no Rust, Go, Python, or other languages)
 - [Prompt loss under SQLite WAL contention][oh-my-pi-13926] and [`/resume` hangs][oh-my-pi-8486]
@@ -34,7 +34,7 @@ This guide covers switching from [Pi] or [Oh-My-Pi] to `oxide-code` (`ox`). Both
 
 ### Official Plugins & Declarative `package_roots`
 
-[Official plugins][Official Plugins] run as standalone executables outside `ox-core`. Bundle configs, skills, profiles, themes, and plugins in read-only `package_roots` directories (model catalog sync[^model-catalog] and Pi / OMP extension bridge[^pi-bridge] planned per [Architectural Principles]).
+[Official plugins][Official Plugins] run as standalone executables outside the core. Bundle configs, skills, profiles, themes, and plugins in read-only `package_roots` directories (model catalog sync[^model-catalog] and Pi / OMP extension bridge[^pi-bridge] planned per [Architectural Principles]).
 
 ## File and Concept Mapping
 
@@ -62,7 +62,7 @@ See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
 
 Pi and OMP extensions run in-process as TypeScript / JavaScript inside Node or Bun via `jiti` / ESM loaders, preventing extensions in other languages and coupling reliability to runtime versions, module resolution, and host internals.
 
-In `ox`, extensions run as standalone executables over [`ox-protocol`][Plugin Protocol]:
+In `ox`, extensions run as standalone executables over the [plugin protocol][Plugin Protocol]:
 
 - **Any language, zero loader friction**: Ship a compiled Rust or Go binary, a Python script, or a Node / Bun CLI.
 
@@ -70,7 +70,7 @@ In `ox`, extensions run as standalone executables over [`ox-protocol`][Plugin Pr
 
 - **Built-in interactive UI protocol**: Build custom statuslines and fullscreen tabbed views without touching host UI internals (see [Plugin UI]).
 
-  - Emit ANSI SGR lines using the host-provided `RenderContext` (viewport size, glyph flags, and theme palette).
+  - Emit ANSI SGR lines using the host-provided render context (viewport size, glyph flags, and theme palette).
 
 - **Safe failure boundaries**: Host-enforced execution limits keep the terminal responsive (see [Building Plugins]).
 

@@ -45,7 +45,7 @@ When a rule fails with an error, timeout, or malformed verdict, `ox-plugin-guard
 
 To point to one or more custom config paths (layered in order):
 
-```toml
+```toml title="config.toml"
 [[plugins]]
 name = "guard"
 command = [
@@ -57,7 +57,7 @@ command = [
 
 For single-file setups, configure guard rules and presets directly under `[guard]` in `config.toml` (explicit `[[plugins]]` entries for `name = "guard"` take precedence when both are present):
 
-```toml
+```toml title="config.toml"
 [guard.file_edits]
 enabled = true
 
@@ -74,7 +74,7 @@ prompt = "Reject destructive shell commands: {{tool_input}}"
 
 Inline `[[plugins]].config.rules` entries follow the same schema as `guard.toml` and are merged after `--config` during startup:
 
-```toml
+```toml title="config.toml"
 [[plugins]]
 name = "guard"
 
@@ -116,7 +116,7 @@ Declare rules in `guard.toml` as `[[rules]]` entries, in `config.toml` as `[[gua
 
 Enable `[file_edits]` in `guard.toml`, `[guard.file_edits]` in `config.toml`, or inline under `[[plugins]].config.file_edits` to evaluate `PermissionRequest` hooks for `edit` and `write` deterministically with zero LLM latency:
 
-```toml
+```toml title="guard.toml"
 [file_edits]
 enabled = true
 ```
@@ -138,10 +138,11 @@ When layering trusted `<workdir>/.ox/guard.toml` onto global `$XDG_CONFIG_HOME/o
 
 Enable `[auto_classifier]` in `guard.toml`, `[guard.auto_classifier]` in `config.toml`, or inline under `[[plugins]].config.auto_classifier` to unlock `Auto` mode with a fast model classifier. When enabled, `ox-plugin-guard` expands it into a `PermissionRequest` rule for mutating tools in `Auto` mode, evaluated after any explicit `[[rules]]`:
 
-```toml
+```toml title="guard.toml"
 [auto_classifier]
 enabled = true
-profile = "fast"            # or model = "<fast-model-id>" (mutually exclusive)
+# Or set model = "<fast-model-id>" (mutually exclusive with profile)
+profile = "fast"
 # Optional overrides (values below are the defaults):
 # reasoning_effort = "low"
 # max_tokens = 1024
@@ -153,7 +154,7 @@ profile = "fast"            # or model = "<fast-model-id>" (mutually exclusive)
 
 Pair `profile = "fast"` with a fast model profile in `config.toml`:
 
-```toml
+```toml title="config.toml"
 [profiles.fast]
 model = "haiku"
 reasoning_effort = "low"
@@ -174,7 +175,7 @@ Any explicit `PermissionRequest` rule covering `auto` mode (`session_modes` empt
 
 ### Prompt Rule Example
 
-```toml
+```toml title="guard.toml"
 [[rules]]
 name = "guard-destructive-bash"
 event = "PreToolUse"
@@ -185,7 +186,8 @@ profile = "fast"
 reasoning_effort = "low"
 max_tokens = 256
 prompt = """
-Inspect the shell command below and reject destructive operations (such as force pushes or recursive deletes outside the project):
+Inspect the shell command below and reject destructive operations
+(such as force pushes or recursive deletes outside the project):
 cwd: {{cwd}}
 tool_input: {{tool_input}}
 """
@@ -193,7 +195,7 @@ tool_input: {{tool_input}}
 
 ### Agent Rule Example
 
-```toml
+```toml title="guard.toml"
 [[rules]]
 name = "verify-completion"
 event = "Stop"
@@ -203,7 +205,8 @@ profile = "verifier"
 allowed_tools = ["read", "bash"]
 max_turns = 5
 prompt = """
-Verify that the assistant's final response accurately reflects the repository state and that relevant tests pass.
+Verify that the assistant's final response accurately reflects the
+repository state and that relevant tests pass.
 Final response:
 {{last_assistant_message}}
 """

@@ -28,13 +28,13 @@ When a workspace is untrusted, `ox` skips these project-local resources and uses
 
 ## Storage Location
 
-`TrustStore::load_default` reads and writes a TOML file at `$XDG_STATE_HOME/ox/trusted.toml`. Callers and tests can override the path with `TrustStore::load(path)`.
+`ox` stores approved workspace roots in `$XDG_STATE_HOME/ox/trusted.toml`.
 
 ## File Format
 
 `trusted.toml` stores a sorted, deduplicated list of canonicalized project root paths under `trusted_roots`:
 
-```toml
+```toml title="trusted.toml"
 trusted_roots = [
     "/Users/alice/GitHub/oxide-code",
     "/Users/alice/work/service-api",
@@ -47,9 +47,9 @@ trusted_roots = [
 
 ## Behavior
 
-- **Canonicalization**: `TrustStore::is_trusted`, `trust`, and `revoke` resolve symlinks and relative segments with `std::fs::canonicalize`. Revoking a directory that has already been deleted falls back to matching the provided path verbatim so stale entries can still be removed.
-- **Atomic writes**: `TrustStore::save` creates missing parent directories, writes the serialized TOML to a sibling temporary file, and atomically renames it into place.
-- **Extension gating**: `TrustStore::gate_project` returns `TrustDecision::Allowed` or `TrustDecision::Untrusted`, and `TrustStore::guard_project` runs a closure only when the project root is trusted.
+- **Canonicalization**: When checking, approving, or revoking a workspace, `ox` resolves symlinks and relative segments to canonical absolute paths. Revoking a directory that has already been deleted falls back to matching the provided path verbatim so stale entries can still be removed.
+- **Atomic writes**: Updates create missing parent directories, write the serialized TOML to a sibling temporary file, and atomically rename it into place.
+- **Extension gating**: Project-local loaders check trust status before reading workspace files and skip them whenever a workspace is untrusted.
 - **CLI override**: Passing `--trust` to `ox chat`, `ox acp`, `ox run`, or `ox doctor` trusts the current workspace for that invocation without modifying `trusted.toml`. See [CLI].
 - **Tool execution permissions**: Workspace trust gates project-local configuration discovery, while per-call tool authorization is handled separately by the stateless unified permission gate (see [Permissions]).
 

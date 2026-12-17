@@ -37,14 +37,14 @@ Alongside `config.toml`, a configuration root may organize definitions into drop
 $XDG_CONFIG_HOME/ox/
 ├── config.toml            # Base settings and optional inline tables
 ├── config.d/*.toml        # Preference drop-ins, merged in filename order
-├── providers/<name>.toml  # One ProviderConfig per file (stem = provider name)
-├── models/<name>.toml     # One ModelConfig per file (stem = model key)
-├── profiles/<name>.toml   # One AgentProfile per file (stem = profile name)
-├── profiles/<name>.md     # Markdown AgentProfile with YAML frontmatter and prompt body
-├── hooks/<name>.toml      # One HookConfig per file, appended in filename order
-├── plugins/<name>.toml    # One PluginConfig per file, appended in filename order
-├── themes/<name>.toml     # Custom theme files, resolvable by bare stem name
-├── tui/<name>.toml        # Custom TUI preset files, resolvable by bare stem name
+├── providers/<name>.toml  # One provider per file (stem = provider name)
+├── models/<name>.toml     # One model per file (stem = model key)
+├── profiles/<name>.toml   # One profile per file (stem = profile name)
+├── profiles/<name>.md     # Markdown profile with YAML frontmatter
+├── hooks/<name>.toml      # One hook per file, appended in filename order
+├── plugins/<name>.toml    # One plugin per file, appended in filename order
+├── themes/<name>.toml     # Custom themes, resolvable by bare stem name
+├── tui/<name>.toml        # Custom TUI presets, resolvable by stem name
 ├── skills/                # User-scoped skill directories (`SKILL.md`)
 ├── prompts/               # User-scoped prompt section overrides
 └── AGENTS.md              # User-scoped instructions
@@ -78,7 +78,7 @@ Package roots follow these rules:
 
 ## Example
 
-```toml
+```toml title="config.toml"
 default_model = "gemini"
 theme = "catppuccin-mocha"
 
@@ -198,7 +198,7 @@ Each table under `[models.<name>]` binds a provider name to a wire-level model i
 
 Inline `extends`, `context_window`, and `pricing` overrides let you configure custom deployments or local models directly in `config.toml` without creating a separate `models.toml`:
 
-```toml
+```toml title="config.toml"
 [models.corp-fast]
 provider = "openai"
 model = "corp/custom-deployment"
@@ -209,7 +209,7 @@ pricing = { input = 1.25, output = 5.0 }
 
 ### `[profiles]`
 
-An optional table mapping user-defined profile names to either a model string shorthand (`fast = "gemini-fast"`) or a full `[profiles.<name>]` `AgentProfile` table. Profiles can also be defined as standalone `profiles/<name>.toml` or Markdown `profiles/<name>.md` files in package roots, the user configuration root, and trusted project `<workdir>/.ox/profiles/` directories.
+An optional table mapping user-defined profile names to either a model string shorthand (`fast = "gemini-fast"`) or a full `[profiles.<name>]` table. Profiles can also be defined as standalone `profiles/<name>.toml` or Markdown `profiles/<name>.md` files in package roots, the user configuration root, and trusted project `<workdir>/.ox/profiles/` directories.
 
 | Field              | Type              | Default | Description                                                                                   |
 | ------------------ | ----------------- | ------- | --------------------------------------------------------------------------------------------- |
@@ -269,9 +269,12 @@ Each `[[plugins]]` entry defines or overrides a stdio JSON-RPC 2.0 plugin proces
 
 ### `[mcp]` and `[guard]`
 
-Top-level `[mcp]` and `[guard]` tables configure the official `ox-plugin-mcp` and `ox-plugin-guard` plugins directly inside `config.toml` (and layer across `package_roots`, `config.toml`, and `config.d/*.toml`). Each non-empty table auto-enables its plugin, accepts an optional boolean `enabled` key to opt in or out, and lets any explicit `[[plugins]]` entry for the same name override it:
+Top-level `[mcp]` and `[guard]` tables configure the official MCP and guard plugins directly inside `config.toml`, layering across package roots, `config.toml`, and `config.d/*.toml`.
 
-```toml
+- Any non-empty table auto-enables its plugin, and setting `enabled = false` opts out.
+- An explicit `[[plugins]]` entry with the same plugin name overrides the top-level table.
+
+```toml title="config.toml"
 [mcp]
 timeout_ms = 60000
 startup_timeout_ms = 15000

@@ -53,7 +53,7 @@ Each OpenCode and OMO concept projects onto `ox`'s orthogonal primitives or out-
 | Custom agents and Plan mode | `/mode plan` (`Shift+Tab`, [Permissions]) and `[profiles.<name>]` or `profiles/<name>.md` ([Subagents]) | Toggle read-only Plan mode per session, or set `read_only = true` on a profile to restrict tools to those declaring `read_only: true` |
 | Hooks                       | `[[hooks]]` ([Command Hooks]) + [`ox-plugin-guard`][Guard Plugin]                                       | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                                                              |
 | MCP servers                 | `.ox/mcp.toml` / `.ox/mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                                       | Deferred tool schemas enabled by default (`defer_tools = true`)                                                                       |
-| Bun / Effect-TS plugins     | `[[plugins]]` over `ox-protocol` v1 ([Plugin Protocol], [Plugin UI])                                    | Out-of-process stdio NDJSON-RPC 2.0 in any language                                                                                   |
+| Bun / Effect-TS plugins     | `[[plugins]]` over the v1 plugin protocol ([Plugin Protocol], [Plugin UI])                              | Out-of-process stdio NDJSON-RPC 2.0 in any language                                                                                   |
 | `/undo` and sessions        | `/rewind`, `/fork`, `/side`, and `/btw` ([Commands], [Sessions])                                        | Non-destructive SQLite history (file snapshots[^snapshots]) and side-chat workflows                                                   |
 
 ## Migrate with an Agent Skill
@@ -66,7 +66,7 @@ See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
 
 OpenCode plugins run in-process on Bun and Effect-TS. Community reports document [breaking API shifts across major versions][opencode-48365], [hot-reload memory leaks][opencode-66944], [disconnected hook events][opencode-7006], and [proxy failures during runtime `npm` installs][opencode-21098].
 
-In `ox`, plugins are standalone executables speaking [`ox-protocol`][Plugin Protocol] over stdio:
+In `ox`, plugins are standalone executables speaking the [plugin protocol][Plugin Protocol] over stdio:
 
 - **Decoupled runtime and packaging**: Ship a prebuilt binary, Nix package, or script in any language.
 

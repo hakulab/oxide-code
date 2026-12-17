@@ -20,7 +20,9 @@ brew install hakulab/tap/oxide-code
 ### Prebuilt Release Binaries
 
 ```bash
-curl -fsSL https://github.com/hakulab/oxide-code/releases/latest/download/oxide-code-<target>.tar.gz | tar -xz
+curl -fsSL \
+  https://github.com/hakulab/oxide-code/releases/latest/download/oxide-code-<target>.tar.gz \
+  | tar -xz
 ```
 
 Replace `<target>` with `aarch64-apple-darwin` (macOS Apple Silicon) or `x86_64-unknown-linux-gnu` (Linux x86_64). Each archive on [GitHub Releases] bundles `ox` and the official `ox-plugin-*` binaries, with `.sha256` checksums and build attestations.
@@ -51,7 +53,7 @@ Create `$XDG_CONFIG_HOME/ox/config.toml` (default: `~/.config/ox/config.toml`) w
 
 ### Google Gemini
 
-```toml
+```toml title="config.toml"
 default_model = "gemini"
 
 [providers.google]
@@ -65,7 +67,7 @@ model = "gemini-4-hydrogen"
 
 ### Anthropic
 
-```toml
+```toml title="config.toml"
 default_model = "claude"
 
 [providers.anthropic]
@@ -79,7 +81,7 @@ model = "claude-sonnet-5-5"
 
 ### OpenAI
 
-```toml
+```toml title="config.toml"
 default_model = "gpt"
 
 [providers.openai]

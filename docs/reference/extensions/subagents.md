@@ -1,68 +1,60 @@
 ---
 title: Subagents
-description: Delegating self-contained tasks via Agent, SpawnSpec, cross-provider model resolution, and unified AgentProfile definitions.
+description: Delegating self-contained tasks with invoke_subagent, cross-provider model resolution, and unified agent profiles.
 sidebar:
   order: 3
 ---
 
-`ox-core` delegates self-contained tasks through the unified `Agent` and `SpawnSpec` abstraction in `ox_core::subagent`. A spawned subagent is a regular `Agent` instance with its own `ToolContext`, optional model or profile target, tool allowlist, pinned skills, and depth limit.
+`ox` delegates self-contained tasks to child agents through the `invoke_subagent` tool and unified `[profiles]` definitions. Each spawned subagent runs with its own working context, optional model or profile target, tool allowlist, pinned skills, and nesting depth limit.
 
-## `SpawnSpec`
+## Spawn Options
 
-`SpawnSpec` configures how `AgentSpawner::spawn` runs a child `Agent`:
+Each subagent run is configured from the calling session's defaults, an optional profile, and per-call `invoke_subagent` overrides:
 
-| Field              | Type                      | Default                       | Description                                                                            |
-| ------------------ | ------------------------- | ----------------------------- | -------------------------------------------------------------------------------------- |
-| `prompt`           | `String`                  | Required                      | Initial user prompt sent to the spawned agent                                          |
-| `context`          | `SpawnContext`            | `SpawnContext::Fresh`         | `Fresh` for a clean history, or `Fork(Vec<Message>)` to continue                       |
-| `lifecycle`        | `SpawnLifecycle`          | `SpawnLifecycle::OneShot`     | `OneShot` drops history on return, `Persistent` returns `messages`                     |
-| `persistence`      | `SpawnPersistence`        | `SpawnPersistence::Ephemeral` | Session persistence policy (`Ephemeral`, `PersistNew`, or `AttachSession`)             |
-| `cwd`              | `PathBuf`                 | Required                      | Working directory for the child `ToolContext`                                          |
-| `profile`          | `Option<String>`          | `None`                        | Named `AgentProfile` from configuration or `profiles/`                                 |
-| `model`            | `Option<String>`          | Spawner default               | Model key in `[models]` or raw wire model identifier                                   |
-| `reasoning_effort` | `Option<ReasoningEffort>` | Model or spawner default      | Optional reasoning effort override, clamped to the target model's catalog              |
-| `system_prompt`    | `Option<String>`          | `None`                        | Optional system instruction override                                                   |
-| `pinned_skills`    | `Vec<String>`             | `[]`                          | Skill names pinned at session start from the spawner's skill registry                  |
-| `allowed_tools`    | `Option<Vec<String>>`     | All registered tools          | Optional allowlist of tool names exposed to the child agent                            |
-| `read_only`        | `bool`                    | `false`                       | Keep only tools declaring `read_only: true` before applying allowlists                 |
-| `fire_hooks`       | `bool`                    | `true`                        | Whether lifecycle and subagent hooks fire for this run                                 |
-| `max_turns`        | `Option<usize>`           | Spawner default (unlimited)   | Maximum model turns before the child loop stops                                        |
-| `max_stop_blocks`  | `Option<usize>`           | Spawner default (`3`)         | Maximum `Stop` hook blocks before completion proceeds                                  |
-| `max_depth`        | `Option<usize>`           | Spawner default (`3`)         | Maximum nesting depth for recursive delegation                                         |
-| `trusted`          | `Option<bool>`            | Inherited from spawner        | Optional workspace trust state propagated to the child `ToolContext`                   |
-| `session_id`       | `Option<String>`          | Inherited from spawner        | Optional session identifier forwarded when no persisted session is created or attached |
-| `agent_id`         | `Option<String>`          | Generated `subagent-<N>`      | Optional calling agent identifier assigned to the child `ToolContext`                  |
+- **Context and lifecycle**: Foreground and one-shot background runs start with a fresh history and return their final output when done. Persistent background teammates stay alive to receive follow-up mailbox messages.
+- **Session persistence**: Foreground subagents run ephemerally, while background subagents and persistent teammates persist a linked child session when session storage is active.
+- **Working directory and trust**: Child agents inherit the parent's working directory and workspace trust state.
+- **Model, prompt, and skills**: Subagents can target a named profile, a `[models.<name>]` key, or a raw wire model identifier, with optional `reasoning_effort`, `system_prompt`, and pinned `skills`.
+- **Tool and safety bounds**: Subagents respect `read_only`, `allowed_tools`, `max_turns` (default: unlimited), `max_stop_blocks` (default: `3`), and `max_depth` (default: `3`).
 
 ## Cross-Provider Model and Profile Resolution
 
-`AgentSpawner` accepts a `ModelResolver` (implemented by `ConfigModelResolver`) so subagents can target models on a different provider wire than the parent session. Resolution follows these rules:
+Subagents can target models on a different provider wire than the parent session. Resolution follows these rules:
 
 ```mermaid
+---
+config:
+  flowchart:
+    nodeSpacing: 18
+    rankSpacing: 18
+    padding: 6
+    wrappingWidth: 200
+---
 flowchart TD
-  Start(["SpawnSpec"]) -->|neither| Inherit("Inherit parent wire,<br/>model & effort")
+  Start(["Subagent request"]) -->|neither| Inherit("Inherit parent wire, model & effort")
   Start -->|"profile only"| LookupProfile["Resolve profile"]
   Start -->|"model set"| CheckModels["Look up in [models]"]
-  LookupProfile -->|Missing| ErrProfile(["SpawnError::UnknownProfile"])
+  LookupProfile -->|Missing| ErrProfile(["Error: unknown profile"])
   LookupProfile -->|Sets model| CheckModels
-  LookupProfile -->|No model| InheritProfile["Parent model +<br/>profile defaults"]
-  CheckModels -->|"Found (ok)"| CrossWire["Get or cache<br/>provider client"]
-  CheckModels -->|"Found (missing provider)"| ErrProvider(["SpawnError::UnknownProvider"])
-  CheckModels -->|Not found| RawModel["Raw wire ID on<br/>parent wire"]
-  CrossWire --> Clamp("Apply catalog limits &<br/>clamp reasoning_effort")
+  LookupProfile -->|No model| InheritProfile["Parent model + profile defaults"]
+  CheckModels -->|"Found (ok)"| CrossWire["Get or cache provider client"]
+  CheckModels -->|"Found (missing provider)"| ErrProvider(["Error: unknown provider"])
+  CheckModels -->|Not found| RawModel["Raw wire ID on parent wire"]
+  CrossWire --> Clamp("Apply catalog limits & clamp reasoning_effort")
   RawModel --> Clamp
   InheritProfile --> Clamp
 ```
 
-1. When `model` is set, it takes precedence over `profile`. The resolver checks `[models.<name>]` and otherwise treats the value as a raw wire model identifier on the parent wire.
+1. When `model` is set, it takes precedence over `profile`. `ox` checks `[models.<name>]` and otherwise treats the value as a raw wire model identifier on the parent wire.
 
-2. When only `profile` is set, the resolver performs a strict lookup in the unified `profiles` map and returns `SpawnError::UnknownProfile` if the profile is missing:
+2. When only `profile` is set, `ox` performs a strict lookup in the unified `profiles` map and returns an unknown-profile error if the profile is missing:
 
    - If the profile sets `model`, that value resolves against `[models.<name>]` or as a raw wire model identifier on the parent wire.
    - If the profile omits `model`, the subagent inherits the parent's wire and model while still applying the profile's `reasoning_effort`, prompt, skills, and tool constraints.
 
 3. When neither `profile` nor `model` is set, the subagent inherits the parent's wire, model, `max_output_tokens`, `context_window`, and `reasoning_effort`.
 
-4. When a configured `[models.<name>]` entry references a provider other than the parent's active provider, `ConfigModelResolver` constructs the provider wire client on demand and caches it by provider name for subsequent spawns. Missing provider keys return `SpawnError::UnknownProvider`.
+4. When a configured `[models.<name>]` entry references a provider other than the parent's active provider, `ox` constructs the provider client on demand and caches it by provider name for subsequent spawns. Missing provider keys return an unknown-provider error.
 
 5. `max_output_tokens`, `context_window`, and clamped `reasoning_effort` are computed from the target model's configuration and the merged [Models] catalog.
 
@@ -85,7 +77,7 @@ skills: ['rust']
 Inspect files carefully and summarize findings with exact file paths.
 ```
 
-Markdown frontmatter accepts the same `AgentProfile` fields documented in [Configuration][profiles-config], plus an optional `name` key (defaulting to the filename stem when omitted). Unknown frontmatter keys (including nested YAML mappings or sequences from other tools) are ignored, while invalid values on known keys fail parsing. The trimmed Markdown body populates `system_prompt`.
+Markdown frontmatter accepts the same profile fields documented in [Configuration][profiles-config], plus an optional `name` key (defaulting to the filename stem when omitted). Unknown frontmatter keys (including nested YAML mappings or sequences from other tools) are ignored, while invalid values on known keys fail parsing. The trimmed Markdown body populates `system_prompt`.
 
 ### Profile Discovery and Trust Gating
 
@@ -99,23 +91,23 @@ Project-local profiles under `<workdir>/.ox/profiles/` are gated behind [Workspa
 
 ## Depth Enforcement and Tool Filtering
 
-`AgentSpawner` tracks `current_depth` (starting at `0`) and rejects any spawn where `current_depth >= max_depth` with `SpawnError::MaxDepthExceeded` before resolving models or initializing wires.
+`ox` tracks the current nesting depth (starting at `0`) and rejects any spawn that reaches `max_depth` (default `3`) before resolving models or initializing provider connections.
 
 Tool filtering enforces these invariants across parent and child agents:
 
-- **Read-only filtering**: When `read_only` is `true`, `filter_tool_registry` fails closed and keeps only tools whose `ToolSpec` sets `read_only: true` before applying `allowed_tools`. Tools that omit `read_only` or set it to `false` are excluded, and `ox-plugin-mcp` populates this flag from each MCP tool's `annotations.readOnlyHint`.
-- **No privilege widening**: Top-level `--profile` applies `read_only` and `tools` filtering before constructing `AgentSpawner` (applying the same `read_only` and `tools` checks to root-level built-in tools), so subagents can never widen tool access beyond the parent session.
-- **Recursive propagation**: When `invoke_subagent` is included in a child registry, `AgentSpawner` automatically re-registers it with `current_depth + 1` and the same model resolver, profiles, and skill registry.
+- **Read-only filtering**: When `read_only` is `true`, `ox` fails closed and keeps only tools that explicitly declare `read_only: true` before applying `allowed_tools`. Tools that omit `read_only` or set it to `false` are excluded, and `ox-plugin-mcp` populates this flag from each MCP tool's `annotations.readOnlyHint`.
+- **No privilege widening**: Top-level `--profile` applies `read_only` and `tools` filtering to root-level built-in tools before spawning any children, so subagents can never widen tool access beyond the parent session.
+- **Recursive propagation**: When `invoke_subagent` is included in a child's toolset, `ox` re-registers it at `current_depth + 1` with the same model resolver, profiles, and skill registry.
 
 ## `invoke_subagent` Tool
 
-`InvokeSubagentTool` implements `Tool` under the name `invoke_subagent` so any `Agent` can delegate tasks through the same `AgentSpawner` pipeline. When profiles with a `description` are configured, `invoke_subagent` appends an `Available profiles:` summary to its tool description.
+The built-in `invoke_subagent` tool lets any agent delegate tasks through the same model, profile, and tool-filtering pipeline. When profiles with a `description` are configured, `invoke_subagent` appends an `Available profiles:` summary to its tool description.
 
 | Argument             | Type              | Default                        | Description                                                                                                   |
 | -------------------- | ----------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------- |
 | `prompt`             | `string`          | Required                       | Non-empty task instructions for the subagent                                                                  |
 | `description`        | `string`          | None                           | Short human-readable task description for status surfaces                                                     |
-| `profile`            | `string`          | None                           | Named `AgentProfile` providing default model, prompt, skills, and tool constraints                            |
+| `profile`            | `string`          | None                           | Named profile providing default model, prompt, skills, and tool constraints                                   |
 | `model`              | `string`          | None                           | Model key or raw wire model override (takes precedence over `profile`)                                        |
 | `reasoning_effort`   | `string`          | None                           | Reasoning effort override (same values as [Configuration])                                                    |
 | `system_prompt`      | `string`          | None                           | System prompt override replacing the profile body when both are set                                           |
@@ -136,14 +128,14 @@ Return values and error handling:
 
 - **Foreground success**: Returns the child's final assistant text.
 - **Background success**: Returns immediately with the assigned agent name.
-- **Errors**: Schema or argument validation failures return `ToolError::InvalidArgs`. Unknown profiles, missing providers, wire errors, runtime failures, and depth-limit errors return recoverable tool error output so the parent model can adjust.
+- **Errors**: Schema or argument validation failures fail as invalid tool arguments. Unknown profiles, missing providers, wire errors, runtime failures, and depth-limit errors return recoverable tool error output so the parent model can adjust.
 
 ## Background Execution and Live Preview
 
 ### Runtime Behavior
 
-- **Shared coordination**: Background subagents (`background: true`) and persistent teammates (`persistent: true`) run on the shared `TeamHandle` and `AgentMailbox`.
-- **Linked session persistence**: When a `SessionStore` is attached, background agents persist a child session linked to the parent so their full history stays inspectable in `/resume`.
+- **Shared coordination**: Background subagents (`background: true`) and persistent teammates (`persistent: true`) coordinate over the session's shared agent mailbox.
+- **Linked session persistence**: When session persistence is enabled, background agents persist a child session linked to the parent so their full history stays inspectable in `/resume`.
 - **Completion notifications and draining**: One-shot background subagents deliver completion status back to the caller through the mailbox by default (`notify_on_complete: false` suppresses delivery), and `ox run` drains active one-shot background subagents before exiting.
 
 ### Interactive TUI

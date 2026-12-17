@@ -1,11 +1,11 @@
 ---
 title: System Prompt Sections
-description: Ordered named prompt sections assembled via SystemPromptBuilder and Markdown overrides.
+description: Ordered named prompt sections, AGENTS.md layering, and Markdown prompt overrides.
 sidebar:
   order: 4
 ---
 
-`ox-core` assembles system prompts from an ordered list of named sections (`PromptSection`) via `SystemPromptBuilder`. Callers can override individual sections programmatically or from a directory of Markdown files without replacing the entire prompt.
+`ox` assembles system prompts from an ordered list of named sections. You can customize individual sections through `AGENTS.md` layering, plugin prompt sections, or Markdown override files under `.ox/prompts/` without replacing the entire prompt.
 
 ## Named Sections
 
@@ -15,9 +15,9 @@ sidebar:
 | --------------- | -------------------------------------------------------------------- |
 | `instructions`  | Layered `AGENTS.md` files and explicit CLI `--system` text           |
 | `skills`        | Always-active skill bodies and on-demand skill index                 |
-| Plugin sections | Static `PluginManifest.prompt_sections` or dynamic `prompt/sections` |
+| Plugin sections | Static `prompt_sections` from a plugin manifest or `prompt/sections` |
 
-`SystemPromptBuilder::with_section` appends a new section or replaces an existing section in place, preserving render order. `render()` trims outer whitespace from each section, skips blank sections, and joins the rest with a blank line (`\n\n`).
+Updating a section by name replaces it in place while preserving section order, and new section names append at the end. When rendering the final system prompt, `ox` trims outer whitespace from each section, skips blank sections, and joins the rest with a blank line (`\n\n`).
 
 ## `AGENTS.md` Instruction Loading
 
@@ -32,20 +32,18 @@ Missing and whitespace-only files are skipped. Files resolving to the same canon
 
 ## Programmatic Overrides
 
-Use `SystemPromptBuilder::apply_override(name, SectionOverride)` to modify a registered section:
+Each registered section supports four override operations:
 
-| Variant           | Effect                                                          |
-| ----------------- | --------------------------------------------------------------- |
-| `Replace(String)` | Replaces the section body with new content                      |
-| `Append(String)`  | Appends content after the existing body (separated by `\n\n`)   |
-| `Prepend(String)` | Prepends content before the existing body (separated by `\n\n`) |
-| `Remove`          | Removes the section from the rendered prompt                    |
-
-`apply_override` returns `true` when a matching section exists and `false` otherwise.
+| Operation | Effect                                                          |
+| --------- | --------------------------------------------------------------- |
+| Replace   | Replaces the section body with new content                      |
+| Append    | Appends content after the existing body (separated by `\n\n`)   |
+| Prepend   | Prepends content before the existing body (separated by `\n\n`) |
+| Remove    | Removes the section from the rendered prompt                    |
 
 ## Declarative Directory Overrides
 
-Use `SystemPromptBuilder::apply_overrides_from_dir(dir, vars)` to load `<section-name>.md` files from a directory:
+Place `<section-name>.md` files in a `prompts/` directory to replace, add, or remove individual sections:
 
 ```text
 .ox/prompts/
@@ -61,15 +59,15 @@ Prompt override directories apply from lowest to highest precedence, deduplicate
 
 Directory loading follows these rules:
 
-- Missing directories are ignored and return `Ok(0)`.
-- Only regular `.md` files in `dir` are read, sorted by file name.
+- Missing directories are ignored without error.
+- Only regular `.md` files in the directory are read, sorted by file name.
 - An empty or whitespace-only `.md` file removes the matching registered section, and a non-empty file replaces it.
 - Non-empty files whose stem does not match a registered section register a new section in file-name order with `{{default}}` bound to `""`, while empty or whitespace-only unknown files are skipped.
 - Unreadable directories or non-UTF-8 override files log a warning and continue to sibling directories.
 
 ## Template Placeholders
 
-Declarative prompt overrides and custom compaction prompts are rendered through `render_template` before replacing a section or system prompt.
+Declarative prompt overrides and custom compaction prompts expand `{{...}}` placeholders before replacing a section or system prompt.
 
 - **Syntax**: Placeholders use `{{name}}` with lowercase ASCII letters, digits, or underscores (`[a-z0-9_]+`) and optional ASCII spaces inside the braces.
 - **Escaping**: Prefix a valid placeholder with a backslash (`\{{name}}`) to emit literal `{{name}}` without the backslash.

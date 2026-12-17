@@ -12,9 +12,9 @@ This page documents the host-to-plugin capability requests dispatched after `ini
 | [`tool/call`](#toolcall)                   | Invoke a declared tool with JSON arguments and optional workspace context |
 | [`command/list`](#commandlist)             | Dynamically refresh the plugin's slash commands                           |
 | [`command/invoke`](#commandinvoke)         | Execute a slash command with runtime `context` and optional `view`        |
-| [`hook/invoke`](#hookinvoke)               | Run a subscribed lifecycle hook with `HookInput`                          |
+| [`hook/invoke`](#hookinvoke)               | Run a subscribed lifecycle hook with the event hook payload               |
 | [`prompt/sections`](#promptsections)       | Return dynamic system prompt sections for `cwd`                           |
-| [`attachment/convert`](#attachmentconvert) | Convert an unsupported attachment into wire-neutral `ContentBlock` items  |
+| [`attachment/convert`](#attachmentconvert) | Convert an unsupported attachment into wire-neutral content blocks        |
 | [`compaction/compact`](#compactioncompact) | Summarize older messages during automatic or manual compaction            |
 | [`task/cancel`](#taskcancel)               | Request cancellation of an active plugin-managed background task          |
 | [`service/restart`](#servicerestart)       | Restart a single managed sub-service without reloading the owning plugin  |
@@ -76,7 +76,7 @@ Response:
 }
 ```
 
-`display` carries structured presentation metadata for UI hosts without altering the model-facing `content` string. See [Plugin UI][plugin-ui-tooldisplay] for the `ToolDisplay` block schema and clamping rules.
+`display` carries structured presentation metadata for UI hosts without altering the model-facing `content` string. See [Plugin UI][plugin-ui-tooldisplay] for the `display` block schema and clamping rules.
 
 ## `command/list`
 
@@ -135,7 +135,8 @@ Request:
     "name": "stats",
     "args": "week",
     "context": {
-      // Optional (omitted when unset). Interactive hosts also pass `render`.
+      // Optional (omitted when unset).
+      // Interactive hosts also pass `render`.
       "cwd": "/workspace",
       "session_id": "session-1",
       "provider": "anthropic",
@@ -195,7 +196,7 @@ The result may also include an optional `view` object with an ANSI-rendered payl
 
 ## `hook/invoke`
 
-Invokes a lifecycle hook subscribed in `PluginManifest.hooks`. Parameters match the `HookInput` JSON payload delivered to command hooks (see [Hooks]).
+Invokes a lifecycle hook subscribed in the manifest's `hooks` array. Parameters match the JSON hook payload delivered on stdin to command hooks (see [Hooks]).
 
 Request:
 
@@ -278,7 +279,7 @@ Response:
 
 ## `attachment/convert`
 
-Converts a multimodal attachment into one or more wire-neutral `ContentBlock` items for models that do not accept the original media type or size natively. Plugins advertise supported MIME types or wildcard patterns in `PluginManifest.attachment_converters`.
+Converts a multimodal attachment into one or more wire-neutral content block objects for models that do not accept the original media type or size natively. Plugins advertise supported MIME types or wildcard patterns in the manifest's `attachment_converters` array.
 
 Request:
 
@@ -291,7 +292,8 @@ Request:
     "media_type": "application/pdf",
     // Optional (omitted when unset)
     "filename": "report.pdf",
-    "data_base64": "<base64>", // mutually exclusive with `path` for local files
+    // Mutually exclusive with `path` for local files
+    "data_base64": "<base64>",
     "target_modalities": ["text", "image"] // omitted when empty
   }
 }
@@ -318,7 +320,7 @@ Response:
 
 ## `compaction/compact`
 
-Summarizes older conversation messages during automatic or manual (`/compact`) compaction. Plugins opt in by setting `"compaction": true` in `PluginManifest`. See [Compaction] for trigger rules and host behavior when no compaction plugin is active.
+Summarizes older conversation messages during automatic or manual (`/compact`) compaction. Plugins opt in by setting `"compaction": true` in their plugin manifest. See [Compaction] for trigger rules and host behavior when no compaction plugin is active.
 
 Request:
 
@@ -372,7 +374,7 @@ Plugins receive unwrapped prior summary prose in `previous_summary` (the leading
 
 ## `task/cancel`
 
-Requests cancellation of an active background task started by the plugin. Plugins advertise support by setting `"background_tasks": true` in `PluginManifest.capabilities`.
+Requests cancellation of an active background task started by the plugin. Plugins advertise support by setting `"background_tasks": true` in their manifest `capabilities`.
 
 Request:
 
@@ -401,7 +403,7 @@ Response:
 
 ## `service/restart`
 
-Requests restarting a single managed sub-service (for example one upstream MCP server) without restarting the plugin process or healthy sibling services. Plugins advertise support by setting `"service_restart": true` in `PluginManifest.capabilities`. When unsupported or returning `-32601`, the host falls back to reloading the owning plugin.
+Requests restarting a single managed sub-service (for example one upstream MCP server) without restarting the plugin process or healthy sibling services. Plugins advertise support by setting `"service_restart": true` in their manifest `capabilities`. When unsupported or returning `-32601`, the host falls back to reloading the owning plugin.
 
 Request:
 
@@ -428,8 +430,8 @@ Response:
       "state": "ready", // "ready", "degraded", or "failed"
       "summary": "4 tools"
     },
-    // Optional refreshed manifest when restarting the service changed tools,
-    // commands, prompt sections, or the full services list
+    // Optional refreshed manifest when restarting the service changes
+    // tools, commands, prompt sections, or the full services list
     "manifest": {
       "name": "ox-plugin-mcp",
       "version": "0.1.0",
