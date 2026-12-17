@@ -1,5 +1,6 @@
 //! End-to-end duplex-stream tests for the `ox-acp` JSON-RPC 2.0 stdio server.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -8,20 +9,28 @@ use std::task::{Context, Poll};
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use futures_util::stream;
+use indoc::indoc;
 use insta::assert_json_snapshot;
 use ox_acp::{AcpServerConfig, AcpSession, AcpSessionRequest, serve_stdio};
 use ox_core::agent::{Agent, AgentConfig};
-use ox_core::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire};
-use ox_core::config::{AttachmentsConfig, CompactionConfig};
+use ox_core::catalog::ModelCatalog;
+use ox_core::client::{
+    ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
+};
+use ox_core::config::{
+    AttachmentsConfig, CompactionConfig, ModelConfig, ProviderConfig, ProviderWire,
+};
 use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
+use ox_core::permissions::SessionMode;
 use ox_core::plugin::{PluginManager, PluginManifest};
 use ox_core::session::SessionStore;
+use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 use ox_core::test_support::{
-    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, error_turn,
-    events_turn, text_turn, tool_call_turn,
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT,
+    error_turn, events_turn, text_turn, tool_call_turn,
 };
-use ox_core::tools::{ToolContext, ToolRegistry};
+use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, ToolContext, ToolRegistry};
 use ox_jsonrpc::{INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1484,7 +1493,8 @@ async fn persistent_server_persists_turns_replays_on_session_load_and_continues(
         let frame = harness2.read().await?;
         if frame.get("id").is_some() {
             assert_eq!(frame["id"], 2);
-            assert_eq!(frame["result"], json!({}));
+            assert_eq!(frame["result"]["modes"]["currentModeId"], "manual");
+            assert!(frame["result"]["configOptions"].is_array());
             break;
         }
         replayed.push(redact_session_id(frame, &session_id));
@@ -1625,7 +1635,8 @@ async fn session_load_interoperates_with_preexisting_session_store_session() -> 
     assert_eq!(u2["params"]["update"]["content"]["text"], "tui reply");
     let resp = harness.read().await?;
     assert_eq!(resp["id"], 1);
-    assert_eq!(resp["result"], json!({}));
+    assert_eq!(resp["result"]["modes"]["currentModeId"], "manual");
+    assert!(resp["result"]["configOptions"].is_array());
 
     assert_eq!(
         *seen_dirs.lock().expect("lock dirs"),
@@ -1881,6 +1892,527 @@ async fn prompt_error_before_assistant_output_does_not_leave_dangling_user_messa
     harness.finish().await
 }
 
+#[tokio::test]
+async fn session_new_and_load_advertise_modes_and_config_options_with_and_without_classifier()
+-> Result<()> {
+    let dir = TempDir::new()?;
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+
+    let wire_plain = Arc::new(ScriptedWire::from_turns([]));
+    let wire_plain_dyn: Arc<dyn Wire> = wire_plain.clone();
+    let cwd = dir.path().to_path_buf();
+    let plain_cfg = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
+        .with_session_store(Arc::clone(&store));
+    let mut plain_harness = TestHarness::spawn_with_config(plain_cfg, move |req| {
+        let resolver = make_test_model_resolver(Arc::clone(&wire_plain_dyn));
+        let agent = make_agent(
+            Arc::clone(&wire_plain_dyn),
+            req.cwd.unwrap_or_else(|| cwd.clone()),
+        );
+        Ok(AcpSession::new(agent)
+            .with_model_resolver(resolver)
+            .with_active_model_key("primary"))
+    });
+
+    plain_harness
+        .send_rpc(1, "session/new", Some(json!({})))
+        .await?;
+    let created = plain_harness.read().await?;
+    assert_eq!(created["id"], 1);
+    let session_id = created["result"]["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+    assert_eq!(created["result"]["modes"]["currentModeId"], "manual");
+    let plain_mode_ids: Vec<&str> = created["result"]["modes"]["availableModes"]
+        .as_array()
+        .expect("availableModes")
+        .iter()
+        .map(|mode| mode["id"].as_str().expect("mode id"))
+        .collect();
+    assert_eq!(plain_mode_ids, vec!["manual", "plan", "yolo"]);
+
+    let config_options = created["result"]["configOptions"]
+        .as_array()
+        .expect("configOptions");
+    assert_eq!(config_options.len(), 3);
+    assert_eq!(config_options[0]["id"], "mode");
+    assert_eq!(config_options[0]["category"], "mode");
+    assert_eq!(config_options[0]["currentValue"], "manual");
+    assert_eq!(config_options[1]["id"], "model");
+    assert_eq!(config_options[1]["category"], "model");
+    assert_eq!(config_options[1]["currentValue"], "primary");
+    assert_eq!(config_options[2]["id"], "thought_level");
+    assert_eq!(config_options[2]["category"], "thought_level");
+    assert_eq!(config_options[2]["currentValue"], "default");
+    plain_harness.finish().await?;
+
+    let wire_classifier = Arc::new(ScriptedWire::from_turns([]));
+    let wire_classifier_dyn: Arc<dyn Wire> = wire_classifier.clone();
+    let cwd2 = dir.path().to_path_buf();
+    let classifier_cfg = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
+        .with_session_store(Arc::clone(&store));
+    let mut classifier_harness = TestHarness::spawn_with_config(classifier_cfg, move |req| {
+        let hooks = HookRunner::new(vec![HookConfig {
+            event: HookEvent::PermissionRequest,
+            matchers: Vec::new(),
+            command: vec!["true".to_owned()],
+            timeout_ms: Some(1_000),
+            on_error: HookErrorPolicy::default(),
+        }]);
+        let resolver = make_test_model_resolver(Arc::clone(&wire_classifier_dyn));
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| cwd2.clone()))
+            .wire(Arc::clone(&wire_classifier_dyn))
+            .session_mode(SessionMode::Auto)
+            .build()
+            .with_hooks(hooks);
+        Ok(AcpSession::new(agent)
+            .with_model_resolver(resolver)
+            .with_active_model_key("primary"))
+    });
+
+    classifier_harness
+        .send_rpc(2, "session/load", Some(json!({ "sessionId": session_id })))
+        .await?;
+    let loaded = classifier_harness.read().await?;
+    assert_eq!(loaded["id"], 2);
+    assert_eq!(loaded["result"]["modes"]["currentModeId"], "auto");
+    let classifier_mode_ids: Vec<&str> = loaded["result"]["modes"]["availableModes"]
+        .as_array()
+        .expect("availableModes")
+        .iter()
+        .map(|mode| mode["id"].as_str().expect("mode id"))
+        .collect();
+    assert_eq!(classifier_mode_ids, vec!["auto", "plan", "manual", "yolo"]);
+    assert_eq!(loaded["result"]["configOptions"][0]["currentValue"], "auto");
+
+    classifier_harness.finish().await
+}
+
+#[tokio::test]
+async fn session_set_mode_switches_mode_emits_updates_and_rejects_auto_without_classifier()
+-> Result<()> {
+    let dir = TempDir::new()?;
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call-1", "write_stub", json!({})),
+        text_turn("done"),
+    ]));
+    let wire_dyn: Arc<dyn Wire> = wire.clone();
+    let cwd = dir.path().to_path_buf();
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(StubWriteTool));
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| cwd.clone()))
+            .wire(Arc::clone(&wire_dyn))
+            .tools(tools)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        Ok(AcpSession::new(agent))
+    });
+
+    let session_id = harness.new_session(1).await?;
+
+    harness
+        .send_rpc(
+            2,
+            "session/set_mode",
+            Some(json!({ "sessionId": session_id, "modeId": "auto" })),
+        )
+        .await?;
+    let auto_err = harness.read().await?;
+    assert_eq!(auto_err["id"], 2);
+    assert_eq!(auto_err["error"]["code"], INVALID_PARAMS);
+
+    harness
+        .send_rpc(
+            3,
+            "session/set_mode",
+            Some(json!({ "sessionId": session_id, "modeId": "yolo" })),
+        )
+        .await?;
+    let mode_update = harness.read().await?;
+    assert_eq!(
+        mode_update["params"]["update"],
+        json!({
+            "sessionUpdate": "current_mode_update",
+            "currentModeId": "yolo",
+        })
+    );
+    let config_update = harness.read().await?;
+    assert_eq!(
+        config_update["params"]["update"]["sessionUpdate"],
+        "config_option_update"
+    );
+    assert_eq!(
+        config_update["params"]["update"]["configOptions"][0]["currentValue"],
+        "yolo"
+    );
+    let resp = harness.read().await?;
+    assert_eq!(resp["id"], 3);
+    assert_eq!(resp["result"], json!({}));
+
+    // In YOLO mode, write_stub executes without a session/request_permission roundtrip.
+    harness.send_prompt(4, &session_id, json!("write")).await?;
+    let tool_start = harness.read().await?;
+    assert_eq!(tool_start["params"]["update"]["sessionUpdate"], "tool_call");
+    let tool_done = harness.read().await?;
+    assert_eq!(
+        tool_done["params"]["update"]["sessionUpdate"],
+        "tool_call_update"
+    );
+    assert_eq!(tool_done["params"]["update"]["status"], "completed");
+    let msg = harness.read().await?;
+    assert_eq!(
+        msg["params"]["update"]["sessionUpdate"],
+        "agent_message_chunk"
+    );
+    let done = harness.read().await?;
+    assert_eq!(done["id"], 4);
+    assert_eq!(done["result"]["stopReason"], "end_turn");
+
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn session_set_config_option_updates_mode_model_and_thought_level_with_validation()
+-> Result<()> {
+    let dir = TempDir::new()?;
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("first"),
+        text_turn("second"),
+    ]));
+    let wire_dyn: Arc<dyn Wire> = wire.clone();
+    let cwd = dir.path().to_path_buf();
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let resolver = make_test_model_resolver(Arc::clone(&wire_dyn));
+        let agent = make_agent(
+            Arc::clone(&wire_dyn),
+            req.cwd.unwrap_or_else(|| cwd.clone()),
+        );
+        Ok(AcpSession::new(agent)
+            .with_model_resolver(resolver)
+            .with_active_model_key("primary"))
+    });
+
+    let session_id = harness.new_session(1).await?;
+
+    harness
+        .send_set_config_option(2, &session_id, "mode", "plan")
+        .await?;
+    let mode_update = harness.read().await?;
+    assert_eq!(
+        mode_update["params"]["update"],
+        json!({ "sessionUpdate": "current_mode_update", "currentModeId": "plan" })
+    );
+    let config_update = harness.read().await?;
+    assert_eq!(
+        config_update["params"]["update"]["sessionUpdate"],
+        "config_option_update"
+    );
+    let mode_resp = harness.read().await?;
+    assert_eq!(mode_resp["id"], 2);
+    assert_eq!(
+        mode_resp["result"]["configOptions"][0]["currentValue"],
+        "plan"
+    );
+
+    harness
+        .send_set_config_option(3, &session_id, "thought_level", "high")
+        .await?;
+    assert_eq!(
+        harness.read().await?["params"]["update"]["sessionUpdate"],
+        "config_option_update"
+    );
+    let effort_resp = harness.read().await?;
+    assert_eq!(effort_resp["id"], 3);
+    assert_eq!(
+        effort_resp["result"]["configOptions"][2]["currentValue"],
+        "high"
+    );
+
+    harness.send_prompt(4, &session_id, json!("turn 1")).await?;
+    _ = harness.read().await?;
+    assert_eq!(harness.read().await?["result"]["stopReason"], "end_turn");
+
+    harness
+        .send_set_config_option(5, &session_id, "model", "plain")
+        .await?;
+    assert_eq!(
+        harness.read().await?["params"]["update"]["sessionUpdate"],
+        "config_option_update"
+    );
+    let switched_resp = harness.read().await?;
+    assert_eq!(switched_resp["id"], 5);
+    let updated_options = switched_resp["result"]["configOptions"]
+        .as_array()
+        .expect("configOptions");
+    assert_eq!(updated_options.len(), 2);
+    assert_eq!(updated_options[1]["currentValue"], "plain");
+
+    harness.send_prompt(6, &session_id, json!("turn 2")).await?;
+    _ = harness.read().await?;
+    assert_eq!(harness.read().await?["result"]["stopReason"], "end_turn");
+
+    let recorded = wire.recorded_requests();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].model, TEST_MODEL);
+    assert_eq!(recorded[0].reasoning_effort, Some(ReasoningEffort::High));
+    assert_eq!(recorded[1].model, TEST_MODEL_ALT);
+    assert_eq!(recorded[1].reasoning_effort, None);
+
+    harness
+        .send_set_config_option(7, &session_id, "unknown", "x")
+        .await?;
+    assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
+
+    harness
+        .send_set_config_option(8, "missing-session", "mode", "manual")
+        .await?;
+    assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
+
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn exit_plan_mode_approved_emits_mode_updates_and_enables_mutating_tools() -> Result<()> {
+    let dir = TempDir::new()?;
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "exit-allow",
+            EXIT_PLAN_MODE_TOOL_NAME,
+            json!({ "summary": "Proceed with edits" }),
+        ),
+        tool_call_turn("write-1", "write_stub", json!({})),
+        text_turn("implemented"),
+    ]));
+    let wire_dyn: Arc<dyn Wire> = wire.clone();
+    let cwd = dir.path().to_path_buf();
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(StubWriteTool));
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| cwd.clone()))
+            .wire(Arc::clone(&wire_dyn))
+            .tools(tools)
+            .session_mode(SessionMode::Plan)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        Ok(AcpSession::new(agent))
+    });
+
+    let session_id = harness.new_session(1).await?;
+
+    harness
+        .send_prompt(2, &session_id, json!("execute plan"))
+        .await?;
+    let start = harness.read().await?;
+    assert_eq!(start["params"]["update"]["sessionUpdate"], "tool_call");
+    assert_eq!(start["params"]["update"]["kind"], "switch_mode");
+
+    let perm = harness.read().await?;
+    assert_eq!(perm["method"], "session/request_permission");
+    let perm_id = perm["id"].as_str().expect("perm id").to_owned();
+    harness
+        .send_permission_outcome(&perm_id, "allow_once")
+        .await?;
+
+    let mode_update = harness.read().await?;
+    assert_eq!(
+        mode_update["params"]["update"],
+        json!({ "sessionUpdate": "current_mode_update", "currentModeId": "manual" })
+    );
+    let cfg_update = harness.read().await?;
+    assert_eq!(
+        cfg_update["params"]["update"]["sessionUpdate"],
+        "config_option_update"
+    );
+    assert_eq!(
+        cfg_update["params"]["update"]["configOptions"][0]["currentValue"],
+        "manual"
+    );
+    let exit_result = harness.read().await?;
+    assert_eq!(exit_result["params"]["update"]["status"], "completed");
+
+    let write_start = harness.read().await?;
+    assert_eq!(write_start["params"]["update"]["name"], "write_stub");
+    let write_perm = harness.read().await?;
+    assert_eq!(write_perm["method"], "session/request_permission");
+    let write_perm_id = write_perm["id"].as_str().expect("write perm id").to_owned();
+    harness
+        .send_permission_outcome(&write_perm_id, "allow_once")
+        .await?;
+    assert_eq!(
+        harness.read().await?["params"]["update"]["status"],
+        "completed"
+    );
+    assert_eq!(
+        harness.read().await?["params"]["update"]["content"]["text"],
+        "implemented"
+    );
+    let done = harness.read().await?;
+    assert_eq!(done["id"], 2);
+    assert_eq!(done["result"]["stopReason"], "end_turn");
+
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn exit_plan_mode_rejected_keeps_plan_mode_without_mode_update() -> Result<()> {
+    let dir = TempDir::new()?;
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "exit-deny",
+            EXIT_PLAN_MODE_TOOL_NAME,
+            json!({ "summary": "Ready to implement" }),
+        ),
+        text_turn("staying in plan"),
+    ]));
+    let wire_dyn: Arc<dyn Wire> = wire.clone();
+    let cwd = dir.path().to_path_buf();
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(StubWriteTool));
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| cwd.clone()))
+            .wire(Arc::clone(&wire_dyn))
+            .tools(tools)
+            .session_mode(SessionMode::Plan)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        Ok(AcpSession::new(agent))
+    });
+
+    let session_id = harness.new_session(1).await?;
+
+    harness
+        .send_prompt(2, &session_id, json!("propose plan"))
+        .await?;
+    let start = harness.read().await?;
+    assert_eq!(start["params"]["update"]["sessionUpdate"], "tool_call");
+    assert_eq!(start["params"]["update"]["kind"], "switch_mode");
+
+    let perm = harness.read().await?;
+    assert_eq!(perm["method"], "session/request_permission");
+    assert_eq!(perm["params"]["toolCall"]["kind"], "switch_mode");
+    assert_eq!(perm["params"]["options"][0]["optionId"], "allow_once");
+    assert_eq!(perm["params"]["options"][0]["name"], "Exit plan mode");
+    let perm_id = perm["id"].as_str().expect("perm id").to_owned();
+    harness
+        .send_permission_outcome(&perm_id, "reject_once")
+        .await?;
+
+    let result = harness.read().await?;
+    assert_eq!(
+        result["params"]["update"]["sessionUpdate"],
+        "tool_call_update"
+    );
+    assert_eq!(result["params"]["update"]["status"], "failed");
+    let msg = harness.read().await?;
+    assert_eq!(
+        msg["params"]["update"]["content"]["text"],
+        "staying in plan"
+    );
+    let done = harness.read().await?;
+    assert_eq!(done["id"], 2);
+    assert_eq!(done["result"]["stopReason"], "end_turn");
+
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn session_set_mode_and_config_option_work_while_prompt_is_in_flight() -> Result<()> {
+    let dir = TempDir::new()?;
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("write-1", "write_stub", json!({})),
+        tool_call_turn("write-2", "write_stub", json!({})),
+        text_turn("finished"),
+    ]));
+    let wire_dyn: Arc<dyn Wire> = wire.clone();
+    let cwd = dir.path().to_path_buf();
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(StubWriteTool));
+        let resolver = make_test_model_resolver(Arc::clone(&wire_dyn));
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| cwd.clone()))
+            .wire(Arc::clone(&wire_dyn))
+            .tools(tools)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        Ok(AcpSession::new(agent)
+            .with_model_resolver(resolver)
+            .with_active_model_key("primary"))
+    });
+
+    let session_id = harness.new_session(1).await?;
+
+    harness
+        .send_prompt(2, &session_id, json!("run two writes"))
+        .await?;
+    assert_eq!(
+        harness.read().await?["params"]["update"]["sessionUpdate"],
+        "tool_call"
+    );
+    let perm = harness.read().await?;
+    assert_eq!(perm["method"], "session/request_permission");
+    let perm_id = perm["id"].as_str().expect("perm id").to_owned();
+
+    harness
+        .send_rpc(
+            3,
+            "session/set_mode",
+            Some(json!({ "sessionId": session_id, "modeId": "yolo" })),
+        )
+        .await?;
+    assert_eq!(
+        harness.read().await?["params"]["update"],
+        json!({ "sessionUpdate": "current_mode_update", "currentModeId": "yolo" })
+    );
+    assert_eq!(
+        harness.read().await?["params"]["update"]["sessionUpdate"],
+        "config_option_update"
+    );
+    let set_mode_resp = harness.read().await?;
+    assert_eq!(set_mode_resp["id"], 3);
+    assert_eq!(set_mode_resp["result"], json!({}));
+
+    harness
+        .send_set_config_option(4, &session_id, "thought_level", "medium")
+        .await?;
+    assert_eq!(
+        harness.read().await?["params"]["update"]["sessionUpdate"],
+        "config_option_update"
+    );
+    let set_cfg_resp = harness.read().await?;
+    assert_eq!(set_cfg_resp["id"], 4);
+    assert_eq!(
+        set_cfg_resp["result"]["configOptions"][2]["currentValue"],
+        "medium"
+    );
+
+    harness
+        .send_permission_outcome(&perm_id, "allow_once")
+        .await?;
+    assert_eq!(
+        harness.read().await?["params"]["update"]["status"],
+        "completed"
+    );
+    assert_eq!(
+        harness.read().await?["params"]["update"]["sessionUpdate"],
+        "tool_call"
+    );
+    assert_eq!(
+        harness.read().await?["params"]["update"]["status"],
+        "completed"
+    );
+    assert_eq!(
+        harness.read().await?["params"]["update"]["content"]["text"],
+        "finished"
+    );
+    let done = harness.read().await?;
+    assert_eq!(done["id"], 2);
+    assert_eq!(done["result"]["stopReason"], "end_turn");
+
+    harness.finish().await
+}
+
 struct TestHarness {
     client_tx: Option<DuplexStream>,
     client_rx: BufReader<DuplexStream>,
@@ -2009,6 +2541,25 @@ impl TestHarness {
             .to_owned())
     }
 
+    async fn send_set_config_option(
+        &mut self,
+        id: u64,
+        session_id: &str,
+        config_id: &str,
+        value: &str,
+    ) -> Result<()> {
+        self.send_rpc(
+            id,
+            "session/set_config_option",
+            Some(json!({
+                "sessionId": session_id,
+                "configId": config_id,
+                "value": value,
+            })),
+        )
+        .await
+    }
+
     async fn send_prompt(&mut self, id: u64, session_id: &str, prompt: Value) -> Result<()> {
         self.send_rpc(
             id,
@@ -2094,6 +2645,111 @@ fn make_agent(wire: Arc<dyn Wire>, cwd: PathBuf) -> Agent {
     let mut tools = ToolRegistry::new();
     tools.register(Arc::new(StubReadTool));
     AgentTestBuilder::new(cwd).wire(wire).tools(tools).build()
+}
+
+fn make_test_model_resolver(wire: Arc<dyn Wire>) -> Arc<ConfigModelResolver> {
+    let catalog = ModelCatalog::from_toml(indoc! {r#"
+        [[models]]
+        id = "test-model"
+        name = "Primary Test"
+        provider_wire = "openai"
+        context_window = 128000
+        max_output_tokens = 16384
+        supports_reasoning = true
+        supported_efforts = ["low", "medium", "high"]
+
+        [[models]]
+        id = "test-model-alt"
+        name = "Plain Alt"
+        provider_wire = "openai"
+        context_window = 64000
+        max_output_tokens = 8192
+        supports_reasoning = false
+    "#})
+    .expect("parse catalog");
+
+    let mut providers = BTreeMap::new();
+    providers.insert(
+        "test-provider".to_owned(),
+        ProviderConfig {
+            wire: ProviderWire::OpenAi,
+            base_url: Some("https://example.com/v1".to_owned()),
+            api_key: Some("test-key".to_owned()),
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
+        },
+    );
+
+    let mut models = BTreeMap::new();
+    models.insert(
+        "primary".to_owned(),
+        ModelConfig {
+            provider: "test-provider".to_owned(),
+            model: TEST_MODEL.to_owned(),
+            max_output_tokens: None,
+            reasoning_effort: None,
+        },
+    );
+    models.insert(
+        "plain".to_owned(),
+        ModelConfig {
+            provider: "test-provider".to_owned(),
+            model: TEST_MODEL_ALT.to_owned(),
+            max_output_tokens: None,
+            reasoning_effort: None,
+        },
+    );
+
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&wire),
+        model: TEST_MODEL.to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: Some("Primary Test".to_owned()),
+        context_window: Some(128_000),
+        max_output_tokens: Some(16_384),
+        reasoning_effort: None,
+    };
+
+    Arc::new(ConfigModelResolver::new(
+        wire,
+        Some("test-provider".to_owned()),
+        default_target,
+        providers,
+        models,
+        BTreeMap::new(),
+        catalog,
+    ))
+}
+
+struct StubWriteTool;
+
+#[async_trait]
+impl ox_core::tools::Tool for StubWriteTool {
+    fn spec(&self) -> ox_core::message::ToolSpec {
+        ox_core::message::ToolSpec {
+            name: "write_stub".into(),
+            description: "Mutating stub tool for mode tests.".into(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        _args: Value,
+    ) -> std::result::Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
+        Ok(ox_core::tools::ToolOutput::ok("written"))
+    }
 }
 
 struct StubReadTool;

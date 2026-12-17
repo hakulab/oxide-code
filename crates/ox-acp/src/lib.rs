@@ -3,6 +3,7 @@
 //! Speaks newline-delimited JSON-RPC 2.0 over stdio and bridges ACP sessions onto
 //! [`ox_core::agent::Agent`].
 
+mod config;
 mod permissions;
 mod prompt;
 mod server;
@@ -14,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use ox_core::agent::{Agent, PermissionHandler};
 use ox_core::session::SessionStore;
+use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Configuration for the ACP JSON-RPC 2.0 stdio server.
@@ -53,19 +55,42 @@ pub struct AcpSessionRequest {
     pub permission_handler: Arc<dyn PermissionHandler>,
 }
 
-/// Cached per-session [`Agent`] and optional pre-prompt activation callback.
+type ModelChangeCallback = Box<dyn FnMut(&ResolvedModelTarget) + Send>;
+
+/// Cached per-session [`Agent`], optional model resolver, and lifecycle callbacks.
 pub struct AcpSession {
     agent: Agent,
+    model_resolver: Option<Arc<ConfigModelResolver>>,
+    active_model_key: Option<String>,
     on_prompt: Option<Box<dyn FnMut() + Send>>,
+    on_model_change: Option<ModelChangeCallback>,
 }
 
 impl AcpSession {
-    /// Creates a session backed by `agent` with no per-prompt activation callback.
+    /// Creates an `agent` session with no model resolver, active model key, or lifecycle callbacks.
     pub fn new(agent: Agent) -> Self {
         Self {
             agent,
+            model_resolver: None,
+            active_model_key: None,
             on_prompt: None,
+            on_model_change: None,
         }
+    }
+
+    /// Attaches a [`ConfigModelResolver`] enabling model enumeration, switching, and catalog-backed
+    /// reasoning effort clamping via `configOptions`.
+    #[must_use]
+    pub fn with_model_resolver(mut self, resolver: Arc<ConfigModelResolver>) -> Self {
+        self.model_resolver = Some(resolver);
+        self
+    }
+
+    /// Sets the configured `[models.<key>]` identifier currently active for this session.
+    #[must_use]
+    pub fn with_active_model_key(mut self, key: impl Into<String>) -> Self {
+        self.active_model_key = Some(key.into());
+        self
     }
 
     /// Sets a callback invoked before the agent runs on each `session/prompt` turn.
@@ -78,9 +103,25 @@ impl AcpSession {
         self
     }
 
+    /// Sets a callback invoked after `session/set_config_option` switches the active model.
+    #[must_use]
+    pub fn with_on_model_change<F>(mut self, on_model_change: F) -> Self
+    where
+        F: FnMut(&ResolvedModelTarget) + Send + 'static,
+    {
+        self.on_model_change = Some(Box::new(on_model_change));
+        self
+    }
+
     pub(crate) fn activate(&mut self) {
         if let Some(hook) = &mut self.on_prompt {
             hook();
+        }
+    }
+
+    pub(crate) fn notify_model_change(&mut self, target: &ResolvedModelTarget) {
+        if let Some(hook) = &mut self.on_model_change {
+            hook(target);
         }
     }
 
@@ -90,6 +131,22 @@ impl AcpSession {
 
     pub(crate) const fn agent_mut(&mut self) -> &mut Agent {
         &mut self.agent
+    }
+
+    pub(crate) fn model_resolver(&self) -> Option<&ConfigModelResolver> {
+        self.model_resolver.as_deref()
+    }
+
+    pub(crate) fn model_resolver_arc(&self) -> Option<Arc<ConfigModelResolver>> {
+        self.model_resolver.clone()
+    }
+
+    pub(crate) fn active_model_key(&self) -> Option<&str> {
+        self.active_model_key.as_deref()
+    }
+
+    pub(crate) fn set_active_model_key(&mut self, key: Option<String>) {
+        self.active_model_key = key;
     }
 }
 

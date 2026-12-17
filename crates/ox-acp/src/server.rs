@@ -17,8 +17,9 @@ use ox_core::client::StopReason;
 use ox_core::compaction::CompactionTrigger;
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
+use ox_core::permissions::SessionMode;
 use ox_core::session::{SessionStore, generate_session_id};
-use ox_core::tools::ToolRegistry;
+use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, ToolRegistry};
 use ox_jsonrpc::{
     CANCEL_REQUEST_METHOD, LineReader, Notification as RpcNotification, Request as RpcRequest,
     Response as RpcResponse, RpcError,
@@ -29,6 +30,10 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
+use crate::config::{
+    SessionConfigOption, apply_config_option, apply_session_mode, build_config_options,
+    build_mode_state,
+};
 use crate::permissions::{
     PendingAcpPermission, classify_tool_kind, format_tool_title, permission_channel,
 };
@@ -139,6 +144,17 @@ where
 
             "session/load" => {
                 self.handle_session_load(req.id, req.params).await?;
+                Ok(self.output_closed)
+            }
+
+            "session/set_mode" => {
+                self.handle_session_set_mode(req.id, req.params).await?;
+                Ok(self.output_closed)
+            }
+
+            "session/set_config_option" => {
+                self.handle_session_set_config_option(req.id, req.params)
+                    .await?;
                 Ok(self.output_closed)
             }
 
@@ -257,6 +273,8 @@ where
         } else {
             session.agent_mut().set_session_id(&session_id);
         }
+        let modes = build_mode_state(session.agent());
+        let config_options = build_config_options(&session);
         self.sessions.insert(
             session_id.clone(),
             SessionState {
@@ -269,7 +287,14 @@ where
 
         if let Some(id) = id {
             _ = self
-                .write_result(id, json!({ "sessionId": session_id }))
+                .write_result(
+                    id,
+                    json!({
+                        "sessionId": session_id,
+                        "modes": modes,
+                        "configOptions": config_options,
+                    }),
+                )
                 .await?;
         }
         Ok(())
@@ -357,6 +382,8 @@ where
             return Ok(());
         }
 
+        let modes = build_mode_state(session.agent());
+        let config_options = build_config_options(&session);
         let needs_title_update = record.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
         self.sessions.insert(
             parsed.session_id,
@@ -369,7 +396,128 @@ where
         );
 
         if let Some(id) = id {
+            _ = self
+                .write_result(
+                    id,
+                    json!({
+                        "modes": modes,
+                        "configOptions": config_options,
+                    }),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn handle_session_set_mode(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionSetModeParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+
+        let Some(state) = self.sessions.get_mut(&parsed.session_id) else {
+            _ = self
+                .write_error(
+                    id,
+                    RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
+                )
+                .await?;
+            return Ok(());
+        };
+
+        let outcome = match apply_session_mode(state.session.agent_mut(), &parsed.mode_id) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                _ = self.write_error(id, err).await?;
+                return Ok(());
+            }
+        };
+        let config_options = outcome
+            .changed
+            .then(|| build_config_options(&state.session));
+
+        if let Some(config_options) = config_options {
+            if self
+                .write_current_mode_update(&parsed.session_id, outcome.mode)
+                .await?
+                == WriteStatus::Closed
+            {
+                return Ok(());
+            }
+            if self
+                .write_config_option_update(&parsed.session_id, &config_options)
+                .await?
+                == WriteStatus::Closed
+            {
+                return Ok(());
+            }
+        }
+
+        if let Some(id) = id {
             _ = self.write_result(id, json!({})).await?;
+        }
+        Ok(())
+    }
+
+    async fn handle_session_set_config_option(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionSetConfigOptionParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+
+        let Some(state) = self.sessions.get_mut(&parsed.session_id) else {
+            _ = self
+                .write_error(
+                    id,
+                    RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
+                )
+                .await?;
+            return Ok(());
+        };
+
+        let outcome =
+            match apply_config_option(&mut state.session, &parsed.config_id, &parsed.value) {
+                Ok(outcome) => outcome,
+                Err(err) => {
+                    _ = self.write_error(id, err).await?;
+                    return Ok(());
+                }
+            };
+        let config_options = build_config_options(&state.session);
+
+        if let Some(mode) = outcome.mode_changed
+            && self
+                .write_current_mode_update(&parsed.session_id, mode)
+                .await?
+                == WriteStatus::Closed
+        {
+            return Ok(());
+        }
+        if outcome.changed
+            && self
+                .write_config_option_update(&parsed.session_id, &config_options)
+                .await?
+                == WriteStatus::Closed
+        {
+            return Ok(());
+        }
+
+        if let Some(id) = id {
+            _ = self
+                .write_result(id, json!({ "configOptions": config_options }))
+                .await?;
         }
         Ok(())
     }
@@ -978,6 +1126,12 @@ where
             }]);
         }
 
+        let (allow_name, reject_name) = if pending.tool_name == EXIT_PLAN_MODE_TOOL_NAME {
+            ("Exit plan mode", "Stay in plan mode")
+        } else {
+            ("Allow once", "Reject")
+        };
+
         let rpc_req = RpcRequest::new(
             req_id.clone(),
             "session/request_permission",
@@ -987,12 +1141,12 @@ where
                 "options": [
                     {
                         "optionId": "allow_once",
-                        "name": "Allow once",
+                        "name": allow_name,
                         "kind": "allow_once",
                     },
                     {
                         "optionId": "reject_once",
-                        "name": "Reject",
+                        "name": reject_name,
                         "kind": "reject_once",
                     },
                 ],
@@ -1089,9 +1243,24 @@ where
                 self.write_compaction_warning(session_id, &warning).await
             }
 
+            AgentEvent::SessionModeChanged(mode) => {
+                if self.write_current_mode_update(session_id, mode).await? == WriteStatus::Closed {
+                    return Ok(WriteStatus::Closed);
+                }
+                let config_options = self
+                    .sessions
+                    .get(session_id)
+                    .map(|state| build_config_options(&state.session));
+                if let Some(config_options) = config_options {
+                    self.write_config_option_update(session_id, &config_options)
+                        .await
+                } else {
+                    Ok(WriteStatus::Written)
+                }
+            }
+
             AgentEvent::TurnUsage(_)
             | AgentEvent::SteeringInjected { .. }
-            | AgentEvent::SessionModeChanged(_)
             | AgentEvent::Done { .. }
             | AgentEvent::Error(_) => Ok(WriteStatus::Written),
         }
@@ -1176,8 +1345,21 @@ where
             return Ok(InFlightAction::Continue);
         }
 
-        if req.method == "shutdown" {
-            return Ok(InFlightAction::Shutdown(req.id));
+        match req.method.as_str() {
+            "session/set_mode" => {
+                self.handle_session_set_mode(req.id, req.params).await?;
+                return Ok(self.in_flight_status());
+            }
+
+            "session/set_config_option" => {
+                self.handle_session_set_config_option(req.id, req.params)
+                    .await?;
+                return Ok(self.in_flight_status());
+            }
+
+            "shutdown" => return Ok(InFlightAction::Shutdown(req.id)),
+
+            _ => {}
         }
 
         if self
@@ -1195,6 +1377,14 @@ where
         }
 
         Ok(InFlightAction::Continue)
+    }
+
+    const fn in_flight_status(&self) -> InFlightAction {
+        if self.output_closed {
+            InFlightAction::OutputClosed
+        } else {
+            InFlightAction::Continue
+        }
     }
 
     async fn parse_request(&mut self, line: &str) -> Result<Option<RpcRequest>> {
@@ -1421,6 +1611,36 @@ where
             )
             .await
         }
+    }
+
+    async fn write_current_mode_update(
+        &mut self,
+        session_id: &str,
+        mode: SessionMode,
+    ) -> Result<WriteStatus> {
+        self.write_session_update(
+            session_id,
+            json!({
+                "sessionUpdate": "current_mode_update",
+                "currentModeId": mode.as_str(),
+            }),
+        )
+        .await
+    }
+
+    async fn write_config_option_update(
+        &mut self,
+        session_id: &str,
+        config_options: &[SessionConfigOption],
+    ) -> Result<WriteStatus> {
+        self.write_session_update(
+            session_id,
+            json!({
+                "sessionUpdate": "config_option_update",
+                "configOptions": config_options,
+            }),
+        )
+        .await
     }
 
     async fn write_session_update(
@@ -1695,6 +1915,21 @@ struct SessionNewParams {
 struct SessionLoadParams {
     session_id: String,
     cwd: Option<PathBuf>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionSetModeParams {
+    session_id: String,
+    mode_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionSetConfigOptionParams {
+    session_id: String,
+    config_id: String,
+    value: String,
 }
 
 #[derive(Debug, Deserialize)]

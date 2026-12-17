@@ -16,7 +16,7 @@ use ox_core::plugin::{
 use ox_core::prompt::PromptSection;
 use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
-use ox_core::subagent::{TeamEvent, TeamHandle};
+use ox_core::subagent::{ConfigModelResolver, ModelResolver, TeamEvent, TeamHandle};
 use ox_core::trust::TrustDecision;
 use ox_tui::{
     App, DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner, HintStore, Keymap,
@@ -28,8 +28,8 @@ use tokio::sync::mpsc;
 
 use crate::doctor::{CheckStatus, DoctorArgs, collect_report};
 use crate::runtime::{
-    ModelRuntime, RawTuiConfig, resolve_default_config_path, resolve_reasoning_effort,
-    resolve_workdir,
+    ModelRuntime, RawTuiConfig, load_session_model_catalog, resolve_default_config_path,
+    resolve_reasoning_effort, resolve_workdir,
 };
 use crate::sessions::{
     SessionContext, SessionMode, open_optional_session_store, open_shared_session_store,
@@ -108,17 +108,23 @@ impl AcpSessionFactory {
             &self.ws.runtime.extensions.package_skill_dirs,
         );
         let profiles = self.ws.runtime.subagent.profiles_for_workdir(project_root);
+        let catalog = match project_root {
+            Some(root) => load_session_model_catalog(Some(root))?,
+            None => self.ws.runtime.subagent.catalog.clone(),
+        };
         let reasoning_effort = resolve_reasoning_effort(
-            project_root,
+            &catalog,
             &self.ws.runtime.model.wire_model,
             self.cli_reasoning_effort,
             self.ws.runtime.model.reasoning_effort,
-        )?;
-        let model_resolver = self.ws.runtime.build_model_resolver_with_profiles(
+        );
+        let config_model_resolver = self.ws.runtime.build_config_model_resolver_with_profiles(
             Arc::clone(&self.ws.wire),
             reasoning_effort,
             profiles.clone(),
+            catalog,
         );
+        let model_resolver: Arc<dyn ModelResolver> = config_model_resolver.clone();
         let default_mode = ox_core::permissions::SessionMode::default_for_classifier(
             self.plugins.hook_runner.has_permission_classifier(),
         );
@@ -162,13 +168,7 @@ impl AcpSessionFactory {
             model: self.ws.runtime.model.wire_model.clone(),
             model_resolver: Some(model_resolver),
         };
-        self.plugins
-            .host_callback
-            .update_session_context(session_context.clone());
-        self.plugins
-            .host_callback
-            .set_permission_handler(Arc::clone(&permission_handler));
-        let mut agent = self
+        let agent = self
             .ws
             .build_agent(BuildAgentInputs {
                 workdir,
@@ -182,14 +182,59 @@ impl AcpSessionFactory {
             .with_shared_session_id(self.plugins.host_callback.session_id_handle())
             .with_session_mode_handle(session_mode)
             .with_permission_handler(Arc::clone(&permission_handler));
-        let session_id = req.session_id;
+        Ok(self.wrap_acp_session(
+            agent,
+            config_model_resolver,
+            session_context,
+            permission_handler,
+            req.session_id,
+        ))
+    }
+
+    fn wrap_acp_session(
+        &self,
+        mut agent: Agent,
+        config_model_resolver: Arc<ConfigModelResolver>,
+        session_context: SessionContextUpdate,
+        permission_handler: Arc<dyn PermissionHandler>,
+        session_id: String,
+    ) -> AcpSession {
+        self.plugins
+            .host_callback
+            .update_session_context(session_context.clone());
+        self.plugins
+            .host_callback
+            .set_permission_handler(Arc::clone(&permission_handler));
         agent.set_session_id(&session_id);
-        let host_callback = Arc::clone(&self.plugins.host_callback);
-        Ok(AcpSession::new(agent).with_on_prompt(move || {
-            host_callback.update_session_context(session_context.clone());
-            host_callback.set_permission_handler(Arc::clone(&permission_handler));
-            host_callback.set_session_id(Some(session_id.clone()));
-        }))
+        let shared_context = Arc::new(Mutex::new(session_context));
+        let prompt_host_callback = Arc::clone(&self.plugins.host_callback);
+        let prompt_session_context = Arc::clone(&shared_context);
+        let prompt_session_id = session_id.clone();
+        let model_host_callback = Arc::clone(&self.plugins.host_callback);
+        let mut session = AcpSession::new(agent)
+            .with_model_resolver(config_model_resolver)
+            .with_on_prompt(move || {
+                prompt_host_callback
+                    .update_session_context(lock_unpoisoned(&prompt_session_context).clone());
+                prompt_host_callback.set_permission_handler(Arc::clone(&permission_handler));
+                prompt_host_callback.set_session_id(Some(prompt_session_id.clone()));
+            })
+            .with_on_model_change(move |target| {
+                {
+                    let mut ctx = lock_unpoisoned(&shared_context);
+                    ctx.wire = Arc::clone(&target.wire);
+                    ctx.model.clone_from(&target.model);
+                }
+                model_host_callback.set_model_for_session(
+                    &session_id,
+                    Arc::clone(&target.wire),
+                    target.model.clone(),
+                );
+            });
+        if let Some(key) = self.ws.runtime.model.config_key.clone() {
+            session = session.with_active_model_key(key);
+        }
+        session
     }
 }
 
@@ -1437,6 +1482,115 @@ mod tests {
         client.finish().await;
     }
 
+    #[tokio::test]
+    async fn acp_set_config_option_updates_host_callback_live_model_and_mode_handles() {
+        let dir_a = tempfile::TempDir::new().expect("dir_a");
+        let dir_b = tempfile::TempDir::new().expect("dir_b");
+        let wire = Arc::new(ScriptedWire::from_turns([
+            text_turn("host complete reply"),
+            text_turn("reply from A"),
+            text_turn("reply from B"),
+        ]));
+        let wire_dyn: Arc<dyn Wire> = wire.clone();
+        let host_callback = Arc::new(WorkspaceHostCallback::new(
+            dir_a.path().to_path_buf(),
+            Arc::clone(&wire_dyn),
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        ));
+        let runtime = test_multi_model_runtime();
+
+        let factory = AcpSessionFactory {
+            ws: WorkspaceRuntime {
+                workdir: dir_a.path().to_path_buf(),
+                trust: TrustDecision::Allowed,
+                runtime,
+                wire: wire_dyn,
+            },
+            plugins: WorkspacePlugins {
+                host_callback: Arc::clone(&host_callback),
+                hook_runner: HookRunner::new(Vec::new()),
+                clients: Vec::new(),
+                prompt_sections: Vec::new(),
+                attachment_resolver: None,
+            },
+            session_store: None,
+            explicit_system: None,
+            cli_reasoning_effort: None,
+            max_turns: Some(DEFAULT_MAX_TURNS),
+            trust_flag: true,
+        };
+
+        let read_mode = |cb: &WorkspaceHostCallback| *cb.session_mode_handle().read().unwrap();
+        let mut client = AcpTestClient::spawn(factory);
+        let session_a = client.new_session(1, dir_a.path()).await;
+        assert_eq!(host_callback.current_model(), TEST_MODEL);
+        assert_eq!(
+            read_mode(&host_callback),
+            ox_core::permissions::SessionMode::Manual
+        );
+
+        client
+            .set_config_option(2, &session_a, "model", "alt")
+            .await;
+        client
+            .set_config_option(3, &session_a, "mode", "plan")
+            .await;
+        assert_eq!(
+            host_callback.current_model(),
+            TEST_MODEL_ALT,
+            "switching model on the active session must update WorkspaceHostCallback immediately"
+        );
+        assert_eq!(
+            read_mode(&host_callback),
+            ox_core::permissions::SessionMode::Plan,
+            "switching mode must update the shared session_mode handle immediately"
+        );
+
+        let complete_res = ox_core::plugin::HostCallback::handle_request(
+            host_callback.as_ref(),
+            "host/complete",
+            serde_json::json!({ "prompt": "check switched model", "reasoning_effort": "low" }),
+        )
+        .await
+        .expect("host/complete after model switch");
+        assert_eq!(complete_res["content"], "host complete reply");
+
+        let session_b = client.new_session(4, dir_b.path()).await;
+        assert_eq!(host_callback.current_model(), TEST_MODEL);
+
+        client.prompt(5, &session_a, "from A").await;
+        assert_eq!(
+            host_callback.current_model(),
+            TEST_MODEL_ALT,
+            "prompting session A must restore session A's switched model on WorkspaceHostCallback"
+        );
+        assert_eq!(
+            read_mode(&host_callback),
+            ox_core::permissions::SessionMode::Plan
+        );
+
+        client.prompt(6, &session_b, "from B").await;
+        assert_eq!(
+            host_callback.current_model(),
+            TEST_MODEL,
+            "prompting session B must keep session B's original model"
+        );
+        assert_eq!(
+            read_mode(&host_callback),
+            ox_core::permissions::SessionMode::Manual
+        );
+
+        let recorded = wire.recorded_requests();
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[0].model, TEST_MODEL_ALT);
+        assert_eq!(recorded[1].model, TEST_MODEL_ALT);
+        assert_eq!(recorded[2].model, TEST_MODEL);
+
+        client.finish().await;
+    }
+
     struct AllowAllPermissionHandler;
 
     #[async_trait::async_trait]
@@ -1515,6 +1669,40 @@ mod tests {
             while let Some(line) = ox_jsonrpc::read_line(&mut self.rx).await.expect("read") {
                 let msg: serde_json::Value = serde_json::from_str(&line).expect("json");
                 if msg.get("id") == Some(&serde_json::json!(id)) {
+                    break;
+                }
+            }
+        }
+
+        async fn set_config_option(
+            &mut self,
+            id: u64,
+            session_id: &str,
+            config_id: &str,
+            value: &str,
+        ) {
+            ox_jsonrpc::write_message(
+                &mut self.tx,
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "session/set_config_option",
+                    "params": {
+                        "sessionId": session_id,
+                        "configId": config_id,
+                        "value": value,
+                    },
+                }),
+            )
+            .await
+            .expect("send session/set_config_option");
+            while let Some(line) = ox_jsonrpc::read_line(&mut self.rx).await.expect("read") {
+                let msg: serde_json::Value = serde_json::from_str(&line).expect("json");
+                if msg.get("id") == Some(&serde_json::json!(id)) {
+                    assert!(
+                        msg.get("error").is_none(),
+                        "session/set_config_option failed: {msg}"
+                    );
                     break;
                 }
             }
@@ -2390,6 +2578,35 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    fn test_multi_model_runtime() -> ResolvedRuntime {
+        let mut runtime = test_resolved_runtime();
+        runtime.model.config_key = Some("primary".to_owned());
+        runtime.subagent.active_provider = Some("test-provider".to_owned());
+        runtime
+            .subagent
+            .providers
+            .insert("test-provider".to_owned(), runtime.model.provider.clone());
+        runtime.subagent.models.insert(
+            "primary".to_owned(),
+            ox_core::config::ModelConfig {
+                provider: "test-provider".to_owned(),
+                model: TEST_MODEL.to_owned(),
+                max_output_tokens: None,
+                reasoning_effort: None,
+            },
+        );
+        runtime.subagent.models.insert(
+            "alt".to_owned(),
+            ox_core::config::ModelConfig {
+                provider: "test-provider".to_owned(),
+                model: TEST_MODEL_ALT.to_owned(),
+                max_output_tokens: None,
+                reasoning_effort: None,
+            },
+        );
+        runtime
     }
 
     fn test_resolved_runtime() -> ResolvedRuntime {

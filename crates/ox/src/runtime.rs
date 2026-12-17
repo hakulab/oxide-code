@@ -171,27 +171,16 @@ impl ResolvedRuntime {
             parent_wire,
             default_reasoning_effort,
             self.subagent.profiles.clone(),
+            self.subagent.catalog.clone(),
         )
     }
 
-    pub(crate) fn build_model_resolver_with_profiles(
+    pub(crate) fn build_config_model_resolver_with_profiles(
         &self,
         parent_wire: Arc<dyn Wire>,
         default_reasoning_effort: Option<ReasoningEffort>,
         profiles: BTreeMap<String, AgentProfile>,
-    ) -> Arc<dyn ModelResolver> {
-        self.build_config_model_resolver_with_profiles(
-            parent_wire,
-            default_reasoning_effort,
-            profiles,
-        )
-    }
-
-    fn build_config_model_resolver_with_profiles(
-        &self,
-        parent_wire: Arc<dyn Wire>,
-        default_reasoning_effort: Option<ReasoningEffort>,
-        profiles: BTreeMap<String, AgentProfile>,
+        catalog: ModelCatalog,
     ) -> Arc<ConfigModelResolver> {
         let default_target = ResolvedModelTarget {
             wire: Arc::clone(&parent_wire),
@@ -210,7 +199,7 @@ impl ResolvedRuntime {
             self.subagent.providers.clone(),
             self.subagent.models.clone(),
             profiles,
-            self.subagent.catalog.clone(),
+            catalog,
         ))
     }
 }
@@ -241,20 +230,20 @@ pub(crate) fn resolve_workdir(cwd: Option<PathBuf>) -> Result<PathBuf> {
     Ok(workdir)
 }
 
+pub(crate) fn load_session_model_catalog(project_root: Option<&Path>) -> Result<ModelCatalog> {
+    let user_path =
+        ox_sys::xdg::config_home().map(|dir| dir.join(CONFIG_DIR_NAME).join(MODELS_FILENAME));
+    load_model_catalog(user_path.as_deref(), project_root)
+}
+
 pub(crate) fn resolve_reasoning_effort(
-    project_root: Option<&Path>,
+    catalog: &ModelCatalog,
     model_id: &str,
     cli_effort: Option<ReasoningEffort>,
     runtime_effort: Option<ReasoningEffort>,
-) -> Result<Option<ReasoningEffort>> {
-    let requested = cli_effort.or(runtime_effort);
-    if requested.is_none() {
-        return Ok(None);
-    }
-    let user_path =
-        ox_sys::xdg::config_home().map(|dir| dir.join(CONFIG_DIR_NAME).join(MODELS_FILENAME));
-    let catalog = load_model_catalog(user_path.as_deref(), project_root)?;
-    Ok(catalog.clamp_reasoning_effort(model_id, requested))
+) -> Option<ReasoningEffort> {
+    let requested = cli_effort.or(runtime_effort)?;
+    catalog.clamp_reasoning_effort(model_id, Some(requested))
 }
 
 pub(crate) fn resolve_default_config_path() -> Option<PathBuf> {
@@ -624,8 +613,8 @@ mod tests {
     use tempfile::{NamedTempFile, TempDir};
 
     use super::{
-        ProviderLookup, ResolvedRuntime, apply_provider_overrides, resolve_provider,
-        resolve_reasoning_effort, resolve_workdir,
+        ProviderLookup, ResolvedRuntime, apply_provider_overrides, load_session_model_catalog,
+        resolve_provider, resolve_reasoning_effort, resolve_workdir,
     };
 
     #[test]
@@ -669,29 +658,28 @@ mod tests {
         )
         .expect("write project models.toml");
 
+        let catalog =
+            load_session_model_catalog(Some(project_dir.path())).expect("load project catalog");
         assert_eq!(
-            resolve_reasoning_effort(Some(project_dir.path()), "bounded-model", None, None)
-                .expect("none effort"),
+            resolve_reasoning_effort(&catalog, "bounded-model", None, None),
             None
         );
         assert_eq!(
             resolve_reasoning_effort(
-                Some(project_dir.path()),
+                &catalog,
                 "bounded-model",
                 None,
                 Some(ReasoningEffort::Xhigh),
-            )
-            .expect("clamped runtime effort"),
+            ),
             Some(ReasoningEffort::Medium)
         );
         assert_eq!(
             resolve_reasoning_effort(
-                Some(project_dir.path()),
+                &catalog,
                 "bounded-model",
                 Some(ReasoningEffort::Low),
                 Some(ReasoningEffort::Xhigh),
-            )
-            .expect("cli effort overrides runtime"),
+            ),
             Some(ReasoningEffort::Low)
         );
     }

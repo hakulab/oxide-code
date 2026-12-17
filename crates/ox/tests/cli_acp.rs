@@ -144,7 +144,8 @@ async fn acp_persists_session_across_reconnect_and_supports_session_load() {
     loop {
         let msg = read_json(&mut lines2).await;
         if msg.get("id") == Some(&json!(2)) {
-            assert_eq!(msg["result"], json!({}));
+            assert_eq!(msg["result"]["modes"]["currentModeId"], "manual");
+            assert!(msg["result"]["configOptions"].is_array());
             break;
         }
         if let Some(kind) = msg["params"]["update"]["sessionUpdate"].as_str() {
