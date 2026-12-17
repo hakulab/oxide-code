@@ -3032,6 +3032,97 @@ async fn session_list_paginates_filters_cwd_and_rejects_malformed_cursor() -> Re
     harness.finish().await
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn session_list_matches_symlink_and_canonical_cwd_across_new_fork_and_legacy_rows()
+-> Result<()> {
+    let dir = TempDir::new()?;
+    let real_a = dir.path().join("real-a");
+    let real_b = dir.path().join("real-b");
+    std::fs::create_dir(&real_a)?;
+    std::fs::create_dir(&real_b)?;
+    let link_a = dir.path().join("link-a");
+    let link_b = dir.path().join("link-b");
+    std::os::unix::fs::symlink(&real_a, &link_a)?;
+    std::os::unix::fs::symlink(&real_b, &link_b)?;
+    let canonical_a = std::fs::canonicalize(&real_a)?;
+    let canonical_b = std::fs::canonicalize(&real_b)?;
+
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+    store.lock().expect("lock store").create_session(
+        "legacy-raw-link",
+        "Legacy",
+        TEST_MODEL,
+        &link_a.display().to_string(),
+    )?;
+
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("unused")]));
+    let mut harness = TestHarness::spawn_with_store(Arc::clone(&store), wire, link_a.clone());
+
+    harness
+        .send_rpc(1, "session/new", Some(json!({ "cwd": link_a })))
+        .await?;
+    let created_id = harness.read().await?["result"]["sessionId"]
+        .as_str()
+        .expect("created sessionId")
+        .to_owned();
+
+    harness
+        .send_rpc(
+            2,
+            "session/fork",
+            Some(json!({ "sessionId": created_id, "cwd": link_b })),
+        )
+        .await?;
+    let forked_id = harness.read().await?["result"]["sessionId"]
+        .as_str()
+        .expect("forked sessionId")
+        .to_owned();
+
+    harness
+        .send_rpc(3, "session/list", Some(json!({ "cwd": link_a })))
+        .await?;
+    let list_a_link = harness.read().await?;
+    let mut ids_a_link: Vec<&str> = list_a_link["result"]["sessions"]
+        .as_array()
+        .expect("sessions")
+        .iter()
+        .map(|s| s["sessionId"].as_str().expect("sessionId"))
+        .collect();
+    ids_a_link.sort_unstable();
+    let mut expected_a = vec![created_id.as_str(), "legacy-raw-link"];
+    expected_a.sort_unstable();
+    assert_eq!(ids_a_link, expected_a);
+
+    harness
+        .send_rpc(4, "session/list", Some(json!({ "cwd": canonical_a })))
+        .await?;
+    let list_a_canon = harness.read().await?;
+    let ids_a_canon: Vec<&str> = list_a_canon["result"]["sessions"]
+        .as_array()
+        .expect("sessions")
+        .iter()
+        .map(|s| s["sessionId"].as_str().expect("sessionId"))
+        .collect();
+    assert_eq!(ids_a_canon, vec![created_id.as_str()]);
+
+    for (id, query_cwd) in [(5, &link_b), (6, &canonical_b)] {
+        harness
+            .send_rpc(id, "session/list", Some(json!({ "cwd": query_cwd })))
+            .await?;
+        let resp = harness.read().await?;
+        let ids: Vec<&str> = resp["result"]["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .map(|s| s["sessionId"].as_str().expect("sessionId"))
+            .collect();
+        assert_eq!(ids, vec![forked_id.as_str()]);
+    }
+
+    harness.finish().await
+}
+
 #[tokio::test]
 async fn session_resume_restores_history_without_replay_and_persists_followup() -> Result<()> {
     let dir = TempDir::new()?;
@@ -3364,100 +3455,6 @@ async fn session_close_in_flight_cancels_prompt_fires_session_end_once_and_keeps
     let shutdown = harness.read().await?;
     assert_eq!(shutdown["id"], 8);
     assert_eq!(shutdown["result"], json!({}));
-
-    harness.finish().await
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn session_list_matches_symlink_and_canonical_cwd_across_new_fork_and_legacy_rows()
--> Result<()> {
-    let dir = TempDir::new()?;
-    let real_a = dir.path().join("real-a");
-    let real_b = dir.path().join("real-b");
-    std::fs::create_dir(&real_a)?;
-    std::fs::create_dir(&real_b)?;
-    let link_a = dir.path().join("link-a");
-    let link_b = dir.path().join("link-b");
-    std::os::unix::fs::symlink(&real_a, &link_a)?;
-    std::os::unix::fs::symlink(&real_b, &link_b)?;
-    let canonical_a = std::fs::canonicalize(&real_a)?;
-    let canonical_b = std::fs::canonicalize(&real_b)?;
-
-    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
-    store.lock().expect("lock store").create_session(
-        "legacy-raw-link",
-        "Legacy",
-        TEST_MODEL,
-        &link_a.display().to_string(),
-    )?;
-
-    let wire = Arc::new(ScriptedWire::from_turns([text_turn("unused")]));
-    let mut harness = TestHarness::spawn_with_store(Arc::clone(&store), wire, link_a.clone());
-
-    harness
-        .send_rpc(1, "session/new", Some(json!({ "cwd": link_a })))
-        .await?;
-    let created_id = harness.read().await?["result"]["sessionId"]
-        .as_str()
-        .expect("created sessionId")
-        .to_owned();
-
-    harness
-        .send_rpc(
-            2,
-            "session/fork",
-            Some(json!({ "sessionId": created_id, "cwd": link_b })),
-        )
-        .await?;
-    let forked_id = harness.read().await?["result"]["sessionId"]
-        .as_str()
-        .expect("forked sessionId")
-        .to_owned();
-
-    // Querying by symlink finds both the ACP-created (canonicalized) and legacy raw-symlink rows.
-    harness
-        .send_rpc(3, "session/list", Some(json!({ "cwd": link_a })))
-        .await?;
-    let list_a_link = harness.read().await?;
-    let mut ids_a_link: Vec<&str> = list_a_link["result"]["sessions"]
-        .as_array()
-        .expect("sessions")
-        .iter()
-        .map(|s| s["sessionId"].as_str().expect("sessionId"))
-        .collect();
-    ids_a_link.sort_unstable();
-    let mut expected_a = vec![created_id.as_str(), "legacy-raw-link"];
-    expected_a.sort_unstable();
-    assert_eq!(ids_a_link, expected_a);
-
-    // Querying by canonical path finds the ACP-created session.
-    harness
-        .send_rpc(4, "session/list", Some(json!({ "cwd": canonical_a })))
-        .await?;
-    let list_a_canon = harness.read().await?;
-    let ids_a_canon: Vec<&str> = list_a_canon["result"]["sessions"]
-        .as_array()
-        .expect("sessions")
-        .iter()
-        .map(|s| s["sessionId"].as_str().expect("sessionId"))
-        .collect();
-    assert_eq!(ids_a_canon, vec![created_id.as_str()]);
-
-    // Querying the forked session's directory works by either symlink or canonical path.
-    for (id, query_cwd) in [(5, &link_b), (6, &canonical_b)] {
-        harness
-            .send_rpc(id, "session/list", Some(json!({ "cwd": query_cwd })))
-            .await?;
-        let resp = harness.read().await?;
-        let ids: Vec<&str> = resp["result"]["sessions"]
-            .as_array()
-            .expect("sessions")
-            .iter()
-            .map(|s| s["sessionId"].as_str().expect("sessionId"))
-            .collect();
-        assert_eq!(ids, vec![forked_id.as_str()]);
-    }
 
     harness.finish().await
 }
