@@ -280,6 +280,7 @@ async fn build_chat_agent(
     let doctor_args = build_chat_doctor_args(&chat, &ws);
     let hint_store = HintStore::open_default();
     let (permission_handler, permission_rx) = ox_tui::permission_channel();
+    let permission_cache = permission_handler.session_cache();
     let permission_handler: Arc<dyn PermissionHandler> = permission_handler;
     let explicit_system = chat.workspace.provider.system;
     let agent_cfg = ws
@@ -318,6 +319,7 @@ async fn build_chat_agent(
             .with_permission_classifier(has_classifier)
             .with_session_mode(initial_mode)
             .with_permission_receiver(permission_rx)
+            .with_permission_cache(permission_cache)
             .with_mailbox(Arc::clone(&mailbox), mailbox_notify);
         if let Some(team) = &assembled.team {
             app = app.with_team(Arc::clone(team));

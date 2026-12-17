@@ -5,6 +5,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ox_core::agent::{PermissionHandler, PermissionRequest};
 use ox_core::hooks::PermissionDecision;
+use ox_core::permissions::{
+    PermissionCacheTarget, SessionPermissionCache, classify_permission_target,
+};
 use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -18,10 +21,19 @@ pub(crate) struct PendingAcpPermission {
     pub(crate) reason: Option<String>,
     pub(crate) summary: Option<String>,
     pub(crate) read_only: Option<bool>,
+    pub(crate) cache_target: PermissionCacheTarget,
     reply_tx: oneshot::Sender<PermissionDecision>,
 }
 
 impl PendingAcpPermission {
+    pub(crate) fn as_permission_request(&self) -> PermissionRequest<'_> {
+        PermissionRequest::new(&self.tool_name, &self.arguments)
+            .with_reason(self.reason.as_deref())
+            .with_tool_call_id(self.tool_call_id.as_deref())
+            .with_summary(self.summary.as_deref())
+            .with_read_only(self.read_only)
+    }
+
     pub(crate) fn is_cancelled(&self) -> bool {
         self.reply_tx.is_closed()
     }
@@ -35,6 +47,13 @@ impl PendingAcpPermission {
 #[derive(Debug)]
 pub(crate) struct AcpPermissionHandler {
     tx: mpsc::UnboundedSender<PendingAcpPermission>,
+    cache: Arc<SessionPermissionCache>,
+}
+
+impl AcpPermissionHandler {
+    pub(crate) fn session_cache(&self) -> Arc<SessionPermissionCache> {
+        Arc::clone(&self.cache)
+    }
 }
 
 #[async_trait]
@@ -44,6 +63,10 @@ impl PermissionHandler for AcpPermissionHandler {
     }
 
     async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision {
+        if let Some(decision) = self.cache.lookup(request) {
+            return decision;
+        }
+        let cache_target = classify_permission_target(request);
         let (reply_tx, reply_rx) = oneshot::channel();
         let pending = PendingAcpPermission {
             tool_call_id: request.tool_call_id.map(str::to_owned),
@@ -52,6 +75,7 @@ impl PermissionHandler for AcpPermissionHandler {
             reason: request.reason.map(str::to_owned),
             summary: request.summary.map(str::to_owned),
             read_only: request.read_only,
+            cache_target,
             reply_tx,
         };
         if self.tx.send(pending).is_err() {
@@ -67,7 +91,8 @@ pub(crate) fn permission_channel() -> (
     mpsc::UnboundedReceiver<PendingAcpPermission>,
 ) {
     let (tx, rx) = mpsc::unbounded_channel();
-    (Arc::new(AcpPermissionHandler { tx }), rx)
+    let cache = Arc::new(SessionPermissionCache::new());
+    (Arc::new(AcpPermissionHandler { tx, cache }), rx)
 }
 
 /// Maps an `ox` tool name and optional `read_only` hint to an ACP `ToolKind` string.

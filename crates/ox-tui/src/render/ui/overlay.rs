@@ -13,7 +13,7 @@ use super::hint_bar::hint_separator;
 use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
 use crate::app::App;
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
-use crate::input::overlay::{Overlay, PaletteEntry};
+use crate::input::overlay::{Overlay, PaletteEntry, PermissionChoice};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::wrapping::{clamp_wrapped_lines, truncate_to_width, wrap_lines};
@@ -54,6 +54,26 @@ pub(super) fn overlay_height(
             )
             .unwrap_or(1);
             message_rows.saturating_add(3).saturating_add(button_rows)
+        }
+
+        Overlay::Permission {
+            message,
+            session_rule,
+            allow_session,
+            ..
+        } => {
+            let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
+            let message_rows =
+                u16::try_from(confirm_message_lines(message, content_width, ctx, ascii).len())
+                    .unwrap_or(u16::MAX);
+            let rule_rows = if session_rule.is_some() { 2 } else { 0 };
+            let button_rows =
+                u16::try_from(permission_button_rows(*allow_session, content_width).len())
+                    .unwrap_or(1);
+            message_rows
+                .saturating_add(rule_rows)
+                .saturating_add(3)
+                .saturating_add(button_rows)
         }
 
         Overlay::Input { .. } => 3,
@@ -147,6 +167,23 @@ pub(super) fn render_overlay(
                 cancel_label,
             };
             render_confirm_overlay(view, ctx, chrome.ascii, frame, area, hits);
+        }
+
+        Overlay::Permission {
+            title,
+            message,
+            session_rule,
+            allow_session,
+            selected,
+        } => {
+            let view = PermissionView {
+                title,
+                message,
+                session_rule: session_rule.as_deref(),
+                allow_session: *allow_session,
+                selected: *selected,
+            };
+            render_permission_overlay(view, ctx, chrome.ascii, frame, area, hits);
         }
 
         Overlay::Input {
@@ -261,6 +298,15 @@ struct ConfirmView<'a> {
     cancel_label: &'a str,
 }
 
+#[derive(Clone, Copy)]
+struct PermissionView<'a> {
+    title: &'a str,
+    message: &'a str,
+    session_rule: Option<&'a str>,
+    allow_session: bool,
+    selected: PermissionChoice,
+}
+
 const CONFIRM_BUTTON_GAP: &str = "  ";
 
 fn confirm_button_rows(
@@ -268,14 +314,35 @@ fn confirm_button_rows(
     cancel_label: &str,
     content_width: u16,
 ) -> Vec<Vec<(bool, String)>> {
-    let buttons = [
+    let buttons = vec![
         (true, format!(" {confirm_label} ")),
         (false, format!(" {cancel_label} ")),
     ];
+    wrap_button_rows(buttons, content_width)
+}
+
+fn permission_button_rows(
+    allow_session: bool,
+    content_width: u16,
+) -> Vec<Vec<(PermissionChoice, String)>> {
+    let buttons = PermissionChoice::options(allow_session)
+        .iter()
+        .map(|&choice| {
+            let label = choice.label();
+            (choice, format!(" {label} "))
+        })
+        .collect();
+    wrap_button_rows(buttons, content_width)
+}
+
+fn wrap_button_rows<T: Copy>(
+    buttons: Vec<(T, String)>,
+    content_width: u16,
+) -> Vec<Vec<(T, String)>> {
     let max_width = usize::from(content_width);
     let gap_width = CONFIRM_BUTTON_GAP.width();
-    let mut rows: Vec<Vec<(bool, String)>> = Vec::new();
-    let mut current_row: Vec<(bool, String)> = Vec::new();
+    let mut rows: Vec<Vec<(T, String)>> = Vec::new();
+    let mut current_row: Vec<(T, String)> = Vec::new();
     let mut current_width = 0usize;
 
     for (choice, label) in buttons {
@@ -300,6 +367,15 @@ fn confirm_button_rows(
     rows
 }
 
+struct ButtonPromptView<'a, T> {
+    title: &'a str,
+    hint: &'a str,
+    message: &'a str,
+    session_rule: Option<&'a str>,
+    selected: T,
+    button_rows: Vec<Vec<(T, String)>>,
+}
+
 fn render_confirm_overlay(
     view: ConfirmView<'_>,
     ctx: RenderCtx<'_>,
@@ -308,9 +384,75 @@ fn render_confirm_overlay(
     area: Rect,
     hits: &mut HitMap,
 ) {
+    let prompt = ButtonPromptView {
+        title: view.title,
+        hint: "y/n, Esc cancel",
+        message: view.message,
+        session_rule: None,
+        selected: view.selected,
+        button_rows: confirm_button_rows(
+            view.confirm_label,
+            view.cancel_label,
+            area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME),
+        ),
+    };
+    render_button_prompt_overlay(
+        prompt,
+        HitTarget::ConfirmButton,
+        ctx,
+        ascii,
+        frame,
+        area,
+        hits,
+    );
+}
+
+fn render_permission_overlay(
+    view: PermissionView<'_>,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let prompt = ButtonPromptView {
+        title: view.title,
+        hint: if view.allow_session {
+            "y/a/n/d, Esc cancel"
+        } else {
+            "y/n, Esc cancel"
+        },
+        message: view.message,
+        session_rule: view.session_rule,
+        selected: view.selected,
+        button_rows: permission_button_rows(
+            view.allow_session,
+            area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME),
+        ),
+    };
+    render_button_prompt_overlay(
+        prompt,
+        HitTarget::PermissionButton,
+        ctx,
+        ascii,
+        frame,
+        area,
+        hits,
+    );
+}
+
+fn render_button_prompt_overlay<T: Copy + Eq>(
+    view: ButtonPromptView<'_, T>,
+    to_hit_target: impl Fn(T) -> HitTarget,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
     let block_title = format_overlay_title(
         view.title,
-        "y/n, Esc cancel",
+        view.hint,
         usize::from(area.width.saturating_sub(2)),
         ascii,
     );
@@ -319,10 +461,14 @@ fn render_confirm_overlay(
 
     let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
     let mut lines = confirm_message_lines(view.message, content_width, ctx, ascii);
+    if let Some(rule) = view.session_rule {
+        lines.push(Line::default());
+        lines.push(session_rule_line(rule, content_width, ctx, ascii));
+    }
     lines.push(Line::default());
 
     let gap_width = CONFIRM_BUTTON_GAP.width();
-    for row in confirm_button_rows(view.confirm_label, view.cancel_label, content_width) {
+    for row in view.button_rows {
         let row_offset = lines.len();
         let mut spans = Vec::new();
         let mut col_offset = 0usize;
@@ -343,7 +489,7 @@ fn render_confirm_overlay(
                 row_offset,
                 col_offset,
                 label_width,
-                HitTarget::ConfirmButton(choice),
+                to_hit_target(choice),
             );
             col_offset += label_width;
         }
@@ -352,6 +498,29 @@ fn render_confirm_overlay(
 
     let widget = Paragraph::new(lines).block(block);
     frame.render_widget(widget, area);
+}
+
+fn session_rule_line(
+    rule: &str,
+    content_width: u16,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+) -> Line<'static> {
+    const PREFIX: &str = "Session rule: ";
+    let max_width = usize::from(content_width);
+    let prefix_width = PREFIX.width();
+    if max_width <= prefix_width {
+        return Line::from(Span::styled(
+            truncate_to_width(PREFIX, max_width, ascii),
+            ctx.theme.chrome.muted,
+        ));
+    }
+    let rule_budget = max_width - prefix_width;
+    let truncated_rule = truncate_to_width(rule, rule_budget, ascii);
+    Line::from(vec![
+        Span::styled(PREFIX, ctx.theme.chrome.muted),
+        Span::styled(truncated_rule, ctx.theme.overlay.title),
+    ])
 }
 
 fn confirm_message_lines(
@@ -1280,7 +1449,7 @@ mod tests {
 
     use super::{OverlayChrome, fit_palette_row, overlay_height, render_overlay};
     use crate::app::{App, PluginLoadKind};
-    use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget};
+    use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget, PermissionChoice};
     use crate::render::hit_map::{HitMap, HitTarget};
     use crate::render::statusline::parse_ansi_lines;
     use crate::style::theme::{RenderCtx, Theme};
@@ -1433,7 +1602,7 @@ mod tests {
             expanded: false,
         };
         let narrow_ctx = RenderCtx {
-            width: 18,
+            width: 24,
             theme: &theme,
             expanded: false,
         };
@@ -1443,7 +1612,7 @@ mod tests {
             ascii: false,
         };
 
-        let permission = Overlay::permission("Permission Required", "Allow `bash`?");
+        let permission = Overlay::permission("Permission Required", "Allow `bash`?", false, None);
         let wide_h = overlay_height(&app, &permission, wide_ctx, 20, false);
         let narrow_h = overlay_height(&app, &permission, narrow_ctx, 20, false);
         assert_eq!(wide_h, 5);
@@ -1452,7 +1621,7 @@ mod tests {
             "narrow width should wrap permission buttons onto an extra row"
         );
 
-        let mut terminal = Terminal::new(TestBackend::new(18, narrow_h)).expect("test terminal");
+        let mut terminal = Terminal::new(TestBackend::new(24, narrow_h)).expect("test terminal");
         let mut hits = HitMap::default();
         terminal
             .draw(|frame| {
@@ -1462,18 +1631,18 @@ mod tests {
                     narrow_ctx,
                     chrome,
                     frame,
-                    Rect::new(0, 0, 18, narrow_h),
+                    Rect::new(0, 0, 24, narrow_h),
                     &mut hits,
                 );
             })
             .expect("draw wrapped permission overlay");
         let text = buffer_text(terminal.backend().buffer());
-        assert!(text.contains("[y] Allow"));
+        assert!(text.contains("[y] Allow once"));
         assert!(text.contains("[n] Deny"));
 
         let allow_row = text
             .lines()
-            .position(|line| line.contains("[y] Allow"))
+            .position(|line| line.contains("[y] Allow once"))
             .expect("allow button row");
         let deny_row = text
             .lines()
@@ -1485,11 +1654,11 @@ mod tests {
         );
         assert_eq!(
             hits.hit_test(3, u16::try_from(allow_row).expect("row fits in u16"),),
-            Some(HitTarget::ConfirmButton(true))
+            Some(HitTarget::PermissionButton(PermissionChoice::AllowOnce))
         );
         assert_eq!(
             hits.hit_test(3, u16::try_from(deny_row).expect("row fits in u16"),),
-            Some(HitTarget::ConfirmButton(false))
+            Some(HitTarget::PermissionButton(PermissionChoice::DenyOnce))
         );
     }
 

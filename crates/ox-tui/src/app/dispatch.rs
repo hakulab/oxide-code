@@ -6,8 +6,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
+use ox_core::hooks::PermissionDecision;
 use ox_core::message::ContentBlock;
-use ox_core::permissions::SessionMode;
+use ox_core::permissions::{PermissionDecisionScope, SessionMode};
 
 use super::{
     App, AppAction, EFFORT_SWITCH_NOTICE_KEY, FocusTarget, FullscreenMode, MODEL_NOTICE_TTL,
@@ -538,8 +539,14 @@ impl App {
                     .and_then(|mode| self.request_session_mode(mode))
             }
             (OverlayKind::PermissionConfirm, outcome) => {
-                let allowed = matches!(outcome, OverlayOutcome::Confirmed(true));
-                self.resolve_active_permission(allowed);
+                let (decision, scope) = match outcome {
+                    OverlayOutcome::Permission(choice) => (choice.decision(), choice.scope()),
+                    OverlayOutcome::Confirmed(true) => {
+                        (PermissionDecision::Allow, PermissionDecisionScope::Once)
+                    }
+                    _ => (PermissionDecision::Deny, PermissionDecisionScope::Once),
+                };
+                self.resolve_active_permission(decision, scope);
                 None
             }
             _ => None,

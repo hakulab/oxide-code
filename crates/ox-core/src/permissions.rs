@@ -1,13 +1,19 @@
 //! Unified tool permission gate.
 
+mod cache;
+
 use std::path::Path;
 
 use serde_json::Value;
 
+pub use cache::{
+    PermissionCacheTarget, PermissionDecisionScope, PermissionRuleKey, SessionPermissionCache,
+    classify_permission_target,
+};
+pub use ox_protocol::plugin::SessionMode;
+
 use crate::agent::PermissionHandler;
 use crate::hooks::{HookInput, HookRunner, PermissionDecision};
-
-pub use ox_protocol::plugin::SessionMode;
 
 /// Runtime inputs for [`evaluate_tool_permission`] and [`evaluate_permission_request`].
 pub struct PermissionGateContext<'a> {

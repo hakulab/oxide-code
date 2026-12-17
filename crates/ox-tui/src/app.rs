@@ -30,7 +30,7 @@ use ox_core::compaction::{estimate_message_tokens, estimate_text_tokens, extract
 use ox_core::hooks::PermissionDecision;
 use ox_core::mailbox::{AgentMailbox, PeerSessionHandle};
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::permissions::SessionMode;
+use ox_core::permissions::{PermissionDecisionScope, SessionMode, SessionPermissionCache};
 use ox_core::plugin::{
     PluginClient, PluginCommandContext, PluginHint, PluginLifecycleEvent, PluginTaskEvent,
     SessionContextSnapshot,
@@ -186,6 +186,7 @@ pub struct App {
     plugin_load_kind: Option<PluginLoadKind>,
     pending_submit: Option<PendingSubmit>,
     permission_rx: Option<PermissionRequestReceiver>,
+    permission_cache: Arc<SessionPermissionCache>,
     mailbox: Option<Arc<AgentMailbox>>,
     mailbox_notify: Option<Arc<Notify>>,
     team: Option<DebugTeamHandle>,
@@ -247,6 +248,7 @@ impl App {
             plugin_load_kind: None,
             pending_submit: None,
             permission_rx: None,
+            permission_cache: Arc::new(SessionPermissionCache::new()),
             mailbox: None,
             mailbox_notify: None,
             team: None,
@@ -655,6 +657,16 @@ impl App {
     pub fn with_permission_receiver(mut self, rx: PermissionRequestReceiver) -> Self {
         self.permission_rx = Some(rx);
         self
+    }
+
+    #[must_use]
+    pub fn with_permission_cache(mut self, cache: Arc<SessionPermissionCache>) -> Self {
+        self.permission_cache = cache;
+        self
+    }
+
+    pub fn clear_permission_cache(&self) {
+        self.permission_cache.clear();
     }
 
     #[must_use]
@@ -1911,6 +1923,13 @@ impl App {
         if request.is_cancelled() {
             return;
         }
+        if let Some(decision) = self
+            .permission_cache
+            .lookup(&request.as_permission_request())
+        {
+            request.respond(decision);
+            return;
+        }
         if self.active_permission.is_some() || self.overlay.is_some() {
             self.queued_permissions.push_back(request);
         } else {
@@ -1944,13 +1963,17 @@ impl App {
         }
     }
 
-    pub(super) fn resolve_active_permission(&mut self, allowed: bool) {
+    pub(super) fn resolve_active_permission(
+        &mut self,
+        decision: PermissionDecision,
+        scope: PermissionDecisionScope,
+    ) {
         if let Some((_, active)) = self.active_permission.take() {
-            let decision = if allowed {
-                PermissionDecision::Allow
-            } else {
-                PermissionDecision::Deny
-            };
+            if scope == PermissionDecisionScope::Session {
+                _ = self
+                    .permission_cache
+                    .record(&active.as_permission_request(), decision);
+            }
             active.respond(decision);
         }
         self.promote_next_permission();
@@ -1958,10 +1981,15 @@ impl App {
 
     pub(super) fn promote_next_permission(&mut self) {
         while let Some(next) = self.queued_permissions.pop_front() {
-            if !next.is_cancelled() {
-                self.activate_permission_request(next);
-                return;
+            if next.is_cancelled() {
+                continue;
             }
+            if let Some(decision) = self.permission_cache.lookup(&next.as_permission_request()) {
+                next.respond(decision);
+                continue;
+            }
+            self.activate_permission_request(next);
+            return;
         }
     }
 
@@ -1992,7 +2020,12 @@ impl App {
             )
         } else {
             let message = format_permission_prompt(&request);
-            Overlay::permission("Permission Required", message)
+            Overlay::permission(
+                "Permission Required",
+                message,
+                request.cache_target.is_cacheable(),
+                request.cache_target.display_summary(),
+            )
         };
         self.active_permission = Some((id, request));
         self.open_overlay_with_kind(overlay, OverlayKind::PermissionConfirm);

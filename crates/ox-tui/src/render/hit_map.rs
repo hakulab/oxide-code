@@ -2,6 +2,8 @@
 
 use ratatui::layout::{Position, Rect};
 
+use crate::input::overlay::PermissionChoice;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResumeFooterAction {
     ToggleScope,
@@ -42,6 +44,7 @@ pub(crate) enum TaskPreviewFooterAction {
 pub(crate) enum HitTarget {
     OverlaySurface,
     ConfirmButton(bool),
+    PermissionButton(PermissionChoice),
     OverlayListRow(usize),
     CompletionPopup,
     CompletionRow(usize),

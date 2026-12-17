@@ -1969,6 +1969,7 @@ dependencies = [
  "insta",
  "ox-core",
  "ox-jsonrpc",
+ "ox-protocol",
  "serde",
  "serde_json",
  "tempfile",

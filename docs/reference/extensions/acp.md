@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-`ox acp` exposes `oxide-code` as an Agent Client Protocol server over newline-delimited JSON-RPC 2.0 on stdin and stdout. The server lives in the `crates/ox-acp` frontend crate and depends only on `ox-core` and `ox-jsonrpc`.
+`ox acp` exposes `oxide-code` as an Agent Client Protocol server over newline-delimited JSON-RPC 2.0 on stdin and stdout. The server lives in the `crates/ox-acp` frontend crate and depends only on `ox-core`, `ox-jsonrpc`, and `ox-protocol`.
 
 ## Usage
 
@@ -45,12 +45,12 @@ Pass `--config <path>` or `--model <id>` inside `"args"` when you need to overri
 | `session/load`                         | Client → Server | Loads a persisted session by `sessionId`, replays history via `session/update`, and returns `{ modes, configOptions }` (`-32601` when `--no-session`) |
 | `session/set_mode`                     | Client → Server | Updates the session's `SessionMode` (`auto`, `plan`, `manual`, `yolo`) and emits `current_mode_update` and `config_option_update`                     |
 | `session/set_config_option`            | Client → Server | Updates `mode`, `model`, or `thought_level`, emits `config_option_update` (and `current_mode_update` for `mode`), and returns `{ configOptions }`     |
-| `session/prompt`                       | Client → Server | Runs a prompt turn, streams `session/update`, and returns `stopReason`                                                                                |
+| `session/prompt`                       | Client → Server | Runs a prompt turn, streams `session/update`, and returns `stopReason` and optional `usage`                                                           |
 | `session/cancel`                       | Client → Server | Cancels an active prompt turn or acknowledges an idle session                                                                                         |
 | `$/cancel_request` / `$/cancelRequest` | Client → Server | Cancels an active prompt matching `params.requestId` or `params.id` (no-op when idle)                                                                 |
 | `shutdown`                             | Client → Server | Acknowledges shutdown and exits the stdio server loop                                                                                                 |
-| `session/request_permission`           | Server → Client | Requests `allow_once` or `reject_once` approval for tool calls and `exit_plan_mode` transitions from the ACP client                                   |
-| `session/update`                       | Server → Client | Streams text, reasoning, tool lifecycle, mode, config option, and compaction notifications                                                            |
+| `session/request_permission`           | Server → Client | Requests per-call or per-session approval for tool calls and `exit_plan_mode` transitions from the ACP client                                         |
+| `session/update`                       | Server → Client | Streams text, reasoning, tool lifecycle (with locations and diffs), usage, mode, config option, and compaction notifications                          |
 
 ## Session Modes and Configuration Options
 
@@ -64,9 +64,9 @@ Clients can switch modes with `session/set_mode` (`{ sessionId, modeId }`) or up
 
 ## Permissions
 
-When a tool call is not resolved by a `PermissionRequest` hook, `ox acp` sends a `session/request_permission` request to the ACP client with `allow_once` and `reject_once` options. Execution proceeds only when the client selects `allow_once`. Any other response, error, cancellation, or closed channel denies the tool call.
+When a tool call is not resolved by a `PermissionRequest` hook or the session cache, `ox acp` sends a `session/request_permission` request to the ACP client with `locations` attached when the tool targets a file path. Cacheable requests offer four options (`allow_once`, `allow_always`, `reject_once`, and `reject_always`), where `allow_always` and `reject_always` cache the decision in memory for matching calls in the active ACP session. Uncacheable shell commands fail closed and offer only `allow_once` and `reject_once`. Any error, cancellation, unknown option, or closed channel denies the tool call. Cached decisions are never persisted across reconnects or `session/load`.
 
-In `plan` mode, when the agent invokes `exit_plan_mode` to request leaving planning posture, `ox acp` bridges the confirmation through `session/request_permission` with `kind = "switch_mode"`. Selecting `allow_once` exits `plan` mode to `auto` (when a permission classifier is active) or `manual` and emits both `current_mode_update` and `config_option_update` notifications. Any other response keeps the session in `plan` mode.
+In `plan` mode, when the agent invokes `exit_plan_mode` to request leaving planning posture, `ox acp` bridges the confirmation through `session/request_permission` with `kind = "switch_mode"` and two options (`allow_once` and `reject_once`). Selecting `allow_once` exits `plan` mode to `auto` (when a permission classifier is active) or `manual` and emits both `current_mode_update` and `config_option_update` notifications. Any other response keeps the session in `plan` mode.
 
 ## Streaming Updates
 
@@ -75,15 +75,16 @@ During `session/prompt` and `session/load` history replay, `ox acp` emits `sessi
 - `user_message_chunk`: replayed user text, image, audio, and resource attachment blocks during `session/load`.
 - `agent_message_chunk`: incremental assistant text (`content.type = "text"`).
 - `agent_thought_chunk`: incremental reasoning text (`content.type = "text"`).
-- `tool_call`: tool invocation start with `toolCallId`, `kind`, `title`, `name`, `status = "in_progress"`, and `rawInput`.
-- `tool_call_update`: tool completion with `toolCallId`, `title`, `status = "completed"` or `"failed"`, `content` (when non-empty), and `rawOutput`.
+- `tool_call`: tool invocation start with `toolCallId`, `kind`, `title`, `name`, `status = "in_progress"`, `rawInput`, and `locations` when the arguments reference a file path.
+- `tool_call_update`: tool completion with `toolCallId`, `title`, `status = "completed"` or `"failed"`, `locations` (enriched with the first diff hunk line when available), and `rawOutput`. Its `content` field carries structured `diff` entries for file edits and writes (with `oldText: null` for newly created files) or a plain text fallback.
+- `usage_update`: context window usage (`used` and `size`) and optional cumulative USD `cost` emitted after each model turn that reports token usage.
 - `current_mode_update`: active `SessionMode` change with `currentModeId`, emitted on `session/set_mode`, `session/set_config_option` (`mode`), and agent-initiated `exit_plan_mode` transitions.
 - `config_option_update`: refreshed `configOptions` array emitted when `mode`, `model`, or `thought_level` changes.
 - `compaction_update` and `notice`: emitted when the client advertises `clientCapabilities.session.compaction` or `clientCapabilities.session.notices` during `initialize`. Clients that do not advertise these capabilities receive concise `[compaction]` `agent_thought_chunk` updates instead.
 
-## Stop Reasons
+## Stop Reasons and Usage
 
-`session/prompt` resolves with `{ "stopReason": "..." }`:
+`session/prompt` resolves with `{ "stopReason": "..." }` and includes a `usage` object (`inputTokens`, `outputTokens`, `totalTokens`, plus non-zero `thoughtTokens`, `cachedReadTokens`, and `cachedWriteTokens`) whenever the turn reported provider usage:
 
 - `end_turn`: model finished the turn normally.
 - `max_tokens`: model hit the configured output token limit.

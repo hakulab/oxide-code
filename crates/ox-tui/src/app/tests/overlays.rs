@@ -241,6 +241,88 @@ async fn permission_overlay_allows_and_denies_without_caching_allowlists() {
     );
 }
 
+#[tokio::test]
+async fn permission_overlay_session_choices_cache_and_auto_resolve_queued_requests() {
+    let (handler, mut perm_rx) = permission_channel();
+    let cache = handler.session_cache();
+    let mut app = test_app().with_permission_cache(cache);
+
+    let first_task = {
+        let handler = Arc::clone(&handler);
+        tokio::spawn(async move {
+            let args = json!({ "command": "cargo test --lib" });
+            handler.check(&PermissionRequest::new("bash", &args)).await
+        })
+    };
+    let queued_task = {
+        let handler = Arc::clone(&handler);
+        tokio::spawn(async move {
+            let args = json!({ "command": "cargo test --doc" });
+            handler.check(&PermissionRequest::new("bash", &args)).await
+        })
+    };
+
+    app.enqueue_permission_request(perm_rx.recv().await.expect("first prompt"));
+    app.enqueue_permission_request(perm_rx.recv().await.expect("queued prompt"));
+    app.handle_key(key('a'));
+
+    assert_eq!(
+        first_task.await.expect("first task"),
+        PermissionDecision::Allow
+    );
+    assert_eq!(
+        queued_task.await.expect("queued task auto-resolved"),
+        PermissionDecision::Allow
+    );
+    assert!(app.overlay().is_none());
+
+    let cached_hit = handler
+        .check(&PermissionRequest::new(
+            "bash",
+            &json!({ "command": "cargo test --workspace" }),
+        ))
+        .await;
+    assert_eq!(cached_hit, PermissionDecision::Allow);
+
+    let deny_task = {
+        let handler = Arc::clone(&handler);
+        tokio::spawn(async move {
+            let args = json!({ "command": "rm -rf /tmp/demo" });
+            handler.check(&PermissionRequest::new("bash", &args)).await
+        })
+    };
+    app.enqueue_permission_request(perm_rx.recv().await.expect("deny prompt"));
+    app.handle_key(key('d'));
+    assert_eq!(
+        deny_task.await.expect("deny task"),
+        PermissionDecision::Deny
+    );
+    assert_eq!(
+        handler
+            .check(&PermissionRequest::new(
+                "bash",
+                &json!({ "command": "rm /tmp/other" }),
+            ))
+            .await,
+        PermissionDecision::Deny
+    );
+
+    app.clear_permission_cache();
+    let after_clear = {
+        let handler = Arc::clone(&handler);
+        tokio::spawn(async move {
+            let args = json!({ "command": "cargo test" });
+            handler.check(&PermissionRequest::new("bash", &args)).await
+        })
+    };
+    app.enqueue_permission_request(perm_rx.recv().await.expect("prompt after clear"));
+    app.handle_key(key('n'));
+    assert_eq!(
+        after_clear.await.expect("after clear"),
+        PermissionDecision::Deny
+    );
+}
+
 #[test]
 fn bare_plugin_command_opens_status_overlay_reloads_and_closes() {
     let mut app = test_app();

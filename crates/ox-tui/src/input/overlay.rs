@@ -3,6 +3,8 @@
 use std::cell::Cell;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ox_core::hooks::PermissionDecision;
+use ox_core::permissions::PermissionDecisionScope;
 
 pub use crate::input::inspector::{
     InspectorAction, InspectorItem, InspectorItemId, InspectorState, InspectorStatus,
@@ -96,6 +98,59 @@ impl<T> FilterableList<T> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionChoice {
+    AllowOnce,
+    AllowSession,
+    DenyOnce,
+    DenySession,
+}
+
+impl PermissionChoice {
+    const FOUR_OPTIONS: [Self; 4] = [
+        Self::AllowOnce,
+        Self::AllowSession,
+        Self::DenyOnce,
+        Self::DenySession,
+    ];
+    const TWO_OPTIONS: [Self; 2] = [Self::AllowOnce, Self::DenyOnce];
+
+    #[must_use]
+    pub const fn options(allow_session: bool) -> &'static [Self] {
+        if allow_session {
+            &Self::FOUR_OPTIONS
+        } else {
+            &Self::TWO_OPTIONS
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AllowOnce => "[y] Allow once",
+            Self::AllowSession => "[a] Allow in this session",
+            Self::DenyOnce => "[n] Deny",
+            Self::DenySession => "[d] Deny in this session",
+        }
+    }
+
+    #[must_use]
+    pub const fn decision(self) -> PermissionDecision {
+        match self {
+            Self::AllowOnce | Self::AllowSession => PermissionDecision::Allow,
+            Self::DenyOnce | Self::DenySession => PermissionDecision::Deny,
+        }
+    }
+
+    #[must_use]
+    pub const fn scope(self) -> PermissionDecisionScope {
+        match self {
+            Self::AllowOnce | Self::DenyOnce => PermissionDecisionScope::Once,
+            Self::AllowSession | Self::DenySession => PermissionDecisionScope::Session,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Overlay {
     Select {
@@ -111,6 +166,13 @@ pub enum Overlay {
         selected: bool,
         confirm_label: String,
         cancel_label: String,
+    },
+    Permission {
+        title: String,
+        message: String,
+        session_rule: Option<String>,
+        allow_session: bool,
+        selected: PermissionChoice,
     },
     Input {
         title: String,
@@ -141,6 +203,7 @@ pub enum OverlayOutcome {
         value: String,
     },
     Confirmed(bool),
+    Permission(PermissionChoice),
     Submitted(String),
     PaletteSelected(PaletteTarget),
     Copied(String),
@@ -202,11 +265,6 @@ impl Overlay {
         }
     }
 
-    /// Defaults to `Deny` (`false`).
-    pub fn permission(title: impl Into<String>, message: impl Into<String>) -> Self {
-        Self::confirm_with_labels(title, message, false, "[y] Allow", "[n] Deny")
-    }
-
     pub fn confirm_with_labels(
         title: impl Into<String>,
         message: impl Into<String>,
@@ -220,6 +278,22 @@ impl Overlay {
             selected: default_selected,
             confirm_label: confirm_label.into(),
             cancel_label: cancel_label.into(),
+        }
+    }
+
+    /// Defaults to [`PermissionChoice::DenyOnce`].
+    pub fn permission(
+        title: impl Into<String>,
+        message: impl Into<String>,
+        allow_session: bool,
+        session_rule: Option<String>,
+    ) -> Self {
+        Self::Permission {
+            title: title.into(),
+            message: message.into(),
+            session_rule,
+            allow_session,
+            selected: PermissionChoice::DenyOnce,
         }
     }
 
@@ -289,6 +363,12 @@ impl Overlay {
 
             Self::Confirm { selected, .. } => handle_confirm_key(selected, key),
 
+            Self::Permission {
+                allow_session,
+                selected,
+                ..
+            } => handle_permission_key(*allow_session, selected, key),
+
             Self::Input { value, cursor, .. } => handle_input_key(value, cursor, key),
 
             Self::Palette { list, .. } => handle_palette_key(list, key),
@@ -305,6 +385,27 @@ impl Overlay {
         };
         *selected = confirmed;
         Some(OverlayOutcome::Confirmed(confirmed))
+    }
+
+    pub const fn permission_choice(&mut self, choice: PermissionChoice) -> Option<OverlayOutcome> {
+        let Self::Permission {
+            allow_session,
+            selected,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if !*allow_session
+            && matches!(
+                choice,
+                PermissionChoice::AllowSession | PermissionChoice::DenySession
+            )
+        {
+            return None;
+        }
+        *selected = choice;
+        Some(OverlayOutcome::Permission(choice))
     }
 
     pub fn select_filtered_row(&mut self, filtered_idx: usize) -> Option<OverlayOutcome> {
@@ -326,9 +427,11 @@ impl Overlay {
                 Some(OverlayOutcome::PaletteSelected(entry.target.clone()))
             }
 
-            Self::Confirm { .. } | Self::Input { .. } | Self::Info { .. } | Self::Inspector(_) => {
-                None
-            }
+            Self::Confirm { .. }
+            | Self::Permission { .. }
+            | Self::Input { .. }
+            | Self::Info { .. }
+            | Self::Inspector(_) => None,
         }
     }
 
@@ -346,7 +449,10 @@ impl Overlay {
 
             Self::Inspector(state) => state.move_selection(delta),
 
-            Self::Confirm { .. } | Self::Input { .. } | Self::Info { .. } => {}
+            Self::Confirm { .. }
+            | Self::Permission { .. }
+            | Self::Input { .. }
+            | Self::Info { .. } => {}
         }
     }
 
@@ -450,6 +556,56 @@ fn handle_confirm_key(selected: &mut bool, key: KeyEvent) -> Option<OverlayOutco
         }
 
         (KeyCode::Enter, _) => Some(OverlayOutcome::Confirmed(*selected)),
+
+        _ => None,
+    }
+}
+
+fn handle_permission_key(
+    allow_session: bool,
+    selected: &mut PermissionChoice,
+    key: KeyEvent,
+) -> Option<OverlayOutcome> {
+    let forbidden = KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER;
+    if key.modifiers.intersects(forbidden) {
+        return None;
+    }
+
+    let options = PermissionChoice::options(allow_session);
+    match (key.code, key.modifiers) {
+        (KeyCode::Left | KeyCode::Up | KeyCode::BackTab, _) => {
+            let idx = options.iter().position(|c| c == selected).unwrap_or(0);
+            *selected = options[(idx + options.len() - 1) % options.len()];
+            None
+        }
+
+        (KeyCode::Right | KeyCode::Down | KeyCode::Tab, _) => {
+            let idx = options.iter().position(|c| c == selected).unwrap_or(0);
+            *selected = options[(idx + 1) % options.len()];
+            None
+        }
+
+        (KeyCode::Char('y' | 'Y'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+            *selected = PermissionChoice::AllowOnce;
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce))
+        }
+
+        (KeyCode::Char('a' | 'A'), KeyModifiers::NONE | KeyModifiers::SHIFT) if allow_session => {
+            *selected = PermissionChoice::AllowSession;
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowSession))
+        }
+
+        (KeyCode::Char('n' | 'N'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+            *selected = PermissionChoice::DenyOnce;
+            Some(OverlayOutcome::Permission(PermissionChoice::DenyOnce))
+        }
+
+        (KeyCode::Char('d' | 'D'), KeyModifiers::NONE | KeyModifiers::SHIFT) if allow_session => {
+            *selected = PermissionChoice::DenySession;
+            Some(OverlayOutcome::Permission(PermissionChoice::DenySession))
+        }
+
+        (KeyCode::Enter, _) => Some(OverlayOutcome::Permission(*selected)),
 
         _ => None,
     }
@@ -642,7 +798,7 @@ mod tests {
 
     use super::{
         InspectorAction, InspectorItem, InspectorState, InspectorStatus, Overlay, OverlayOutcome,
-        PaletteEntry, PaletteTarget,
+        PaletteEntry, PaletteTarget, PermissionChoice,
     };
     use crate::input::keymap::CommandId;
     use crate::test_support::{alt, ctrl, key};
@@ -702,56 +858,89 @@ mod tests {
     }
 
     #[test]
-    fn permission_defaults_to_deny_toggles_and_handles_binary_shortcuts() {
-        let mut overlay = Overlay::permission("Permission Required", "Allow `bash`?");
+    fn permission_defaults_to_deny_cycles_and_handles_shortcuts() {
+        let mut two_option =
+            Overlay::permission("Permission Required", "Allow `bash`?", false, None);
         assert_eq!(
-            overlay.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Confirmed(false))
+            two_option.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Permission(PermissionChoice::DenyOnce))
+        );
+        assert_eq!(two_option.handle_key(key('a')), None);
+        assert_eq!(two_option.handle_key(key('d')), None);
+        assert_eq!(two_option.handle_key(key(KeyCode::Tab)), None);
+        assert_eq!(
+            two_option.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce))
         );
 
-        for nav in [
-            KeyCode::Left,
-            KeyCode::Right,
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::Tab,
-            KeyCode::BackTab,
-        ] {
-            assert_eq!(overlay.handle_key(key(nav)), None);
-        }
+        let mut four_option = Overlay::permission(
+            "Permission Required",
+            "Allow `bash`?",
+            true,
+            Some("bash: cargo test".into()),
+        );
         assert_eq!(
-            overlay.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Confirmed(false))
+            four_option.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Permission(PermissionChoice::DenyOnce))
+        );
+        assert_eq!(four_option.handle_key(key(KeyCode::Right)), None);
+        assert_eq!(
+            four_option.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Permission(PermissionChoice::DenySession))
+        );
+        assert_eq!(four_option.handle_key(key(KeyCode::Tab)), None);
+        assert_eq!(
+            four_option.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce))
+        );
+        assert_eq!(four_option.handle_key(key(KeyCode::Down)), None);
+        assert_eq!(
+            four_option.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowSession))
+        );
+        assert_eq!(four_option.handle_key(key(KeyCode::BackTab)), None);
+        assert_eq!(
+            four_option.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce))
         );
 
-        assert_eq!(overlay.handle_key(key(KeyCode::Tab)), None);
+        assert_eq!(four_option.handle_key(key('s')), None);
+        assert_eq!(four_option.handle_key(key('p')), None);
         assert_eq!(
-            overlay.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Confirmed(true))
-        );
-
-        assert_eq!(overlay.handle_key(key('s')), None);
-        assert_eq!(overlay.handle_key(key('p')), None);
-        assert_eq!(
-            overlay.handle_key(key('y')),
-            Some(OverlayOutcome::Confirmed(true))
+            four_option.handle_key(key('y')),
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce))
         );
         assert_eq!(
-            overlay.handle_key(key('N')),
-            Some(OverlayOutcome::Confirmed(false))
+            four_option.handle_key(key('A')),
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowSession))
         );
         assert_eq!(
-            overlay.handle_key(key(KeyCode::Esc)),
+            four_option.handle_key(key('N')),
+            Some(OverlayOutcome::Permission(PermissionChoice::DenyOnce))
+        );
+        assert_eq!(
+            four_option.handle_key(key('d')),
+            Some(OverlayOutcome::Permission(PermissionChoice::DenySession))
+        );
+        assert_eq!(
+            four_option.handle_key(key(KeyCode::Esc)),
             Some(OverlayOutcome::Dismissed)
         );
     }
 
     #[test]
     fn permission_rejects_modified_confirm_and_navigation_keys() {
-        let mut overlay = Overlay::permission("Permission Required", "Allow `bash`?");
+        let mut overlay = Overlay::permission(
+            "Permission Required",
+            "Allow `bash`?",
+            true,
+            Some("bash: cargo test".into()),
+        );
         for modified in [
             KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
             KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
             KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT),
             KeyEvent::new(KeyCode::Char('y'), KeyModifiers::SUPER),
             KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
@@ -771,12 +960,12 @@ mod tests {
 
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Confirmed(false)),
+            Some(OverlayOutcome::Permission(PermissionChoice::DenyOnce)),
             "default Deny selection must remain untouched by rejected navigation keys"
         );
         assert_eq!(
             overlay.handle_key(KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::SHIFT)),
-            Some(OverlayOutcome::Confirmed(true))
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce))
         );
     }
 
