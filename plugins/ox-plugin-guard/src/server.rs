@@ -242,6 +242,11 @@ where
     let callback_id = *next_callback_id;
     *next_callback_id = next_callback_id.saturating_add(1);
 
+    let session_id = hook_input
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+
     let call = async {
         match rule.kind {
             GuardKind::Prompt => {
@@ -252,6 +257,7 @@ where
                     model: rule.model.clone(),
                     reasoning_effort: rule.reasoning_effort,
                     max_tokens: rule.max_tokens,
+                    session_id,
                 };
                 let result: HostCompleteResult =
                     request_host(lines, writer, callback_id, HOST_METHOD_COMPLETE, &params).await?;
@@ -263,6 +269,7 @@ where
                 let params = HostInvokeToolParams {
                     name: INVOKE_SUBAGENT_TOOL.to_owned(),
                     arguments,
+                    session_id,
                 };
                 let result: HostInvokeToolResult =
                     request_host(lines, writer, callback_id, HOST_METHOD_INVOKE_TOOL, &params)

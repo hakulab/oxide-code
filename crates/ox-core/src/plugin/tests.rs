@@ -786,6 +786,7 @@ async fn bidirectional_host_log_notification_and_ask_permission_request() {
             tool_name: "bash".into(),
             arguments: json!({ "command": "ls" }),
             reason: None,
+            session_id: None,
         }]
     );
 }

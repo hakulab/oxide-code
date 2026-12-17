@@ -194,6 +194,7 @@ mod tests {
                     tool_name: "bash".into(),
                     arguments: json!({ "cmd": "ls" }),
                     reason: Some("inspect".into()),
+                    session_id: None,
                 }),
             ),
             (
@@ -202,6 +203,7 @@ mod tests {
                 HostRequest::InvokeTool(HostInvokeToolParams {
                     name: "read".into(),
                     arguments: json!({ "path": "README.md" }),
+                    session_id: None,
                 }),
             ),
             (
@@ -220,6 +222,7 @@ mod tests {
                     model: None,
                     reasoning_effort: Some(ReasoningEffort::Low),
                     max_tokens: Some(64),
+                    session_id: None,
                 }),
             ),
         ];

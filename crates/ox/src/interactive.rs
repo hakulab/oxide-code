@@ -215,32 +215,21 @@ impl AcpSessionFactory {
         permission_handler: Arc<dyn PermissionHandler>,
         session_id: String,
     ) -> AcpSession {
-        self.plugins
-            .host_callback
-            .update_session_context(session_context.clone());
-        self.plugins
-            .host_callback
-            .set_permission_handler(Arc::clone(&permission_handler));
+        self.plugins.host_callback.register_session(
+            session_id.clone(),
+            session_context,
+            permission_handler,
+        );
         agent.set_session_id(&session_id);
-        let shared_context = Arc::new(Mutex::new(session_context));
-        let prompt_host_callback = Arc::clone(&self.plugins.host_callback);
-        let prompt_session_context = Arc::clone(&shared_context);
-        let prompt_session_id = session_id.clone();
         let model_host_callback = Arc::clone(&self.plugins.host_callback);
+        let unregister_guard = AcpSessionUnregisterGuard {
+            host_callback: Arc::clone(&self.plugins.host_callback),
+            session_id: session_id.clone(),
+        };
         let mut session = AcpSession::new(agent)
             .with_model_resolver(config_model_resolver)
-            .with_on_prompt(move || {
-                prompt_host_callback
-                    .update_session_context(lock_unpoisoned(&prompt_session_context).clone());
-                prompt_host_callback.set_permission_handler(Arc::clone(&permission_handler));
-                prompt_host_callback.set_session_id(Some(prompt_session_id.clone()));
-            })
             .with_on_model_change(move |target| {
-                {
-                    let mut ctx = lock_unpoisoned(&shared_context);
-                    ctx.wire = Arc::clone(&target.wire);
-                    ctx.model.clone_from(&target.model);
-                }
+                let _keep_guard = &unregister_guard;
                 model_host_callback.set_model_for_session(
                     &session_id,
                     Arc::clone(&target.wire),
@@ -251,6 +240,17 @@ impl AcpSessionFactory {
             session = session.with_active_model_key(key);
         }
         session
+    }
+}
+
+struct AcpSessionUnregisterGuard {
+    host_callback: Arc<WorkspaceHostCallback>,
+    session_id: String,
+}
+
+impl Drop for AcpSessionUnregisterGuard {
+    fn drop(&mut self) {
+        self.host_callback.unregister_session(&self.session_id);
     }
 }
 
@@ -1198,7 +1198,7 @@ mod tests {
             trust_flag: false,
         };
 
-        _ = factory
+        let _session = factory
             .create_session(ox_acp::AcpSessionRequest {
                 session_id: "test-session".to_owned(),
                 cwd: None,
@@ -1216,6 +1216,7 @@ mod tests {
                         "prompt": "run in background",
                         "background": true,
                     },
+                    "session_id": "test-session",
                 }),
             )
             .await
@@ -1308,7 +1309,8 @@ mod tests {
                     HOST_METHOD_INVOKE_TOOL,
                     serde_json::json!({
                         "name": "load_skill",
-                        "arguments": { "name": "only-a" }
+                        "arguments": { "name": "only-a" },
+                        "session_id": sid,
                     }),
                 )
                 .await;
@@ -1446,10 +1448,17 @@ mod tests {
             trust_flag: true,
         };
 
-        let read_mode = |cb: &WorkspaceHostCallback| *cb.session_mode_handle().read().unwrap();
+        let read_mode = |cb: &WorkspaceHostCallback, sid: &str| {
+            *cb.session_mode_handle_for(sid)
+                .expect("registered session")
+                .read()
+                .unwrap()
+        };
         let mut client = AcpTestClient::spawn(factory);
         let session_a = client.new_session(1, dir_a.path()).await;
-        let mode_a_handle = host_callback.session_mode_handle();
+        let mode_a_handle = host_callback
+            .session_mode_handle_for(&session_a)
+            .expect("session A registered");
         *mode_a_handle.write().unwrap() = ox_core::permissions::SessionMode::Plan;
 
         let session_b = client.new_session(2, dir_b.path()).await;
@@ -1459,7 +1468,7 @@ mod tests {
             "creating session B must not wipe session A's Plan mode"
         );
         assert_eq!(
-            read_mode(&host_callback),
+            read_mode(&host_callback, &session_b),
             ox_core::permissions::SessionMode::Manual,
             "session B should start in default Manual mode"
         );
@@ -1473,21 +1482,21 @@ mod tests {
 
         client.prompt(4, &session_a, "from A").await;
         assert_eq!(
-            read_mode(&host_callback),
+            read_mode(&host_callback, &session_a),
             ox_core::permissions::SessionMode::Plan,
-            "prompting session A must restore session A's Plan mode on host_callback"
+            "prompting session A must keep session A's Plan mode on host_callback"
         );
 
         client.prompt(5, &session_b, "from B").await;
         assert_eq!(
-            read_mode(&host_callback),
+            read_mode(&host_callback, &session_b),
             ox_core::permissions::SessionMode::Manual,
             "prompting session B must use session B's Manual mode without leaking Plan mode"
         );
 
         client.prompt(6, "loaded-session", "from loaded").await;
         assert_eq!(
-            read_mode(&host_callback),
+            read_mode(&host_callback, "loaded-session"),
             ox_core::permissions::SessionMode::Manual,
             "loaded session should maintain its own independent mode"
         );
@@ -1540,14 +1549,11 @@ mod tests {
             trust_flag: true,
         };
 
-        let read_mode = |cb: &WorkspaceHostCallback| *cb.session_mode_handle().read().unwrap();
         let mut client = AcpTestClient::spawn(factory);
         let session_a = client.new_session(1, dir_a.path()).await;
-        assert_eq!(host_callback.current_model(), TEST_MODEL);
-        assert_eq!(
-            read_mode(&host_callback),
-            ox_core::permissions::SessionMode::Manual
-        );
+        let manual = ox_core::permissions::SessionMode::Manual;
+        let plan = ox_core::permissions::SessionMode::Plan;
+        assert_acp_session_callback_state(&host_callback, &session_a, TEST_MODEL, manual);
 
         client
             .set_config_option(2, &session_a, "model", "alt")
@@ -1555,50 +1561,29 @@ mod tests {
         client
             .set_config_option(3, &session_a, "mode", "plan")
             .await;
-        assert_eq!(
-            host_callback.current_model(),
-            TEST_MODEL_ALT,
-            "switching model on the active session must update WorkspaceHostCallback immediately"
-        );
-        assert_eq!(
-            read_mode(&host_callback),
-            ox_core::permissions::SessionMode::Plan,
-            "switching mode must update the shared session_mode handle immediately"
-        );
+        assert_acp_session_callback_state(&host_callback, &session_a, TEST_MODEL_ALT, plan);
 
         let complete_res = ox_core::plugin::HostCallback::handle_request(
             host_callback.as_ref(),
             "host/complete",
-            serde_json::json!({ "prompt": "check switched model", "reasoning_effort": "low" }),
+            serde_json::json!({
+                "prompt": "check switched model",
+                "reasoning_effort": "low",
+                "session_id": session_a,
+            }),
         )
         .await
         .expect("host/complete after model switch");
         assert_eq!(complete_res["content"], "host complete reply");
 
         let session_b = client.new_session(4, dir_b.path()).await;
-        assert_eq!(host_callback.current_model(), TEST_MODEL);
+        assert_acp_session_callback_state(&host_callback, &session_b, TEST_MODEL, manual);
+        assert_acp_session_callback_state(&host_callback, &session_a, TEST_MODEL_ALT, plan);
 
         client.prompt(5, &session_a, "from A").await;
-        assert_eq!(
-            host_callback.current_model(),
-            TEST_MODEL_ALT,
-            "prompting session A must restore session A's switched model on WorkspaceHostCallback"
-        );
-        assert_eq!(
-            read_mode(&host_callback),
-            ox_core::permissions::SessionMode::Plan
-        );
-
         client.prompt(6, &session_b, "from B").await;
-        assert_eq!(
-            host_callback.current_model(),
-            TEST_MODEL,
-            "prompting session B must keep session B's original model"
-        );
-        assert_eq!(
-            read_mode(&host_callback),
-            ox_core::permissions::SessionMode::Manual
-        );
+        assert_acp_session_callback_state(&host_callback, &session_a, TEST_MODEL_ALT, plan);
+        assert_acp_session_callback_state(&host_callback, &session_b, TEST_MODEL, manual);
 
         let recorded = wire.recorded_requests();
         assert_eq!(recorded.len(), 3);
@@ -1607,6 +1592,21 @@ mod tests {
         assert_eq!(recorded[2].model, TEST_MODEL);
 
         client.finish().await;
+    }
+
+    fn assert_acp_session_callback_state(
+        host_callback: &WorkspaceHostCallback,
+        sid: &str,
+        model: &str,
+        mode: ox_core::permissions::SessionMode,
+    ) {
+        assert_eq!(host_callback.session_model(sid).as_deref(), Some(model));
+        let current_mode = *host_callback
+            .session_mode_handle_for(sid)
+            .expect("registered session")
+            .read()
+            .unwrap();
+        assert_eq!(current_mode, mode);
     }
 
     struct AllowAllPermissionHandler;

@@ -46,7 +46,7 @@ pub(crate) struct ClientSessionCapabilities {
 }
 
 /// Shared registry mapping `ox-perm-*` JSON-RPC request IDs to pending permission checks.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct PendingPermissionRegistry {
     next_id: AtomicU64,
     pending: Mutex<HashMap<String, PendingAcpPermission>>,
@@ -60,17 +60,16 @@ impl PendingPermissionRegistry {
         }
     }
 
-    /// Registers `pending` under a fresh `ox-perm-<n>` identifier and returns that ID.
-    pub(crate) fn register(&self, pending: PendingAcpPermission) -> String {
+    /// Removes and returns the pending permission registered under `id`, if present.
+    pub(crate) fn take(&self, id: &str) -> Option<PendingAcpPermission> {
+        lock_unpoisoned(&self.pending).remove(id)
+    }
+
+    fn register(&self, pending: PendingAcpPermission) -> String {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req_id = format!("ox-perm-{id}");
         lock_unpoisoned(&self.pending).insert(req_id.clone(), pending);
         req_id
-    }
-
-    /// Removes and returns the pending permission registered under `id`, if present.
-    pub(crate) fn take(&self, id: &str) -> Option<PendingAcpPermission> {
-        lock_unpoisoned(&self.pending).remove(id)
     }
 }
 
@@ -189,7 +188,7 @@ impl SessionWorker {
     async fn run(mut self) {
         let output_closed = self.writer.closed_token();
         loop {
-            if self.writer.is_closed() {
+            if self.writer.is_closed() || self.drain_ready_commands().await {
                 break;
             }
             if let Some(queued) = self.prompt_queue.pop_front() {
@@ -208,62 +207,81 @@ impl SessionWorker {
                 },
             };
 
-            match cmd {
-                SessionCommand::Prompt(queued) => {
-                    if self.run_prompt(queued).await {
-                        break;
-                    }
-                }
-
-                SessionCommand::Steer { id, .. } => {
-                    _ = self
-                        .writer
-                        .send_error(
-                            id,
-                            RpcError::invalid_request(format!(
-                                "session `{}` has no active prompt to steer",
-                                self.session_id
-                            )),
-                        )
-                        .await;
-                }
-
-                SessionCommand::SetMode { id, mode_id } => {
-                    _ = self.handle_set_mode(id, &mode_id).await;
-                }
-
-                SessionCommand::SetConfigOption {
-                    id,
-                    config_id,
-                    value,
-                } => {
-                    _ = self.handle_set_config_option(id, &config_id, &value).await;
-                }
-
-                SessionCommand::CancelSession { id } => {
-                    if let Some(id) = id {
-                        _ = self.writer.send_result(id, json!({})).await;
-                    }
-                }
-
-                SessionCommand::CancelRequest { .. } => {}
-
-                SessionCommand::Close { id } => {
-                    self.session.agent().run_session_end_hooks().await;
-                    if let Some(id) = id {
-                        _ = self.writer.send_result(id, json!({})).await;
-                    }
-                    break;
-                }
-
-                SessionCommand::Shutdown => {
-                    break;
-                }
+            if self.handle_idle_command(cmd).await {
+                break;
             }
         }
 
         while let Ok(stale) = self.permission_rx.try_recv() {
             stale.respond(PermissionDecision::Deny);
+        }
+    }
+
+    /// Drains immediately ready commands before starting the next queued prompt.
+    async fn drain_ready_commands(&mut self) -> bool {
+        loop {
+            match self.cmd_rx.try_recv() {
+                Ok(cmd) => {
+                    if self.handle_idle_command(cmd).await {
+                        return true;
+                    }
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => return false,
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => return true,
+            }
+        }
+    }
+
+    /// Processes a command while no prompt stream is active, returning `true` when the worker must exit.
+    async fn handle_idle_command(&mut self, cmd: SessionCommand) -> bool {
+        match cmd {
+            SessionCommand::Prompt(queued) => {
+                self.prompt_queue.push_back(queued);
+                false
+            }
+
+            SessionCommand::Steer { id, .. } => {
+                let session_id = &self.session_id;
+                let msg = format!("session `{session_id}` has no active prompt to steer");
+                self.send_error(id, RpcError::invalid_request(msg)).await == WriteStatus::Closed
+            }
+
+            SessionCommand::SetMode { id, mode_id } => {
+                self.handle_set_mode(id, &mode_id).await == WriteStatus::Closed
+            }
+
+            SessionCommand::SetConfigOption {
+                id,
+                config_id,
+                value,
+            } => self.handle_set_config_option(id, &config_id, &value).await == WriteStatus::Closed,
+
+            SessionCommand::CancelSession { id } => {
+                if let Some(id) = id
+                    && self.send_result(id, json!({})).await == WriteStatus::Closed
+                {
+                    return true;
+                }
+                self.cancel_queued_prompts().await == WriteStatus::Closed
+            }
+
+            SessionCommand::CancelRequest { target_id } => {
+                self.cancel_queued_prompt_by_id(&target_id).await == WriteStatus::Closed
+            }
+
+            SessionCommand::Close { id } => {
+                _ = self.cancel_queued_prompts().await;
+                self.session.agent().run_session_end_hooks().await;
+                if let Some(id) = id {
+                    _ = self.send_result(id, json!({})).await;
+                }
+                true
+            }
+
+            SessionCommand::Shutdown => {
+                _ = self.cancel_queued_prompts().await;
+                true
+            }
         }
     }
 
@@ -340,6 +358,10 @@ impl SessionWorker {
             tokio::select! {
                 biased;
 
+                () = output_closed.cancelled() => {
+                    break WorkerControl::OutputClosed;
+                }
+
                 event = stream.next() => {
                     match self
                         .handle_stream_event(event, tools, &mut active_perm_ids, &mut state)
@@ -372,25 +394,67 @@ impl SessionWorker {
                         break control;
                     }
                 }
-
-                () = output_closed.cancelled() => {
-                    break WorkerControl::OutputClosed;
-                }
             }
         };
 
-        cancel_and_drain(
-            &cancel,
-            &self.permissions,
-            &mut active_perm_ids,
-            &mut stream,
-            &mut self.permission_rx,
-            state.turn_usage(),
-            state.compacted,
-            state.saw_steering_injected,
+        self.cancel_and_drain(&cancel, &mut active_perm_ids, &mut stream, state, control)
+            .await
+    }
+
+    async fn cancel_and_drain(
+        &mut self,
+        cancel: &CancellationToken,
+        active_perm_ids: &mut HashSet<String>,
+        stream: &mut AgentEventStream,
+        mut state: ActiveTurnState,
+        control: WorkerControl,
+    ) -> PromptOutcome {
+        deny_active_permissions(&self.permissions, active_perm_ids);
+        cancel.cancel();
+
+        let mut final_messages = None;
+        let drain_result = tokio::time::timeout(CANCEL_DRAIN_TIMEOUT, async {
+            loop {
+                tokio::select! {
+                    biased;
+
+                    event = stream.next() => {
+                        match event {
+                            Some(AgentEvent::Done { messages, .. }) => {
+                                final_messages = Some(messages);
+                                break;
+                            }
+                            Some(AgentEvent::Compacted { .. }) => {
+                                state.compacted = true;
+                            }
+                            Some(AgentEvent::SteeringInjected { .. }) => {
+                                state.saw_steering_injected = true;
+                            }
+                            Some(AgentEvent::Error(_)) | None => break,
+                            Some(_) => {}
+                        }
+                    }
+
+                    Some(pending) = self.permission_rx.recv() => {
+                        pending.respond(PermissionDecision::Deny);
+                    }
+                }
+            }
+        })
+        .await;
+
+        if drain_result.is_err() {
+            tracing::debug!("timed out draining agent stream after cancellation");
+        }
+
+        PromptOutcome::Done(CompletedPromptTurn {
+            stop_reason: "cancelled",
+            final_messages,
+            turn_usage: state.turn_usage,
+            compacted: state.compacted,
+            saw_steering_injected: state.saw_steering_injected,
             control,
-        )
-        .await
+        })
     }
 
     async fn handle_stream_event(
@@ -405,7 +469,7 @@ impl SessionWorker {
             return StreamStep::Finish(PromptOutcome::Done(CompletedPromptTurn {
                 stop_reason: "end_turn",
                 final_messages: None,
-                turn_usage: state.turn_usage(),
+                turn_usage: state.turn_usage,
                 compacted: state.compacted,
                 saw_steering_injected: state.saw_steering_injected,
                 control: WorkerControl::Continue,
@@ -420,7 +484,7 @@ impl SessionWorker {
                 StreamStep::Finish(PromptOutcome::Done(CompletedPromptTurn {
                     stop_reason: map_stop_reason(&reason),
                     final_messages: Some(messages),
-                    turn_usage: state.turn_usage(),
+                    turn_usage: state.turn_usage,
                     compacted: state.compacted,
                     saw_steering_injected: state.saw_steering_injected,
                     control: WorkerControl::Continue,
@@ -476,21 +540,16 @@ impl SessionWorker {
             }
 
             SessionCommand::Steer { id, message, mode } => {
-                let status = match steering_tx.send(message, mode) {
-                    Ok(()) => match id {
+                let status = if steering_tx.send(message, mode).is_ok() {
+                    match id {
                         Some(id) => self.send_result(id, json!({})).await,
                         None => self.write_status(),
-                    },
-                    Err(_) => {
-                        self.send_error(
-                            id,
-                            RpcError::invalid_request(format!(
-                                "session `{}` prompt is no longer accepting steering",
-                                self.session_id
-                            )),
-                        )
-                        .await
                     }
+                } else {
+                    let session_id = &self.session_id;
+                    let msg =
+                        format!("session `{session_id}` prompt is no longer accepting steering");
+                    self.send_error(id, RpcError::invalid_request(msg)).await
                 };
                 (status == WriteStatus::Closed).then_some(WorkerControl::OutputClosed)
             }
@@ -520,20 +579,8 @@ impl SessionWorker {
                 if prompt_id == Some(&target_id) {
                     return Some(WorkerControl::CancelActivePrompt);
                 }
-                if let Some(pos) = self
-                    .prompt_queue
-                    .iter()
-                    .position(|queued| queued.id.as_ref() == Some(&target_id))
-                    && let Some(removed) = self.prompt_queue.remove(pos)
-                    && let Some(removed_id) = removed.id
-                    && self
-                        .send_result(removed_id, json!({ "stopReason": "cancelled" }))
-                        .await
-                        == WriteStatus::Closed
-                {
-                    return Some(WorkerControl::OutputClosed);
-                }
-                None
+                (self.cancel_queued_prompt_by_id(&target_id).await == WriteStatus::Closed)
+                    .then_some(WorkerControl::OutputClosed)
             }
 
             SessionCommand::Close { id } => Some(WorkerControl::Close(id)),
@@ -658,6 +705,21 @@ impl SessionWorker {
             {
                 return WriteStatus::Closed;
             }
+        }
+        self.write_status()
+    }
+
+    async fn cancel_queued_prompt_by_id(&mut self, target_id: &Value) -> WriteStatus {
+        if let Some(pos) = self
+            .prompt_queue
+            .iter()
+            .position(|queued| queued.id.as_ref() == Some(target_id))
+            && let Some(removed) = self.prompt_queue.remove(pos)
+            && let Some(removed_id) = removed.id
+        {
+            return self
+                .send_result(removed_id, json!({ "stopReason": "cancelled" }))
+                .await;
         }
         self.write_status()
     }
@@ -934,14 +996,6 @@ impl SessionWorker {
         .await
     }
 
-    async fn write_mode_and_config_updates(&mut self, mode: SessionMode) -> WriteStatus {
-        if self.write_current_mode_update(mode).await == WriteStatus::Closed {
-            return WriteStatus::Closed;
-        }
-        let config_options = build_config_options(&self.session);
-        self.write_config_option_update(&config_options).await
-    }
-
     async fn write_compacting(&mut self, attempt: u32, max_attempts: u32) -> WriteStatus {
         if self.client_session_caps.compaction {
             self.send_session_update(json!({
@@ -1029,6 +1083,14 @@ impl SessionWorker {
             )
             .await
         }
+    }
+
+    async fn write_mode_and_config_updates(&mut self, mode: SessionMode) -> WriteStatus {
+        if self.write_current_mode_update(mode).await == WriteStatus::Closed {
+            return WriteStatus::Closed;
+        }
+        let config_options = build_config_options(&self.session);
+        self.write_config_option_update(&config_options).await
     }
 
     async fn write_current_mode_update(&mut self, mode: SessionMode) -> WriteStatus {
@@ -1170,12 +1232,6 @@ struct ActiveTurnState {
     turn_usage: Option<Usage>,
 }
 
-impl ActiveTurnState {
-    const fn turn_usage(&self) -> Option<Usage> {
-        self.turn_usage
-    }
-}
-
 enum StreamStep {
     Continue,
     Finish(PromptOutcome),
@@ -1208,69 +1264,6 @@ enum PromptOutcome {
         saw_steering_injected: bool,
         saw_assistant_output: bool,
     },
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "drains an active prompt stream with cancellation, permission registry, and turn state"
-)]
-async fn cancel_and_drain(
-    cancel: &CancellationToken,
-    permissions: &PendingPermissionRegistry,
-    active_perm_ids: &mut HashSet<String>,
-    stream: &mut AgentEventStream,
-    perm_rx: &mut mpsc::UnboundedReceiver<PendingAcpPermission>,
-    turn_usage: Option<Usage>,
-    mut compacted: bool,
-    mut saw_steering_injected: bool,
-    control: WorkerControl,
-) -> PromptOutcome {
-    deny_active_permissions(permissions, active_perm_ids);
-    cancel.cancel();
-
-    let mut final_messages = None;
-    let drain_result = tokio::time::timeout(CANCEL_DRAIN_TIMEOUT, async {
-        loop {
-            tokio::select! {
-                biased;
-
-                event = stream.next() => {
-                    match event {
-                        Some(AgentEvent::Done { messages, .. }) => {
-                            final_messages = Some(messages);
-                            break;
-                        }
-                        Some(AgentEvent::Compacted { .. }) => {
-                            compacted = true;
-                        }
-                        Some(AgentEvent::SteeringInjected { .. }) => {
-                            saw_steering_injected = true;
-                        }
-                        Some(AgentEvent::Error(_)) | None => break,
-                        Some(_) => {}
-                    }
-                }
-
-                Some(pending) = perm_rx.recv() => {
-                    pending.respond(PermissionDecision::Deny);
-                }
-            }
-        }
-    })
-    .await;
-
-    if drain_result.is_err() {
-        tracing::debug!("timed out draining agent stream after cancellation");
-    }
-
-    PromptOutcome::Done(CompletedPromptTurn {
-        stop_reason: "cancelled",
-        final_messages,
-        turn_usage,
-        compacted,
-        saw_steering_injected,
-        control,
-    })
 }
 
 fn deny_active_permissions(
@@ -1534,7 +1527,7 @@ mod tests {
     };
     use ox_core::client::{StopReason, Usage};
     use ox_core::hooks::PermissionDecision;
-    use ox_core::message::Message;
+    use ox_core::message::{AttachmentSource, Message};
     use ox_core::session::SessionStore;
     use ox_core::test_support::{AgentTestBuilder, TEST_MODEL};
     use ox_core::tools::ToolRegistry;
@@ -1544,7 +1537,7 @@ mod tests {
 
     use super::{
         ClientSessionCapabilities, CompletedPromptTurn, PendingPermissionRegistry, PromptOutcome,
-        SessionCommand, SessionWorker, WorkerControl,
+        SessionCommand, SessionWorker, WorkerControl, encode_user_attachment_content,
     };
     use crate::AcpSession;
     use crate::permissions::permission_channel;
@@ -1681,27 +1674,14 @@ mod tests {
             }])
         };
 
-        let (outbound, mut out_rx, _closed) = OutboundWriter::channel();
-        let (_perm_handler, perm_rx) = permission_channel();
-        let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let agent = AgentTestBuilder::new(dir.path())
-            .build()
-            .with_hooks(make_hooks());
-        let before = agent.session_end_hook_count();
-        let mut worker = SessionWorker {
-            session_id: "s-early-cancel".to_owned(),
-            session: AcpSession::new(agent),
-            messages: Vec::new(),
-            permission_rx: perm_rx,
-            cumulative_usage: Usage::default(),
-            needs_title_update: true,
-            prompt_queue: VecDeque::new(),
-            cmd_rx,
-            writer: outbound.clone(),
-            permissions: Arc::new(PendingPermissionRegistry::new()),
-            session_store: None,
-            client_session_caps: ClientSessionCapabilities::default(),
-        };
+        let (mut worker, _cmd_tx, mut out_rx, _, _) =
+            make_worker(dir.path(), "s-early-cancel", Vec::new(), None, false);
+        worker.session = AcpSession::new(
+            AgentTestBuilder::new(dir.path())
+                .build()
+                .with_hooks(make_hooks()),
+        );
+        let before = worker.session.agent().session_end_hook_count();
 
         let exit = worker
             .finish_worker_control(before, WorkerControl::Close(Some(json!(10))))
@@ -1715,27 +1695,15 @@ mod tests {
         let lines = drain_outbound(&mut out_rx);
         assert_eq!(lines[0]["id"], json!(10));
 
-        let (_perm_handler2, perm_rx2) = permission_channel();
-        let (_cmd_tx2, cmd_rx2) = mpsc::unbounded_channel();
-        let agent2 = AgentTestBuilder::new(dir.path())
-            .build()
-            .with_hooks(make_hooks());
-        let before2 = agent2.session_end_hook_count();
-        agent2.run_session_end_hooks().await;
-        let mut worker2 = SessionWorker {
-            session_id: "s-already-fired".to_owned(),
-            session: AcpSession::new(agent2),
-            messages: Vec::new(),
-            permission_rx: perm_rx2,
-            cumulative_usage: Usage::default(),
-            needs_title_update: true,
-            prompt_queue: VecDeque::new(),
-            cmd_rx: cmd_rx2,
-            writer: outbound,
-            permissions: Arc::new(PendingPermissionRegistry::new()),
-            session_store: None,
-            client_session_caps: ClientSessionCapabilities::default(),
-        };
+        let (mut worker2, _cmd_tx2, _, _, _) =
+            make_worker(dir.path(), "s-already-fired", Vec::new(), None, false);
+        worker2.session = AcpSession::new(
+            AgentTestBuilder::new(dir.path())
+                .build()
+                .with_hooks(make_hooks()),
+        );
+        let before2 = worker2.session.agent().session_end_hook_count();
+        worker2.session.agent().run_session_end_hooks().await;
 
         let exit2 = worker2
             .finish_worker_control(before2, WorkerControl::Close(Some(json!(11))))
@@ -1746,6 +1714,30 @@ mod tests {
             "ended\nended\n",
             "WorkerControl::Close must not double-fire SessionEnd when Agent::run already ran it"
         );
+    }
+
+    #[test]
+    fn replay_attachment_percent_encodes_resource_uri() {
+        let cases = [
+            (
+                Some("dir/my report 100% #1?v=2.pdf"),
+                "file:///dir/my%20report%20100%25%20%231%3Fv%3D2.pdf",
+            ),
+            (Some(""), "file:///attachment"),
+            (Some("///"), "file:///attachment"),
+        ];
+
+        for (filename, expected_uri) in cases {
+            let content = encode_user_attachment_content(
+                "application/pdf",
+                filename,
+                &AttachmentSource::Base64 {
+                    data: "AAAA".to_owned(),
+                },
+            )
+            .expect("encoded attachment");
+            assert_eq!(content["resource"]["uri"], json!(expected_uri));
+        }
     }
 
     #[test]

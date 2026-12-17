@@ -27,14 +27,6 @@ pub(crate) struct PendingAcpPermission {
 }
 
 impl PendingAcpPermission {
-    pub(crate) fn as_permission_request(&self) -> PermissionRequest<'_> {
-        PermissionRequest::new(&self.tool_name, &self.arguments)
-            .with_reason(self.reason.as_deref())
-            .with_tool_call_id(self.tool_call_id.as_deref())
-            .with_summary(self.summary.as_deref())
-            .with_read_only(self.read_only)
-    }
-
     pub(crate) fn lookup_cached(&self) -> Option<PermissionDecision> {
         self.cache.lookup(&self.as_permission_request())
     }
@@ -49,6 +41,14 @@ impl PendingAcpPermission {
 
     pub(crate) fn respond(self, decision: PermissionDecision) {
         _ = self.reply_tx.send(decision);
+    }
+
+    fn as_permission_request(&self) -> PermissionRequest<'_> {
+        PermissionRequest::new(&self.tool_name, &self.arguments)
+            .with_reason(self.reason.as_deref())
+            .with_tool_call_id(self.tool_call_id.as_deref())
+            .with_summary(self.summary.as_deref())
+            .with_read_only(self.read_only)
     }
 }
 

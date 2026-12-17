@@ -1,6 +1,6 @@
 //! Host callback implementation for workspace plugins.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -78,8 +78,33 @@ pub(super) struct ReloadedRuntimeUpdate {
     pub(super) model_resolver: Option<Arc<dyn ModelResolver>>,
 }
 
+#[derive(Clone)]
+struct SessionCallbackContext {
+    workdir: PathBuf,
+    trusted: Option<bool>,
+    tools: Arc<ToolRegistry>,
+    base_spawner: AgentSpawner,
+    session_mode: Arc<RwLock<SessionMode>>,
+    wire: Arc<dyn Wire>,
+    model: String,
+    model_resolver: Option<Arc<dyn ModelResolver>>,
+    permission_handler: Arc<dyn PermissionHandler>,
+}
+
+struct ResolvedInvokeToolContext {
+    workdir: PathBuf,
+    trusted: Option<bool>,
+    hooks: HookRunner,
+    handler: Option<Arc<dyn PermissionHandler>>,
+    base_spawner: Option<AgentSpawner>,
+    team: Option<Arc<TeamHandle>>,
+    tools: Option<Arc<ToolRegistry>>,
+    session_mode: SessionMode,
+}
+
 pub(crate) struct WorkspaceHostCallback {
     state: RwLock<WorkspaceState>,
+    sessions: RwLock<HashMap<String, SessionCallbackContext>>,
     session_id: Arc<RwLock<Option<String>>>,
     hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
     task_event_tx: Option<mpsc::UnboundedSender<PluginTaskEvent>>,
@@ -109,6 +134,7 @@ impl WorkspaceHostCallback {
                 model_resolver,
                 active_tasks: BTreeMap::new(),
             }),
+            sessions: RwLock::new(HashMap::new()),
             session_id: Arc::new(RwLock::new(None)),
             hint_tx,
             task_event_tx: None,
@@ -130,6 +156,47 @@ impl WorkspaceHostCallback {
 
     fn write_state(&self) -> RwLockWriteGuard<'_, WorkspaceState> {
         self.state.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn read_sessions(&self) -> RwLockReadGuard<'_, HashMap<String, SessionCallbackContext>> {
+        self.sessions.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write_sessions(&self) -> RwLockWriteGuard<'_, HashMap<String, SessionCallbackContext>> {
+        self.sessions
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn register_session(
+        &self,
+        session_id: String,
+        update: SessionContextUpdate,
+        permission_handler: Arc<dyn PermissionHandler>,
+    ) {
+        self.write_sessions().insert(
+            session_id,
+            SessionCallbackContext {
+                workdir: update.workdir,
+                trusted: update.trusted,
+                tools: update.tools,
+                base_spawner: update.base_spawner,
+                session_mode: update.session_mode,
+                wire: update.wire,
+                model: update.model,
+                model_resolver: update.model_resolver,
+                permission_handler,
+            },
+        );
+    }
+
+    pub(crate) fn unregister_session(&self, session_id: &str) {
+        self.write_sessions().remove(session_id);
+    }
+
+    fn session_context(&self, session_id: Option<&str>) -> Option<SessionCallbackContext> {
+        let session_id = session_id?;
+        self.read_sessions().get(session_id).cloned()
     }
 
     pub(crate) fn set_trusted(&self, trusted: Option<bool>) {
@@ -160,6 +227,7 @@ impl WorkspaceHostCallback {
         self.write_state().permission_handler = Some(handler);
     }
 
+    #[cfg(test)]
     pub(crate) fn update_session_context(&self, update: SessionContextUpdate) {
         let mut state = self.write_state();
         state.workdir = update.workdir;
@@ -190,6 +258,10 @@ impl WorkspaceHostCallback {
         wire: Arc<dyn Wire>,
         model: String,
     ) {
+        if let Some(entry) = self.write_sessions().get_mut(session_id) {
+            entry.wire = Arc::clone(&wire);
+            entry.model.clone_from(&model);
+        }
         if self.current_session_id().as_deref() != Some(session_id) {
             return;
         }
@@ -199,28 +271,28 @@ impl WorkspaceHostCallback {
     }
 
     #[cfg(test)]
-    pub(crate) fn current_model(&self) -> String {
-        self.read_state().model.clone()
+    pub(crate) fn session_model(&self, session_id: &str) -> Option<String> {
+        self.read_sessions()
+            .get(session_id)
+            .map(|ctx| ctx.model.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_mode_handle_for(
+        &self,
+        session_id: &str,
+    ) -> Option<Arc<RwLock<SessionMode>>> {
+        self.read_sessions()
+            .get(session_id)
+            .map(|ctx| Arc::clone(&ctx.session_mode))
     }
 
     pub(crate) fn session_mode_handle(&self) -> Arc<RwLock<SessionMode>> {
         Arc::clone(&self.read_state().session_mode)
     }
 
-    fn current_session_mode(&self) -> SessionMode {
-        let handle = self.session_mode_handle();
-        *handle.read().unwrap_or_else(PoisonError::into_inner)
-    }
-
     pub(crate) fn session_id_handle(&self) -> Arc<RwLock<Option<String>>> {
         Arc::clone(&self.session_id)
-    }
-
-    pub(crate) fn set_session_id(&self, session_id: Option<String>) {
-        *self
-            .session_id
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = session_id;
     }
 
     fn current_session_id(&self) -> Option<String> {
@@ -435,22 +507,41 @@ impl WorkspaceHostCallback {
         plugin_name: &str,
         perm: HostAskPermissionParams,
     ) -> Result<Value, RpcError> {
-        let (workdir, trusted, hooks, handler) = {
+        let session_ctx = self.session_context(perm.session_id.as_deref());
+        let (workdir, trusted, hooks, handler, session_mode) = {
             let state = self.read_state();
             let hooks = state
                 .hooks
                 .as_ref()
                 .map(|runner| runner.without_plugin(plugin_name))
                 .unwrap_or_default();
-            (
-                state.workdir.clone(),
-                state.trusted,
-                hooks,
-                state.permission_handler.clone(),
-            )
+            if let Some(ctx) = session_ctx {
+                let mode = *ctx
+                    .session_mode
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
+                (
+                    ctx.workdir,
+                    ctx.trusted,
+                    hooks,
+                    Some(ctx.permission_handler),
+                    mode,
+                )
+            } else {
+                let mode = *state
+                    .session_mode
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
+                (
+                    state.workdir.clone(),
+                    state.trusted,
+                    hooks,
+                    state.permission_handler.clone(),
+                    mode,
+                )
+            }
         };
-        let session_id = self.current_session_id();
-        let session_mode = self.current_session_mode();
+        let session_id = perm.session_id.or_else(|| self.current_session_id());
         let gate_ctx = PermissionGateContext {
             cwd: &workdir,
             trusted,
@@ -476,35 +567,15 @@ impl WorkspaceHostCallback {
         plugin_name: &str,
         invoke: HostInvokeToolParams,
     ) -> Result<Value, RpcError> {
-        let (workdir, trusted, hooks, handler, base_spawner, team, tools) = {
-            let state = self.read_state();
-            let hooks = state
-                .hooks
-                .as_ref()
-                .map(|runner| runner.without_plugin(plugin_name))
-                .unwrap_or_default();
-            let is_subagent = invoke.name == INVOKE_SUBAGENT_TOOL_NAME;
-            let base_spawner = is_subagent.then(|| state.base_spawner.clone()).flatten();
-            let team = base_spawner.is_some().then(|| state.team.clone()).flatten();
-            let tools = base_spawner
-                .is_none()
-                .then(|| state.tools.clone())
-                .flatten();
-            (
-                state.workdir.clone(),
-                state.trusted,
-                hooks,
-                state.permission_handler.clone(),
-                base_spawner,
-                team,
-                tools,
-            )
-        };
-        let session_id = self.current_session_id();
-        let session_mode = self.current_session_mode();
-        let read_only = resolve_invoke_tool_read_only(&invoke.name, tools.as_deref());
+        let resolved = self.resolve_invoke_tool_context(
+            plugin_name,
+            invoke.session_id.as_deref(),
+            invoke.name == INVOKE_SUBAGENT_TOOL_NAME,
+        );
+        let session_id = invoke.session_id.or_else(|| self.current_session_id());
+        let read_only = resolve_invoke_tool_read_only(&invoke.name, resolved.tools.as_deref());
 
-        if session_mode == SessionMode::Plan && read_only != Some(true) {
+        if resolved.session_mode == SessionMode::Plan && read_only != Some(true) {
             return invoke_tool_error_json(format!(
                 "Tool `{}` is disabled in Plan mode (read-only tools only).",
                 invoke.name
@@ -512,12 +583,12 @@ impl WorkspaceHostCallback {
         }
 
         let gate_ctx = PermissionGateContext {
-            cwd: &workdir,
-            trusted,
+            cwd: &resolved.workdir,
+            trusted: resolved.trusted,
             session_id: session_id.as_deref(),
-            session_mode,
-            hooks: &hooks,
-            handler: handler.as_deref(),
+            session_mode: resolved.session_mode,
+            hooks: &resolved.hooks,
+            handler: resolved.handler.as_deref(),
         };
         let perm_request =
             PermissionRequest::new(&invoke.name, &invoke.arguments).with_read_only(read_only);
@@ -529,25 +600,25 @@ impl WorkspaceHostCallback {
             ));
         }
 
-        let mut ctx = ToolContext::new(workdir);
-        if let Some(trusted) = trusted {
+        let mut ctx = ToolContext::new(resolved.workdir);
+        if let Some(trusted) = resolved.trusted {
             ctx = ctx.with_trusted(trusted);
         }
         if let Some(sid) = session_id {
             ctx = ctx.with_session_id(sid);
         }
-        let outcome = if let Some(mut spawner) = base_spawner {
-            spawner = spawner.with_hooks(hooks).with_max_stop_blocks(0);
-            if let Some(handler) = handler {
+        let outcome = if let Some(mut spawner) = resolved.base_spawner {
+            spawner = spawner.with_hooks(resolved.hooks).with_max_stop_blocks(0);
+            if let Some(handler) = resolved.handler {
                 spawner = spawner.with_permission_handler(handler);
             }
-            let tool = match team {
+            let tool = match resolved.team {
                 Some(team) => InvokeSubagentTool::with_team(spawner, team),
                 None => InvokeSubagentTool::new(spawner),
             };
             tool.execute(&ctx, invoke.arguments).await
         } else {
-            let Some(tools) = tools else {
+            let Some(tools) = resolved.tools else {
                 return Err(RpcError::internal_error("tool registry is not initialized"));
             };
             let Some(tool) = tools.get(&invoke.name) else {
@@ -574,6 +645,61 @@ impl WorkspaceHostCallback {
         })
     }
 
+    fn resolve_invoke_tool_context(
+        &self,
+        plugin_name: &str,
+        session_id: Option<&str>,
+        is_subagent: bool,
+    ) -> ResolvedInvokeToolContext {
+        let session_ctx = self.session_context(session_id);
+        let state = self.read_state();
+        let hooks = state
+            .hooks
+            .as_ref()
+            .map(|runner| runner.without_plugin(plugin_name))
+            .unwrap_or_default();
+        if let Some(ctx) = session_ctx {
+            let session_mode = *ctx
+                .session_mode
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            let base_spawner = is_subagent.then_some(ctx.base_spawner);
+            let team = base_spawner.is_some().then(|| state.team.clone()).flatten();
+            let tools = base_spawner.is_none().then_some(ctx.tools);
+            ResolvedInvokeToolContext {
+                workdir: ctx.workdir,
+                trusted: ctx.trusted,
+                hooks,
+                handler: Some(ctx.permission_handler),
+                base_spawner,
+                team,
+                tools,
+                session_mode,
+            }
+        } else {
+            let session_mode = *state
+                .session_mode
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            let base_spawner = is_subagent.then(|| state.base_spawner.clone()).flatten();
+            let team = base_spawner.is_some().then(|| state.team.clone()).flatten();
+            let tools = base_spawner
+                .is_none()
+                .then(|| state.tools.clone())
+                .flatten();
+            ResolvedInvokeToolContext {
+                workdir: state.workdir.clone(),
+                trusted: state.trusted,
+                hooks,
+                handler: state.permission_handler.clone(),
+                base_spawner,
+                team,
+                tools,
+                session_mode,
+            }
+        }
+    }
+
     async fn handle_complete(&self, complete: HostCompleteParams) -> Result<Value, RpcError> {
         if complete.profile.is_some() && complete.model.is_some() {
             return Err(RpcError::invalid_params(
@@ -581,14 +707,17 @@ impl WorkspaceHostCallback {
             ));
         }
 
-        let (state_wire, state_model, state_resolver) = {
-            let state = self.read_state();
-            (
-                Arc::clone(&state.wire),
-                state.model.clone(),
-                state.model_resolver.clone(),
-            )
-        };
+        let (state_wire, state_model, state_resolver) =
+            if let Some(ctx) = self.session_context(complete.session_id.as_deref()) {
+                (ctx.wire, ctx.model, ctx.model_resolver)
+            } else {
+                let state = self.read_state();
+                (
+                    Arc::clone(&state.wire),
+                    state.model.clone(),
+                    state.model_resolver.clone(),
+                )
+            };
         let has_target = complete.profile.is_some() || complete.model.is_some();
         let (wire, model, max_output_tokens, reasoning_effort) = if let Some(resolver) =
             &state_resolver
@@ -2800,5 +2929,123 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.decision
         }
+    }
+
+    fn register_test_session(
+        callback: &WorkspaceHostCallback,
+        session_id: &str,
+        workdir: std::path::PathBuf,
+        mode: SessionMode,
+        wire: Arc<dyn Wire>,
+        model: &str,
+        permission_decision: PermissionDecision,
+    ) -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let tool_calls = Arc::new(AtomicUsize::new(0));
+        let perm_calls = Arc::new(AtomicUsize::new(0));
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(CountingTool {
+            name: "write_stub",
+            calls: Arc::clone(&tool_calls),
+        }));
+        let tools = Arc::new(tools);
+        let spawner = AgentSpawner::new(Arc::clone(&wire), Arc::clone(&tools), model);
+        callback.register_session(
+            session_id.to_owned(),
+            SessionContextUpdate {
+                workdir,
+                trusted: Some(true),
+                tools,
+                base_spawner: spawner,
+                session_mode: Arc::new(RwLock::new(mode)),
+                wire,
+                model: model.to_owned(),
+                model_resolver: None,
+            },
+            Arc::new(CountingCallbackHandler {
+                decision: permission_decision,
+                calls: Arc::clone(&perm_calls),
+            }),
+        );
+        (tool_calls, perm_calls)
+    }
+
+    #[tokio::test]
+    async fn registered_sessions_isolate_mode_workdir_model_and_permission_handler() {
+        let dir_a = tempfile::tempdir().expect("dir_a");
+        let dir_b = tempfile::tempdir().expect("dir_b");
+        let wire_default = Arc::new(ScriptedWire::from_turns([]));
+        let wire_a = Arc::new(ScriptedWire::from_turns([text_turn("reply from A")]));
+        let wire_b = Arc::new(ScriptedWire::from_turns([text_turn("reply from B")]));
+        let callback = WorkspaceHostCallback::new(
+            dir_a.path().to_path_buf(),
+            Arc::clone(&wire_default) as Arc<dyn Wire>,
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        );
+
+        let (calls_a, perm_calls_a) = register_test_session(
+            &callback,
+            "session-a",
+            dir_a.path().to_path_buf(),
+            SessionMode::Plan,
+            Arc::clone(&wire_a) as Arc<dyn Wire>,
+            TEST_MODEL,
+            PermissionDecision::Deny,
+        );
+        let (calls_b, perm_calls_b) = register_test_session(
+            &callback,
+            "session-b",
+            dir_b.path().to_path_buf(),
+            SessionMode::Yolo,
+            Arc::clone(&wire_b) as Arc<dyn Wire>,
+            TEST_MODEL_ALT,
+            PermissionDecision::Allow,
+        );
+
+        let res_a = callback
+            .handle_request(
+                ox_core::plugin::HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "write_stub", "arguments": {}, "session_id": "session-a" }),
+            )
+            .await
+            .expect("invoke for session-a");
+        assert_eq!(res_a["is_error"], true);
+        assert_eq!(calls_a.load(Ordering::SeqCst), 0);
+
+        let res_b = callback
+            .handle_request(
+                ox_core::plugin::HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "write_stub", "arguments": {}, "session_id": "session-b" }),
+            )
+            .await
+            .expect("invoke for session-b");
+        assert!(res_b.get("is_error").is_none());
+        assert_eq!(res_b["content"], "executed");
+        assert_eq!(calls_b.load(Ordering::SeqCst), 1);
+
+        let ask_a = callback
+            .handle_request(
+                ox_core::plugin::HOST_METHOD_ASK_PERMISSION,
+                json!({ "tool_name": "bash", "arguments": {}, "session_id": "session-a" }),
+            )
+            .await
+            .expect("ask for session-a");
+        assert_eq!(ask_a["decision"], "deny");
+        assert_eq!(perm_calls_a.load(Ordering::SeqCst), 1);
+        assert_eq!(perm_calls_b.load(Ordering::SeqCst), 0);
+
+        let comp_b = callback
+            .handle_request(
+                ox_core::plugin::HOST_METHOD_COMPLETE,
+                json!({ "prompt": "hi", "session_id": "session-b" }),
+            )
+            .await
+            .expect("complete for session-b");
+        assert_eq!(comp_b["content"], "reply from B");
+        assert_eq!(wire_b.recorded_requests()[0].model, TEST_MODEL_ALT);
+
+        callback.unregister_session("session-a");
+        callback.unregister_session("session-b");
     }
 }

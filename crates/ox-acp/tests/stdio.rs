@@ -3521,18 +3521,10 @@ async fn concurrent_sessions_run_in_parallel_with_independent_permissions_and_no
         .await?;
 
     harness
-        .send(&json!({
-            "jsonrpc": "2.0",
-            "id": perm_b,
-            "result": { "outcome": { "outcome": "selected", "optionId": "allow_once" } },
-        }))
+        .send_permission_outcome(&perm_b, "allow_once")
         .await?;
     harness
-        .send(&json!({
-            "jsonrpc": "2.0",
-            "id": perm_a,
-            "result": { "outcome": { "outcome": "selected", "optionId": "allow_once" } },
-        }))
+        .send_permission_outcome(&perm_a, "allow_once")
         .await?;
 
     let mut responses: BTreeMap<i64, Value> = BTreeMap::new();
@@ -3764,70 +3756,89 @@ async fn session_cancel_clears_queue_while_cancel_request_targets_single_prompt(
 }
 
 #[tokio::test]
-async fn session_steering_advertises_capability_and_validates_errors() -> Result<()> {
+async fn session_load_drains_active_worker_before_replaying_history() -> Result<()> {
     let dir = TempDir::new()?;
-    let mut harness =
-        TestHarness::spawn_with_wire(Arc::new(BlockingWire), dir.path().to_path_buf());
+    let default_cwd = dir.path().to_path_buf();
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+    let wire_entered = Arc::new(tokio::sync::Notify::new());
+    let wire_entered_clone = Arc::clone(&wire_entered);
+    let session_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let session_count_clone = Arc::clone(&session_count);
 
-    harness.send_rpc(1, "initialize", None).await?;
-    let init = harness.read().await?;
-    assert_eq!(
-        init["result"]["agentCapabilities"]["_meta"]["steering"],
-        true
+    let config = AcpServerConfig::new(1024).with_session_store(Arc::clone(&store));
+    let mut harness = TestHarness::spawn_with_config(config, move |req| {
+        let idx = session_count_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let wire: Arc<dyn Wire> = if idx == 0 {
+            Arc::new(NotifyingBlockingWire(Arc::clone(&wire_entered_clone)))
+        } else {
+            Arc::new(ScriptedWire::from_turns([text_turn("reloaded reply")]))
+        };
+        Ok(AcpSession::new(make_agent(
+            wire,
+            req.cwd.unwrap_or_else(|| default_cwd.clone()),
+        )))
+    });
+
+    let session_id = harness.new_session(1).await?;
+    harness
+        .send_prompt(2, &session_id, json!("in-flight prompt before reload"))
+        .await?;
+    wire_entered.notified().await;
+
+    harness
+        .send_rpc(3, "session/load", Some(json!({ "sessionId": session_id })))
+        .await?;
+
+    let mut prompt_cancelled_idx = None;
+    let mut first_replay_idx = None;
+    let mut replayed_user_texts = Vec::new();
+    let mut frame_idx = 0usize;
+    loop {
+        let frame = harness.read().await?;
+        if frame.get("id") == Some(&json!(2)) {
+            assert_eq!(frame["result"]["stopReason"], "cancelled");
+            prompt_cancelled_idx = Some(frame_idx);
+        } else if let Some(update) = frame.pointer("/params/update")
+            && update["sessionUpdate"] == "user_message_chunk"
+        {
+            first_replay_idx.get_or_insert(frame_idx);
+            if let Some(text) = update["content"]["text"].as_str() {
+                replayed_user_texts.push(text.to_owned());
+            }
+        } else if frame.get("id") == Some(&json!(3)) {
+            assert!(frame.get("result").is_some());
+            break;
+        }
+        frame_idx += 1;
+    }
+
+    let cancel_idx = prompt_cancelled_idx.expect("active prompt must cancel before load finishes");
+    let replay_idx = first_replay_idx.expect("session/load must replay persisted prompt");
+    assert!(
+        cancel_idx < replay_idx,
+        "old worker must drain before session/load replays history"
     );
-
-    let session_id = harness.new_session(2).await?;
-
-    harness
-        .send_rpc(
-            3,
-            "_session/steering",
-            Some(json!({ "sessionId": session_id, "prompt": "too early" })),
-        )
-        .await?;
-    let idle_err = harness.read().await?;
-    assert_eq!(idle_err["id"], 3);
-    assert_eq!(idle_err["error"]["code"], INVALID_REQUEST);
+    assert_eq!(replayed_user_texts, vec!["in-flight prompt before reload"]);
 
     harness
-        .send_rpc(
-            4,
-            "_session/steering",
-            Some(json!({ "sessionId": "missing", "prompt": "nope" })),
-        )
+        .send_prompt(4, &session_id, json!("follow-up after reload"))
         .await?;
-    let unknown_err = harness.read().await?;
-    assert_eq!(unknown_err["id"], 4);
-    assert_eq!(unknown_err["error"]["code"], INVALID_REQUEST);
+    loop {
+        let frame = harness.read().await?;
+        if frame.get("id") == Some(&json!(4)) {
+            assert_eq!(frame["result"]["stopReason"], "end_turn");
+            break;
+        }
+    }
 
-    harness
-        .send_rpc(
-            5,
-            "_session/steering",
-            Some(json!({
-                "sessionId": session_id,
-                "prompt": "bad mode",
-                "mode": "sideways"
-            })),
-        )
-        .await?;
-    let bad_mode = harness.read().await?;
-    assert_eq!(bad_mode["id"], 5);
-    assert_eq!(bad_mode["error"]["code"], INVALID_PARAMS);
+    let persisted = store
+        .lock()
+        .expect("lock store")
+        .load_hydrated_active_messages(&session_id)?;
+    assert_eq!(persisted.len(), 3);
 
-    harness
-        .send_rpc(
-            6,
-            "_session/steering",
-            Some(json!({ "sessionId": session_id, "prompt": "   " })),
-        )
-        .await?;
-    let empty_err = harness.read().await?;
-    assert_eq!(empty_err["id"], 6);
-    assert_eq!(empty_err["error"]["code"], INVALID_PARAMS);
-
-    harness.send_rpc(7, "shutdown", None).await?;
-    assert_eq!(harness.read().await?["id"], 7);
+    harness.send_rpc(5, "shutdown", None).await?;
+    assert_eq!(harness.read().await?["id"], 5);
     harness.finish().await
 }
 
@@ -3956,6 +3967,74 @@ async fn expect_steered_turn(
     assert!(saw_steer_ack);
     assert!(saw_update);
     Ok(())
+}
+
+#[tokio::test]
+async fn session_steering_advertises_capability_and_validates_errors() -> Result<()> {
+    let dir = TempDir::new()?;
+    let mut harness =
+        TestHarness::spawn_with_wire(Arc::new(BlockingWire), dir.path().to_path_buf());
+
+    harness.send_rpc(1, "initialize", None).await?;
+    let init = harness.read().await?;
+    assert_eq!(
+        init["result"]["agentCapabilities"]["_meta"]["steering"],
+        true
+    );
+
+    let session_id = harness.new_session(2).await?;
+
+    harness
+        .send_rpc(
+            3,
+            "_session/steering",
+            Some(json!({ "sessionId": session_id, "prompt": "too early" })),
+        )
+        .await?;
+    let idle_err = harness.read().await?;
+    assert_eq!(idle_err["id"], 3);
+    assert_eq!(idle_err["error"]["code"], INVALID_REQUEST);
+
+    harness
+        .send_rpc(
+            4,
+            "_session/steering",
+            Some(json!({ "sessionId": "missing", "prompt": "nope" })),
+        )
+        .await?;
+    let unknown_err = harness.read().await?;
+    assert_eq!(unknown_err["id"], 4);
+    assert_eq!(unknown_err["error"]["code"], INVALID_REQUEST);
+
+    harness
+        .send_rpc(
+            5,
+            "_session/steering",
+            Some(json!({
+                "sessionId": session_id,
+                "prompt": "bad mode",
+                "mode": "sideways"
+            })),
+        )
+        .await?;
+    let bad_mode = harness.read().await?;
+    assert_eq!(bad_mode["id"], 5);
+    assert_eq!(bad_mode["error"]["code"], INVALID_PARAMS);
+
+    harness
+        .send_rpc(
+            6,
+            "_session/steering",
+            Some(json!({ "sessionId": session_id, "prompt": "   " })),
+        )
+        .await?;
+    let empty_err = harness.read().await?;
+    assert_eq!(empty_err["id"], 6);
+    assert_eq!(empty_err["error"]["code"], INVALID_PARAMS);
+
+    harness.send_rpc(7, "shutdown", None).await?;
+    assert_eq!(harness.read().await?["id"], 7);
+    harness.finish().await
 }
 
 struct GatedTool {

@@ -492,6 +492,16 @@ where
             return Ok(());
         };
 
+        if let Err(err) = ensure_persisted_session_exists(&store, &parsed.session_id) {
+            _ = self.writer.send_error(id, err).await?;
+            return Ok(());
+        }
+
+        if let Some(old) = self.sessions.remove(&parsed.session_id) {
+            _ = old.cmd_tx.send(SessionCommand::Shutdown);
+            _ = old.join.await;
+        }
+
         let (record, messages) = match load_persisted_session(&store, &parsed.session_id) {
             Ok(loaded) => loaded,
             Err(err) => {
@@ -692,8 +702,20 @@ where
             return Ok(());
         };
 
-        if handle.cmd_tx.send(SessionCommand::Close { id }).is_err() {
-            tracing::debug!(session_id = %parsed.session_id, "session worker exited before close");
+        if let Err(tokio::sync::mpsc::error::SendError(SessionCommand::Close { id })) =
+            handle.cmd_tx.send(SessionCommand::Close { id })
+        {
+            let session_id = &parsed.session_id;
+            tracing::debug!(session_id = %session_id, "session worker exited before close");
+            if !self.output_closed.is_cancelled() {
+                _ = self
+                    .writer
+                    .send_error(
+                        id,
+                        RpcError::invalid_params(format!("unknown session `{session_id}`")),
+                    )
+                    .await?;
+            }
         }
         self.retire_task(handle.join);
         Ok(())
@@ -710,35 +732,12 @@ where
         else {
             return Ok(());
         };
-
-        let Some(handle) = self.sessions.get(&parsed.session_id) else {
-            _ = self
-                .writer
-                .send_error(
-                    id,
-                    RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
-                )
-                .await?;
-            return Ok(());
+        let cmd = SessionCommand::SetMode {
+            id: id.clone(),
+            mode_id: parsed.mode_id,
         };
-
-        if handle
-            .cmd_tx
-            .send(SessionCommand::SetMode {
-                id: id.clone(),
-                mode_id: parsed.mode_id,
-            })
-            .is_err()
-        {
-            _ = self
-                .writer
-                .send_error(
-                    id,
-                    RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
-                )
-                .await?;
-        }
-        Ok(())
+        self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_params)
+            .await
     }
 
     async fn handle_session_set_config_option(
@@ -752,36 +751,13 @@ where
         else {
             return Ok(());
         };
-
-        let Some(handle) = self.sessions.get(&parsed.session_id) else {
-            _ = self
-                .writer
-                .send_error(
-                    id,
-                    RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
-                )
-                .await?;
-            return Ok(());
+        let cmd = SessionCommand::SetConfigOption {
+            id: id.clone(),
+            config_id: parsed.config_id,
+            value: parsed.value,
         };
-
-        if handle
-            .cmd_tx
-            .send(SessionCommand::SetConfigOption {
-                id: id.clone(),
-                config_id: parsed.config_id,
-                value: parsed.value,
-            })
-            .is_err()
-        {
-            _ = self
-                .writer
-                .send_error(
-                    id,
-                    RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
-                )
-                .await?;
-        }
-        Ok(())
+        self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_params)
+            .await
     }
 
     async fn handle_session_prompt(
@@ -796,16 +772,17 @@ where
             return Ok(());
         };
 
-        let Some(handle) = self.sessions.get(&parsed.session_id) else {
+        if !self.sessions.contains_key(&parsed.session_id) {
+            let session_id = &parsed.session_id;
             _ = self
                 .writer
                 .send_error(
                     id,
-                    RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
+                    RpcError::invalid_params(format!("unknown session `{session_id}`")),
                 )
                 .await?;
             return Ok(());
-        };
+        }
 
         let content = match parsed.prompt.into_content_blocks(self.attachment_max_bytes) {
             Ok(content) => content,
@@ -818,23 +795,15 @@ where
             }
         };
 
-        let queued = QueuedPrompt {
+        let cmd = SessionCommand::Prompt(QueuedPrompt {
             id: id.clone(),
             user_message: Message {
                 role: Role::User,
                 content,
             },
-        };
-        if handle.cmd_tx.send(SessionCommand::Prompt(queued)).is_err() {
-            _ = self
-                .writer
-                .send_error(
-                    id,
-                    RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
-                )
-                .await?;
-        }
-        Ok(())
+        });
+        self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_params)
+            .await
     }
 
     async fn handle_session_steering(
@@ -880,35 +849,13 @@ where
             }
         };
 
-        let Some(handle) = self.sessions.get(&parsed.session_id) else {
-            _ = self
-                .writer
-                .send_error(
-                    id,
-                    RpcError::invalid_request(format!("unknown session `{}`", parsed.session_id)),
-                )
-                .await?;
-            return Ok(());
+        let cmd = SessionCommand::Steer {
+            id: id.clone(),
+            message,
+            mode,
         };
-
-        if handle
-            .cmd_tx
-            .send(SessionCommand::Steer {
-                id: id.clone(),
-                message,
-                mode,
-            })
-            .is_err()
-        {
-            _ = self
-                .writer
-                .send_error(
-                    id,
-                    RpcError::invalid_request(format!("unknown session `{}`", parsed.session_id)),
-                )
-                .await?;
-        }
-        Ok(())
+        self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_request)
+            .await
     }
 
     async fn handle_session_cancel(
@@ -922,31 +869,27 @@ where
         else {
             return Ok(());
         };
+        let cmd = SessionCommand::CancelSession { id: id.clone() };
+        self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_params)
+            .await
+    }
 
-        let Some(handle) = self.sessions.get(&parsed.session_id) else {
-            _ = self
-                .writer
-                .send_error(
-                    id,
-                    RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
-                )
-                .await?;
-            return Ok(());
-        };
-
-        if handle
-            .cmd_tx
-            .send(SessionCommand::CancelSession { id: id.clone() })
-            .is_err()
+    async fn dispatch_session_command(
+        &mut self,
+        session_id: &str,
+        id: Option<Value>,
+        cmd: SessionCommand,
+        unknown_err: fn(String) -> RpcError,
+    ) -> Result<()> {
+        if let Some(handle) = self.sessions.get(session_id)
+            && handle.cmd_tx.send(cmd).is_ok()
         {
-            _ = self
-                .writer
-                .send_error(
-                    id,
-                    RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
-                )
-                .await?;
+            return Ok(());
         }
+        _ = self
+            .writer
+            .send_error(id, unknown_err(format!("unknown session `{session_id}`")))
+            .await?;
         Ok(())
     }
 
@@ -1185,6 +1128,21 @@ fn canonical_workdir(path: &Path) -> String {
         .to_string()
 }
 
+fn ensure_persisted_session_exists(
+    store: &Mutex<SessionStore>,
+    session_id: &str,
+) -> std::result::Result<(), RpcError> {
+    match lock_unpoisoned(store).get_session(session_id) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(RpcError::invalid_params(format!(
+            "unknown session `{session_id}`"
+        ))),
+        Err(err) => Err(RpcError::internal_error(format!(
+            "failed to load session `{session_id}`: {err}"
+        ))),
+    }
+}
+
 fn load_persisted_session(
     store: &Mutex<SessionStore>,
     session_id: &str,
@@ -1366,15 +1324,12 @@ mod tests {
     use std::sync::Arc;
 
     use anyhow::anyhow;
-    use ox_core::message::AttachmentSource;
     use ox_jsonrpc::LineReader;
     use serde_json::{Value, json};
     use tokio::sync::mpsc;
 
     use super::{DispatchOutcome, Server};
-    use crate::session_worker::{
-        ClientSessionCapabilities, PendingPermissionRegistry, encode_user_attachment_content,
-    };
+    use crate::session_worker::{ClientSessionCapabilities, PendingPermissionRegistry};
     use crate::writer::OutboundWriter;
     use crate::{AcpSession, AcpSessionRequest};
 
@@ -1410,30 +1365,6 @@ mod tests {
             out.push(serde_json::from_str(&line).expect("valid json-rpc line"));
         }
         out
-    }
-
-    #[test]
-    fn replay_attachment_percent_encodes_resource_uri() {
-        let cases = [
-            (
-                Some("dir/my report 100% #1?v=2.pdf"),
-                "file:///dir/my%20report%20100%25%20%231%3Fv%3D2.pdf",
-            ),
-            (Some(""), "file:///attachment"),
-            (Some("///"), "file:///attachment"),
-        ];
-
-        for (filename, expected_uri) in cases {
-            let content = encode_user_attachment_content(
-                "application/pdf",
-                filename,
-                &AttachmentSource::Base64 {
-                    data: "AAAA".to_owned(),
-                },
-            )
-            .expect("encoded attachment");
-            assert_eq!(content["resource"]["uri"], json!(expected_uri));
-        }
     }
 
     #[tokio::test]
