@@ -1,6 +1,39 @@
 ---
 import { Card, CardGrid } from '@astrojs/starlight/components';
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+
+const migrationCards = [
+  {
+    href: '/guides/migrating/from-claude-code/',
+    title: 'Claude Code',
+    desc: 'Settings, rules, skills, hooks, MCP & sessions',
+  },
+  {
+    href: '/guides/migrating/from-codex/',
+    title: 'Codex',
+    desc: 'AGENTS.md layers, profiles, prompts & rollout sessions',
+  },
+  {
+    href: '/guides/migrating/from-pi/',
+    title: 'Pi / OMP',
+    desc: 'Prompt templates, packages, skills & sessions',
+  },
+  {
+    href: '/guides/migrating/from-opencode/',
+    title: 'OpenCode',
+    desc: 'Configs, commands, agents, MCP & OMO setups',
+  },
+  {
+    href: '/guides/migrating/from-dsh/',
+    title: 'DeepSeek Harness (DSH)',
+    desc: 'Provider relays, skills, hooks, MCP & sessions',
+  },
+  {
+    href: '/guides/migrating/',
+    title: 'Full Comparison',
+    desc: 'Side-by-side matrix & migration overview',
+  },
+] as const;
 ---
 
 <StarlightPage
@@ -117,10 +150,29 @@ import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
     </Card>
   </CardGrid>
 
-  <p class="migration-callout">
-    Switching from Claude Code, Codex, Pi / OMP, OpenCode, or DSH?{' '}
-    <a href="/guides/migrating/">Read the comparison &amp; migration guide →</a>
-  </p>
+  <section class="migration-section not-content" aria-labelledby="migration-heading">
+    <div class="migration-header">
+      <h2 id="migration-heading">Switching from another harness?</h2>
+      <p>
+        Compare architectures and migrate your configs, skills, hooks, MCP servers, and sessions
+        with agent-driven migration skills.
+      </p>
+    </div>
+
+    <ul class="migration-grid">
+      {migrationCards.map((card) => (
+        <li>
+          <a class="migration-card" href={card.href}>
+            <span class="migration-card-title">{card.title}</span>
+            <span class="migration-card-desc">{card.desc}</span>
+            <span class="migration-card-arrow" aria-hidden="true">
+              →
+            </span>
+          </a>
+        </li>
+      ))}
+    </ul>
+  </section>
 </StarlightPage>
 
 <style>
@@ -154,13 +206,107 @@ import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
     white-space: nowrap;
   }
 
-  .migration-callout {
-    margin-top: 2rem;
-    text-align: center;
-    color: var(--sl-color-gray-2);
+  .migration-section {
+    margin-top: 2.5rem;
+    padding: clamp(1.25rem, 2.5vw, 2rem);
+    border: 1px solid var(--sl-color-hairline-light);
+    border-radius: 0.75rem;
+    background-color: var(--sl-color-bg-nav);
   }
 
-  .migration-callout a {
-    white-space: nowrap;
+  .migration-header h2 {
+    margin: 0;
+    font-size: var(--sl-text-h3);
+    font-weight: 600;
+    line-height: var(--sl-line-height-headings);
+    color: var(--sl-color-white);
+  }
+
+  .migration-header p {
+    margin: 0.5rem 0 0;
+    max-width: 48rem;
+    line-height: 1.5;
+    color: var(--ox-text-muted);
+  }
+
+  .migration-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+    list-style: none;
+    margin: 1.25rem 0 0;
+    padding: 0;
+  }
+
+  @media (min-width: 36rem) {
+    .migration-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (min-width: 56rem) {
+    .migration-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  .migration-card {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    grid-template-rows: auto 1fr;
+    align-items: start;
+    gap: 0.25rem 0.75rem;
+    height: 100%;
+    padding: 0.875rem 1rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.5rem;
+    background-color: var(--sl-color-bg);
+    text-decoration: none;
+    transition:
+      border-color 150ms ease,
+      background-color 150ms ease;
+  }
+
+  .migration-card:hover {
+    border-color: var(--sl-color-accent);
+    background-color: var(--sl-color-gray-6);
+  }
+
+  .migration-card:focus-visible {
+    outline: 2px solid var(--sl-color-accent);
+    outline-offset: 2px;
+  }
+
+  .migration-card-title {
+    grid-column: 1;
+    font-size: var(--sl-text-base);
+    font-weight: 600;
+    line-height: var(--sl-line-height-headings);
+    color: var(--sl-color-white);
+  }
+
+  .migration-card-desc {
+    grid-column: 1;
+    font-size: var(--sl-text-sm);
+    line-height: 1.4;
+    color: var(--ox-text-muted);
+  }
+
+  .migration-card-arrow {
+    grid-column: 2;
+    grid-row: 1 / -1;
+    align-self: center;
+    font-size: var(--sl-text-base);
+    color: var(--ox-text-muted);
+  }
+
+  .migration-card:hover .migration-card-arrow {
+    color: var(--sl-color-text-accent);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .migration-card {
+      transition: none;
+    }
   }
 </style>
