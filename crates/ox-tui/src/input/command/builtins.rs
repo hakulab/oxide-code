@@ -98,15 +98,6 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         CommandExecution::Queued,
         |_, _| CommandEffect::ArchiveSession,
     );
-    register_spec(
-        registry,
-        "diff",
-        "Toggle the right-hand git diff sidebar",
-        Some("[close | refresh]"),
-        CommandExecution::Immediate,
-        handle_diff_command,
-    );
-    register_builtin_meta(registry, BUILTIN_DOCTOR, handle_doctor_command);
     register_builtin_meta(registry, BUILTIN_EFFORT, handle_effort_command);
     register_spec(
         registry,
@@ -157,6 +148,15 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
 fn register_ui_builtins(registry: &mut CommandRegistry) {
     register_spec(
         registry,
+        "diff",
+        "Toggle the right-hand git diff sidebar",
+        Some("[close | refresh]"),
+        CommandExecution::Immediate,
+        handle_diff_command,
+    );
+    register_builtin_meta(registry, BUILTIN_DOCTOR, handle_doctor_command);
+    register_spec(
+        registry,
         "palette",
         "Open searchable command palette",
         None,
@@ -181,6 +181,16 @@ fn register_ui_builtins(registry: &mut CommandRegistry) {
     );
     register_spec(
         registry,
+        "quit",
+        "Exit the TUI",
+        None,
+        CommandExecution::Immediate,
+        |_, _| CommandEffect::Quit,
+    );
+    registry.register_alias("exit", "quit");
+    registry.register_alias("q", "quit");
+    register_spec(
+        registry,
         "side",
         "Open, list, or close the concurrent side-chat pane",
         Some("[topic | list | close]"),
@@ -195,16 +205,6 @@ fn register_ui_builtins(registry: &mut CommandRegistry) {
         CommandExecution::Immediate,
         handle_theme_command,
     );
-    register_spec(
-        registry,
-        "quit",
-        "Exit the TUI",
-        None,
-        CommandExecution::Immediate,
-        |_, _| CommandEffect::Quit,
-    );
-    registry.register_alias("exit", "quit");
-    registry.register_alias("q", "quit");
 }
 
 fn register_builtin_meta<F>(registry: &mut CommandRegistry, meta: BuiltinCommandMeta, handler: F)

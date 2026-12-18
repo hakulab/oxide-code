@@ -151,101 +151,6 @@ where
     Ok(LoopControl::Continue)
 }
 
-fn handle_run_shell_action<B: Backend, H: RunnerHost<B>>(
-    ctx: &mut LoopContext<'_, B, H>,
-    command: String,
-    inject: bool,
-) {
-    spawn_shell_command(
-        ctx.app,
-        ctx.background_tx,
-        ctx.shell_cancel.child_token(),
-        command,
-        inject,
-    );
-}
-
-fn handle_invoke_plugin_action<B: Backend, H: RunnerHost<B>>(
-    ctx: &mut LoopContext<'_, B, H>,
-    plugin: String,
-    command: String,
-    args: String,
-) {
-    spawn_plugin_command(
-        ctx.app,
-        ctx.background_tx,
-        plugin,
-        command,
-        args,
-        *ctx.terminal_size,
-    );
-}
-
-fn handle_steer_action<B: Backend, H: RunnerHost<B>>(
-    ctx: &mut LoopContext<'_, B, H>,
-    message: SteeringMessage,
-    mode: SteeringMode,
-) {
-    if let Some(ref tx) = ctx.active_turn.steering
-        && tx.send(message, mode).is_err()
-    {
-        ctx.app
-            .push_system_message("failed to send steering message: agent turn ended");
-    }
-}
-
-fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
-    ctx: &mut LoopContext<'_, B, H>,
-    turn_index: usize,
-) {
-    if let Err(err) = ctx.host.on_rewind(turn_index) {
-        ctx.app
-            .push_system_message(format!("failed to rewind session: {err}"));
-    }
-}
-
-fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
-    ctx: &mut LoopContext<'_, B, H>,
-    turn: Option<usize>,
-) {
-    fork_and_switch_session(
-        ctx.app,
-        None,
-        turn.map_or(ForkPoint::Head, ForkPoint::ActiveUserTurn),
-        None,
-        turn.is_some(),
-        ctx.host,
-    );
-}
-
-fn handle_suspend_action<B, H>(ctx: &mut LoopContext<'_, B, H>) -> Result<()>
-where
-    B: Backend,
-    B::Error: Send + Sync + 'static,
-    H: RunnerHost<B>,
-{
-    ctx.host.on_suspend(ctx.terminal)?;
-    let size = ctx.terminal.size()?;
-    *ctx.terminal_size = (size.width, size.height);
-    Ok(())
-}
-
-fn handle_quit_action<B: Backend, H: RunnerHost<B>>(
-    ctx: &mut LoopContext<'_, B, H>,
-) -> LoopControl {
-    cancel_all_active(
-        ctx.app,
-        ctx.active_turn,
-        ctx.active_btw,
-        ctx.active_side,
-        ctx.active_plugin_load,
-        ctx.active_idle_compact,
-        ctx.active_recap,
-        ctx.shell_cancel,
-    );
-    LoopControl::Break
-}
-
 fn handle_submit_action<B, H>(
     ctx: &mut LoopContext<'_, B, H>,
     text: String,
@@ -310,6 +215,19 @@ fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
     active_turn.stream = Some(host.start_turn(messages, rx, cancel));
 }
 
+fn handle_steer_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    message: SteeringMessage,
+    mode: SteeringMode,
+) {
+    if let Some(ref tx) = ctx.active_turn.steering
+        && tx.send(message, mode).is_err()
+    {
+        ctx.app
+            .push_system_message("failed to send steering message: agent turn ended");
+    }
+}
+
 fn start_btw_question<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     question: &str,
@@ -336,6 +254,16 @@ fn start_btw_question<B: Backend, H: RunnerHost<B>>(
     }
 }
 
+fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    turn_index: usize,
+) {
+    if let Err(err) = ctx.host.on_rewind(turn_index) {
+        ctx.app
+            .push_system_message(format!("failed to rewind session: {err}"));
+    }
+}
+
 pub(super) fn rewind_agent_session(agent: &Agent, turn_index: usize) -> Result<(), String> {
     let Some((store, session_id)) = agent.session() else {
         return Ok(());
@@ -359,6 +287,20 @@ fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B,
         }
     }
     Ok(())
+}
+
+fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    turn: Option<usize>,
+) {
+    fork_and_switch_session(
+        ctx.app,
+        None,
+        turn.map_or(ForkPoint::Head, ForkPoint::ActiveUserTurn),
+        None,
+        turn.is_some(),
+        ctx.host,
+    );
 }
 
 fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
@@ -711,6 +653,18 @@ fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
     }
 }
 
+fn session_updated_at(app: &App, session_id: &str) -> Option<i64> {
+    let store = app.session_store()?;
+    with_session_store(store, |guard| {
+        guard
+            .get_session(session_id)
+            .map_err(|err| err.to_string())
+            .map(|opt| opt.map(|record| record.updated_at))
+    })
+    .ok()
+    .flatten()
+}
+
 pub(super) fn handle_switch_session<W>(
     app: &mut App,
     session_id: &str,
@@ -956,11 +910,6 @@ pub(super) fn apply_idle_compact_outcome<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-pub(super) fn cancel_active_recap(app: &mut App, active_recap: &mut ActiveBackgroundOp) {
-    active_recap.cancel_and_clear();
-    _ = app.notices_mut().remove(RECAP_NOTICE_KEY);
-}
-
 pub(super) fn spawn_recap<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     active_recap: &mut ActiveBackgroundOp,
@@ -1005,6 +954,11 @@ pub(super) fn spawn_recap<B: Backend, H: RunnerHost<B>>(
     });
 }
 
+pub(super) fn cancel_active_recap(app: &mut App, active_recap: &mut ActiveBackgroundOp) {
+    active_recap.cancel_and_clear();
+    _ = app.notices_mut().remove(RECAP_NOTICE_KEY);
+}
+
 pub(super) fn apply_recap_outcome(
     outcome: RecapOutcome,
     app: &mut App,
@@ -1038,16 +992,18 @@ pub(super) fn apply_recap_outcome(
     }
 }
 
-fn session_updated_at(app: &App, session_id: &str) -> Option<i64> {
-    let store = app.session_store()?;
-    with_session_store(store, |guard| {
-        guard
-            .get_session(session_id)
-            .map_err(|err| err.to_string())
-            .map(|opt| opt.map(|record| record.updated_at))
-    })
-    .ok()
-    .flatten()
+fn handle_run_shell_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    command: String,
+    inject: bool,
+) {
+    spawn_shell_command(
+        ctx.app,
+        ctx.background_tx,
+        ctx.shell_cancel.child_token(),
+        command,
+        inject,
+    );
 }
 
 fn spawn_shell_command(
@@ -1239,6 +1195,22 @@ pub(super) fn write_file_and_report(app: &mut App, path: &Path, content: &str) {
     }
 }
 
+fn handle_invoke_plugin_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    plugin: String,
+    command: String,
+    args: String,
+) {
+    spawn_plugin_command(
+        ctx.app,
+        ctx.background_tx,
+        plugin,
+        command,
+        args,
+        *ctx.terminal_size,
+    );
+}
+
 pub(super) fn spawn_plugin_command(
     app: &mut App,
     tx: &mpsc::UnboundedSender<BackgroundEvent>,
@@ -1405,25 +1377,6 @@ where
         ctx.active_plugin_load,
         PluginLoadKind::Reload,
     );
-}
-
-fn handle_reload_plugin<B, H>(ctx: &mut LoopContext<'_, B, H>, name: String)
-where
-    B: Backend,
-    H: RunnerHost<B>,
-{
-    spawn_single_plugin_reload(ctx.app, ctx.host, ctx.background_tx, name);
-}
-
-fn handle_restart_plugin_service<B, H>(
-    ctx: &mut LoopContext<'_, B, H>,
-    plugin: String,
-    service: String,
-) where
-    B: Backend,
-    H: RunnerHost<B>,
-{
-    spawn_service_restart(ctx.app, ctx.host, ctx.background_tx, plugin, service);
 }
 
 pub(super) fn spawn_plugin_load<B, H>(
@@ -1601,164 +1554,12 @@ fn apply_plugin_load_result(app: &mut App, outcome: PluginReloadOutcome, kind: P
     }
 }
 
-fn handle_switch_model<B, H>(ctx: &mut LoopContext<'_, B, H>, target: &str)
+fn handle_reload_plugin<B, H>(ctx: &mut LoopContext<'_, B, H>, name: String)
 where
     B: Backend,
     H: RunnerHost<B>,
 {
-    let current_effort = ctx.app.reasoning_effort();
-    match ctx.host.switch_model(target, current_effort) {
-        Ok(outcome) => {
-            let display = outcome.target.display_model().to_owned();
-            let resolved_effort = outcome.target.reasoning_effort;
-            let persist_value = outcome.active_model_key.clone();
-            ctx.app
-                .apply_model_switch(&outcome.target, outcome.active_model_key);
-            ctx.host.sync_context_metadata(ctx.app);
-            let (severity, message) =
-                format_model_switch_notice(&display, outcome.requested_effort, resolved_effort);
-            ctx.app.notify_session_only_switch(
-                MODEL_SWITCH_NOTICE_KEY,
-                severity,
-                message,
-                persist_value.as_deref().map(|key| ("default_model", key)),
-                None,
-            );
-        }
-        Err(err) => {
-            upsert_model_notice(
-                ctx.app,
-                MODEL_SWITCH_NOTICE_KEY,
-                NoticeSeverity::Error,
-                format!("Failed to switch model: {err}"),
-            );
-        }
-    }
-}
-
-fn format_model_switch_notice(
-    model_display: &str,
-    requested_effort: Option<ReasoningEffort>,
-    resolved_effort: Option<ReasoningEffort>,
-) -> (NoticeSeverity, String) {
-    match (requested_effort, resolved_effort) {
-        (Some(req), Some(actual)) if actual != req => (
-            NoticeSeverity::Warn,
-            format!("Model: {model_display} (effort clamped {req} -> {actual})"),
-        ),
-        (Some(req), None) => (
-            NoticeSeverity::Warn,
-            format!("Model: {model_display} (effort {req} unsupported, cleared)"),
-        ),
-        (_, Some(actual)) => (
-            NoticeSeverity::Info,
-            format!("Model: {model_display} (effort: {actual})"),
-        ),
-        (None, None) => (NoticeSeverity::Info, format!("Model: {model_display}")),
-    }
-}
-
-pub(super) fn switch_agent_model(
-    agent: &mut Agent,
-    resolver: Option<&ConfigModelResolver>,
-    target: &str,
-    current_effort: Option<ReasoningEffort>,
-) -> std::result::Result<ModelSwitchOutcome, String> {
-    let Some(resolver) = resolver else {
-        return Err(MODEL_SWITCHING_UNAVAILABLE_MESSAGE.to_owned());
-    };
-    let requested_effort = current_effort.or_else(|| resolver.configured_reasoning_effort(target));
-    let switched = resolver
-        .resolve(None, Some(target), current_effort)
-        .map_err(|err| err.to_string())?;
-    let active_model_key = resolver
-        .models()
-        .contains_key(target)
-        .then(|| target.to_owned());
-    let catalog_model = resolver.catalog_model_for(active_model_key.as_deref(), &switched.model);
-    resolver.set_default_target_with_key(switched.clone(), active_model_key.clone());
-    agent.apply_model_target(&switched, catalog_model);
-    Ok(ModelSwitchOutcome {
-        target: switched,
-        active_model_key,
-        requested_effort,
-    })
-}
-
-fn handle_set_reasoning_effort<B, H>(ctx: &mut LoopContext<'_, B, H>, requested: ReasoningEffort)
-where
-    B: Backend,
-    H: RunnerHost<B>,
-{
-    let clamped = ctx
-        .host
-        .set_reasoning_effort(requested, ctx.app.active_model_key());
-    ctx.app.set_reasoning_effort(clamped);
-    let display = ctx.app.model_display_name().to_owned();
-    let (severity, message) = format_effort_switch_notice(&display, requested, clamped);
-    let persist = clamped
-        .zip(ctx.app.active_model_key())
-        .map(|(level, key)| (format!("models.{key}.reasoning_effort"), level.to_string()));
-    ctx.app.notify_session_only_switch(
-        EFFORT_SWITCH_NOTICE_KEY,
-        severity,
-        message,
-        persist
-            .as_ref()
-            .map(|(key, value)| (key.as_str(), value.as_str())),
-        None,
-    );
-}
-
-fn format_effort_switch_notice(
-    model_display: &str,
-    requested: ReasoningEffort,
-    clamped: Option<ReasoningEffort>,
-) -> (NoticeSeverity, String) {
-    match clamped {
-        Some(actual) if actual == requested => (NoticeSeverity::Info, format!("Effort: {actual}")),
-        Some(actual) => (
-            NoticeSeverity::Warn,
-            format!("Effort: {actual} (clamped from {requested} for {model_display})"),
-        ),
-        None => (
-            NoticeSeverity::Warn,
-            format!("Effort: unsupported by {model_display} (clamped from {requested})"),
-        ),
-    }
-}
-
-fn upsert_model_notice(
-    app: &mut App,
-    key: &'static str,
-    severity: NoticeSeverity,
-    message: String,
-) {
-    app.notices_mut()
-        .upsert(Notice::new(key, severity, message).queued_for(MODEL_NOTICE_TTL));
-}
-
-pub(super) fn set_agent_reasoning_effort(
-    agent: &mut Agent,
-    resolver: Option<&ConfigModelResolver>,
-    active_model_key: Option<&str>,
-    requested: ReasoningEffort,
-) -> Option<ReasoningEffort> {
-    let entry = match resolver {
-        Some(resolver) => resolver.catalog_model_for(active_model_key, &agent.config().model),
-        None => crate::app::builtin_catalog().get(&agent.config().model),
-    };
-    let clamped = entry.map_or(Some(requested), |model| {
-        model.clamp_reasoning_effort(requested)
-    });
-    agent.set_reasoning_effort(clamped);
-    clamped
-}
-
-fn handle_interrupt_turn(app: &mut App, active_turn: &mut ActiveTurn) {
-    prune_injected_peer_mail(app, active_turn);
-    active_turn.cancel_and_clear();
-    app.clear_restarting_plugins();
+    spawn_single_plugin_reload(ctx.app, ctx.host, ctx.background_tx, name);
 }
 
 pub(super) fn spawn_single_plugin_reload<B, H>(
@@ -1852,6 +1653,17 @@ pub(super) fn apply_single_plugin_task_outcome<B, H>(
             app.apply_single_plugin_reload(&outcome.target, None, Some(&err), true);
         }
     }
+}
+
+fn handle_restart_plugin_service<B, H>(
+    ctx: &mut LoopContext<'_, B, H>,
+    plugin: String,
+    service: String,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    spawn_service_restart(ctx.app, ctx.host, ctx.background_tx, plugin, service);
 }
 
 pub(super) fn spawn_service_restart<B, H>(
@@ -1973,4 +1785,192 @@ where
             result,
         }));
     });
+}
+
+fn handle_switch_model<B, H>(ctx: &mut LoopContext<'_, B, H>, target: &str)
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let current_effort = ctx.app.reasoning_effort();
+    match ctx.host.switch_model(target, current_effort) {
+        Ok(outcome) => {
+            let display = outcome.target.display_model().to_owned();
+            let resolved_effort = outcome.target.reasoning_effort;
+            let persist_value = outcome.active_model_key.clone();
+            ctx.app
+                .apply_model_switch(&outcome.target, outcome.active_model_key);
+            ctx.host.sync_context_metadata(ctx.app);
+            let (severity, message) =
+                format_model_switch_notice(&display, outcome.requested_effort, resolved_effort);
+            ctx.app.notify_session_only_switch(
+                MODEL_SWITCH_NOTICE_KEY,
+                severity,
+                message,
+                persist_value.as_deref().map(|key| ("default_model", key)),
+                None,
+            );
+        }
+        Err(err) => {
+            upsert_model_notice(
+                ctx.app,
+                MODEL_SWITCH_NOTICE_KEY,
+                NoticeSeverity::Error,
+                format!("Failed to switch model: {err}"),
+            );
+        }
+    }
+}
+
+fn format_model_switch_notice(
+    model_display: &str,
+    requested_effort: Option<ReasoningEffort>,
+    resolved_effort: Option<ReasoningEffort>,
+) -> (NoticeSeverity, String) {
+    match (requested_effort, resolved_effort) {
+        (Some(req), Some(actual)) if actual != req => (
+            NoticeSeverity::Warn,
+            format!("Model: {model_display} (effort clamped {req} -> {actual})"),
+        ),
+        (Some(req), None) => (
+            NoticeSeverity::Warn,
+            format!("Model: {model_display} (effort {req} unsupported, cleared)"),
+        ),
+        (_, Some(actual)) => (
+            NoticeSeverity::Info,
+            format!("Model: {model_display} (effort: {actual})"),
+        ),
+        (None, None) => (NoticeSeverity::Info, format!("Model: {model_display}")),
+    }
+}
+
+fn upsert_model_notice(
+    app: &mut App,
+    key: &'static str,
+    severity: NoticeSeverity,
+    message: String,
+) {
+    app.notices_mut()
+        .upsert(Notice::new(key, severity, message).queued_for(MODEL_NOTICE_TTL));
+}
+
+pub(super) fn switch_agent_model(
+    agent: &mut Agent,
+    resolver: Option<&ConfigModelResolver>,
+    target: &str,
+    current_effort: Option<ReasoningEffort>,
+) -> std::result::Result<ModelSwitchOutcome, String> {
+    let Some(resolver) = resolver else {
+        return Err(MODEL_SWITCHING_UNAVAILABLE_MESSAGE.to_owned());
+    };
+    let requested_effort = current_effort.or_else(|| resolver.configured_reasoning_effort(target));
+    let switched = resolver
+        .resolve(None, Some(target), current_effort)
+        .map_err(|err| err.to_string())?;
+    let active_model_key = resolver
+        .models()
+        .contains_key(target)
+        .then(|| target.to_owned());
+    let catalog_model = resolver.catalog_model_for(active_model_key.as_deref(), &switched.model);
+    resolver.set_default_target_with_key(switched.clone(), active_model_key.clone());
+    agent.apply_model_target(&switched, catalog_model);
+    Ok(ModelSwitchOutcome {
+        target: switched,
+        active_model_key,
+        requested_effort,
+    })
+}
+
+fn handle_set_reasoning_effort<B, H>(ctx: &mut LoopContext<'_, B, H>, requested: ReasoningEffort)
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let clamped = ctx
+        .host
+        .set_reasoning_effort(requested, ctx.app.active_model_key());
+    ctx.app.set_reasoning_effort(clamped);
+    let display = ctx.app.model_display_name().to_owned();
+    let (severity, message) = format_effort_switch_notice(&display, requested, clamped);
+    let persist = clamped
+        .zip(ctx.app.active_model_key())
+        .map(|(level, key)| (format!("models.{key}.reasoning_effort"), level.to_string()));
+    ctx.app.notify_session_only_switch(
+        EFFORT_SWITCH_NOTICE_KEY,
+        severity,
+        message,
+        persist
+            .as_ref()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+        None,
+    );
+}
+
+fn format_effort_switch_notice(
+    model_display: &str,
+    requested: ReasoningEffort,
+    clamped: Option<ReasoningEffort>,
+) -> (NoticeSeverity, String) {
+    match clamped {
+        Some(actual) if actual == requested => (NoticeSeverity::Info, format!("Effort: {actual}")),
+        Some(actual) => (
+            NoticeSeverity::Warn,
+            format!("Effort: {actual} (clamped from {requested} for {model_display})"),
+        ),
+        None => (
+            NoticeSeverity::Warn,
+            format!("Effort: unsupported by {model_display} (clamped from {requested})"),
+        ),
+    }
+}
+
+pub(super) fn set_agent_reasoning_effort(
+    agent: &mut Agent,
+    resolver: Option<&ConfigModelResolver>,
+    active_model_key: Option<&str>,
+    requested: ReasoningEffort,
+) -> Option<ReasoningEffort> {
+    let entry = match resolver {
+        Some(resolver) => resolver.catalog_model_for(active_model_key, &agent.config().model),
+        None => crate::app::builtin_catalog().get(&agent.config().model),
+    };
+    let clamped = entry.map_or(Some(requested), |model| {
+        model.clamp_reasoning_effort(requested)
+    });
+    agent.set_reasoning_effort(clamped);
+    clamped
+}
+
+fn handle_interrupt_turn(app: &mut App, active_turn: &mut ActiveTurn) {
+    prune_injected_peer_mail(app, active_turn);
+    active_turn.cancel_and_clear();
+    app.clear_restarting_plugins();
+}
+
+fn handle_suspend_action<B, H>(ctx: &mut LoopContext<'_, B, H>) -> Result<()>
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+    H: RunnerHost<B>,
+{
+    ctx.host.on_suspend(ctx.terminal)?;
+    let size = ctx.terminal.size()?;
+    *ctx.terminal_size = (size.width, size.height);
+    Ok(())
+}
+
+fn handle_quit_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+) -> LoopControl {
+    cancel_all_active(
+        ctx.app,
+        ctx.active_turn,
+        ctx.active_btw,
+        ctx.active_side,
+        ctx.active_plugin_load,
+        ctx.active_idle_compact,
+        ctx.active_recap,
+        ctx.shell_cancel,
+    );
+    LoopControl::Break
 }

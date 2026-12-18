@@ -65,125 +65,6 @@ impl App {
         }
     }
 
-    fn handle_task_preview_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
-        let step = self.tui_config.input.mouse.scroll_lines;
-        match mouse.kind {
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_ref() {
-                    state.scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
-                }
-                None
-            }
-
-            MouseEventKind::Down(MouseButton::Left) => {
-                self.last_click = None;
-                let hit = self.hit_map().borrow().hit_test(mouse.column, mouse.row);
-                match hit {
-                    Some(
-                        HitTarget::TranscriptToggleExpand
-                        | HitTarget::TaskPreviewAction(TaskPreviewFooterAction::ToggleExpand),
-                    ) => {
-                        if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
-                            state.expanded = !state.expanded;
-                        }
-                        None
-                    }
-
-                    Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::SwitchNext)) => {
-                        self.switch_task_preview(1);
-                        None
-                    }
-
-                    Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Message)) => {
-                        self.start_task_preview_message();
-                        None
-                    }
-
-                    Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Kill)) => {
-                        self.cancel_previewed_task()
-                    }
-
-                    Some(HitTarget::CodeBlockCopy(idx)) => self.copy_code_block_hit(idx),
-
-                    Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Close)) => {
-                        self.close_task_preview();
-                        None
-                    }
-
-                    _ => None,
-                }
-            }
-
-            _ => None,
-        }
-    }
-
-    fn handle_plugin_view_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
-        let step = self.tui_config.input.mouse.scroll_lines;
-        match mouse.kind {
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
-                    state.scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
-                }
-                None
-            }
-
-            MouseEventKind::Down(MouseButton::Left) => {
-                self.last_click = None;
-                let hit = self.hit_map().borrow().hit_test(mouse.column, mouse.row);
-                match hit {
-                    Some(HitTarget::PluginViewTab(idx)) => {
-                        if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
-                            state.select_tab(idx);
-                        }
-                        None
-                    }
-
-                    Some(HitTarget::PluginViewFilter(idx)) => {
-                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
-                        else {
-                            return None;
-                        };
-                        state.select_filter_action(idx)
-                    }
-
-                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::CycleFilter)) => {
-                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
-                        else {
-                            return None;
-                        };
-                        state.cycle_filter_action(true)
-                    }
-
-                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::Copy)) => {
-                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
-                        else {
-                            return None;
-                        };
-                        state.copy_action()
-                    }
-
-                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::Refresh)) => {
-                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
-                        else {
-                            return None;
-                        };
-                        Some(state.refresh_action())
-                    }
-
-                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::Close)) => {
-                        _ = self.take_fullscreen();
-                        None
-                    }
-
-                    _ => None,
-                }
-            }
-
-            _ => None,
-        }
-    }
-
     fn handle_rewind_mouse(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
         let step = self.tui_config.input.mouse.scroll_lines;
         match mouse.kind {
@@ -393,6 +274,125 @@ impl App {
         }
         self.last_click = Some(LastClick { target, at: now });
         false
+    }
+
+    fn handle_plugin_view_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
+        let step = self.tui_config.input.mouse.scroll_lines;
+        match mouse.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
+                    state.scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
+                }
+                None
+            }
+
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.last_click = None;
+                let hit = self.hit_map().borrow().hit_test(mouse.column, mouse.row);
+                match hit {
+                    Some(HitTarget::PluginViewTab(idx)) => {
+                        if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
+                            state.select_tab(idx);
+                        }
+                        None
+                    }
+
+                    Some(HitTarget::PluginViewFilter(idx)) => {
+                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
+                        else {
+                            return None;
+                        };
+                        state.select_filter_action(idx)
+                    }
+
+                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::CycleFilter)) => {
+                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
+                        else {
+                            return None;
+                        };
+                        state.cycle_filter_action(true)
+                    }
+
+                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::Copy)) => {
+                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
+                        else {
+                            return None;
+                        };
+                        state.copy_action()
+                    }
+
+                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::Refresh)) => {
+                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
+                        else {
+                            return None;
+                        };
+                        Some(state.refresh_action())
+                    }
+
+                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::Close)) => {
+                        _ = self.take_fullscreen();
+                        None
+                    }
+
+                    _ => None,
+                }
+            }
+
+            _ => None,
+        }
+    }
+
+    fn handle_task_preview_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
+        let step = self.tui_config.input.mouse.scroll_lines;
+        match mouse.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_ref() {
+                    state.scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
+                }
+                None
+            }
+
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.last_click = None;
+                let hit = self.hit_map().borrow().hit_test(mouse.column, mouse.row);
+                match hit {
+                    Some(
+                        HitTarget::TranscriptToggleExpand
+                        | HitTarget::TaskPreviewAction(TaskPreviewFooterAction::ToggleExpand),
+                    ) => {
+                        if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
+                            state.expanded = !state.expanded;
+                        }
+                        None
+                    }
+
+                    Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::SwitchNext)) => {
+                        self.switch_task_preview(1);
+                        None
+                    }
+
+                    Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Message)) => {
+                        self.start_task_preview_message();
+                        None
+                    }
+
+                    Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Kill)) => {
+                        self.cancel_previewed_task()
+                    }
+
+                    Some(HitTarget::CodeBlockCopy(idx)) => self.copy_code_block_hit(idx),
+
+                    Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Close)) => {
+                        self.close_task_preview();
+                        None
+                    }
+
+                    _ => None,
+                }
+            }
+
+            _ => None,
+        }
     }
 
     fn handle_overlay_mouse(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {

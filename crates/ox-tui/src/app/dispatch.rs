@@ -236,6 +236,22 @@ impl App {
         None
     }
 
+    fn expire_pending_chord(&mut self, now: Instant) -> Option<AppAction> {
+        let timeout = Duration::from_millis(self.tui_config.input.chord_timeout_ms);
+        let expired = self
+            .pending_chord
+            .as_ref()
+            .is_some_and(|pending| now.saturating_duration_since(pending.started_at) >= timeout);
+        if !expired {
+            return None;
+        }
+        let pending = self.pending_chord.take()?;
+        let fallback = pending.fallback?;
+        let action = self.execute_command_id(fallback, now);
+        self.refresh_trigger();
+        action
+    }
+
     fn handle_interrupt_key(&mut self, now: Instant) -> Option<AppAction> {
         match self.focus_target() {
             FocusTarget::Fullscreen => {
@@ -304,22 +320,6 @@ impl App {
         self.confirm_or_arm_quit(QuitConfirmKey::CtrlC, now)
     }
 
-    fn handle_delete_or_eof_key(&mut self, now: Instant) -> Option<AppAction> {
-        if !self.composer.input.is_empty() {
-            self.clear_pending_quit();
-            self.composer.delete_at_cursor();
-            self.composer.reset_history_browsing();
-            return None;
-        }
-
-        if self.is_busy() || !self.composer.pending_attachments.is_empty() {
-            self.clear_pending_quit();
-            return None;
-        }
-
-        self.confirm_or_arm_quit(QuitConfirmKey::CtrlD, now)
-    }
-
     fn confirm_or_arm_quit(&mut self, key: QuitConfirmKey, now: Instant) -> Option<AppAction> {
         if let Some(pending) = self.pending_quit
             && pending.key == key
@@ -330,22 +330,6 @@ impl App {
         }
         self.arm_pending_quit(key, now);
         None
-    }
-
-    fn expire_pending_chord(&mut self, now: Instant) -> Option<AppAction> {
-        let timeout = Duration::from_millis(self.tui_config.input.chord_timeout_ms);
-        let expired = self
-            .pending_chord
-            .as_ref()
-            .is_some_and(|pending| now.saturating_duration_since(pending.started_at) >= timeout);
-        if !expired {
-            return None;
-        }
-        let pending = self.pending_chord.take()?;
-        let fallback = pending.fallback?;
-        let action = self.execute_command_id(fallback, now);
-        self.refresh_trigger();
-        action
     }
 
     fn handle_fullscreen_key(&mut self, key: KeyEvent) -> Option<AppAction> {
@@ -859,6 +843,22 @@ impl App {
         }
     }
 
+    fn handle_delete_or_eof_key(&mut self, now: Instant) -> Option<AppAction> {
+        if !self.composer.input.is_empty() {
+            self.clear_pending_quit();
+            self.composer.delete_at_cursor();
+            self.composer.reset_history_browsing();
+            return None;
+        }
+
+        if self.is_busy() || !self.composer.pending_attachments.is_empty() {
+            self.clear_pending_quit();
+            return None;
+        }
+
+        self.confirm_or_arm_quit(QuitConfirmKey::CtrlD, now)
+    }
+
     fn handle_submit(&mut self) -> Option<AppAction> {
         self.composer.clear_trigger();
         if self.composer.input.as_str().trim().is_empty()
@@ -917,21 +917,6 @@ impl App {
             .and_then(|effect| self.apply_command_effect(effect))
     }
 
-    fn take_composer_submission(&mut self) -> (String, Vec<ContentBlock>) {
-        let text = self.composer.take_expanded_input();
-        if !text.trim().is_empty() {
-            self.composer.record_history(&text);
-        }
-        let expanded = self.expand_skills_if_present(text);
-        let attachments = self
-            .composer
-            .pending_attachments
-            .drain(..)
-            .map(|att| att.block)
-            .collect();
-        (expanded, attachments)
-    }
-
     fn handle_busy_submit(&mut self) -> AppAction {
         let (text, attachments) = self.take_composer_submission();
         AppAction::Steer {
@@ -959,19 +944,27 @@ impl App {
         })
     }
 
-    fn recall_pending_steering(&mut self) -> bool {
-        let Some(sender) = self.activity.active_steering() else {
-            return false;
-        };
-        let Some((msg, _mode)) = sender.pop_last() else {
-            return false;
-        };
-        self.composer.set_input(msg.text);
-        for block in msg.attachments {
-            self.composer
-                .push_attachment(block, || "[attachment]".to_owned());
+    fn take_composer_submission(&mut self) -> (String, Vec<ContentBlock>) {
+        let text = self.composer.take_expanded_input();
+        if !text.trim().is_empty() {
+            self.composer.record_history(&text);
         }
-        true
+        let expanded = self.expand_skills_if_present(text);
+        let attachments = self
+            .composer
+            .pending_attachments
+            .drain(..)
+            .map(|att| att.block)
+            .collect();
+        (expanded, attachments)
+    }
+
+    fn expand_skills_if_present(&self, text: String) -> String {
+        let Some(skills) = self.session.skills.as_deref() else {
+            return text;
+        };
+        let trigger = self.tui_config.input.triggers.skill;
+        expand_inline_skills(&text, trigger, skills)
     }
 
     pub(super) fn execute_input_command(&mut self, command: CommandId) {
@@ -1004,6 +997,21 @@ impl App {
                 }
             }
         }
+    }
+
+    fn recall_pending_steering(&mut self) -> bool {
+        let Some(sender) = self.activity.active_steering() else {
+            return false;
+        };
+        let Some((msg, _mode)) = sender.pop_last() else {
+            return false;
+        };
+        self.composer.set_input(msg.text);
+        for block in msg.attachments {
+            self.composer
+                .push_attachment(block, || "[attachment]".to_owned());
+        }
+        true
     }
 
     fn open_reverse_search(&mut self) {
@@ -1170,6 +1178,86 @@ impl App {
         }
     }
 
+    fn guard_idle(&mut self, busy_message: &str, action: AppAction) -> Option<AppAction> {
+        if self.is_busy() {
+            self.push_notice(BUSY_COMMAND_NOTICE_KEY, NoticeSeverity::Warn, busy_message);
+            None
+        } else {
+            Some(action)
+        }
+    }
+
+    fn unarchive_current_session(&mut self) {
+        if self.is_busy() {
+            self.push_notice(
+                BUSY_COMMAND_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                "Cannot unarchive session while the agent is busy.",
+            );
+            return;
+        }
+        let (Some(store), Some(session_id)) = (
+            self.session_store().cloned(),
+            self.session.session_id.as_deref().map(str::to_owned),
+        ) else {
+            self.push_notice(
+                SESSION_ARCHIVE_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                "No persisted session to unarchive.",
+            );
+            return;
+        };
+
+        let result = with_session_store(&store, |s| {
+            let Some(record) = s.get_session(&session_id)? else {
+                return Ok::<_, ox_core::session::SessionError>(None);
+            };
+            if record.archived_at.is_none() {
+                return Ok(Some(false));
+            }
+            s.unarchive_session(&session_id)?;
+            Ok(Some(true))
+        });
+
+        match result {
+            Ok(Some(true)) => self.push_notice(
+                SESSION_ARCHIVE_NOTICE_KEY,
+                NoticeSeverity::Info,
+                "Unarchived current session.",
+            ),
+            Ok(Some(false)) => self.push_notice(
+                SESSION_ARCHIVE_NOTICE_KEY,
+                NoticeSeverity::Info,
+                "Current session is already active.",
+            ),
+            Ok(None) => self.push_notice(
+                SESSION_ARCHIVE_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                "No persisted session to unarchive.",
+            ),
+            Err(err) => self.push_notice(
+                SESSION_ARCHIVE_NOTICE_KEY,
+                NoticeSeverity::Error,
+                format!("Failed to unarchive session: {err}"),
+            ),
+        }
+    }
+
+    fn clear_transcript(&mut self) {
+        if self.is_busy() {
+            self.push_notice(
+                BUSY_COMMAND_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                "Cannot clear transcript while the agent is busy.",
+            );
+            return;
+        }
+        self.clear_pending_compact();
+        self.transcript.clear();
+        self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
+        self.usage.reset_context();
+    }
+
     fn apply_side_chat_command(&mut self, cmd: SideChatCmd) -> Option<AppAction> {
         match cmd {
             SideChatCmd::Open(None) => {
@@ -1242,46 +1330,6 @@ impl App {
         }
     }
 
-    fn apply_model_command(&mut self, target: Option<String>) -> Option<AppAction> {
-        if let Some(target) = target {
-            Some(AppAction::SwitchModel(target))
-        } else {
-            self.open_model_picker();
-            None
-        }
-    }
-
-    fn apply_effort_command(
-        &mut self,
-        level: Option<ox_core::client::ReasoningEffort>,
-    ) -> Option<AppAction> {
-        if let Some(level) = level {
-            Some(AppAction::SetReasoningEffort(level))
-        } else {
-            self.open_effort_picker();
-            None
-        }
-    }
-
-    fn request_session_mode(&mut self, mode: SessionMode) -> Option<AppAction> {
-        if mode == SessionMode::Auto && !self.session.has_permission_classifier {
-            self.notify_auto_mode_requires_classifier();
-            return None;
-        }
-        Some(self.select_session_mode(mode))
-    }
-
-    fn select_session_mode(&mut self, mode: SessionMode) -> AppAction {
-        self.mark_user_selected_session_mode();
-        self.set_session_mode(mode);
-        AppAction::SetSessionMode(mode)
-    }
-
-    pub(super) fn apply_session_mode(&mut self, mode: SessionMode) {
-        self.set_session_mode(mode);
-        self.push_system_message(format!("Session mode: {}", mode.display_name()));
-    }
-
     fn open_context_overlay(&mut self) {
         let body = crate::render::context::format_context_breakdown_markdown(
             &self.session_context_snapshot(),
@@ -1290,6 +1338,15 @@ impl App {
             Overlay::info("Context Breakdown", body, false),
             OverlayKind::ContextBreakdown,
         );
+    }
+
+    fn apply_model_command(&mut self, target: Option<String>) -> Option<AppAction> {
+        if let Some(target) = target {
+            Some(AppAction::SwitchModel(target))
+        } else {
+            self.open_model_picker();
+            None
+        }
     }
 
     fn open_model_picker(&mut self) {
@@ -1337,6 +1394,18 @@ impl App {
             Overlay::select_with_selected("Switch model", items, selected),
             OverlayKind::ModelPicker { model_keys },
         );
+    }
+
+    fn apply_effort_command(
+        &mut self,
+        level: Option<ox_core::client::ReasoningEffort>,
+    ) -> Option<AppAction> {
+        if let Some(level) = level {
+            Some(AppAction::SetReasoningEffort(level))
+        } else {
+            self.open_effort_picker();
+            None
+        }
     }
 
     fn open_effort_picker(&mut self) {
@@ -1405,84 +1474,23 @@ impl App {
             .upsert(Notice::new(key, NoticeSeverity::Warn, message).queued_for(MODEL_NOTICE_TTL));
     }
 
-    fn clear_transcript(&mut self) {
-        if self.is_busy() {
-            self.push_notice(
-                BUSY_COMMAND_NOTICE_KEY,
-                NoticeSeverity::Warn,
-                "Cannot clear transcript while the agent is busy.",
-            );
-            return;
+    fn request_session_mode(&mut self, mode: SessionMode) -> Option<AppAction> {
+        if mode == SessionMode::Auto && !self.session.has_permission_classifier {
+            self.notify_auto_mode_requires_classifier();
+            return None;
         }
-        self.clear_pending_compact();
-        self.transcript.clear();
-        self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
-        self.usage.reset_context();
+        Some(self.select_session_mode(mode))
     }
 
-    fn guard_idle(&mut self, busy_message: &str, action: AppAction) -> Option<AppAction> {
-        if self.is_busy() {
-            self.push_notice(BUSY_COMMAND_NOTICE_KEY, NoticeSeverity::Warn, busy_message);
-            None
-        } else {
-            Some(action)
-        }
+    fn select_session_mode(&mut self, mode: SessionMode) -> AppAction {
+        self.mark_user_selected_session_mode();
+        self.set_session_mode(mode);
+        AppAction::SetSessionMode(mode)
     }
 
-    fn unarchive_current_session(&mut self) {
-        if self.is_busy() {
-            self.push_notice(
-                BUSY_COMMAND_NOTICE_KEY,
-                NoticeSeverity::Warn,
-                "Cannot unarchive session while the agent is busy.",
-            );
-            return;
-        }
-        let (Some(store), Some(session_id)) = (
-            self.session_store().cloned(),
-            self.session.session_id.as_deref().map(str::to_owned),
-        ) else {
-            self.push_notice(
-                SESSION_ARCHIVE_NOTICE_KEY,
-                NoticeSeverity::Warn,
-                "No persisted session to unarchive.",
-            );
-            return;
-        };
-
-        let result = with_session_store(&store, |s| {
-            let Some(record) = s.get_session(&session_id)? else {
-                return Ok::<_, ox_core::session::SessionError>(None);
-            };
-            if record.archived_at.is_none() {
-                return Ok(Some(false));
-            }
-            s.unarchive_session(&session_id)?;
-            Ok(Some(true))
-        });
-
-        match result {
-            Ok(Some(true)) => self.push_notice(
-                SESSION_ARCHIVE_NOTICE_KEY,
-                NoticeSeverity::Info,
-                "Unarchived current session.",
-            ),
-            Ok(Some(false)) => self.push_notice(
-                SESSION_ARCHIVE_NOTICE_KEY,
-                NoticeSeverity::Info,
-                "Current session is already active.",
-            ),
-            Ok(None) => self.push_notice(
-                SESSION_ARCHIVE_NOTICE_KEY,
-                NoticeSeverity::Warn,
-                "No persisted session to unarchive.",
-            ),
-            Err(err) => self.push_notice(
-                SESSION_ARCHIVE_NOTICE_KEY,
-                NoticeSeverity::Error,
-                format!("Failed to unarchive session: {err}"),
-            ),
-        }
+    pub(super) fn apply_session_mode(&mut self, mode: SessionMode) {
+        self.set_session_mode(mode);
+        self.push_system_message(format!("Session mode: {}", mode.display_name()));
     }
 
     fn open_code_block_picker(&mut self, blocks: Vec<CodeBlockSnippet>) {
@@ -1496,14 +1504,6 @@ impl App {
             Overlay::select("Copy code block", items),
             OverlayKind::CopyCodeBlock { blocks },
         );
-    }
-
-    fn expand_skills_if_present(&self, text: String) -> String {
-        let Some(skills) = self.session.skills.as_deref() else {
-            return text;
-        };
-        let trigger = self.tui_config.input.triggers.skill;
-        expand_inline_skills(&text, trigger, skills)
     }
 }
 

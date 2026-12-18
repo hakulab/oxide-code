@@ -270,6 +270,260 @@ fn canvas_for_theme(name: &str) -> CanvasPalette {
     }
 }
 
+fn build_stats_command_svg(statusline: &mut StatuslineHelper) -> String {
+    let mut app = base_app(mocha_theme(), false);
+    open_preview_stats(&mut app, (PREVIEW_COLS, 25));
+
+    render_app_svg(
+        &mut app,
+        statusline,
+        PREVIEW_COLS,
+        25,
+        "ox - /stats",
+        mocha_canvas(),
+    )
+}
+
+fn build_stats_context_svg(statusline: &mut StatuslineHelper) -> String {
+    let mut app = base_app(mocha_theme(), false);
+    open_preview_stats(&mut app, (PREVIEW_COLS, 22));
+    _ = app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
+
+    render_app_svg(
+        &mut app,
+        statusline,
+        PREVIEW_COLS,
+        22,
+        "ox - /stats (context)",
+        mocha_canvas(),
+    )
+}
+
+pub(crate) fn open_preview_stats(app: &mut App, viewport: (u16, u16)) {
+    let view = preview_stats_view(app, viewport);
+    app.open_plugin_view(
+        "stats".to_owned(),
+        "stats".to_owned(),
+        view,
+        "30d".to_owned(),
+        viewport,
+    );
+}
+
+fn preview_stats_view(app: &App, viewport: (u16, u16)) -> CachedPluginView {
+    let report = preview_stats_report();
+    let snapshot = preview_stats_context_snapshot(app);
+    let cmd_ctx = app.plugin_command_context(Some(viewport));
+    let render_ctx = RenderContext::from_value(cmd_ctx.render.as_ref());
+    let stats_view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &render_ctx);
+    let raw = serde_json::to_value(stats_view).expect("serialize preview stats view");
+    CachedPluginView::from_value(raw).expect("parse preview stats view")
+}
+
+fn preview_stats_report() -> StatsReport {
+    let anthropic = showcase_model(SHOWCASE_MODEL_ANTHROPIC).id.clone();
+    let openai = showcase_model(SHOWCASE_MODEL_OPENAI).id.clone();
+    let google = showcase_model(SHOWCASE_MODEL_GOOGLE).id.clone();
+
+    StatsReport {
+        usage: UsageSummary {
+            sessions: 128,
+            turns: 1_840,
+            error_turns: 0,
+            input_tokens: 9_400_000,
+            output_tokens: 1_230_000,
+            cache_read_tokens: 153_400_000,
+            cache_write_tokens: 7_470_000,
+            cache_hit_pct: Some(90.1),
+            avg_duration_ms: Some(3_200.0),
+            avg_ttft_ms: Some(420.0),
+            output_tps: Some(104.2),
+            cost_micros: Some(241_500_000),
+            by_model: vec![
+                ModelUsageSummary {
+                    model: google.clone(),
+                    turns: 980,
+                    share_pct: 53.9,
+                    input_tokens: 4_850_000,
+                    output_tokens: 610_000,
+                    cache_read_tokens: 82_400_000,
+                    cache_write_tokens: 4_640_000,
+                    cache_hit_pct: Some(89.7),
+                    output_tps: Some(118.5),
+                    cost_micros: Some(148_250_000),
+                },
+                ModelUsageSummary {
+                    model: anthropic,
+                    turns: 520,
+                    share_pct: 29.9,
+                    input_tokens: 2_900_000,
+                    output_tokens: 380_000,
+                    cache_read_tokens: 46_200_000,
+                    cache_write_tokens: 1_720_000,
+                    cache_hit_pct: Some(90.9),
+                    output_tps: Some(84.6),
+                    cost_micros: Some(64_800_000),
+                },
+                ModelUsageSummary {
+                    model: openai,
+                    turns: 340,
+                    share_pct: 16.2,
+                    input_tokens: 1_650_000,
+                    output_tokens: 240_000,
+                    cache_read_tokens: 24_800_000,
+                    cache_write_tokens: 1_110_000,
+                    cache_hit_pct: Some(90.0),
+                    output_tps: Some(92.4),
+                    cost_micros: Some(28_450_000),
+                },
+            ],
+        },
+        tools: Vec::new(),
+        heatmap: preview_stats_heatmap_days(),
+        current_streak_days: 12,
+        longest_streak_days: 19,
+        peak_day: Some(("2026-11-18".to_owned(), 14_820_000)),
+        favorite_model: Some((google, 53.9)),
+    }
+}
+
+fn preview_stats_context_snapshot(app: &App) -> SessionContextSnapshot {
+    let model = showcase_model(app.model());
+    SessionContextSnapshot {
+        model: model.id.clone(),
+        provider: Some(model.wire.as_str().to_owned()),
+        session_id: Some("session-preview".to_owned()),
+        context_window: Some(1_000_000),
+        latest_context_tokens: 362_000,
+        auto_compact_threshold_pct: Some(80),
+        compaction_threshold_tokens: Some(400_000),
+        system_tokens: 18_400,
+        tool_schema_tokens: 24_600,
+        compaction_summary_tokens: 0,
+        user_tokens: 58_200,
+        assistant_tokens: 90_000,
+        tool_output_tokens: 134_800,
+        reasoning_tokens: 36_000,
+        attachment_tokens: 0,
+        user_turns: 12,
+        assistant_messages: 18,
+        tool_count: 14,
+        deferred_tools_loaded: 3,
+        tool_result_count: 29,
+        largest_tool_output: Some(("read".to_owned(), 31_400)),
+        ..SessionContextSnapshot::default()
+    }
+}
+
+fn preview_stats_heatmap_days() -> Vec<DailyActivity> {
+    const MONTH_DAYS: [(u32, u32); 7] = [
+        (6, 30),
+        (7, 31),
+        (8, 31),
+        (9, 30),
+        (10, 31),
+        (11, 30),
+        (12, 31),
+    ];
+
+    let mut days = Vec::with_capacity(168);
+    let mut month_idx = 0usize;
+    let mut dom = 22u32;
+
+    for offset in 0..168usize {
+        let (month, max_dom) = MONTH_DAYS[month_idx];
+        let dow = offset % 7;
+        let week = offset / 7;
+        let is_weekend = dow >= 5;
+        let is_recent_streak = offset >= 156;
+        let level = if is_recent_streak {
+            match (offset * 5 + dow) % 4 {
+                0 => 2,
+                1 => 3,
+                2 => 4,
+                _ => 1,
+            }
+        } else if is_weekend {
+            match (week * 3 + dow) % 7 {
+                0 | 1 => 2,
+                2 | 3 => 1,
+                _ => 0,
+            }
+        } else {
+            match (week * 5 + dow * 3 + (week / 4)) % 11 {
+                0 | 1 => 0,
+                2 | 3 => 1,
+                4..=6 => 2,
+                7..=9 => 3,
+                _ => 4,
+            }
+        };
+        let value = match level {
+            0 => 0,
+            1 => 42_000,
+            2 => 118_000,
+            3 => 246_000,
+            _ => 384_000,
+        };
+        days.push(DailyActivity {
+            date: format!("2026-{month:02}-{dom:02}"),
+            value,
+            level,
+        });
+
+        dom += 1;
+        if dom > max_dom {
+            dom = 1;
+            month_idx += 1;
+        }
+    }
+    days
+}
+
+fn build_statusline_styles_svg(statusline: &mut StatuslineHelper) -> String {
+    let theme = mocha_theme();
+    let rows = [
+        ("pill (default)", "pill", 1_u16),
+        ("plain", "plain", 4_u16),
+        ("powerline", "powerline", 7_u16),
+    ];
+
+    let backend = CursorTrackingBackend::new(PREVIEW_COLS, 10);
+    let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
+    _ = terminal
+        .draw(|frame| {
+            let label_style = theme.chrome.muted;
+            for (label, style, y) in rows {
+                let mut cfg = StatusLineConfig::default();
+                cfg.options.insert("style".to_owned(), json!(style));
+                let mut app = base_app(theme.clone(), false).with_statusline(cfg);
+                app.set_expanded(true);
+                _ = app.submit_user_message("inspect statusline".to_owned(), Vec::new());
+                app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+                    input_tokens: 124_000,
+                    output_tokens: 0,
+                    reasoning_tokens: 0,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                }));
+                statusline.populate(&mut app, PREVIEW_COLS);
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(label, label_style))),
+                    Rect::new(0, y, PREVIEW_COLS, 1),
+                );
+                render_statusline(&app, frame, Rect::new(0, y + 1, PREVIEW_COLS, 1));
+            }
+        })
+        .expect("statusline comparison frame must render");
+
+    let options = SvgOptions {
+        title: "ox - statusline styles".to_owned(),
+        canvas: mocha_canvas(),
+        cursor: terminal.backend().visible_cursor(),
+    };
+    render_buffer_to_svg(terminal.backend().buffer(), &options)
+}
+
 fn build_command_palette_svg(statusline: &mut StatuslineHelper) -> String {
     let mut app = base_app(mocha_theme(), false);
     apply_completed_turn(
@@ -714,260 +968,6 @@ fn build_side_chat_svg(statusline: &mut StatuslineHelper) -> String {
         "ox - /side chat pane",
         mocha_canvas(),
     )
-}
-
-fn build_stats_command_svg(statusline: &mut StatuslineHelper) -> String {
-    let mut app = base_app(mocha_theme(), false);
-    open_preview_stats(&mut app, (PREVIEW_COLS, 25));
-
-    render_app_svg(
-        &mut app,
-        statusline,
-        PREVIEW_COLS,
-        25,
-        "ox - /stats",
-        mocha_canvas(),
-    )
-}
-
-fn build_stats_context_svg(statusline: &mut StatuslineHelper) -> String {
-    let mut app = base_app(mocha_theme(), false);
-    open_preview_stats(&mut app, (PREVIEW_COLS, 22));
-    _ = app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
-
-    render_app_svg(
-        &mut app,
-        statusline,
-        PREVIEW_COLS,
-        22,
-        "ox - /stats (context)",
-        mocha_canvas(),
-    )
-}
-
-pub(crate) fn open_preview_stats(app: &mut App, viewport: (u16, u16)) {
-    let view = preview_stats_view(app, viewport);
-    app.open_plugin_view(
-        "stats".to_owned(),
-        "stats".to_owned(),
-        view,
-        "30d".to_owned(),
-        viewport,
-    );
-}
-
-fn preview_stats_view(app: &App, viewport: (u16, u16)) -> CachedPluginView {
-    let report = preview_stats_report();
-    let snapshot = preview_stats_context_snapshot(app);
-    let cmd_ctx = app.plugin_command_context(Some(viewport));
-    let render_ctx = RenderContext::from_value(cmd_ctx.render.as_ref());
-    let stats_view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &render_ctx);
-    let raw = serde_json::to_value(stats_view).expect("serialize preview stats view");
-    CachedPluginView::from_value(raw).expect("parse preview stats view")
-}
-
-fn preview_stats_report() -> StatsReport {
-    let anthropic = showcase_model(SHOWCASE_MODEL_ANTHROPIC).id.clone();
-    let openai = showcase_model(SHOWCASE_MODEL_OPENAI).id.clone();
-    let google = showcase_model(SHOWCASE_MODEL_GOOGLE).id.clone();
-
-    StatsReport {
-        usage: UsageSummary {
-            sessions: 128,
-            turns: 1_840,
-            error_turns: 0,
-            input_tokens: 9_400_000,
-            output_tokens: 1_230_000,
-            cache_read_tokens: 153_400_000,
-            cache_write_tokens: 7_470_000,
-            cache_hit_pct: Some(90.1),
-            avg_duration_ms: Some(3_200.0),
-            avg_ttft_ms: Some(420.0),
-            output_tps: Some(104.2),
-            cost_micros: Some(241_500_000),
-            by_model: vec![
-                ModelUsageSummary {
-                    model: google.clone(),
-                    turns: 980,
-                    share_pct: 53.9,
-                    input_tokens: 4_850_000,
-                    output_tokens: 610_000,
-                    cache_read_tokens: 82_400_000,
-                    cache_write_tokens: 4_640_000,
-                    cache_hit_pct: Some(89.7),
-                    output_tps: Some(118.5),
-                    cost_micros: Some(148_250_000),
-                },
-                ModelUsageSummary {
-                    model: anthropic,
-                    turns: 520,
-                    share_pct: 29.9,
-                    input_tokens: 2_900_000,
-                    output_tokens: 380_000,
-                    cache_read_tokens: 46_200_000,
-                    cache_write_tokens: 1_720_000,
-                    cache_hit_pct: Some(90.9),
-                    output_tps: Some(84.6),
-                    cost_micros: Some(64_800_000),
-                },
-                ModelUsageSummary {
-                    model: openai,
-                    turns: 340,
-                    share_pct: 16.2,
-                    input_tokens: 1_650_000,
-                    output_tokens: 240_000,
-                    cache_read_tokens: 24_800_000,
-                    cache_write_tokens: 1_110_000,
-                    cache_hit_pct: Some(90.0),
-                    output_tps: Some(92.4),
-                    cost_micros: Some(28_450_000),
-                },
-            ],
-        },
-        tools: Vec::new(),
-        heatmap: preview_stats_heatmap_days(),
-        current_streak_days: 12,
-        longest_streak_days: 19,
-        peak_day: Some(("2026-11-18".to_owned(), 14_820_000)),
-        favorite_model: Some((google, 53.9)),
-    }
-}
-
-fn preview_stats_context_snapshot(app: &App) -> SessionContextSnapshot {
-    let model = showcase_model(app.model());
-    SessionContextSnapshot {
-        model: model.id.clone(),
-        provider: Some(model.wire.as_str().to_owned()),
-        session_id: Some("session-preview".to_owned()),
-        context_window: Some(1_000_000),
-        latest_context_tokens: 362_000,
-        auto_compact_threshold_pct: Some(80),
-        compaction_threshold_tokens: Some(400_000),
-        system_tokens: 18_400,
-        tool_schema_tokens: 24_600,
-        compaction_summary_tokens: 0,
-        user_tokens: 58_200,
-        assistant_tokens: 90_000,
-        tool_output_tokens: 134_800,
-        reasoning_tokens: 36_000,
-        attachment_tokens: 0,
-        user_turns: 12,
-        assistant_messages: 18,
-        tool_count: 14,
-        deferred_tools_loaded: 3,
-        tool_result_count: 29,
-        largest_tool_output: Some(("read".to_owned(), 31_400)),
-        ..SessionContextSnapshot::default()
-    }
-}
-
-fn preview_stats_heatmap_days() -> Vec<DailyActivity> {
-    const MONTH_DAYS: [(u32, u32); 7] = [
-        (6, 30),
-        (7, 31),
-        (8, 31),
-        (9, 30),
-        (10, 31),
-        (11, 30),
-        (12, 31),
-    ];
-
-    let mut days = Vec::with_capacity(168);
-    let mut month_idx = 0usize;
-    let mut dom = 22u32;
-
-    for offset in 0..168usize {
-        let (month, max_dom) = MONTH_DAYS[month_idx];
-        let dow = offset % 7;
-        let week = offset / 7;
-        let is_weekend = dow >= 5;
-        let is_recent_streak = offset >= 156;
-        let level = if is_recent_streak {
-            match (offset * 5 + dow) % 4 {
-                0 => 2,
-                1 => 3,
-                2 => 4,
-                _ => 1,
-            }
-        } else if is_weekend {
-            match (week * 3 + dow) % 7 {
-                0 | 1 => 2,
-                2 | 3 => 1,
-                _ => 0,
-            }
-        } else {
-            match (week * 5 + dow * 3 + (week / 4)) % 11 {
-                0 | 1 => 0,
-                2 | 3 => 1,
-                4..=6 => 2,
-                7..=9 => 3,
-                _ => 4,
-            }
-        };
-        let value = match level {
-            0 => 0,
-            1 => 42_000,
-            2 => 118_000,
-            3 => 246_000,
-            _ => 384_000,
-        };
-        days.push(DailyActivity {
-            date: format!("2026-{month:02}-{dom:02}"),
-            value,
-            level,
-        });
-
-        dom += 1;
-        if dom > max_dom {
-            dom = 1;
-            month_idx += 1;
-        }
-    }
-    days
-}
-
-fn build_statusline_styles_svg(statusline: &mut StatuslineHelper) -> String {
-    let theme = mocha_theme();
-    let rows = [
-        ("pill (default)", "pill", 1_u16),
-        ("plain", "plain", 4_u16),
-        ("powerline", "powerline", 7_u16),
-    ];
-
-    let backend = CursorTrackingBackend::new(PREVIEW_COLS, 10);
-    let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
-    _ = terminal
-        .draw(|frame| {
-            let label_style = theme.chrome.muted;
-            for (label, style, y) in rows {
-                let mut cfg = StatusLineConfig::default();
-                cfg.options.insert("style".to_owned(), json!(style));
-                let mut app = base_app(theme.clone(), false).with_statusline(cfg);
-                app.set_expanded(true);
-                _ = app.submit_user_message("inspect statusline".to_owned(), Vec::new());
-                app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-                    input_tokens: 124_000,
-                    output_tokens: 0,
-                    reasoning_tokens: 0,
-                    cache_read_tokens: 0,
-                    cache_write_tokens: 0,
-                }));
-                statusline.populate(&mut app, PREVIEW_COLS);
-                frame.render_widget(
-                    Paragraph::new(Line::from(Span::styled(label, label_style))),
-                    Rect::new(0, y, PREVIEW_COLS, 1),
-                );
-                render_statusline(&app, frame, Rect::new(0, y + 1, PREVIEW_COLS, 1));
-            }
-        })
-        .expect("statusline comparison frame must render");
-
-    let options = SvgOptions {
-        title: "ox - statusline styles".to_owned(),
-        canvas: mocha_canvas(),
-        cursor: terminal.backend().visible_cursor(),
-    };
-    render_buffer_to_svg(terminal.backend().buffer(), &options)
 }
 
 fn build_trigger_completion_svg(statusline: &mut StatuslineHelper) -> String {

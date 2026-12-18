@@ -345,39 +345,6 @@ pub fn lang_from_path(path: &str) -> Option<String> {
     Some(ext.to_ascii_lowercase())
 }
 
-fn clamp_content(
-    content: &str,
-    truncated: bool,
-    omitted_lines: Option<usize>,
-) -> (String, bool, Option<usize>) {
-    let (content, was_truncated, dropped) =
-        truncate_display_text(content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
-    let truncated = truncated || was_truncated;
-    let omitted_lines = truncated
-        .then(|| {
-            omitted_lines
-                .unwrap_or(0)
-                .saturating_add(dropped.unwrap_or(0))
-        })
-        .filter(|&n| n > 0);
-    (content, truncated, omitted_lines)
-}
-
-fn bound_diff_texts(
-    old_text: Option<String>,
-    new_text: Option<String>,
-) -> (Option<String>, Option<String>) {
-    let total = old_text
-        .as_deref()
-        .map_or(0, str::len)
-        .saturating_add(new_text.as_deref().map_or(0, str::len));
-    if total > MAX_DIFF_TEXT_BYTES {
-        (None, None)
-    } else {
-        (old_text, new_text)
-    }
-}
-
 fn clamp_block(block: DisplayBlock) -> DisplayBlock {
     match block {
         DisplayBlock::Code {
@@ -477,6 +444,39 @@ fn clamp_block(block: DisplayBlock) -> DisplayBlock {
                 omitted_lines,
             }
         }
+    }
+}
+
+fn clamp_content(
+    content: &str,
+    truncated: bool,
+    omitted_lines: Option<usize>,
+) -> (String, bool, Option<usize>) {
+    let (content, was_truncated, dropped) =
+        truncate_display_text(content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+    let truncated = truncated || was_truncated;
+    let omitted_lines = truncated
+        .then(|| {
+            omitted_lines
+                .unwrap_or(0)
+                .saturating_add(dropped.unwrap_or(0))
+        })
+        .filter(|&n| n > 0);
+    (content, truncated, omitted_lines)
+}
+
+fn bound_diff_texts(
+    old_text: Option<String>,
+    new_text: Option<String>,
+) -> (Option<String>, Option<String>) {
+    let total = old_text
+        .as_deref()
+        .map_or(0, str::len)
+        .saturating_add(new_text.as_deref().map_or(0, str::len));
+    if total > MAX_DIFF_TEXT_BYTES {
+        (None, None)
+    } else {
+        (old_text, new_text)
     }
 }
 
