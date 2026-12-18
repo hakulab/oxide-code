@@ -58,10 +58,13 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
     let session_store = open_shared_session_store(!acp.session.no_session, session_db.clone())?;
     let (plugin_lifecycle_tx, plugin_lifecycle_rx) = mpsc::unbounded_channel();
     let plugins = ws
-        .start_plugins(PluginChannels {
-            lifecycle: Some(plugin_lifecycle_tx),
-            ..PluginChannels::default()
-        })
+        .start_plugins(
+            PluginChannels {
+                lifecycle: Some(plugin_lifecycle_tx),
+                ..PluginChannels::default()
+            },
+            None,
+        )
         .await?;
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
     let clients = plugins.clients.clone();
@@ -75,6 +78,7 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
         plugins,
         session_store,
         session_db,
+        explicit_config: acp.workspace.provider.config,
         explicit_system: acp.workspace.provider.system,
         cli_reasoning_effort: acp.workspace.provider.reasoning_effort,
         max_turns: acp.workspace.max_turns,
@@ -96,6 +100,7 @@ struct AcpSessionFactory {
     plugins: WorkspacePlugins,
     session_store: Option<Arc<Mutex<SessionStore>>>,
     session_db: Option<PathBuf>,
+    explicit_config: Option<PathBuf>,
     explicit_system: Option<String>,
     cli_reasoning_effort: Option<ReasoningEffort>,
     max_turns: Option<usize>,
@@ -228,7 +233,7 @@ impl AcpSessionFactory {
         session_id: String,
     ) -> AcpSession {
         let doctor_args = DoctorArgs {
-            config: self.ws.runtime.tui.source_path.clone(),
+            config: self.explicit_config.clone(),
             cwd: Some(agent.workdir().to_path_buf()),
             trust: is_trusted,
             session_db: self.session_db.clone(),
@@ -302,22 +307,8 @@ async fn build_chat_agent(
     default_config_path: Option<PathBuf>,
     interactive: bool,
 ) -> Result<(Agent, App, ActivePlugins)> {
-    let mut ws = WorkspaceRuntime::resolve(
-        &chat.workspace,
-        default_config_path,
-        ResolveWorkspaceOptions {
-            interactive,
-            clear_reasoning_effort: false,
-        },
-    )
-    .await?;
-    let skills = discover_skills(
-        &ws.workdir,
-        ws.trust,
-        ws.runtime.extensions.user_skills_dir.as_deref(),
-        &ws.runtime.extensions.package_skill_dirs,
-    );
-    let doctor_args = build_chat_doctor_args(&chat, &ws);
+    let (mut ws, skills, doctor_args) =
+        resolve_chat_workspace(&chat, default_config_path, interactive).await?;
     let hint_store = HintStore::open_default();
     let (permission_handler, permission_rx) = ox_tui::permission_channel();
     let permission_cache = permission_handler.session_cache();
@@ -331,10 +322,15 @@ async fn build_chat_agent(
         open_optional_session_store(session_mode.as_ref(), chat.session.storage.session_db)?;
     let (plugin_channels, lifecycle_tx, team_event_tx, mut receivers) = init_chat_channels();
     let (mailbox, mailbox_notify) = init_root_mailbox();
+    let config_model_resolver = ws
+        .runtime
+        .build_config_model_resolver(Arc::clone(&ws.wire), agent_cfg.reasoning_effort);
+    let shared_model_resolver: Arc<dyn ModelResolver> = config_model_resolver.clone();
     let assembled = ws.assemble_agent_without_plugins(AssembleAgentInputs {
         agent_cfg,
         skills: Arc::clone(&skills),
         channels: plugin_channels,
+        model_resolver: Some(Arc::clone(&shared_model_resolver)),
         permission_handler: Some(Arc::clone(&permission_handler)),
         mailbox: Some(Arc::clone(&mailbox)),
         session_store: session_store.clone(),
@@ -347,23 +343,22 @@ async fn build_chat_agent(
     }
     let setup = build_chat_app(
         &mut ws,
+        config_model_resolver,
         assembled.plugins.clone(),
         receivers,
         &skills,
         hint_store,
     )
     .and_then(|app| {
-        let has_classifier = assembled.agent.hooks().has_permission_classifier();
-        let initial_mode = assembled.agent.session_mode();
-        let mut app = app
-            .with_permission_classifier(has_classifier)
-            .with_session_mode(initial_mode)
-            .with_permission_receiver(permission_rx)
-            .with_permission_cache(permission_cache)
-            .with_mailbox(Arc::clone(&mailbox), mailbox_notify);
-        if let Some(team) = &assembled.team {
-            app = app.with_team(Arc::clone(team));
-        }
+        let app = configure_chat_app_runtime(
+            app,
+            &assembled.agent,
+            assembled.team.as_ref(),
+            permission_rx,
+            permission_cache,
+            Arc::clone(&mailbox),
+            mailbox_notify,
+        );
         attach_chat_session(
             app,
             assembled.agent,
@@ -387,6 +382,7 @@ async fn build_chat_agent(
             host_callback: assembled.host_callback,
             skills,
             explicit_system,
+            model_resolver: shared_model_resolver,
             permission_handler: Some(permission_handler),
             mailbox: Some(mailbox),
             session_store,
@@ -398,6 +394,51 @@ async fn build_chat_agent(
         }))
         .with_startup_plugin_load(has_plugins);
     Ok((agent, app, active_plugins))
+}
+
+async fn resolve_chat_workspace(
+    chat: &ChatArgs,
+    default_config_path: Option<PathBuf>,
+    interactive: bool,
+) -> Result<(WorkspaceRuntime, Arc<SkillRegistry>, DoctorArgs)> {
+    let ws = WorkspaceRuntime::resolve(
+        &chat.workspace,
+        default_config_path,
+        ResolveWorkspaceOptions {
+            interactive,
+            clear_reasoning_effort: false,
+        },
+    )
+    .await?;
+    let skills = discover_skills(
+        &ws.workdir,
+        ws.trust,
+        ws.runtime.extensions.user_skills_dir.as_deref(),
+        &ws.runtime.extensions.package_skill_dirs,
+    );
+    let doctor_args = build_chat_doctor_args(chat, &ws);
+    Ok((ws, skills, doctor_args))
+}
+
+fn configure_chat_app_runtime(
+    app: App,
+    agent: &Agent,
+    team: Option<&Arc<ox_core::subagent::TeamHandle>>,
+    permission_rx: ox_tui::PermissionRequestReceiver,
+    permission_cache: Arc<ox_core::permissions::SessionPermissionCache>,
+    mailbox: Arc<AgentMailbox>,
+    mailbox_notify: Arc<tokio::sync::Notify>,
+) -> App {
+    let mut app = app
+        .with_permission_classifier(agent.hooks().has_permission_classifier())
+        .with_session_mode(agent.session_mode())
+        .with_permission_receiver(permission_rx)
+        .with_permission_cache(permission_cache)
+        .with_mailbox(mailbox, mailbox_notify);
+    if let Some(team) = team {
+        app = app.with_team(Arc::clone(team));
+    }
+    app
 }
 
 fn init_chat_channels() -> (
@@ -663,15 +704,13 @@ struct ChatReceivers {
 
 fn build_chat_app(
     ws: &mut WorkspaceRuntime,
+    model_resolver: Arc<ConfigModelResolver>,
     plugins: Vec<Arc<PluginClient>>,
     receivers: ChatReceivers,
     skills: &Arc<SkillRegistry>,
     hint_store: Option<HintStore>,
 ) -> Result<App> {
     let parsed_tui = parse_tui_config(std::mem::take(&mut ws.runtime.tui))?;
-    let model_resolver = ws
-        .runtime
-        .build_config_model_resolver(Arc::clone(&ws.wire), ws.runtime.model.reasoning_effort);
     let model = &ws.runtime.model;
     let mut app = apply_optional_app_metadata(
         App::new(&model.wire_model)
@@ -765,8 +804,14 @@ fn derive_theme_name(spec: Option<&str>) -> String {
 fn resolve_themes_dir(source_path: Option<&Path>) -> (Option<PathBuf>, bool) {
     let default_dir = default_themes_dir();
     if let Some(dir) = source_path
-        .and_then(Path::parent)
-        .map(|parent| parent.join("themes"))
+        .and_then(|path| {
+            if path.is_dir() {
+                Some(path)
+            } else {
+                path.parent()
+            }
+        })
+        .map(|base| base.join("themes"))
     {
         if dir.is_dir() {
             return (Some(dir), true);
@@ -900,6 +945,7 @@ struct WorkspacePluginReloader {
     host_callback: Arc<WorkspaceHostCallback>,
     skills: Arc<SkillRegistry>,
     explicit_system: Option<String>,
+    model_resolver: Arc<dyn ModelResolver>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
     mailbox: Option<Arc<AgentMailbox>>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
@@ -916,6 +962,7 @@ impl WorkspacePluginReloader {
             host_callback: &self.host_callback,
             skills: &self.skills,
             explicit_system: self.explicit_system.as_deref(),
+            model_resolver: Some(Arc::clone(&self.model_resolver)),
             permission_handler: self.permission_handler.clone(),
             mailbox: self.mailbox.clone(),
             session_store: self.session_store.clone(),
@@ -1085,9 +1132,16 @@ impl PluginReloader for WorkspacePluginReloader {
         outcome
     }
 
-    fn apply_service_restart(&self, agent: &mut Agent, plugin_name: &str) {
+    fn apply_service_restart(
+        &self,
+        agent: &mut Agent,
+        plugin_name: &str,
+        refreshed_prompt_sections: Option<Vec<PromptSection>>,
+    ) {
         let clients = lock_unpoisoned(&self.active_plugins).clone();
-        if let Some(client) = clients
+        if let Some(sections) = refreshed_prompt_sections {
+            lock_unpoisoned(&self.plugin_prompt_sections).insert(plugin_name.to_owned(), sections);
+        } else if let Some(client) = clients
             .iter()
             .find(|client| client.manifest().name == plugin_name)
             && !client
@@ -1135,7 +1189,7 @@ mod tests {
 
     use super::{
         AcpSessionFactory, WorkspaceDoctorRunner, attach_chat_session, build_chat_agent,
-        resolve_theme, resolve_tui_preset,
+        resolve_theme, resolve_themes_dir, resolve_tui_preset,
     };
     use crate::doctor::DoctorArgs;
     use crate::runtime::{
@@ -1198,6 +1252,7 @@ mod tests {
                 },
                 session_store: None,
                 session_db: None,
+                explicit_config: None,
                 explicit_system: Some("BASE_ACP_PROMPT".to_owned()),
                 cli_reasoning_effort: None,
                 max_turns: None,
@@ -1260,6 +1315,7 @@ mod tests {
             },
             session_store: None,
             session_db: None,
+            explicit_config: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: None,
@@ -1357,6 +1413,7 @@ mod tests {
             },
             session_store: None,
             session_db: None,
+            explicit_config: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: None,
@@ -1429,6 +1486,7 @@ mod tests {
             },
             session_store: Some(Arc::clone(&store)),
             session_db: None,
+            explicit_config: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: None,
@@ -1513,6 +1571,7 @@ mod tests {
             },
             session_store: Some(store),
             session_db: None,
+            explicit_config: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: None,
@@ -1615,6 +1674,7 @@ mod tests {
             },
             session_store: None,
             session_db: None,
+            explicit_config: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: None,
@@ -2333,16 +2393,16 @@ mod tests {
         shutdown_plugins(&latest).await;
     }
 
-    #[tokio::test]
-    async fn workspace_plugin_reloader_prepare_one_and_apply_one_replaces_only_target_plugin() {
-        let dir = TempDir::new().expect("temp dir");
-        let prompt_a = dir.path().join("prompt-a");
-        let shutdown_a = dir.path().join("shutdown-a");
-        let prompt_b = dir.path().join("prompt-b");
-        let shutdown_b = dir.path().join("shutdown-b");
+    async fn write_two_plugin_chat_config(
+        dir: &std::path::Path,
+        cfg_path: &std::path::Path,
+    ) -> (std::path::PathBuf, std::path::PathBuf, ChatArgs) {
+        let prompt_a = dir.join("prompt-a");
+        let shutdown_a = dir.join("shutdown-a");
+        let prompt_b = dir.join("prompt-b");
+        let shutdown_b = dir.join("shutdown-b");
         let script_path = mock_plugin_script();
         let script_display = script_path.display();
-        let cfg_file = NamedTempFile::new().expect("create temp config");
         let cfg_toml = formatdoc! {r#"
             default_model = "fast"
 
@@ -2370,22 +2430,30 @@ mod tests {
             pb = prompt_b.display(),
             sb = shutdown_b.display(),
         };
-        tokio::fs::write(cfg_file.path(), cfg_toml)
+        tokio::fs::write(cfg_path, cfg_toml)
             .await
             .expect("write config");
-
         let chat = ChatArgs {
             workspace: WorkspaceArgs {
-                cwd: Some(dir.path().to_path_buf()),
+                cwd: Some(dir.to_path_buf()),
                 trust: true,
                 max_turns: None,
                 provider: ProviderArgs {
-                    config: Some(cfg_file.path().to_path_buf()),
+                    config: Some(cfg_path.to_path_buf()),
                     ..Default::default()
                 },
             },
             session: ephemeral_session_args(),
         };
+        (shutdown_a, shutdown_b, chat)
+    }
+
+    #[tokio::test]
+    async fn workspace_plugin_reloader_prepare_one_and_apply_one_replaces_only_target_plugin() {
+        let dir = TempDir::new().expect("temp dir");
+        let cfg_file = NamedTempFile::new().expect("create temp config");
+        let (shutdown_a, shutdown_b, chat) =
+            write_two_plugin_chat_config(dir.path(), cfg_file.path()).await;
         let (mut agent, mut app, active_plugins) = build_chat_agent(chat, None, false)
             .await
             .expect("build_chat_agent");
@@ -2421,7 +2489,7 @@ mod tests {
             "reloading plugin-a must not shut down plugin-b"
         );
 
-        reloader.apply_service_restart(&mut agent, "plugin-a");
+        reloader.apply_service_restart(&mut agent, "plugin-a", None);
         let system = agent.config().system.as_deref().unwrap_or("");
         assert!(
             system.contains("Chat plugin prompt (plugin-a)"),
@@ -2430,6 +2498,28 @@ mod tests {
         assert!(
             system.contains("Chat plugin prompt (plugin-b)"),
             "service restart must preserve plugin-b cached dynamic prompt sections: {system}"
+        );
+
+        reloader.apply_service_restart(
+            &mut agent,
+            "plugin-a",
+            Some(vec![ox_core::prompt::PromptSection {
+                name: "plugin-a-dynamic".to_owned(),
+                content: "Refreshed dynamic prompt after service restart".to_owned(),
+            }]),
+        );
+        let refreshed_system = agent.config().system.as_deref().unwrap_or("");
+        assert!(
+            refreshed_system.contains("Refreshed dynamic prompt after service restart"),
+            "service restart with refreshed dynamic sections must update system prompt: {refreshed_system}"
+        );
+        assert!(
+            !refreshed_system.contains("Chat plugin prompt (plugin-a)"),
+            "stale plugin-a dynamic prompt section must be replaced: {refreshed_system}"
+        );
+        assert!(
+            refreshed_system.contains("Chat plugin prompt (plugin-b)"),
+            "service restart for plugin-a must preserve plugin-b prompt sections: {refreshed_system}"
         );
         assert!(reloader.prepare_one("nonexistent-plugin").await.is_err());
 
@@ -2666,6 +2756,7 @@ mod tests {
         crate::workspace::PluginApplyInputs {
             skills,
             host_callback,
+            model_resolver: None,
             permission_handler: None,
             mailbox: None,
             session_store: None,
@@ -2995,5 +3086,208 @@ mod tests {
                 "auto-classifier (PermissionRequest)",
             ]
         );
+    }
+
+    #[test]
+    fn resolve_themes_dir_probes_directory_and_file_sources() {
+        let dir = TempDir::new().expect("tempdir");
+        let config_dir = dir.path().join("ox");
+        let themes_dir = config_dir.join("themes");
+        std::fs::create_dir_all(&themes_dir).expect("create themes dir");
+        let config_file = config_dir.join("config.toml");
+        std::fs::write(&config_file, "").expect("write config.toml");
+
+        assert_eq!(
+            resolve_themes_dir(Some(&config_dir)),
+            (Some(themes_dir.clone()), true),
+            "directory source_path must probe <dir>/themes rather than <dir>/../themes"
+        );
+        assert_eq!(
+            resolve_themes_dir(Some(&config_file)),
+            (Some(themes_dir), true),
+            "file source_path must probe <parent>/themes"
+        );
+
+        let empty_dir = dir.path().join("empty-ox");
+        std::fs::create_dir_all(&empty_dir).expect("create empty config dir");
+        let (fallback, is_local) = resolve_themes_dir(Some(&empty_dir));
+        assert_eq!(fallback, ox_tui::default_themes_dir());
+        assert!(!is_local);
+    }
+
+    #[tokio::test]
+    async fn acp_session_factory_doctor_ignores_directory_source_path() {
+        let dir = TempDir::new().expect("workdir");
+        let config_dir = TempDir::new().expect("config dir");
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let mut runtime = test_resolved_runtime();
+        runtime.tui.source_path = Some(config_dir.path().to_path_buf());
+        let factory = AcpSessionFactory {
+            ws: WorkspaceRuntime {
+                workdir: dir.path().to_path_buf(),
+                trust: TrustDecision::Untrusted,
+                runtime,
+                wire: Arc::clone(&wire),
+            },
+            plugins: WorkspacePlugins {
+                host_callback: Arc::new(WorkspaceHostCallback::new(
+                    dir.path().to_path_buf(),
+                    wire,
+                    TEST_MODEL.to_owned(),
+                    None,
+                    None,
+                )),
+                hook_runner: HookRunner::new(Vec::new()),
+                clients: Vec::new(),
+                prompt_sections: Vec::new(),
+                attachment_resolver: None,
+            },
+            session_store: None,
+            session_db: Some(dir.path().join("sessions.db")),
+            explicit_config: None,
+            explicit_system: None,
+            cli_reasoning_effort: None,
+            max_turns: None,
+            trust_flag: false,
+        };
+
+        let mut client = AcpTestClient::spawn(factory);
+        let session_id = client.new_session(1, dir.path()).await;
+        ox_jsonrpc::write_message(
+            &mut client.tx,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/prompt",
+                "params": {
+                    "sessionId": session_id,
+                    "prompt": [{ "type": "text", "text": "/doctor" }],
+                },
+            }),
+        )
+        .await
+        .expect("send /doctor prompt");
+
+        let mut reply_text = String::new();
+        loop {
+            let line = ox_jsonrpc::read_line(&mut client.rx)
+                .await
+                .expect("read")
+                .expect("frame");
+            let msg: serde_json::Value = serde_json::from_str(&line).expect("json");
+            if msg["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+                && let Some(text) = msg["params"]["update"]["content"]["text"].as_str()
+            {
+                reply_text.push_str(text);
+            }
+            if msg.get("id") == Some(&serde_json::json!(2)) {
+                assert_eq!(msg["result"]["stopReason"], "end_turn");
+                break;
+            }
+        }
+        client.finish().await;
+
+        assert!(
+            reply_text.contains("environment"),
+            "ACP /doctor should return a report instead of a directory-read error: {reply_text}"
+        );
+        assert!(
+            !reply_text.contains("Is a directory"),
+            "ACP /doctor must not pass ConfigSource::Dir as explicit config file: {reply_text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_model_resolver_propagates_model_switch_to_host_complete_and_reloader() {
+        let dir = TempDir::new().expect("tempdir");
+        let wire_a = Arc::new(ScriptedWire::from_turns([]));
+        let wire_b = Arc::new(ScriptedWire::from_turns([
+            text_turn("complete-after-switch"),
+            text_turn("complete-after-reload"),
+        ]));
+        let ws = WorkspaceRuntime {
+            workdir: dir.path().to_path_buf(),
+            trust: TrustDecision::Allowed,
+            runtime: test_multi_model_runtime(),
+            wire: Arc::clone(&wire_a) as Arc<dyn Wire>,
+        };
+        let config_resolver = ws
+            .runtime
+            .build_config_model_resolver(Arc::clone(&ws.wire), ws.runtime.model.reasoning_effort);
+        let shared_resolver: Arc<dyn ox_core::subagent::ModelResolver> = config_resolver.clone();
+        let skills = Arc::new(ox_core::skills::SkillRegistry::new());
+        let agent_cfg = ws.runtime.agent_config(None, None);
+        let mut assembled =
+            ws.assemble_agent_without_plugins(crate::workspace::AssembleAgentInputs {
+                agent_cfg,
+                skills: Arc::clone(&skills),
+                channels: crate::workspace::PluginChannels::default(),
+                model_resolver: Some(Arc::clone(&shared_resolver)),
+                permission_handler: None,
+                mailbox: None,
+                session_store: None,
+                team_event_tx: None,
+            });
+
+        let switched_target = ox_core::subagent::ResolvedModelTarget {
+            wire: Arc::clone(&wire_b) as Arc<dyn Wire>,
+            model: TEST_MODEL_ALT.to_owned(),
+            provider: Some("anthropic".to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: Some(128_000),
+            max_output_tokens: Some(16_384),
+            reasoning_effort: None,
+        };
+        config_resolver.set_default_target_with_key(switched_target, Some("alt".to_owned()));
+
+        let res = assembled
+            .host_callback
+            .handle_request(
+                HOST_METHOD_COMPLETE,
+                serde_json::json!({
+                    "prompt": "ping",
+                }),
+            )
+            .await
+            .expect("host/complete after model switch should succeed");
+        let complete: HostCompleteResult =
+            serde_json::from_value(res).expect("deserialize host/complete result");
+        assert_eq!(complete.content, "complete-after-switch");
+
+        ws.rebuild_agent_plugins(
+            &mut assembled.agent,
+            &[],
+            Vec::new(),
+            crate::workspace::PluginApplyInputs {
+                host_callback: &assembled.host_callback,
+                skills: &skills,
+                explicit_system: None,
+                model_resolver: Some(Arc::clone(&shared_resolver)),
+                permission_handler: None,
+                mailbox: None,
+                session_store: None,
+                team: None,
+            },
+        );
+        let res_after_reload = assembled
+            .host_callback
+            .handle_request(
+                HOST_METHOD_COMPLETE,
+                serde_json::json!({
+                    "prompt": "ping again",
+                }),
+            )
+            .await
+            .expect("host/complete after plugin reload should keep shared resolver");
+        let complete_after_reload: HostCompleteResult =
+            serde_json::from_value(res_after_reload).expect("deserialize host/complete result");
+        assert_eq!(complete_after_reload.content, "complete-after-reload");
+
+        let recorded = wire_b.recorded_requests();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].model, TEST_MODEL_ALT);
+        assert_eq!(recorded[1].model, TEST_MODEL_ALT);
+        assert_eq!(wire_a.recorded_requests().len(), 0);
     }
 }

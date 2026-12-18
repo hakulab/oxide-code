@@ -122,6 +122,10 @@ impl QueuedWork {
 /// Control and request messages sent from the stdio server loop to a [`SessionWorker`].
 pub(crate) enum SessionCommand {
     Prompt(QueuedPrompt),
+    EnqueuePrompt {
+        queued: QueuedPrompt,
+        cancel: CancellationToken,
+    },
     Steer {
         id: Option<Value>,
         message: SteeringMessage,
@@ -182,7 +186,11 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         needs_title_update: init.needs_title_update,
         command_catalog: init.command_catalog,
         prompt_queue: VecDeque::new(),
+        cmd_tx: cmd_tx.downgrade(),
         cmd_rx,
+        session_cancel: CancellationToken::new(),
+        in_flight_commands: Arc::new(InFlightCommandRegistry::default()),
+        session_perm_ids: HashSet::new(),
         writer: init.writer,
         permissions: init.permissions,
         session_store: init.session_store,
@@ -223,7 +231,11 @@ struct SessionWorker {
     needs_title_update: bool,
     command_catalog: HeadlessCommandCatalog,
     prompt_queue: VecDeque<QueuedWork>,
+    cmd_tx: mpsc::WeakUnboundedSender<SessionCommand>,
     cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
+    session_cancel: CancellationToken,
+    in_flight_commands: Arc<InFlightCommandRegistry>,
+    session_perm_ids: HashSet<String>,
     writer: OutboundWriter,
     permissions: Arc<PendingPermissionRegistry>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
@@ -251,6 +263,16 @@ impl SessionWorker {
             let cmd = tokio::select! {
                 biased;
                 () = output_closed.cancelled() => break,
+                Some(pending) = self.permission_rx.recv() => {
+                    match self.send_permission_request(pending).await {
+                        PermissionSendStatus::Closed => break,
+                        PermissionSendStatus::Written(Some(req_id)) => {
+                            self.session_perm_ids.insert(req_id);
+                        }
+                        PermissionSendStatus::Written(None) => {}
+                    }
+                    continue;
+                }
                 cmd = self.cmd_rx.recv() => match cmd {
                     Some(cmd) => cmd,
                     None => break,
@@ -262,6 +284,8 @@ impl SessionWorker {
             }
         }
 
+        self.session_cancel.cancel();
+        deny_active_permissions(&self.permissions, &mut self.session_perm_ids);
         while let Ok(stale) = self.permission_rx.try_recv() {
             stale.respond(PermissionDecision::Deny);
         }
@@ -285,8 +309,10 @@ impl SessionWorker {
     /// Processes a command while no prompt stream is active, returning `true` when the worker must exit.
     async fn handle_idle_command(&mut self, cmd: SessionCommand) -> bool {
         match cmd {
-            SessionCommand::Prompt(queued) => {
-                self.handle_prompt_submission(queued).await == WriteStatus::Closed
+            SessionCommand::Prompt(queued) => self.handle_prompt_submission_idle(queued).await,
+
+            SessionCommand::EnqueuePrompt { queued, cancel } => {
+                self.handle_enqueue_prompt(queued, &cancel).await == WriteStatus::Closed
             }
 
             SessionCommand::Steer { id, .. } => {
@@ -308,6 +334,8 @@ impl SessionWorker {
             SessionCommand::RefreshCommands => self.refresh_commands().await == WriteStatus::Closed,
 
             SessionCommand::CancelSession { id } => {
+                self.in_flight_commands.cancel_all();
+                deny_active_permissions(&self.permissions, &mut self.session_perm_ids);
                 if let Some(id) = id
                     && self.send_result(id, json!({})).await == WriteStatus::Closed
                 {
@@ -317,10 +345,14 @@ impl SessionWorker {
             }
 
             SessionCommand::CancelRequest { target_id } => {
+                if self.in_flight_commands.cancel_request(&target_id) {
+                    return self.writer.is_closed();
+                }
                 self.cancel_queued_prompt_by_id(&target_id).await == WriteStatus::Closed
             }
 
             SessionCommand::Close { id } => {
+                self.session_cancel.cancel();
                 _ = self.cancel_queued_prompts().await;
                 self.session.agent().run_session_end_hooks().await;
                 if let Some(id) = id {
@@ -330,6 +362,7 @@ impl SessionWorker {
             }
 
             SessionCommand::Shutdown => {
+                self.session_cancel.cancel();
                 _ = self.cancel_queued_prompts().await;
                 true
             }
@@ -360,8 +393,10 @@ impl SessionWorker {
             .drive_prompt_stream(id.as_ref(), &tools, stream, cancel, steering_tx)
             .await;
 
-        while let Ok(stale) = self.permission_rx.try_recv() {
-            stale.respond(PermissionDecision::Deny);
+        if self.in_flight_commands.is_empty() {
+            while let Ok(stale) = self.permission_rx.try_recv() {
+                stale.respond(PermissionDecision::Deny);
+            }
         }
 
         match outcome {
@@ -425,12 +460,17 @@ impl SessionWorker {
                 }
 
                 Some(pending) = self.permission_rx.recv() => {
-                    if self
-                        .send_permission_request(pending, &mut active_perm_ids)
-                        .await
-                        == WriteStatus::Closed
-                    {
-                        break WorkerControl::OutputClosed;
+                    let is_prompt_owned = pending.tool_call_id.is_some();
+                    match self.send_permission_request(pending).await {
+                        PermissionSendStatus::Closed => break WorkerControl::OutputClosed,
+                        PermissionSendStatus::Written(Some(req_id)) => {
+                            if is_prompt_owned {
+                                active_perm_ids.insert(req_id);
+                            } else {
+                                self.session_perm_ids.insert(req_id);
+                            }
+                        }
+                        PermissionSendStatus::Written(None) => {}
                     }
                 }
 
@@ -487,7 +527,13 @@ impl SessionWorker {
                     }
 
                     Some(pending) = self.permission_rx.recv() => {
-                        pending.respond(PermissionDecision::Deny);
+                        if pending.tool_call_id.is_some() || self.in_flight_commands.is_empty() {
+                            pending.respond(PermissionDecision::Deny);
+                        } else if let PermissionSendStatus::Written(Some(req_id)) =
+                            self.send_permission_request(pending).await
+                        {
+                            self.session_perm_ids.insert(req_id);
+                        }
                     }
                 }
             }
@@ -585,9 +631,15 @@ impl SessionWorker {
         steering_tx: Option<&SteeringSender>,
     ) -> Option<WorkerControl> {
         match cmd {
-            SessionCommand::Prompt(queued) => (self.handle_prompt_submission(queued).await
-                == WriteStatus::Closed)
-                .then_some(WorkerControl::OutputClosed),
+            SessionCommand::Prompt(queued) => {
+                (self.handle_prompt_submission_in_flight(queued).await == WriteStatus::Closed)
+                    .then_some(WorkerControl::OutputClosed)
+            }
+
+            SessionCommand::EnqueuePrompt { queued, cancel } => {
+                (self.handle_enqueue_prompt(queued, &cancel).await == WriteStatus::Closed)
+                    .then_some(WorkerControl::OutputClosed)
+            }
 
             SessionCommand::Steer { id, message, mode } => {
                 let status = match steering_tx {
@@ -639,6 +691,12 @@ impl SessionWorker {
             SessionCommand::CancelRequest { target_id } => {
                 if active_id == Some(&target_id) {
                     return Some(WorkerControl::CancelActivePrompt);
+                }
+                if self.in_flight_commands.cancel_request(&target_id) {
+                    return self
+                        .writer
+                        .is_closed()
+                        .then_some(WorkerControl::OutputClosed);
                 }
                 (self.cancel_queued_prompt_by_id(&target_id).await == WriteStatus::Closed)
                     .then_some(WorkerControl::OutputClosed)
@@ -733,12 +791,18 @@ impl SessionWorker {
             WorkerControl::Continue | WorkerControl::CancelActivePrompt => self.writer.is_closed(),
 
             WorkerControl::CancelSession => {
+                self.in_flight_commands.cancel_all();
+                deny_active_permissions(&self.permissions, &mut self.session_perm_ids);
                 self.cancel_queued_prompts().await == WriteStatus::Closed
             }
 
-            WorkerControl::OutputClosed => true,
+            WorkerControl::OutputClosed => {
+                self.session_cancel.cancel();
+                true
+            }
 
             WorkerControl::Close(close_id) => {
+                self.session_cancel.cancel();
                 _ = self.cancel_queued_prompts().await;
                 if self.session.agent().session_end_hook_count() == session_end_count_before {
                     self.session.agent().run_session_end_hooks().await;
@@ -750,10 +814,29 @@ impl SessionWorker {
             }
 
             WorkerControl::Shutdown => {
+                self.session_cancel.cancel();
                 _ = self.cancel_queued_prompts().await;
                 true
             }
         }
+    }
+
+    async fn handle_enqueue_prompt(
+        &mut self,
+        queued: QueuedPrompt,
+        cancel: &CancellationToken,
+    ) -> WriteStatus {
+        if cancel.is_cancelled() {
+            return match queued.id {
+                Some(id) => {
+                    self.send_result(id, json!({ "stopReason": "cancelled" }))
+                        .await
+                }
+                None => self.write_status(),
+            };
+        }
+        self.prompt_queue.push_back(QueuedWork::Prompt(queued));
+        self.write_status()
     }
 
     async fn cancel_queued_prompts(&mut self) -> WriteStatus {
@@ -839,17 +922,71 @@ impl SessionWorker {
         }
     }
 
-    async fn handle_prompt_submission(&mut self, mut queued: QueuedPrompt) -> WriteStatus {
+    async fn handle_prompt_submission_idle(&mut self, queued: QueuedPrompt) -> bool {
+        let Some(action) = self.parse_or_queue_prompt(queued).await else {
+            return self.writer.is_closed();
+        };
+
+        match action {
+            ParsedPromptAction::Immediate { id, action } => match action {
+                HeadlessCommandAction::Doctor => self.execute_doctor_command_idle(id).await,
+                immediate => {
+                    self.execute_immediate_command(id, immediate).await == WriteStatus::Closed
+                }
+            },
+
+            ParsedPromptAction::Plugin {
+                queued,
+                plugin_name,
+                command_name,
+                args,
+            } => {
+                self.execute_plugin_command_idle(queued, &plugin_name, &command_name, &args)
+                    .await
+            }
+        }
+    }
+
+    async fn handle_prompt_submission_in_flight(&mut self, queued: QueuedPrompt) -> WriteStatus {
+        let Some(action) = self.parse_or_queue_prompt(queued).await else {
+            return self.write_status();
+        };
+
+        match action {
+            ParsedPromptAction::Immediate { id, action } => match action {
+                HeadlessCommandAction::Doctor => self.spawn_doctor_command_in_flight(id).await,
+                immediate => self.execute_immediate_command(id, immediate).await,
+            },
+
+            ParsedPromptAction::Plugin {
+                queued,
+                plugin_name,
+                command_name,
+                args,
+            } => {
+                self.spawn_plugin_command_in_flight(queued, plugin_name, command_name, args)
+                    .await
+            }
+        }
+    }
+
+    async fn parse_or_queue_prompt(
+        &mut self,
+        mut queued: QueuedPrompt,
+    ) -> Option<ParsedPromptAction> {
         let parsed = leading_prompt_text(&queued.user_message)
             .and_then(|text| parse_headless_command(&self.command_catalog, text));
         let Some(parsed) = parsed else {
             self.prompt_queue.push_back(QueuedWork::Prompt(queued));
-            return self.write_status();
+            return None;
         };
 
         let action = match parsed {
             Ok(action) => action,
-            Err(err) => return self.finish_command_reply(queued.id, &err).await,
+            Err(err) => {
+                _ = self.finish_command_reply(queued.id, &err).await;
+                return None;
+            }
         };
 
         match action.execution() {
@@ -858,12 +995,17 @@ impl SessionWorker {
                     plugin_name,
                     command_name,
                     args,
-                } => {
-                    self.execute_plugin_command(queued, &plugin_name, &command_name, &args)
-                        .await
-                }
+                } => Some(ParsedPromptAction::Plugin {
+                    queued,
+                    plugin_name,
+                    command_name,
+                    args,
+                }),
 
-                immediate => self.execute_immediate_command(queued.id, immediate).await,
+                immediate => Some(ParsedPromptAction::Immediate {
+                    id: queued.id,
+                    action: immediate,
+                }),
             },
 
             CommandExecution::Queued => match action {
@@ -872,7 +1014,7 @@ impl SessionWorker {
                         id: queued.id,
                         focus,
                     });
-                    self.write_status()
+                    None
                 }
 
                 HeadlessCommandAction::Skill { name, args } => {
@@ -883,18 +1025,144 @@ impl SessionWorker {
                                 format_skill_prompt(&name, &body, &args),
                             );
                             self.prompt_queue.push_back(QueuedWork::Prompt(queued));
-                            self.write_status()
                         }
                         Err(err) => {
                             let msg = format!("Failed to load skill `{name}`: {err}");
-                            self.finish_command_reply(queued.id, &msg).await
+                            _ = self.finish_command_reply(queued.id, &msg).await;
                         }
                     }
+                    None
                 }
 
                 _ => unreachable!("only Compact and Skill are queued actions"),
             },
         }
+    }
+
+    async fn execute_doctor_command_idle(&mut self, id: Option<Value>) -> bool {
+        let Some(runner) = self.session.doctor_runner().cloned() else {
+            return self
+                .finish_command_reply(id, DOCTOR_UNAVAILABLE_MESSAGE)
+                .await
+                == WriteStatus::Closed;
+        };
+        let result = match self
+            .await_idle_command_future(id.as_ref(), None, runner.run())
+            .await
+        {
+            IdleFutureOutcome::Completed(result) => result,
+            IdleFutureOutcome::Interrupted { should_exit } => return should_exit,
+        };
+        let reply = match result {
+            Ok(report) => format_doctor_report_markdown(&report),
+            Err(err) => format_doctor_failed(err),
+        };
+        self.finish_command_reply(id, &reply).await == WriteStatus::Closed
+    }
+
+    async fn spawn_doctor_command_in_flight(&mut self, id: Option<Value>) -> WriteStatus {
+        let Some(runner) = self.session.doctor_runner().cloned() else {
+            return self
+                .finish_command_reply(id, DOCTOR_UNAVAILABLE_MESSAGE)
+                .await;
+        };
+        let writer = self.writer.clone();
+        let session_id = self.session_id.clone();
+        let task_cancel = self.session_cancel.child_token();
+        let guard = self
+            .in_flight_commands
+            .register(id.clone(), task_cancel.clone());
+        tokio::spawn(async move {
+            let _guard = guard;
+            tokio::select! {
+                biased;
+
+                () = task_cancel.cancelled() => {
+                    if let Some(id) = id {
+                        _ = send_cancelled_result_with_writer(&writer, &session_id, id).await;
+                    }
+                }
+
+                result = runner.run() => {
+                    let reply = match result {
+                        Ok(report) => format_doctor_report_markdown(&report),
+                        Err(err) => format_doctor_failed(err),
+                    };
+                    _ = finish_command_reply_with_writer(&writer, &session_id, id, &reply).await;
+                }
+            }
+        });
+        self.write_status()
+    }
+
+    async fn await_idle_command_future<T, F>(
+        &mut self,
+        request_id: Option<&Value>,
+        cancel: Option<&CancellationToken>,
+        future: F,
+    ) -> IdleFutureOutcome<T>
+    where
+        F: std::future::Future<Output = T>,
+    {
+        let session_end_count_before = self.session.agent().session_end_hook_count();
+        let mut active_perm_ids: HashSet<String> = HashSet::new();
+        let output_closed = self.writer.closed_token();
+        tokio::pin!(future);
+
+        let control = loop {
+            tokio::select! {
+                biased;
+
+                () = output_closed.cancelled() => {
+                    break WorkerControl::OutputClosed;
+                }
+
+                output = &mut future => {
+                    deny_active_permissions(&self.permissions, &mut active_perm_ids);
+                    return IdleFutureOutcome::Completed(output);
+                }
+
+                Some(pending) = self.permission_rx.recv() => {
+                    match self.send_permission_request(pending).await {
+                        PermissionSendStatus::Closed => break WorkerControl::OutputClosed,
+                        PermissionSendStatus::Written(Some(req_id)) => {
+                            active_perm_ids.insert(req_id);
+                        }
+                        PermissionSendStatus::Written(None) => {}
+                    }
+                }
+
+                cmd = self.cmd_rx.recv() => {
+                    let Some(cmd) = cmd else {
+                        break WorkerControl::Shutdown;
+                    };
+                    if let Some(ctrl) = self.handle_in_flight_command(cmd, request_id, None).await {
+                        break ctrl;
+                    }
+                }
+            }
+        };
+
+        deny_active_permissions(&self.permissions, &mut active_perm_ids);
+        if let Some(cancel) = cancel {
+            cancel.cancel();
+        }
+        if matches!(control, WorkerControl::OutputClosed) {
+            self.session_cancel.cancel();
+            return IdleFutureOutcome::Interrupted { should_exit: true };
+        }
+        if let Some(id) = request_id.cloned()
+            && self
+                .send_result(id, json!({ "stopReason": "cancelled" }))
+                .await
+                == WriteStatus::Closed
+        {
+            return IdleFutureOutcome::Interrupted { should_exit: true };
+        }
+        let should_exit = self
+            .finish_worker_control(session_end_count_before, control)
+            .await;
+        IdleFutureOutcome::Interrupted { should_exit }
     }
 
     async fn execute_immediate_command(
@@ -907,19 +1175,6 @@ impl SessionWorker {
                 let snapshot = self.session_context_snapshot();
                 let markdown = format_context_breakdown_markdown(&snapshot);
                 self.finish_command_reply(id, &markdown).await
-            }
-
-            HeadlessCommandAction::Doctor => {
-                let Some(runner) = self.session.doctor_runner().cloned() else {
-                    return self
-                        .finish_command_reply(id, DOCTOR_UNAVAILABLE_MESSAGE)
-                        .await;
-                };
-                let reply = match runner.run().await {
-                    Ok(report) => format_doctor_report_markdown(&report),
-                    Err(err) => format_doctor_failed(err),
-                };
-                self.finish_command_reply(id, &reply).await
             }
 
             HeadlessCommandAction::Mode(None) => {
@@ -995,25 +1250,81 @@ impl SessionWorker {
             }
 
             HeadlessCommandAction::Compact { .. }
+            | HeadlessCommandAction::Doctor
             | HeadlessCommandAction::Skill { .. }
             | HeadlessCommandAction::Plugin { .. } => {
-                unreachable!("non-immediate actions are routed before execute_immediate_command")
+                unreachable!(
+                    "non-immediate or async actions are routed before execute_immediate_command"
+                )
             }
         }
     }
 
-    async fn execute_plugin_command(
+    async fn execute_plugin_command_idle(
         &mut self,
         mut queued: QueuedPrompt,
         plugin_name: &str,
         command_name: &str,
         args: &str,
-    ) -> WriteStatus {
+    ) -> bool {
         let Some(client) = self
             .session
             .agent()
             .plugins()
             .and_then(|plugins| plugins.get(plugin_name))
+            .cloned()
+        else {
+            let msg = format!("Plugin `{plugin_name}` is not available.");
+            return self.finish_command_reply(queued.id, &msg).await == WriteStatus::Closed;
+        };
+
+        let snapshot = self.session_context_snapshot();
+        let ctx = build_plugin_command_context(&self.session, &self.session_id, snapshot);
+        let trusted = self.session.agent().trusted();
+        let result = match self
+            .await_idle_command_future(
+                queued.id.as_ref(),
+                None,
+                client.invoke_command(command_name, args, &ctx, trusted),
+            )
+            .await
+        {
+            IdleFutureOutcome::Completed(result) => result,
+            IdleFutureOutcome::Interrupted { should_exit } => return should_exit,
+        };
+        match result {
+            Ok(output) => match output.mode {
+                PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
+                    self.finish_command_reply(queued.id, &output.content).await
+                        == WriteStatus::Closed
+                }
+
+                PluginCommandOutputMode::Prompt => {
+                    replace_leading_text(&mut queued.user_message, output.content);
+                    self.prompt_queue.push_back(QueuedWork::Prompt(queued));
+                    self.writer.is_closed()
+                }
+            },
+
+            Err(err) => {
+                let msg = format!("Plugin command `/{plugin_name}:{command_name}` failed: {err}");
+                self.finish_command_reply(queued.id, &msg).await == WriteStatus::Closed
+            }
+        }
+    }
+
+    async fn spawn_plugin_command_in_flight(
+        &mut self,
+        mut queued: QueuedPrompt,
+        plugin_name: String,
+        command_name: String,
+        args: String,
+    ) -> WriteStatus {
+        let Some(client) = self
+            .session
+            .agent()
+            .plugins()
+            .and_then(|plugins| plugins.get(&plugin_name))
             .cloned()
         else {
             let msg = format!("Plugin `{plugin_name}` is not available.");
@@ -1023,80 +1334,94 @@ impl SessionWorker {
         let snapshot = self.session_context_snapshot();
         let ctx = build_plugin_command_context(&self.session, &self.session_id, snapshot);
         let trusted = self.session.agent().trusted();
-        match client
-            .invoke_command(command_name, args, &ctx, trusted)
-            .await
-        {
-            Ok(output) => match output.mode {
-                PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
-                    self.finish_command_reply(queued.id, &output.content).await
+        let writer = self.writer.clone();
+        let session_id = self.session_id.clone();
+        let cmd_tx = self.cmd_tx.clone();
+        let task_cancel = self.session_cancel.child_token();
+        let guard = self
+            .in_flight_commands
+            .register(queued.id.clone(), task_cancel.clone());
+        tokio::spawn(async move {
+            let _guard = guard;
+            let result = tokio::select! {
+                biased;
+
+                () = task_cancel.cancelled() => {
+                    if let Some(id) = queued.id {
+                        _ = send_cancelled_result_with_writer(&writer, &session_id, id).await;
+                    }
+                    return;
                 }
 
-                PluginCommandOutputMode::Prompt => {
-                    replace_leading_text(&mut queued.user_message, output.content);
-                    self.prompt_queue.push_back(QueuedWork::Prompt(queued));
-                    self.write_status()
-                }
-            },
+                result = client.invoke_command(&command_name, &args, &ctx, trusted) => result,
+            };
+            match result {
+                Ok(output) => match output.mode {
+                    PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
+                        _ = finish_command_reply_with_writer(
+                            &writer,
+                            &session_id,
+                            queued.id,
+                            &output.content,
+                        )
+                        .await;
+                    }
 
-            Err(err) => {
-                let msg = format!("Plugin command `/{plugin_name}:{command_name}` failed: {err}");
-                self.finish_command_reply(queued.id, &msg).await
+                    PluginCommandOutputMode::Prompt => {
+                        if task_cancel.is_cancelled() {
+                            if let Some(id) = queued.id {
+                                _ = send_cancelled_result_with_writer(&writer, &session_id, id)
+                                    .await;
+                            }
+                            return;
+                        }
+                        replace_leading_text(&mut queued.user_message, output.content);
+                        let unsent = match cmd_tx.upgrade() {
+                            Some(tx) => match tx.send(SessionCommand::EnqueuePrompt {
+                                queued,
+                                cancel: task_cancel.clone(),
+                            }) {
+                                Ok(()) => None,
+                                Err(mpsc::error::SendError(SessionCommand::EnqueuePrompt {
+                                    queued,
+                                    ..
+                                })) => Some(queued.id),
+                                Err(_) => unreachable!("only EnqueuePrompt is sent here"),
+                            },
+                            None => Some(queued.id),
+                        };
+                        if let Some(Some(id)) = unsent {
+                            _ = send_cancelled_result_with_writer(&writer, &session_id, id).await;
+                        }
+                    }
+                },
+
+                Err(err) => {
+                    let msg =
+                        format!("Plugin command `/{plugin_name}:{command_name}` failed: {err}");
+                    _ = finish_command_reply_with_writer(&writer, &session_id, queued.id, &msg)
+                        .await;
+                }
             }
-        }
+        });
+        self.write_status()
     }
 
     async fn run_compact(&mut self, id: Option<Value>, focus: Option<String>) -> bool {
         let cancel = CancellationToken::new();
-        let session_end_count_before = self.session.agent().session_end_hook_count();
-        let output_closed = self.writer.closed_token();
         let compact_fut = self.session.agent().compact_detached(
             self.messages.clone(),
             CompactionTrigger::Manual,
             focus,
             cancel.clone(),
         );
-        tokio::pin!(compact_fut);
-
-        let control = loop {
-            tokio::select! {
-                biased;
-
-                () = output_closed.cancelled() => {
-                    cancel.cancel();
-                    return true;
-                }
-
-                outcome = &mut compact_fut => {
-                    return self.finish_compact(id, outcome).await;
-                }
-
-                cmd = self.cmd_rx.recv() => {
-                    let Some(cmd) = cmd else {
-                        break WorkerControl::Shutdown;
-                    };
-                    if let Some(ctrl) = self.handle_in_flight_command(cmd, id.as_ref(), None).await
-                    {
-                        break ctrl;
-                    }
-                }
-            }
-        };
-
-        cancel.cancel();
-        if matches!(control, WorkerControl::OutputClosed) {
-            return true;
-        }
-        if let Some(id) = id
-            && self
-                .send_result(id, json!({ "stopReason": "cancelled" }))
-                .await
-                == WriteStatus::Closed
-        {
-            return true;
-        }
-        self.finish_worker_control(session_end_count_before, control)
+        match self
+            .await_idle_command_future(id.as_ref(), Some(&cancel), compact_fut)
             .await
+        {
+            IdleFutureOutcome::Completed(outcome) => self.finish_compact(id, outcome).await,
+            IdleFutureOutcome::Interrupted { should_exit } => should_exit,
+        }
     }
 
     async fn finish_compact(
@@ -1168,32 +1493,19 @@ impl SessionWorker {
     }
 
     async fn finish_command_reply(&mut self, id: Option<Value>, text: &str) -> WriteStatus {
-        if !text.is_empty()
-            && write_text_chunk(&self.writer, &self.session_id, "agent_message_chunk", text).await
-                == WriteStatus::Closed
-        {
-            return WriteStatus::Closed;
-        }
-        match id {
-            Some(id) => {
-                self.send_result(id, json!({ "stopReason": "end_turn" }))
-                    .await
-            }
-            None => self.write_status(),
-        }
+        finish_command_reply_with_writer(&self.writer, &self.session_id, id, text).await
     }
 
     async fn send_permission_request(
         &mut self,
         pending: PendingAcpPermission,
-        active_perm_ids: &mut HashSet<String>,
-    ) -> WriteStatus {
+    ) -> PermissionSendStatus {
         if pending.is_cancelled() {
-            return WriteStatus::Written;
+            return PermissionSendStatus::Written(None);
         }
         if let Some(cached) = pending.lookup_cached() {
             pending.respond(cached);
-            return WriteStatus::Written;
+            return PermissionSendStatus::Written(None);
         }
 
         let workdir = self.session.agent().workdir();
@@ -1241,7 +1553,6 @@ impl SessionWorker {
             }),
         );
 
-        active_perm_ids.insert(req_id.clone());
         let status = match self.writer.send_request(&rpc_req).await {
             Ok(status) => status,
             Err(err) => {
@@ -1254,13 +1565,12 @@ impl SessionWorker {
             }
         };
         if status == WriteStatus::Closed {
-            active_perm_ids.remove(&req_id);
             if let Some(pending) = self.permissions.take(&req_id) {
                 pending.respond(PermissionDecision::Deny);
             }
-            return WriteStatus::Closed;
+            return PermissionSendStatus::Closed;
         }
-        WriteStatus::Written
+        PermissionSendStatus::Written(Some(req_id))
     }
 
     async fn write_usage_update(&mut self, usage: Usage) -> WriteStatus {
@@ -1629,6 +1939,88 @@ impl SessionWorker {
     }
 }
 
+enum PermissionSendStatus {
+    Written(Option<String>),
+    Closed,
+}
+
+#[derive(Default)]
+struct InFlightCommandRegistry {
+    next_id: AtomicU64,
+    tasks: Mutex<HashMap<u64, (Option<Value>, CancellationToken)>>,
+}
+
+impl InFlightCommandRegistry {
+    fn register(
+        self: &Arc<Self>,
+        request_id: Option<Value>,
+        cancel: CancellationToken,
+    ) -> InFlightCommandGuard {
+        let task_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        lock_unpoisoned(&self.tasks).insert(task_id, (request_id, cancel));
+        InFlightCommandGuard {
+            registry: Arc::clone(self),
+            task_id,
+        }
+    }
+
+    fn cancel_request(&self, target_id: &Value) -> bool {
+        let mut tasks = lock_unpoisoned(&self.tasks);
+        let matching_keys: Vec<u64> = tasks
+            .iter()
+            .filter_map(|(&key, (req_id, _))| (req_id.as_ref() == Some(target_id)).then_some(key))
+            .collect();
+        let mut cancelled = false;
+        for key in matching_keys {
+            if let Some((_, token)) = tasks.remove(&key) {
+                token.cancel();
+                cancelled = true;
+            }
+        }
+        cancelled
+    }
+
+    fn cancel_all(&self) {
+        let drained: Vec<_> = lock_unpoisoned(&self.tasks).drain().collect();
+        for (_, (_, token)) in drained {
+            token.cancel();
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        lock_unpoisoned(&self.tasks).is_empty()
+    }
+}
+
+struct InFlightCommandGuard {
+    registry: Arc<InFlightCommandRegistry>,
+    task_id: u64,
+}
+
+impl Drop for InFlightCommandGuard {
+    fn drop(&mut self) {
+        lock_unpoisoned(&self.registry.tasks).remove(&self.task_id);
+    }
+}
+
+enum ParsedPromptAction {
+    Immediate {
+        id: Option<Value>,
+        action: HeadlessCommandAction,
+    },
+    Plugin {
+        queued: QueuedPrompt,
+        plugin_name: String,
+        command_name: String,
+        args: String,
+    },
+}
+
+enum IdleFutureOutcome<T> {
+    Completed(T),
+    Interrupted { should_exit: bool },
+}
+
 #[derive(Default)]
 struct ActiveTurnState {
     tool_calls: HashMap<String, InFlightToolCall>,
@@ -1679,6 +2071,60 @@ fn deny_active_permissions(
     for req_id in active_perm_ids.drain() {
         if let Some(pending) = permissions.take(&req_id) {
             pending.respond(PermissionDecision::Deny);
+        }
+    }
+}
+
+async fn send_result_with_writer(
+    writer: &OutboundWriter,
+    session_id: &str,
+    id: Value,
+    result: Value,
+) -> WriteStatus {
+    match writer.send_result(id, result).await {
+        Ok(status) => status,
+        Err(err) => {
+            tracing::warn!(
+                session_id = %session_id,
+                error = %format_args!("{err:#}"),
+                "failed to serialize ACP JSON-RPC result"
+            );
+            WriteStatus::Closed
+        }
+    }
+}
+
+async fn send_cancelled_result_with_writer(
+    writer: &OutboundWriter,
+    session_id: &str,
+    id: Value,
+) -> WriteStatus {
+    send_result_with_writer(writer, session_id, id, json!({ "stopReason": "cancelled" })).await
+}
+
+async fn finish_command_reply_with_writer(
+    writer: &OutboundWriter,
+    session_id: &str,
+    id: Option<Value>,
+    text: &str,
+) -> WriteStatus {
+    if !text.is_empty()
+        && write_text_chunk(writer, session_id, "agent_message_chunk", text).await
+            == WriteStatus::Closed
+    {
+        return WriteStatus::Closed;
+    }
+    match id {
+        Some(id) => {
+            send_result_with_writer(writer, session_id, id, json!({ "stopReason": "end_turn" }))
+                .await
+        }
+        None => {
+            if writer.is_closed() {
+                WriteStatus::Closed
+            } else {
+                WriteStatus::Written
+            }
         }
     }
 }
@@ -1923,7 +2369,7 @@ fn map_stop_reason(reason: &AgentStopReason) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
+    use std::collections::{HashSet, VecDeque};
     use std::sync::{Arc, Mutex};
 
     use futures_util::stream;
@@ -1932,19 +2378,25 @@ mod tests {
         PermissionRequest, SteeringMessage, SteeringMode, steering_channel,
     };
     use ox_core::client::{StopReason, Usage};
-    use ox_core::commands::{HeadlessCommandAction, HeadlessCommandCatalog};
+    use ox_core::commands::HeadlessCommandCatalog;
+    use ox_core::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
     use ox_core::hooks::PermissionDecision;
     use ox_core::message::{AttachmentSource, Message};
+    use ox_core::plugin::{
+        HOST_METHOD_ASK_PERMISSION, HostCallback, NoopHostCallback, PluginClient, PluginCommand,
+        PluginManager, PluginManifest, RpcError as PluginRpcError,
+    };
     use ox_core::session::SessionStore;
-    use ox_core::test_support::{AgentTestBuilder, TEST_MODEL};
+    use ox_core::test_support::{AgentTestBuilder, ScriptedPlugin, TEST_MODEL};
     use ox_core::tools::ToolRegistry;
     use serde_json::{Value, json};
     use tempfile::TempDir;
-    use tokio::sync::mpsc;
+    use tokio::sync::{Notify, mpsc};
 
     use super::{
-        ClientSessionCapabilities, CompletedPromptTurn, PendingPermissionRegistry, PromptOutcome,
-        SessionCommand, SessionWorker, WorkerControl, encode_user_attachment_content,
+        ClientSessionCapabilities, CompletedPromptTurn, InFlightCommandRegistry,
+        PendingPermissionRegistry, PromptOutcome, QueuedPrompt, SessionCommand, SessionWorker,
+        WorkerControl, encode_user_attachment_content,
     };
     use crate::AcpSession;
     use crate::permissions::permission_channel;
@@ -1986,7 +2438,11 @@ mod tests {
             needs_title_update: true,
             command_catalog: HeadlessCommandCatalog::default(),
             prompt_queue: VecDeque::new(),
+            cmd_tx: cmd_tx.downgrade(),
             cmd_rx,
+            session_cancel: CancellationToken::new(),
+            in_flight_commands: Arc::new(InFlightCommandRegistry::default()),
+            session_perm_ids: HashSet::new(),
             writer: outbound,
             permissions: Arc::clone(&permissions),
             session_store,
@@ -2381,16 +2837,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn execute_immediate_command_doctor_reports_unavailable_without_runner() {
+    async fn execute_doctor_command_idle_reports_unavailable_without_runner() {
         let dir = TempDir::new().expect("tempdir");
         let (mut worker, _cmd_tx, mut out_rx, _, _) =
             make_worker(dir.path(), "s-doctor", Vec::new(), None, false);
 
-        let status = worker
-            .execute_immediate_command(Some(json!(1)), HeadlessCommandAction::Doctor)
-            .await;
+        let should_exit = worker.execute_doctor_command_idle(Some(json!(1))).await;
 
-        assert_eq!(status, WriteStatus::Written);
+        assert!(!should_exit);
         let lines = drain_outbound(&mut out_rx);
         assert_eq!(lines.len(), 2);
         assert_eq!(
@@ -2446,5 +2900,832 @@ mod tests {
             .expect("thought text");
         assert!(text.contains("3 attempt(s)"));
         assert!(text.contains("upstream timeout"));
+    }
+
+    struct PermissionBridgingCallback {
+        handler: Arc<crate::permissions::AcpPermissionHandler>,
+    }
+
+    #[async_trait::async_trait]
+    impl HostCallback for PermissionBridgingCallback {
+        async fn handle_request(
+            &self,
+            method: &str,
+            params: Value,
+        ) -> Result<Value, PluginRpcError> {
+            assert_eq!(method, HOST_METHOD_ASK_PERMISSION);
+            let tool_name = params["tool_name"].as_str().unwrap_or("bash");
+            let decision = self
+                .handler
+                .check(&PermissionRequest {
+                    tool_call_id: None,
+                    tool_name,
+                    arguments: &params["arguments"],
+                    summary: None,
+                    read_only: Some(false),
+                    reason: params["reason"].as_str(),
+                })
+                .await;
+            let decision_str = match decision {
+                PermissionDecision::Allow => "allow",
+                PermissionDecision::Deny => "deny",
+                PermissionDecision::Ask => "ask",
+            };
+            Ok(json!({ "decision": decision_str }))
+        }
+    }
+
+    struct GatedDoctorRunner {
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl DoctorRunner for GatedDoctorRunner {
+        async fn run(&self) -> Result<DoctorReport, String> {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(DoctorReport {
+                checks: vec![DoctorCheck {
+                    name: "environment".to_owned(),
+                    status: DoctorCheckStatus::Pass,
+                    summary: "all good".to_owned(),
+                    details: Vec::new(),
+                }],
+            })
+        }
+    }
+
+    async fn connect_permission_plugin(
+        perm_handler: Arc<crate::permissions::AcpPermissionHandler>,
+    ) -> (Arc<PluginClient>, PluginManifest) {
+        let mut manifest = PluginManifest::new("perm", "0.1.0");
+        manifest.commands.push(PluginCommand {
+            name: "run".to_owned(),
+            description: "Run guarded command".to_owned(),
+            default_keybinding: None,
+            arguments: Vec::new(),
+        });
+        let callback: Arc<dyn HostCallback> = Arc::new(PermissionBridgingCallback {
+            handler: perm_handler,
+        });
+        let manifest_init = manifest.clone();
+        let client = Arc::new(
+            ScriptedPlugin::from_peer(Value::Null, None, callback, move |mut peer| async move {
+                while let Some(msg) = peer.read_message().await {
+                    let Some(method) = msg.get("method").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                    match method {
+                        "initialize" => {
+                            peer.respond_ok(
+                                &id,
+                                serde_json::to_value(&manifest_init).expect("serialize manifest"),
+                            )
+                            .await;
+                        }
+                        "command/invoke" => {
+                            let host_resp = peer
+                                .call_host(
+                                    "perm-check-1",
+                                    HOST_METHOD_ASK_PERMISSION,
+                                    json!({
+                                        "tool_name": "bash",
+                                        "arguments": { "command": "echo hi" },
+                                        "reason": "plugin needs approval",
+                                    }),
+                                )
+                                .await;
+                            let decision =
+                                host_resp["result"]["decision"].as_str().unwrap_or("deny");
+                            peer.respond_ok(
+                                &id,
+                                json!({
+                                    "mode": "markdown",
+                                    "content": format!("decision={decision}"),
+                                }),
+                            )
+                            .await;
+                        }
+                        "shutdown" => {
+                            peer.respond_ok(&id, json!({})).await;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .expect("connect scripted plugin"),
+        );
+        (client, manifest)
+    }
+
+    fn unbounded_agent_stream() -> (mpsc::UnboundedSender<AgentEvent>, AgentEventStream) {
+        let (stream_tx, stream_rx) = mpsc::unbounded_channel();
+        let agent_stream: AgentEventStream =
+            Box::pin(stream::unfold(stream_rx, |mut rx| async move {
+                let item = rx.recv().await?;
+                Some((item, rx))
+            }));
+        (stream_tx, agent_stream)
+    }
+
+    async fn setup_gated_doctor_and_plugin(
+        workdir: &std::path::Path,
+        worker: &mut SessionWorker,
+    ) -> (
+        Arc<PluginClient>,
+        Arc<Notify>,
+        Arc<Notify>,
+        Arc<Notify>,
+        Arc<Notify>,
+    ) {
+        let doctor_started = Arc::new(Notify::new());
+        let doctor_release = Arc::new(Notify::new());
+        let doctor_runner: Arc<dyn DoctorRunner> = Arc::new(GatedDoctorRunner {
+            started: Arc::clone(&doctor_started),
+            release: Arc::clone(&doctor_release),
+        });
+        let plugin_started = Arc::new(Notify::new());
+        let plugin_release = Arc::new(Notify::new());
+        let (client, manifest) = connect_gated_plugin(
+            "markdown",
+            "plugin-finished",
+            Arc::clone(&plugin_started),
+            Arc::clone(&plugin_release),
+        )
+        .await;
+        let mut agent = AgentTestBuilder::new(workdir).build();
+        agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+            Arc::clone(&client),
+        ]))));
+        worker.session = AcpSession::new(agent).with_doctor_runner(doctor_runner);
+        worker.command_catalog =
+            HeadlessCommandCatalog::build(true, None, &[("slow".to_owned(), manifest.commands)]);
+        (
+            client,
+            doctor_started,
+            doctor_release,
+            plugin_started,
+            plugin_release,
+        )
+    }
+
+    #[tokio::test]
+    async fn idle_plugin_command_services_permission_callbacks_without_deadlock() {
+        let dir = TempDir::new().expect("tempdir");
+        let (mut worker, cmd_tx, mut out_rx, permissions, perm_handler) =
+            make_worker(dir.path(), "s-perm-cmd", Vec::new(), None, false);
+
+        let (client, manifest) = connect_permission_plugin(Arc::clone(&perm_handler)).await;
+
+        let mut agent = AgentTestBuilder::new(dir.path()).build();
+        agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+            Arc::clone(&client),
+        ]))));
+        worker.session = AcpSession::new(agent);
+        worker.command_catalog =
+            HeadlessCommandCatalog::build(false, None, &[("perm".to_owned(), manifest.commands)]);
+
+        let worker_task = tokio::spawn(worker.run());
+        cmd_tx
+            .send(SessionCommand::Prompt(QueuedPrompt {
+                id: Some(json!(1)),
+                user_message: Message::user("/perm:run"),
+            }))
+            .expect("send plugin command");
+
+        let perm_line = tokio::time::timeout(std::time::Duration::from_secs(2), out_rx.recv())
+            .await
+            .expect("must emit permission request without deadlocking")
+            .expect("permission request frame");
+        let perm_msg: Value = serde_json::from_str(&perm_line).expect("valid json");
+        assert_eq!(perm_msg["method"], json!("session/request_permission"));
+        let req_id = perm_msg["id"].as_str().expect("perm request id");
+        permissions
+            .take(req_id)
+            .expect("pending permission registered")
+            .respond(PermissionDecision::Allow);
+
+        let mut saw_chunk = false;
+        let mut saw_done = false;
+        for _ in 0..2 {
+            let line = tokio::time::timeout(std::time::Duration::from_secs(2), out_rx.recv())
+                .await
+                .expect("command reply should arrive")
+                .expect("reply frame");
+            let msg: Value = serde_json::from_str(&line).expect("valid json");
+            if msg["params"]["update"]["sessionUpdate"] == json!("agent_message_chunk") {
+                assert_eq!(
+                    msg["params"]["update"]["content"]["text"],
+                    json!("decision=allow")
+                );
+                saw_chunk = true;
+            } else if msg["id"] == json!(1) {
+                assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
+                saw_done = true;
+            }
+        }
+        assert!(saw_chunk && saw_done);
+
+        _ = cmd_tx.send(SessionCommand::Shutdown);
+        worker_task.await.expect("join worker");
+        _ = client.shutdown().await;
+    }
+
+    async fn recv_json(rx: &mut mpsc::Receiver<String>, context: &str) -> Value {
+        let line = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .expect(context)
+            .expect("outbound frame");
+        serde_json::from_str(&line).expect("valid json")
+    }
+
+    #[tokio::test]
+    async fn in_flight_doctor_and_plugin_commands_do_not_block_active_prompt_stream() {
+        let dir = TempDir::new().expect("tempdir");
+        let (mut worker, cmd_tx, mut out_rx, _, _) =
+            make_worker(dir.path(), "s-inflight", Vec::new(), None, false);
+
+        let (client, doctor_started, doctor_release, plugin_started, plugin_release) =
+            setup_gated_doctor_and_plugin(dir.path(), &mut worker).await;
+
+        let (stream_tx, agent_stream) = unbounded_agent_stream();
+        let (steering_tx, mut steering_rx) = steering_channel();
+
+        let cancel = CancellationToken::new();
+        let cancel_for_drive = cancel.clone();
+        let drive_task = tokio::spawn(async move {
+            worker
+                .drive_prompt_stream(
+                    Some(&json!(1)),
+                    &ToolRegistry::new(),
+                    agent_stream,
+                    cancel_for_drive,
+                    steering_tx,
+                )
+                .await
+        });
+
+        cmd_tx
+            .send(SessionCommand::Prompt(QueuedPrompt {
+                id: Some(json!(10)),
+                user_message: Message::user("/doctor"),
+            }))
+            .expect("send /doctor");
+        cmd_tx
+            .send(SessionCommand::Prompt(QueuedPrompt {
+                id: Some(json!(11)),
+                user_message: Message::user("/slow:wait"),
+            }))
+            .expect("send /slow:wait");
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            doctor_started.notified().await;
+            plugin_started.notified().await;
+        })
+        .await
+        .expect("both in-flight commands should start concurrently");
+
+        stream_tx
+            .send(AgentEvent::TextDelta("still streaming".to_owned()))
+            .expect("send text delta");
+        cmd_tx
+            .send(SessionCommand::Steer {
+                id: Some(json!(12)),
+                message: SteeringMessage::new("redirect", Vec::new()),
+                mode: SteeringMode::Queue,
+            })
+            .expect("send steering");
+
+        let mut saw_stream_delta = false;
+        let mut saw_steer_ok = false;
+        for _ in 0..2 {
+            let msg = recv_json(
+                &mut out_rx,
+                "active prompt stream and steering must not stall",
+            )
+            .await;
+            if msg["params"]["update"]["content"]["text"] == json!("still streaming") {
+                saw_stream_delta = true;
+            } else if msg["id"] == json!(12) {
+                assert_eq!(msg["result"], json!({}));
+                saw_steer_ok = true;
+            }
+        }
+        assert!(saw_stream_delta && saw_steer_ok);
+        assert!(steering_rx.try_recv().is_some());
+
+        tokio::spawn(async move {
+            cancel.cancelled().await;
+            drop(stream_tx);
+        });
+        cmd_tx
+            .send(SessionCommand::CancelSession {
+                id: Some(json!(13)),
+            })
+            .expect("send cancel");
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), drive_task)
+            .await
+            .expect("cancel must not wait for in-flight /doctor or plugin commands")
+            .expect("join drive_task");
+        assert!(matches!(
+            outcome,
+            PromptOutcome::Done(CompletedPromptTurn {
+                stop_reason: "cancelled",
+                ..
+            })
+        ));
+
+        doctor_release.notify_one();
+        plugin_release.notify_one();
+
+        let mut seen_ids = std::collections::HashSet::new();
+        while seen_ids.len() < 3 {
+            let msg = recv_json(&mut out_rx, "released command replies should arrive").await;
+            if let Some(id) = msg.get("id").and_then(Value::as_u64) {
+                seen_ids.insert(id);
+            }
+        }
+        assert!(seen_ids.contains(&10), "missing /doctor reply");
+        assert!(seen_ids.contains(&11), "missing /slow:wait reply");
+        assert!(seen_ids.contains(&13), "missing cancel reply");
+
+        _ = client.shutdown().await;
+    }
+
+    async fn connect_gated_plugin(
+        mode: &'static str,
+        content: &'static str,
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+    ) -> (Arc<PluginClient>, PluginManifest) {
+        let mut manifest = PluginManifest::new("slow", "0.1.0");
+        manifest.commands.push(PluginCommand {
+            name: "wait".to_owned(),
+            description: "Wait until released".to_owned(),
+            default_keybinding: None,
+            arguments: Vec::new(),
+        });
+        let manifest_init = manifest.clone();
+        let client = Arc::new(
+            ScriptedPlugin::from_peer(
+                Value::Null,
+                None,
+                Arc::new(NoopHostCallback),
+                move |mut peer| async move {
+                    while let Some(msg) = peer.read_message().await {
+                        let Some(method) = msg.get("method").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                        match method {
+                            "initialize" => {
+                                peer.respond_ok(
+                                    &id,
+                                    serde_json::to_value(&manifest_init)
+                                        .expect("serialize manifest"),
+                                )
+                                .await;
+                            }
+                            "command/invoke" => {
+                                started.notify_one();
+                                release.notified().await;
+                                peer.respond_ok(
+                                    &id,
+                                    json!({
+                                        "mode": mode,
+                                        "content": content,
+                                    }),
+                                )
+                                .await;
+                            }
+                            "shutdown" => {
+                                peer.respond_ok(&id, json!({})).await;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                },
+            )
+            .await
+            .expect("connect gated plugin"),
+        );
+        (client, manifest)
+    }
+
+    #[tokio::test]
+    async fn cancel_request_cancels_targeted_in_flight_doctor_and_plugin_tasks() {
+        let dir = TempDir::new().expect("tempdir");
+        let (mut worker, cmd_tx, mut out_rx, _, _) =
+            make_worker(dir.path(), "s-cancel-req", Vec::new(), None, false);
+
+        let (client, doctor_started, _doctor_release, plugin_started, plugin_release) =
+            setup_gated_doctor_and_plugin(dir.path(), &mut worker).await;
+
+        let (stream_tx, agent_stream) = unbounded_agent_stream();
+        let (steering_tx, _steering_rx) = steering_channel();
+
+        let drive_task = tokio::spawn(async move {
+            worker
+                .drive_prompt_stream(
+                    Some(&json!(1)),
+                    &ToolRegistry::new(),
+                    agent_stream,
+                    CancellationToken::new(),
+                    steering_tx,
+                )
+                .await
+        });
+
+        cmd_tx
+            .send(SessionCommand::Prompt(QueuedPrompt {
+                id: Some(json!(10)),
+                user_message: Message::user("/doctor"),
+            }))
+            .expect("send /doctor");
+        cmd_tx
+            .send(SessionCommand::Prompt(QueuedPrompt {
+                id: Some(json!(11)),
+                user_message: Message::user("/slow:wait"),
+            }))
+            .expect("send /slow:wait");
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            doctor_started.notified().await;
+            plugin_started.notified().await;
+        })
+        .await
+        .expect("both in-flight commands should start");
+
+        cmd_tx
+            .send(SessionCommand::CancelRequest {
+                target_id: json!(10),
+            })
+            .expect("cancel /doctor");
+        let doctor_resp = recv_json(
+            &mut out_rx,
+            "cancelled /doctor must resolve without releasing runner",
+        )
+        .await;
+        assert_eq!(doctor_resp["id"], json!(10));
+        assert_eq!(doctor_resp["result"]["stopReason"], json!("cancelled"));
+
+        plugin_release.notify_one();
+        let mut saw_plugin_done = false;
+        while !saw_plugin_done {
+            let msg = recv_json(&mut out_rx, "non-cancelled plugin command must finish").await;
+            if msg["id"] == json!(11) {
+                assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
+                saw_plugin_done = true;
+            }
+        }
+
+        _ = stream_tx.send(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        });
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), drive_task)
+            .await
+            .expect("active prompt stream must finish cleanly")
+            .expect("join drive_task");
+        assert!(matches!(
+            outcome,
+            PromptOutcome::Done(CompletedPromptTurn {
+                stop_reason: "end_turn",
+                ..
+            })
+        ));
+
+        _ = client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn close_and_shutdown_cancel_in_flight_spawned_commands() {
+        for is_close in [true, false] {
+            let dir = TempDir::new().expect("tempdir");
+            let (mut worker, cmd_tx, mut out_rx, _, _) =
+                make_worker(dir.path(), "s-close-spawned", Vec::new(), None, false);
+
+            let (client, doctor_started, _doctor_release, plugin_started, plugin_release) =
+                setup_gated_doctor_and_plugin(dir.path(), &mut worker).await;
+
+            assert_eq!(
+                worker.spawn_doctor_command_in_flight(Some(json!(10))).await,
+                WriteStatus::Written
+            );
+            assert_eq!(
+                worker
+                    .spawn_plugin_command_in_flight(
+                        QueuedPrompt {
+                            id: Some(json!(11)),
+                            user_message: Message::user("/slow:wait"),
+                        },
+                        "slow".to_owned(),
+                        "wait".to_owned(),
+                        String::new(),
+                    )
+                    .await,
+                WriteStatus::Written
+            );
+
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                doctor_started.notified().await;
+                plugin_started.notified().await;
+            })
+            .await
+            .expect("both spawned tasks should start");
+
+            let worker_task = tokio::spawn(worker.run());
+            if is_close {
+                cmd_tx
+                    .send(SessionCommand::Close {
+                        id: Some(json!(20)),
+                    })
+                    .expect("send close");
+            } else {
+                cmd_tx
+                    .send(SessionCommand::Shutdown)
+                    .expect("send shutdown");
+            }
+
+            tokio::time::timeout(std::time::Duration::from_secs(2), worker_task)
+                .await
+                .expect("worker must exit without waiting for gated tasks")
+                .expect("join worker");
+
+            let expected_count = if is_close { 3 } else { 2 };
+            let mut results = std::collections::HashMap::new();
+            while results.len() < expected_count {
+                let msg = recv_json(&mut out_rx, "cancelled replies should arrive").await;
+                if let Some(id) = msg.get("id").and_then(Value::as_u64) {
+                    results.insert(id, msg["result"].clone());
+                }
+            }
+            assert_eq!(
+                results.get(&10),
+                Some(&json!({ "stopReason": "cancelled" }))
+            );
+            assert_eq!(
+                results.get(&11),
+                Some(&json!({ "stopReason": "cancelled" }))
+            );
+            if is_close {
+                assert_eq!(results.get(&20), Some(&json!({})));
+            }
+
+            plugin_release.notify_one();
+            _ = client.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn in_flight_prompt_mode_plugin_sends_cancelled_when_worker_channel_closes() {
+        let dir = TempDir::new().expect("tempdir");
+        let (mut worker, cmd_tx, mut out_rx, _, _) =
+            make_worker(dir.path(), "s-prompt-fallback", Vec::new(), None, false);
+
+        let plugin_started = Arc::new(Notify::new());
+        let plugin_release = Arc::new(Notify::new());
+        let (client, manifest) = connect_gated_plugin(
+            "prompt",
+            "expanded prompt",
+            Arc::clone(&plugin_started),
+            Arc::clone(&plugin_release),
+        )
+        .await;
+
+        let mut agent = AgentTestBuilder::new(dir.path()).build();
+        agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+            Arc::clone(&client),
+        ]))));
+        worker.session = AcpSession::new(agent);
+        worker.command_catalog =
+            HeadlessCommandCatalog::build(false, None, &[("slow".to_owned(), manifest.commands)]);
+
+        assert_eq!(
+            worker
+                .spawn_plugin_command_in_flight(
+                    QueuedPrompt {
+                        id: Some(json!(30)),
+                        user_message: Message::user("/slow:wait"),
+                    },
+                    "slow".to_owned(),
+                    "wait".to_owned(),
+                    String::new(),
+                )
+                .await,
+            WriteStatus::Written
+        );
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), plugin_started.notified())
+            .await
+            .expect("plugin command should start");
+
+        drop(cmd_tx);
+        plugin_release.notify_one();
+
+        let msg = recv_json(
+            &mut out_rx,
+            "prompt-mode fallback must emit cancelled response",
+        )
+        .await;
+        assert_eq!(msg["id"], json!(30));
+        assert_eq!(msg["result"]["stopReason"], json!("cancelled"));
+
+        _ = client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn session_cancel_cancels_spawned_commands_and_prevents_prompt_enqueue() {
+        let dir = TempDir::new().expect("tempdir");
+        let (mut worker, cmd_tx, mut out_rx, _, _) =
+            make_worker(dir.path(), "s-cancel-all", Vec::new(), None, false);
+
+        let plugin_started = Arc::new(Notify::new());
+        let plugin_release = Arc::new(Notify::new());
+        let (client, manifest) = connect_gated_plugin(
+            "prompt",
+            "must-not-enqueue",
+            Arc::clone(&plugin_started),
+            Arc::clone(&plugin_release),
+        )
+        .await;
+
+        let doctor_started = Arc::new(Notify::new());
+        let doctor_release = Arc::new(Notify::new());
+        let doctor_runner: Arc<dyn DoctorRunner> = Arc::new(GatedDoctorRunner {
+            started: Arc::clone(&doctor_started),
+            release: Arc::clone(&doctor_release),
+        });
+
+        let mut agent = AgentTestBuilder::new(dir.path()).build();
+        agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+            Arc::clone(&client),
+        ]))));
+        worker.session = AcpSession::new(agent).with_doctor_runner(doctor_runner);
+        worker.command_catalog =
+            HeadlessCommandCatalog::build(true, None, &[("slow".to_owned(), manifest.commands)]);
+
+        assert_eq!(
+            worker.spawn_doctor_command_in_flight(Some(json!(10))).await,
+            WriteStatus::Written
+        );
+        assert_eq!(
+            worker
+                .spawn_plugin_command_in_flight(
+                    QueuedPrompt {
+                        id: Some(json!(11)),
+                        user_message: Message::user("/slow:wait"),
+                    },
+                    "slow".to_owned(),
+                    "wait".to_owned(),
+                    String::new(),
+                )
+                .await,
+            WriteStatus::Written
+        );
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            doctor_started.notified().await;
+            plugin_started.notified().await;
+        })
+        .await
+        .expect("both spawned tasks should start");
+
+        let worker_task = tokio::spawn(worker.run());
+        cmd_tx
+            .send(SessionCommand::CancelSession {
+                id: Some(json!(12)),
+            })
+            .expect("send session cancel");
+
+        let mut results = std::collections::HashMap::new();
+        while results.len() < 3 {
+            let msg = recv_json(&mut out_rx, "cancel replies should arrive").await;
+            if let Some(id) = msg.get("id").and_then(Value::as_u64) {
+                results.insert(id, msg["result"].clone());
+            }
+        }
+        assert_eq!(
+            results.get(&10),
+            Some(&json!({ "stopReason": "cancelled" }))
+        );
+        assert_eq!(
+            results.get(&11),
+            Some(&json!({ "stopReason": "cancelled" }))
+        );
+        assert_eq!(results.get(&12), Some(&json!({})));
+
+        let raced_cancel = CancellationToken::new();
+        raced_cancel.cancel();
+        cmd_tx
+            .send(SessionCommand::EnqueuePrompt {
+                queued: QueuedPrompt {
+                    id: Some(json!(13)),
+                    user_message: Message::user("must-not-run"),
+                },
+                cancel: raced_cancel,
+            })
+            .expect("send raced EnqueuePrompt");
+        let raced_resp = recv_json(&mut out_rx, "raced EnqueuePrompt must reply cancelled").await;
+        assert_eq!(raced_resp["id"], json!(13));
+        assert_eq!(raced_resp["result"]["stopReason"], json!("cancelled"));
+
+        _ = cmd_tx.send(SessionCommand::Shutdown);
+        worker_task.await.expect("join worker");
+        plugin_release.notify_one();
+        _ = client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn prompt_completion_preserves_pending_permission_for_spawned_plugin_command() {
+        let dir = TempDir::new().expect("tempdir");
+        let (mut worker, cmd_tx, mut out_rx, permissions, perm_handler) =
+            make_worker(dir.path(), "s-perm-survive", Vec::new(), None, false);
+
+        let (client, manifest) = connect_permission_plugin(Arc::clone(&perm_handler)).await;
+        let mut agent = AgentTestBuilder::new(dir.path()).build();
+        agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+            Arc::clone(&client),
+        ]))));
+        worker.session = AcpSession::new(agent);
+        worker.command_catalog =
+            HeadlessCommandCatalog::build(false, None, &[("perm".to_owned(), manifest.commands)]);
+
+        let (stream_tx, agent_stream) = unbounded_agent_stream();
+        let (steering_tx, _steering_rx) = steering_channel();
+
+        let drive_task = tokio::spawn(async move {
+            let outcome = worker
+                .drive_prompt_stream(
+                    Some(&json!(1)),
+                    &ToolRegistry::new(),
+                    agent_stream,
+                    CancellationToken::new(),
+                    steering_tx,
+                )
+                .await;
+            (worker, outcome)
+        });
+
+        cmd_tx
+            .send(SessionCommand::Prompt(QueuedPrompt {
+                id: Some(json!(10)),
+                user_message: Message::user("/perm:run"),
+            }))
+            .expect("send in-flight plugin command");
+
+        let perm_msg = recv_json(&mut out_rx, "plugin permission request should arrive").await;
+        assert_eq!(perm_msg["method"], json!("session/request_permission"));
+        let req_id = perm_msg["id"].as_str().expect("perm req id").to_owned();
+
+        stream_tx
+            .send(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                messages: Vec::new(),
+            })
+            .expect("finish active prompt stream");
+        let (worker, outcome) = tokio::time::timeout(std::time::Duration::from_secs(2), drive_task)
+            .await
+            .expect("drive_task should finish")
+            .expect("join drive_task");
+        assert!(matches!(
+            outcome,
+            PromptOutcome::Done(CompletedPromptTurn {
+                stop_reason: "end_turn",
+                ..
+            })
+        ));
+
+        permissions
+            .take(&req_id)
+            .expect("plugin permission must survive active prompt completion")
+            .respond(PermissionDecision::Allow);
+
+        let mut saw_allow = false;
+        let mut saw_done = false;
+        for _ in 0..2 {
+            let msg = recv_json(&mut out_rx, "plugin reply should arrive after approval").await;
+            if msg["params"]["update"]["sessionUpdate"] == json!("agent_message_chunk") {
+                assert_eq!(
+                    msg["params"]["update"]["content"]["text"],
+                    json!("decision=allow")
+                );
+                saw_allow = true;
+            } else if msg["id"] == json!(10) {
+                assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
+                saw_done = true;
+            }
+        }
+        assert!(saw_allow && saw_done);
+
+        drop(worker);
+        _ = client.shutdown().await;
     }
 }

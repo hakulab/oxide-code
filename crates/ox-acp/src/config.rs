@@ -163,7 +163,7 @@ pub(crate) fn apply_config_option(
         CONFIG_ID_THOUGHT_LEVEL => apply_thought_level_option(session, value),
 
         other => Err(RpcError::invalid_params(format!(
-            "unknown config option `{other}`"
+            "unknown config option `{other}`: expected one of {CONFIG_ID_MODE}, {CONFIG_ID_MODEL}, {CONFIG_ID_THOUGHT_LEVEL}"
         ))),
     }
 }
@@ -323,9 +323,18 @@ fn apply_model_option(
 
     let is_configured = resolver.models().contains_key(target);
     if !is_configured {
-        return Err(RpcError::invalid_params(format!(
-            "unknown model `{target}`"
-        )));
+        let message = if resolver.models().is_empty() {
+            format!("unknown model `{target}`")
+        } else {
+            let available = resolver
+                .models()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("unknown model `{target}`: expected one of {available}")
+        };
+        return Err(RpcError::invalid_params(message));
     }
 
     let switched = resolver
@@ -603,6 +612,13 @@ mod tests {
         let unknown_model = apply_config_option(&mut session, CONFIG_ID_MODEL, "missing")
             .expect_err("unknown model must fail with INVALID_PARAMS");
         assert_eq!(unknown_model.code, INVALID_PARAMS);
+        assert!(
+            unknown_model.message.contains("unknown model `missing`")
+                && unknown_model.message.contains("plain")
+                && unknown_model.message.contains("primary"),
+            "unexpected unknown model error: {}",
+            unknown_model.message
+        );
 
         let switched = apply_config_option(&mut session, CONFIG_ID_MODEL, "plain")
             .expect("switching to configured plain model should succeed");
@@ -624,6 +640,16 @@ mod tests {
         let unknown_cfg = apply_config_option(&mut session, "unknown_id", "value")
             .expect_err("unknown configId must fail");
         assert_eq!(unknown_cfg.code, INVALID_PARAMS);
+        assert!(
+            unknown_cfg
+                .message
+                .contains("unknown config option `unknown_id`")
+                && unknown_cfg.message.contains(CONFIG_ID_MODE)
+                && unknown_cfg.message.contains(CONFIG_ID_MODEL)
+                && unknown_cfg.message.contains(CONFIG_ID_THOUGHT_LEVEL),
+            "unexpected unknown config option error: {}",
+            unknown_cfg.message
+        );
     }
 
     #[test]

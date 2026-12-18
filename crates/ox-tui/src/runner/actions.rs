@@ -1,7 +1,7 @@
 //! [`AppAction`] execution and background task helpers for the TUI runner.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -16,7 +16,9 @@ use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::permissions::SessionMode;
-use ox_core::plugin::{PluginCommandOutputMode, PluginError, RPC_METHOD_NOT_FOUND};
+use ox_core::plugin::{
+    PluginCommandOutputMode, PluginError, PromptSectionsParams, RPC_METHOD_NOT_FOUND,
+};
 use ox_core::session::{ForkPoint, RewindTarget, SessionError, generate_session_id};
 use ox_core::subagent::{ConfigModelResolver, ModelResolver as _};
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
@@ -1870,11 +1872,36 @@ pub(super) fn spawn_service_restart<B, H>(
         return;
     }
 
+    let prompt_params = PromptSectionsParams {
+        cwd: app.cwd().map(PathBuf::from),
+        trusted: app.workspace_trusted(),
+    };
     app.begin_service_restart(plugin.clone(), service.clone());
     let tx = tx.clone();
     tokio::spawn(async move {
         let outcome = match client.restart_service(&service).await {
-            Ok(_) => ServiceRestartOutcome::Completed(Ok(())),
+            Ok(_) => {
+                let refreshed_sections = if client
+                    .negotiated_protocol()
+                    .capabilities
+                    .dynamic_prompt_sections
+                {
+                    match client.prompt_sections(&prompt_params).await {
+                        Ok(sections) => Some(sections),
+                        Err(err) => {
+                            tracing::warn!(
+                                plugin = %plugin,
+                                error = %err,
+                                "failed to refresh dynamic plugin prompt sections after service restart"
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                ServiceRestartOutcome::Completed(Ok(refreshed_sections))
+            }
             Err(PluginError::Rpc {
                 code: RPC_METHOD_NOT_FOUND,
                 ..
@@ -1904,8 +1931,8 @@ pub(super) fn apply_service_restart_outcome<B, H>(
             spawn_single_plugin_reload(app, host, tx, outcome.plugin);
         }
 
-        ServiceRestartOutcome::Completed(Ok(())) => {
-            host.apply_service_restart(&outcome.plugin);
+        ServiceRestartOutcome::Completed(Ok(refreshed_sections)) => {
+            host.apply_service_restart(&outcome.plugin, refreshed_sections);
             app.refresh_plugin_after_service_restart(&outcome.plugin, &outcome.service);
             host.sync_context_metadata(app);
         }

@@ -122,7 +122,8 @@ type BoxedComplete<'a> =
 type BoxedApplyPlugins<'a> = Box<dyn FnMut(PreparedPlugins) -> PluginReloadOutcome + 'a>;
 type BoxedApplySinglePlugin<'a> =
     Box<dyn FnMut(&str, PreparedPlugins) -> SinglePluginReloadOutcome + 'a>;
-type BoxedApplyServiceRestart<'a> = Box<dyn FnMut(&str) + 'a>;
+type BoxedApplyServiceRestart<'a> =
+    Box<dyn FnMut(&str, Option<Vec<ox_core::prompt::PromptSection>>) + 'a>;
 type BoxedTerminalHook<'a, B> = Box<dyn FnMut(&mut Terminal<B>) -> anyhow::Result<()> + 'a>;
 type BoxedPromptWait<'a> = Box<dyn FnMut(HookInput) + 'a>;
 type BoxedSetSessionMode<'a> = Box<dyn FnMut(ox_core::permissions::SessionMode) + 'a>;
@@ -176,7 +177,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
             doctor_runner: None,
             on_apply_prepared_plugins: Box::new(|_| PluginReloadOutcome::default()),
             on_apply_single_plugin: Box::new(|_, _| SinglePluginReloadOutcome::default()),
-            on_apply_service_restart: Box::new(|_| {}),
+            on_apply_service_restart: Box::new(|_, _| {}),
             on_suspend: Box::new(|_| Ok(())),
             on_resume: Box::new(|_| Ok(())),
             on_prompt_wait: Box::new(|_| {}),
@@ -311,8 +312,12 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         (self.on_apply_single_plugin)(name, prepared)
     }
 
-    fn apply_service_restart(&mut self, plugin_name: &str) {
-        (self.on_apply_service_restart)(plugin_name);
+    fn apply_service_restart(
+        &mut self,
+        plugin_name: &str,
+        refreshed_prompt_sections: Option<Vec<ox_core::prompt::PromptSection>>,
+    ) {
+        (self.on_apply_service_restart)(plugin_name, refreshed_prompt_sections);
     }
 
     fn on_suspend(&mut self, terminal: &mut Terminal<B>) -> anyhow::Result<()> {

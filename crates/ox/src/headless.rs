@@ -130,6 +130,7 @@ async fn run_agent_with_io(
             agent_cfg,
             skills,
             channels: PluginChannels::default(),
+            model_resolver: None,
             permission_handler: None,
             mailbox: Some(Arc::clone(&mailbox)),
             session_store: session.map(|(store, _)| Arc::clone(store)),

@@ -860,7 +860,7 @@ async fn service_restart_rpc_updates_inspector_in_place_and_falls_back_when_unsu
         on_apply_single_plugin: Box::new(move |name, prepared| {
             reloader_for_apply.apply_one(&mut agent, name, prepared)
         }),
-        on_apply_service_restart: Box::new(move |plugin| {
+        on_apply_service_restart: Box::new(move |plugin, _| {
             assert_eq!(plugin, "bridge");
             service_restart_applied_hook.fetch_add(1, Ordering::SeqCst);
         }),
@@ -1116,4 +1116,84 @@ async fn single_plugin_reload_downgrades_auto_mode_when_classifier_is_removed() 
         *recorded.lock().expect("lock recorded"),
         vec![SessionMode::Manual]
     );
+}
+
+#[tokio::test]
+async fn service_restart_refreshes_dynamic_prompt_sections() {
+    let mut manifest = service_manifest(
+        "bridge",
+        true,
+        PluginServiceStatus {
+            name: "gh".into(),
+            state: PluginServiceState::Failed,
+            summary: None,
+            error: Some("down".into()),
+        },
+    );
+    manifest.capabilities.dynamic_prompt_sections = true;
+    let ready_service = PluginServiceStatus {
+        name: "gh".into(),
+        state: PluginServiceState::Ready,
+        summary: Some("ok".into()),
+        error: None,
+    };
+    let mut restarted_manifest = service_manifest("bridge", true, ready_service.clone());
+    restarted_manifest.capabilities.dynamic_prompt_sections = true;
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request(METHOD_SERVICE_RESTART, move |_| {
+                ScriptedReply::Result(
+                    serde_json::to_value(ServiceRestartResult {
+                        service: ready_service.clone(),
+                        manifest: Some(restarted_manifest.clone()),
+                    })
+                    .expect("serialize ServiceRestartResult"),
+                )
+            })
+            .on_request("prompt/sections", |_| {
+                ScriptedReply::Result(serde_json::json!({
+                    "sections": [{
+                        "name": "mcp-gh",
+                        "content": "Refreshed MCP prompt after restart",
+                    }]
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect bridge"),
+    );
+
+    let captured = Arc::new(Mutex::new(None));
+    let captured_cb = Arc::clone(&captured);
+    let mut app = App::new(TEST_MODEL)
+        .with_cwd("/tmp")
+        .with_workspace_trust(true)
+        .with_plugins(vec![Arc::clone(&client)]);
+    let mut host = TestHost::<TestBackend> {
+        on_apply_service_restart: Box::new(move |plugin, sections| {
+            assert_eq!(plugin, "bridge");
+            *captured_cb.lock().expect("lock captured") = sections;
+        }),
+        ..TestHost::default()
+    };
+    let (bg_tx, mut bg_rx) = mpsc::unbounded_channel();
+
+    spawn_service_restart(&mut app, &host, &bg_tx, "bridge".into(), "gh".into());
+    let BackgroundEvent::ServiceRestart(svc_outcome) =
+        tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, bg_rx.recv())
+            .await
+            .expect("service restart completes")
+            .expect("svc outcome")
+    else {
+        panic!("expected BackgroundEvent::ServiceRestart");
+    };
+    apply_service_restart_outcome(svc_outcome, &mut app, &mut host, &bg_tx);
+
+    let sections = captured
+        .lock()
+        .expect("lock captured")
+        .clone()
+        .expect("refreshed dynamic prompt sections must be forwarded");
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0].content, "Refreshed MCP prompt after restart");
 }
