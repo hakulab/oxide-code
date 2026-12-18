@@ -93,11 +93,17 @@ provider = "openai"
 model = "gpt-6.3-astra"
 ```
 
-For quick local testing without creating a key file, omit `api_key_file` and pass `--api-key <key>` on the command line, or set `auth_command` in the provider table. `ox` does not implicitly read provider API key environment variables (see [Credential Resolution Precedence]).
+For quick local testing without creating a key file, omit `api_key_file` and pass `--api-key <key>`, export the provider's fallback environment variable, or set `auth_command` (see [Credential Resolution Precedence]).
 
 See the [Configuration Reference] for all supported wires, credential sources, and provider options.
 
 ## First Run
+
+Run `ox doctor` to verify your configuration, credentials, plugins, and storage paths offline before starting a session:
+
+```bash
+ox doctor
+```
 
 `ox` loads your `config.toml` automatically when present, or you can pass an explicit file with `-c` / `--config` or `OX_CONFIG`:
 

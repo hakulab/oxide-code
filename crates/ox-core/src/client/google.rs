@@ -17,7 +17,7 @@ use crate::client::{
     Usage, Wire, build_http_client, extract_base64_attachment, post_sse,
     sse_event_stream_from_bytes,
 };
-use crate::config::ProviderConfig;
+use crate::config::{ProviderConfig, ProviderWire};
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 
 /// Default base URL for the Google Gemini API.
@@ -91,8 +91,8 @@ impl Wire for GoogleWire {
             &self.config,
             &self.credentials,
             WireAuthSpec {
-                existing_auth_headers: &["authorization", "x-goog-api-key"],
-                env_var: "GEMINI_API_KEY",
+                existing_auth_headers: ProviderWire::Google.auth_header_names(),
+                env_var: ProviderWire::Google.fallback_env_var(),
                 token_header,
                 bearer,
                 default_headers: &[],

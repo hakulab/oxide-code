@@ -299,7 +299,7 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
     let model = lookup
         .model_arg
         .or_else(|| active_profile.as_ref().and_then(|p| p.model.as_deref()))
-        .context("pass --model <id>, --config <path>, or configure ~/.config/ox/config.toml with default_model")?
+        .context("pass --model <id> (defaults to the google wire without config), --config <path>, or configure ~/.config/ox/config.toml with default_model")?
         .to_owned();
     let catalog_entry = catalog.get(&model);
     let requested_effort = lookup
@@ -551,7 +551,10 @@ fn apply_provider_overrides(
     if let Some(url) = base_url {
         provider_cfg.base_url = Some(url);
     }
-    let has_config_credentials = provider_cfg.api_key.is_some()
+    let has_config_credentials = provider_cfg
+        .api_key
+        .as_deref()
+        .is_some_and(|key| !key.trim().is_empty())
         || provider_cfg.api_key_file.is_some()
         || provider_cfg.auth_command.is_some();
     if !has_config_credentials && let Some(key) = api_key {
@@ -816,7 +819,9 @@ mod tests {
         let err = resolve_provider(ProviderLookup::default())
             .await
             .expect_err("missing model without config must fail");
-        assert!(err.to_string().contains("pass --model"));
+        let msg = err.to_string();
+        assert!(msg.contains("pass --model"), "{msg}");
+        assert!(msg.contains("google wire"), "{msg}");
     }
 
     #[tokio::test]
@@ -1672,6 +1677,11 @@ mod tests {
             Some("https://override.invalid")
         );
         assert_eq!(with_auth_cmd.auth_command, Some(vec!["get-token".into()]));
+
+        let mut with_blank_key = empty_provider_config(ProviderWire::OpenAi);
+        with_blank_key.api_key = Some("   ".into());
+        apply_provider_overrides(&mut with_blank_key, None, Some("cli-key".into()));
+        assert_eq!(with_blank_key.api_key.as_deref(), Some("cli-key"));
     }
 
     #[tokio::test]

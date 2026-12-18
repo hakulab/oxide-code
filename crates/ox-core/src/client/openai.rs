@@ -14,7 +14,7 @@ use crate::client::{
     Usage, Wire, build_http_client, extract_base64_attachment, post_sse,
     sse_event_stream_from_bytes,
 };
-use crate::config::ProviderConfig;
+use crate::config::{ProviderConfig, ProviderWire};
 use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
 
 /// Default base URL for the OpenAI API.
@@ -60,8 +60,8 @@ impl Wire for OpenAiWire {
             &self.config,
             &self.credentials,
             WireAuthSpec {
-                existing_auth_headers: &["authorization"],
-                env_var: "OPENAI_API_KEY",
+                existing_auth_headers: ProviderWire::OpenAi.auth_header_names(),
+                env_var: ProviderWire::OpenAi.fallback_env_var(),
                 token_header: AUTHORIZATION.as_str(),
                 bearer: true,
                 default_headers: &[],
