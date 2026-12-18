@@ -3,7 +3,7 @@ source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
 expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", expanded),\n(\"epoch_selected\", epoch_selected),])"
 ---
 === collapsed ===
-⌕  Search sessions by title, id, model, or path...  [Current Folder] (1/2)
+⌕  Search sessions by title, id, model, or path...  [Current Folder] [Active] (1/2)
 ──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
 >  ▶ Auth Refactor [current]                      │ Auth Refactor  (s-root)
    just now · test-model · 4 msgs · 1 branch · 1… │
@@ -19,7 +19,7 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
 ↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+F fork · Ctrl+R rename · Ctrl+D delete · Esc close
 
 === expanded ===
-⌕  Search sessions by title, id, model, or path...  [Current Folder] (2/2)
+⌕  Search sessions by title, id, model, or path...  [Current Folder] [Active] (2/2)
 ──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
 >  ▼ Auth Refactor [current]                      │ Auth Refactor  (s-root)
    just now · test-model · 4 msgs · 1 branch · 1… │
@@ -35,7 +35,7 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
 ↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+F fork · Ctrl+R rename · Ctrl+D delete · Esc close
 
 === epoch_selected ===
-⌕  Search sessions by title, id, model, or path...  [Current Folder] (2/2)
+⌕  Search sessions by title, id, model, or path...  [Current Folder] [Active] (2/2)
 ──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
    ▼ Auth Refactor [current]                      │ Epoch 1 (2 msgs)  (s-root)
    just now · test-model · 4 msgs · 1 branch · 1… │ Summary: Compacted early auth
@@ -48,4 +48,4 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
                                                   │
                                                   │
 ──────────────────────────────────────────────────┴───────────────────────────────────────────────────────────
-↑/↓ select · ←/→ fold · Tab scope · Enter/Ctrl+F fork · Esc close
+↑/↓ select · ←/→ fold · Tab scope · Shift+Tab archived · Enter/Ctrl+F fork · Esc close

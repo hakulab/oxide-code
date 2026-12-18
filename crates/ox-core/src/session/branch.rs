@@ -229,6 +229,7 @@ impl SessionStore {
             forked_from_seq: effective_seq,
             created_at: now,
             updated_at: now,
+            archived_at: None,
         })
     }
 }

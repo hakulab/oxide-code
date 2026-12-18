@@ -3,7 +3,7 @@ source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
 expression: "render_snapshot_matrix([(\"wide\", wide),\n(\"empty_preview_wide\", empty_preview_wide),\n(\"empty_preview_narrow\", empty_preview_narrow),\n(\"empty_filtered\", empty_filtered),])"
 ---
 === wide ===
-? Search sessions by title, id, model, or path...  [Current Folder] (2/3)
+? Search sessions by title, id, model, or path...  [Current Folder] [Active] (2/3)
 --------------------------------------------------+-----------------------------------------------------------
 > > (untitled) [current]                          | (untitled)  (s-active)
   just now | test-model | 1 msg | 1 branch | .... |
@@ -21,7 +21,7 @@ expression: "render_snapshot_matrix([(\"wide\", wide),\n(\"empty_preview_wide\",
 ↑/↓ select | ←/→ fold | Tab scope | Enter resume | Ctrl+F fork | Ctrl+R rename | Ctrl+D delete | Esc close
 
 === empty_preview_wide ===
-? s-empty  [Current Folder] (1/3)
+? s-empty  [Current Folder] [Active] (1/3)
 --------------------------------------------------+-----------------------------------------------------------
 > Empty Session                                   | Empty Session  (s-empty)
   just now | test-model | 0 msgs | .../c/ox       |
@@ -39,7 +39,7 @@ expression: "render_snapshot_matrix([(\"wide\", wide),\n(\"empty_preview_wide\",
 ↑/↓ select | ←/→ fold | Tab scope | Enter resume | Ctrl+F fork | Ctrl+R rename | Ctrl+D delete | Esc close
 
 === empty_preview_narrow ===
-? s-empty  [Current Folder] (1/3)
+? s-empty  [Current Folder] [Active] (1/3)
 --------------------------------------------------------------------------------
 Empty Session  (s-empty)
 
@@ -57,7 +57,7 @@ No messages in this session yet.
 ↑/↓ select | ←/→ fold | Tab scope | Enter resume | Ctrl+E preview | Esc close
 
 === empty_filtered ===
-? s-emptyzzz-no-match  [Current Folder] (0/3)
+? s-emptyzzz-no-match  [Current Folder] [Active] (0/3)
 --------------------------------------------------+-----------------------------------------------------------
 No matching sessions.                             | No session selected.
 Press Tab to search all projects.                 |

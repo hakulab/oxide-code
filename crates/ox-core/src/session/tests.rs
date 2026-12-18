@@ -1574,3 +1574,133 @@ fn update_working_dir_updates_directory_and_rejects_missing_session() {
         .expect_err("missing session should fail");
     assert!(matches!(err, SessionError::NotFound { id } if id == "missing"));
 }
+
+#[test]
+fn archive_and_unarchive_session_updates_timestamp_idempotently_and_rejects_missing() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    let created = store
+        .create_session("session-1", "Title", TEST_MODEL, "/work/repo")
+        .expect("create session");
+    assert_eq!(created.archived_at, None);
+
+    store.archive_session("session-1").expect("archive session");
+    let archived = store
+        .get_session("session-1")
+        .expect("get session")
+        .expect("session exists");
+    let first_archived_at = archived.archived_at.expect("archived_at set");
+    assert_eq!(archived.updated_at, created.updated_at);
+
+    store
+        .conn
+        .execute(
+            "UPDATE sessions SET archived_at = ?1 WHERE id = 'session-1'",
+            params![first_archived_at - 5_000],
+        )
+        .expect("backdate archived_at");
+    store
+        .archive_session("session-1")
+        .expect("re-archive session");
+    let still_archived = store
+        .get_session("session-1")
+        .expect("get session")
+        .expect("session exists");
+    assert_eq!(still_archived.archived_at, Some(first_archived_at - 5_000));
+
+    store
+        .unarchive_session("session-1")
+        .expect("unarchive session");
+    let restored = store
+        .get_session("session-1")
+        .expect("get session")
+        .expect("session exists");
+    assert_eq!(restored.archived_at, None);
+    assert_eq!(restored.updated_at, created.updated_at);
+
+    store
+        .unarchive_session("session-1")
+        .expect("unarchive active session");
+
+    let archive_err = store
+        .archive_session("missing")
+        .expect_err("missing session should fail");
+    assert!(matches!(archive_err, SessionError::NotFound { id } if id == "missing"));
+
+    let unarchive_err = store
+        .unarchive_session("missing")
+        .expect_err("missing session should fail");
+    assert!(matches!(unarchive_err, SessionError::NotFound { id } if id == "missing"));
+}
+
+#[test]
+fn archive_filter_controls_session_listings_summaries_and_pages() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    for (id, updated_at) in [("s-active", 300), ("s-archived", 200), ("s-other", 100)] {
+        store
+            .create_session(id, id, TEST_MODEL, "/work/repo")
+            .expect("create session");
+        store
+            .conn
+            .execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![updated_at, id],
+            )
+            .expect("set updated_at");
+    }
+    store
+        .archive_session("s-archived")
+        .expect("archive s-archived");
+
+    let ids = |records: Vec<SessionRecord>| -> Vec<String> {
+        records.into_iter().map(|r| r.id).collect()
+    };
+    let summary_ids = |summaries: Vec<SessionSummary>| -> Vec<String> {
+        summaries.into_iter().map(|s| s.id).collect()
+    };
+
+    assert_eq!(
+        ids(store.list_sessions().expect("default list")),
+        vec!["s-active", "s-other"]
+    );
+    assert_eq!(
+        ids(store
+            .list_sessions_filtered(SessionArchiveFilter::Archived)
+            .expect("archived list")),
+        vec!["s-archived"]
+    );
+    assert_eq!(
+        ids(store
+            .list_sessions_filtered(SessionArchiveFilter::All)
+            .expect("all list")),
+        vec!["s-active", "s-archived", "s-other"]
+    );
+
+    assert_eq!(
+        summary_ids(store.list_session_summaries().expect("default summaries")),
+        vec!["s-active", "s-other"]
+    );
+    assert_eq!(
+        summary_ids(
+            store
+                .list_session_summaries_filtered(SessionArchiveFilter::Archived)
+                .expect("archived summaries")
+        ),
+        vec!["s-archived"]
+    );
+    let all_summaries = store
+        .list_session_summaries_filtered(SessionArchiveFilter::All)
+        .expect("all summaries");
+    assert_eq!(
+        summary_ids(all_summaries.clone()),
+        vec!["s-active", "s-archived", "s-other"]
+    );
+    assert!(all_summaries[0].archived_at.is_none());
+    assert!(all_summaries[1].archived_at.is_some());
+
+    let default_page = store.list_sessions_page(None, None, 10).expect("page");
+    assert_eq!(ids(default_page.sessions), vec!["s-active", "s-other"]);
+    let archived_page = store
+        .list_sessions_page_filtered(None, None, 10, SessionArchiveFilter::Archived)
+        .expect("archived page");
+    assert_eq!(ids(archived_page.sessions), vec!["s-archived"]);
+}

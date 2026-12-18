@@ -7,10 +7,12 @@ use crate::input::overlay::PermissionChoice;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResumeFooterAction {
     ToggleScope,
+    CycleArchiveFilter,
     Resume,
     TogglePreview,
     Fork,
     Rename,
+    ToggleArchive,
     Delete,
     Close,
     ConfirmDelete(bool),
@@ -53,6 +55,7 @@ pub(crate) enum HitTarget {
     ResumeSessionRow(usize),
     ResumeChevron(usize),
     ResumeScopeToggle,
+    ResumeArchiveToggle,
     ResumeAction(ResumeFooterAction),
     RewindTurn(usize),
     RewindAction(RewindFooterAction),

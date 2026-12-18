@@ -259,6 +259,7 @@ mod tests {
             parent_session_id: parent.map(ToOwned::to_owned),
             created_at: 100,
             updated_at,
+            archived_at: None,
             message_count: 2,
             compaction_count: 0,
         }

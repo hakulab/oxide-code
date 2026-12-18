@@ -99,6 +99,9 @@ tspan
 TSTP
 TTFT
 unanalyzable
+unarchived
+unarchives
+unarchiving
 uncacheable
 unpoisoned
 usize

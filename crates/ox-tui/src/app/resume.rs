@@ -7,8 +7,10 @@ use std::sync::{Arc, Mutex};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::session::{
-    ForkPoint, SessionEpoch, SessionStore, SessionSummary, SessionTreeNode, build_session_tree,
+    ForkPoint, SessionArchiveFilter, SessionEpoch, SessionStore, SessionSummary, SessionTreeNode,
+    build_session_tree,
 };
+use ox_core::sqlite::now_millis;
 
 use super::events::messages_to_transcript_entries;
 use super::{
@@ -78,6 +80,7 @@ impl ResumeState {
             query_cursor: 0,
             selected: 0,
             all_projects: cwd.is_none(),
+            archive_filter: SessionArchiveFilter::Active,
             show_preview: false,
             expanded_sessions: HashSet::new(),
             cached_epochs: HashMap::new(),
@@ -102,7 +105,8 @@ impl ResumeState {
             .iter()
             .enumerate()
             .filter(|(_, session)| {
-                self.all_projects || cwd.is_none_or(|dir| session.working_dir == dir)
+                self.matches_archive_filter(session)
+                    && (self.all_projects || cwd.is_none_or(|dir| session.working_dir == dir))
             })
             .map(|(idx, _)| idx)
             .collect();
@@ -185,6 +189,29 @@ impl ResumeState {
         match self.selected_row(cwd) {
             Some(ResumeRow::Session { summary, .. }) => Some(summary),
             Some(ResumeRow::Epoch { .. }) | None => None,
+        }
+    }
+
+    #[must_use]
+    pub fn sessions_matching_archive_filter_count(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|session| self.matches_archive_filter(session))
+            .count()
+    }
+
+    #[must_use]
+    pub fn has_archived_sessions(&self) -> bool {
+        self.sessions
+            .iter()
+            .any(|session| session.archived_at.is_some())
+    }
+
+    const fn matches_archive_filter(&self, session: &SessionSummary) -> bool {
+        match self.archive_filter {
+            SessionArchiveFilter::Active => session.archived_at.is_none(),
+            SessionArchiveFilter::Archived => session.archived_at.is_some(),
+            SessionArchiveFilter::All => true,
         }
     }
 
@@ -431,6 +458,11 @@ impl ResumeState {
                 ResumeOutcome::Continue
             }
 
+            (KeyCode::BackTab, _) => {
+                self.cycle_archive_filter(cwd, store);
+                ResumeOutcome::Continue
+            }
+
             (KeyCode::Char('e'), KeyModifiers::CONTROL) => {
                 self.toggle_preview(cwd, store);
                 ResumeOutcome::Continue
@@ -442,6 +474,11 @@ impl ResumeState {
 
             (KeyCode::Char('r'), KeyModifiers::CONTROL) => {
                 self.start_rename(cwd);
+                ResumeOutcome::Continue
+            }
+
+            (KeyCode::Char('a'), KeyModifiers::CONTROL) => {
+                self.toggle_archive_selected(cwd, active_session_id, store);
                 ResumeOutcome::Continue
             }
 
@@ -637,6 +674,70 @@ impl ResumeState {
         self.all_projects = !self.all_projects;
         self.selected = 0;
         self.notice = None;
+        self.refresh_preview(cwd, store);
+    }
+
+    pub(super) fn cycle_archive_filter(
+        &mut self,
+        cwd: Option<&str>,
+        store: Option<&Arc<Mutex<SessionStore>>>,
+    ) {
+        self.archive_filter = match self.archive_filter {
+            SessionArchiveFilter::Active => SessionArchiveFilter::Archived,
+            SessionArchiveFilter::Archived => SessionArchiveFilter::All,
+            SessionArchiveFilter::All => SessionArchiveFilter::Active,
+        };
+        self.selected = 0;
+        self.notice = None;
+        self.refresh_preview(cwd, store);
+    }
+
+    pub(super) fn toggle_archive_selected(
+        &mut self,
+        cwd: Option<&str>,
+        active_session_id: Option<&str>,
+        store: Option<&Arc<Mutex<SessionStore>>>,
+    ) {
+        let Some((id, is_archived)) = self
+            .selected_session(cwd)
+            .map(|session| (session.id.clone(), session.archived_at.is_some()))
+        else {
+            return;
+        };
+
+        if !is_archived && active_session_id == Some(id.as_str()) {
+            self.notice = Some("Cannot archive the active session.".to_owned());
+            return;
+        }
+
+        if let Some(store) = store {
+            let result = if is_archived {
+                with_session_store(store, |s| s.unarchive_session(&id))
+            } else {
+                with_session_store(store, |s| s.archive_session(&id))
+            };
+            if let Err(err) = result {
+                let verb = if is_archived { "Unarchive" } else { "Archive" };
+                self.notice = Some(format!("{verb} failed: {err}"));
+                return;
+            }
+        }
+
+        if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+            session.archived_at = if is_archived {
+                None
+            } else {
+                Some(now_millis())
+            };
+        }
+        self.notice = None;
+
+        let remaining = self.visible_rows(cwd).len();
+        if remaining == 0 {
+            self.selected = 0;
+        } else {
+            self.selected = self.selected.min(remaining - 1);
+        }
         self.refresh_preview(cwd, store);
     }
 
@@ -1039,7 +1140,9 @@ impl App {
             );
             return;
         };
-        match with_session_store(store, SessionStore::list_session_summaries) {
+        match with_session_store(store, |s| {
+            s.list_session_summaries_filtered(SessionArchiveFilter::All)
+        }) {
             Ok(sessions) => self.open_resume_picker(sessions),
             Err(err) => self.push_system_message(format!("failed to load sessions: {err}")),
         }

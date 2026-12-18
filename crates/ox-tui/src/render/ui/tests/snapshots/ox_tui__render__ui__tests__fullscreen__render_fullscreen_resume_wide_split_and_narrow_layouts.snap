@@ -3,7 +3,7 @@ source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
 expression: "render_snapshot_matrix([(\"wide_split\", wide_split),\n(\"narrow_list\", narrow_list), (\"narrow_preview\", narrow_preview),])"
 ---
 === wide_split ===
-⌕  Search sessions by title, id, model, or path...  [Current Folder] (1/1)
+⌕  Search sessions by title, id, model, or path...  [Current Folder] [Active] (1/1)
 ──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
 >  Refactor TUI [current]                         │ Refactor TUI  (session-1)
    just now · test-model · 2 msgs · /work/ox      │
@@ -21,7 +21,7 @@ expression: "render_snapshot_matrix([(\"wide_split\", wide_split),\n(\"narrow_li
 ↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+F fork · Ctrl+R rename · Ctrl+D delete · Esc close
 
 === narrow_list ===
-⌕  Search sessions by title, id, model, or path...  [Current Folder] (1/1)
+⌕  Search...  [Current Folder] [Active] (1/1)
 ────────────────────────────────────────────────────────────────────────────────
 >  Refactor TUI [current]
    just now · test-model · 2 msgs · /work/ox
@@ -39,7 +39,7 @@ expression: "render_snapshot_matrix([(\"wide_split\", wide_split),\n(\"narrow_li
 ↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+E preview · Esc close
 
 === narrow_preview ===
-⌕  Search sessions by title, id, model, or path...  [Current Folder] (1/1)
+⌕  Search...  [Current Folder] [Active] (1/1)
 ────────────────────────────────────────────────────────────────────────────────
 Refactor TUI  (session-1)
 

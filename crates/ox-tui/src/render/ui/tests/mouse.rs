@@ -540,6 +540,55 @@ fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm
 }
 
 #[test]
+fn resume_picker_archive_badge_and_footer_action_toggle_archived_state() {
+    let store = make_resume_store();
+    let mut app = open_resume_app(Arc::clone(&store));
+
+    let buf = render_buffer(&app, 140, 18);
+    let (beta_col, beta_row) = find_text(&buf, "Beta Session");
+    assert_eq!(app.handle_mouse(left_click(beta_col, beta_row)), None);
+
+    let buf = render_buffer(&app, 140, 18);
+    let (archive_col, archive_row) = find_text(&buf, "Ctrl+A archive");
+    assert_eq!(app.handle_mouse(left_click(archive_col, archive_row)), None);
+    assert!(
+        store
+            .lock()
+            .expect("lock store")
+            .get_session("s-second")
+            .expect("query")
+            .expect("session exists")
+            .archived_at
+            .is_some()
+    );
+
+    let buf = render_buffer(&app, 140, 18);
+    let (badge_col, badge_row) = find_text(&buf, "[Active]");
+    assert_eq!(app.handle_mouse(left_click(badge_col, badge_row)), None);
+    assert_eq!(
+        resume_state(&app).archive_filter,
+        ox_core::session::SessionArchiveFilter::Archived
+    );
+
+    let buf = render_buffer(&app, 140, 18);
+    let (unarchive_col, unarchive_row) = find_text(&buf, "Ctrl+A unarchive");
+    assert_eq!(
+        app.handle_mouse(left_click(unarchive_col, unarchive_row)),
+        None
+    );
+    assert!(
+        store
+            .lock()
+            .expect("lock store")
+            .get_session("s-second")
+            .expect("query")
+            .expect("session exists")
+            .archived_at
+            .is_none()
+    );
+}
+
+#[test]
 fn resume_picker_chevron_click_toggles_expand_and_collapse() {
     let store = make_resume_store();
     store
