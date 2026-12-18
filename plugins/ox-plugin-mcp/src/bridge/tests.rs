@@ -16,8 +16,8 @@ use super::server::serve_with_ready;
 use super::{McpBridge, parse_command_args, serve};
 use crate::config::{CommandSpec, HttpServerConfig, McpConfig, McpServerConfig, StdioServerConfig};
 use crate::protocol::{
-    METHOD_SERVICE_RESTART, PluginCommandArg, PluginManifest, PluginServiceState, RpcRequest,
-    RpcResponse, ServiceRestartResult,
+    HOST_METHOD_LOG, METHOD_SERVICE_RESTART, PluginCommandArg, PluginManifest, PluginServiceState,
+    RpcRequest, RpcResponse, ServiceRestartResult,
 };
 use crate::test_support::MockMcpServerBuilder;
 
@@ -29,7 +29,8 @@ impl TestBridge {
     }
 
     async fn handle_request(&self, req: RpcRequest) -> (Option<RpcResponse>, bool) {
-        McpBridge::dispatch_request(&self.0, req).await
+        let result = McpBridge::dispatch_request(&self.0, req).await;
+        (result.response, result.shutdown)
     }
 
     async fn shutdown(&self) {
@@ -1202,6 +1203,80 @@ async fn service_restart_validates_name_before_lazy_init_and_avoids_double_conne
     assert_eq!(init_calls.load(Ordering::SeqCst), 1);
 
     bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn serve_isolates_stdio_server_stderr_and_emits_host_log_warn_on_startup_failure() {
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "chrome".to_owned(),
+        McpServerConfig::Stdio(StdioServerConfig {
+            command: CommandSpec::List(vec![
+                "sh".to_owned(),
+                "-c".to_owned(),
+                indoc! {"
+                    printf 'starting chrome-devtools-mcp\n' >&2
+                    printf \"Error: No such option '--executable-path'\n\" >&2
+                    exit 2
+                "}
+                .to_owned(),
+            ]),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            env_files: BTreeMap::new(),
+            clear_proxy: false,
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: Some(2_000),
+            defer_tools: None,
+        }),
+    );
+    let config = McpConfig {
+        servers,
+        ..McpConfig::default()
+    };
+
+    let input = indoc! {r#"
+        {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}
+        {"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}}
+    "#};
+    let mut output = Vec::new();
+    serve(input.as_bytes(), &mut output, config, None)
+        .await
+        .expect("serve succeeds");
+
+    let lines: Vec<Value> = String::from_utf8(output)
+        .expect("utf8")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("json line"))
+        .collect();
+    assert_eq!(lines.len(), 3);
+
+    let log_note = &lines[0];
+    assert_eq!(log_note["method"], json!(HOST_METHOD_LOG));
+    assert!(log_note.get("id").is_none());
+    assert_eq!(log_note["params"]["level"], json!("warn"));
+    assert_eq!(log_note["params"]["target"], json!("ox_plugin_mcp"));
+    let log_message = log_note["params"]["message"].as_str().expect("log message");
+    assert!(log_message.contains("chrome"), "message: {log_message}");
+    assert!(
+        log_message.contains("Error: No such option '--executable-path'"),
+        "message: {log_message}"
+    );
+
+    let manifest: PluginManifest =
+        serde_json::from_value(lines[1]["result"].clone()).expect("manifest");
+    assert_eq!(manifest.services.len(), 1);
+    assert_eq!(manifest.services[0].name, "chrome");
+    assert_eq!(manifest.services[0].state, PluginServiceState::Failed);
+    let service_err = manifest.services[0]
+        .error
+        .as_deref()
+        .expect("service error");
+    assert!(
+        service_err.contains("Error: No such option '--executable-path'"),
+        "service error: {service_err}"
+    );
+    assert_eq!(lines[2]["result"], json!({}));
 }
 
 fn http_server_config(url: String) -> McpServerConfig {

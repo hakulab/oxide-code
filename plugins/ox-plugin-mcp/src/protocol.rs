@@ -1,14 +1,17 @@
 //! `oxide-code` stdio JSON-RPC 2.0 plugin protocol re-exports and MCP-specific helpers.
 
-pub(crate) use ox_jsonrpc::{Request as RpcRequest, Response as RpcResponse, RpcError};
+pub(crate) use ox_jsonrpc::{
+    Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse, RpcError,
+};
 pub(crate) use ox_protocol::display::{
     DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, ToolDisplay, truncate_display_text,
 };
 pub(crate) use ox_protocol::plugin::{
-    CommandInvokeParams, METHOD_SERVICE_RESTART, PluginCapabilities, PluginCommand,
-    PluginCommandArg, PluginCommandOutput, PluginCommandOutputMode, PluginManifest,
-    PluginServiceState, PluginServiceStatus, PromptSection, ServiceRestartParams,
-    ServiceRestartResult, ToolCallParams, ToolCallResult, ToolDefinition,
+    CommandInvokeParams, HOST_METHOD_LOG, HostLogLevel, HostLogParams, METHOD_SERVICE_RESTART,
+    PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandOutput,
+    PluginCommandOutputMode, PluginManifest, PluginServiceState, PluginServiceStatus,
+    PromptSection, ServiceRestartParams, ServiceRestartResult, ToolCallParams, ToolCallResult,
+    ToolDefinition,
 };
 
 /// Separator placed between the MCP server name and the MCP tool name.

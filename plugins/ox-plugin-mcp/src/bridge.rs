@@ -20,13 +20,55 @@ use tokio::sync::Mutex;
 
 pub use self::server::serve;
 use crate::config::{McpConfig, McpServerConfig};
-use crate::mcp::McpClient;
+use crate::mcp::{McpClient, format_stderr_suffix};
 use crate::protocol::{
-    CommandInvokeParams, METHOD_SERVICE_RESTART, PluginCapabilities, PluginCommand,
-    PluginCommandArg, PluginCommandOutput, PluginManifest, PluginServiceState, PluginServiceStatus,
-    PromptSection, RpcError, RpcRequest, RpcResponse, ServiceRestartParams, ServiceRestartResult,
-    ToolCallParams, ToolDefinition, split_command_name, split_tool_name,
+    CommandInvokeParams, HostLogLevel, HostLogParams, METHOD_SERVICE_RESTART, PluginCapabilities,
+    PluginCommand, PluginCommandArg, PluginCommandOutput, PluginManifest, PluginServiceState,
+    PluginServiceStatus, PromptSection, RpcError, RpcRequest, RpcResponse, ServiceRestartParams,
+    ServiceRestartResult, ToolCallParams, ToolDefinition, split_command_name, split_tool_name,
 };
+
+const LOG_TARGET: &str = "ox_plugin_mcp";
+
+pub(super) struct DispatchResult {
+    pub(super) response: Option<RpcResponse>,
+    pub(super) shutdown: bool,
+    pub(super) logs: Vec<HostLogParams>,
+}
+
+impl DispatchResult {
+    fn reply(response: RpcResponse, logs: Vec<HostLogParams>) -> Self {
+        Self {
+            response: Some(response),
+            shutdown: false,
+            logs,
+        }
+    }
+
+    fn shutdown(response: RpcResponse) -> Self {
+        Self {
+            response: Some(response),
+            shutdown: true,
+            logs: Vec::new(),
+        }
+    }
+
+    fn ignore() -> Self {
+        Self {
+            response: None,
+            shutdown: false,
+            logs: Vec::new(),
+        }
+    }
+}
+
+fn warn_host_log(message: String) -> HostLogParams {
+    HostLogParams {
+        level: HostLogLevel::Warn,
+        message,
+        target: Some(LOG_TARGET.to_owned()),
+    }
+}
 
 #[derive(Debug, Default, Deserialize)]
 struct InitializeParams {
@@ -75,47 +117,72 @@ impl McpBridge {
     }
 
     /// Handles a single incoming JSON-RPC request without holding the mutex across upstream MCP I/O.
-    async fn dispatch_request(
-        bridge: &Mutex<Self>,
-        req: RpcRequest,
-    ) -> (Option<RpcResponse>, bool) {
+    async fn dispatch_request(bridge: &Mutex<Self>, req: RpcRequest) -> DispatchResult {
         let Some(id) = req.id else {
-            return (None, false);
+            return DispatchResult::ignore();
         };
 
+        let mut logs = Vec::new();
         match req.method.as_str() {
-            "initialize" => (
-                Some(Self::handle_initialize(bridge, id, req.params.unwrap_or(Value::Null)).await),
-                false,
-            ),
-            "tools/list" => (Some(Self::handle_tools_list(bridge, id).await), false),
-            "tool/call" => (
-                Some(Self::handle_tool_call(bridge, id, req.params.unwrap_or(Value::Null)).await),
-                false,
-            ),
-            "command/list" => (Some(Self::handle_command_list(bridge, id).await), false),
-            "command/invoke" => (
-                Some(
-                    Self::handle_command_invoke(bridge, id, req.params.unwrap_or(Value::Null))
-                        .await,
-                ),
-                false,
-            ),
-            "prompt/sections" => (Some(Self::handle_prompt_sections(bridge, id).await), false),
-            METHOD_SERVICE_RESTART => (
-                Some(
-                    Self::handle_service_restart(bridge, id, req.params.unwrap_or(Value::Null))
-                        .await,
-                ),
-                false,
-            ),
+            "initialize" => {
+                let resp = Self::handle_initialize(
+                    bridge,
+                    id,
+                    req.params.unwrap_or(Value::Null),
+                    &mut logs,
+                )
+                .await;
+                DispatchResult::reply(resp, logs)
+            }
+            "tools/list" => {
+                let resp = Self::handle_tools_list(bridge, id, &mut logs).await;
+                DispatchResult::reply(resp, logs)
+            }
+            "tool/call" => {
+                let resp = Self::handle_tool_call(
+                    bridge,
+                    id,
+                    req.params.unwrap_or(Value::Null),
+                    &mut logs,
+                )
+                .await;
+                DispatchResult::reply(resp, logs)
+            }
+            "command/list" => {
+                let resp = Self::handle_command_list(bridge, id, &mut logs).await;
+                DispatchResult::reply(resp, logs)
+            }
+            "command/invoke" => {
+                let resp = Self::handle_command_invoke(
+                    bridge,
+                    id,
+                    req.params.unwrap_or(Value::Null),
+                    &mut logs,
+                )
+                .await;
+                DispatchResult::reply(resp, logs)
+            }
+            "prompt/sections" => {
+                let resp = Self::handle_prompt_sections(bridge, id, &mut logs).await;
+                DispatchResult::reply(resp, logs)
+            }
+            METHOD_SERVICE_RESTART => {
+                let resp = Self::handle_service_restart(
+                    bridge,
+                    id,
+                    req.params.unwrap_or(Value::Null),
+                    &mut logs,
+                )
+                .await;
+                DispatchResult::reply(resp, logs)
+            }
             "shutdown" => {
                 Self::begin_shutdown(bridge).await;
-                (Some(RpcResponse::ok(id, json!({}))), true)
+                DispatchResult::shutdown(RpcResponse::ok(id, json!({})))
             }
-            other => (
-                Some(RpcResponse::err(id, RpcError::method_not_found(other))),
-                false,
+            other => DispatchResult::reply(
+                RpcResponse::err(id, RpcError::method_not_found(other)),
+                logs,
             ),
         }
     }
@@ -140,7 +207,12 @@ impl McpBridge {
         }
     }
 
-    async fn handle_initialize(bridge: &Mutex<Self>, id: Value, params: Value) -> RpcResponse {
+    async fn handle_initialize(
+        bridge: &Mutex<Self>,
+        id: Value,
+        params: Value,
+        logs: &mut Vec<HostLogParams>,
+    ) -> RpcResponse {
         let lifecycle = Arc::clone(&bridge.lock().await.lifecycle);
         let _lifecycle_guard = lifecycle.lock().await;
         {
@@ -149,17 +221,26 @@ impl McpBridge {
                 return RpcResponse::err(id, err);
             }
         }
-        let manifest = Self::initialize_locked_lifecycle(bridge).await;
+        let manifest = Self::initialize_locked_lifecycle(bridge, logs).await;
         RpcResponse::ok_serialize(id, &manifest)
     }
 
-    async fn handle_tools_list(bridge: &Mutex<Self>, id: Value) -> RpcResponse {
-        Self::ensure_initialized(bridge).await;
+    async fn handle_tools_list(
+        bridge: &Mutex<Self>,
+        id: Value,
+        logs: &mut Vec<HostLogParams>,
+    ) -> RpcResponse {
+        Self::ensure_initialized(bridge, logs).await;
         let guard = bridge.lock().await;
         RpcResponse::ok(id, json!({ "tools": &guard.tools }))
     }
 
-    async fn handle_tool_call(bridge: &Mutex<Self>, id: Value, raw_params: Value) -> RpcResponse {
+    async fn handle_tool_call(
+        bridge: &Mutex<Self>,
+        id: Value,
+        raw_params: Value,
+        logs: &mut Vec<HostLogParams>,
+    ) -> RpcResponse {
         let params: ToolCallParams = match serde_json::from_value(raw_params) {
             Ok(parsed) => parsed,
             Err(err) => {
@@ -180,7 +261,7 @@ impl McpBridge {
             );
         };
 
-        Self::ensure_initialized(bridge).await;
+        Self::ensure_initialized(bridge, logs).await;
         let client = {
             let guard = bridge.lock().await;
             match guard.resolve_client(server_name) {
@@ -191,12 +272,24 @@ impl McpBridge {
 
         match client.call_tool(tool_name, params.arguments).await {
             Ok(result) => RpcResponse::ok_serialize(id, &result),
-            Err(err) => RpcResponse::err(id, RpcError::internal_error(err.to_string())),
+            Err(err) => {
+                if client.is_closed() {
+                    let stderr_suffix = format_stderr_suffix(client.stderr_tail().as_deref());
+                    logs.push(warn_host_log(format!(
+                        "MCP server `{server_name}` exited unexpectedly during tool/call: {err}{stderr_suffix}"
+                    )));
+                }
+                RpcResponse::err(id, RpcError::internal_error(err.to_string()))
+            }
         }
     }
 
-    async fn handle_command_list(bridge: &Mutex<Self>, id: Value) -> RpcResponse {
-        Self::ensure_initialized(bridge).await;
+    async fn handle_command_list(
+        bridge: &Mutex<Self>,
+        id: Value,
+        logs: &mut Vec<HostLogParams>,
+    ) -> RpcResponse {
+        Self::ensure_initialized(bridge, logs).await;
         let snapshot: Vec<(String, Arc<McpClient>)> = {
             let guard = bridge.lock().await;
             guard
@@ -226,11 +319,19 @@ impl McpBridge {
                 }
 
                 Err(err) => {
-                    tracing::warn!(
+                    let stderr_suffix = if client.is_closed() {
+                        format_stderr_suffix(client.stderr_tail().as_deref())
+                    } else {
+                        String::new()
+                    };
+                    tracing::debug!(
                         server = %name,
                         error = %err,
                         "failed to refresh prompts from MCP server, retaining prior commands"
                     );
+                    logs.push(warn_host_log(format!(
+                        "failed to refresh prompts from MCP server `{name}`: {err}{stderr_suffix}"
+                    )));
                 }
             }
         }
@@ -247,6 +348,7 @@ impl McpBridge {
         bridge: &Mutex<Self>,
         id: Value,
         raw_params: Value,
+        logs: &mut Vec<HostLogParams>,
     ) -> RpcResponse {
         let params: CommandInvokeParams = match serde_json::from_value(raw_params) {
             Ok(parsed) => parsed,
@@ -258,7 +360,7 @@ impl McpBridge {
             }
         };
 
-        match Self::invoke_command(bridge, params).await {
+        match Self::invoke_command(bridge, params, logs).await {
             Ok(result) => RpcResponse::ok_serialize(id, &result),
             Err(err) => RpcResponse::err(id, err),
         }
@@ -267,6 +369,7 @@ impl McpBridge {
     async fn invoke_command(
         bridge: &Mutex<Self>,
         params: CommandInvokeParams,
+        logs: &mut Vec<HostLogParams>,
     ) -> Result<PluginCommandOutput, RpcError> {
         let Some((server_name, prompt_name)) = split_command_name(&params.name) else {
             return Err(RpcError::invalid_params(format!(
@@ -275,7 +378,7 @@ impl McpBridge {
             )));
         };
 
-        Self::ensure_initialized(bridge).await;
+        Self::ensure_initialized(bridge, logs).await;
         let (client, declared_command) = {
             let guard = bridge.lock().await;
             let client = guard.resolve_client(server_name)?;
@@ -310,14 +413,23 @@ impl McpBridge {
             }
         }
 
-        client
-            .get_prompt(prompt_name, &arguments)
-            .await
-            .map_err(|err| RpcError::internal_error(err.to_string()))
+        client.get_prompt(prompt_name, &arguments).await.map_err(|err| {
+            if client.is_closed() {
+                let stderr_suffix = format_stderr_suffix(client.stderr_tail().as_deref());
+                logs.push(warn_host_log(format!(
+                    "MCP server `{server_name}` exited unexpectedly during command/invoke: {err}{stderr_suffix}"
+                )));
+            }
+            RpcError::internal_error(err.to_string())
+        })
     }
 
-    async fn handle_prompt_sections(bridge: &Mutex<Self>, id: Value) -> RpcResponse {
-        Self::ensure_initialized(bridge).await;
+    async fn handle_prompt_sections(
+        bridge: &Mutex<Self>,
+        id: Value,
+        logs: &mut Vec<HostLogParams>,
+    ) -> RpcResponse {
+        Self::ensure_initialized(bridge, logs).await;
         let guard = bridge.lock().await;
         RpcResponse::ok(id, json!({ "sections": &guard.prompt_sections }))
     }
@@ -326,6 +438,7 @@ impl McpBridge {
         bridge: &Mutex<Self>,
         id: Value,
         raw_params: Value,
+        logs: &mut Vec<HostLogParams>,
     ) -> RpcResponse {
         let params: ServiceRestartParams = match serde_json::from_value(raw_params) {
             Ok(parsed) => parsed,
@@ -358,7 +471,7 @@ impl McpBridge {
             );
         }
         if !already_initialized {
-            let manifest = Self::initialize_locked_lifecycle(bridge).await;
+            let manifest = Self::initialize_locked_lifecycle(bridge, logs).await;
             let service = manifest
                 .services
                 .iter()
@@ -409,7 +522,7 @@ impl McpBridge {
             }
             return RpcResponse::err(id, RpcError::invalid_request("bridge is shutting down"));
         }
-        let service = guard.apply_restart_outcome(params.name, outcome);
+        let service = guard.apply_restart_outcome(params.name, outcome, logs);
         let result = ServiceRestartResult {
             service,
             manifest: Some(guard.build_manifest()),
@@ -421,6 +534,7 @@ impl McpBridge {
         &mut self,
         name: String,
         outcome: Result<ServerInitOutput, String>,
+        logs: &mut Vec<HostLogParams>,
     ) -> PluginServiceStatus {
         let service = match outcome {
             Ok(output) => {
@@ -438,11 +552,14 @@ impl McpBridge {
             }
 
             Err(err) => {
-                tracing::warn!(
+                tracing::debug!(
                     server = %name,
                     error = %err,
                     "MCP server failed to restart"
                 );
+                logs.push(warn_host_log(format!(
+                    "MCP server `{name}` failed to restart: {err}"
+                )));
                 self.failed_servers.insert(name.clone(), err.clone());
                 PluginServiceStatus {
                     name,
@@ -458,7 +575,7 @@ impl McpBridge {
         service
     }
 
-    async fn ensure_initialized(bridge: &Mutex<Self>) {
+    async fn ensure_initialized(bridge: &Mutex<Self>, logs: &mut Vec<HostLogParams>) {
         let lifecycle = {
             let guard = bridge.lock().await;
             if guard.initialized || guard.shutting_down {
@@ -472,11 +589,14 @@ impl McpBridge {
             !guard.initialized && !guard.shutting_down
         };
         if should_init {
-            _ = Self::initialize_locked_lifecycle(bridge).await;
+            _ = Self::initialize_locked_lifecycle(bridge, logs).await;
         }
     }
 
-    async fn initialize_locked_lifecycle(bridge: &Mutex<Self>) -> PluginManifest {
+    async fn initialize_locked_lifecycle(
+        bridge: &Mutex<Self>,
+        logs: &mut Vec<HostLogParams>,
+    ) -> PluginManifest {
         let (old_clients, server_entries) = {
             let mut guard = bridge.lock().await;
             let old_clients = guard.drain_for_shutdown();
@@ -520,11 +640,14 @@ impl McpBridge {
                 }
 
                 Err(err) => {
-                    tracing::warn!(
+                    tracing::debug!(
                         server = %name,
                         error = %err,
                         "MCP server failed to initialize, continuing without it"
                     );
+                    logs.push(warn_host_log(format!(
+                        "MCP server `{name}` failed to initialize: {err}"
+                    )));
                     failed_servers.insert(name, err);
                 }
             }
@@ -811,7 +934,7 @@ async fn initialize_server(
     let deadline = tokio::time::Instant::now() + startup_timeout;
 
     tokio::time::timeout(startup_timeout, async {
-        let client = McpClient::connect(server_config)
+        let client = McpClient::connect(name, server_config)
             .await
             .map_err(|err| err.to_string())?;
 
