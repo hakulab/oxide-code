@@ -576,6 +576,13 @@ fn classify_stderr_level(line: &str) -> Option<StderrLevel> {
     }
 
     let lower = trimmed.to_ascii_lowercase();
+    if is_panic_stderr_line(&lower) {
+        return Some(StderrLevel::Error);
+    }
+    if let Some(level) = structured_stderr_level(&lower) {
+        return Some(level);
+    }
+
     if is_error_stderr_line(trimmed, &lower) {
         Some(StderrLevel::Error)
     } else if is_warn_stderr_line(trimmed, &lower) {
@@ -585,34 +592,77 @@ fn classify_stderr_level(line: &str) -> Option<StderrLevel> {
     }
 }
 
+fn is_panic_stderr_line(lower: &str) -> bool {
+    lower.contains("panicked at") || (lower.contains("thread '") && lower.contains("panicked"))
+}
+
+fn structured_stderr_level(lower: &str) -> Option<StderrLevel> {
+    for token in lower.split_whitespace() {
+        if let Some(raw_value) = token.strip_prefix("level=") {
+            let value = raw_value.trim_matches(['"', '\'']);
+            if let Some(level) = parse_structured_level(value) {
+                return Some(level);
+            }
+        }
+    }
+
+    for (marker, level) in [
+        (r#""level":"error""#, StderrLevel::Error),
+        (r#""level": "error""#, StderrLevel::Error),
+        (r#""level":"fatal""#, StderrLevel::Error),
+        (r#""level": "fatal""#, StderrLevel::Error),
+        (r#""level":"warn""#, StderrLevel::Warn),
+        (r#""level": "warn""#, StderrLevel::Warn),
+        (r#""level":"warning""#, StderrLevel::Warn),
+        (r#""level": "warning""#, StderrLevel::Warn),
+        (r#""level":"info""#, StderrLevel::Debug),
+        (r#""level": "info""#, StderrLevel::Debug),
+        (r#""level":"debug""#, StderrLevel::Debug),
+        (r#""level": "debug""#, StderrLevel::Debug),
+        (r#""level":"trace""#, StderrLevel::Debug),
+        (r#""level": "trace""#, StderrLevel::Debug),
+    ] {
+        if lower.contains(marker) {
+            return Some(level);
+        }
+    }
+
+    None
+}
+
+fn parse_structured_level(value: &str) -> Option<StderrLevel> {
+    match value {
+        "error" | "fatal" => Some(StderrLevel::Error),
+        "warn" | "warning" => Some(StderrLevel::Warn),
+        "info" | "debug" | "trace" => Some(StderrLevel::Debug),
+        _ => None,
+    }
+}
+
 fn is_error_stderr_line(trimmed: &str, lower: &str) -> bool {
-    lower.contains("level=error")
-        || lower.contains("level=fatal")
-        || lower.contains(r#""level":"error""#)
-        || lower.contains(r#""level":"fatal""#)
-        || lower.contains(r#""level": "error""#)
-        || lower.contains(r#""level": "fatal""#)
-        || trimmed.starts_with("ERROR ")
+    trimmed.starts_with("ERROR ")
         || trimmed.starts_with("FATAL ")
         || lower.starts_with("error:")
+        || lower.starts_with("fatal:")
         || trimmed.contains(" ERROR ")
         || trimmed.contains(" FATAL ")
-        || lower.contains("panicked at")
-        || (lower.contains("thread '") && lower.contains("panicked"))
+        || trimmed.contains(" ERROR:")
+        || trimmed.contains(" FATAL:")
+        || trimmed.contains("[ERROR]")
+        || trimmed.contains("[FATAL]")
 }
 
 fn is_warn_stderr_line(trimmed: &str, lower: &str) -> bool {
-    lower.contains("level=warn")
-        || lower.contains(r#""level":"warn""#)
-        || lower.contains(r#""level":"warning""#)
-        || lower.contains(r#""level": "warn""#)
-        || lower.contains(r#""level": "warning""#)
-        || trimmed.starts_with("WARN ")
+    trimmed.starts_with("WARN ")
         || trimmed.starts_with("WARNING ")
         || lower.starts_with("warn:")
         || lower.starts_with("warning:")
         || trimmed.contains(" WARN ")
         || trimmed.contains(" WARNING ")
+        || trimmed.contains(" WARN:")
+        || trimmed.contains(" WARNING:")
+        || trimmed.contains("[WARN]")
+        || trimmed.contains("[WARNING]")
 }
 
 async fn discard_until_newline<R>(reader: &mut BufReader<R>) -> std::io::Result<()>
@@ -666,6 +716,11 @@ mod tests {
                 Some(StderrLevel::Debug),
             ),
             ("Usage: my-plugin [OPTIONS]", Some(StderrLevel::Debug)),
+            ("Usage: plugin --log-level=error", Some(StderrLevel::Debug)),
+            (
+                r#"level=INFO msg="retrying after ERROR""#,
+                Some(StderrLevel::Debug),
+            ),
             (
                 "WARN ox_plugin_mcp::bridge: slow tool response",
                 Some(StderrLevel::Warn),
@@ -674,6 +729,11 @@ mod tests {
                 "2026-12-18T06:00:00Z  WARN ox_plugin_mcp::bridge: retrying",
                 Some(StderrLevel::Warn),
             ),
+            (
+                "2026-12-18 06:00:00 WARN: retrying",
+                Some(StderrLevel::Warn),
+            ),
+            ("[WARN] slow query", Some(StderrLevel::Warn)),
             (
                 "time=2026-12-18T06:00:00Z level=WARN msg=retrying",
                 Some(StderrLevel::Warn),
@@ -685,6 +745,12 @@ mod tests {
             ("warning: deprecated flag", Some(StderrLevel::Warn)),
             ("Error: No such option: --unknown", Some(StderrLevel::Error)),
             ("error: failed to bind", Some(StderrLevel::Error)),
+            ("fatal: not a git repository", Some(StderrLevel::Error)),
+            ("[ERROR] connection refused", Some(StderrLevel::Error)),
+            (
+                "2026-12-18 06:00:00 ERROR: failed",
+                Some(StderrLevel::Error),
+            ),
             (
                 "thread 'main' panicked at src/main.rs:12:5:",
                 Some(StderrLevel::Error),
