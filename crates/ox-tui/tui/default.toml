@@ -46,6 +46,7 @@ spinner = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]
 status_separator = " · "
 attachment = "◫"
 search = "⌕"
+copy = "⧉"
 
 [hints]
 enabled = true

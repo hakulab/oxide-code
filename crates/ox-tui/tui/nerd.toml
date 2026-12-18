@@ -8,3 +8,4 @@ tool_error = "\uf00d"
 spinner = ["\uee06", "\uee07", "\uee08", "\uee09", "\uee0a", "\uee0b"]
 attachment = "\uf0c6"
 search = "\uf002"
+copy = "\uf0c5"

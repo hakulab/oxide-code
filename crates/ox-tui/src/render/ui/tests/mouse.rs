@@ -1391,3 +1391,72 @@ fn clicking_quit_pending_notice_dismisses_only_quit_without_triggering_underlyin
         Some("plugin.unavailable")
     );
 }
+
+#[test]
+fn clicking_code_block_copy_button_copies_raw_code_across_wraps_and_scroll() {
+    let mut app = test_app();
+    app.submit_user_message("show snippets".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::TextDelta(
+        concat!(
+            "This introductory paragraph is intentionally long enough to wrap across ",
+            "multiple visual lines before the first fenced code block appears.\n\n",
+            "```rust\n",
+            "let x = 1;\n",
+            "let y = 2;\n",
+            "```\n\n",
+            "Middle spacer line 1.\n\n",
+            "Middle spacer line 2.\n\n",
+            "Middle spacer line 3.\n\n",
+            "```\n",
+            "echo ok\n",
+            "```\n",
+        )
+        .into(),
+    ));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+
+    // Bottom of transcript shows the second (unlabeled) code block.
+    let bottom_buf = render_buffer(&app, 50, 14);
+    let (copy2_col, copy2_row) = find_text(&bottom_buf, "⧉ copy");
+    assert_eq!(
+        app.handle_mouse(left_click(copy2_col, copy2_row)),
+        Some(AppAction::CopyToClipboard("echo ok\n".into()))
+    );
+
+    // Scroll up to reveal the first (`rust`) code block after wrapped intro lines.
+    for _ in 0..5 {
+        assert_eq!(
+            app.handle_mouse(wheel(MouseEventKind::ScrollUp, 5, 2)),
+            None
+        );
+    }
+    let top_buf = render_buffer(&app, 50, 14);
+    let (lang_col, lang_row) = find_text(&top_buf, "╭─ rust");
+    let (copy1_col, copy1_row) = find_text(&top_buf, "⧉ copy");
+    assert_eq!(copy1_row, lang_row);
+    assert_eq!(
+        app.handle_mouse(left_click(lang_col, lang_row)),
+        None,
+        "clicking language label outside the copy button must not copy"
+    );
+    assert_eq!(
+        app.handle_mouse(left_click(copy1_col, copy1_row)),
+        Some(AppAction::CopyToClipboard(
+            "let x = 1;\nlet y = 2;\n".into()
+        ))
+    );
+
+    // Narrow viewport omits the copy affordance without registering a hit target.
+    let narrow_buf = render_buffer(&app, 12, 14);
+    let narrow_text = buffer_text(&narrow_buf);
+    assert!(
+        !narrow_text.contains("⧉ copy"),
+        "narrow viewport should omit copy button:\n{narrow_text}"
+    );
+    let (_, narrow_row) = find_text(&narrow_buf, "╭─ rust");
+    assert_eq!(app.handle_mouse(left_click(11, narrow_row)), None);
+}

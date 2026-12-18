@@ -4,8 +4,9 @@ use ratatui::text::Line;
 
 use super::cache::complete_blocks_len;
 use super::{
-    CodeBlockSnippet, MarkdownCache, MarkdownOptions, THEMATIC_BREAK_RULE, extract_code_blocks,
-    render_markdown, render_markdown_incremental,
+    CodeBlockCopyAnchor, CodeBlockSnippet, MarkdownCache, MarkdownOptions, THEMATIC_BREAK_RULE,
+    extract_code_blocks, render_markdown, render_markdown_incremental,
+    render_markdown_incremental_with_anchors, render_markdown_with_anchors,
 };
 use crate::style::theme::Theme;
 use crate::test_support::line_text;
@@ -845,6 +846,106 @@ fn extract_code_blocks_returns_empty_when_none_present() {
         extract_code_blocks("Just a paragraph with `inline` code."),
         Vec::new()
     );
+}
+
+#[test]
+fn render_markdown_code_block_copy_affordance_aligns_and_omits_when_narrow() {
+    let theme = Theme::default();
+    let rust_md = indoc! {"
+        ```rust
+        fn main() {}
+        ```
+    "};
+
+    let wide = render_markdown_with_anchors(
+        rust_md,
+        &MarkdownOptions::new(&theme)
+            .width(Some(24))
+            .copy_label(Some("⧉ copy")),
+    );
+    assert_eq!(line_text(&wide.lines[0]), "╭─ rust           ⧉ copy");
+    assert_eq!(
+        wide.copy_anchors,
+        vec![CodeBlockCopyAnchor {
+            line_idx: 0,
+            col_offset: 18,
+            width: 6,
+            code: "fn main() {}\n".into(),
+        }]
+    );
+
+    let ascii = render_markdown_with_anchors(
+        indoc! {"
+            ```
+            plain
+            ```
+        "},
+        &MarkdownOptions::new(&theme)
+            .width(Some(16))
+            .ascii(true)
+            .copy_label(Some("copy")),
+    );
+    assert_eq!(line_text(&ascii.lines[0]), "+-          copy");
+    assert_eq!(
+        ascii.copy_anchors,
+        vec![CodeBlockCopyAnchor {
+            line_idx: 0,
+            col_offset: 12,
+            width: 4,
+            code: "plain\n".into(),
+        }]
+    );
+
+    // 7 ("╭─ rust") + 2 (min gap) + 6 ("⧉ copy") = 15 > 14 -> omit gracefully.
+    let narrow = render_markdown_with_anchors(
+        rust_md,
+        &MarkdownOptions::new(&theme)
+            .width(Some(14))
+            .copy_label(Some("⧉ copy")),
+    );
+    assert_eq!(line_text(&narrow.lines[0]), "╭─ rust");
+    assert_eq!(narrow.copy_anchors, Vec::new());
+
+    // Empty fenced blocks and indented code blocks omit the copy affordance.
+    let skipped = render_markdown_with_anchors(
+        indoc! {"
+            ```rust
+            ```
+
+                indented
+        "},
+        &MarkdownOptions::new(&theme)
+            .width(Some(30))
+            .copy_label(Some("⧉ copy")),
+    );
+    assert_eq!(line_text(&skipped.lines[0]), "╭─ rust");
+    assert_eq!(skipped.copy_anchors, Vec::new());
+
+    // Incremental cache preserves anchor line offsets and invalidates on label change.
+    let multi = indoc! {"
+        Intro
+
+        ```rust
+        let a = 1;
+        ```
+
+        ```sh
+        echo hi
+        ```
+    "};
+    let mut cache = MarkdownCache::new();
+    let opts_unicode = MarkdownOptions::new(&theme)
+        .width(Some(24))
+        .copy_label(Some("⧉ copy"));
+    let first = render_markdown_incremental_with_anchors(&mut cache, multi, &opts_unicode);
+    assert_eq!(first, render_markdown_with_anchors(multi, &opts_unicode));
+
+    let opts_ascii = MarkdownOptions::new(&theme)
+        .width(Some(24))
+        .ascii(true)
+        .copy_label(Some("copy"));
+    let second = render_markdown_incremental_with_anchors(&mut cache, multi, &opts_ascii);
+    assert_eq!(second, render_markdown_with_anchors(multi, &opts_ascii));
 }
 
 fn rendered_text(lines: &[Line<'_>]) -> String {
