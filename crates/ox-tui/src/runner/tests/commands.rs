@@ -17,7 +17,7 @@ use ox_core::plugin::{
     NoopHostCallback, PluginClient, PluginCommand, PluginCommandOutput, PluginCommandOutputMode,
     PluginError, PluginManifest,
 };
-use ox_core::session::SessionStore;
+use ox_core::session::{SessionArchiveFilter, SessionStore};
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 use ox_core::test_support::{
     RestartPluginFixture, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER, fixture_script,
@@ -1691,6 +1691,11 @@ fn push_command_events(events: &mut Vec<io::Result<crossterm::event::Event>>, li
     }
 }
 
+fn submit_command(app: &mut App, cmd: &str) -> Option<AppAction> {
+    crate::test_support::type_text(app, cmd);
+    app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Enter))
+}
+
 #[tokio::test]
 async fn archive_command_archives_session_and_starts_fresh_session() {
     let store = Arc::new(std::sync::Mutex::new(
@@ -1785,16 +1790,7 @@ async fn unarchive_and_archive_edge_cases_report_notices() {
         .with_session_id("session-initial")
         .with_session_store(Arc::clone(&store));
 
-    let submit_cmd = |app: &mut App, cmd: &str| {
-        for ch in cmd.chars() {
-            _ = app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Char(
-                ch,
-            )));
-        }
-        app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Enter))
-    };
-
-    assert!(submit_cmd(&mut app, "/unarchive").is_none());
+    assert!(submit_command(&mut app, "/unarchive").is_none());
     assert!(
         store
             .lock()
@@ -1813,7 +1809,7 @@ async fn unarchive_and_archive_edge_cases_report_notices() {
         "Unarchived current session."
     );
 
-    assert!(submit_cmd(&mut app, "/unarchive").is_none());
+    assert!(submit_command(&mut app, "/unarchive").is_none());
     assert_eq!(
         app.notices()
             .get(SESSION_ARCHIVE_NOTICE_KEY)
@@ -1823,7 +1819,7 @@ async fn unarchive_and_archive_edge_cases_report_notices() {
     );
 
     app.submit_user_message("in flight".into(), Vec::new());
-    assert!(submit_cmd(&mut app, "/archive").is_none());
+    assert!(submit_command(&mut app, "/archive").is_none());
     assert_eq!(
         app.notices()
             .get(BUSY_COMMAND_NOTICE_KEY)
@@ -1853,4 +1849,150 @@ async fn unarchive_and_archive_edge_cases_report_notices() {
         .expect("ephemeral archive notice");
     assert_eq!(ephemeral_notice.severity, NoticeSeverity::Warn);
     assert_eq!(ephemeral_notice.message, "No persisted session to archive.");
+}
+
+#[test]
+fn unarchive_command_handles_busy_ephemeral_and_missing_session() {
+    // Busy agent rejects /unarchive with a warning notice.
+    let mut busy_app = App::new(TEST_MODEL);
+    busy_app.submit_user_message("in flight".into(), Vec::new());
+    assert!(submit_command(&mut busy_app, "/unarchive").is_none());
+    let busy_notice = busy_app
+        .notices()
+        .get(BUSY_COMMAND_NOTICE_KEY)
+        .expect("busy unarchive notice");
+    assert_eq!(busy_notice.severity, NoticeSeverity::Warn);
+    assert_eq!(
+        busy_notice.message,
+        "Cannot unarchive session while the agent is busy."
+    );
+
+    // Ephemeral session without a store reports no persisted session.
+    let mut ephemeral_app = App::new(TEST_MODEL);
+    assert!(submit_command(&mut ephemeral_app, "/unarchive").is_none());
+    let ephemeral_notice = ephemeral_app
+        .notices()
+        .get(SESSION_ARCHIVE_NOTICE_KEY)
+        .expect("ephemeral unarchive notice");
+    assert_eq!(ephemeral_notice.severity, NoticeSeverity::Warn);
+    assert_eq!(
+        ephemeral_notice.message,
+        "No persisted session to unarchive."
+    );
+
+    // Persisted store whose current session_id no longer exists reports no persisted session.
+    let store = Arc::new(std::sync::Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    let mut missing_app = App::new(TEST_MODEL)
+        .with_session_id("session-missing")
+        .with_session_store(store);
+    assert!(submit_command(&mut missing_app, "/unarchive").is_none());
+    let missing_notice = missing_app
+        .notices()
+        .get(SESSION_ARCHIVE_NOTICE_KEY)
+        .expect("missing-session unarchive notice");
+    assert_eq!(missing_notice.severity, NoticeSeverity::Warn);
+    assert_eq!(missing_notice.message, "No persisted session to unarchive.");
+}
+
+#[tokio::test]
+async fn archive_command_handles_missing_session_and_rolls_back_failed_switch() {
+    // 1. Archiving a session_id absent from the store reports an error and preserves transcript.
+    let store = Arc::new(std::sync::Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    let mut missing_app = App::new(TEST_MODEL)
+        .with_cwd("/work")
+        .with_session_id("session-missing")
+        .with_session_store(Arc::clone(&store));
+    missing_app.replace_transcript_from_messages(vec![Message::user("keep me")]);
+
+    let mut terminal = ratatui::Terminal::new(TestBackend::new(100, 30)).expect("test terminal");
+    let mut events_vec = Vec::new();
+    push_command_events(&mut events_vec, &["/archive", "/quit"]);
+    let mut events = futures_util::stream::iter(events_vec);
+    let mut signals = futures_util::stream::pending();
+    super::super::run_loop(
+        &mut terminal,
+        &mut missing_app,
+        &mut events,
+        &mut signals,
+        TestHost::default(),
+    )
+    .await
+    .expect("run_loop /archive missing session should exit cleanly");
+
+    let missing_notice = missing_app
+        .notices()
+        .get(SESSION_ARCHIVE_NOTICE_KEY)
+        .expect("missing archive error notice");
+    assert_eq!(missing_notice.severity, NoticeSeverity::Error);
+    assert!(
+        missing_notice
+            .message
+            .starts_with("Failed to archive session:"),
+        "unexpected notice: {}",
+        missing_notice.message
+    );
+    assert_eq!(missing_app.session_id(), Some("session-missing"));
+    assert_eq!(missing_app.messages(), &[Message::user("keep me")]);
+
+    // 2. Failing switch_session deletes the newly created orphan session while keeping the
+    // original session archived.
+    store
+        .lock()
+        .expect("lock store")
+        .create_session("session-initial", "Initial work", TEST_MODEL, "/work")
+        .expect("create initial session");
+    let mut app = App::new(TEST_MODEL)
+        .with_cwd("/work")
+        .with_session_id("session-initial")
+        .with_session_store(Arc::clone(&store));
+
+    let failing_host = TestHost::<TestBackend> {
+        switch_session: Box::new(|_| Err(anyhow!("simulated switch failure"))),
+        ..TestHost::default()
+    };
+    let mut events_vec = Vec::new();
+    push_command_events(&mut events_vec, &["/archive", "/quit"]);
+    let mut events = futures_util::stream::iter(events_vec);
+    let mut signals = futures_util::stream::pending();
+    super::super::run_loop(
+        &mut terminal,
+        &mut app,
+        &mut events,
+        &mut signals,
+        failing_host,
+    )
+    .await
+    .expect("run_loop /archive switch failure should exit cleanly");
+
+    let switch_notice = app
+        .notices()
+        .get(SESSION_ARCHIVE_NOTICE_KEY)
+        .expect("switch failure archive notice");
+    assert_eq!(switch_notice.severity, NoticeSeverity::Error);
+    assert_eq!(
+        switch_notice.message,
+        "Archived session, but failed to start a new session: simulated switch failure"
+    );
+
+    let guard = store.lock().expect("lock store");
+    assert!(
+        guard
+            .get_session("session-initial")
+            .expect("get initial")
+            .expect("initial exists")
+            .archived_at
+            .is_some(),
+        "original session should remain archived"
+    );
+    assert!(
+        guard
+            .list_sessions(SessionArchiveFilter::Active)
+            .expect("list active sessions")
+            .is_empty(),
+        "failed switch_session must delete the newly created orphan session"
+    );
 }

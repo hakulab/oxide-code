@@ -138,3 +138,132 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
         text.to_owned()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
+    use serde_json::json;
+
+    use super::{MAX_RECAP_BLOCK_CHARS, MAX_RECAP_PROMPT_CHARS, build_recap_params};
+    use crate::style::config::TuiRecapConfig;
+
+    #[test]
+    fn build_recap_params_formats_blocks_omits_reasoning_and_truncates_utf8() {
+        let long_utf8 = "é".repeat(MAX_RECAP_BLOCK_CHARS + 25);
+        let messages = vec![
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::Reasoning {
+                        text: "private chain of thought".into(),
+                        signature: None,
+                    },
+                    ContentBlock::RedactedReasoning {
+                        data: "opaque-redacted-payload".into(),
+                    },
+                ],
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "   \n\t  ".into(),
+                }],
+            },
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::Text { text: long_utf8 },
+                    ContentBlock::Attachment {
+                        media_type: "image/png".into(),
+                        filename: Some("diagram.png".into()),
+                        source: AttachmentSource::Base64 {
+                            data: "aGVsbG8=".into(),
+                        },
+                    },
+                ],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::Reasoning {
+                        text: "hidden thought".into(),
+                        signature: None,
+                    },
+                    ContentBlock::ToolCall {
+                        id: "call_1".into(),
+                        name: "read".into(),
+                        arguments: json!({ "path": "src/lib.rs" }),
+                        thought_signature: None,
+                    },
+                ],
+            },
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::ToolResult {
+                        call_id: "call_1".into(),
+                        content: "fn main() {}".into(),
+                        is_error: false,
+                    },
+                    ContentBlock::ToolResult {
+                        call_id: "call_2".into(),
+                        content: "   ".into(),
+                        is_error: false,
+                    },
+                    ContentBlock::ToolResult {
+                        call_id: "call_3".into(),
+                        content: "permission denied".into(),
+                        is_error: true,
+                    },
+                ],
+            },
+        ];
+
+        let params = build_recap_params(&messages, Some("session-1"), &TuiRecapConfig::default());
+
+        assert_eq!(params.session_id.as_deref(), Some("session-1"));
+        assert!(!params.prompt.contains("private chain of thought"));
+        assert!(!params.prompt.contains("opaque-redacted-payload"));
+        assert!(!params.prompt.contains("hidden thought"));
+        assert!(params.prompt.contains("[attachment: image/png]"));
+        assert!(params.prompt.contains("[tool call: read]"));
+        assert!(params.prompt.contains("[tool result: fn main() {}]"));
+        assert!(params.prompt.contains("[tool result]\n"));
+        assert!(params.prompt.contains("[tool error: permission denied]"));
+
+        let expected_truncated = format!("{}...", "é".repeat(MAX_RECAP_BLOCK_CHARS));
+        assert!(
+            params.prompt.contains(&expected_truncated),
+            "multibyte UTF-8 text should truncate on char boundary"
+        );
+        assert!(
+            !params
+                .prompt
+                .contains(&"é".repeat(MAX_RECAP_BLOCK_CHARS + 1)),
+            "truncated text must not exceed MAX_RECAP_BLOCK_CHARS"
+        );
+    }
+
+    #[test]
+    fn build_recap_params_enforces_prompt_char_budget_keeping_newest_messages() {
+        let filler = "x".repeat(1_200);
+        let messages: Vec<Message> = (0..20)
+            .map(|i| Message::user(format!("msg-{i:02} {filler}")))
+            .collect();
+
+        let params = build_recap_params(&messages, None, &TuiRecapConfig::default());
+
+        assert!(
+            params.prompt.contains("msg-19"),
+            "newest message must be kept"
+        );
+        assert!(
+            !params.prompt.contains("msg-00"),
+            "oldest messages exceeding MAX_RECAP_PROMPT_CHARS must be dropped"
+        );
+        assert!(
+            params.prompt.chars().count() <= MAX_RECAP_PROMPT_CHARS + 100,
+            "prompt length should stay bounded by MAX_RECAP_PROMPT_CHARS"
+        );
+    }
+}
