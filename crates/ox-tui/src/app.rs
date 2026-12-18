@@ -1679,6 +1679,16 @@ impl App {
         self.fullscreen_notice = None;
     }
 
+    pub(super) fn set_fullscreen(&mut self, mode: FullscreenMode) {
+        self.fullscreen_notice = None;
+        self.fullscreen = Some(mode);
+    }
+
+    pub(super) fn take_fullscreen(&mut self) -> Option<FullscreenMode> {
+        self.fullscreen_notice = None;
+        self.fullscreen.take()
+    }
+
     #[must_use]
     pub fn next_notice_expiry(&self) -> Option<Instant> {
         let bar = self.notices.next_expiry();
@@ -2143,7 +2153,7 @@ impl App {
             Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
             Some(FullscreenMode::TaskPreview(_)) => self.close_task_preview(),
             Some(FullscreenMode::Resume(_) | FullscreenMode::PluginView(_)) => {
-                self.fullscreen = None;
+                _ = self.take_fullscreen();
                 self.last_click = None;
             }
             None => {}

@@ -170,7 +170,7 @@ impl App {
                     }
 
                     Some(HitTarget::PluginViewAction(PluginViewFooterAction::Close)) => {
-                        self.fullscreen = None;
+                        _ = self.take_fullscreen();
                         None
                     }
 

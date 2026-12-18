@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ox_core::message::Message;
 use ox_core::test_support::TEST_MODEL;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -427,6 +428,32 @@ fn copy_keys_dispatch_active_tab_and_clear_transient_fullscreen_notice_on_input(
     assert!(app.fullscreen_notice().is_some());
     assert!(app.prune_expired_notices(now + Duration::from_secs(4)));
     assert!(app.fullscreen_notice().is_none());
+
+    let mut switch_app = App::new(TEST_MODEL).with_messages(vec![Message::user("hello")]);
+    switch_app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("week"), 2),
+        "week".into(),
+        (104, 25),
+    );
+    switch_app.set_fullscreen_notice_at(
+        NoticeSeverity::Info,
+        "Copied 2 lines (12 bytes) to clipboard",
+        Duration::from_secs(4),
+        now,
+    );
+    assert_eq!(switch_app.handle_key(ctrl('c')), None);
+    assert!(switch_app.fullscreen().is_none());
+    assert!(switch_app.fullscreen_notice().is_none());
+
+    switch_app.set_input("/rewind".into());
+    assert_eq!(switch_app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(
+        switch_app.fullscreen(),
+        Some(FullscreenMode::Rewind(_))
+    ));
+    assert!(switch_app.fullscreen_notice().is_none());
 }
 
 #[test]

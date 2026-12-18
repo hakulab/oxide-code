@@ -241,7 +241,7 @@ impl App {
                 match self.fullscreen.as_mut() {
                     Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
                     Some(FullscreenMode::Resume(_) | FullscreenMode::PluginView(_)) => {
-                        self.fullscreen = None;
+                        _ = self.take_fullscreen();
                         self.last_click = None;
                     }
                     Some(FullscreenMode::TaskPreview(state)) => {

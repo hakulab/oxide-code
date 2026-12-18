@@ -223,6 +223,36 @@ fn render_fullscreen_notice_replaces_footer_hints_and_restores_on_clear() {
     let rewind_notice = buffer_snapshot(&render_buffer(&rewind_app, 90, 12));
     assert!(rewind_notice.contains("failed to copy to clipboard: broken pipe"));
     assert!(!rewind_notice.contains("Enter rewind"));
+
+    let scrollable_lines: Vec<String> = (1..=30).map(|i| format!("Row {i:02}")).collect();
+    let scrollable_view = CachedPluginView::from_value(json!({
+        "title": "Logs",
+        "lines": scrollable_lines,
+    }))
+    .expect("valid scrollable view");
+    let mut scroll_app = App::new(TEST_MODEL).with_tui_config(config_for_preset("ascii"));
+    scroll_app.open_plugin_view(
+        "ox-logs".into(),
+        "logs".into(),
+        scrollable_view,
+        String::new(),
+        (48, 12),
+    );
+    scroll_app.set_fullscreen_notice(
+        NoticeSeverity::Warn,
+        "Copied 30 lines (204800 bytes) to clipboard (large payload may be truncated by terminal)",
+        Duration::from_secs(4),
+    );
+    let scroll_screen = buffer_snapshot(&render_buffer(&scroll_app, 48, 12));
+    let footer_row = scroll_screen.lines().last().expect("footer row");
+    assert!(footer_row.contains("Copied 30 lines"));
+    assert!(footer_row.contains("..."));
+    assert!(footer_row.contains("1-8 / 30"));
+    assert!(
+        footer_row.find("...").expect("ellipsis") + 3
+            < footer_row.find("1-8 / 30").expect("scroll indicator"),
+        "truncated notice and scroll indicator must not overlap: {footer_row:?}"
+    );
 }
 
 fn config_for_preset(preset: &str) -> TuiConfig {

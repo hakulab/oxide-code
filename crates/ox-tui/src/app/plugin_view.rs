@@ -172,10 +172,9 @@ impl App {
             return;
         }
         self.clear_overlay();
-        self.clear_fullscreen_notice();
         self.last_click = None;
         self.composer.clear_trigger();
-        self.fullscreen = Some(FullscreenMode::PluginView(PluginViewState::new(
+        self.set_fullscreen(FullscreenMode::PluginView(PluginViewState::new(
             plugin_name,
             command_name,
             view,
@@ -344,7 +343,7 @@ impl App {
             }
 
             (KeyCode::Esc | KeyCode::Char('q'), KeyModifiers::NONE) => {
-                self.fullscreen = None;
+                _ = self.take_fullscreen();
                 self.last_click = None;
                 None
             }

@@ -1021,7 +1021,7 @@ impl App {
             state.expand_ancestors(active_id, store);
         }
         state.refresh_preview(cwd, store);
-        self.fullscreen = Some(FullscreenMode::Resume(state));
+        self.set_fullscreen(FullscreenMode::Resume(state));
     }
 
     pub(super) fn open_resume_from_store(&mut self) {
@@ -1062,12 +1062,12 @@ impl App {
         match outcome {
             ResumeOutcome::Continue => None,
             ResumeOutcome::Close => {
-                self.fullscreen = None;
+                _ = self.take_fullscreen();
                 self.last_click = None;
                 None
             }
             ResumeOutcome::Action(action) => {
-                self.fullscreen = None;
+                _ = self.take_fullscreen();
                 self.last_click = None;
                 Some(action)
             }
