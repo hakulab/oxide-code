@@ -271,7 +271,11 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         messages: &mut Vec<Message>,
     ) -> Result<CompactionOutcome, CompactionError> {
         match prepared {
-            IdleCompactPrepared::Mock(next_messages, outcome) => {
+            IdleCompactPrepared::Mock {
+                next_messages,
+                outcome,
+                ..
+            } => {
                 *messages = next_messages;
                 Ok(outcome)
             }

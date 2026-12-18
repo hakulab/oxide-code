@@ -30,6 +30,15 @@ pub struct PreparedCompaction {
     outcome: CompactionOutcome,
 }
 
+impl PreparedCompaction {
+    /// Returns `true` when `messages` still equals the exact snapshot this compaction was
+    /// prepared from.
+    #[must_use]
+    pub fn matches_history(&self, messages: &[Message]) -> bool {
+        self.original_messages == messages
+    }
+}
+
 const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(4);
 
 /// Per-run high-water circuit breaker preventing repeated automatic compaction attempts when usage

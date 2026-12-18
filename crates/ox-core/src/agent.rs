@@ -3,6 +3,7 @@
 mod compaction;
 pub use self::compaction::PreparedCompaction;
 mod complete;
+pub use self::complete::{HostCompleteError, run_host_complete};
 mod hooks;
 mod steering;
 mod tools;

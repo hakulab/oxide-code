@@ -24,13 +24,13 @@ use tokio::sync::mpsc;
 
 use super::recap::{RECAP_NOTICE_KEY, build_recap_params, current_unix_ms, is_session_older_than};
 use super::{
-    ActiveBtw, ActiveIdleCompact, ActivePluginLoad, ActiveRecap, ActiveSideTurn, ActiveTurn,
-    BackgroundEvent, ClipboardPasteOutcome, CompactResult, DiffRefreshOutcome, DoctorRunOutcome,
-    EditorOutcome, IdleCompactOutcome, LoopContext, LoopControl, ModelSwitchOutcome,
-    PluginCommandOutcome, PluginLoadOutcome, PluginReloadOutcome, PreparedPluginPayload,
-    RecapOutcome, RunnerHost, ServiceRestartOutcome, ServiceRestartTaskOutcome,
-    ShellCommandOutcome, SinglePluginPayload, SinglePluginReloadOutcome, SinglePluginTaskOutcome,
-    cancel_all_active, prune_injected_peer_mail, reload_plugins_in_place,
+    ActiveBackgroundOp, ActiveBtw, ActivePluginLoad, ActiveSideTurn, ActiveTurn, BackgroundEvent,
+    ClipboardPasteOutcome, CompactResult, DiffRefreshOutcome, DoctorRunOutcome, EditorOutcome,
+    IdleCompactOutcome, LoopContext, LoopControl, ModelSwitchOutcome, PluginCommandOutcome,
+    PluginLoadOutcome, PluginReloadOutcome, PreparedPluginPayload, RecapOutcome, RunnerHost,
+    ServiceRestartOutcome, ServiceRestartTaskOutcome, ShellCommandOutcome, SinglePluginPayload,
+    SinglePluginReloadOutcome, SinglePluginTaskOutcome, cancel_all_active,
+    prune_injected_peer_mail, reload_plugins_in_place,
 };
 use crate::app::{
     App, AppAction, BUSY_COMMAND_NOTICE_KEY, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL,
@@ -62,10 +62,18 @@ where
             start_btw_question(ctx.app, &question, ctx.active_btw, ctx.host);
         }
         AppAction::CancelSideQuestion => ctx.active_btw.cancel_and_clear(),
-        AppAction::Rewind(turn_index) => handle_rewind_action(ctx, turn_index),
+        AppAction::Rewind(turn_index) => {
+            ctx.active_idle_compact.cancel_and_clear();
+            cancel_active_recap(ctx.app, ctx.active_recap);
+            handle_rewind_action(ctx, turn_index);
+        }
         AppAction::OpenEditor => handle_open_editor(ctx)?,
         AppAction::ClearScreen => ctx.terminal.clear()?,
-        AppAction::Fork(turn) => handle_fork_action(ctx, turn),
+        AppAction::Fork(turn) => {
+            ctx.active_idle_compact.cancel_and_clear();
+            cancel_active_recap(ctx.app, ctx.active_recap);
+            handle_fork_action(ctx, turn);
+        }
         AppAction::OpenSideChat { topic, session_id } => handle_open_side_chat(
             ctx.app,
             topic.as_deref(),
@@ -95,7 +103,7 @@ where
             title,
         } => {
             ctx.active_idle_compact.cancel_and_clear();
-            ctx.active_recap.cancel_and_clear();
+            cancel_active_recap(ctx.app, ctx.active_recap);
             handle_fork_session(ctx.app, &session_id, at, title.as_deref(), ctx.host);
         }
         AppAction::Compact(focus) => {
@@ -201,6 +209,7 @@ fn handle_quit_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
 ) -> LoopControl {
     cancel_all_active(
+        ctx.app,
         ctx.active_turn,
         ctx.active_btw,
         ctx.active_side,
@@ -593,9 +602,11 @@ fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
     session_id: &str,
 ) {
     ctx.active_idle_compact.cancel_and_clear();
-    ctx.active_recap.cancel_and_clear();
+    cancel_active_recap(ctx.app, ctx.active_recap);
     let resumed_updated_at = session_updated_at(ctx.app, session_id);
-    handle_switch_session(ctx.app, session_id, &mut |sid| ctx.host.switch_session(sid));
+    if !handle_switch_session(ctx.app, session_id, &mut |sid| ctx.host.switch_session(sid)) {
+        return;
+    }
     ctx.app
         .record_activity(tokio::time::Instant::now().into_std());
     if let (Some(threshold), Some(updated_at)) = (
@@ -615,7 +626,11 @@ fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-pub(super) fn handle_switch_session<W>(app: &mut App, session_id: &str, switch_session: &mut W)
+pub(super) fn handle_switch_session<W>(
+    app: &mut App,
+    session_id: &str,
+    switch_session: &mut W,
+) -> bool
 where
     W: FnMut(&str) -> Result<Vec<Message>>,
 {
@@ -627,9 +642,11 @@ where
             app.replace_transcript_from_messages(messages);
             sync_peer_session_metadata(app, session_id, None);
             app.push_system_message(format!("Resumed session {session_id}"));
+            true
         }
         Err(err) => {
             app.push_system_message(format!("failed to resume session {session_id}: {err}"));
+            false
         }
     }
 }
@@ -793,7 +810,7 @@ pub(super) fn apply_compact_result(app: &mut App, result: CompactResult) {
 
 pub(super) fn spawn_idle_compact<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
-    active_idle_compact: &mut ActiveIdleCompact,
+    active_idle_compact: &mut ActiveBackgroundOp,
     host: &mut H,
     tx: &mpsc::UnboundedSender<BackgroundEvent>,
 ) {
@@ -817,7 +834,7 @@ pub(super) fn spawn_idle_compact<B: Backend, H: RunnerHost<B>>(
 pub(super) fn apply_idle_compact_outcome<B: Backend, H: RunnerHost<B>>(
     outcome: IdleCompactOutcome,
     app: &mut App,
-    active_idle_compact: &mut ActiveIdleCompact,
+    active_idle_compact: &mut ActiveBackgroundOp,
     host: &mut H,
 ) {
     if !active_idle_compact.take_if_matching(outcome.generation) || app.is_busy() {
@@ -825,6 +842,9 @@ pub(super) fn apply_idle_compact_outcome<B: Backend, H: RunnerHost<B>>(
     }
     match outcome.result {
         Ok(prepared) => {
+            if !prepared.matches_history(app.messages()) {
+                return;
+            }
             let mut messages = app.messages().to_vec();
             match host.commit_idle_compact(prepared, &mut messages) {
                 Ok(compaction) => {
@@ -849,9 +869,14 @@ pub(super) fn apply_idle_compact_outcome<B: Backend, H: RunnerHost<B>>(
     }
 }
 
+pub(super) fn cancel_active_recap(app: &mut App, active_recap: &mut ActiveBackgroundOp) {
+    active_recap.cancel_and_clear();
+    _ = app.notices_mut().remove(RECAP_NOTICE_KEY);
+}
+
 pub(super) fn spawn_recap<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
-    active_recap: &mut ActiveRecap,
+    active_recap: &mut ActiveBackgroundOp,
     host: &mut H,
     tx: &mpsc::UnboundedSender<BackgroundEvent>,
     manual: bool,
@@ -865,7 +890,7 @@ pub(super) fn spawn_recap<B: Backend, H: RunnerHost<B>>(
     let params = build_recap_params(app.messages(), app.session_id(), &app.tui_config().recap);
     let (generation, cancel) = active_recap.start();
     let Some(fut) = host.start_complete(params, cancel) else {
-        active_recap.cancel_and_clear();
+        cancel_active_recap(app, active_recap);
         if manual {
             app.push_system_message("Recap is unavailable for this host.");
         }
@@ -893,7 +918,7 @@ pub(super) fn spawn_recap<B: Backend, H: RunnerHost<B>>(
 pub(super) fn apply_recap_outcome(
     outcome: RecapOutcome,
     app: &mut App,
-    active_recap: &mut ActiveRecap,
+    active_recap: &mut ActiveBackgroundOp,
 ) {
     if !active_recap.take_if_matching(outcome.generation) {
         return;

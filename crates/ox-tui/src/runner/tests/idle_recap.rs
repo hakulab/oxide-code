@@ -4,8 +4,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use anyhow::bail;
 use crossterm::event::{Event, KeyCode};
 use futures_util::{Stream, stream};
+use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::client::StopReason;
 use ox_core::compaction::{CompactionOutcome, CompactionTrigger};
 use ox_core::message::Message;
 use ox_core::session::SessionStore;
@@ -14,8 +17,9 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio::sync::{Notify, mpsc};
 
-use super::super::recap::{current_unix_ms, is_session_older_than};
-use super::super::{IdleCompactPrepared, run_loop};
+use super::super::actions::apply_idle_compact_outcome;
+use super::super::recap::{RECAP_NOTICE_KEY, current_unix_ms, is_session_older_than};
+use super::super::{ActiveBackgroundOp, IdleCompactOutcome, IdleCompactPrepared, run_loop};
 use super::TestHost;
 use crate::app::TranscriptEntry;
 use crate::style::config::TuiConfig;
@@ -80,10 +84,11 @@ async fn idle_auto_compaction_runs_once_per_window_and_respects_keep_recent() {
                         .cloned()
                         .unwrap_or_else(|| Message::user("tail")),
                 ];
-                Some(Ok(IdleCompactPrepared::Mock(
-                    kept,
-                    mock_compaction_outcome(),
-                )))
+                Some(Ok(IdleCompactPrepared::Mock {
+                    original_messages: messages,
+                    next_messages: kept,
+                    outcome: mock_compaction_outcome(),
+                }))
             }))
         }),
         ..TestHost::default()
@@ -226,6 +231,114 @@ async fn idle_auto_compaction_cancels_immediately_on_user_input() {
     assert_eq!(cancel_app.input(), "h");
 }
 
+#[test]
+fn stale_idle_compaction_outcome_is_discarded_when_history_diverges() {
+    let original = sample_history();
+    let mut app = test_app().with_messages(original.clone());
+    let mut active = ActiveBackgroundOp::default();
+    let (generation, _cancel) = active.start();
+
+    // Simulate a non-keyboard history mutation (for example a shell injection or mailbox turn)
+    // landing before the background idle compaction outcome is applied.
+    _ = app.submit_user_message("newer message arrived".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::Done {
+        messages: app.messages().to_vec(),
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+    });
+    let expected_messages = app.messages().to_vec();
+
+    let mut host = TestHost::<TestBackend>::default();
+    apply_idle_compact_outcome(
+        IdleCompactOutcome {
+            generation,
+            result: Ok(IdleCompactPrepared::Mock {
+                original_messages: original,
+                next_messages: vec![Message::user(
+                    "<compaction-summary>\nstale\n</compaction-summary>",
+                )],
+                outcome: mock_compaction_outcome(),
+            }),
+        },
+        &mut app,
+        &mut active,
+        &mut host,
+    );
+
+    assert_eq!(
+        app.messages(),
+        expected_messages.as_slice(),
+        "stale idle compaction must not overwrite newer conversation history"
+    );
+    assert!(
+        !app.entries()
+            .iter()
+            .any(|e| matches!(e, TranscriptEntry::CompactionSummary { .. })),
+        "stale idle compaction must not emit a compaction summary card"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn clear_cancels_in_flight_recap_and_dismisses_loading_notice() {
+    let mut app = test_app().with_messages(sample_history());
+    let started = Arc::new(Notify::new());
+    let started_ref = Arc::clone(&started);
+    let was_cancelled = Arc::new(AtomicBool::new(false));
+    let cancelled_ref = Arc::clone(&was_cancelled);
+
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let mut events = channel_event_stream(ev_rx);
+    let mut signals = stream::pending();
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("test terminal");
+
+    let host = TestHost {
+        start_complete: Box::new(move |_params, cancel| {
+            let started = Arc::clone(&started_ref);
+            let cancelled = Arc::clone(&cancelled_ref);
+            Some(Box::pin(async move {
+                started.notify_one();
+                cancel.cancelled().await;
+                cancelled.store(true, Ordering::SeqCst);
+                None
+            }))
+        }),
+        ..TestHost::default()
+    };
+
+    let driver = async {
+        tokio::task::yield_now().await;
+        let mut cmd_events = Vec::new();
+        push_command_events(&mut cmd_events, "/recap");
+        for ev in cmd_events {
+            _ = ev_tx.send(ev);
+        }
+        started.notified().await;
+
+        let mut clear_events = Vec::new();
+        push_command_events(&mut clear_events, "/clear");
+        for ev in clear_events {
+            _ = ev_tx.send(ev);
+        }
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        drop(ev_tx);
+    };
+
+    let (res, ()) = tokio::join!(
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+        driver,
+    );
+    res.expect("run_loop should exit cleanly");
+    assert!(
+        was_cancelled.load(Ordering::SeqCst),
+        "/clear must cancel in-flight recap"
+    );
+    assert!(
+        app.notices().get(RECAP_NOTICE_KEY).is_none(),
+        "cancelling /recap must clear the loading notice"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn manual_and_lazy_on_return_recap_use_host_complete_without_mutating_history() {
     let mut cfg = TuiConfig::default();
@@ -325,26 +438,47 @@ async fn manual_and_lazy_on_return_recap_use_host_complete_without_mutating_hist
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn resume_of_older_session_triggers_opt_in_recap() {
+fn seed_old_and_fresh_sessions() -> (Arc<Mutex<SessionStore>>, String, String) {
     let store = Arc::new(Mutex::new(
         SessionStore::open_in_memory().expect("open store"),
     ));
-    let old_id = {
+    let now_ms = current_unix_ms();
+    let (old_id, fresh_id) = {
         let guard = store.lock().unwrap();
-        let rec = guard
+        let old = guard
             .create_session("session-old-1", "Old session", "test-model", "/tmp/work")
-            .expect("create session");
+            .expect("create old session");
         guard
-            .append_message(&rec.id, &Message::user("old prompt"))
+            .append_message(&old.id, &Message::user("old prompt"))
             .expect("append user");
         guard
-            .append_message(&rec.id, &Message::assistant("old answer"))
+            .append_message(&old.id, &Message::assistant("old answer"))
             .expect("append assistant");
-        rec.id
-    };
+        guard
+            .set_updated_at(&old.id, now_ms - 7_200_000)
+            .expect("backdate old session");
 
-    // Sanity-check pure session-age helper.
+        let fresh = guard
+            .create_session(
+                "session-fresh-1",
+                "Fresh session",
+                "test-model",
+                "/tmp/work",
+            )
+            .expect("create fresh session");
+        guard
+            .append_message(&fresh.id, &Message::user("fresh prompt"))
+            .expect("append user");
+        guard
+            .append_message(&fresh.id, &Message::assistant("fresh answer"))
+            .expect("append assistant");
+        (old.id, fresh.id)
+    };
+    (store, old_id, fresh_id)
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_of_older_session_triggers_opt_in_recap() {
     let now_ms = current_unix_ms();
     assert!(is_session_older_than(
         now_ms - 600_000,
@@ -357,10 +491,7 @@ async fn resume_of_older_session_triggers_opt_in_recap() {
         Duration::from_mins(5)
     ));
 
-    // Advance wall-clock threshold to 1ms via idle_secs=1 and sleep/backdate isn't needed if we
-    // verify the store's updated_at is backdated via SQL or verify the non-triggering fresh case:
-    // here we test a fresh session does not trigger, and with a 1s threshold we verify `/resume`
-    // integrates cleanly.
+    let (store, old_id, fresh_id) = seed_old_and_fresh_sessions();
     let mut cfg = TuiConfig::default();
     cfg.recap.idle_secs = Some(3600);
     let mut app = test_app()
@@ -394,9 +525,17 @@ async fn resume_of_older_session_triggers_opt_in_recap() {
 
     let driver = async {
         tokio::task::yield_now().await;
-        let mut cmd_events = Vec::new();
-        push_command_events(&mut cmd_events, &format!("/resume {old_id}"));
-        for ev in cmd_events {
+        let mut fresh_events = Vec::new();
+        push_command_events(&mut fresh_events, &format!("/resume {fresh_id}"));
+        for ev in fresh_events {
+            _ = ev_tx.send(ev);
+        }
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+
+        let mut old_events = Vec::new();
+        push_command_events(&mut old_events, &format!("/resume {old_id}"));
+        for ev in old_events {
             _ = ev_tx.send(ev);
         }
         tokio::task::yield_now().await;
@@ -411,7 +550,64 @@ async fn resume_of_older_session_triggers_opt_in_recap() {
     res.expect("run_loop should exit cleanly");
     assert_eq!(
         calls.load(Ordering::SeqCst),
+        1,
+        "resuming an older session must trigger recap once while a fresh session must not"
+    );
+    assert!(
+        app.entries().iter().any(|e| matches!(
+            e,
+            TranscriptEntry::Recap { content } if content == "- Resumed summary"
+        )),
+        "resuming an older session must render a read-only recap card"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_resume_does_not_trigger_old_session_recap() {
+    let (store, old_id, _fresh_id) = seed_old_and_fresh_sessions();
+    let mut cfg = TuiConfig::default();
+    cfg.recap.idle_secs = Some(3600);
+    let mut fail_app = test_app()
+        .with_tui_config(cfg)
+        .with_session_store(Arc::clone(&store));
+    let fail_calls = Arc::new(AtomicUsize::new(0));
+    let fail_calls_ref = Arc::clone(&fail_calls);
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let mut events = channel_event_stream(ev_rx);
+    let mut signals = stream::pending();
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("test terminal");
+    let fail_host = TestHost {
+        switch_session: Box::new(|_| bail!("simulated switch failure")),
+        start_complete: Box::new(move |_params, _cancel| {
+            fail_calls_ref.fetch_add(1, Ordering::SeqCst);
+            None
+        }),
+        ..TestHost::default()
+    };
+    let driver = async {
+        tokio::task::yield_now().await;
+        let mut cmd_events = Vec::new();
+        push_command_events(&mut cmd_events, &format!("/resume {old_id}"));
+        for ev in cmd_events {
+            _ = ev_tx.send(ev);
+        }
+        tokio::task::yield_now().await;
+        drop(ev_tx);
+    };
+    let (res, ()) = tokio::join!(
+        run_loop(
+            &mut terminal,
+            &mut fail_app,
+            &mut events,
+            &mut signals,
+            fail_host
+        ),
+        driver,
+    );
+    res.expect("run_loop should exit cleanly");
+    assert_eq!(
+        fail_calls.load(Ordering::SeqCst),
         0,
-        "resuming a freshly created session must not trigger an old-session recap"
+        "failed /resume must not trigger an old-session recap"
     );
 }

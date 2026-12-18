@@ -1,16 +1,28 @@
-//! Standalone, cache-safe `host/complete` execution for [`Agent`].
+//! Standalone, cache-safe `host/complete` execution for [`Agent`] and plugin host callbacks.
 
 use std::future::Future;
 use std::sync::Arc;
 
 use futures_util::StreamExt as _;
 use ox_protocol::plugin::{HostCompleteParams, HostCompleteResult};
+use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use super::Agent;
 use crate::client::{Request, ResponseEvent, Wire};
 use crate::message::Message;
-use crate::subagent::{ConfigModelResolver, ModelResolver as _};
+use crate::subagent::{ModelResolver, SpawnError};
+
+/// Errors produced while resolving or executing a `host/complete` request.
+#[derive(Debug, Error)]
+pub enum HostCompleteError {
+    /// Caller supplied invalid or mutually exclusive parameters (or an unknown profile / provider).
+    #[error("{0}")]
+    InvalidParams(String),
+    /// Provider request or streaming failed.
+    #[error("{0}")]
+    Internal(String),
+}
 
 impl Agent {
     /// Runs a standalone, cancellable `host/complete` request without mutating conversation
@@ -18,7 +30,7 @@ impl Agent {
     pub fn complete_detached(
         &self,
         params: &HostCompleteParams,
-        resolver: Option<&ConfigModelResolver>,
+        resolver: Option<&dyn ModelResolver>,
         cancel: CancellationToken,
     ) -> impl Future<Output = Option<Result<HostCompleteResult, String>>> + Send + 'static {
         let target = resolve_complete_target(
@@ -30,25 +42,41 @@ impl Agent {
         async move {
             let (wire, req) = match target {
                 Ok(pair) => pair,
-                Err(err) => return Some(Err(err)),
+                Err(err) => return Some(Err(err.to_string())),
             };
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => None,
-                result = run_complete_request(wire, req) => Some(result),
+                result = execute_complete_request(wire, req) => {
+                    Some(result.map_err(|err| err.to_string()))
+                }
             }
         }
     }
+}
+
+/// Resolves and executes a standalone `host/complete` request against `default_wire` /
+/// `default_model` (or `resolver` when `profile`, `model`, or `reasoning_effort` is set).
+pub async fn run_host_complete(
+    default_wire: Arc<dyn Wire>,
+    default_model: &str,
+    params: &HostCompleteParams,
+    resolver: Option<&dyn ModelResolver>,
+) -> Result<HostCompleteResult, HostCompleteError> {
+    let (wire, req) = resolve_complete_target(default_wire, default_model, params, resolver)?;
+    execute_complete_request(wire, req).await
 }
 
 fn resolve_complete_target(
     default_wire: Arc<dyn Wire>,
     default_model: &str,
     params: &HostCompleteParams,
-    resolver: Option<&ConfigModelResolver>,
-) -> Result<(Arc<dyn Wire>, Request), String> {
+    resolver: Option<&dyn ModelResolver>,
+) -> Result<(Arc<dyn Wire>, Request), HostCompleteError> {
     if params.profile.is_some() && params.model.is_some() {
-        return Err("cannot specify both `profile` and `model` in `host/complete`".to_owned());
+        return Err(HostCompleteError::InvalidParams(
+            "cannot specify both `profile` and `model` in `host/complete`".to_owned(),
+        ));
     }
 
     let has_target = params.profile.is_some() || params.model.is_some();
@@ -61,7 +89,12 @@ fn resolve_complete_target(
                 params.model.as_deref(),
                 params.reasoning_effort,
             )
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| match err {
+                SpawnError::UnknownProfile(_) | SpawnError::UnknownProvider { .. } => {
+                    HostCompleteError::InvalidParams(err.to_string())
+                }
+                other => HostCompleteError::Internal(other.to_string()),
+            })?;
         let max_output_tokens = if has_target {
             params.max_tokens.or(target.max_output_tokens)
         } else {
@@ -74,7 +107,9 @@ fn resolve_complete_target(
             target.reasoning_effort,
         )
     } else if let Some(profile) = params.profile.as_deref() {
-        return Err(format!("unknown profile `{profile}`"));
+        return Err(HostCompleteError::InvalidParams(format!(
+            "unknown profile `{profile}`"
+        )));
     } else {
         (
             default_wire,
@@ -98,17 +133,19 @@ fn resolve_complete_target(
     Ok((wire, req))
 }
 
-async fn run_complete_request(
+async fn execute_complete_request(
     wire: Arc<dyn Wire>,
     req: Request,
-) -> Result<HostCompleteResult, String> {
+) -> Result<HostCompleteResult, HostCompleteError> {
     let mut stream = wire
         .stream(req)
         .await
-        .map_err(|err| format!("completion request failed: {err}"))?;
+        .map_err(|err| HostCompleteError::Internal(format!("completion request failed: {err}")))?;
     let mut content = String::new();
     while let Some(event) = stream.next().await {
-        let event = event.map_err(|err| format!("completion stream failed: {err}"))?;
+        let event = event.map_err(|err| {
+            HostCompleteError::Internal(format!("completion stream failed: {err}"))
+        })?;
         if let ResponseEvent::TextDelta(delta) = event {
             content.push_str(&delta);
         }

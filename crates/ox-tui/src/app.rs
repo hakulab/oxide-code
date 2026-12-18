@@ -1814,6 +1814,10 @@ impl App {
         self.transcript.push_recap_card(content);
     }
 
+    pub(crate) const fn take_transcript_cleared(&mut self) -> bool {
+        self.transcript.take_cleared()
+    }
+
     #[must_use]
     pub fn elapsed_turn_secs(&self) -> Option<u64> {
         self.activity.elapsed_turn_secs()
