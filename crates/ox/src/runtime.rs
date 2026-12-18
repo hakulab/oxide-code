@@ -1241,6 +1241,47 @@ mod tests {
             empty_dir_runtime.extensions.package_skill_dirs,
             vec![bundled_pkg.join("skills")]
         );
+
+        // Layered config.toml with an explicit package_root overriding bundled defaults.
+        let explicit_pkg = dir.path().join("explicit-pkg");
+        std::fs::create_dir_all(explicit_pkg.join("skills")).expect("explicit skill dir");
+        std::fs::write(explicit_pkg.join("package.toml"), r#"name = "explicit""#)
+            .expect("write explicit package.toml");
+
+        let user_dir = dir.path().join("user-ox");
+        std::fs::create_dir_all(user_dir.join("skills")).expect("user skills dir");
+        std::fs::write(
+            user_dir.join("config.toml"),
+            formatdoc! {r#"
+                default_model = "fast"
+                package_roots = ["{}"]
+
+                [providers.google]
+                wire = "google"
+                api_key = "test-key"
+
+                [models.fast]
+                provider = "google"
+                model = "{TEST_MODEL}"
+            "#, explicit_pkg.display()},
+        )
+        .expect("write user config.toml");
+
+        let layered_runtime = resolve_provider(ProviderLookup {
+            config_path: Some(user_dir.join("config.toml")),
+            bundled_package_dirs: Some(vec![bundled_pkg.clone()]),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("layered config should include bundled packages at lowest precedence");
+        assert_eq!(
+            layered_runtime.extensions.package_skill_dirs,
+            vec![bundled_pkg.join("skills"), explicit_pkg.join("skills")]
+        );
+        assert_eq!(
+            layered_runtime.extensions.user_skills_dir,
+            Some(user_dir.join("skills"))
+        );
     }
 
     #[tokio::test]

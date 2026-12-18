@@ -338,6 +338,7 @@ pub(super) fn load_bundled_only(bundled_packages: &[PathBuf]) -> Result<LoadedCo
 
     load_bundled_package_list(
         bundled_packages,
+        &BTreeSet::new(),
         &mut seen_canonical,
         &mut final_table,
         &mut all_sources,
@@ -399,16 +400,8 @@ fn load_layered_root(
     let mut discovered_packages = Vec::new();
     let mut seen_canonical = BTreeSet::new();
 
-    load_bundled_package_list(
-        bundled_packages,
-        &mut seen_canonical,
-        &mut final_table,
-        &mut all_sources,
-        &mut all_themes,
-        &mut all_tui_presets,
-        &mut discovered_packages,
-    )?;
-
+    let mut resolved_explicit = Vec::with_capacity(user_package_roots.len());
+    let mut explicit_canonical = BTreeSet::new();
     for raw_pkg_path in &user_package_roots {
         let resolved = if raw_pkg_path.is_absolute() {
             raw_pkg_path.clone()
@@ -419,6 +412,22 @@ fn load_layered_root(
             path: resolved.clone(),
             source,
         })?;
+        explicit_canonical.insert(canonical.clone());
+        resolved_explicit.push((resolved, canonical));
+    }
+
+    load_bundled_package_list(
+        bundled_packages,
+        &explicit_canonical,
+        &mut seen_canonical,
+        &mut final_table,
+        &mut all_sources,
+        &mut all_themes,
+        &mut all_tui_presets,
+        &mut discovered_packages,
+    )?;
+
+    for (resolved, canonical) in resolved_explicit {
         if !seen_canonical.insert(canonical.clone()) {
             continue;
         }
@@ -458,8 +467,13 @@ fn load_layered_root(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "loader accumulates merged config tables, sources, themes, presets, and packages together"
+)]
 fn load_bundled_package_list(
     bundled_packages: &[PathBuf],
+    skip_canonical: &BTreeSet<PathBuf>,
     seen_canonical: &mut BTreeSet<PathBuf>,
     target_table: &mut toml::Table,
     sources: &mut Vec<PathBuf>,
@@ -478,7 +492,7 @@ fn load_bundled_package_list(
                 });
             }
         };
-        if !seen_canonical.insert(canonical.clone()) {
+        if skip_canonical.contains(&canonical) || !seen_canonical.insert(canonical.clone()) {
             continue;
         }
 
@@ -895,17 +909,24 @@ struct SemVer {
 
 impl SemVer {
     fn parse(input: &str) -> Option<Self> {
-        // Strip optional build metadata (+...), ignored in precedence per SemVer 2.0.0.
-        let without_build = input.split('+').next()?;
+        let without_build = match input.split_once('+') {
+            Some((before_build, build)) => {
+                if !is_valid_build_metadata(build) {
+                    return None;
+                }
+                before_build
+            }
+            None => input,
+        };
         let (core, pre_str) = match without_build.split_once('-') {
             Some((core, pre)) => (core, Some(pre)),
             None => (without_build, None),
         };
 
         let mut parts = core.split('.');
-        let major = parts.next()?.parse::<u64>().ok()?;
-        let minor = parts.next()?.parse::<u64>().ok()?;
-        let patch = parts.next()?.parse::<u64>().ok()?;
+        let major = parse_numeric_ident(parts.next()?)?;
+        let minor = parse_numeric_ident(parts.next()?)?;
+        let patch = parse_numeric_ident(parts.next()?)?;
         if parts.next().is_some() {
             return None;
         }
@@ -916,11 +937,11 @@ impl SemVer {
                 return None;
             }
             for ident in raw_pre.split('.') {
-                if ident.is_empty() {
+                if ident.is_empty() || !ident.bytes().all(is_semver_ident_char) {
                     return None;
                 }
                 if ident.bytes().all(|b| b.is_ascii_digit()) {
-                    pre.push(PreReleaseIdent::Numeric(ident.parse::<u64>().ok()?));
+                    pre.push(PreReleaseIdent::Numeric(parse_numeric_ident(ident)?));
                 } else {
                     pre.push(PreReleaseIdent::AlphaNumeric(ident.to_owned()));
                 }
@@ -934,6 +955,27 @@ impl SemVer {
             pre,
         })
     }
+}
+
+fn is_semver_ident_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'-'
+}
+
+fn parse_numeric_ident(ident: &str) -> Option<u64> {
+    if ident.is_empty() || !ident.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if ident.len() > 1 && ident.starts_with('0') {
+        return None;
+    }
+    ident.parse::<u64>().ok()
+}
+
+fn is_valid_build_metadata(build: &str) -> bool {
+    !build.is_empty()
+        && build
+            .split('.')
+            .all(|ident| !ident.is_empty() && ident.bytes().all(is_semver_ident_char))
 }
 
 impl Ord for SemVer {

@@ -407,6 +407,8 @@ fn check_packages(
             .manifest
             .version
             .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
             .map(|v| format!(" v{v}"))
             .unwrap_or_default();
         details.push(format!(

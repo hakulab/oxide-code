@@ -1028,9 +1028,42 @@ fn package_manifest_min_ox_version_checks_semver_and_prereleases() {
         }
     );
     assert_eq!(
-        check(Some("not-a-version"), "0.2.0-rc.1"),
-        VersionCompatibility::InvalidRequirement("not-a-version".to_owned())
+        check(Some("1.0.0-1"), "1.0.0-alpha"),
+        VersionCompatibility::Compatible
     );
+    assert_eq!(
+        check(Some("1.0.0-alpha"), "1.0.0-1"),
+        VersionCompatibility::TooOld {
+            required: "1.0.0-alpha".to_owned(),
+            current: "1.0.0-1".to_owned(),
+        }
+    );
+    assert_eq!(
+        check(Some("1.0.0-alpha"), "1.0.0-alpha.1"),
+        VersionCompatibility::Compatible
+    );
+    assert_eq!(
+        check(Some("1.0.0-alpha.1"), "1.0.0-alpha"),
+        VersionCompatibility::TooOld {
+            required: "1.0.0-alpha.1".to_owned(),
+            current: "1.0.0-alpha".to_owned(),
+        }
+    );
+    for invalid in [
+        "not-a-version",
+        "1.0.0+",
+        "1.0.0+a..b",
+        "1.0.0+a+b",
+        "01.2.3",
+        "1.0.0-01",
+        "1.0.0-alpha!",
+    ] {
+        assert_eq!(
+            check(Some(invalid), "0.2.0-rc.1"),
+            VersionCompatibility::InvalidRequirement(invalid.to_owned()),
+            "expected `{invalid}` to be rejected"
+        );
+    }
 }
 
 #[test]
@@ -1185,6 +1218,50 @@ fn bundled_packages_load_at_lowest_precedence_and_support_bundled_only_mode() {
     assert_eq!(
         bundled_only.instruction_files(),
         vec![bundled_pkg.join("AGENTS.md")]
+    );
+}
+
+#[test]
+fn explicit_package_root_aliasing_bundled_package_elevates_precedence_and_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundled_a = dir.path().join("bundled-a");
+    let bundled_b = dir.path().join("bundled-b");
+    let user_root = dir.path().join("user");
+
+    for (pkg, name, prompt) in [
+        (&bundled_a, "pkg-a", "from a"),
+        (&bundled_b, "pkg-b", "from b"),
+    ] {
+        fs::create_dir_all(pkg.join("profiles")).unwrap();
+        fs::write(pkg.join("package.toml"), format!(r#"name = "{name}""#)).unwrap();
+        fs::write(
+            pkg.join("profiles/shared.toml"),
+            format!(r#"system_prompt = "{prompt}""#),
+        )
+        .unwrap();
+    }
+
+    let symlink_a = dir.path().join("linked-a");
+    std::os::unix::fs::symlink(&bundled_a, &symlink_a).unwrap();
+
+    fs::create_dir_all(&user_root).unwrap();
+    fs::write(
+        user_root.join("config.toml"),
+        format!(r#"package_roots = ["{}"]"#, symlink_a.display()),
+    )
+    .unwrap();
+
+    // Bundled order is [bundled_a, bundled_b], so bundled_b would normally beat bundled_a.
+    // Explicitly declaring linked-a must elevate bundled_a above bundled_b as Explicit.
+    let loaded = Config::load_from_dir_with_bundled(&user_root, &[bundled_a, bundled_b]).unwrap();
+    assert_eq!(loaded.package_roots.len(), 2);
+    assert_eq!(loaded.package_roots[0].name, "pkg-b");
+    assert_eq!(loaded.package_roots[0].origin, PackageOrigin::Bundled);
+    assert_eq!(loaded.package_roots[1].name, "pkg-a");
+    assert_eq!(loaded.package_roots[1].origin, PackageOrigin::Explicit);
+    assert_eq!(
+        loaded.config.profiles["shared"].system_prompt.as_deref(),
+        Some("from a")
     );
 }
 

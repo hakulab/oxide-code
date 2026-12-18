@@ -72,14 +72,14 @@ Merge behavior depends on value kind:
 
 ### Bundled Resource Packages
 
-`ox` also auto-discovers native resource packages (subdirectories containing `package.toml`) at the lowest precedence (`workspace > user config > explicit package_roots > bundled packages`), deduplicated by canonical path:
+`ox` auto-discovers native resource packages containing `package.toml` at lowest precedence (`workspace > user config > explicit package_roots > bundled packages`), deduplicated by canonical path. Search locations load from lowest to highest precedence:
 
-1. `<exe-dir>/packages/*` (extracted release archives)
-2. `<exe-dir>/../share/ox/packages/*` (Homebrew and FHS installs)
-3. `<dir>/ox/packages/*` for each entry in `$XDG_DATA_DIRS` (wrapped Nix packages; earlier `XDG_DATA_DIRS` entries take precedence)
-4. `$XDG_DATA_HOME/ox/packages/*` (Home Manager and user data installs)
+1. `<exe-dir>/packages/*` — extracted release archives
+2. `<exe-dir>/../share/ox/packages/*` — Homebrew and FHS installs
+3. `<dir>/ox/packages/*` for each entry in `$XDG_DATA_DIRS` — wrapped Nix packages, where earlier `XDG_DATA_DIRS` entries take precedence
+4. `$XDG_DATA_HOME/ox/packages/*` — Home Manager and user data installs
 
-Bundled packages load even in zero-config runs (when no user `config.toml` exists), and `ox doctor` reports all discovered packages along with any `min_ox_version` compatibility warnings.
+Bundled packages load even without a user `config.toml`, and `ox doctor` reports all discovered packages along with any `min_ox_version` compatibility warnings.
 
 ### `package.toml` Manifest
 
@@ -96,16 +96,16 @@ min_ox_version = "0.2.0-rc.1"
 
 All fields are optional, and unknown keys are ignored for forward compatibility:
 
-| Field            | Type       | Default        | Description                                                                   |
-| ---------------- | ---------- | -------------- | ----------------------------------------------------------------------------- |
-| `name`           | `string`   | directory name | Human-readable package name                                                   |
-| `version`        | `string`   | —              | Semantic version of the package                                               |
-| `description`    | `string`   | —              | Short summary of the package                                                  |
-| `license`        | `string`   | —              | SPDX license identifier                                                       |
-| `authors`        | `string[]` | `[]`           | Package authors                                                               |
-| `homepage`       | `string`   | —              | Package homepage URL                                                          |
-| `repository`     | `string`   | —              | Source repository URL                                                         |
-| `min_ox_version` | `string`   | —              | Minimum required `ox` semantic version (logs a warning and warns in `doctor`) |
+| Field            | Type       | Default        | Description                                                           |
+| ---------------- | ---------- | -------------- | --------------------------------------------------------------------- |
+| `name`           | `string`   | directory name | Human-readable package name                                           |
+| `version`        | `string`   | None           | Semantic version of the package                                       |
+| `description`    | `string`   | None           | Short summary of the package                                          |
+| `license`        | `string`   | None           | SPDX license identifier                                               |
+| `authors`        | `string[]` | `[]`           | Package authors                                                       |
+| `homepage`       | `string`   | None           | Package homepage URL                                                  |
+| `repository`     | `string`   | None           | Source repository URL                                                 |
+| `min_ox_version` | `string`   | None           | Minimum required `ox` semantic version. Warns in logs and `ox doctor` |
 
 Package roots follow these rules:
 
