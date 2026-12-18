@@ -200,6 +200,7 @@ pub enum AppAction {
     },
     ListSideChats,
     ListPeers,
+    ArchiveSession,
     SwitchSession(String),
     ForkSession {
         session_id: String,

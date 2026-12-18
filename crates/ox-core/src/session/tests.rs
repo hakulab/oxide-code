@@ -59,7 +59,9 @@ fn list_sessions_orders_by_updated_at_desc() {
         )
         .expect("set session-b updated_at");
 
-    let sessions = store.list_sessions().expect("list sessions");
+    let sessions = store
+        .list_sessions(SessionArchiveFilter::Active)
+        .expect("list sessions");
     let ids: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, vec!["session-b", "session-a"]);
 }
@@ -88,7 +90,9 @@ fn list_session_summaries_returns_counts_and_recency_order() {
         )
         .expect("record compaction");
 
-    let summaries = store.list_session_summaries().expect("list summaries");
+    let summaries = store
+        .list_session_summaries(SessionArchiveFilter::Active)
+        .expect("list summaries");
     assert_eq!(summaries.len(), 2);
     let busy = summaries.iter().find(|s| s.id == "s-busy").expect("busy");
     assert_eq!(busy.title, "Busy Session");
@@ -1505,7 +1509,9 @@ fn list_sessions_page_paginates_with_keyset_tie_breaking_and_cwd_filter() {
             .expect("set updated_at");
     }
 
-    let page1 = store.list_sessions_page(None, None, 2).expect("page 1");
+    let page1 = store
+        .list_sessions_page(None, None, 2, SessionArchiveFilter::Active)
+        .expect("page 1");
     let page1_ids: Vec<&str> = page1.sessions.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(page1_ids, vec!["s-1", "s-2"]);
     let cursor1 = page1.next_cursor.expect("cursor after page 1");
@@ -1518,35 +1524,40 @@ fn list_sessions_page_paginates_with_keyset_tie_breaking_and_cwd_filter() {
     );
 
     let page2 = store
-        .list_sessions_page(None, Some(&cursor1), 2)
+        .list_sessions_page(None, Some(&cursor1), 2, SessionArchiveFilter::Active)
         .expect("page 2");
     let page2_ids: Vec<&str> = page2.sessions.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(page2_ids, vec!["s-3", "s-4"]);
     let cursor2 = page2.next_cursor.expect("cursor after page 2");
 
     let page3 = store
-        .list_sessions_page(None, Some(&cursor2), 2)
+        .list_sessions_page(None, Some(&cursor2), 2, SessionArchiveFilter::Active)
         .expect("page 3");
     let page3_ids: Vec<&str> = page3.sessions.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(page3_ids, vec!["s-5"]);
     assert!(page3.next_cursor.is_none());
 
     let filtered_p1 = store
-        .list_sessions_page(Some("/work/a"), None, 2)
+        .list_sessions_page(Some("/work/a"), None, 2, SessionArchiveFilter::Active)
         .expect("filtered page 1");
     let filtered_p1_ids: Vec<&str> = filtered_p1.sessions.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(filtered_p1_ids, vec!["s-1", "s-2"]);
     let filtered_cursor = filtered_p1.next_cursor.expect("filtered cursor");
 
     let filtered_p2 = store
-        .list_sessions_page(Some("/work/a"), Some(&filtered_cursor), 2)
+        .list_sessions_page(
+            Some("/work/a"),
+            Some(&filtered_cursor),
+            2,
+            SessionArchiveFilter::Active,
+        )
         .expect("filtered page 2");
     let filtered_p2_ids: Vec<&str> = filtered_p2.sessions.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(filtered_p2_ids, vec!["s-3", "s-5"]);
     assert!(filtered_p2.next_cursor.is_none());
 
     let empty = store
-        .list_sessions_page(None, None, 0)
+        .list_sessions_page(None, None, 0, SessionArchiveFilter::Active)
         .expect("limit 0 page");
     assert_eq!(empty.sessions, Vec::new());
     assert!(empty.next_cursor.is_none());
@@ -1659,36 +1670,42 @@ fn archive_filter_controls_session_listings_summaries_and_pages() {
     };
 
     assert_eq!(
-        ids(store.list_sessions().expect("default list")),
+        ids(store
+            .list_sessions(SessionArchiveFilter::Active)
+            .expect("default list")),
         vec!["s-active", "s-other"]
     );
     assert_eq!(
         ids(store
-            .list_sessions_filtered(SessionArchiveFilter::Archived)
+            .list_sessions(SessionArchiveFilter::Archived)
             .expect("archived list")),
         vec!["s-archived"]
     );
     assert_eq!(
         ids(store
-            .list_sessions_filtered(SessionArchiveFilter::All)
+            .list_sessions(SessionArchiveFilter::All)
             .expect("all list")),
         vec!["s-active", "s-archived", "s-other"]
     );
 
     assert_eq!(
-        summary_ids(store.list_session_summaries().expect("default summaries")),
+        summary_ids(
+            store
+                .list_session_summaries(SessionArchiveFilter::Active)
+                .expect("default summaries")
+        ),
         vec!["s-active", "s-other"]
     );
     assert_eq!(
         summary_ids(
             store
-                .list_session_summaries_filtered(SessionArchiveFilter::Archived)
+                .list_session_summaries(SessionArchiveFilter::Archived)
                 .expect("archived summaries")
         ),
         vec!["s-archived"]
     );
     let all_summaries = store
-        .list_session_summaries_filtered(SessionArchiveFilter::All)
+        .list_session_summaries(SessionArchiveFilter::All)
         .expect("all summaries");
     assert_eq!(
         summary_ids(all_summaries.clone()),
@@ -1697,12 +1714,50 @@ fn archive_filter_controls_session_listings_summaries_and_pages() {
     assert!(all_summaries[0].archived_at.is_none());
     assert!(all_summaries[1].archived_at.is_some());
 
-    let default_page = store.list_sessions_page(None, None, 10).expect("page");
+    let default_page = store
+        .list_sessions_page(None, None, 10, SessionArchiveFilter::Active)
+        .expect("page");
     assert_eq!(ids(default_page.sessions), vec!["s-active", "s-other"]);
     let archived_page = store
-        .list_sessions_page_filtered(None, None, 10, SessionArchiveFilter::Archived)
+        .list_sessions_page(None, None, 10, SessionArchiveFilter::Archived)
         .expect("archived page");
     assert_eq!(ids(archived_page.sessions), vec!["s-archived"]);
+}
+
+#[test]
+fn append_message_auto_unarchives_archived_session() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s-archived", "Archived", TEST_MODEL, "/work")
+        .expect("create session");
+    store
+        .archive_session("s-archived")
+        .expect("archive session");
+    assert!(
+        store
+            .get_session("s-archived")
+            .expect("get archived")
+            .expect("session exists")
+            .archived_at
+            .is_some()
+    );
+
+    store
+        .append_message("s-archived", &Message::user("back to work"))
+        .expect("append message");
+
+    let restored = store
+        .get_session("s-archived")
+        .expect("get restored")
+        .expect("session exists");
+    assert!(restored.archived_at.is_none());
+    let active_ids: Vec<String> = store
+        .list_sessions(SessionArchiveFilter::Active)
+        .expect("list active")
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(active_ids, vec!["s-archived"]);
 }
 
 #[test]
@@ -1810,7 +1865,7 @@ fn prune_sessions_filters_by_age_keep_latest_archived_and_exclusions() {
 
     // Surviving sessions: s1, s2, s3; s1's parent_session_id cleared via ON DELETE SET NULL.
     let remaining: Vec<String> = store
-        .list_sessions_filtered(SessionArchiveFilter::All)
+        .list_sessions(SessionArchiveFilter::All)
         .expect("list remaining")
         .into_iter()
         .map(|s| s.id)

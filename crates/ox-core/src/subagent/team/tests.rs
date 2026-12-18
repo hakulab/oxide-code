@@ -334,7 +334,9 @@ async fn persistent_teammate_persists_new_session_and_attaches_across_wake_ups()
     );
 
     let store = crate::lock_unpoisoned(&store);
-    let sessions = store.list_sessions().unwrap();
+    let sessions = store
+        .list_sessions(crate::session::SessionArchiveFilter::Active)
+        .unwrap();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].id, session_id);
 

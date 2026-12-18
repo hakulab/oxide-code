@@ -445,6 +445,7 @@ where
             cwd_filter.as_deref(),
             cursor.as_ref(),
             DEFAULT_SESSION_LIST_PAGE_SIZE,
+            ox_core::session::SessionArchiveFilter::Active,
         );
         let page = match listed {
             Ok(page) => page,

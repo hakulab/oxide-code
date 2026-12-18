@@ -17,12 +17,12 @@ expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_fi
 ╭ Command Palette (Enter run, Esc cancel) ───────────────────────────────────────────────╮
 │ ⌕  Type to filter...                                                                   │
 │ ────────────────────────────────────────────────────────────────────────────────────── │
-│ >  /btw           Ask an ephemeral read-only side question without changing history    │
+│ >  /archive       Archive the current session and start a new session                  │
+│    /btw           Ask an ephemeral read-only side question without changing history    │
 │    /clear         Clear transcript and conversation history                            │
 │    /clear-screen  Redraw screen and hide earlier turns (keeps history)                 │
 │    /compact       Compact conversation history ([focus])                               │
 │    /context       Show current context window token breakdown                          │
-│    /copy          Copy last assistant message or a code block to clipboard             │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
 ──────────────────────────────────────────────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)

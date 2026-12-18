@@ -777,7 +777,13 @@ async fn ephemeral_fork_inherits_system_prompt_without_tools_hooks_or_session_wr
     assert_eq!(&requests[0].messages[..2], parent_history.as_slice());
 
     let store_guard = store.lock().unwrap();
-    assert_eq!(store_guard.list_sessions().unwrap().len(), 1);
+    assert_eq!(
+        store_guard
+            .list_sessions(crate::session::SessionArchiveFilter::Active)
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(store_guard.load_messages("parent-1").unwrap(), Vec::new());
 }
 

@@ -52,6 +52,8 @@ fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
         ("/quit", Some(CommandEffect::Quit)),
         ("/exit", Some(CommandEffect::Quit)),
         ("/q", Some(CommandEffect::Quit)),
+        ("/archive", Some(CommandEffect::ArchiveSession)),
+        ("/unarchive", Some(CommandEffect::UnarchiveSession)),
         ("/clear", Some(CommandEffect::ClearTranscript)),
         ("/clear-screen", Some(CommandEffect::ClearScreen(None))),
         ("/clear-screen 3", Some(CommandEffect::ClearScreen(Some(3)))),

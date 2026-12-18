@@ -76,7 +76,7 @@ Sends a single prompt directly to the configured provider without tools and stre
 
 ### `ox doctor`
 
-Runs offline, read-only diagnostics across configuration, model catalogs, instruction files, skills, prompt overrides, plugins, command hooks, SQLite databases (`sessions.db` and `stats.db`, warning when combined database + WAL sizes exceed 256 MiB / 128 MiB), and TLS / proxy settings. Exits with a non-zero status when any check fails.
+Runs offline, read-only diagnostics across configuration, model catalogs, instruction files, skills, prompt overrides, plugins, command hooks, SQLite databases (`sessions.db` and `stats.db`, reporting database + WAL sizes and warning when a `-wal` sidecar exceeds 64 MiB), and TLS / proxy settings. Exits with a non-zero status when any check fails.
 
 | Flag                    | Description                                                         |
 | ----------------------- | ------------------------------------------------------------------- |

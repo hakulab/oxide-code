@@ -15,7 +15,7 @@ use ox_core::permissions::{PermissionDecisionScope, SessionMode};
 use super::{
     App, AppAction, BUSY_COMMAND_NOTICE_KEY, EFFORT_SWITCH_NOTICE_KEY, FocusTarget, FullscreenMode,
     MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY, NormalFocus, OverlayKind, PendingChord,
-    QuitConfirmKey,
+    QuitConfirmKey, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::clipboard::is_remote_session;
 use crate::input::command::{CommandContext, CommandEffect, DiffPaneCmd, PluginCmd, SideChatCmd};
@@ -1045,6 +1045,16 @@ impl App {
                 Some(AppAction::Quit)
             }
 
+            CommandEffect::ArchiveSession => self.guard_idle(
+                "Cannot archive session while the agent is busy.",
+                AppAction::ArchiveSession,
+            ),
+
+            CommandEffect::UnarchiveSession => {
+                self.unarchive_current_session();
+                None
+            }
+
             CommandEffect::ClearTranscript => {
                 self.clear_transcript();
                 None
@@ -1415,6 +1425,62 @@ impl App {
             None
         } else {
             Some(action)
+        }
+    }
+
+    fn unarchive_current_session(&mut self) {
+        if self.is_busy() {
+            self.push_notice(
+                BUSY_COMMAND_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                "Cannot unarchive session while the agent is busy.",
+            );
+            return;
+        }
+        let (Some(store), Some(session_id)) = (
+            self.session_store().cloned(),
+            self.session.session_id.as_deref().map(str::to_owned),
+        ) else {
+            self.push_notice(
+                SESSION_ARCHIVE_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                "No persisted session to unarchive.",
+            );
+            return;
+        };
+
+        let result = with_session_store(&store, |s| {
+            let Some(record) = s.get_session(&session_id)? else {
+                return Ok::<_, ox_core::session::SessionError>(None);
+            };
+            if record.archived_at.is_none() {
+                return Ok(Some(false));
+            }
+            s.unarchive_session(&session_id)?;
+            Ok(Some(true))
+        });
+
+        match result {
+            Ok(Some(true)) => self.push_notice(
+                SESSION_ARCHIVE_NOTICE_KEY,
+                NoticeSeverity::Info,
+                "Unarchived current session.",
+            ),
+            Ok(Some(false)) => self.push_notice(
+                SESSION_ARCHIVE_NOTICE_KEY,
+                NoticeSeverity::Info,
+                "Current session is already active.",
+            ),
+            Ok(None) => self.push_notice(
+                SESSION_ARCHIVE_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                "No persisted session to unarchive.",
+            ),
+            Err(err) => self.push_notice(
+                SESSION_ARCHIVE_NOTICE_KEY,
+                NoticeSeverity::Error,
+                format!("Failed to unarchive session: {err}"),
+            ),
         }
     }
 

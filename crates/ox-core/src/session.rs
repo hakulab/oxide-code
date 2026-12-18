@@ -399,15 +399,9 @@ impl SessionStore {
             .map_err(SessionError::from)
     }
 
-    /// Lists active (non-archived) sessions ordered by `updated_at` descending, breaking ties by
-    /// `id` ascending.
-    pub fn list_sessions(&self) -> Result<Vec<SessionRecord>, SessionError> {
-        self.list_sessions_filtered(SessionArchiveFilter::Active)
-    }
-
     /// Lists sessions matching `filter`, ordered by `updated_at` descending and breaking ties by
     /// `id` ascending.
-    pub fn list_sessions_filtered(
+    pub fn list_sessions(
         &self,
         filter: SessionArchiveFilter,
     ) -> Result<Vec<SessionRecord>, SessionError> {
@@ -426,22 +420,10 @@ impl SessionStore {
             .map_err(SessionError::from)
     }
 
-    /// Lists a page of active (non-archived) sessions ordered by `updated_at` descending, breaking
+    /// Lists a page of sessions matching `filter`, ordered by `updated_at` descending and breaking
     /// ties by `id` ascending, optionally filtered to a `working_dir` match (matching both the
     /// given path and its canonicalized path when they differ) and resuming after `cursor`.
     pub fn list_sessions_page(
-        &self,
-        cwd: Option<&str>,
-        cursor: Option<&SessionListCursor>,
-        limit: usize,
-    ) -> Result<SessionPage, SessionError> {
-        self.list_sessions_page_filtered(cwd, cursor, limit, SessionArchiveFilter::Active)
-    }
-
-    /// Lists a page of sessions matching `filter`, ordered by `updated_at` descending and breaking
-    /// ties by `id` ascending, optionally filtered to a `working_dir` match and resuming after
-    /// `cursor`.
-    pub fn list_sessions_page_filtered(
         &self,
         cwd: Option<&str>,
         cursor: Option<&SessionListCursor>,
@@ -504,15 +486,9 @@ impl SessionStore {
         })
     }
 
-    /// Lists active (non-archived) sessions with their persisted message and compaction counts,
-    /// ordered by `updated_at` descending and breaking ties by `id` ascending.
-    pub fn list_session_summaries(&self) -> Result<Vec<SessionSummary>, SessionError> {
-        self.list_session_summaries_filtered(SessionArchiveFilter::Active)
-    }
-
     /// Lists sessions matching `filter` with their persisted message and compaction counts,
     /// ordered by `updated_at` descending and breaking ties by `id` ascending.
-    pub fn list_session_summaries_filtered(
+    pub fn list_session_summaries(
         &self,
         filter: SessionArchiveFilter,
     ) -> Result<Vec<SessionSummary>, SessionError> {
@@ -644,8 +620,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Appends a message to an existing session, assigning the next sequence number and bumping the
-    /// session's `updated_at` timestamp.
+    /// Appends a message to an existing session, assigning the next sequence number, bumping the
+    /// session's `updated_at` timestamp, and clearing `archived_at` if the session was archived.
     ///
     /// Inline base64 attachments are decoded, deduplicated into the `blobs` table by SHA-256, and
     /// persisted as [`AttachmentSource::BlobRef`] blocks.
@@ -659,7 +635,15 @@ impl SessionStore {
 
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
 
-        touch_session(&tx, session_id, now)?;
+        let updated = tx.execute(
+            "UPDATE sessions SET updated_at = ?1, archived_at = NULL WHERE id = ?2",
+            params![now, session_id],
+        )?;
+        if updated == 0 {
+            return Err(SessionError::NotFound {
+                id: session_id.to_owned(),
+            });
+        }
 
         let persisted_content = store_message_blobs(&tx, &message.content, now)?;
         let content_json = serde_json::to_string(&persisted_content)?;

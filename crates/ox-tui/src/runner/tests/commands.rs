@@ -17,6 +17,7 @@ use ox_core::plugin::{
     NoopHostCallback, PluginClient, PluginCommand, PluginCommandOutput, PluginCommandOutputMode,
     PluginError, PluginManifest,
 };
+use ox_core::session::SessionStore;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 use ox_core::test_support::{
     RestartPluginFixture, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER, fixture_script,
@@ -37,7 +38,8 @@ use super::super::{
 };
 use super::TestHost;
 use crate::app::{
-    App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode, PluginLoadKind, TranscriptEntry,
+    App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode, PluginLoadKind,
+    SESSION_ARCHIVE_NOTICE_KEY, TranscriptEntry,
 };
 use crate::clipboard::ClipboardContent;
 use crate::notices::NoticeSeverity;
@@ -1674,4 +1676,181 @@ async fn run_loop_model_and_effort_commands_update_state_and_notice_bar() {
     assert_eq!(effort_notice.severity, crate::notices::NoticeSeverity::Warn);
     assert!(effort_notice.message.contains("medium"));
     assert!(effort_notice.message.contains("clamped from max"));
+}
+
+fn push_command_events(events: &mut Vec<io::Result<crossterm::event::Event>>, lines: &[&str]) {
+    for line in lines {
+        for ch in line.chars() {
+            events.push(Ok(crossterm::event::Event::Key(crate::test_support::key(
+                crossterm::event::KeyCode::Char(ch),
+            ))));
+        }
+        events.push(Ok(crossterm::event::Event::Key(crate::test_support::key(
+            crossterm::event::KeyCode::Enter,
+        ))));
+    }
+}
+
+#[tokio::test]
+async fn archive_command_archives_session_and_starts_fresh_session() {
+    let store = Arc::new(std::sync::Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    store
+        .lock()
+        .expect("lock store")
+        .create_session("session-initial", "Initial work", TEST_MODEL, "/work")
+        .expect("create initial session");
+
+    let mut app = App::new(TEST_MODEL)
+        .with_model_display_name("Display Name")
+        .with_cwd("/work")
+        .with_session_id("session-initial")
+        .with_session_store(Arc::clone(&store));
+    app.replace_transcript_from_messages(vec![Message::user("hello")]);
+
+    let switched = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let switched_cb = Arc::clone(&switched);
+    let host = TestHost::<TestBackend> {
+        switch_session: Box::new(move |id| {
+            switched_cb
+                .lock()
+                .expect("lock switched")
+                .push(id.to_owned());
+            Ok(Vec::new())
+        }),
+        ..TestHost::default()
+    };
+
+    let mut terminal = ratatui::Terminal::new(TestBackend::new(100, 30)).expect("test terminal");
+    let mut events_vec = Vec::new();
+    push_command_events(&mut events_vec, &["/archive", "/quit"]);
+    let mut events = futures_util::stream::iter(events_vec);
+    let mut signals = futures_util::stream::pending();
+    super::super::run_loop(&mut terminal, &mut app, &mut events, &mut signals, host)
+        .await
+        .expect("run_loop /archive should succeed");
+
+    let new_id = app.session_id().expect("new active session id").to_owned();
+    assert_ne!(new_id, "session-initial");
+    assert_eq!(
+        switched.lock().expect("lock switched").as_slice(),
+        std::slice::from_ref(&new_id)
+    );
+    assert_eq!(app.messages(), []);
+    let archive_notice = app
+        .notices()
+        .get(SESSION_ARCHIVE_NOTICE_KEY)
+        .expect("archive notice");
+    assert_eq!(archive_notice.severity, NoticeSeverity::Info);
+    assert_eq!(
+        archive_notice.message,
+        "Archived session and started a new session."
+    );
+
+    let guard = store.lock().expect("lock store");
+    assert!(
+        guard
+            .get_session("session-initial")
+            .expect("get old")
+            .expect("old exists")
+            .archived_at
+            .is_some()
+    );
+    let fresh = guard
+        .get_session(&new_id)
+        .expect("get fresh")
+        .expect("fresh exists");
+    assert!(fresh.archived_at.is_none());
+    assert_eq!(fresh.model, TEST_MODEL);
+}
+
+#[tokio::test]
+async fn unarchive_and_archive_edge_cases_report_notices() {
+    let store = Arc::new(std::sync::Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    store
+        .lock()
+        .expect("lock store")
+        .create_session("session-initial", "Initial work", TEST_MODEL, "/work")
+        .expect("create initial session");
+    store
+        .lock()
+        .expect("lock store")
+        .archive_session("session-initial")
+        .expect("archive session");
+
+    let mut app = App::new(TEST_MODEL)
+        .with_session_id("session-initial")
+        .with_session_store(Arc::clone(&store));
+
+    let submit_cmd = |app: &mut App, cmd: &str| {
+        for ch in cmd.chars() {
+            _ = app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Char(
+                ch,
+            )));
+        }
+        app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Enter))
+    };
+
+    assert!(submit_cmd(&mut app, "/unarchive").is_none());
+    assert!(
+        store
+            .lock()
+            .expect("lock store")
+            .get_session("session-initial")
+            .expect("get unarchived")
+            .expect("exists")
+            .archived_at
+            .is_none()
+    );
+    assert_eq!(
+        app.notices()
+            .get(SESSION_ARCHIVE_NOTICE_KEY)
+            .expect("unarchive notice")
+            .message,
+        "Unarchived current session."
+    );
+
+    assert!(submit_cmd(&mut app, "/unarchive").is_none());
+    assert_eq!(
+        app.notices()
+            .get(SESSION_ARCHIVE_NOTICE_KEY)
+            .expect("already active notice")
+            .message,
+        "Current session is already active."
+    );
+
+    app.submit_user_message("in flight".into(), Vec::new());
+    assert!(submit_cmd(&mut app, "/archive").is_none());
+    assert_eq!(
+        app.notices()
+            .get(BUSY_COMMAND_NOTICE_KEY)
+            .expect("busy archive notice")
+            .severity,
+        NoticeSeverity::Warn
+    );
+
+    let mut ephemeral_app = App::new(TEST_MODEL);
+    let mut terminal = ratatui::Terminal::new(TestBackend::new(100, 30)).expect("test terminal");
+    let mut events_vec = Vec::new();
+    push_command_events(&mut events_vec, &["/archive", "/quit"]);
+    let mut events = futures_util::stream::iter(events_vec);
+    let mut signals = futures_util::stream::pending();
+    super::super::run_loop(
+        &mut terminal,
+        &mut ephemeral_app,
+        &mut events,
+        &mut signals,
+        TestHost::default(),
+    )
+    .await
+    .expect("ephemeral /archive should not crash");
+    let ephemeral_notice = ephemeral_app
+        .notices()
+        .get(SESSION_ARCHIVE_NOTICE_KEY)
+        .expect("ephemeral archive notice");
+    assert_eq!(ephemeral_notice.severity, NoticeSeverity::Warn);
+    assert_eq!(ephemeral_notice.message, "No persisted session to archive.");
 }

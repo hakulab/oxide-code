@@ -569,7 +569,7 @@ mod tests {
         let sessions = store
             .lock()
             .expect("lock store")
-            .list_sessions()
+            .list_sessions(ox_core::session::SessionArchiveFilter::Active)
             .expect("list sessions");
         assert_eq!(sessions.len(), 1);
         let session_id = sessions[0].id.clone();
@@ -643,7 +643,7 @@ mod tests {
             store
                 .lock()
                 .expect("lock store")
-                .list_sessions()
+                .list_sessions(ox_core::session::SessionArchiveFilter::Active)
                 .expect("list sessions")
                 .is_empty(),
             "failed initial ox run must not leave an orphaned 0-message session"
@@ -1275,7 +1275,9 @@ mod tests {
 
         assert_eq!(stdout, "parent done\n");
         let guard = store.lock().expect("lock store");
-        let sessions = guard.list_sessions().expect("list sessions");
+        let sessions = guard
+            .list_sessions(ox_core::session::SessionArchiveFilter::Active)
+            .expect("list sessions");
         assert_eq!(sessions.len(), 2, "expected parent and child sessions");
         let parent = sessions
             .iter()

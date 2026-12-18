@@ -1141,7 +1141,7 @@ impl App {
             return;
         };
         match with_session_store(store, |s| {
-            s.list_session_summaries_filtered(SessionArchiveFilter::All)
+            s.list_session_summaries(SessionArchiveFilter::All)
         }) {
             Ok(sessions) => self.open_resume_picker(sessions),
             Err(err) => self.push_system_message(format!("failed to load sessions: {err}")),

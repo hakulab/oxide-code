@@ -116,6 +116,8 @@ impl ToolOutput {
 pub(crate) struct ToolContext {
     /// Working directory used to resolve relative paths and run commands.
     pub(crate) cwd: PathBuf,
+    /// Optional active session identifier forwarded from `tool/call`.
+    pub(crate) session_id: Option<String>,
     /// Optional calling agent identifier forwarded from `tool/call`.
     pub(crate) agent_id: Option<String>,
     /// Shared tracker enforcing read-before-edit and external drift detection.
@@ -133,12 +135,20 @@ impl ToolContext {
     pub(crate) fn new(cwd: impl Into<PathBuf>) -> Self {
         Self {
             cwd: cwd.into(),
+            session_id: None,
             agent_id: None,
             file_tracker: Arc::new(FileTracker::new()),
             tasks: Arc::new(BackgroundTaskStore::new()),
             notifications: None,
             cancel: CancellationToken::new(),
         }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
     }
 
     #[cfg(test)]
