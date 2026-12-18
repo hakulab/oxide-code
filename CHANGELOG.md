@@ -4,6 +4,44 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-rc.2] - 2026-12-18
+
+### Highlights
+
+- Native resource packages (`packages/default/` with `package.toml` manifests and SemVer `min_ox_version` checks) replace legacy bundled skill paths, unifying bundled resources across release archives, XDG data directories, and Nix (`ox-resources` / `defaultResources`).
+- Session lifecycle expands with archiving and unarchiving (`ox sessions archive` / `unarchive`, `/archive`, `/unarchive`, `/resume` `Ctrl+A` and `Shift+Tab`, and `OX_SESSION_ID`), `ox sessions prune` / `vacuum`, idle auto-compaction (`[compaction].idle_timeout_secs`), and cache-safe `/recap` with opt-in `[tui.recap]` on return.
+- Interactive TUI ergonomics and diagnostics add clickable Markdown code block copy buttons with inline 2 s copied feedback, fullscreen plugin view clipboard copy (`c` / `y`), panic-safe crash reporting with `/feedback` guidance, and `ox doctor` missing-config path and credential-source checks.
+- Multi-round security and correctness hardening spans terminal-escape sanitization across all TUI render paths, non-blocking async manual `/compact`, structured `host/log` plugin diagnostics with MCP stderr isolation, ACP session command and cancellation fixes, and non-weakening Layer 2 `ox-plugin-guard` overlays.
+
+### Breaking changes
+
+- _(config,nix)_ Replace legacy bundled skill paths (`ox/skills`) with native `ox` resource packages (`packages/<name>/package.toml`) discovered across `<exe-dir>/packages/*`, `<exe-dir>/../share/ox/packages/*`, `$XDG_DATA_DIRS/ox/packages/*`, and `$XDG_DATA_HOME/ox/packages/*`, renaming Nix `ox-skills` to `ox-resources` and Home Manager `defaultSkills` to `defaultResources` ([#1709](https://github.com/hakulab/oxide-code/pull/1709))
+- _(session)_ Add `archived_at` in place to the pre-1.0 `v1` `sessions.db` schema without a migration path (pre-`v0.2.0-rc.2` databases must be recreated or updated with `ALTER TABLE sessions ADD COLUMN archived_at INTEGER`) ([#1699](https://github.com/hakulab/oxide-code/pull/1699), [#1706](https://github.com/hakulab/oxide-code/pull/1706))
+- _(guard)_ Switch `ox-plugin-guard` `[file_edits]` to a tri-state policy (`deny_paths` > `ask_paths` > `allow_paths`), moving built-in protected paths (`**/.git/hooks/**`, `**/.ox/**`, and `~/.ssh/**`) from `deny_paths` to `ask_paths`, and enforce non-weakening Layer 2 `--overlay` rules for `[file_edits]` and `[auto_classifier]` ([#1692](https://github.com/hakulab/oxide-code/pull/1692), [#1712](https://github.com/hakulab/oxide-code/pull/1712), [#1720](https://github.com/hakulab/oxide-code/pull/1720))
+
+### Added
+
+- _(session,cli,tui)_ Add session archiving and unarchiving (`ox sessions archive`, `ox sessions unarchive`, `ox sessions list --archived` / `--all`, `/archive`, `/unarchive`, `/resume` `Ctrl+A` and `Shift+Tab`, and `OX_SESSION_ID` injection in `bash` executions) alongside `ox sessions prune` and `ox sessions vacuum`, with `ox doctor` warning when SQLite `-wal` files reach `64 MiB` ([#1699](https://github.com/hakulab/oxide-code/pull/1699), [#1700](https://github.com/hakulab/oxide-code/pull/1700), [#1706](https://github.com/hakulab/oxide-code/pull/1706))
+- _(core,tui)_ Add idle auto-compaction (`[compaction].idle_timeout_secs`) and cache-safe `/recap` session summaries with opt-in `[tui.recap]` cards on return ([#1701](https://github.com/hakulab/oxide-code/pull/1701), [#1716](https://github.com/hakulab/oxide-code/pull/1716))
+- _(tui)_ Add clickable copy buttons on Markdown fenced code block headers with 2 s inline copied feedback across the transcript, Side Chat, and task preview, plus fullscreen plugin view clipboard copy (`c` / `y`) with transient footer feedback ([#1697](https://github.com/hakulab/oxide-code/pull/1697), [#1705](https://github.com/hakulab/oxide-code/pull/1705), [#1711](https://github.com/hakulab/oxide-code/pull/1711))
+- _(config)_ Add native resource package manifests (`package.toml`) with metadata fields and SemVer `min_ox_version` compatibility checks reported in logs and `ox doctor` ([#1709](https://github.com/hakulab/oxide-code/pull/1709))
+- _(ox)_ Add panic-safe crash reporting with `/feedback` guidance, propagate `OX_VERSION` to plugins, report the expected config path and missing provider credential sources in `ox doctor`, and clarify zero-config `--model` guidance ([#1698](https://github.com/hakulab/oxide-code/pull/1698), [#1704](https://github.com/hakulab/oxide-code/pull/1704), [#1715](https://github.com/hakulab/oxide-code/pull/1715))
+
+### Changed
+
+- _(core,mcp)_ Replace unconditional `WARN`-level plugin stderr logging with `INFO`-level stderr capture (retaining a bounded crash tail), structured `host/log` notifications, and isolated child stderr capture in `ox-plugin-mcp` ([#1696](https://github.com/hakulab/oxide-code/pull/1696), [#1703](https://github.com/hakulab/oxide-code/pull/1703))
+- _(protocol,tools,acp)_ Carry structured `start_line`, `old_text`, and `new_text` fields in `diff` display blocks for lossless ACP diff payloads ([#1693](https://github.com/hakulab/oxide-code/pull/1693))
+- _(docs,tui)_ Add the `/recap` TUI preview scene, tighten and deduplicate reference docs, and polish Starlight table wrapping, Mermaid labels, and the migration comparison table ([#1707](https://github.com/hakulab/oxide-code/pull/1707), [#1708](https://github.com/hakulab/oxide-code/pull/1708), [#1719](https://github.com/hakulab/oxide-code/pull/1719), [#1724](https://github.com/hakulab/oxide-code/pull/1724))
+
+### Fixed
+
+- _(tui)_ Sanitize terminal escape and control sequences across all transcript, overlay, picker, and single-line widget render paths, make manual `/compact` non-blocking and async, bound external custom statusline command execution, fix incremental streaming Markdown cache edge cases, prevent permission-prompt preemption by fullscreen views, and distinguish empty clipboards from missing clipboard tools on Wayland and X11 ([#1716](https://github.com/hakulab/oxide-code/pull/1716), [#1722](https://github.com/hakulab/oxide-code/pull/1722), [#1725](https://github.com/hakulab/oxide-code/pull/1725))
+- _(core,ox)_ Prevent streaming token and cost overcounting by recording turn usage once per completed turn, generate unique synthetic tool-call IDs and flush EOF usage in Gemini streaming, guard auto-compaction when the effective threshold is zero, surface full HTTP error chains, refresh subagent attachment resolvers on model switches, reload plugin protocol state atomically, propagate `session_id` on `PreCompact` and `SubagentStop` hooks, preserve profile `system_prompt` across plugin rebuilds, and gate `invoke_subagent` on the active tool registry ([#1714](https://github.com/hakulab/oxide-code/pull/1714), [#1721](https://github.com/hakulab/oxide-code/pull/1721))
+- _(acp,ox)_ Service permission requests while idle during plugin commands, cancel in-flight `/doctor` and plugin commands cleanly on session cancellation or shutdown, share live model resolution with `host/complete`, support `config.d` directories in `/doctor`, refresh dynamic plugin prompt sections on MCP `service/restart`, and validate ACP `cwd` and config option inputs ([#1717](https://github.com/hakulab/oxide-code/pull/1717))
+- _(plugins)_ Cap concurrent `ox-plugin-mcp` client shutdown at 5 s, and clean up background task reader tasks and cap `grep` line reads at 64 KiB in `ox-plugin-tools` ([#1712](https://github.com/hakulab/oxide-code/pull/1712))
+
+[0.2.0-rc.2]: https://github.com/hakulab/oxide-code/compare/v0.2.0-rc.1...v0.2.0-rc.2
+
 ## [0.2.0-rc.1] - 2026-12-17
 
 ### Highlights
