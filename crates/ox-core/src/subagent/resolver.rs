@@ -28,6 +28,8 @@ pub struct ResolvedModelTarget {
     pub max_output_tokens: Option<u32>,
     /// Optional reasoning effort level clamped to the model catalog.
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// Optional catalog model metadata used to refresh attachment resolution.
+    pub catalog_model: Option<CatalogModel>,
 }
 
 impl ResolvedModelTarget {
@@ -158,12 +160,14 @@ impl ConfigModelResolver {
             let guard = read_unpoisoned(&self.default_target);
             (guard.target.clone(), guard.model_key.clone())
         };
+        let catalog_entry = self.catalog_model_for(model_key.as_deref(), &target.model);
+        if target.catalog_model.is_none() {
+            target.catalog_model = catalog_entry.cloned();
+        }
         if let Some(requested) = reasoning_effort {
-            target.reasoning_effort = self
-                .catalog_model_for(model_key.as_deref(), &target.model)
-                .map_or(Some(requested), |entry| {
-                    entry.clamp_reasoning_effort(requested)
-                });
+            target.reasoning_effort = catalog_entry.map_or(Some(requested), |entry| {
+                entry.clamp_reasoning_effort(requested)
+            });
         }
         target
     }
@@ -222,6 +226,7 @@ impl ConfigModelResolver {
             context_window,
             max_output_tokens,
             reasoning_effort,
+            catalog_model: catalog_entry.cloned(),
         })
     }
 
@@ -271,6 +276,7 @@ impl ConfigModelResolver {
             reasoning_effort: self
                 .catalog
                 .clamp_reasoning_effort(wire_model, reasoning_effort),
+            catalog_model: catalog_entry.cloned(),
         }
     }
 }
@@ -328,6 +334,7 @@ mod tests {
             context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            catalog_model: None,
         };
         let resolver = ConfigModelResolver::new(
             initial_wire,
@@ -348,6 +355,7 @@ mod tests {
             context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            catalog_model: None,
         };
         resolver.set_default_target(switched_target);
 
@@ -377,6 +385,7 @@ mod tests {
             context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            catalog_model: None,
         };
         let providers = BTreeMap::from([(
             "primary".to_owned(),
@@ -456,6 +465,7 @@ mod tests {
             context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            catalog_model: None,
         };
         let providers = BTreeMap::from([(
             "relay".to_owned(),
@@ -534,6 +544,7 @@ mod tests {
             context_window: Some(200_000),
             max_output_tokens: Some(32_768),
             reasoning_effort: Some(ReasoningEffort::Low),
+            catalog_model: None,
         };
         let models = BTreeMap::from([(
             "corp".to_owned(),

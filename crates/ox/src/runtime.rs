@@ -131,15 +131,13 @@ impl ResolvedRuntime {
             .then(|| self.subagent.active_provider.clone())
             .flatten();
         let cfg = agent.config();
-        let display_name = agent
+        let catalog_model = agent
             .attachment_resolver()
-            .map(|resolver| resolver.model().display_name().to_owned())
-            .or_else(|| {
-                self.subagent
-                    .catalog
-                    .get(&cfg.model)
-                    .map(|entry| entry.display_name().to_owned())
-            });
+            .map(|resolver| resolver.model().clone())
+            .or_else(|| self.subagent.catalog.get(&cfg.model).cloned());
+        let display_name = catalog_model
+            .as_ref()
+            .map(|entry| entry.display_name().to_owned());
         let default_target = ResolvedModelTarget {
             wire: Arc::clone(&live_wire),
             model: cfg.model.clone(),
@@ -149,6 +147,7 @@ impl ResolvedRuntime {
             context_window: cfg.context_window,
             max_output_tokens: cfg.max_output_tokens,
             reasoning_effort: cfg.reasoning_effort,
+            catalog_model,
         };
         Arc::new(ConfigModelResolver::new(
             live_wire,
@@ -190,6 +189,7 @@ impl ResolvedRuntime {
             context_window: self.model.context_window,
             max_output_tokens: self.model.max_output_tokens,
             reasoning_effort: default_reasoning_effort,
+            catalog_model: self.model.catalog_model.clone(),
         };
         Arc::new(
             ConfigModelResolver::new(

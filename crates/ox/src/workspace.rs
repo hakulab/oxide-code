@@ -483,7 +483,15 @@ impl WorkspaceRuntime {
                 trust: self.trust,
                 model: Some(agent.config().model.clone()),
                 instruction_files: self.runtime.extensions.instruction_files.clone(),
-                explicit_system: inputs.explicit_system.map(str::to_owned),
+                explicit_system: inputs
+                    .explicit_system
+                    .or_else(|| {
+                        self.runtime
+                            .active_profile
+                            .as_ref()
+                            .and_then(|profile| profile.system_prompt.as_deref())
+                    })
+                    .map(str::to_owned),
                 skills: Arc::clone(inputs.skills),
                 plugin_sections: prompt_sections,
                 prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),

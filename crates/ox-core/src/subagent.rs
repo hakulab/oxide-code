@@ -509,6 +509,7 @@ impl AgentSpawner {
     ) -> Result<SpawnResult, SpawnError> {
         let subagent_cwd = spec.cwd.clone();
         let effective_trust = spec.trusted.or(self.trusted);
+        let spec_session_id = spec.session_id.clone();
         let lifecycle = spec.lifecycle;
         let fire_hooks = spec.fire_hooks;
         let prefix_len = match &spec.context {
@@ -588,8 +589,17 @@ impl AgentSpawner {
                 .ok()
                 .map(|result| result.text.clone())
                 .filter(|text| !text.is_empty());
-            self.run_subagent_stop_hook(&subagent_cwd, effective_trust, last_assistant_message)
-                .await;
+            let hook_session_id = session_id
+                .as_deref()
+                .or(spec_session_id.as_deref())
+                .or(self.session_id.as_deref());
+            self.run_subagent_stop_hook(
+                &subagent_cwd,
+                effective_trust,
+                hook_session_id,
+                last_assistant_message,
+            )
+            .await;
         }
 
         outcome
@@ -673,7 +683,13 @@ impl AgentSpawner {
                 .without_steering_persistence();
         }
         if let Some(resolver) = &self.attachment_resolver {
-            agent = agent.with_attachment_resolver(Arc::clone(resolver));
+            if let Some(model) = target.catalog_model {
+                agent = agent.with_attachment_resolver(Arc::new(resolver.with_model(model)));
+            } else if target.model == resolver.model().id
+                || (self.model_resolver.is_none() && target.model == self.default_model)
+            {
+                agent = agent.with_attachment_resolver(Arc::clone(resolver));
+            }
         }
         if let Some(handler) = &self.permission_handler {
             agent = agent.with_permission_handler(Arc::clone(handler));
@@ -741,6 +757,7 @@ impl AgentSpawner {
         &self,
         cwd: &Path,
         trusted: Option<bool>,
+        session_id: Option<&str>,
         last_assistant_message: Option<String>,
     ) {
         if self.hooks.is_empty() {
@@ -751,6 +768,7 @@ impl AgentSpawner {
             .run(
                 &HookInput::subagent_stop(cwd)
                     .with_trusted(trusted)
+                    .with_session_id(session_id.map(str::to_owned))
                     .with_last_assistant_message(last_assistant_message),
             )
             .await;
@@ -789,6 +807,7 @@ impl AgentSpawner {
             context_window: self.default_context_window,
             max_output_tokens: self.default_max_output_tokens,
             reasoning_effort: resolved_effort.or(self.default_reasoning_effort),
+            catalog_model: None,
         })
     }
 

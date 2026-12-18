@@ -239,10 +239,14 @@ struct TransportSlot {
     health: HealthState,
 }
 
+struct HandshakeState {
+    manifest: Arc<PluginManifest>,
+    negotiated: NegotiatedProtocol,
+}
+
 /// Long-lived bidirectional NDJSON JSON-RPC 2.0 client for a single plugin subprocess.
 pub struct PluginClient {
-    manifest: StdMutex<Arc<PluginManifest>>,
-    negotiated: NegotiatedProtocol,
+    handshake: StdMutex<HandshakeState>,
     timeout: Option<Duration>,
     next_id: AtomicU64,
     spawn_source: Option<SpawnSource>,
@@ -255,9 +259,13 @@ pub struct PluginClient {
 
 impl fmt::Debug for PluginClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (manifest, negotiated) = {
+            let state = crate::lock_unpoisoned(&self.handshake);
+            (Arc::clone(&state.manifest), state.negotiated.clone())
+        };
         f.debug_struct("PluginClient")
-            .field("manifest", &self.manifest())
-            .field("negotiated", &self.negotiated)
+            .field("manifest", &manifest)
+            .field("negotiated", &negotiated)
             .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
@@ -316,8 +324,10 @@ impl PluginClient {
         let (manifest, negotiated) = initialize_transport(&transport, &options, None).await?;
 
         Ok(Self {
-            manifest: StdMutex::new(Arc::new(manifest)),
-            negotiated,
+            handshake: StdMutex::new(HandshakeState {
+                manifest: Arc::new(manifest),
+                negotiated,
+            }),
             timeout: options.timeout,
             next_id: AtomicU64::new(2),
             spawn_source,
@@ -362,20 +372,26 @@ impl PluginClient {
 
     /// Returns the latest [`PluginManifest`] snapshot advertised by the plugin.
     pub fn manifest(&self) -> Arc<PluginManifest> {
-        Arc::clone(&crate::lock_unpoisoned(&self.manifest))
+        Arc::clone(&crate::lock_unpoisoned(&self.handshake).manifest)
     }
 
     fn manifest_name(&self) -> String {
-        crate::lock_unpoisoned(&self.manifest).name.clone()
+        crate::lock_unpoisoned(&self.handshake)
+            .manifest
+            .name
+            .clone()
     }
 
-    fn replace_manifest(&self, manifest: PluginManifest) {
-        *crate::lock_unpoisoned(&self.manifest) = Arc::new(manifest);
+    fn replace_handshake(&self, manifest: PluginManifest, negotiated: NegotiatedProtocol) {
+        *crate::lock_unpoisoned(&self.handshake) = HandshakeState {
+            manifest: Arc::new(manifest),
+            negotiated,
+        };
     }
 
-    /// Returns the protocol version and capabilities negotiated during `initialize`.
-    pub fn negotiated_protocol(&self) -> &NegotiatedProtocol {
-        &self.negotiated
+    /// Returns the protocol version and capabilities negotiated during the latest `initialize`.
+    pub fn negotiated_protocol(&self) -> NegotiatedProtocol {
+        crate::lock_unpoisoned(&self.handshake).negotiated.clone()
     }
 
     /// Returns `true` if the plugin has been marked unavailable after repeated restart failures.
@@ -426,9 +442,9 @@ impl PluginClient {
         _ = old_transport.shutdown_child().await;
 
         match self.spawn_and_init(source, Some(&self.shutdown)).await {
-            Ok((new_transport, new_manifest)) => {
+            Ok((new_transport, new_manifest, new_negotiated)) => {
                 _ = self.install_restarted_transport(new_transport).await?;
-                self.replace_manifest(new_manifest);
+                self.replace_handshake(new_manifest, new_negotiated);
                 self.emit_lifecycle(PluginLifecycleEvent::Restarted {
                     plugin: self.manifest_name(),
                 });
@@ -613,11 +629,11 @@ impl PluginClient {
         let result = self.request(METHOD_SERVICE_RESTART, params).await?;
         let parsed: ServiceRestartResult = serde_json::from_value(result)?;
         {
-            let mut guard = crate::lock_unpoisoned(&self.manifest);
+            let mut guard = crate::lock_unpoisoned(&self.handshake);
             if let Some(refreshed) = &parsed.manifest {
-                *guard = Arc::new(refreshed.clone());
+                guard.manifest = Arc::new(refreshed.clone());
             } else {
-                let mut updated = (**guard).clone();
+                let mut updated = (*guard.manifest).clone();
                 if let Some(existing) = updated
                     .services
                     .iter_mut()
@@ -627,7 +643,7 @@ impl PluginClient {
                 } else {
                     updated.services.push(parsed.service.clone());
                 }
-                *guard = Arc::new(updated);
+                guard.manifest = Arc::new(updated);
             }
         }
         Ok(parsed)
@@ -826,11 +842,12 @@ impl PluginClient {
             self.wait_restart_backoff(delay, cancel).await?;
 
             match self.spawn_and_init_cancellable(source, cancel).await {
-                Ok((new_transport, new_manifest)) => {
+                Ok((new_transport, new_manifest, new_negotiated)) => {
                     return self
                         .finish_restart_success(
                             new_transport,
                             new_manifest,
+                            new_negotiated,
                             attempt,
                             &mut lifecycle_guard,
                         )
@@ -891,7 +908,7 @@ impl PluginClient {
         &self,
         source: &SpawnSource,
         cancel: Option<&CancellationToken>,
-    ) -> Result<(PluginTransport, PluginManifest), PluginError> {
+    ) -> Result<(PluginTransport, PluginManifest, NegotiatedProtocol), PluginError> {
         let attempt_cancel = self.shutdown.child_token();
         let _forward_guard = cancel.map(|caller| {
             let caller = caller.clone();
@@ -908,14 +925,14 @@ impl PluginClient {
         &self,
         source: &SpawnSource,
         cancel: Option<&CancellationToken>,
-    ) -> Result<(PluginTransport, PluginManifest), PluginError> {
+    ) -> Result<(PluginTransport, PluginManifest, NegotiatedProtocol), PluginError> {
         let transport = PluginTransport::spawn(&source.config, Arc::clone(&source.callback))?;
         let options = PluginInitOptions {
             plugin_config: source.config.config.clone(),
             timeout: self.timeout,
         };
         match initialize_transport(&transport, &options, cancel).await {
-            Ok((manifest, _)) => Ok((transport, manifest)),
+            Ok((manifest, negotiated)) => Ok((transport, manifest, negotiated)),
             Err(PluginError::Cancelled) if self.shutdown.is_cancelled() => Err(PluginError::Closed),
             Err(err) => Err(err),
         }
@@ -925,11 +942,12 @@ impl PluginClient {
         &self,
         new_transport: PluginTransport,
         new_manifest: PluginManifest,
+        new_negotiated: NegotiatedProtocol,
         attempt: usize,
         lifecycle_guard: &mut RestartLifecycleGuard<'_>,
     ) -> Result<Arc<PluginTransport>, PluginError> {
         let installed = self.install_restarted_transport(new_transport).await?;
-        self.replace_manifest(new_manifest);
+        self.replace_handshake(new_manifest, new_negotiated);
         let updated_name = self.manifest_name();
         lifecycle_guard.disarm();
         self.emit_lifecycle(PluginLifecycleEvent::Restarted {

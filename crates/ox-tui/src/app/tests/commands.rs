@@ -847,6 +847,7 @@ fn test_model_resolver() -> Arc<ConfigModelResolver> {
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
+        catalog_model: None,
     };
 
     Arc::new(ConfigModelResolver::new(
@@ -942,6 +943,7 @@ fn effort_cycling_uses_extends_base_model_supported_efforts() {
         context_window: Some(200_000),
         max_output_tokens: Some(32_768),
         reasoning_effort: Some(ReasoningEffort::Low),
+        catalog_model: None,
     };
     let resolver = Arc::new(
         ConfigModelResolver::new(

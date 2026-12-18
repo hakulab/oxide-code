@@ -745,6 +745,7 @@ mod tests {
             context_window: Some(128_000),
             max_output_tokens: Some(16_384),
             reasoning_effort: None,
+            catalog_model: None,
         };
         Arc::new(ConfigModelResolver::new(
             wire,

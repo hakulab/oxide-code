@@ -102,8 +102,9 @@ async fn subagent_fires_subagent_stop_hook_on_completion() {
         on_error: HookErrorPolicy::default(),
     }]);
 
-    let spawner =
+    let mut spawner =
         AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL).with_hooks(hooks);
+    spawner.session_id = Some("parent-session-42".to_owned());
 
     let result = spawner
         .spawn(SpawnSpec::new("say hi", dir.path()))
@@ -114,6 +115,7 @@ async fn subagent_fires_subagent_stop_hook_on_completion() {
     let recorded = std::fs::read_to_string(&marker).expect("SubagentStop hook should run");
     assert!(recorded.contains(r#""SubagentStop""#));
     assert!(recorded.contains(r#""last_assistant_message":"done""#));
+    assert!(recorded.contains(r#""session_id":"parent-session-42""#));
 }
 
 #[tokio::test]
@@ -1719,6 +1721,7 @@ impl ModelResolver for MapResolver {
                 context_window: Some(64_000),
                 max_output_tokens: Some(2048),
                 reasoning_effort,
+                catalog_model: None,
             }),
             (_, Some(explicit)) => Ok(ResolvedModelTarget {
                 wire: Arc::clone(&self.parent_wire),
@@ -1729,6 +1732,7 @@ impl ModelResolver for MapResolver {
                 context_window: None,
                 max_output_tokens: None,
                 reasoning_effort,
+                catalog_model: None,
             }),
             (Some(unknown), None) => Err(SpawnError::UnknownProfile(unknown.to_owned())),
             (None, None) => Ok(ResolvedModelTarget {
@@ -1740,6 +1744,7 @@ impl ModelResolver for MapResolver {
                 context_window: None,
                 max_output_tokens: None,
                 reasoning_effort,
+                catalog_model: None,
             }),
         }
     }
@@ -1894,6 +1899,7 @@ fn test_config_resolver(parent_wire: Arc<dyn Wire>) -> ConfigModelResolver {
         context_window: Some(128_000),
         max_output_tokens: Some(8192),
         reasoning_effort: Some(ReasoningEffort::Low),
+        catalog_model: None,
     };
 
     ConfigModelResolver::new(
@@ -2148,4 +2154,178 @@ async fn oneshot_subagent_strips_parent_send_message_and_background_rebinds_to_o
         "expected message from `worker-1`, got {mail:?}; turn 2 messages: {turn2_messages:?}"
     );
     _ = team.shutdown().await;
+}
+
+#[tokio::test]
+async fn forked_subagent_refreshes_attachment_resolver_when_overriding_model() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("inherited-vision-ok"),
+        text_turn("uncataloged-ok"),
+    ]));
+    let (spawner, _config_resolver, _text_only_model) =
+        vision_and_text_only_spawner(Arc::clone(&wire));
+    let forked_history = forked_image_history();
+
+    // Overriding to a text-only catalog model must refresh AttachmentResolver and reject images.
+    let mut text_only_spec = SpawnSpec::new("describe", dir.path());
+    text_only_spec.context = SpawnContext::Fork(forked_history.clone());
+    text_only_spec.model = Some("text-only-child".to_owned());
+    let err = spawner
+        .spawn(text_only_spec)
+        .await
+        .expect_err("text-only child override must reject forked image attachment");
+    assert!(
+        err.to_string().contains("image/png"),
+        "expected image rejection error, got: {err}"
+    );
+    assert_eq!(wire.recorded_requests().len(), 0);
+
+    // Inheriting the parent vision model must keep image support intact.
+    let mut inherited_spec = SpawnSpec::new("describe", dir.path());
+    inherited_spec.context = SpawnContext::Fork(forked_history.clone());
+    let inherited = spawner
+        .spawn(inherited_spec)
+        .await
+        .expect("inherited vision model should accept forked image");
+    assert_eq!(inherited.text, "inherited-vision-ok");
+
+    // Overriding to an uncataloged model clears AttachmentResolver instead of keeping parent rules.
+    let mut uncataloged_spec = SpawnSpec::new("describe", dir.path());
+    uncataloged_spec.context = SpawnContext::Fork(forked_history);
+    uncataloged_spec.model = Some("custom-uncataloged".to_owned());
+    let uncataloged = spawner
+        .spawn(uncataloged_spec)
+        .await
+        .expect("uncataloged override should clear attachment resolver");
+    assert_eq!(uncataloged.text, "uncataloged-ok");
+}
+
+#[tokio::test]
+async fn inherited_forked_subagent_refreshes_attachment_resolver_after_default_target_switch() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn(
+        "switched-uncataloged-ok",
+    )]));
+    let (spawner, config_resolver, text_only_model) =
+        vision_and_text_only_spawner(Arc::clone(&wire));
+    let forked_history = forked_image_history();
+
+    // Switching the inherited default target to a text-only model must refresh AttachmentResolver
+    // even when the subagent does not explicitly set `model` or `profile`.
+    config_resolver.set_default_target(ResolvedModelTarget {
+        wire: Arc::clone(&wire) as Arc<dyn Wire>,
+        model: "text-only-child".to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: Some(64_000),
+        max_output_tokens: Some(4_096),
+        reasoning_effort: None,
+        catalog_model: Some(text_only_model),
+    });
+    let mut switched_text_spec = SpawnSpec::new("describe", dir.path());
+    switched_text_spec.context = SpawnContext::Fork(forked_history.clone());
+    let switched_err = spawner
+        .spawn(switched_text_spec)
+        .await
+        .expect_err("inherited spawn after switching to text-only model must reject image");
+    assert!(
+        switched_err.to_string().contains("image/png"),
+        "expected image rejection after default target switch, got: {switched_err}"
+    );
+    assert_eq!(wire.recorded_requests().len(), 0);
+
+    // Switching the inherited default target to an uncataloged model clears AttachmentResolver.
+    config_resolver.set_default_target(ResolvedModelTarget {
+        wire: Arc::clone(&wire) as Arc<dyn Wire>,
+        model: "switched-uncataloged".to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort: None,
+        catalog_model: None,
+    });
+    let mut switched_uncataloged_spec = SpawnSpec::new("describe", dir.path());
+    switched_uncataloged_spec.context = SpawnContext::Fork(forked_history);
+    let switched_uncataloged = spawner
+        .spawn(switched_uncataloged_spec)
+        .await
+        .expect("inherited spawn after switching to uncataloged model should pass through");
+    assert_eq!(switched_uncataloged.text, "switched-uncataloged-ok");
+}
+
+fn vision_and_text_only_spawner(
+    wire: Arc<ScriptedWire>,
+) -> (
+    AgentSpawner,
+    Arc<ConfigModelResolver>,
+    crate::catalog::CatalogModel,
+) {
+    let catalog = ModelCatalog::from_toml(indoc! {r#"
+        [[models]]
+        id = "vision-parent"
+        provider_wire = "openai"
+        context_window = 128000
+        max_output_tokens = 8192
+        input_modalities = ["text", "image"]
+
+        [[models]]
+        id = "text-only-child"
+        provider_wire = "openai"
+        context_window = 64000
+        max_output_tokens = 4096
+        input_modalities = ["text"]
+    "#})
+    .unwrap();
+    let vision_model = catalog.get("vision-parent").unwrap().clone();
+    let text_only_model = catalog.get("text-only-child").unwrap().clone();
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&wire) as Arc<dyn Wire>,
+        model: "vision-parent".to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: Some(128_000),
+        max_output_tokens: Some(8_192),
+        reasoning_effort: None,
+        catalog_model: Some(vision_model.clone()),
+    };
+    let config_resolver = Arc::new(ConfigModelResolver::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Some("openai".to_owned()),
+        default_target,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        catalog,
+    ));
+    let resolver: Arc<dyn ModelResolver> = Arc::clone(&config_resolver) as Arc<dyn ModelResolver>;
+    let attachments = Arc::new(crate::attachments::AttachmentResolver::new(
+        crate::config::AttachmentsConfig::default(),
+        vision_model,
+    ));
+    let mut spawner = AgentSpawner::new(
+        wire as Arc<dyn Wire>,
+        Arc::new(ToolRegistry::new()),
+        "vision-parent",
+    )
+    .with_model_resolver(resolver);
+    spawner.attachment_resolver = Some(attachments);
+    (spawner, config_resolver, text_only_model)
+}
+
+fn forked_image_history() -> Vec<Message> {
+    vec![Message {
+        role: crate::message::Role::User,
+        content: vec![crate::message::ContentBlock::Attachment {
+            media_type: "image/png".to_owned(),
+            filename: Some("diagram.png".to_owned()),
+            source: crate::message::AttachmentSource::Base64 {
+                data: "iVBORw0KGgo=".to_owned(),
+            },
+        }],
+    }]
 }

@@ -657,6 +657,7 @@ async fn apply_model_target_and_set_reasoning_effort_update_subsequent_turns() {
         context_window: Some(256_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: Some(ReasoningEffort::High),
+        catalog_model: None,
     };
     agent.apply_model_target(&target, None);
 
@@ -764,6 +765,7 @@ async fn apply_model_target_refreshes_clears_and_restores_attachment_resolver() 
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
+        catalog_model: None,
     };
     agent.apply_model_target(&vision_target, Some(&vision_model));
 
@@ -854,6 +856,7 @@ async fn set_plugins_updates_attachment_resolver_template_across_uncataloged_mod
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
+        catalog_model: None,
     };
     agent.apply_model_target(&uncataloged, None);
     assert!(agent.attachment_resolver().is_none());
