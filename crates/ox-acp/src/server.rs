@@ -1054,7 +1054,6 @@ where
                             .as_ref()
                             .map_or_else(|| format_tool_title("tool", None), |t| t.title.clone());
                         let update = build_tool_result_updates(
-                            "tool",
                             in_flight.as_ref().map(|t| &t.arguments),
                             content,
                             *is_error,

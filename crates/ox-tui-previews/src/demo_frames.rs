@@ -176,8 +176,11 @@ fn scene_3_tool_calls() -> [DemoToolCall<'static>; 4] {
                 .with_block(DisplayBlock::Diff {
                     path: Some("crates/ox-core/src/plugin.rs".to_owned()),
                     lang: Some("rs".to_owned()),
+                    start_line: Some(82),
                     additions: Some(3),
                     deletions: Some(1),
+                    old_text: None,
+                    new_text: None,
                     content: indoc! {"
                         @@ -82,3 +82,5 @@
                         -let resp = transport.request(req).await?;

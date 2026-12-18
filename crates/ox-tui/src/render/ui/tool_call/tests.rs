@@ -743,8 +743,11 @@ fn diff_block_parses_hunks_highlights_per_hunk_and_separates_multiple_hunks() {
         .with_block(DisplayBlock::Diff {
             path: Some("src/lib.rs".into()),
             lang: Some("rs".into()),
+            start_line: Some(10),
             additions: Some(2),
             deletions: Some(1),
+            old_text: None,
+            new_text: None,
             content: diff.into(),
             truncated: false,
             omitted_lines: None,
@@ -824,8 +827,11 @@ fn diff_block_ansi_theme_never_sets_background_colors() {
         let display = ToolDisplay::default().with_block(DisplayBlock::Diff {
             path: Some("src/lib.rs".into()),
             lang: lang.map(str::to_owned),
+            start_line: Some(1),
             additions: Some(1),
             deletions: Some(1),
+            old_text: None,
+            new_text: None,
             content: indoc! {"
                 @@ -1,2 +1,2 @@
                 -let old = 1;
@@ -871,8 +877,11 @@ fn diff_block_falls_back_gracefully_without_hunk_headers_and_on_narrow_widths() 
     let raw_diff = ToolDisplay::default().with_block(DisplayBlock::Diff {
         path: Some("other.txt".into()),
         lang: None,
+        start_line: None,
         additions: Some(1),
         deletions: Some(1),
+        old_text: None,
+        new_text: None,
         content: indoc! {"
             -old
             +new
@@ -915,8 +924,11 @@ fn diff_block_falls_back_gracefully_without_hunk_headers_and_on_narrow_widths() 
     let hunk_diff = ToolDisplay::default().with_block(DisplayBlock::Diff {
         path: Some("src/lib.rs".into()),
         lang: Some("rs".into()),
+        start_line: Some(100),
         additions: Some(1),
         deletions: Some(1),
+        old_text: None,
+        new_text: None,
         content: indoc! {"
             @@ -100,2 +100,2 @@
             -fn old_name() {}
@@ -1325,9 +1337,12 @@ fn badge_covers_diff_only_stats_and_error_preview_override() {
         blocks: vec![DisplayBlock::Diff {
             path: None,
             lang: None,
-            content: String::new(),
+            start_line: None,
             additions: Some(5),
             deletions: None,
+            old_text: None,
+            new_text: None,
+            content: String::new(),
             truncated: false,
             omitted_lines: None,
         }],
@@ -1338,9 +1353,12 @@ fn badge_covers_diff_only_stats_and_error_preview_override() {
         blocks: vec![DisplayBlock::Diff {
             path: None,
             lang: None,
-            content: String::new(),
+            start_line: None,
             additions: None,
             deletions: Some(3),
+            old_text: None,
+            new_text: None,
+            content: String::new(),
             truncated: false,
             omitted_lines: None,
         }],
@@ -1479,6 +1497,11 @@ fn diff_markdown_and_ansi_sanitization_cover_meta_lines_truncation_and_escapes()
             DisplayBlock::Diff {
                 path: None,
                 lang: None,
+                start_line: Some(1),
+                additions: Some(2),
+                deletions: Some(1),
+                old_text: None,
+                new_text: None,
                 content: indoc! {r"
                     @@ -1,3 +1,3 @@
 
@@ -1489,14 +1512,17 @@ fn diff_markdown_and_ansi_sanitization_cover_meta_lines_truncation_and_escapes()
                     +new
                 "}
                 .into(),
-                additions: Some(2),
-                deletions: Some(1),
                 truncated: false,
                 omitted_lines: None,
             },
             DisplayBlock::Diff {
                 path: Some("fallback".into()),
                 lang: None,
+                start_line: None,
+                additions: None,
+                deletions: None,
+                old_text: None,
+                new_text: None,
                 content: indoc! {"
                     --- a.rs
                     +++ b.rs
@@ -1505,8 +1531,6 @@ fn diff_markdown_and_ansi_sanitization_cover_meta_lines_truncation_and_escapes()
                     -minus
                 "}
                 .into(),
-                additions: None,
-                deletions: None,
                 truncated: false,
                 omitted_lines: None,
             },

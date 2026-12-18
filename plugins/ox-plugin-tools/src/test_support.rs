@@ -89,11 +89,13 @@ fn write_display_block(out: &mut String, idx: usize, block: &DisplayBlock) {
         DisplayBlock::Diff {
             path,
             lang,
+            start_line,
             additions,
             deletions,
             content,
             truncated,
             omitted_lines,
+            ..
         } => {
             let mut meta = Vec::new();
             if let Some(path) = path {
@@ -102,16 +104,10 @@ fn write_display_block(out: &mut String, idx: usize, block: &DisplayBlock) {
             if let Some(lang) = lang {
                 meta.push(format!("lang={lang}"));
             }
-            if let (Some(add), Some(del)) = (additions, deletions) {
-                meta.push(format!("+{add} -{del}"));
-            } else {
-                if let Some(add) = additions {
-                    meta.push(format!("+{add}"));
-                }
-                if let Some(del) = deletions {
-                    meta.push(format!("-{del}"));
-                }
+            if let Some(start_line) = start_line {
+                meta.push(format!("start_line={start_line}"));
             }
+            push_diff_stat_meta(&mut meta, *additions, *deletions);
             push_truncation_meta(&mut meta, *truncated, *omitted_lines);
             write_block_header(out, idx, "diff", &meta);
             write_indented_lines(out, "    ", content);
@@ -161,6 +157,15 @@ fn write_display_block(out: &mut String, idx: usize, block: &DisplayBlock) {
             write_block_header(out, idx, "text", &meta);
             write_indented_lines(out, "    ", content);
         }
+    }
+}
+
+fn push_diff_stat_meta(meta: &mut Vec<String>, additions: Option<usize>, deletions: Option<usize>) {
+    match (additions, deletions) {
+        (Some(add), Some(del)) => meta.push(format!("+{add} -{del}")),
+        (Some(add), None) => meta.push(format!("+{add}")),
+        (None, Some(del)) => meta.push(format!("-{del}")),
+        (None, None) => {}
     }
 }
 

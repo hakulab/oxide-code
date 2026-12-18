@@ -1325,7 +1325,6 @@ impl SessionWorker {
                     .map_or_else(|| format_tool_title(&name, None), |t| t.title.clone());
                 let workdir = self.session.agent().workdir();
                 let update = build_tool_result_updates(
-                    &name,
                     in_flight.as_ref().map(|t| &t.arguments),
                     &content,
                     is_error,

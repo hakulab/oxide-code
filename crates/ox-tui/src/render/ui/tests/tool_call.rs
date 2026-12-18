@@ -23,6 +23,29 @@ const ALL_BLOCKS_DIFF: &str = indoc! {"
      }
 "};
 
+fn diff_block(
+    path: &str,
+    lang: &str,
+    start_line: Option<usize>,
+    additions: usize,
+    deletions: usize,
+    content: impl Into<String>,
+    truncated: bool,
+) -> DisplayBlock {
+    DisplayBlock::Diff {
+        path: Some(path.into()),
+        lang: Some(lang.into()),
+        start_line,
+        additions: Some(additions),
+        deletions: Some(deletions),
+        old_text: None,
+        new_text: None,
+        content: content.into(),
+        truncated,
+        omitted_lines: None,
+    }
+}
+
 #[test]
 fn render_tool_display_all_blocks_collapsed_and_expanded() {
     let mut app = test_app();
@@ -63,15 +86,7 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
         content: "patched".into(),
         is_error: false,
         display: serde_json::to_value(ToolDisplay::default().with_preview("+1 -1").with_block(
-            DisplayBlock::Diff {
-                path: Some("src/lib.rs".into()),
-                lang: Some("rs".into()),
-                additions: Some(1),
-                deletions: Some(1),
-                content: ALL_BLOCKS_DIFF.into(),
-                truncated: false,
-                omitted_lines: None,
-            },
+            diff_block("src/lib.rs", "rs", None, 1, 1, ALL_BLOCKS_DIFF, false),
         ))
         .ok(),
     });
@@ -200,8 +215,11 @@ fn render_tool_display_narrow_and_tiny_widths() {
                 .with_block(DisplayBlock::Diff {
                     path: Some("crates/ox-tui/src/render/ui/tool_call.rs".into()),
                     lang: Some("rs".into()),
+                    start_line: Some(1),
                     additions: Some(4),
                     deletions: Some(2),
+                    old_text: None,
+                    new_text: None,
                     content: indoc! {"
                         @@ -1,2 +1,2 @@
                         -old line that wraps cleanly inside gutter
@@ -306,8 +324,11 @@ fn render_tool_display_applies_semantic_cell_colors() {
                 .with_block(DisplayBlock::Diff {
                     path: Some("src/main.rs".into()),
                     lang: Some("rs".into()),
+                    start_line: Some(1),
                     additions: Some(3),
                     deletions: Some(1),
+                    old_text: None,
+                    new_text: None,
                     content: indoc! {"
                         --- a/src/main.rs
                         +++ b/src/main.rs

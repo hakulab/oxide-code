@@ -671,6 +671,14 @@
             "description": "Optional language identifier for the edited file.",
             "type": ["string", "null"]
           },
+          "new_text": {
+            "description": "Optional full file text after the change.",
+            "type": ["string", "null"]
+          },
+          "old_text": {
+            "description": "Optional full file text before the change (`None` for newly created files).",
+            "type": ["string", "null"]
+          },
           "omitted_lines": {
             "description": "Optional count of lines omitted when `truncated` is `true`.",
             "format": "uint",
@@ -680,6 +688,12 @@
           "path": {
             "description": "Optional file path associated with the diff.",
             "type": ["string", "null"]
+          },
+          "start_line": {
+            "description": "Optional 1-indexed line number of the first change in the updated file.",
+            "format": "uint",
+            "minimum": 0,
+            "type": ["integer", "null"]
           },
           "truncated": {
             "description": "Whether `content` was truncated for display.",
@@ -4995,6 +5009,14 @@
                 "description": "Optional language identifier for the edited file.",
                 "type": ["string", "null"]
               },
+              "new_text": {
+                "description": "Optional full file text after the change.",
+                "type": ["string", "null"]
+              },
+              "old_text": {
+                "description": "Optional full file text before the change (`None` for newly created files).",
+                "type": ["string", "null"]
+              },
               "omitted_lines": {
                 "description": "Optional count of lines omitted when `truncated` is `true`.",
                 "format": "uint",
@@ -5004,6 +5026,12 @@
               "path": {
                 "description": "Optional file path associated with the diff.",
                 "type": ["string", "null"]
+              },
+              "start_line": {
+                "description": "Optional 1-indexed line number of the first change in the updated file.",
+                "format": "uint",
+                "minimum": 0,
+                "type": ["integer", "null"]
               },
               "truncated": {
                 "description": "Whether `content` was truncated for display.",

@@ -30,7 +30,6 @@ pub(crate) fn extract_tool_locations(arguments: &Value, workdir: &Path) -> Vec<V
 /// completed tool call.
 #[must_use]
 pub(crate) fn build_tool_result_updates(
-    tool_name: &str,
     arguments: Option<&Value>,
     content: &str,
     is_error: bool,
@@ -55,10 +54,15 @@ pub(crate) fn build_tool_result_updates(
         for block in parsed.blocks {
             let DisplayBlock::Diff {
                 path,
-                content: diff_body,
+                start_line,
+                old_text,
+                new_text,
                 ..
             } = block
             else {
+                continue;
+            };
+            let Some(new_text) = new_text else {
                 continue;
             };
             let Some(raw_path) = path
@@ -69,42 +73,22 @@ pub(crate) fn build_tool_result_updates(
             else {
                 continue;
             };
-            let parsed_diff = parse_unified_diff(&diff_body);
-            if parsed_diff.old_lines.is_empty() && parsed_diff.new_lines.is_empty() {
-                continue;
-            }
             let resolved = resolve_location_path(raw_path, workdir);
-            let old_value = if tool_name == "write" && parsed_diff.old_lines.is_empty() {
-                Value::Null
-            } else {
-                Value::String(parsed_diff.old_lines.join("\n"))
+            let old_value = match old_text {
+                Some(text) => Value::String(text),
+                None => Value::Null,
             };
-            let new_text = parsed_diff.new_lines.join("\n");
             diff_blocks.push(json!({
                 "type": "diff",
                 "path": resolved,
                 "oldText": old_value,
                 "newText": new_text,
             }));
-            merge_location(&mut locations, resolved, parsed_diff.first_hunk_line);
+            let line = start_line
+                .and_then(|n| u64::try_from(n).ok())
+                .filter(|&n| n >= 1);
+            merge_location(&mut locations, resolved, line);
         }
-    }
-
-    if !is_error
-        && diff_blocks.is_empty()
-        && tool_name == "write"
-        && let Some(args) = arguments
-        && let Some(raw_path) = extract_argument_path(args)
-        && let Some(new_text) = args.get("content").and_then(Value::as_str)
-    {
-        let resolved = resolve_location_path(raw_path, workdir);
-        diff_blocks.push(json!({
-            "type": "diff",
-            "path": resolved,
-            "oldText": Value::Null,
-            "newText": new_text,
-        }));
-        merge_location(&mut locations, resolved, Some(1));
     }
 
     let rendered_content = if !diff_blocks.is_empty() {
@@ -215,64 +199,10 @@ fn merge_location(locations: &mut Vec<(String, Option<u64>)>, path: String, line
     }
 }
 
-struct ParsedDiff {
-    old_lines: Vec<String>,
-    new_lines: Vec<String>,
-    first_hunk_line: Option<u64>,
-}
-
-fn parse_unified_diff(diff: &str) -> ParsedDiff {
-    let mut old_lines = Vec::new();
-    let mut new_lines = Vec::new();
-    let mut first_hunk_line = None;
-    let mut in_hunk = false;
-
-    for line in diff.lines() {
-        if line.starts_with("@@ ") {
-            in_hunk = true;
-            if first_hunk_line.is_none() {
-                first_hunk_line = parse_hunk_new_start(line);
-            }
-            continue;
-        }
-        if !in_hunk && (line.starts_with("--- ") || line.starts_with("+++ ")) {
-            continue;
-        }
-        if line.starts_with('\\') {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix(' ') {
-            old_lines.push(rest.to_owned());
-            new_lines.push(rest.to_owned());
-        } else if let Some(rest) = line.strip_prefix('-') {
-            old_lines.push(rest.to_owned());
-        } else if let Some(rest) = line.strip_prefix('+') {
-            new_lines.push(rest.to_owned());
-        }
-    }
-
-    ParsedDiff {
-        old_lines,
-        new_lines,
-        first_hunk_line,
-    }
-}
-
-fn parse_hunk_new_start(header: &str) -> Option<u64> {
-    let plus_part = header.split_whitespace().find(|tok| tok.starts_with('+'))?;
-    let digits = plus_part
-        .strip_prefix('+')?
-        .split(',')
-        .next()
-        .unwrap_or_default();
-    digits.parse::<u64>().ok().filter(|&n| n >= 1)
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use indoc::indoc;
     use ox_core::catalog::ModelPricing;
     use ox_core::client::Usage;
     use serde_json::json;
@@ -305,26 +235,20 @@ mod tests {
     }
 
     #[test]
-    fn build_tool_result_updates_reconstructs_edit_and_write_diffs_and_falls_back_to_text() {
+    fn build_tool_result_updates_emits_structured_diffs_for_edit_create_and_delete() {
         let workdir = Path::new("/workspace/demo");
 
         let edit_display = json!({
             "blocks": [{
                 "type": "diff",
                 "path": "src/lib.rs",
-                "content": indoc! {"
-                    --- a/src/lib.rs
-                    +++ b/src/lib.rs
-                    @@ -10,3 +12,3 @@
-                     fn alpha() {}
-                    -fn beta() {}
-                    +fn gamma() {}
-                     fn delta() {}"
-                }
+                "start_line": 12,
+                "old_text": "fn alpha() {}\nfn beta() {}\nfn delta() {}\n",
+                "new_text": "fn alpha() {}\nfn gamma() {}\nfn delta() {}\n",
+                "content": "@@ -11,3 +11,3 @@\n fn alpha() {}\n-fn beta() {}\n+fn gamma() {}\n fn delta() {}"
             }]
         });
         let edit_update = build_tool_result_updates(
-            "edit",
             Some(&json!({ "path": "src/lib.rs" })),
             "edited src/lib.rs",
             false,
@@ -336,8 +260,8 @@ mod tests {
             vec![json!({
                 "type": "diff",
                 "path": "/workspace/demo/src/lib.rs",
-                "oldText": "fn alpha() {}\nfn beta() {}\nfn delta() {}",
-                "newText": "fn alpha() {}\nfn gamma() {}\nfn delta() {}",
+                "oldText": "fn alpha() {}\nfn beta() {}\nfn delta() {}\n",
+                "newText": "fn alpha() {}\nfn gamma() {}\nfn delta() {}\n",
             })]
         );
         assert_eq!(
@@ -345,38 +269,73 @@ mod tests {
             vec![json!({ "path": "/workspace/demo/src/lib.rs", "line": 12 })]
         );
 
-        let write_code_display = json!({
+        let create_display = json!({
             "blocks": [{
-                "type": "code",
-                "lang": "txt",
+                "type": "diff",
+                "path": "new.txt",
                 "start_line": 1,
-                "content": "hello\nworld"
+                "new_text": "hello\nworld\n",
+                "content": "@@ -1,0 +1,2 @@\n+hello\n+world"
             }]
         });
-        let write_update = build_tool_result_updates(
-            "write",
-            Some(&json!({ "path": "new.txt", "content": "hello\nworld" })),
+        let create_update = build_tool_result_updates(
+            Some(&json!({ "path": "new.txt", "content": "hello\nworld\n" })),
             "wrote new.txt",
             false,
-            Some(write_code_display),
+            Some(create_display),
             workdir,
         );
         assert_eq!(
-            write_update.content,
+            create_update.content,
             vec![json!({
                 "type": "diff",
                 "path": "/workspace/demo/new.txt",
                 "oldText": null,
-                "newText": "hello\nworld",
+                "newText": "hello\nworld\n",
             })]
         );
         assert_eq!(
-            write_update.locations,
+            create_update.locations,
             vec![json!({ "path": "/workspace/demo/new.txt", "line": 1 })]
         );
 
+        let deletion_display = json!({
+            "blocks": [{
+                "type": "diff",
+                "path": "old.txt",
+                "start_line": 1,
+                "old_text": "first\nsecond\n",
+                "new_text": "",
+                "content": "@@ -1,2 +1,0 @@\n-first\n-second"
+            }]
+        });
+        let deleted = build_tool_result_updates(
+            Some(&json!({ "path": "old.txt" })),
+            "deleted lines",
+            false,
+            Some(deletion_display),
+            workdir,
+        );
+        assert_eq!(
+            deleted.content,
+            vec![json!({
+                "type": "diff",
+                "path": "/workspace/demo/old.txt",
+                "oldText": "first\nsecond\n",
+                "newText": "",
+            })]
+        );
+        assert_eq!(
+            deleted.locations,
+            vec![json!({ "path": "/workspace/demo/old.txt", "line": 1 })]
+        );
+    }
+
+    #[test]
+    fn build_tool_result_updates_falls_back_to_text_without_structured_diff_or_on_error() {
+        let workdir = Path::new("/workspace/demo");
+
         let fallback = build_tool_result_updates(
-            "bash",
             Some(&json!({ "command": "ls" })),
             "Cargo.toml",
             false,
@@ -391,118 +350,45 @@ mod tests {
             })]
         );
         assert_eq!(fallback.locations, Vec::<serde_json::Value>::new());
-    }
 
-    #[test]
-    fn build_tool_result_updates_handles_dash_plus_hunk_lines_and_multi_hunk() {
-        let workdir = Path::new("/workspace/demo");
-
-        let sql_and_markdown_diff = json!({
+        let diff_without_new_text = json!({
             "blocks": [{
                 "type": "diff",
-                "path": "notes.md",
-                "content": indoc! {"
-                    --- a/notes.md
-                    +++ b/notes.md
-                    @@ -1,3 +1,3 @@
-                    --- old rule
-                    --- keep comment
-                    +++ new rule
-                    +++ added marker
-                    @@ -10,2 +10,1 @@
-                     tail
-                    -removed"
-                }
+                "path": "huge.rs",
+                "start_line": 4,
+                "content": "@@ -4,1 +4,1 @@\n-old\n+new"
             }]
         });
-        let multi = build_tool_result_updates(
-            "edit",
-            Some(&json!({ "path": "notes.md" })),
-            "edited notes.md",
+        let omitted_text = build_tool_result_updates(
+            Some(&json!({ "path": "huge.rs" })),
+            "edited huge.rs",
             false,
-            Some(sql_and_markdown_diff),
+            Some(diff_without_new_text),
             workdir,
         );
         assert_eq!(
-            multi.content,
-            vec![json!({
-                "type": "diff",
-                "path": "/workspace/demo/notes.md",
-                "oldText": "-- old rule\n-- keep comment\ntail\nremoved",
-                "newText": "++ new rule\n++ added marker\ntail",
-            })]
-        );
-        assert_eq!(
-            multi.locations,
-            vec![json!({ "path": "/workspace/demo/notes.md", "line": 1 })]
-        );
-    }
-
-    #[test]
-    fn build_tool_result_updates_handles_deletion_only_empty_diff_and_error() {
-        let workdir = Path::new("/workspace/demo");
-
-        let deletion_only = json!({
-            "blocks": [{
-                "type": "diff",
-                "path": "old.txt",
-                "content": indoc! {"
-                    @@ -1,2 +0,0 @@
-                    -first
-                    -second"
-                }
-            }]
-        });
-        let deleted = build_tool_result_updates(
-            "edit",
-            Some(&json!({ "path": "old.txt" })),
-            "deleted lines",
-            false,
-            Some(deletion_only),
-            workdir,
-        );
-        assert_eq!(
-            deleted.content,
-            vec![json!({
-                "type": "diff",
-                "path": "/workspace/demo/old.txt",
-                "oldText": "first\nsecond",
-                "newText": "",
-            })]
-        );
-
-        let empty_diff = json!({
-            "blocks": [{
-                "type": "diff",
-                "path": "noop.txt",
-                "content": indoc! {"
-                    --- a/noop.txt
-                    +++ b/noop.txt"
-                }
-            }]
-        });
-        let empty_fallback = build_tool_result_updates(
-            "edit",
-            Some(&json!({ "path": "noop.txt" })),
-            "no changes",
-            false,
-            Some(empty_diff),
-            workdir,
-        );
-        assert_eq!(
-            empty_fallback.content,
+            omitted_text.content,
             vec![json!({
                 "type": "content",
-                "content": { "type": "text", "text": "no changes" },
+                "content": { "type": "text", "text": "edited huge.rs" },
             })]
         );
 
+        let errored_diff = json!({
+            "blocks": [{
+                "type": "diff",
+                "path": "fail.txt",
+                "start_line": 1,
+                "old_text": "before",
+                "new_text": "after",
+                "content": "@@ -1,1 +1,1 @@\n-before\n+after"
+            }]
+        });
         let errored = build_tool_result_updates(
-            "write",
             Some(&json!({ "path": "fail.txt", "content": "ignored" })),
             "permission denied",
             true,
-            None,
+            Some(errored_diff),
             workdir,
         );
         assert_eq!(

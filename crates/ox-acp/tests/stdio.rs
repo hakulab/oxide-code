@@ -2683,6 +2683,9 @@ async fn edit_and_write_tools_emit_diff_content_and_locations() -> Result<()> {
         let mut tools = ToolRegistry::new();
         tools.register(Arc::new(StubDiffTool {
             name: "edit",
+            start_line: Some(5),
+            old_text: Some("line_a\nold_b\nline_c"),
+            new_text: "line_a\nnew_b\nline_c",
             diff: indoc! {"
                 @@ -4,3 +5,3 @@
                  line_a
@@ -2691,7 +2694,17 @@ async fn edit_and_write_tools_emit_diff_content_and_locations() -> Result<()> {
                  line_c"
             },
         }));
-        tools.register(Arc::new(StubWriteCodeTool));
+        tools.register(Arc::new(StubDiffTool {
+            name: "write",
+            start_line: Some(1),
+            old_text: None,
+            new_text: "alpha\nbeta",
+            diff: indoc! {"
+                @@ -1,0 +1,2 @@
+                +alpha
+                +beta"
+            },
+        }));
         let mut cfg = AgentConfig::new(TEST_MODEL);
         cfg.session_mode = SessionMode::Yolo;
         let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| default_cwd.clone()))
@@ -2786,6 +2799,9 @@ impl ox_core::tools::Tool for StubBashTool {
 
 struct StubDiffTool {
     name: &'static str,
+    start_line: Option<usize>,
+    old_text: Option<&'static str>,
+    new_text: &'static str,
     diff: &'static str,
 }
 
@@ -2808,48 +2824,21 @@ impl ox_core::tools::Tool for StubDiffTool {
         args: Value,
     ) -> std::result::Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
         let path = args["path"].as_str().unwrap_or("file.txt");
+        let mut block = json!({
+            "type": "diff",
+            "path": path,
+            "new_text": self.new_text,
+            "content": self.diff,
+        });
+        if let Some(start_line) = self.start_line {
+            block["start_line"] = json!(start_line);
+        }
+        if let Some(old_text) = self.old_text {
+            block["old_text"] = json!(old_text);
+        }
         Ok(
             ox_core::tools::ToolOutput::ok(format!("updated {path}")).with_display(json!({
-                "blocks": [{
-                    "type": "diff",
-                    "path": path,
-                    "content": self.diff,
-                }]
-            })),
-        )
-    }
-}
-
-struct StubWriteCodeTool;
-
-#[async_trait]
-impl ox_core::tools::Tool for StubWriteCodeTool {
-    fn spec(&self) -> ox_core::message::ToolSpec {
-        ox_core::message::ToolSpec {
-            name: "write".into(),
-            description: "Emits a DisplayBlock::Code payload like ox-plugin-tools write.".into(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            read_only: false,
-            display_arg: Some("path".into()),
-        }
-    }
-
-    async fn execute(
-        &self,
-        _ctx: &ToolContext,
-        args: Value,
-    ) -> std::result::Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
-        let path = args["path"].as_str().unwrap_or("file.txt");
-        let content = args["content"].as_str().unwrap_or_default();
-        Ok(
-            ox_core::tools::ToolOutput::ok(format!("wrote {path}")).with_display(json!({
-                "blocks": [{
-                    "type": "code",
-                    "lang": "txt",
-                    "start_line": 1,
-                    "content": content,
-                }]
+                "blocks": [block]
             })),
         )
     }

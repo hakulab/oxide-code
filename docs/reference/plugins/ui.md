@@ -182,12 +182,15 @@ A plugin's [`tool/call`][tool-call] response may include an optional `display` o
   "blocks": [
     {
       "type": "diff",
-      "content": "@@ -1,1 +1,2 @@\n-old\n+new\n+more",
-      // Optional
       "path": "src/lib.rs",
       "lang": "rs",
+      "start_line": 1,
       "additions": 2,
       "deletions": 1,
+      "old_text": "old\n",
+      "new_text": "new\nmore\n",
+      "content": "@@ -1,1 +1,2 @@\n-old\n+new\n+more",
+      // Optional truncation metadata
       "truncated": true, // defaults to false
       "omitted_lines": 12
     }
@@ -197,18 +200,19 @@ A plugin's [`tool/call`][tool-call] response may include an optional `display` o
 
 The `display` object accepts optional `summary` (single-line header target), optional `preview` (compact single-line status or result count), and `blocks` (an array of tagged block objects discriminated by `"type"`):
 
-| `type`     | Fields                                                                                     |
-| ---------- | ------------------------------------------------------------------------------------------ |
-| `code`     | `content`, optional `lang`, `title`, `start_line`, `truncated`, `omitted_lines`            |
-| `diff`     | `content`, optional `path`, `lang`, `additions`, `deletions`, `truncated`, `omitted_lines` |
-| `markdown` | `content`, optional `title`, `truncated`, `omitted_lines`                                  |
-| `fields`   | `fields` (array of `{ key, value }` strings), optional `title`                             |
-| `text`     | `content`, optional `title`, `is_error`, `truncated`, `omitted_lines`                      |
+| `type`     | Fields                                                                                                                           |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `code`     | `content`, optional `lang`, `title`, `start_line`, `truncated`, `omitted_lines`                                                  |
+| `diff`     | `content`, optional `path`, `lang`, `start_line`, `additions`, `deletions`, `old_text`, `new_text`, `truncated`, `omitted_lines` |
+| `markdown` | `content`, optional `title`, `truncated`, `omitted_lines`                                                                        |
+| `fields`   | `fields` (array of `{ key, value }` strings), optional `title`                                                                   |
+| `text`     | `content`, optional `title`, `is_error`, `truncated`, `omitted_lines`                                                            |
 
 Before rendering, the host clamps `display` payloads to these limits:
 
 - **Single-line fields** (`summary`, `preview`, titles, langs, paths, and `fields` entries): Sanitized and capped at `120` characters.
 - **Block `content`**: Capped at `200` lines and `16 KiB` (`16384` UTF-8 bytes). When shortened, `truncated` is set to `true` and dropped lines accumulate in `omitted_lines`.
+- **Structured `diff` snapshots** (`old_text` and `new_text`): Preserved intact without truncation up to `1 MiB` (`1048576` combined UTF-8 bytes, `MAX_DIFF_TEXT_BYTES`). When the combined size exceeds that cap, both `old_text` and `new_text` are omitted while the clamped unified diff `content` is kept.
 
 [command-invoke]: methods.md#commandinvoke
 [Plugin Methods]: methods.md
