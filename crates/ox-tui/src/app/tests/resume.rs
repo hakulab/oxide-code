@@ -1,6 +1,6 @@
 use crossterm::event::KeyCode;
 use ox_core::message::Message;
-use ox_core::session::ForkPoint;
+use ox_core::session::{ForkPoint, SessionArchiveFilter};
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
 
 use super::super::{
@@ -625,4 +625,81 @@ fn resume_picker_persists_cursor_in_search_query_and_rename_draft() {
             .title,
         "AlpPa"
     );
+}
+
+#[test]
+fn resume_picker_archives_unarchives_and_cycles_archive_filter() {
+    let (mut app, store) = test_app_with_sessions([
+        SessionSeed::new("s-old")
+            .title("Old session")
+            .working_dir("/repo/ox"),
+        SessionSeed::new("s-active")
+            .title("Current session")
+            .working_dir("/repo/ox")
+            .messages([Message::user("latest")]),
+    ]);
+    app = app.with_cwd("/repo/ox").with_session_id("s-active");
+
+    let visible_ids = |app: &App| -> Vec<String> {
+        resume_state(app)
+            .filtered_sessions(app.cwd())
+            .into_iter()
+            .map(|s| s.id.clone())
+            .collect()
+    };
+    let is_archived = |id: &str| -> bool {
+        store
+            .lock()
+            .unwrap()
+            .get_session(id)
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_some()
+    };
+
+    open_resume_picker(&mut app);
+    assert_eq!(
+        resume_state(&app).archive_filter,
+        SessionArchiveFilter::Active
+    );
+    assert_eq!(visible_ids(&app), vec!["s-active", "s-old"]);
+
+    app.handle_key(ctrl('a'));
+    assert_eq!(
+        resume_state(&app).notice.as_deref(),
+        Some("Cannot archive the active session.")
+    );
+    assert!(!is_archived("s-active"));
+
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(ctrl('a'));
+    assert!(is_archived("s-old"));
+    assert_eq!(visible_ids(&app), vec!["s-active"]);
+
+    app.handle_key(key(KeyCode::BackTab));
+    assert_eq!(
+        resume_state(&app).archive_filter,
+        SessionArchiveFilter::Archived
+    );
+    assert_eq!(visible_ids(&app), vec!["s-old"]);
+
+    app.handle_key(key(KeyCode::BackTab));
+    assert_eq!(resume_state(&app).archive_filter, SessionArchiveFilter::All);
+    assert_eq!(visible_ids(&app), vec!["s-active", "s-old"]);
+
+    app.handle_key(key(KeyCode::BackTab));
+    assert_eq!(
+        resume_state(&app).archive_filter,
+        SessionArchiveFilter::Active
+    );
+    app.handle_key(key(KeyCode::BackTab));
+    assert_eq!(
+        resume_state(&app).archive_filter,
+        SessionArchiveFilter::Archived
+    );
+
+    app.handle_key(ctrl('a'));
+    assert!(!is_archived("s-old"));
+    assert_eq!(visible_ids(&app), Vec::<String>::new());
 }

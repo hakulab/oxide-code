@@ -19,6 +19,7 @@ use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use ox_core::client::{ReasoningEffort, Request, build_wire};
 use ox_core::message::Message;
+use ox_core::session::SessionArchiveFilter;
 use ox_core::trust::TrustDecision;
 
 use crate::doctor::{DoctorArgs, run_doctor};
@@ -28,8 +29,8 @@ use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
 use crate::plugin_test::{PluginTestArgs, run_plugin_test};
 use crate::runtime::{ProviderLookup, resolve_default_config_path, resolve_provider};
 use crate::sessions::{
-    SessionMode, open_session_store, run_sessions_delete, run_sessions_list, run_sessions_live,
-    run_sessions_show,
+    SessionMode, open_session_store, run_sessions_archive, run_sessions_delete, run_sessions_list,
+    run_sessions_live, run_sessions_show, run_sessions_unarchive,
 };
 use crate::workspace::resolve_workspace_trust;
 
@@ -284,7 +285,14 @@ pub(crate) struct SessionShowArgs {
 #[derive(Debug, Subcommand)]
 enum SessionsCommand {
     /// List persisted sessions ordered by last update time.
-    List,
+    List {
+        /// Show only archived sessions.
+        #[arg(long, conflicts_with = "all")]
+        archived: bool,
+        /// Show both active and archived sessions.
+        #[arg(long, conflicts_with = "archived")]
+        all: bool,
+    },
     /// List currently running `ox` sessions registered for peer messaging.
     Live {
         /// Emit raw JSON.
@@ -293,6 +301,16 @@ enum SessionsCommand {
     },
     /// Show persisted messages for a session.
     Show(SessionShowArgs),
+    /// Archive a persisted session to hide it from default listings.
+    Archive {
+        /// Identifier of the session to archive.
+        id: String,
+    },
+    /// Unarchive a previously archived session.
+    Unarchive {
+        /// Identifier of the session to unarchive.
+        id: String,
+    },
     /// Delete a persisted session and its messages.
     Delete {
         /// Identifier of the session to delete.
@@ -398,9 +416,20 @@ async fn run_sessions_command(
     }
     let store = open_session_store(session_db)?;
     match action {
-        SessionsCommand::List => run_sessions_list(&store, stdout),
+        SessionsCommand::List { archived, all } => {
+            let filter = if archived {
+                SessionArchiveFilter::Archived
+            } else if all {
+                SessionArchiveFilter::All
+            } else {
+                SessionArchiveFilter::Active
+            };
+            run_sessions_list(&store, filter, stdout)
+        }
         SessionsCommand::Live { .. } => unreachable!(),
         SessionsCommand::Show(args) => run_sessions_show(&store, &args, stdout),
+        SessionsCommand::Archive { id } => run_sessions_archive(&store, &id, stdout),
+        SessionsCommand::Unarchive { id } => run_sessions_unarchive(&store, &id, stdout),
         SessionsCommand::Delete { id } => run_sessions_delete(&store, &id, stdout),
     }
 }
@@ -637,12 +666,66 @@ mod tests {
         drop(store);
 
         let mut stdout = Vec::new();
-        run_sessions_command(SessionsCommand::List, Some(db_path.clone()), &mut stdout)
-            .await
-            .expect("list sessions");
+        run_sessions_command(
+            SessionsCommand::List {
+                archived: false,
+                all: false,
+            },
+            Some(db_path.clone()),
+            &mut stdout,
+        )
+        .await
+        .expect("list sessions");
         let listed = String::from_utf8(stdout).expect("utf8");
         assert!(listed.contains("session-99"));
         assert!(listed.contains(TEST_MODEL));
+
+        let mut stdout = Vec::new();
+        run_sessions_command(
+            SessionsCommand::Archive {
+                id: "session-99".into(),
+            },
+            Some(db_path.clone()),
+            &mut stdout,
+        )
+        .await
+        .expect("archive session");
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            "Archived session session-99\n"
+        );
+
+        let mut stdout = Vec::new();
+        run_sessions_command(
+            SessionsCommand::List {
+                archived: true,
+                all: false,
+            },
+            Some(db_path.clone()),
+            &mut stdout,
+        )
+        .await
+        .expect("list archived sessions");
+        assert!(
+            String::from_utf8(stdout)
+                .expect("utf8")
+                .contains("session-99")
+        );
+
+        let mut stdout = Vec::new();
+        run_sessions_command(
+            SessionsCommand::Unarchive {
+                id: "session-99".into(),
+            },
+            Some(db_path.clone()),
+            &mut stdout,
+        )
+        .await
+        .expect("unarchive session");
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            "Unarchived session session-99\n"
+        );
 
         let mut stdout = Vec::new();
         run_sessions_command(
@@ -658,5 +741,59 @@ mod tests {
             String::from_utf8(stdout).expect("utf8"),
             "Deleted session session-99\n"
         );
+    }
+
+    #[test]
+    fn cli_parses_sessions_archive_unarchive_and_list_flags() {
+        let list_archived_cli = Cli::try_parse_from(["ox", "sessions", "list", "--archived"])
+            .expect("parse --archived");
+        assert!(matches!(
+            list_archived_cli.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::List {
+                    archived: true,
+                    all: false,
+                },
+                ..
+            })
+        ));
+
+        let list_all_cli =
+            Cli::try_parse_from(["ox", "sessions", "list", "--all"]).expect("parse --all");
+        assert!(matches!(
+            list_all_cli.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::List {
+                    archived: false,
+                    all: true,
+                },
+                ..
+            })
+        ));
+
+        assert!(
+            Cli::try_parse_from(["ox", "sessions", "list", "--archived", "--all"]).is_err(),
+            "--archived and --all must conflict"
+        );
+
+        let archive_cli =
+            Cli::try_parse_from(["ox", "sessions", "archive", "s-1"]).expect("parse archive");
+        assert!(matches!(
+            archive_cli.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::Archive { id },
+                ..
+            }) if id == "s-1"
+        ));
+
+        let unarchive_cli =
+            Cli::try_parse_from(["ox", "sessions", "unarchive", "s-1"]).expect("parse unarchive");
+        assert!(matches!(
+            unarchive_cli.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::Unarchive { id },
+                ..
+            }) if id == "s-1"
+        ));
     }
 }

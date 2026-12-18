@@ -335,6 +335,15 @@ impl App {
                 ResumeOutcome::Continue
             }
 
+            Some(
+                HitTarget::ResumeArchiveToggle
+                | HitTarget::ResumeAction(ResumeFooterAction::CycleArchiveFilter),
+            ) => {
+                state.cycle_archive_filter(cwd, store);
+                self.last_click = None;
+                ResumeOutcome::Continue
+            }
+
             Some(HitTarget::ResumeAction(action)) => {
                 self.last_click = None;
                 match action {
@@ -348,14 +357,18 @@ impl App {
                         state.start_rename(cwd);
                         ResumeOutcome::Continue
                     }
+                    ResumeFooterAction::ToggleArchive => {
+                        state.toggle_archive_selected(cwd, active_session_id, store);
+                        ResumeOutcome::Continue
+                    }
                     ResumeFooterAction::Delete => {
                         state.request_delete(cwd, active_session_id);
                         ResumeOutcome::Continue
                     }
                     ResumeFooterAction::Close => ResumeOutcome::Close,
-                    ResumeFooterAction::ToggleScope | ResumeFooterAction::ConfirmDelete(_) => {
-                        ResumeOutcome::Continue
-                    }
+                    ResumeFooterAction::ToggleScope
+                    | ResumeFooterAction::CycleArchiveFilter
+                    | ResumeFooterAction::ConfirmDelete(_) => ResumeOutcome::Continue,
                 }
             }
 

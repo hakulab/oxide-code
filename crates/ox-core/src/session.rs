@@ -116,6 +116,32 @@ pub struct SessionRecord {
     pub created_at: i64,
     /// Last modification timestamp in Unix epoch milliseconds.
     pub updated_at: i64,
+    /// Archival timestamp in Unix epoch milliseconds, or `None` when active.
+    pub archived_at: Option<i64>,
+}
+
+/// Filter controlling whether active, archived, or all sessions are returned by list queries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SessionArchiveFilter {
+    /// Only non-archived (active) sessions (`archived_at IS NULL`).
+    #[default]
+    Active,
+    /// Only archived sessions (`archived_at IS NOT NULL`).
+    Archived,
+    /// Both active and archived sessions.
+    All,
+}
+
+impl SessionArchiveFilter {
+    const fn sql_predicate(self, qualified: bool) -> &'static str {
+        match (self, qualified) {
+            (Self::Active, false) => "archived_at IS NULL",
+            (Self::Archived, false) => "archived_at IS NOT NULL",
+            (Self::Active, true) => "s.archived_at IS NULL",
+            (Self::Archived, true) => "s.archived_at IS NOT NULL",
+            (Self::All, _) => "1 = 1",
+        }
+    }
 }
 
 /// Opaque keyset pagination cursor for [`SessionStore::list_sessions_page`].
@@ -179,6 +205,8 @@ pub struct SessionSummary {
     pub created_at: i64,
     /// Last modification timestamp in Unix epoch milliseconds.
     pub updated_at: i64,
+    /// Archival timestamp in Unix epoch milliseconds, or `None` when active.
+    pub archived_at: Option<i64>,
     /// Total number of persisted messages in this session.
     pub message_count: usize,
     /// Total number of persisted compaction records in this session.
@@ -296,6 +324,7 @@ impl SessionStore {
             forked_from_seq: None,
             created_at: now,
             updated_at: now,
+            archived_at: None,
         })
     }
 
@@ -344,6 +373,7 @@ impl SessionStore {
             forked_from_seq: None,
             created_at: now,
             updated_at: now,
+            archived_at: None,
         })
     }
 
@@ -353,7 +383,7 @@ impl SessionStore {
             .query_row(
                 indoc! {"
                     SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
-                           created_at, updated_at
+                           created_at, updated_at, archived_at
                     FROM sessions
                     WHERE id = ?1
                 "},
@@ -364,28 +394,54 @@ impl SessionStore {
             .map_err(SessionError::from)
     }
 
-    /// Lists all sessions ordered by `updated_at` descending, breaking ties by `id` ascending.
+    /// Lists active (non-archived) sessions ordered by `updated_at` descending, breaking ties by
+    /// `id` ascending.
     pub fn list_sessions(&self) -> Result<Vec<SessionRecord>, SessionError> {
-        let mut stmt = self.conn.prepare(indoc! {"
-            SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
-                   created_at, updated_at
-            FROM sessions
-            ORDER BY updated_at DESC, id ASC
-        "})?;
+        self.list_sessions_filtered(SessionArchiveFilter::Active)
+    }
+
+    /// Lists sessions matching `filter`, ordered by `updated_at` descending and breaking ties by
+    /// `id` ascending.
+    pub fn list_sessions_filtered(
+        &self,
+        filter: SessionArchiveFilter,
+    ) -> Result<Vec<SessionRecord>, SessionError> {
+        let predicate = filter.sql_predicate(false);
+        let sql = format!(
+            "SELECT id, title, model, working_dir, parent_session_id, forked_from_seq, \
+                    created_at, updated_at, archived_at \
+             FROM sessions \
+             WHERE {predicate} \
+             ORDER BY updated_at DESC, id ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
 
         let rows = stmt.query_map([], row_to_session)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(SessionError::from)
     }
 
-    /// Lists a page of sessions ordered by `updated_at` descending, breaking ties by `id`
-    /// ascending, optionally filtered to a `working_dir` match (matching both the given path and
-    /// its canonicalized path when they differ) and resuming after `cursor`.
+    /// Lists a page of active (non-archived) sessions ordered by `updated_at` descending, breaking
+    /// ties by `id` ascending, optionally filtered to a `working_dir` match (matching both the
+    /// given path and its canonicalized path when they differ) and resuming after `cursor`.
     pub fn list_sessions_page(
         &self,
         cwd: Option<&str>,
         cursor: Option<&SessionListCursor>,
         limit: usize,
+    ) -> Result<SessionPage, SessionError> {
+        self.list_sessions_page_filtered(cwd, cursor, limit, SessionArchiveFilter::Active)
+    }
+
+    /// Lists a page of sessions matching `filter`, ordered by `updated_at` descending and breaking
+    /// ties by `id` ascending, optionally filtered to a `working_dir` match and resuming after
+    /// `cursor`.
+    pub fn list_sessions_page_filtered(
+        &self,
+        cwd: Option<&str>,
+        cursor: Option<&SessionListCursor>,
+        limit: usize,
+        filter: SessionArchiveFilter,
     ) -> Result<SessionPage, SessionError> {
         if limit == 0 {
             return Ok(SessionPage {
@@ -403,16 +459,18 @@ impl SessionStore {
         let fetch_limit = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
         let cursor_ts = cursor.map(|c| c.updated_at);
         let cursor_id = cursor.map(|c| c.id.as_str());
-
-        let mut stmt = self.conn.prepare(indoc! {"
-            SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
-                   created_at, updated_at
-            FROM sessions
-            WHERE (?1 IS NULL OR working_dir = ?1 OR (?2 IS NOT NULL AND working_dir = ?2))
-              AND (?3 IS NULL OR updated_at < ?3 OR (updated_at = ?3 AND id > ?4))
-            ORDER BY updated_at DESC, id ASC
-            LIMIT ?5
-        "})?;
+        let predicate = filter.sql_predicate(false);
+        let sql = format!(
+            "SELECT id, title, model, working_dir, parent_session_id, forked_from_seq, \
+                    created_at, updated_at, archived_at \
+             FROM sessions \
+             WHERE {predicate} \
+               AND (?1 IS NULL OR working_dir = ?1 OR (?2 IS NOT NULL AND working_dir = ?2)) \
+               AND (?3 IS NULL OR updated_at < ?3 OR (updated_at = ?3 AND id > ?4)) \
+             ORDER BY updated_at DESC, id ASC \
+             LIMIT ?5"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
 
         let rows = stmt.query_map(
             params![cwd, canonical_cwd, cursor_ts, cursor_id, fetch_limit],
@@ -441,17 +499,29 @@ impl SessionStore {
         })
     }
 
-    /// Lists all sessions with their persisted message and compaction counts, ordered by
-    /// `updated_at` descending and breaking ties by `id` ascending.
+    /// Lists active (non-archived) sessions with their persisted message and compaction counts,
+    /// ordered by `updated_at` descending and breaking ties by `id` ascending.
     pub fn list_session_summaries(&self) -> Result<Vec<SessionSummary>, SessionError> {
-        let mut stmt = self.conn.prepare(indoc! {"
-            SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id,
-                   s.created_at, s.updated_at,
-                   (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
-                   (SELECT COUNT(*) FROM compactions c WHERE c.session_id = s.id)
-            FROM sessions s
-            ORDER BY s.updated_at DESC, s.id ASC
-        "})?;
+        self.list_session_summaries_filtered(SessionArchiveFilter::Active)
+    }
+
+    /// Lists sessions matching `filter` with their persisted message and compaction counts,
+    /// ordered by `updated_at` descending and breaking ties by `id` ascending.
+    pub fn list_session_summaries_filtered(
+        &self,
+        filter: SessionArchiveFilter,
+    ) -> Result<Vec<SessionSummary>, SessionError> {
+        let predicate = filter.sql_predicate(true);
+        let sql = format!(
+            "SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id, \
+                    s.created_at, s.updated_at, s.archived_at, \
+                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id), \
+                    (SELECT COUNT(*) FROM compactions c WHERE c.session_id = s.id) \
+             FROM sessions s \
+             WHERE {predicate} \
+             ORDER BY s.updated_at DESC, s.id ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
 
         let rows = stmt.query_map([], row_to_session_summary)?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -466,7 +536,7 @@ impl SessionStore {
     ) -> Result<Vec<SessionSummary>, SessionError> {
         let mut stmt = self.conn.prepare(indoc! {"
             SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id,
-                   s.created_at, s.updated_at,
+                   s.created_at, s.updated_at, s.archived_at,
                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
                    (SELECT COUNT(*) FROM compactions c WHERE c.session_id = s.id)
             FROM sessions s
@@ -477,6 +547,40 @@ impl SessionStore {
         let rows = stmt.query_map(params![parent_id], row_to_session_summary)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(SessionError::from)
+    }
+
+    /// Marks a session as archived without modifying its `updated_at` timestamp.
+    ///
+    /// Archiving an already-archived session is idempotent and preserves its original
+    /// `archived_at` timestamp.
+    pub fn archive_session(&self, id: &str) -> Result<(), SessionError> {
+        let now = now_millis();
+        let affected = self.conn.execute(
+            indoc! {"
+                UPDATE sessions
+                SET archived_at = COALESCE(archived_at, ?1)
+                WHERE id = ?2
+            "},
+            params![now, id],
+        )?;
+        if affected == 0 {
+            return Err(SessionError::NotFound { id: id.to_owned() });
+        }
+        Ok(())
+    }
+
+    /// Clears a session's `archived_at` timestamp, restoring it to active listings.
+    ///
+    /// Unarchiving an already-active session is idempotent.
+    pub fn unarchive_session(&self, id: &str) -> Result<(), SessionError> {
+        let affected = self.conn.execute(
+            "UPDATE sessions SET archived_at = NULL WHERE id = ?1",
+            params![id],
+        )?;
+        if affected == 0 {
+            return Err(SessionError::NotFound { id: id.to_owned() });
+        }
+        Ok(())
     }
 
     /// Deletes a session and its cascaded messages, returning `true` if a session was removed.
@@ -794,12 +898,13 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         forked_from_seq: row.get(5)?,
         created_at: row.get(6)?,
         updated_at: row.get(7)?,
+        archived_at: row.get(8)?,
     })
 }
 
 fn row_to_session_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
-    let message_count: i64 = row.get(7)?;
-    let compaction_count: i64 = row.get(8)?;
+    let message_count: i64 = row.get(8)?;
+    let compaction_count: i64 = row.get(9)?;
     Ok(SessionSummary {
         id: row.get(0)?,
         title: row.get(1)?,
@@ -808,6 +913,7 @@ fn row_to_session_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSu
         parent_session_id: row.get(4)?,
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
+        archived_at: row.get(7)?,
         message_count: usize::try_from(message_count).unwrap_or(0),
         compaction_count: usize::try_from(compaction_count).unwrap_or(0),
     })

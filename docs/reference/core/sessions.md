@@ -9,22 +9,23 @@ sidebar:
 
 ## SQLite Schema
 
-When opening the session database, `ox` enables `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, and a 5-second busy timeout, then applies idempotent migrations tracked by `PRAGMA user_version` (currently `1`).
+When opening the session database, `ox` enables `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, and a 5-second busy timeout, then applies idempotent migrations tracked by `PRAGMA user_version` (currently `2`).
 
 ### `sessions`
 
-| Column              | Type      | Description                                                       |
-| ------------------- | --------- | ----------------------------------------------------------------- |
-| `id`                | `TEXT PK` | Unique session identifier                                         |
-| `title`             | `TEXT`    | Human-readable session title                                      |
-| `model`             | `TEXT`    | Model alias or identifier                                         |
-| `working_dir`       | `TEXT`    | Working directory where the session was opened                    |
-| `parent_session_id` | `TEXT`    | Parent session identifier when forked (`ON DELETE SET NULL`)      |
-| `forked_from_seq`   | `INTEGER` | Inclusive sequence number in the parent session at the fork point |
-| `created_at`        | `INTEGER` | Creation timestamp in Unix epoch milliseconds                     |
-| `updated_at`        | `INTEGER` | Last modification timestamp in milliseconds                       |
+| Column              | Type      | Description                                                        |
+| ------------------- | --------- | ------------------------------------------------------------------ |
+| `id`                | `TEXT PK` | Unique session identifier                                          |
+| `title`             | `TEXT`    | Human-readable session title                                       |
+| `model`             | `TEXT`    | Model alias or identifier                                          |
+| `working_dir`       | `TEXT`    | Working directory where the session was opened                     |
+| `parent_session_id` | `TEXT`    | Parent session identifier when forked (`ON DELETE SET NULL`)       |
+| `forked_from_seq`   | `INTEGER` | Inclusive sequence number in the parent session at the fork point  |
+| `created_at`        | `INTEGER` | Creation timestamp in Unix epoch milliseconds                      |
+| `updated_at`        | `INTEGER` | Last modification timestamp in milliseconds                        |
+| `archived_at`       | `INTEGER` | Archival timestamp in Unix epoch milliseconds (`NULL` when active) |
 
-Indexes `idx_sessions_updated_at ON sessions (updated_at DESC, id ASC)` and `idx_sessions_parent_id ON sessions (parent_session_id, updated_at DESC, id ASC)` back session listing and child-session lookups.
+Indexes `idx_sessions_updated_at ON sessions (updated_at DESC, id ASC)`, `idx_sessions_parent_id ON sessions (parent_session_id, updated_at DESC, id ASC)`, and `idx_sessions_archived_updated_at ON sessions (archived_at, updated_at DESC, id ASC)` back session listing, active/archived filtering, and child-session lookups.
 
 ### `messages`
 

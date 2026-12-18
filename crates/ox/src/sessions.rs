@@ -11,7 +11,8 @@ use jiff::tz::Offset;
 use ox_core::mailbox::PeerRegistry;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::{
-    ForkPoint, SessionRecord, SessionStore, build_session_tree, generate_session_id,
+    ForkPoint, SessionArchiveFilter, SessionError, SessionRecord, SessionStore, build_session_tree,
+    generate_session_id,
 };
 
 use crate::SessionShowArgs;
@@ -203,12 +204,20 @@ fn load_hydrated_active_messages(store: &SessionStore, session_id: &str) -> Resu
 }
 
 /// Lists persisted sessions as a parent-child tree ordered by subtree recency descending.
-pub(crate) fn run_sessions_list(store: &SessionStore, mut stdout: impl Write) -> Result<()> {
+pub(crate) fn run_sessions_list(
+    store: &SessionStore,
+    filter: SessionArchiveFilter,
+    mut stdout: impl Write,
+) -> Result<()> {
     let sessions = store
-        .list_session_summaries()
+        .list_session_summaries_filtered(filter)
         .context("failed to list sessions")?;
     if sessions.is_empty() {
-        writeln!(stdout, "No sessions found.")?;
+        let message = match filter {
+            SessionArchiveFilter::Archived => "No archived sessions found.",
+            SessionArchiveFilter::Active | SessionArchiveFilter::All => "No sessions found.",
+        };
+        writeln!(stdout, "{message}")?;
         return Ok(());
     }
 
@@ -247,6 +256,9 @@ pub(crate) fn run_sessions_list(store: &SessionStore, mut stdout: impl Write) ->
         )?;
         if session.compaction_count > 0 {
             write!(stdout, " [{} compacted]", session.compaction_count)?;
+        }
+        if session.archived_at.is_some() {
+            write!(stdout, " [archived]")?;
         }
         writeln!(stdout)?;
     }
@@ -405,6 +417,38 @@ fn render_message(message: &Message) -> String {
     out
 }
 
+/// Archives a persisted session by identifier, hiding it from default listings.
+pub(crate) fn run_sessions_archive(
+    store: &SessionStore,
+    id: &str,
+    mut stdout: impl Write,
+) -> Result<()> {
+    match store.archive_session(id) {
+        Ok(()) => {
+            writeln!(stdout, "Archived session {id}")?;
+            Ok(())
+        }
+        Err(SessionError::NotFound { .. }) => bail!("session not found: {id}"),
+        Err(err) => Err(err).with_context(|| format!("failed to archive session {id}")),
+    }
+}
+
+/// Unarchives a previously archived session by identifier.
+pub(crate) fn run_sessions_unarchive(
+    store: &SessionStore,
+    id: &str,
+    mut stdout: impl Write,
+) -> Result<()> {
+    match store.unarchive_session(id) {
+        Ok(()) => {
+            writeln!(stdout, "Unarchived session {id}")?;
+            Ok(())
+        }
+        Err(SessionError::NotFound { .. }) => bail!("session not found: {id}"),
+        Err(err) => Err(err).with_context(|| format!("failed to unarchive session {id}")),
+    }
+}
+
 /// Deletes a persisted session and its messages by identifier.
 pub(crate) fn run_sessions_delete(
     store: &SessionStore,
@@ -504,15 +548,15 @@ mod tests {
     use ox_core::agent::steering_channel;
     use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
     use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
-    use ox_core::session::SessionStore;
+    use ox_core::session::{SessionArchiveFilter, SessionStore};
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
     use super::{
         ActiveSession, SessionContext, SessionMode, derive_session_title, format_timestamp_millis,
-        prepare_session, resolve_session_db_path, run_sessions_delete, run_sessions_list,
-        run_sessions_live_in, run_sessions_show,
+        prepare_session, resolve_session_db_path, run_sessions_archive, run_sessions_delete,
+        run_sessions_list, run_sessions_live_in, run_sessions_show, run_sessions_unarchive,
     };
     use crate::SessionShowArgs;
 
@@ -743,7 +787,8 @@ mod tests {
         let store = SessionStore::open_in_memory().expect("open in-memory store");
 
         let mut stdout = Vec::new();
-        run_sessions_list(&store, &mut stdout).expect("list empty store");
+        run_sessions_list(&store, SessionArchiveFilter::Active, &mut stdout)
+            .expect("list empty store");
         assert_eq!(
             String::from_utf8(stdout).expect("utf8"),
             "No sessions found.\n"
@@ -758,7 +803,8 @@ mod tests {
             .expect("create session-2");
 
         let mut stdout = Vec::new();
-        run_sessions_list(&store, &mut stdout).expect("list sessions");
+        run_sessions_list(&store, SessionArchiveFilter::Active, &mut stdout)
+            .expect("list sessions");
         let output = String::from_utf8(stdout).expect("utf8");
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 3);
@@ -821,7 +867,7 @@ mod tests {
             .expect("bump grandchild timestamp");
 
         let mut stdout = Vec::new();
-        run_sessions_list(&store, &mut stdout).expect("list tree");
+        run_sessions_list(&store, SessionArchiveFilter::Active, &mut stdout).expect("list tree");
         let output = String::from_utf8(stdout).expect("utf8");
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 5, "expected header + 4 rows:\n{output}");
@@ -837,6 +883,67 @@ mod tests {
                 "└─ Branch B",
             ]
         );
+    }
+
+    #[test]
+    fn run_sessions_archive_unarchive_and_list_filters() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("s-active", "Active task", TEST_MODEL, "/tmp")
+            .expect("create active");
+        store
+            .create_session("s-old", "Old task", TEST_MODEL, "/tmp")
+            .expect("create old");
+
+        let mut stdout = Vec::new();
+        run_sessions_list(&store, SessionArchiveFilter::Archived, &mut stdout)
+            .expect("list empty archived");
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            "No archived sessions found.\n"
+        );
+
+        let mut stdout = Vec::new();
+        run_sessions_archive(&store, "s-old", &mut stdout).expect("archive session");
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            "Archived session s-old\n"
+        );
+
+        let mut stdout = Vec::new();
+        run_sessions_list(&store, SessionArchiveFilter::Active, &mut stdout).expect("list active");
+        let active_out = String::from_utf8(stdout).expect("utf8");
+        assert!(active_out.contains("s-active"));
+        assert!(!active_out.contains("s-old"));
+
+        let mut stdout = Vec::new();
+        run_sessions_list(&store, SessionArchiveFilter::Archived, &mut stdout)
+            .expect("list archived");
+        let archived_out = String::from_utf8(stdout).expect("utf8");
+        assert!(!archived_out.contains("s-active"));
+        assert!(archived_out.contains("s-old"));
+        assert!(archived_out.contains("Old task [archived]"));
+
+        let mut stdout = Vec::new();
+        run_sessions_list(&store, SessionArchiveFilter::All, &mut stdout).expect("list all");
+        let all_out = String::from_utf8(stdout).expect("utf8");
+        assert!(all_out.contains("s-active"));
+        assert!(all_out.contains("s-old"));
+        assert!(all_out.contains("Old task [archived]"));
+
+        let mut stdout = Vec::new();
+        run_sessions_unarchive(&store, "s-old", &mut stdout).expect("unarchive session");
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            "Unarchived session s-old\n"
+        );
+
+        let err = run_sessions_archive(&store, "missing", Vec::new())
+            .expect_err("missing session archive must fail");
+        assert!(err.to_string().contains("session not found: missing"));
+        let err = run_sessions_unarchive(&store, "missing", Vec::new())
+            .expect_err("missing session unarchive must fail");
+        assert!(err.to_string().contains("session not found: missing"));
     }
 
     #[test]

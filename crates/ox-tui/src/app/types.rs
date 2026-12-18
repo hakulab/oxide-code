@@ -9,7 +9,7 @@ use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::client::ReasoningEffort;
 use ox_core::message::ContentBlock;
 use ox_core::permissions::SessionMode;
-use ox_core::session::{ForkPoint, SessionEpoch, SessionSummary};
+use ox_core::session::{ForkPoint, SessionArchiveFilter, SessionEpoch, SessionSummary};
 use ox_protocol::display::ToolDisplay;
 
 use super::state::{ScrollState, TopScrollState};
@@ -306,6 +306,8 @@ pub struct ResumeState {
     pub selected: usize,
     /// `true` for all projects, `false` for the current folder.
     pub all_projects: bool,
+    /// Archive visibility filter for the picker (`Active`, `Archived`, or `All`).
+    pub archive_filter: SessionArchiveFilter,
     pub show_preview: bool,
     pub expanded_sessions: HashSet<String>,
     pub cached_epochs: HashMap<String, Vec<SessionEpoch>>,

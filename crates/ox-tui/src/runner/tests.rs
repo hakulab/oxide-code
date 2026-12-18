@@ -292,6 +292,7 @@ fn test_forked_session(id: &str, messages: Vec<Message>) -> ForkedSession {
             forked_from_seq: None,
             created_at: 0,
             updated_at: 0,
+            archived_at: None,
         },
         messages,
     }

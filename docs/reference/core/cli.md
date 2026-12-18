@@ -91,7 +91,7 @@ Runs offline, read-only diagnostics across configuration, model catalogs, instru
 
 Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` globally.
 
-- `ox sessions list`: List persisted sessions as a parent-child tree ordered by subtree recency, indenting child sessions with tree connectors and annotating compacted sessions with `[N compacted]`.
+- `ox sessions list [--archived | --all]`: List persisted sessions as a parent-child tree ordered by subtree recency, indenting child sessions with tree connectors and annotating compacted sessions with `[N compacted]` and archived sessions with `[archived]`. Shows active sessions by default; pass `--archived` for archived-only or `--all` for both.
 
 - `ox sessions live [--json]`: List currently running `ox` sessions registered for cross-process peer messaging (pruning stale entries), or emit raw JSON with `--json`.
 
@@ -100,6 +100,10 @@ Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` gl
   - `--full`: Print all raw messages across every compaction epoch.
   - `--epoch <n>`: Print raw messages for a 1-based compaction epoch.
   - `--grep <pattern>`: Filter displayed messages with a case-insensitive substring match.
+
+- `ox sessions archive <id>`: Archive a persisted session to hide it from default listings without deleting its history.
+
+- `ox sessions unarchive <id>`: Restore a previously archived session to active listings.
 
 - `ox sessions delete <id>`: Delete a persisted session and its messages.
 

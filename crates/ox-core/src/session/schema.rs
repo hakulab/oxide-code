@@ -13,7 +13,7 @@ use crate::message::{AttachmentSource, ContentBlock};
 use crate::sqlite;
 
 /// Highest SQLite schema version supported by [`super::SessionStore`].
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -78,6 +78,23 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
         "})?;
     }
 
+    if version < 2 {
+        let has_archived_at: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'archived_at'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_archived_at == 0 {
+            tx.execute_batch("ALTER TABLE sessions ADD COLUMN archived_at INTEGER;")?;
+        }
+        tx.execute_batch(indoc! {"
+            CREATE INDEX IF NOT EXISTS idx_sessions_archived_updated_at
+                ON sessions (archived_at, updated_at DESC, id ASC);
+
+            PRAGMA user_version = 2;
+        "})?;
+    }
+
     tx.commit()?;
     Ok(())
 }
@@ -130,6 +147,7 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
     use rusqlite::Connection;
 
     use super::{CURRENT_SCHEMA_VERSION, SessionError, migrate};
@@ -144,7 +162,7 @@ mod tests {
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read user_version");
-        assert_eq!(version, 1);
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
 
         let index_exists: i64 = conn
             .query_row(
@@ -154,6 +172,54 @@ mod tests {
             )
             .expect("check index");
         assert_eq!(index_exists, 1);
+
+        let archived_index_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_sessions_archived_updated_at'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("check archived index");
+        assert_eq!(archived_index_exists, 1);
+    }
+
+    #[test]
+    fn migrates_v1_database_to_v2_preserving_sessions() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory connection");
+        conn.execute_batch(indoc! {"
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                model TEXT NOT NULL,
+                working_dir TEXT NOT NULL,
+                parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                forked_from_seq INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
+            VALUES ('s-legacy', 'Legacy session', 'test-model', '/tmp', 100, 200);
+            PRAGMA user_version = 1;
+        "})
+            .expect("seed v1 schema");
+
+        migrate(&mut conn).expect("migrate v1 to v2");
+        migrate(&mut conn).expect("v2 migration is idempotent");
+
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("read user_version");
+        assert_eq!(version, 2);
+
+        let (title, archived_at): (String, Option<i64>) = conn
+            .query_row(
+                "SELECT title, archived_at FROM sessions WHERE id = 's-legacy'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("query migrated session");
+        assert_eq!(title, "Legacy session");
+        assert_eq!(archived_at, None);
     }
 
     #[test]
