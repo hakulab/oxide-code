@@ -704,6 +704,7 @@ impl App {
             _ = self.take_fullscreen();
             self.last_click = None;
             self.tasks.clear_preview_markdown_caches();
+            self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
         }
     }
 
@@ -756,6 +757,7 @@ impl App {
             _ = self.tasks.select_at(next);
             self.unfocus_task_strip();
             self.tasks.clear_preview_markdown_caches();
+            self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
         }
     }
 

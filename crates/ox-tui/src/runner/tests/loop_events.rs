@@ -1340,6 +1340,52 @@ async fn run_loop_plays_queued_toasts_sequentially_and_clears_when_finished() {
 }
 
 #[tokio::test]
+async fn run_loop_redraws_when_code_block_copied_feedback_expires_without_input() {
+    let mut app = test_app();
+    app.submit_user_message("snippet".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::TextDelta("```rust\nlet x = 1;\n```\n".into()));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    let block = crate::CodeBlockId {
+        surface: crate::CodeBlockSurface::Transcript,
+        entry_idx: 1,
+        block_idx: 0,
+    };
+    let armed_at = std::time::Instant::now()
+        .checked_sub(crate::CODE_BLOCK_COPIED_TTL.saturating_sub(Duration::from_millis(50)))
+        .expect("instant subtraction");
+    app.mark_code_block_copied_at(block, armed_at);
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let backend = SnapshotBackend::new(60, 14, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+    let driver = async move {
+        let first = frames_rx.recv().await.expect("initial copied frame");
+        assert!(
+            first.contains("✓ copied"),
+            "initial frame should render copied feedback:\n{first}"
+        );
+
+        wait_for_frame(&mut frames_rx, "⧉ copy").await;
+        drop(tx);
+    };
+
+    let (loop_res, ()) = tokio::join!(
+        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
+        driver,
+    );
+
+    loop_res.expect("run_loop should exit cleanly on EOF");
+    assert_eq!(app.copied_code_block(), None);
+}
+
+#[tokio::test]
 async fn run_loop_terminate_signal_cancels_active_turn_and_exits_cleanly() {
     let mut app = test_app();
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();

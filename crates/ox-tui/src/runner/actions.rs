@@ -34,8 +34,8 @@ use super::{
     prune_injected_peer_mail, reload_plugins_in_place,
 };
 use crate::app::{
-    App, AppAction, BUSY_COMMAND_NOTICE_KEY, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL,
-    MODEL_SWITCH_NOTICE_KEY, PluginLoadKind, SESSION_ARCHIVE_NOTICE_KEY, TaskId,
+    App, AppAction, BUSY_COMMAND_NOTICE_KEY, CodeBlockId, EFFORT_SWITCH_NOTICE_KEY,
+    MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY, PluginLoadKind, SESSION_ARCHIVE_NOTICE_KEY, TaskId,
     with_session_store,
 };
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
@@ -123,7 +123,8 @@ where
             );
         }
         AppAction::RunShell { command, inject } => handle_run_shell_action(ctx, command, inject),
-        AppAction::CopyToClipboard(text) => copy_and_report(ctx.app, &text),
+        AppAction::CopyToClipboard(text) => copy_and_report(ctx.app, &text, None),
+        AppAction::CopyCodeBlock { block, text } => copy_and_report(ctx.app, &text, Some(block)),
         AppAction::PasteClipboard => spawn_clipboard_paste(ctx.background_tx),
         AppAction::WriteFile { path, content } => write_file_and_report(ctx.app, &path, &content),
         AppAction::InvokePluginCommand {
@@ -1119,13 +1120,21 @@ pub(super) fn format_shell_output(stdout: &[u8], stderr: &[u8]) -> String {
     text
 }
 
-fn copy_and_report(app: &mut App, text: &str) {
-    copy_and_report_to(app, &mut io::stdout(), text);
+fn copy_and_report(app: &mut App, text: &str, copied_block: Option<CodeBlockId>) {
+    copy_and_report_to(app, &mut io::stdout(), text, copied_block);
 }
 
-pub(super) fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, text: &str) {
+pub(super) fn copy_and_report_to<W: io::Write>(
+    app: &mut App,
+    writer: &mut W,
+    text: &str,
+    copied_block: Option<CodeBlockId>,
+) {
     let (severity, msg) = match copy_to_clipboard(writer, text) {
         Ok(summary) => {
+            if let Some(block) = copied_block {
+                app.mark_code_block_copied(block);
+            }
             let line_word = crate::pluralize(summary.lines, "line", "lines");
             let mut msg = format!(
                 "Copied {} {line_word} ({} bytes) to clipboard",

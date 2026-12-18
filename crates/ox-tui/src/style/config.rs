@@ -474,6 +474,17 @@ impl TuiGlyphsConfig {
             Cow::Owned(format!("{glyph} copy"))
         }
     }
+
+    /// Formatted label for the temporary copied confirmation (e.g. `"✓ copied"` or `"+ copied"`).
+    #[must_use]
+    pub fn code_copied_label(&self) -> Cow<'static, str> {
+        let glyph = self.tool_ok.trim();
+        if glyph.is_empty() {
+            Cow::Borrowed("copied")
+        } else {
+            Cow::Owned(format!("{glyph} copied"))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

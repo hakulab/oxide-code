@@ -137,6 +137,7 @@ impl<'a> MarkdownOptions<'a> {
 /// Positioned copy-button metadata for a rendered fenced code block header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CodeBlockCopyAnchor {
+    pub(crate) block_idx: usize,
     pub(crate) line_idx: usize,
     pub(crate) col_offset: usize,
     pub(crate) width: usize,
@@ -147,6 +148,7 @@ pub(crate) struct CodeBlockCopyAnchor {
 pub(crate) struct RenderedMarkdown {
     pub(crate) lines: Vec<Line<'static>>,
     pub(crate) copy_anchors: Vec<CodeBlockCopyAnchor>,
+    pub(crate) fenced_code_blocks: usize,
 }
 
 #[must_use]
@@ -162,6 +164,48 @@ pub(crate) fn render_markdown_with_anchors(
     let mut renderer = MarkdownRenderer::new(text, *opts);
     renderer.render();
     renderer.finish()
+}
+
+/// Replaces the copy affordance on a single rendered fenced code block header with
+/// `copied_label`, preserving right-alignment without invalidating [`MarkdownCache`].
+pub(crate) fn apply_copied_feedback(
+    rendered: &mut RenderedMarkdown,
+    block_idx: usize,
+    copied_label: &str,
+    copied_style: Style,
+) {
+    let Some(anchor) = rendered
+        .copy_anchors
+        .iter_mut()
+        .find(|anchor| anchor.block_idx == block_idx)
+    else {
+        return;
+    };
+    let Some(line) = rendered.lines.get_mut(anchor.line_idx) else {
+        return;
+    };
+    if line.spans.len() < 2 {
+        return;
+    }
+
+    let pad_idx = line.spans.len() - 2;
+    let label_idx = line.spans.len() - 1;
+    let pad_w = line.spans[pad_idx].content.width();
+    let avail = pad_w + anchor.width;
+    let Some(label) = [copied_label, "copied"].into_iter().find(|candidate| {
+        let w = candidate.width();
+        w > 0 && w < avail
+    }) else {
+        return;
+    };
+
+    let new_label_w = label.width();
+    let new_pad_w = avail - new_label_w;
+    let left_w = anchor.col_offset.saturating_sub(pad_w);
+    line.spans[pad_idx] = Span::raw(" ".repeat(new_pad_w));
+    line.spans[label_idx] = Span::styled(label.to_owned(), copied_style);
+    anchor.col_offset = left_w + new_pad_w;
+    anchor.width = new_label_w;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -201,6 +245,7 @@ struct MarkdownRenderer<'a> {
 
     out: Vec<Line<'static>>,
     copy_anchors: Vec<CodeBlockCopyAnchor>,
+    fenced_code_blocks: usize,
     current_spans: Vec<Span<'static>>,
     line_has_content: bool,
 
@@ -229,6 +274,7 @@ impl<'a> MarkdownRenderer<'a> {
             copy_label: opts.copy_label,
             out: Vec::new(),
             copy_anchors: Vec::new(),
+            fenced_code_blocks: 0,
             current_spans: Vec::new(),
             line_has_content: false,
             style_stack: vec![opts.base_style],
@@ -264,6 +310,7 @@ impl<'a> MarkdownRenderer<'a> {
         RenderedMarkdown {
             lines: self.out,
             copy_anchors: self.copy_anchors,
+            fenced_code_blocks: self.fenced_code_blocks,
         }
     }
 
@@ -519,6 +566,14 @@ impl<'a> MarkdownRenderer<'a> {
             ));
         }
 
+        let block_idx = if code_block.fenced {
+            let idx = self.fenced_code_blocks;
+            self.fenced_code_blocks += 1;
+            idx
+        } else {
+            0
+        };
+
         if code_block.fenced
             && !body.is_empty()
             && let Some(label) = self.copy_label
@@ -537,6 +592,7 @@ impl<'a> MarkdownRenderer<'a> {
                 header_spans.push(Span::raw(" ".repeat(pad_w)));
                 header_spans.push(Span::styled(label.to_owned(), self.theme.chrome.muted));
                 self.copy_anchors.push(CodeBlockCopyAnchor {
+                    block_idx,
                     line_idx: self.out.len(),
                     col_offset: left_w + pad_w,
                     width: label_w,

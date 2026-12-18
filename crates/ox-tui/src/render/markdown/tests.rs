@@ -867,6 +867,7 @@ fn render_markdown_code_block_copy_affordance_aligns_and_omits_when_narrow() {
     assert_eq!(
         wide.copy_anchors,
         vec![CodeBlockCopyAnchor {
+            block_idx: 0,
             line_idx: 0,
             col_offset: 18,
             width: 6,
@@ -889,6 +890,7 @@ fn render_markdown_code_block_copy_affordance_aligns_and_omits_when_narrow() {
     assert_eq!(
         ascii.copy_anchors,
         vec![CodeBlockCopyAnchor {
+            block_idx: 0,
             line_idx: 0,
             col_offset: 12,
             width: 4,

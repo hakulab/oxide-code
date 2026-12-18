@@ -321,7 +321,7 @@ fn copy_and_report_to_formats_counts_warns_on_large_payload_and_reports_errors()
     let mut buf = Vec::new();
     for (label, payload, expected_severity, expected) in cases {
         buf.clear();
-        copy_and_report_to(&mut app, &mut buf, payload);
+        copy_and_report_to(&mut app, &mut buf, payload, None);
         let notice = app
             .notices()
             .get("clipboard.copy")
@@ -335,7 +335,7 @@ fn copy_and_report_to_formats_counts_warns_on_large_payload_and_reports_errors()
     }
 
     let mut failing = FailingWriter;
-    copy_and_report_to(&mut app, &mut failing, "hello");
+    copy_and_report_to(&mut app, &mut failing, "hello", None);
     let err_notice = app
         .notices()
         .get("clipboard.copy")
@@ -360,19 +360,51 @@ fn copy_and_report_to_formats_counts_warns_on_large_payload_and_reports_errors()
         (80, 24),
     );
     buf.clear();
-    copy_and_report_to(&mut fs_app, &mut buf, "hello\nworld");
+    copy_and_report_to(&mut fs_app, &mut buf, "hello\nworld", None);
     let fs_notice = fs_app.fullscreen_notice().expect("fullscreen copy notice");
     assert_eq!(fs_notice.severity, crate::notices::NoticeSeverity::Info);
     assert_eq!(fs_notice.message, "Copied 2 lines (11 bytes) to clipboard");
     assert!(fs_app.notices().is_empty());
     assert_eq!(fs_app.entries(), []);
 
-    copy_and_report_to(&mut fs_app, &mut failing, "hello");
+    copy_and_report_to(&mut fs_app, &mut failing, "hello", None);
     let fs_err = fs_app.fullscreen_notice().expect("fullscreen error notice");
     assert_eq!(fs_err.severity, crate::notices::NoticeSeverity::Error);
     assert_eq!(fs_err.message, "failed to copy to clipboard: broken pipe");
     assert!(fs_app.notices().is_empty());
     assert_eq!(fs_app.entries(), []);
+}
+
+#[test]
+fn copy_and_report_to_marks_code_block_copied_only_on_success() {
+    struct FailingWriter;
+    impl io::Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("broken pipe"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let block = crate::CodeBlockId {
+        surface: crate::CodeBlockSurface::Transcript,
+        entry_idx: 1,
+        block_idx: 0,
+    };
+    let mut app = App::new("test-model");
+    let mut failing = FailingWriter;
+    copy_and_report_to(&mut app, &mut failing, "let x = 1;\n", Some(block));
+    assert_eq!(
+        app.copied_code_block(),
+        None,
+        "failed clipboard copy must not mark code block as copied"
+    );
+
+    let mut buf = Vec::new();
+    copy_and_report_to(&mut app, &mut buf, "let x = 1;\n", Some(block));
+    assert_eq!(app.copied_code_block(), Some(block));
 }
 
 #[test]

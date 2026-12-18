@@ -2,6 +2,7 @@
 
 use ratatui::layout::{Position, Rect};
 
+use crate::app::CodeBlockId;
 use crate::input::overlay::PermissionChoice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,11 +82,17 @@ pub(crate) struct HitRegion {
     pub(crate) target: HitTarget,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CodeBlockHit {
+    pub(crate) id: CodeBlockId,
+    pub(crate) code: String,
+}
+
 /// Painter's-order hit regions (later entries win hit-testing).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HitMap {
     regions: Vec<HitRegion>,
-    code_blocks: Vec<String>,
+    code_blocks: Vec<CodeBlockHit>,
 }
 
 impl HitMap {
@@ -120,25 +127,26 @@ impl HitMap {
         }
     }
 
-    /// Records a 1-row clickable copy button for a fenced code block, storing its raw text.
+    /// Records a 1-row clickable copy button for a fenced code block, storing its identity and text.
     pub(crate) fn push_code_block_copy(
         &mut self,
         area: Rect,
         row_offset: usize,
         col_offset: usize,
         width: usize,
+        id: CodeBlockId,
         code: String,
     ) {
         let Some(rect) = clipped_row_span(area, row_offset, col_offset, width) else {
             return;
         };
         let idx = self.code_blocks.len();
-        self.code_blocks.push(code);
+        self.code_blocks.push(CodeBlockHit { id, code });
         self.push(rect, HitTarget::CodeBlockCopy(idx));
     }
 
-    pub(crate) fn code_block(&self, idx: usize) -> Option<&str> {
-        self.code_blocks.get(idx).map(String::as_str)
+    pub(crate) fn code_block(&self, idx: usize) -> Option<&CodeBlockHit> {
+        self.code_blocks.get(idx)
     }
 
     pub(crate) fn hit_test(&self, col: u16, row: u16) -> Option<HitTarget> {

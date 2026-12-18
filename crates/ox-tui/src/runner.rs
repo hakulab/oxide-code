@@ -1489,6 +1489,7 @@ fn handle_notice_expiry(
     });
     app.expire_pending_quit(prune_at);
     app.prune_expired_notices(prune_at);
+    app.expire_copied_code_block(prune_at);
     redraw.needs_redraw = true;
 }
 
@@ -1576,7 +1577,8 @@ where
     let now = std::time::Instant::now();
     let expired_quit = app.expire_pending_quit(now);
     let expired_notices = app.prune_expired_notices(now);
-    if expired_quit || expired_notices {
+    let expired_copied = app.expire_copied_code_block(now);
+    if expired_quit || expired_notices || expired_copied {
         redraw.needs_redraw = true;
     }
     sync_spinner_interval(app.needs_spinner(), spinner_tick);
@@ -1612,14 +1614,15 @@ fn flush_plugin_view_resize_debounce(
 
 fn notice_expiry_deadline(app: &App) -> Option<(Instant, std::time::Instant)> {
     let now = std::time::Instant::now();
-    let next_notice = app.next_notice_expiry();
-    let next_quit = app
-        .quit_confirm_remaining(now)
-        .map(|remaining| now + remaining);
-    let expires_at = match (next_notice, next_quit) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    }?;
+    let expires_at = [
+        app.next_notice_expiry(),
+        app.quit_confirm_remaining(now)
+            .map(|remaining| now + remaining),
+        app.copied_code_block_expiry(),
+    ]
+    .into_iter()
+    .flatten()
+    .min()?;
     let remaining = expires_at.saturating_duration_since(now);
     Some((Instant::now() + remaining, expires_at))
 }

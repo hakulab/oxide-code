@@ -27,6 +27,28 @@ pub const DEFAULT_CLEAR_KEEP_TURNS: usize = 2;
 
 pub const QUIT_CONFIRM_WINDOW: Duration = Duration::from_millis(2000);
 
+pub const CODE_BLOCK_COPIED_TTL: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeBlockSurface {
+    Transcript,
+    SideChat,
+    TaskPreview,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeBlockId {
+    pub surface: CodeBlockSurface,
+    pub entry_idx: usize,
+    pub block_idx: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CopiedCodeBlock {
+    pub(super) block: CodeBlockId,
+    pub(super) expires_at: Instant,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolCallStatus {
     Running,
@@ -217,6 +239,10 @@ pub enum AppAction {
         inject: bool,
     },
     CopyToClipboard(String),
+    CopyCodeBlock {
+        block: CodeBlockId,
+        text: String,
+    },
     PasteClipboard,
     WriteFile {
         path: PathBuf,

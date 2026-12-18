@@ -14,7 +14,10 @@ use ratatui::buffer::Buffer;
 use serde_json::json;
 
 use super::{ctrl, key, render_buffer, test_app, type_text};
-use crate::app::{App, AppAction, FullscreenMode, ResumePreviewTarget, ResumeState, TaskId};
+use crate::app::{
+    App, AppAction, CODE_BLOCK_COPIED_TTL, CodeBlockId, CodeBlockSurface, FullscreenMode,
+    ResumePreviewTarget, ResumeState, TaskId,
+};
 use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::statusline::parse_ansi_lines;
@@ -1431,7 +1434,14 @@ fn clicking_code_block_copy_button_copies_raw_code_across_wraps_and_scroll() {
     let (copy2_col, copy2_row) = find_text(&bottom_buf, "⧉ copy");
     assert_eq!(
         app.handle_mouse(left_click(copy2_col, copy2_row)),
-        Some(AppAction::CopyToClipboard("echo ok\n".into()))
+        Some(AppAction::CopyCodeBlock {
+            block: CodeBlockId {
+                surface: CodeBlockSurface::Transcript,
+                entry_idx: 1,
+                block_idx: 1,
+            },
+            text: "echo ok\n".into(),
+        })
     );
 
     // Scroll up to reveal the first (`rust`) code block after wrapped intro lines.
@@ -1452,9 +1462,14 @@ fn clicking_code_block_copy_button_copies_raw_code_across_wraps_and_scroll() {
     );
     assert_eq!(
         app.handle_mouse(left_click(copy1_col, copy1_row)),
-        Some(AppAction::CopyToClipboard(
-            "let x = 1;\nlet y = 2;\n".into()
-        ))
+        Some(AppAction::CopyCodeBlock {
+            block: CodeBlockId {
+                surface: CodeBlockSurface::Transcript,
+                entry_idx: 1,
+                block_idx: 0,
+            },
+            text: "let x = 1;\nlet y = 2;\n".into(),
+        })
     );
 
     // Narrow viewport omits the copy affordance without registering a hit target.
@@ -1498,7 +1513,12 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
     );
     assert_eq!(
         side_app.handle_mouse(left_click(side_col, side_row)),
-        Some(AppAction::CopyToClipboard("side_fn();\n".into()))
+        Some(copy_block_action(
+            CodeBlockSurface::SideChat,
+            1,
+            0,
+            "side_fn();\n"
+        ))
     );
 
     // Fullscreen Task Preview.
@@ -1531,7 +1551,12 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
     let (preview_col, preview_row) = find_text(&preview_buf, "⧉ copy");
     assert_eq!(
         task_app.handle_mouse(left_click(preview_col, preview_row)),
-        Some(AppAction::CopyToClipboard("task_fn();\n".into()))
+        Some(copy_block_action(
+            CodeBlockSurface::TaskPreview,
+            0,
+            0,
+            "task_fn();\n"
+        ))
     );
 
     // Expanded Compaction Summary: copy button wins painter's order over TranscriptToggleExpand.
@@ -1552,7 +1577,12 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
     let (copy_col, copy_row) = find_text(&compact_buf, "⧉ copy");
     assert_eq!(
         compact_app.handle_mouse(left_click(copy_col, copy_row)),
-        Some(AppAction::CopyToClipboard("compacted();\n".into()))
+        Some(copy_block_action(
+            CodeBlockSurface::Transcript,
+            0,
+            0,
+            "compacted();\n"
+        ))
     );
     assert!(
         compact_app.expanded(),
@@ -1565,4 +1595,179 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
         None
     );
     assert!(!compact_app.expanded());
+}
+
+#[test]
+fn code_block_copy_feedback_scopes_to_clicked_block_switches_targets_and_reverts_after_ttl() {
+    let mut app = test_app();
+    app.submit_user_message("two blocks".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::TextDelta(
+        indoc! {"
+            ```rust
+            first();
+            ```
+
+            ```sh
+            second
+            ```
+        "}
+        .into(),
+    ));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+
+    let width = 50;
+    let initial = render_buffer(&app, width, 18);
+    let (_, row1) = find_text(&initial, "╭─ rust");
+    let (_, row2) = find_text(&initial, "╭─ sh");
+    let (copy1_col, copy1_row) = find_text_on_row(&initial, row1, "⧉ copy");
+    let (copy2_col, copy2_row) = find_text_on_row(&initial, row2, "⧉ copy");
+    assert_eq!(copy1_row, row1);
+    assert_eq!(copy2_row, row2);
+    let right_edge = copy1_col + label_width_u16("⧉ copy");
+    let cached_len_before = app.markdown_caches().borrow()[1].cached_len();
+
+    let Some(AppAction::CopyCodeBlock { block: block1, .. }) =
+        app.handle_mouse(left_click(copy1_col, copy1_row))
+    else {
+        panic!("expected CopyCodeBlock action for first block");
+    };
+    let t0 = Instant::now();
+    app.mark_code_block_copied_at(block1, t0);
+
+    let copied1 = render_buffer(&app, width, 18);
+    let (copied1_col, _) = find_text_on_row(&copied1, row1, "✓ copied");
+    assert_eq!(
+        copied1_col + label_width_u16("✓ copied"),
+        right_edge,
+        "copied label must preserve right-alignment on the header row"
+    );
+    assert_eq!(
+        copied1[(copied1_col, row1)].style().fg,
+        app.theme().tool.ok.fg,
+        "copied label must use theme success color"
+    );
+    _ = find_text_on_row(&copied1, row2, "⧉ copy");
+    assert_eq!(
+        app.markdown_caches().borrow()[1].cached_len(),
+        cached_len_before,
+        "copied feedback must not thrash MarkdownCache"
+    );
+
+    // Clicking the second block updates the active copied target cleanly.
+    let Some(AppAction::CopyCodeBlock { block: block2, .. }) =
+        app.handle_mouse(left_click(copy2_col, copy2_row))
+    else {
+        panic!("expected CopyCodeBlock action for second block");
+    };
+    let t1 = t0 + Duration::from_millis(500);
+    app.mark_code_block_copied_at(block2, t1);
+
+    let copied2 = render_buffer(&app, width, 18);
+    _ = find_text_on_row(&copied2, row1, "⧉ copy");
+    let (copied2_col, _) = find_text_on_row(&copied2, row2, "✓ copied");
+    assert_eq!(
+        copied2_col + label_width_u16("✓ copied"),
+        right_edge,
+        "second block copied label must preserve right-alignment"
+    );
+
+    // Before TTL expires, feedback remains visible; at TTL it reverts.
+    let before_expiry = t1 + CODE_BLOCK_COPIED_TTL.saturating_sub(Duration::from_millis(1));
+    assert!(!app.expire_copied_code_block(before_expiry));
+    assert_eq!(app.copied_code_block(), Some(block2));
+    assert!(app.expire_copied_code_block(t1 + CODE_BLOCK_COPIED_TTL));
+    assert_eq!(app.copied_code_block(), None);
+
+    let reverted = render_buffer(&app, width, 18);
+    _ = find_text_on_row(&reverted, row1, "⧉ copy");
+    _ = find_text_on_row(&reverted, row2, "⧉ copy");
+}
+
+#[test]
+fn code_block_copy_feedback_degrades_in_ascii_and_omits_in_narrow_viewport() {
+    let ascii_table = crate::style::config::load_builtin_tui_preset("ascii").expect("ascii preset");
+    let ascii_cfg =
+        crate::style::config::resolve_tui_config(None, Some(&ascii_table), &toml::Table::new())
+            .expect("resolve ascii config");
+    let mut app = test_app().with_tui_config(ascii_cfg);
+    app.submit_user_message("two blocks".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::TextDelta(
+        indoc! {"
+            ```rust
+            first();
+            ```
+
+            ```sh
+            second
+            ```
+        "}
+        .into(),
+    ));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+
+    let block0 = CodeBlockId {
+        surface: CodeBlockSurface::Transcript,
+        entry_idx: 1,
+        block_idx: 0,
+    };
+    app.mark_code_block_copied_at(block0, Instant::now());
+
+    let ascii_buf = render_buffer(&app, 50, 18);
+    let (_, ascii_row1) = find_text(&ascii_buf, "+- rust");
+    _ = find_text_on_row(&ascii_buf, ascii_row1, "+ copied");
+
+    // Narrow viewport omits the copy/copied affordance on `+- rust` without leaking onto `+- sh`.
+    let narrow_buf = render_buffer(&app, 12, 18);
+    let narrow_text = buffer_text(&narrow_buf);
+    assert!(
+        !narrow_text.contains("copied"),
+        "narrow viewport should omit copied button on block 0 without leaking to block 1:\n{narrow_text}"
+    );
+    let (_, narrow_row1) = find_text(&narrow_buf, "+- rust");
+    let narrow_line1: String = (0..narrow_buf.area.width)
+        .map(|col| narrow_buf[(col, narrow_row1)].symbol())
+        .collect();
+    assert!(
+        !narrow_line1.contains("copy") && !narrow_line1.contains("copied"),
+        "narrow viewport should omit copy button on `+- rust`:\n{narrow_line1}"
+    );
+}
+
+fn copy_block_action(
+    surface: CodeBlockSurface,
+    entry_idx: usize,
+    block_idx: usize,
+    text: &str,
+) -> AppAction {
+    AppAction::CopyCodeBlock {
+        block: CodeBlockId {
+            surface,
+            entry_idx,
+            block_idx,
+        },
+        text: text.into(),
+    }
+}
+
+fn label_width_u16(label: &str) -> u16 {
+    u16::try_from(label.chars().count()).expect("label width fits in u16")
+}
+
+fn find_text_on_row(buf: &Buffer, row: u16, needle: &str) -> (u16, u16) {
+    let line: String = (0..buf.area.width)
+        .map(|col| buf[(col, row)].symbol())
+        .collect();
+    if let Some(byte_idx) = line.find(needle) {
+        let col = line[..byte_idx].chars().count();
+        return (u16::try_from(col).unwrap_or(u16::MAX), row);
+    }
+    panic!("text `{needle}` not found on row {row}:\n{line}");
 }
