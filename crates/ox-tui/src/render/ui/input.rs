@@ -392,12 +392,13 @@ fn attachment_chip_text_with_ranges(
             text.push(' ');
         }
         let start = text.len();
+        let label = crate::sanitize_body_line(&att.label);
         if glyph.is_empty() {
-            text.push_str(&att.label);
+            text.push_str(&label);
         } else {
             text.push_str(glyph);
             text.push(' ');
-            text.push_str(&att.label);
+            text.push_str(&label);
         }
         ranges.push((start, text.len()));
     }

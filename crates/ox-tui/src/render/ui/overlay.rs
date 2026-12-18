@@ -642,7 +642,7 @@ fn render_palette_overlay(
         |visible, local_selected, inner_width, gutter_width| {
             let name_col_width = visible
                 .iter()
-                .map(|entry| entry.name.width())
+                .map(|entry| crate::sanitize_body_line(&entry.name).width())
                 .max()
                 .unwrap_or(0);
             visible
@@ -696,21 +696,23 @@ fn fit_palette_row(
         ));
     }
 
-    let shortcut_text = entry.shortcut.as_ref().map(|s| format!("  [{s}]"));
+    let name = crate::sanitize_body_line(&entry.name);
+    let description = crate::sanitize_body_line(&entry.description);
+    let shortcut_text = entry
+        .shortcut
+        .as_ref()
+        .map(|s| format!("  [{}]", crate::sanitize_body_line(s)));
     let shortcut_w = shortcut_text.as_deref().map_or(0, str::width);
-    let pad = " ".repeat(name_col_width.saturating_sub(entry.name.width()));
+    let pad = " ".repeat(name_col_width.saturating_sub(name.width()));
 
     if let Some(desc_budget) = inner_width.checked_sub(prefix_w + name_col_width + 2)
         && desc_budget > 0
     {
-        let fits_shortcut = entry.description.width() + shortcut_w <= desc_budget;
+        let fits_shortcut = description.width() + shortcut_w <= desc_budget;
         let mut spans = vec![
-            Span::styled(format!("{prefix}{}{pad}", entry.name), name_style),
+            Span::styled(format!("{prefix}{name}{pad}"), name_style),
             Span::styled(
-                format!(
-                    "  {}",
-                    truncate_to_width(&entry.description, desc_budget, ascii)
-                ),
+                format!("  {}", truncate_to_width(&description, desc_budget, ascii)),
                 detail_style,
             ),
         ];
@@ -721,7 +723,7 @@ fn fit_palette_row(
     }
 
     let name_budget = inner_width - prefix_w;
-    let name = truncate_to_width(&entry.name, name_budget, ascii);
+    let name = truncate_to_width(&name, name_budget, ascii);
     Line::from(Span::styled(format!("{prefix}{name}"), name_style))
 }
 
@@ -1182,7 +1184,12 @@ fn push_inspector_detail_lines(
     let raw_lines: Vec<Line<'static>> = item
         .details
         .iter()
-        .map(|detail| Line::from(Span::styled(detail.clone(), text_style)))
+        .map(|detail| {
+            Line::from(Span::styled(
+                crate::sanitize_body_line(detail).into_owned(),
+                text_style,
+            ))
+        })
         .collect();
     let wrapped = wrap_lines(&raw_lines, body_width);
     for wrapped_line in wrapped {
@@ -1223,19 +1230,20 @@ fn fit_status_row(row: &StatusRow<'_>, max_width: usize, ascii: bool) -> Line<'s
     spans.push(Span::styled(icon_prefix, row.icon_style));
     remaining -= icon_w;
 
-    let name_w = row.name.width();
+    let name = crate::sanitize_body_line(row.name);
+    let name_w = name.width();
     if name_w >= remaining {
         spans.push(Span::styled(
-            truncate_to_width(row.name, remaining, ascii),
+            truncate_to_width(&name, remaining, ascii),
             row.name_style,
         ));
         return Line::from(spans);
     }
-    spans.push(Span::styled(row.name.to_owned(), row.name_style));
+    spans.push(Span::styled(name.into_owned(), row.name_style));
     remaining -= name_w;
 
     if let Some(version) = row.version {
-        let version_text = format!(" {version}");
+        let version_text = format!(" {}", crate::sanitize_body_line(version));
         let version_w = version_text.width();
         if version_w <= remaining {
             spans.push(Span::styled(version_text, row.detail_style));
@@ -1243,10 +1251,11 @@ fn fit_status_row(row: &StatusRow<'_>, max_width: usize, ascii: bool) -> Line<'s
         }
     }
 
-    if !row.detail.is_empty() && remaining > 2 {
+    let detail = crate::sanitize_body_line(row.detail);
+    if !detail.is_empty() && remaining > 2 {
         remaining -= 2;
         spans.push(Span::styled(
-            format!("  {}", truncate_to_width(row.detail, remaining, ascii)),
+            format!("  {}", truncate_to_width(&detail, remaining, ascii)),
             row.detail_style,
         ));
     }
@@ -1408,6 +1417,7 @@ fn search_bar_lines(
 }
 
 fn format_overlay_title(title: &str, hint: &str, max_width: usize, ascii: bool) -> String {
+    let title = crate::sanitize_body_line(title);
     if !hint.is_empty() {
         let full = format!(" {title} ({hint}) ");
         if full.width() <= max_width {
@@ -1419,9 +1429,9 @@ fn format_overlay_title(title: &str, hint: &str, max_width: usize, ascii: bool) 
         return compact;
     }
     if max_width >= 3 {
-        format!(" {} ", truncate_to_width(title, max_width - 2, ascii))
+        format!(" {} ", truncate_to_width(&title, max_width - 2, ascii))
     } else {
-        truncate_to_width(title, max_width, ascii)
+        truncate_to_width(&title, max_width, ascii)
     }
 }
 

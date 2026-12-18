@@ -50,8 +50,9 @@ pub(crate) const fn ellipsis_for_width(max_width: usize, ascii: bool) -> &'stati
 }
 
 pub(crate) fn truncate_to_width(text: &str, max_width: usize, ascii: bool) -> String {
+    let text = crate::sanitize_body_line(text);
     if text.width() <= max_width {
-        return text.to_owned();
+        return text.into_owned();
     }
     if max_width == 0 {
         return String::new();
@@ -451,6 +452,29 @@ mod tests {
                 actual, expected,
                 "input={input:?}, max_width={max_width}, ascii={ascii}"
             );
+        }
+    }
+
+    #[test]
+    fn truncate_to_width_sanitizes_ansi_controls_and_tabs() {
+        let cases = [
+            (
+                "csi",
+                concat!("\x1b[31m", "hello\x1b[0m"),
+                10,
+                false,
+                "hello",
+            ),
+            ("osc", "a\x1b]0;title\x07b", 10, false, "ab"),
+            ("dcs", "a\x1bP+q\x1b\\b", 10, false, "ab"),
+            ("tab fits", "a\tb", 6, false, "a    b"),
+            ("tab truncates", "a\tb", 5, false, "a   …"),
+            ("controls", "x\x07\r\ny", 10, false, "xy"),
+        ];
+
+        for (label, input, max_width, ascii, expected) in cases {
+            let actual = truncate_to_width(input, max_width, ascii);
+            assert_eq!(actual, expected, "{label}");
         }
     }
 

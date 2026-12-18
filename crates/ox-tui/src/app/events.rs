@@ -458,8 +458,12 @@ pub(super) fn cancel_running_tool_calls(entries: &mut [TranscriptEntry]) {
 }
 
 pub(crate) fn format_attachment_label(media_type: &str, filename: Option<&str>) -> String {
+    let media_type = crate::sanitize_body_line(media_type);
     match filename {
-        Some(name) => format!("[{media_type}: {name}]"),
+        Some(name) => {
+            let name = crate::sanitize_body_line(name);
+            format!("[{media_type}: {name}]")
+        }
         None => format!("[{media_type}]"),
     }
 }

@@ -279,10 +279,21 @@ fn side_chat_header_normalizes_default_and_prefixed_titles() {
         ("Side chat", "Side chat", Some("Side: Side chat")),
         ("side: Audit", "side: Audit", Some("Side: side:")),
         ("Cache audit", "Side: Cache audit", None),
+        (
+            concat!("\x1b[31m", "side:\x1b[0m\tAudit"),
+            "side:    Audit",
+            Some("Side: side:"),
+        ),
+        ("Dirty\x1b]0;osc\x07\tTitle", "Side: Dirty    Title", None),
+        ("\x1b[31m\x1b[0m", "Side chat", Some("Side: ")),
     ] {
         let mut app = test_app().with_messages(vec![Message::user("main hello")]);
         app.open_side_chat(None, raw_title.into(), app.messages().to_vec(), 1);
         let rendered = render_to_string(&app, 120, 24);
+        assert!(
+            !rendered.chars().any(|c| c.is_control() && c != '\n'),
+            "raw title {raw_title:?} must not emit control chars:\n{rendered}"
+        );
         assert!(
             rendered.contains(expected),
             "raw title {raw_title:?} expected header {expected:?} in:\n{rendered}"

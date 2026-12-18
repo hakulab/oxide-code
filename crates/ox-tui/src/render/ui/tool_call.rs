@@ -89,14 +89,17 @@ impl HeaderBadge<'_> {
     fn width(&self) -> usize {
         match self {
             Self::Diff(stats) => stats.width(),
-            Self::Text(text, _) => text.width(),
+            Self::Text(text, _) => crate::sanitize_body_line(text).width(),
         }
     }
 
     fn push_spans(&self, spans: &mut Vec<Span<'static>>, theme: &Theme) {
         match self {
             Self::Diff(stats) => stats.push_spans(spans, theme),
-            Self::Text(text, style) => spans.push(Span::styled(text.clone().into_owned(), *style)),
+            Self::Text(text, style) => spans.push(Span::styled(
+                crate::sanitize_body_line(text).into_owned(),
+                *style,
+            )),
         }
     }
 }
@@ -484,7 +487,8 @@ pub(super) fn build_header_line(
     let after_marker = width - marker_w;
     let icon_prefix = format!("{} ", parts.icon);
     let icon_prefix_w = icon_prefix.width();
-    let name_w = parts.name.width();
+    let name = crate::sanitize_body_line(parts.name);
+    let name_w = name.width();
     let title_w = icon_prefix_w + name_w;
     let name_style = parts.header_style.add_modifier(Modifier::BOLD);
 
@@ -494,12 +498,12 @@ pub(super) fn build_header_line(
                 Span::styled(marker_str, parts.marker_style),
                 Span::styled(icon_prefix, parts.header_style),
                 Span::styled(
-                    truncate_to_width(parts.name, after_marker - icon_prefix_w, ascii),
+                    truncate_to_width(&name, after_marker - icon_prefix_w, ascii),
                     name_style,
                 ),
             ]);
         }
-        let full_title = format!("{icon_prefix}{}", parts.name);
+        let full_title = format!("{icon_prefix}{name}");
         return Line::from(vec![
             Span::styled(marker_str, parts.marker_style),
             Span::styled(
@@ -512,15 +516,16 @@ pub(super) fn build_header_line(
     let mut spans = vec![
         Span::styled(marker_str, parts.marker_style),
         Span::styled(icon_prefix, parts.header_style),
-        Span::styled(parts.name.to_owned(), name_style),
+        Span::styled(name.into_owned(), name_style),
     ];
     let mut remaining = after_marker - title_w;
 
+    let target = parts.target.map(crate::sanitize_body_line);
     let dur_cost = parts.duration.map_or(0, |d| 2 + d.width());
     let badge_w = parts.badge.as_ref().map_or(0, HeaderBadge::width);
     let badge_cost = if badge_w > 0 { 2 + badge_w } else { 0 };
-    let min_target_cost = parts
-        .target
+    let min_target_cost = target
+        .as_deref()
         .map_or(0, |t| 1 + t.width().min(MIN_TARGET_COLS));
 
     let include_badge_intact = badge_cost > 0 && remaining >= badge_cost + min_target_cost;
@@ -533,7 +538,7 @@ pub(super) fn build_header_line(
         remaining -= dur_cost;
     }
 
-    if let Some(target) = parts.target {
+    if let Some(target) = target.as_deref() {
         if remaining >= 2 {
             let fitted = truncate_to_width(target, remaining - 1, ascii);
             spans.push(Span::styled(format!(" {fitted}"), parts.target_style));

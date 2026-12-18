@@ -145,7 +145,8 @@ fn render_side_header(
     let ascii = config.glyphs.is_ascii();
     let (mut spans, prefix_w, title_style) =
         begin_side_pane_header(app, ctx, config, focused, side.streaming);
-    let trimmed = side.title.trim();
+    let clean_title = crate::sanitize_body_line(&side.title);
+    let trimmed = clean_title.trim();
     let title_text = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("side chat") {
         "Side chat".to_owned()
     } else if trimmed
