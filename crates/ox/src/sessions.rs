@@ -174,7 +174,7 @@ fn resume_session(
 
 fn latest_session(store: &SessionStore, empty_error: &str) -> Result<SessionRecord> {
     store
-        .list_sessions()
+        .list_sessions(SessionArchiveFilter::Active)
         .context("failed to list sessions")?
         .into_iter()
         .next()
@@ -211,7 +211,7 @@ pub(crate) fn run_sessions_list(
     mut stdout: impl Write,
 ) -> Result<()> {
     let sessions = store
-        .list_session_summaries_filtered(filter)
+        .list_session_summaries(filter)
         .context("failed to list sessions")?;
     if sessions.is_empty() {
         let message = match filter {

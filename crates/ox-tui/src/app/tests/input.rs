@@ -758,7 +758,7 @@ fn chord_sequence_trigger_esc_is_zero_latency_and_ctrl_c_fast_paths() {
     assert!(app.active_trigger().is_none());
 
     app.handle_key_at(ctrl('x'), t0);
-    app.handle_paste("hi".into());
+    app.handle_paste("zz".into());
     assert_eq!(
         app.handle_key_at(ctrl('e'), t0 + std::time::Duration::from_millis(10)),
         None,

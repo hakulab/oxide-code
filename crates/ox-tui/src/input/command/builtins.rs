@@ -23,6 +23,7 @@ use crate::transcript::{
 pub(super) fn register_builtins(registry: &mut CommandRegistry) {
     register_transcript_builtins(registry);
     register_session_builtins(registry);
+    register_ui_builtins(registry);
 }
 
 fn register_transcript_builtins(registry: &mut CommandRegistry) {
@@ -91,6 +92,14 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
 fn register_session_builtins(registry: &mut CommandRegistry) {
     register_spec(
         registry,
+        "archive",
+        "Archive the current session and start a new session",
+        None,
+        CommandExecution::Queued,
+        |_, _| CommandEffect::ArchiveSession,
+    );
+    register_spec(
+        registry,
         "diff",
         "Toggle the right-hand git diff sidebar",
         Some("[close | refresh]"),
@@ -121,6 +130,33 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
     );
     register_spec(
         registry,
+        "resume",
+        "Resume another session (or open searchable session picker)",
+        Some("[id]"),
+        CommandExecution::Queued,
+        handle_resume_command,
+    );
+    register_spec(
+        registry,
+        "rewind",
+        "Rewind conversation to an earlier user turn",
+        None,
+        CommandExecution::Queued,
+        |args, _| handle_rewind_command(args),
+    );
+    register_spec(
+        registry,
+        "unarchive",
+        "Unarchive the current session",
+        None,
+        CommandExecution::Queued,
+        |_, _| CommandEffect::UnarchiveSession,
+    );
+}
+
+fn register_ui_builtins(registry: &mut CommandRegistry) {
+    register_spec(
+        registry,
         "palette",
         "Open searchable command palette",
         None,
@@ -142,22 +178,6 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         Some("[reload]"),
         CommandExecution::Immediate,
         handle_plugin_command,
-    );
-    register_spec(
-        registry,
-        "resume",
-        "Resume another session (or open searchable session picker)",
-        Some("[id]"),
-        CommandExecution::Queued,
-        handle_resume_command,
-    );
-    register_spec(
-        registry,
-        "rewind",
-        "Rewind conversation to an earlier user turn",
-        None,
-        CommandExecution::Queued,
-        |args, _| handle_rewind_command(args),
     );
     register_spec(
         registry,

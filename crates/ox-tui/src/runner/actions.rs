@@ -17,7 +17,7 @@ use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{PluginCommandOutputMode, PluginError, RPC_METHOD_NOT_FOUND};
-use ox_core::session::{ForkPoint, RewindTarget, SessionError};
+use ox_core::session::{ForkPoint, RewindTarget, SessionError, generate_session_id};
 use ox_core::subagent::{ConfigModelResolver, ModelResolver as _};
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use ratatui::backend::Backend;
@@ -35,7 +35,8 @@ use super::{
 };
 use crate::app::{
     App, AppAction, BUSY_COMMAND_NOTICE_KEY, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL,
-    MODEL_SWITCH_NOTICE_KEY, PluginLoadKind, TaskId, with_session_store,
+    MODEL_SWITCH_NOTICE_KEY, PluginLoadKind, SESSION_ARCHIVE_NOTICE_KEY, TaskId,
+    with_session_store,
 };
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
 use crate::diff::{DiffScope, load_diff_snapshot};
@@ -97,6 +98,7 @@ where
         }
         AppAction::ListSideChats => handle_side_list(ctx.app),
         AppAction::ListPeers => handle_list_peers(ctx.app).await,
+        AppAction::ArchiveSession => handle_archive_session_action(ctx),
         AppAction::SwitchSession(id) => handle_switch_session_action(ctx, &id),
         AppAction::ForkSession {
             session_id,
@@ -111,20 +113,16 @@ where
             ctx.active_idle_compact.cancel_and_clear();
             handle_compact(ctx, focus).await;
         }
-        AppAction::RequestRecap { manual } => spawn_recap(
-            ctx.app,
-            ctx.active_recap,
-            ctx.host,
-            ctx.background_tx,
-            manual,
-        ),
-        AppAction::RunShell { command, inject } => spawn_shell_command(
-            ctx.app,
-            ctx.background_tx,
-            ctx.shell_cancel.child_token(),
-            command,
-            inject,
-        ),
+        AppAction::RequestRecap { manual } => {
+            spawn_recap(
+                ctx.app,
+                ctx.active_recap,
+                ctx.host,
+                ctx.background_tx,
+                manual,
+            );
+        }
+        AppAction::RunShell { command, inject } => handle_run_shell_action(ctx, command, inject),
         AppAction::CopyToClipboard(text) => copy_and_report(ctx.app, &text),
         AppAction::PasteClipboard => spawn_clipboard_paste(ctx.background_tx),
         AppAction::WriteFile { path, content } => write_file_and_report(ctx.app, &path, &content),
@@ -132,14 +130,7 @@ where
             plugin,
             command,
             args,
-        } => spawn_plugin_command(
-            ctx.app,
-            ctx.background_tx,
-            plugin,
-            command,
-            args,
-            *ctx.terminal_size,
-        ),
+        } => handle_invoke_plugin_action(ctx, plugin, command, args),
         AppAction::ReloadPlugins => handle_reload_plugins(ctx),
         AppAction::ReloadPlugin(name) => handle_reload_plugin(ctx, name),
         AppAction::RestartPluginService { plugin, service } => {
@@ -155,6 +146,36 @@ where
     }
 
     Ok(LoopControl::Continue)
+}
+
+fn handle_run_shell_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    command: String,
+    inject: bool,
+) {
+    spawn_shell_command(
+        ctx.app,
+        ctx.background_tx,
+        ctx.shell_cancel.child_token(),
+        command,
+        inject,
+    );
+}
+
+fn handle_invoke_plugin_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    plugin: String,
+    command: String,
+    args: String,
+) {
+    spawn_plugin_command(
+        ctx.app,
+        ctx.background_tx,
+        plugin,
+        command,
+        args,
+        *ctx.terminal_size,
+    );
 }
 
 fn handle_steer_action<B: Backend, H: RunnerHost<B>>(
@@ -599,6 +620,61 @@ async fn handle_list_peers(app: &mut App) {
         }
     }
     app.push_markdown_message(lines.join("\n"));
+}
+
+fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
+    ctx.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, ctx.active_recap);
+
+    let (Some(store), Some(session_id)) = (
+        ctx.app.session_store().cloned(),
+        ctx.app.session_id().map(str::to_owned),
+    ) else {
+        ctx.app.push_notice(
+            SESSION_ARCHIVE_NOTICE_KEY,
+            NoticeSeverity::Warn,
+            "No persisted session to archive.",
+        );
+        return;
+    };
+
+    let new_id = generate_session_id();
+    let model = ctx.app.model_display_name().to_owned();
+    let working_dir = ctx.app.cwd().unwrap_or(".").to_owned();
+    let archive_and_create = with_session_store(&store, |s| {
+        s.archive_session(&session_id)?;
+        s.create_session(&new_id, "Untitled", &model, &working_dir)?;
+        Ok::<(), SessionError>(())
+    });
+    if let Err(err) = archive_and_create {
+        ctx.app.push_notice(
+            SESSION_ARCHIVE_NOTICE_KEY,
+            NoticeSeverity::Error,
+            format!("Failed to archive session: {err}"),
+        );
+        return;
+    }
+
+    if let Err(err) = ctx.host.switch_session(&new_id) {
+        ctx.app.push_notice(
+            SESSION_ARCHIVE_NOTICE_KEY,
+            NoticeSeverity::Error,
+            format!("Archived session, but failed to start a new session: {err}"),
+        );
+        return;
+    }
+
+    ctx.app.clear_pending_compact();
+    ctx.app.clear_permission_cache();
+    ctx.app.reset_usage_context();
+    ctx.app.set_session_id(new_id.clone());
+    ctx.app.replace_transcript_from_messages(Vec::new());
+    sync_peer_session_metadata(ctx.app, &new_id, None);
+    ctx.app.push_notice(
+        SESSION_ARCHIVE_NOTICE_KEY,
+        NoticeSeverity::Info,
+        "Archived session and started a new session.",
+    );
 }
 
 fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(

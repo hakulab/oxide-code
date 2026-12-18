@@ -34,8 +34,7 @@ use crate::workspace::{
     resolve_effective_plugins, resolve_workspace_trust,
 };
 
-const SESSION_DB_WARN_BYTES: u64 = 256 * 1024 * 1024;
-const STATS_DB_WARN_BYTES: u64 = 128 * 1024 * 1024;
+const SQLITE_WAL_WARN_BYTES: u64 = 64 * 1024 * 1024;
 
 const PROXY_ENV_VARS: &[&str] = &[
     "HTTPS_PROXY",
@@ -741,11 +740,11 @@ fn check_session_storage(override_path: Option<PathBuf>) -> DiagnosticCheck {
         }
     };
     let inspection = SessionStore::inspect(&path);
-    storage_check_from_inspection_with_threshold(
+    storage_check_from_inspection_with_wal_threshold(
         "storage:sessions.db",
         &inspection,
-        SESSION_DB_WARN_BYTES,
-        Some("run `ox sessions prune` and `ox sessions vacuum` to reclaim disk space"),
+        SQLITE_WAL_WARN_BYTES,
+        Some("run `ox sessions vacuum` to checkpoint and truncate the WAL sidecar"),
     )
 }
 
@@ -765,11 +764,11 @@ fn check_stats_storage(
     };
 
     let inspection = inspect_sqlite(&path, 1);
-    storage_check_from_inspection_with_threshold(
+    storage_check_from_inspection_with_wal_threshold(
         "storage:stats.db",
         &inspection,
-        STATS_DB_WARN_BYTES,
-        None,
+        SQLITE_WAL_WARN_BYTES,
+        Some("checkpoint the WAL sidecar (`PRAGMA wal_checkpoint(TRUNCATE)`)"),
     )
 }
 
@@ -815,13 +814,13 @@ fn default_stats_db_path() -> Option<PathBuf> {
     expect(dead_code, reason = "unit-tested convenience wrapper")
 )]
 fn storage_check_from_inspection(name: &str, inspection: &SqliteInspection) -> DiagnosticCheck {
-    storage_check_from_inspection_with_threshold(name, inspection, SESSION_DB_WARN_BYTES, None)
+    storage_check_from_inspection_with_wal_threshold(name, inspection, SQLITE_WAL_WARN_BYTES, None)
 }
 
-fn storage_check_from_inspection_with_threshold(
+fn storage_check_from_inspection_with_wal_threshold(
     name: &str,
     inspection: &SqliteInspection,
-    warn_threshold_bytes: u64,
+    wal_warn_threshold_bytes: u64,
     remediation_hint: Option<&str>,
 ) -> DiagnosticCheck {
     let mut details = vec![format!("path: {}", inspection.path.display())];
@@ -872,12 +871,11 @@ fn storage_check_from_inspection_with_threshold(
     let version_label = inspection
         .schema_version
         .map_or_else(|| "unknown".to_owned(), |v| format!("v{v}"));
-    let total_bytes = inspection.total_size_bytes();
-    if total_bytes >= warn_threshold_bytes {
-        let total_label = format_byte_size(total_bytes);
-        let threshold_label = format_byte_size(warn_threshold_bytes);
+    if inspection.wal_size_bytes >= wal_warn_threshold_bytes {
+        let wal_label = format_byte_size(inspection.wal_size_bytes);
+        let threshold_label = format_byte_size(wal_warn_threshold_bytes);
         details.push(format!(
-            "combined size {total_label} exceeds recommended threshold {threshold_label}"
+            "WAL sidecar size {wal_label} exceeds threshold {threshold_label}"
         ));
         if let Some(hint) = remediation_hint {
             details.push(format!("hint: {hint}"));
@@ -886,7 +884,7 @@ fn storage_check_from_inspection_with_threshold(
             name: name.to_owned(),
             status: CheckStatus::Warn,
             summary: format!(
-                "large database (schema {version_label}, {} bytes, wal {} bytes; threshold {threshold_label})",
+                "large WAL sidecar (schema {version_label}, {} bytes, wal {} bytes; wal threshold {threshold_label})",
                 inspection.size_bytes, inspection.wal_size_bytes
             ),
             details,
@@ -1868,44 +1866,45 @@ mod tests {
     }
 
     #[test]
-    fn storage_check_from_inspection_warns_when_database_exceeds_threshold() {
-        let large = SqliteInspection {
+    fn storage_check_from_inspection_warns_only_when_wal_exceeds_threshold() {
+        let large_main_db = SqliteInspection {
             path: PathBuf::from("/tmp/sessions.db"),
             exists: true,
-            size_bytes: super::SESSION_DB_WARN_BYTES,
+            size_bytes: 512 * 1024 * 1024,
             wal_size_bytes: 1024,
-            schema_version: Some(2),
-            max_supported_version: 2,
+            schema_version: Some(1),
+            max_supported_version: 1,
             integrity_ok: true,
             error: None,
         };
-        let warn_check = super::storage_check_from_inspection_with_threshold(
+        let pass_check = super::storage_check_from_inspection_with_wal_threshold(
             "storage:sessions.db",
-            &large,
-            super::SESSION_DB_WARN_BYTES,
-            Some("run `ox sessions prune` and `ox sessions vacuum` to reclaim disk space"),
+            &large_main_db,
+            super::SQLITE_WAL_WARN_BYTES,
+            Some("run `ox sessions vacuum` to checkpoint and truncate the WAL sidecar"),
+        );
+        assert_eq!(pass_check.status, CheckStatus::Pass);
+        assert!(pass_check.summary.contains("536870912 bytes"));
+
+        let large_wal = SqliteInspection {
+            wal_size_bytes: super::SQLITE_WAL_WARN_BYTES,
+            ..large_main_db
+        };
+        let warn_check = super::storage_check_from_inspection_with_wal_threshold(
+            "storage:sessions.db",
+            &large_wal,
+            super::SQLITE_WAL_WARN_BYTES,
+            Some("run `ox sessions vacuum` to checkpoint and truncate the WAL sidecar"),
         );
         assert_eq!(warn_check.status, CheckStatus::Warn);
-        assert!(warn_check.summary.contains("large database"));
+        assert!(warn_check.summary.contains("large WAL sidecar"));
         assert!(
             warn_check
                 .details
                 .iter()
-                .any(|d| d.contains("ox sessions prune"))
+                .any(|d| d.contains("ox sessions vacuum"))
         );
-
-        let wal_pushes_over = SqliteInspection {
-            size_bytes: super::SESSION_DB_WARN_BYTES - 512,
-            wal_size_bytes: 1024,
-            ..large
-        };
-        let wal_warn = super::storage_check_from_inspection_with_threshold(
-            "storage:sessions.db",
-            &wal_pushes_over,
-            super::SESSION_DB_WARN_BYTES,
-            None,
-        );
-        assert_eq!(wal_warn.status, CheckStatus::Warn);
+        assert!(!warn_check.details.iter().any(|d| d.contains("prune")));
     }
 
     #[test]

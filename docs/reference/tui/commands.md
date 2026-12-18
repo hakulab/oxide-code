@@ -11,6 +11,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 
 | Command                                  | Description                                                                                                                                             |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/archive`                               | Archive the current persisted session and start a fresh empty session                                                                                   |
 | `/btw <question>`                        | Ask an ephemeral read-only side question over the current conversation without modifying history                                                        |
 | `/clear`                                 | Clear transcript and conversation history                                                                                                               |
 | `/clear-screen [N]`                      | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history                                                 |
@@ -34,6 +35,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/rewind [--no-prefill]`                 | Open fullscreen transcript rewind mode to browse, rewind, or fork from a previous user turn (prefills composer unless `--no-prefill`)                   |
 | `/side [topic \| list \| close]`         | Open or focus the concurrent read-only side-chat pane, fork a titled branch, reopen a child branch, or close the pane                                   |
 | `/theme [name]`                          | Live-preview and switch built-in or `$XDG_CONFIG_HOME/ox/themes/*.toml` themes for the current session without modifying `config.toml`                  |
+| `/unarchive`                             | Restore the current persisted session from archived to active                                                                                           |
 
 ### Plugin Commands
 

@@ -75,7 +75,7 @@ pub(crate) fn spec() -> ToolDefinition {
 }
 
 /// Builds a non-interactive `sh -c` [`Command`] rooted at `cwd` with piped stdout and stderr.
-pub(crate) fn build_shell_command(command: &str, cwd: &Path) -> Command {
+pub(crate) fn build_shell_command(command: &str, cwd: &Path, session_id: Option<&str>) -> Command {
     let mut cmd = Command::new("sh");
     cmd.arg("-c")
         .arg(command)
@@ -86,6 +86,11 @@ pub(crate) fn build_shell_command(command: &str, cwd: &Path) -> Command {
         .env("EDITOR", "true")
         .env("GIT_EDITOR", "true")
         .env("VISUAL", "true");
+    if let Some(session_id) = session_id {
+        cmd.env("OX_SESSION_ID", session_id);
+    } else {
+        cmd.env_remove("OX_SESSION_ID");
+    }
     cmd
 }
 
@@ -116,6 +121,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
                 cwd: &ctx.cwd,
                 description: args.description,
                 timeout_secs: args.timeout_secs,
+                session_id: ctx.session_id.clone(),
                 agent_id: ctx.agent_id.clone(),
                 notifications: ctx.notifications.clone(),
             })
@@ -148,7 +154,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     }
 
     let timeout_secs = args.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS);
-    let mut cmd = build_shell_command(&args.command, &ctx.cwd);
+    let mut cmd = build_shell_command(&args.command, &ctx.cwd, ctx.session_id.as_deref());
     let mut child = ProcessGroupChild::spawn(&mut cmd)?;
 
     let stdout = child.take_stdout().expect("stdout piped");
@@ -1092,5 +1098,26 @@ mod tests {
                 format_tool_output(&stderr_only_nonzero),
             ),
         ]));
+    }
+
+    #[tokio::test]
+    async fn bash_exposes_ox_session_id_only_when_present() {
+        let dir = tempdir().expect("tempdir");
+        let cmd = json!({ "command": "printf '%s' \"${OX_SESSION_ID-unset}\"" });
+
+        let with_session = execute(
+            &ToolContext::new(dir.path()).with_session_id("session-42"),
+            cmd.clone(),
+        )
+        .await
+        .expect("bash with session_id");
+        assert!(!with_session.is_error);
+        assert_eq!(with_session.content, "session-42");
+
+        let without_session = execute(&ToolContext::new(dir.path()), cmd)
+            .await
+            .expect("bash without session_id");
+        assert!(!without_session.is_error);
+        assert_eq!(without_session.content, "unset");
     }
 }

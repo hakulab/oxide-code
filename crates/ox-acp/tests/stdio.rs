@@ -27,7 +27,7 @@ use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     PluginCommand, PluginCommandArg, PluginLifecycleEvent, PluginManager, PluginManifest,
 };
-use ox_core::session::SessionStore;
+use ox_core::session::{SessionArchiveFilter, SessionStore};
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 use ox_core::test_support::{
@@ -1487,7 +1487,7 @@ async fn persistent_server_persists_turns_replays_on_session_load_and_continues(
     // Verify the session is visible to other frontends (TUI `/resume` and `ox sessions`).
     {
         let guard = store.lock().expect("lock store");
-        let sessions = guard.list_sessions()?;
+        let sessions = guard.list_sessions(SessionArchiveFilter::Active)?;
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, session_id);
         assert_eq!(sessions[0].model, TEST_MODEL);
@@ -3274,9 +3274,21 @@ async fn session_fork_diverges_preserves_lineage_and_rolls_back_on_factory_error
     assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
     harness.finish().await?;
 
-    let count_before = store.lock().expect("lock store").list_sessions()?.len();
+    assert_fork_rolls_back_on_factory_error(&store, &source_id).await
+}
+
+async fn assert_fork_rolls_back_on_factory_error(
+    store: &Arc<Mutex<SessionStore>>,
+    source_id: &str,
+) -> Result<()> {
+    let active = SessionArchiveFilter::Active;
+    let count_before = store
+        .lock()
+        .expect("lock store")
+        .list_sessions(active)?
+        .len();
     let failing_config = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
-        .with_session_store(Arc::clone(&store));
+        .with_session_store(Arc::clone(store));
     let mut failing_harness =
         TestHarness::spawn_with_config(failing_config, |_req| Err(anyhow!("factory unavailable")));
     failing_harness
@@ -3285,7 +3297,11 @@ async fn session_fork_diverges_preserves_lineage_and_rolls_back_on_factory_error
     let err = failing_harness.read().await?;
     assert_eq!(err["id"], 1);
     assert_eq!(err["error"]["code"], INTERNAL_ERROR);
-    let count_after = store.lock().expect("lock store").list_sessions()?.len();
+    let count_after = store
+        .lock()
+        .expect("lock store")
+        .list_sessions(active)?
+        .len();
     assert_eq!(
         count_after, count_before,
         "failed factory during session/fork must roll back the forked SQLite row"

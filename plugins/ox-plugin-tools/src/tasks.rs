@@ -77,6 +77,7 @@ pub(crate) struct SpawnTaskRequest<'a> {
     pub(crate) cwd: &'a Path,
     pub(crate) description: Option<String>,
     pub(crate) timeout_secs: Option<u64>,
+    pub(crate) session_id: Option<String>,
     pub(crate) agent_id: Option<String>,
     pub(crate) notifications: Option<NotificationSender>,
 }
@@ -153,7 +154,7 @@ impl BackgroundTaskStore {
         let task_id = format!("bash-{}", self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
 
         let tmp_log = create_task_log_file(&task_id).await?;
-        let mut cmd = build_shell_command(req.command, req.cwd);
+        let mut cmd = build_shell_command(req.command, req.cwd, req.session_id.as_deref());
         let child = ProcessGroupChild::spawn(&mut cmd)?;
 
         let (std_file, output_path) = tmp_log.keep().map_err(|err| ToolError::Io(err.error))?;
@@ -1137,6 +1138,7 @@ mod tests {
                     cwd: dir.path(),
                     description: Some(format!("sleeper-{i}")),
                     timeout_secs: None,
+                    session_id: None,
                     agent_id: None,
                     notifications: None,
                 })
@@ -1151,6 +1153,7 @@ mod tests {
                 cwd: dir.path(),
                 description: None,
                 timeout_secs: None,
+                session_id: None,
                 agent_id: None,
                 notifications: None,
             })

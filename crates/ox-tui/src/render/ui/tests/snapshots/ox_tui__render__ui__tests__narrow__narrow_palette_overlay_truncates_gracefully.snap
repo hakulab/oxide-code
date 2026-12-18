@@ -13,12 +13,12 @@ commands).
 ╭ Command Palette ─╮
 │ ⌕  Type to filt… │
 │ ──────────────── │
-│ >  /btw          │
+│ >  /archive      │
+│    /btw          │
 │    /clear        │
 │    /clear-screen │
 │    /compact      │
 │    /context      │
-│    /copy         │
 ╰──────────────────╯
 ────────────[MANUAL]
 ❯ Ask anything...
@@ -35,12 +35,12 @@ begin (/help for commands).
 ╭ Command Palette ─────────────────────╮
 │ ⌕  Type to filter...                 │
 │ ──────────────────────────────────── │
-│ >  /btw           Ask an ephemeral … │
+│ >  /archive       Archive the curre… │
+│    /btw           Ask an ephemeral … │
 │    /clear         Clear transcript … │
 │    /clear-screen  Redraw screen and… │
 │    /compact       Compact conversat… │
 │    /context       Show current cont… │
-│    /copy          Copy last assista… │
 ╰──────────────────────────────────────╯
 ────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
@@ -57,12 +57,12 @@ Type a prompt below and press Enter to begin
 ╭ Command Palette (Enter run, Esc cancel) ───────╮
 │ ⌕  Type to filter...                           │
 │ ────────────────────────────────────────────── │
-│ >  /btw           Ask an ephemeral read-only … │
+│ >  /archive       Archive the current session… │
+│    /btw           Ask an ephemeral read-only … │
 │    /clear         Clear transcript and conver… │
 │    /clear-screen  Redraw screen and hide earl… │
 │    /compact       Compact conversation histor… │
 │    /context       Show current context window… │
-│    /copy          Copy last assistant message… │
 ╰────────────────────────────────────────────────╯
 ──────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
@@ -79,12 +79,12 @@ commands).
 ╭ Command Palette (Enter run, Esc cancel) ─────────────────╮
 │ ⌕  Type to filter...                                     │
 │ ──────────────────────────────────────────────────────── │
-│ >  /btw           Ask an ephemeral read-only side quest… │
+│ >  /archive       Archive the current session and start… │
+│    /btw           Ask an ephemeral read-only side quest… │
 │    /clear         Clear transcript and conversation his… │
 │    /clear-screen  Redraw screen and hide earlier turns … │
 │    /compact       Compact conversation history ([focus]) │
 │    /context       Show current context window token bre… │
-│    /copy          Copy last assistant message or a code… │
 ╰──────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
@@ -101,12 +101,12 @@ Type a prompt below and press Enter to begin (/help for commands).
 ╭ Command Palette (Enter run, Esc cancel) ─────────────────────────────────────╮
 │ ⌕  Type to filter...                                                         │
 │ ──────────────────────────────────────────────────────────────────────────── │
-│ >  /btw           Ask an ephemeral read-only side question without changing… │
+│ >  /archive       Archive the current session and start a new session        │
+│    /btw           Ask an ephemeral read-only side question without changing… │
 │    /clear         Clear transcript and conversation history                  │
 │    /clear-screen  Redraw screen and hide earlier turns (keeps history)       │
 │    /compact       Compact conversation history ([focus])                     │
 │    /context       Show current context window token breakdown                │
-│    /copy          Copy last assistant message or a code block to clipboard   │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
@@ -123,12 +123,12 @@ Type a prompt below and press Enter to begin (/help for commands).
 ╭ Command Palette (Enter run, Esc cancel) ─────────────────────────────────────────────────────────╮
 │ ⌕  Type to filter...                                                                             │
 │ ──────────────────────────────────────────────────────────────────────────────────────────────── │
-│ >  /btw           Ask an ephemeral read-only side question without changing history              │
+│ >  /archive       Archive the current session and start a new session                            │
+│    /btw           Ask an ephemeral read-only side question without changing history              │
 │    /clear         Clear transcript and conversation history                                      │
 │    /clear-screen  Redraw screen and hide earlier turns (keeps history)                           │
 │    /compact       Compact conversation history ([focus])                                         │
 │    /context       Show current context window token breakdown                                    │
-│    /copy          Copy last assistant message or a code block to clipboard                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)

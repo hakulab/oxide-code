@@ -57,6 +57,8 @@ pub enum PluginCmd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandEffect {
     Quit,
+    ArchiveSession,
+    UnarchiveSession,
     ClearTranscript,
     /// Hides earlier turns without clearing history, keeping an optional number of recent turns.
     ClearScreen(Option<usize>),
