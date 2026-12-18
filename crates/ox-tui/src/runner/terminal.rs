@@ -182,10 +182,12 @@ pub(super) fn resume_terminal(
     let raw_err = enable_raw_mode().err();
     let clear_err = terminal.clear().err();
 
+    if enter_err.is_none() || raw_err.is_none() {
+        TERMINAL_ACTIVE.store(true, Ordering::Release);
+    }
     if let Some(err) = enter_err.or(raw_err).or(clear_err) {
         return Err(err.into());
     }
-    TERMINAL_ACTIVE.store(true, Ordering::Release);
     Ok(())
 }
 
