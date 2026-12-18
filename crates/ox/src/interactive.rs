@@ -515,8 +515,8 @@ fn collect_guard_rule_summaries_from_plugins(
             continue;
         }
         let mut explicit_rules = Vec::new();
-        let mut file_edits_enabled: Option<bool> = None;
-        let mut auto_classifier_enabled: Option<bool> = None;
+        let mut file_edits_enabled = false;
+        let mut auto_classifier_enabled = false;
 
         let GuardConfigPaths { configs, overlays } =
             extract_guard_config_paths(&plugin.command, workdir);
@@ -526,6 +526,7 @@ fn collect_guard_rule_summaries_from_plugins(
                 &mut explicit_rules,
                 &mut file_edits_enabled,
                 &mut auto_classifier_enabled,
+                false,
             );
         }
         extract_guard_rules_from_json(
@@ -533,6 +534,7 @@ fn collect_guard_rule_summaries_from_plugins(
             &mut explicit_rules,
             &mut file_edits_enabled,
             &mut auto_classifier_enabled,
+            false,
         );
         for path in overlays {
             extract_guard_rules_from_file(
@@ -540,14 +542,15 @@ fn collect_guard_rule_summaries_from_plugins(
                 &mut explicit_rules,
                 &mut file_edits_enabled,
                 &mut auto_classifier_enabled,
+                true,
             );
         }
 
-        if file_edits_enabled == Some(true) {
+        if file_edits_enabled {
             summaries.push("file-edits (PermissionRequest)".to_owned());
         }
         summaries.extend(explicit_rules);
-        if auto_classifier_enabled == Some(true) {
+        if auto_classifier_enabled {
             summaries.push("auto-classifier (PermissionRequest)".to_owned());
         }
     }
@@ -616,22 +619,30 @@ fn extract_guard_config_paths(command: &[String], workdir: &Path) -> GuardConfig
 fn extract_guard_rules_from_file(
     path: &Path,
     out: &mut Vec<String>,
-    file_edits_enabled: &mut Option<bool>,
-    auto_classifier_enabled: &mut Option<bool>,
+    file_edits_enabled: &mut bool,
+    auto_classifier_enabled: &mut bool,
+    is_overlay: bool,
 ) {
     if let Ok(raw) = std::fs::read_to_string(path)
         && let Ok(table) = raw.parse::<toml::Table>()
         && let Ok(value) = serde_json::to_value(&table)
     {
-        extract_guard_rules_from_json(&value, out, file_edits_enabled, auto_classifier_enabled);
+        extract_guard_rules_from_json(
+            &value,
+            out,
+            file_edits_enabled,
+            auto_classifier_enabled,
+            is_overlay,
+        );
     }
 }
 
 fn extract_guard_rules_from_json(
     value: &serde_json::Value,
     out: &mut Vec<String>,
-    file_edits_enabled: &mut Option<bool>,
-    auto_classifier_enabled: &mut Option<bool>,
+    file_edits_enabled: &mut bool,
+    auto_classifier_enabled: &mut bool,
+    is_overlay: bool,
 ) {
     if let Some(entries) = value.get("rules").and_then(serde_json::Value::as_array) {
         for (idx, entry) in entries.iter().enumerate() {
@@ -651,19 +662,31 @@ fn extract_guard_rules_from_json(
             out.push(format!("{label} ({event})"));
         }
     }
+    apply_guard_preset_toggle(value, "file_edits", file_edits_enabled, is_overlay);
+    apply_guard_preset_toggle(
+        value,
+        "auto_classifier",
+        auto_classifier_enabled,
+        is_overlay,
+    );
+}
+
+fn apply_guard_preset_toggle(
+    value: &serde_json::Value,
+    section: &str,
+    target: &mut bool,
+    is_overlay: bool,
+) {
     if let Some(enabled) = value
-        .get("file_edits")
-        .and_then(|section| section.get("enabled"))
+        .get(section)
+        .and_then(|table| table.get("enabled"))
         .and_then(serde_json::Value::as_bool)
     {
-        *file_edits_enabled = Some(enabled);
-    }
-    if let Some(enabled) = value
-        .get("auto_classifier")
-        .and_then(|section| section.get("enabled"))
-        .and_then(serde_json::Value::as_bool)
-    {
-        *auto_classifier_enabled = Some(enabled);
+        *target = if is_overlay {
+            *target || enabled
+        } else {
+            enabled
+        };
     }
 }
 
@@ -3085,6 +3108,93 @@ mod tests {
                 "overlay-stop (Stop)",
                 "auto-classifier (PermissionRequest)",
             ]
+        );
+    }
+
+    #[test]
+    fn collect_guard_rule_summaries_overlays_are_monotonic_for_presets() {
+        let dir = TempDir::new().expect("tempdir");
+        let global_enabled = dir.path().join("global-enabled.toml");
+        let global_disabled = dir.path().join("global-disabled.toml");
+        let overlay_disable = dir.path().join("overlay-disable.toml");
+        let overlay_enable = dir.path().join("overlay-enable.toml");
+
+        std::fs::write(
+            &global_enabled,
+            indoc! {"
+                [file_edits]
+                enabled = true
+
+                [auto_classifier]
+                enabled = true
+            "},
+        )
+        .expect("write global-enabled.toml");
+        std::fs::write(
+            &global_disabled,
+            indoc! {"
+                [auto_classifier]
+                enabled = false
+            "},
+        )
+        .expect("write global-disabled.toml");
+        std::fs::write(
+            &overlay_disable,
+            indoc! {"
+                [file_edits]
+                enabled = false
+
+                [auto_classifier]
+                enabled = false
+            "},
+        )
+        .expect("write overlay-disable.toml");
+        std::fs::write(
+            &overlay_enable,
+            indoc! {"
+                [auto_classifier]
+                enabled = true
+            "},
+        )
+        .expect("write overlay-enable.toml");
+
+        let make_plugin =
+            |config: &std::path::Path, overlay: &std::path::Path| ox_core::plugin::PluginConfig {
+                name: "guard".to_owned(),
+                command: vec![
+                    "ox-plugin-guard".to_owned(),
+                    "--config".to_owned(),
+                    config.to_string_lossy().into_owned(),
+                    "--overlay".to_owned(),
+                    overlay.to_string_lossy().into_owned(),
+                ],
+                enabled: Some(true),
+                timeout_ms: Some(0),
+                env: std::collections::BTreeMap::new(),
+                config: serde_json::Value::Null,
+            };
+
+        let non_weakening = super::collect_guard_rule_summaries_from_plugins(
+            &[make_plugin(&global_enabled, &overlay_disable)],
+            dir.path(),
+        );
+        assert_eq!(
+            non_weakening,
+            vec![
+                "file-edits (PermissionRequest)",
+                "auto-classifier (PermissionRequest)",
+            ],
+            "overlay must not turn off globally enabled presets in summary"
+        );
+
+        let opt_in = super::collect_guard_rule_summaries_from_plugins(
+            &[make_plugin(&global_disabled, &overlay_enable)],
+            dir.path(),
+        );
+        assert_eq!(
+            opt_in,
+            vec!["auto-classifier (PermissionRequest)"],
+            "overlay may enable auto_classifier when global left it disabled"
         );
     }
 

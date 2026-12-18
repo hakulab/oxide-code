@@ -140,7 +140,7 @@ Configuration composes across three layers:
 
 1. **Layer 0 (built-in `default.toml`)**: Ships the default `[file_edits]` values shown above using the same TOML schema as `guard.toml`.
 2. **Layer 1 (global `$XDG_CONFIG_HOME/ox/guard.toml` or `[guard]` in `config.toml`)**: Explicit `allow_paths`, `ask_paths`, and `deny_paths` replace Layer 0 defaults (for example, `ask_paths = []` clears the built-in ask list), while `*_append` fields extend them.
-3. **Layer 2 (trusted project `<workdir>/.ox/guard.toml`)**: Composes `allow_paths_append`, `ask_paths_append`, `deny_paths_append`, and `[[rules]]` onto the global baseline and inherits global `enabled` when omitted. Layer 2 is non-weakening on both `ask_paths` and `deny_paths`, so a project config can only extend (never clear or drop) global protections.
+3. **Layer 2 (trusted project `<workdir>/.ox/guard.toml`)**: Composes `allow_paths_append`, `ask_paths_append`, `deny_paths_append`, and `[[rules]]` onto the global baseline and inherits global `enabled` when omitted. Layer 2 is non-weakening on `enabled`, `session_modes`, `ask_paths`, `deny_paths`, and an enabled `[auto_classifier]`, so a project config can only extend (never disable, narrow, clear, or replace) global protections.
 
 ### Auto-Mode Classifier Preset (`[auto_classifier]`)
 
