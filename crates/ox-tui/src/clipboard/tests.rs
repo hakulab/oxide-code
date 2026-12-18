@@ -368,6 +368,57 @@ fn read_unix_clipboard_errors_when_no_clipboard_tool_is_available() {
     );
 }
 
+#[test]
+fn read_unix_clipboard_distinguishes_empty_clipboard_from_missing_tool() {
+    let mut saw_xclip = false;
+    let mut wayland_empty_list = |prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        if prog == "xclip" {
+            saw_xclip = true;
+        }
+        Ok((false, Vec::new()))
+    };
+    let wayland_err = read_unix_clipboard_with(
+        Some("wayland-0"),
+        Some(":0"),
+        None,
+        None,
+        &mut wayland_empty_list,
+    )
+    .expect_err("empty wayland clipboard must error");
+    assert!(
+        wayland_err
+            .to_string()
+            .contains("Wayland clipboard is empty"),
+        "installed wl-paste with empty clipboard must not report missing tool: {wayland_err}"
+    );
+    assert!(
+        !saw_xclip,
+        "installed wl-paste with empty clipboard must not fall through to xclip"
+    );
+
+    let mut x11_empty_targets =
+        |_prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> { Ok((false, Vec::new())) };
+    let x11_err = read_unix_clipboard_with(None, Some(":0"), None, None, &mut x11_empty_targets)
+        .expect_err("empty x11 clipboard must error");
+    assert!(
+        x11_err.to_string().contains("X11 clipboard is empty"),
+        "installed xclip with empty clipboard must not report missing tool: {x11_err}"
+    );
+
+    let mut x11_text_without_targets =
+        |_prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+            match args {
+                ["-selection", "clipboard", "-o"] => Ok((true, b"plain text".to_vec())),
+                _ => Ok((false, Vec::new())),
+            }
+        };
+    assert_eq!(
+        read_unix_clipboard_with(None, Some(":0"), None, None, &mut x11_text_without_targets)
+            .expect("x11 plain text fallback"),
+        ClipboardContent::Text("plain text".into())
+    );
+}
+
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn run_cli_capture_captures_stdout_status_and_spawn_errors() {

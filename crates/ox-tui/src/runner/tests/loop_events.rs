@@ -2028,7 +2028,7 @@ async fn run_loop_renders_plugin_lifecycle_restart_and_unavailable_events() {
             if msg.contains("Plugin `tools` is unavailable (crash loop)")
                 && msg.contains("/plugin reload")
                 && msg.contains("ox.log")
-                && msg.contains("ox doctor")
+                && msg.contains("/doctor")
                 && msg.contains("/feedback")
     ));
 }

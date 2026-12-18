@@ -1,5 +1,9 @@
 //! Terminal user interface for `oxide-code`.
 
+use std::borrow::Cow;
+use std::iter::Peekable;
+use std::str::Chars;
+
 mod app;
 mod clipboard;
 mod diff;
@@ -61,7 +65,7 @@ pub use permissions::{
 };
 pub use render::markdown::{
     CodeBlockSnippet, Hyperlink, MarkdownCache, MarkdownOptions, extract_code_blocks,
-    extract_links, format_osc8, render_markdown, render_markdown_incremental,
+    extract_links, render_markdown, render_markdown_incremental,
 };
 pub use render::plugin_render::{
     AnsiPalette, GlyphsInput, PluginThemeInput, RenderContextInput, ThemeStyle,
@@ -103,7 +107,7 @@ pub(crate) const fn pluralize<'a>(count: usize, singular: &'a str, plural: &'a s
 }
 
 /// Consumes the remainder of an ANSI escape sequence immediately after `'\x1b'`.
-pub(crate) fn skip_ansi_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+pub(crate) fn skip_ansi_escape(chars: &mut Peekable<Chars<'_>>) {
     match chars.peek().copied() {
         // CSI sequence: ESC '[' parameter / intermediate bytes until 0x40..=0x7E
         Some('[') => {
@@ -135,5 +139,56 @@ pub(crate) fn skip_ansi_escape(chars: &mut std::iter::Peekable<std::str::Chars<'
             _ = chars.next();
         }
         None => {}
+    }
+}
+
+pub(crate) fn expand_tabs(line: &str) -> Cow<'_, str> {
+    if line.contains('\t') {
+        Cow::Owned(line.replace('\t', "    "))
+    } else {
+        Cow::Borrowed(line)
+    }
+}
+
+/// Strips ANSI escape sequences and C0/C1 control characters (preserving `'\t'`).
+pub(crate) fn strip_ansi_and_controls(line: &str) -> Cow<'_, str> {
+    strip_ansi_and_controls_where(line, |ch| ch == '\t')
+}
+
+/// Strips ANSI escape sequences and C0/C1 control characters (preserving `'\n'`, `'\r'`, and `'\t'`).
+pub(crate) fn strip_ansi_and_controls_multiline(text: &str) -> Cow<'_, str> {
+    strip_ansi_and_controls_where(text, |ch| matches!(ch, '\n' | '\r' | '\t'))
+}
+
+fn strip_ansi_and_controls_where(text: &str, keep_control: impl Fn(char) -> bool) -> Cow<'_, str> {
+    if text.chars().all(|c| !c.is_control() || keep_control(c)) {
+        return Cow::Borrowed(text);
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            skip_ansi_escape(&mut chars);
+            continue;
+        }
+        if !ch.is_control() || keep_control(ch) {
+            out.push(ch);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Strips ANSI escape sequences and control characters, expanding tabs to four spaces.
+pub(crate) fn sanitize_body_line(line: &str) -> Cow<'_, str> {
+    match strip_ansi_and_controls(line) {
+        Cow::Borrowed(clean) => expand_tabs(clean),
+        Cow::Owned(clean) => {
+            if clean.contains('\t') {
+                Cow::Owned(clean.replace('\t', "    "))
+            } else {
+                Cow::Owned(clean)
+            }
+        }
     }
 }

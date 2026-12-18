@@ -1,4 +1,4 @@
-//! Hyperlink extraction, autolink detection, and OSC 8 formatting.
+//! Hyperlink extraction and autolink detection.
 
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use ratatui::style::Style;
@@ -11,12 +11,6 @@ use crate::style::theme::Theme;
 pub struct Hyperlink {
     pub label: String,
     pub url: String,
-}
-
-/// For non-Ratatui stdout only: Ratatui [`Span`] buffers measure raw OSC 8 escape bytes as visible
-/// columns.
-pub fn format_osc8(url: &str, label: &str) -> String {
-    format!("\x1b]8;;{url}\x1b\\{label}\x1b]8;;\x1b\\")
 }
 
 /// Extracts Markdown links, bare URLs, and `owner/repo#123` references, skipping code blocks and
@@ -255,15 +249,7 @@ const fn is_repo_ident_byte(b: u8) -> bool {
 mod tests {
     use indoc::indoc;
 
-    use super::{Hyperlink, extract_links, format_osc8};
-
-    #[test]
-    fn format_osc8_wraps_label_with_escape_sequence() {
-        assert_eq!(
-            format_osc8("https://example.com", "Example"),
-            "\x1b]8;;https://example.com\x1b\\Example\x1b]8;;\x1b\\"
-        );
-    }
+    use super::{Hyperlink, extract_links};
 
     #[test]
     fn extract_links_handles_http_file_punctuation_and_rejects_malformed_inputs() {

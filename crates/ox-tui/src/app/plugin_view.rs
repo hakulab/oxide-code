@@ -146,7 +146,7 @@ impl App {
 
     /// Updates in place (clamping `active_tab` and resetting scroll) when
     /// `(plugin_name, command_name)` already matches, and ignores views with no tabs or while a
-    /// blocking permission prompt is active.
+    /// blocking permission prompt is active or queued.
     pub fn open_plugin_view(
         &mut self,
         plugin_name: String,
@@ -155,7 +155,10 @@ impl App {
         args: String,
         viewport: (u16, u16),
     ) {
-        if view.tabs.is_empty() || self.active_permission.is_some() {
+        if view.tabs.is_empty()
+            || self.active_permission.is_some()
+            || !self.queued_permissions.is_empty()
+        {
             return;
         }
         let generation = self.next_plugin_view_generation();

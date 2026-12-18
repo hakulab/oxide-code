@@ -827,3 +827,122 @@ async fn plugin_prompt_command_cancels_active_idle_compaction() {
     );
     assert!(!state.active_idle_compact.is_active());
 }
+
+#[tokio::test(start_paused = true)]
+async fn prompt_submission_cancels_in_flight_recap_and_dismisses_loading_notice() {
+    let mut app = test_app().with_messages(sample_history());
+    let started = Arc::new(Notify::new());
+    let started_ref = Arc::clone(&started);
+    let was_cancelled = Arc::new(AtomicBool::new(false));
+    let cancelled_ref = Arc::clone(&was_cancelled);
+    let turn_started = Arc::new(Notify::new());
+    let turn_started_ref = Arc::clone(&turn_started);
+
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let mut events = channel_event_stream(ev_rx);
+    let mut signals = stream::pending();
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("test terminal");
+
+    let host = TestHost {
+        start_complete: Box::new(move |_params, cancel| {
+            let started = Arc::clone(&started_ref);
+            let cancelled = Arc::clone(&cancelled_ref);
+            Some(Box::pin(async move {
+                started.notify_one();
+                cancel.cancelled().await;
+                cancelled.store(true, Ordering::SeqCst);
+                None
+            }))
+        }),
+        start_turn: Box::new(move |_messages, _steering, _cancel| {
+            turn_started_ref.notify_one();
+            Box::pin(stream::empty())
+        }),
+        ..TestHost::default()
+    };
+
+    let drive = async {
+        tokio::task::yield_now().await;
+        let mut recap_events = Vec::new();
+        push_command_events(&mut recap_events, "/recap");
+        for ev in recap_events {
+            _ = ev_tx.send(ev);
+        }
+        started.notified().await;
+
+        let mut submit_events = Vec::new();
+        push_command_events(&mut submit_events, "continue work");
+        for ev in submit_events {
+            _ = ev_tx.send(ev);
+        }
+        turn_started.notified().await;
+        tokio::task::yield_now().await;
+        drop(ev_tx);
+    };
+
+    let (loop_res, ()) = tokio::join!(
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+        drive
+    );
+    loop_res.expect("loop exits cleanly");
+
+    assert!(
+        was_cancelled.load(Ordering::SeqCst),
+        "submitting a prompt must cancel any in-flight recap"
+    );
+    assert!(
+        app.notices().primary().is_none(),
+        "cancelling recap on prompt submission must dismiss its loading notice"
+    );
+    assert!(
+        !app.entries()
+            .iter()
+            .any(|e| matches!(e, TranscriptEntry::Recap { .. })),
+        "cancelled recap must not emit a recap card"
+    );
+}
+
+#[test]
+fn non_manual_recap_is_ignored_while_agent_is_busy() {
+    let mut app = test_app().with_messages(sample_history());
+    _ = app.submit_user_message("in-flight turn".into(), Vec::new());
+    assert!(app.is_busy());
+
+    let mut active_recap = ActiveBackgroundOp::default();
+    let spawn_called = Arc::new(AtomicBool::new(false));
+    let spawn_called_ref = Arc::clone(&spawn_called);
+    let mut host = TestHost::<TestBackend> {
+        start_complete: Box::new(move |_params, _cancel| {
+            spawn_called_ref.store(true, Ordering::SeqCst);
+            None
+        }),
+        ..TestHost::default()
+    };
+    let (tx, _rx) = mpsc::unbounded_channel();
+
+    super::super::actions::spawn_recap(&mut app, &mut active_recap, &mut host, &tx, false);
+    assert!(
+        !spawn_called.load(Ordering::SeqCst),
+        "auto recap must not spawn while the agent is busy"
+    );
+    assert!(!active_recap.is_active());
+
+    let (generation, _cancel) = active_recap.start();
+    apply_recap_outcome(
+        RecapOutcome {
+            generation,
+            manual: false,
+            result: Ok(HostCompleteResult {
+                content: "- Stale auto recap".into(),
+            }),
+        },
+        &mut app,
+        &mut active_recap,
+    );
+    assert!(
+        !app.entries()
+            .iter()
+            .any(|e| matches!(e, TranscriptEntry::Recap { .. })),
+        "auto recap outcome must be discarded while the agent is busy"
+    );
+}

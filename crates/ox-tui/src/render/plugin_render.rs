@@ -1,5 +1,7 @@
 //! Shared plugin rendering context, theme serialization, ANSI palette, and ANSI line parsing.
 
+use std::borrow::Cow;
+
 pub use ox_protocol::tui::{
     AnsiPalette, GlyphsInput, PluginThemeInput, RenderContextInput, ThemeStyle,
 };
@@ -82,12 +84,25 @@ pub const fn plugin_view_body_size(terminal_size: (u16, u16)) -> (u16, u16) {
     (body_w, body_h)
 }
 
-/// Falls back to raw text if ANSI parsing fails.
+/// Parses a single ANSI-styled line, stripping any remaining escape or control sequences and
+/// falling back to sanitized plain text if ANSI parsing fails.
 pub fn parse_single_ansi_line(line: &str) -> Line<'static> {
     ansi_to_tui::IntoText::into_text(&line)
         .ok()
         .and_then(|text| text.lines.into_iter().next())
-        .unwrap_or_else(|| Line::raw(line.to_owned()))
+        .map_or_else(
+            || Line::raw(crate::strip_ansi_and_controls(line).into_owned()),
+            sanitize_ansi_line,
+        )
+}
+
+fn sanitize_ansi_line(mut line: Line<'static>) -> Line<'static> {
+    for span in &mut line.spans {
+        if let Cow::Owned(clean) = crate::strip_ansi_and_controls(&span.content) {
+            span.content = Cow::Owned(clean);
+        }
+    }
+    line
 }
 
 fn format_color(color: Color) -> Option<String> {
@@ -166,5 +181,34 @@ mod tests {
         assert_eq!(ctx.ansi.dim, "\x1b[2m");
         assert_eq!(ctx.ansi.title, ctx.theme.title.to_ansi_sgr());
         assert_eq!(ctx.ansi.ok, ctx.theme.ok.to_ansi_sgr());
+    }
+
+    #[test]
+    fn parse_single_ansi_line_preserves_sgr_and_sanitizes_control_sequences() {
+        let styled = parse_single_ansi_line(concat!("\x1b[31m", "red", "\x1b[0m plain"));
+        assert!(
+            styled
+                .spans
+                .iter()
+                .any(|s| s.content == "red" && s.style.fg == Some(Color::Red))
+        );
+        assert!(styled.spans.iter().any(|s| s.content == " plain"));
+
+        let injected = parse_single_ansi_line(concat!(
+            "\x1b[32m",
+            "ok",
+            "\x1b[0m\x1b]52;c;ZGF0YQ==\x07\x07\u{009b}2J",
+            "tail",
+        ));
+        let text: String = injected.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(!text.chars().any(|c| c.is_control() && c != '\t'));
+        assert!(text.contains("ok"));
+
+        let fallback =
+            parse_single_ansi_line("pre\x1b[99999999999999999999999999m\x1b]0;pwn\x07end");
+        let fallback_text: String = fallback.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(!fallback_text.chars().any(|c| c.is_control() && c != '\t'));
+        assert!(fallback_text.contains("pre"));
+        assert!(fallback_text.contains("end"));
     }
 }

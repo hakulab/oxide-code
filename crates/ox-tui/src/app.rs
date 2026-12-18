@@ -1241,7 +1241,7 @@ impl App {
                 );
                 if self.unavailable_plugins.insert(plugin.clone()) {
                     self.transcript.push_system_message(format!(
-                        "Plugin `{plugin}` is unavailable ({summary}). Run `/plugin reload` to restart it, check `ox.log`, run `ox doctor`, or use `/feedback` to report a bug."
+                        "Plugin `{plugin}` is unavailable ({summary}). Run `/plugin reload` to restart it, check `ox.log`, run `/doctor`, or use `/feedback` to report a bug."
                     ));
                 }
                 self.sync_unavailable_plugins_notice();
@@ -1738,7 +1738,11 @@ impl App {
 
     pub(super) fn take_fullscreen(&mut self) -> Option<FullscreenMode> {
         self.fullscreen_notice = None;
-        self.fullscreen.take()
+        let previous = self.fullscreen.take();
+        if previous.is_some() && self.overlay.is_none() && self.active_permission.is_none() {
+            self.promote_next_permission();
+        }
+        previous
     }
 
     #[must_use]
@@ -2263,7 +2267,6 @@ impl App {
     }
 
     fn activate_permission_request(&mut self, request: PendingPermissionRequest) {
-        self.close_fullscreen();
         let id = self.next_permission_id;
         self.next_permission_id = self.next_permission_id.wrapping_add(1);
         let overlay = if request.tool_name == EXIT_PLAN_MODE_TOOL_NAME {
@@ -2285,6 +2288,7 @@ impl App {
             )
         };
         self.active_permission = Some((id, request));
+        self.close_fullscreen();
         self.open_overlay_with_kind(overlay, OverlayKind::PermissionConfirm);
     }
 

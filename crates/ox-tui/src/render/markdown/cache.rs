@@ -84,6 +84,8 @@ pub(crate) fn render_markdown_incremental_with_anchors(
     text: &str,
     opts: &MarkdownOptions<'_>,
 ) -> RenderedMarkdown {
+    let clean = crate::strip_ansi_and_controls_multiline(text);
+    let text = clean.as_ref();
     let prefix_changed = match (&cache.first_prefix, opts.first_prefix) {
         (Some((cached_text, cached_style)), Some((prefix, style))) => {
             cached_text != prefix || *cached_style != style
@@ -187,14 +189,17 @@ fn assemble_rendered(cache: &MarkdownCache) -> RenderedMarkdown {
     }
 }
 
-/// Byte length of the longest closed-block prefix, stopping before lines a follower could turn
-/// into a Setext heading or GFM table.
+/// Byte length of the longest closed-block prefix, stopping before blocks that a following line
+/// could still extend (fenced code blocks, multi-line Setext headings, GFM tables, loose lists,
+/// and indented code blocks).
 pub(super) fn complete_blocks_len(text: &str) -> usize {
     let mut fence: Option<(u8, usize)> = None;
+    let mut in_list = false;
+    let mut in_indented_code = false;
+    let mut pending_blank_close: Option<usize> = None;
     let mut last_closed = 0;
     let mut offset = 0;
     let mut prev_ended_newline = false;
-    let mut prev_plain_end: Option<usize> = None;
 
     for segment in text.split_inclusive('\n') {
         offset += segment.len();
@@ -204,62 +209,113 @@ pub(super) fn complete_blocks_len(text: &str) -> usize {
         let trimmed = line.trim_start();
 
         if let Some((fence_char, fence_len)) = fence {
-            let run = trimmed.bytes().take_while(|&b| b == fence_char).count();
-            if run >= fence_len && trimmed[run..].trim().is_empty() {
+            if is_fence_close(line, fence_char, fence_len) {
                 fence = None;
             }
             prev_ended_newline = has_newline;
-            prev_plain_end = None;
             continue;
         }
 
-        if let Some(opening) = detect_fence_open(trimmed) {
+        if trimmed.is_empty() {
+            if prev_ended_newline && has_newline {
+                if in_list || in_indented_code {
+                    pending_blank_close = Some(offset);
+                } else {
+                    last_closed = offset;
+                }
+            }
+            prev_ended_newline = has_newline;
+            continue;
+        }
+
+        if let Some(close_at) = pending_blank_close {
+            if has_newline {
+                let continues_list = in_list && (starts_indented(line) || is_list_item_start(line));
+                let continues_indented = in_indented_code && is_indented_code_line(line);
+                if !continues_list && !continues_indented {
+                    last_closed = close_at;
+                    in_list = false;
+                    in_indented_code = false;
+                }
+                pending_blank_close = None;
+            }
+        } else if in_indented_code && !is_indented_code_line(line) {
+            in_indented_code = false;
+        }
+
+        if let Some(opening) = detect_fence_open(line) {
             fence = Some(opening);
             prev_ended_newline = has_newline;
-            prev_plain_end = None;
             continue;
         }
 
-        if let Some(plain_end) = prev_plain_end
-            && !trimmed.is_empty()
-            && !trimmed.starts_with(['-', '=', '>', '*', '+', '#'])
-            && !trimmed.contains('|')
-            && !trimmed.bytes().next().is_some_and(|b| b.is_ascii_digit())
-        {
-            last_closed = last_closed.max(plain_end);
+        if !in_list && !in_indented_code {
+            if is_list_item_start(line) {
+                in_list = true;
+            } else if is_indented_code_line(line) {
+                in_indented_code = true;
+            }
         }
 
-        if prev_ended_newline && has_newline && trimmed.is_empty() {
-            last_closed = offset;
-            prev_plain_end = None;
-        } else if has_newline && is_plain_paragraph_line(line) {
-            prev_plain_end = Some(offset);
-        } else {
-            prev_plain_end = None;
-        }
         prev_ended_newline = has_newline;
     }
 
     last_closed
 }
 
-fn detect_fence_open(trimmed: &str) -> Option<(u8, usize)> {
-    let first = *trimmed.as_bytes().first()?;
+fn is_fence_close(line: &str, fence_char: u8, fence_len: usize) -> bool {
+    let Some(rest) = strip_up_to_3_spaces(line) else {
+        return false;
+    };
+    let run = rest.bytes().take_while(|&b| b == fence_char).count();
+    run >= fence_len && rest[run..].trim().is_empty()
+}
+
+fn starts_indented(line: &str) -> bool {
+    line.starts_with([' ', '\t'])
+}
+
+fn is_list_item_start(line: &str) -> bool {
+    let Some(rest) = strip_up_to_3_spaces(line) else {
+        return false;
+    };
+    let bytes = rest.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if matches!(first, b'-' | b'*' | b'+') {
+        return matches!(bytes.get(1), None | Some(b' ' | b'\t'));
+    }
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    (1..=9).contains(&digits)
+        && matches!(bytes.get(digits), Some(b'.' | b')'))
+        && matches!(bytes.get(digits + 1), None | Some(b' ' | b'\t'))
+}
+
+fn is_indented_code_line(line: &str) -> bool {
+    strip_up_to_3_spaces(line).is_none()
+}
+
+fn detect_fence_open(line: &str) -> Option<(u8, usize)> {
+    let rest = strip_up_to_3_spaces(line)?;
+    let first = *rest.as_bytes().first()?;
     if !matches!(first, b'`' | b'~') {
         return None;
     }
-    let count = trimmed.bytes().take_while(|&b| b == first).count();
-    if count >= 3 {
-        Some((first, count))
-    } else {
-        None
+    let count = rest.bytes().take_while(|&b| b == first).count();
+    if count < 3 {
+        return None;
     }
+    if first == b'`' && rest[count..].contains('`') {
+        return None;
+    }
+    Some((first, count))
 }
 
-fn is_plain_paragraph_line(line: &str) -> bool {
-    let trimmed = line.trim();
-    !trimmed.is_empty()
-        && !line.starts_with([' ', '\t', '>', '-', '*', '+', '#'])
-        && !line.contains(['|', '*', '_', '`', '[', '~'])
-        && !line.bytes().next().is_some_and(|b| b.is_ascii_digit())
+fn strip_up_to_3_spaces(line: &str) -> Option<&str> {
+    let spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if spaces > 3 || line.as_bytes().get(spaces) == Some(&b'\t') {
+        return None;
+    }
+    Some(&line[spaces..])
 }

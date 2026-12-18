@@ -216,45 +216,7 @@ const fn rail_style(is_error: bool, theme: &Theme) -> Style {
     }
 }
 
-fn expand_tabs(line: &str) -> Cow<'_, str> {
-    if line.contains('\t') {
-        Cow::Owned(line.replace('\t', "    "))
-    } else {
-        Cow::Borrowed(line)
-    }
-}
-
-fn strip_ansi_and_controls(line: &str) -> Cow<'_, str> {
-    if line.chars().all(|c| !c.is_control() || c == '\t') {
-        return Cow::Borrowed(line);
-    }
-
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            crate::skip_ansi_escape(&mut chars);
-            continue;
-        }
-        if ch == '\t' || !ch.is_control() {
-            out.push(ch);
-        }
-    }
-    Cow::Owned(out)
-}
-
-pub(super) fn sanitize_body_line(line: &str) -> Cow<'_, str> {
-    match strip_ansi_and_controls(line) {
-        Cow::Borrowed(clean) => expand_tabs(clean),
-        Cow::Owned(clean) => {
-            if clean.contains('\t') {
-                Cow::Owned(clean.replace('\t', "    "))
-            } else {
-                Cow::Owned(clean)
-            }
-        }
-    }
-}
+pub(super) use crate::{expand_tabs, sanitize_body_line, strip_ansi_and_controls};
 
 fn format_duration(duration: Duration) -> Option<String> {
     let secs = duration.as_secs();

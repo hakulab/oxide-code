@@ -346,16 +346,23 @@ impl CommandRegistry {
         ];
 
         for cmd in self.commands.values() {
+            let invocation = match cmd.spec.usage.as_deref().map(str::trim) {
+                Some(usage) if !usage.is_empty() => {
+                    let escaped_usage = usage.replace('|', r"\|");
+                    format!("`/{} {escaped_usage}`", cmd.spec.name)
+                }
+                _ => format!("`/{}`", cmd.spec.name),
+            };
             let aliases = self.aliases_for(&cmd.spec.name);
             let label = if aliases.is_empty() {
-                format!("`/{}`", cmd.spec.name)
+                invocation
             } else {
                 let formatted = aliases
                     .into_iter()
                     .map(|alias| format!("`/{alias}`"))
                     .collect::<Vec<_>>()
                     .join(", ");
-                format!("`/{}` ({formatted})", cmd.spec.name)
+                format!("{invocation} ({formatted})")
             };
             lines.push(format!("| {label} | {} |", cmd.spec.description));
         }

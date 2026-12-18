@@ -1756,7 +1756,9 @@ where
                 action,
                 Some(
                     AppAction::Quit
+                        | AppAction::Submit { .. }
                         | AppAction::RequestRecap { .. }
+                        | AppAction::ArchiveSession
                         | AppAction::SwitchSession(_)
                         | AppAction::Fork(_)
                         | AppAction::ForkSession { .. }

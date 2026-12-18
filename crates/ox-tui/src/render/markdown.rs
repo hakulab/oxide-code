@@ -14,7 +14,7 @@ use unicode_width::UnicodeWidthStr as _;
 pub(crate) use self::cache::render_markdown_incremental_with_anchors;
 pub use self::cache::{MarkdownCache, render_markdown_incremental};
 use self::links::push_autolinked_spans;
-pub use self::links::{Hyperlink, extract_links, format_osc8};
+pub use self::links::{Hyperlink, extract_links};
 use self::table::{ParsedTable, render_table};
 use crate::render::highlight::HighlightState;
 use crate::style::theme::Theme;
@@ -161,7 +161,8 @@ pub(crate) fn render_markdown_with_anchors(
     text: &str,
     opts: &MarkdownOptions<'_>,
 ) -> RenderedMarkdown {
-    let mut renderer = MarkdownRenderer::new(text, *opts);
+    let clean = crate::strip_ansi_and_controls_multiline(text);
+    let mut renderer = MarkdownRenderer::new(&clean, *opts);
     renderer.render();
     renderer.finish()
 }
@@ -532,7 +533,8 @@ impl<'a> MarkdownRenderer<'a> {
         let (fenced, lang) = match kind {
             CodeBlockKind::Fenced(info) => (
                 true,
-                info.split_whitespace().next().unwrap_or("").to_owned(),
+                crate::sanitize_body_line(info.split_whitespace().next().unwrap_or(""))
+                    .into_owned(),
             ),
             CodeBlockKind::Indented => (false, String::new()),
         };
@@ -655,6 +657,7 @@ impl<'a> MarkdownRenderer<'a> {
             return;
         }
 
+        let clean = crate::sanitize_body_line(text);
         let style = self.current_style();
         if self.table.is_none() {
             self.ensure_line_prefix();
@@ -665,14 +668,15 @@ impl<'a> MarkdownRenderer<'a> {
             .as_mut()
             .map_or(&mut self.current_spans, |table| &mut table.current_cell);
         if self.in_link {
-            target.push(Span::styled(text.to_owned(), style));
+            target.push(Span::styled(clean.into_owned(), style));
         } else {
-            push_autolinked_spans(text, style, self.theme, target);
+            push_autolinked_spans(&clean, style, self.theme, target);
         }
     }
 
     fn handle_inline_code(&mut self, code: &str) {
-        let span = Span::styled(code.to_owned(), self.theme.markdown.inline_code);
+        let clean = crate::sanitize_body_line(code);
+        let span = Span::styled(clean.into_owned(), self.theme.markdown.inline_code);
         if let Some(table) = self.table.as_mut() {
             table.current_cell.push(span);
             return;

@@ -253,6 +253,7 @@ fn handle_submit_action<B, H>(
     H: RunnerHost<B>,
 {
     ctx.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, ctx.active_recap);
     if ctx.app.is_loading_plugins() {
         ctx.app.queue_pending_submit(text, attachments);
     } else {
@@ -720,6 +721,7 @@ where
         Ok(messages) => {
             app.clear_pending_compact();
             app.clear_permission_cache();
+            app.reset_usage_context();
             app.set_session_id(session_id.to_owned());
             app.replace_transcript_from_messages(messages);
             sync_peer_session_metadata(app, session_id, None);
@@ -784,6 +786,7 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
                     app.clear_permission_cache();
                     app.set_session_id(&new_id);
                     if replace_messages {
+                        app.reset_usage_context();
                         app.replace_transcript_from_messages(messages);
                     }
                     sync_peer_session_metadata(app, &new_id, new_title);
@@ -963,6 +966,9 @@ pub(super) fn spawn_recap<B: Backend, H: RunnerHost<B>>(
     tx: &mpsc::UnboundedSender<BackgroundEvent>,
     manual: bool,
 ) {
+    if !manual && app.is_busy() {
+        return;
+    }
     if app.messages().is_empty() {
         if manual {
             app.push_system_message("Nothing to recap yet.");
@@ -1006,6 +1012,9 @@ pub(super) fn apply_recap_outcome(
         return;
     }
     _ = app.notices_mut().remove(RECAP_NOTICE_KEY);
+    if !outcome.manual && app.is_busy() {
+        return;
+    }
     match outcome.result {
         Ok(res) => {
             let trimmed = res.content.trim();

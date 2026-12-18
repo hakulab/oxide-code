@@ -47,7 +47,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         registry,
         "clear-screen",
         "Redraw screen and hide earlier turns (keeps history)",
-        None,
+        Some("[turns]"),
         CommandExecution::Immediate,
         |args, _| handle_clear_screen_command(args),
     );
@@ -112,7 +112,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         registry,
         "fork",
         "Fork the active session (optionally up to a user turn index)",
-        None,
+        Some("[turn]"),
         CommandExecution::Queued,
         |args, _| handle_fork_command(args),
     );
@@ -140,7 +140,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         registry,
         "rewind",
         "Rewind conversation to an earlier user turn",
-        None,
+        Some("[--no-prefill]"),
         CommandExecution::Queued,
         |args, _| handle_rewind_command(args),
     );
