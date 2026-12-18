@@ -90,7 +90,7 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
   1. Collects skill names from `load_skill` tool calls, `<skill name="...">` tags, and any prior `<active-skills>` block, then reloads their bodies from disk (skipping `always` skills and pinned skills already injected into the system prompt).
   2. Allocates the preserved-skills character budget across reloaded bodies using fair water-filling allocation.
   3. Keeps small skills intact, truncates oversized skills with `\n[truncated]`, and records skills below the minimum preserved-skill floor as `load_skill("<name>")` pointers.
-  4. Resets `loaded_skills` after compaction so `on-files` and `on-tools` skills re-fire when matching activity recurs.
+  4. Resets the loaded-skills tracking set after compaction so `on-files` and `on-tools` skills re-fire when matching activity recurs.
 
 - **Recent subagent outputs (`<subagent-outputs>`)**: Rebuilt by the host and wrapped directly inside `<compaction-summary>`:
 

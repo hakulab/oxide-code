@@ -29,7 +29,7 @@ Setting `command` under `[statusline]` replaces `ox-plugin-statusline` and runs 
 command = ["my-statusline", "--compact"]
 ```
 
-## `StatusLineInput` Schema
+## JSON Input Payload Schema
 
 The TUI sends the same enriched JSON payload to `ox-plugin-statusline` `render` RPC calls and to `statusline.command` stdin:
 
