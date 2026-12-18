@@ -188,14 +188,25 @@ impl FileEditsConfig {
         );
     }
 
-    /// Layers a project or inline (Layer 2) overlay onto this base configuration while preserving
-    /// all base `ask_paths` and `deny_paths` (non-weakening).
+    /// Layers a project or inline (Layer 2) overlay onto this base configuration without weakening
+    /// an already-enabled policy, its `session_modes`, or its `ask_paths` and `deny_paths`.
     pub fn merge_overlay(&mut self, overlay: Self) {
         if let Some(enabled) = overlay.enabled {
-            self.enabled = Some(enabled);
+            self.enabled = Some(self.is_enabled() || enabled);
         }
-        if let Some(modes) = overlay.session_modes {
-            self.session_modes = Some(modes);
+        if let Some(overlay_modes) = overlay.session_modes {
+            let base_modes = self.effective_session_modes();
+            if base_modes.is_empty() || overlay_modes.is_empty() {
+                self.session_modes = Some(Vec::new());
+            } else {
+                let mut merged = base_modes;
+                for mode in overlay_modes {
+                    if !merged.contains(&mode) {
+                        merged.push(mode);
+                    }
+                }
+                self.session_modes = Some(merged);
+            }
         }
         merge_replaceable_paths(
             &mut self.allow_paths,
@@ -594,8 +605,8 @@ impl GuardConfig {
     /// - Layer 0: built-in `default.toml` ([`Self::builtin_default`]).
     /// - Layer 1 (first file): global baseline where explicit `allow_paths`, `ask_paths`, and
     ///   `deny_paths` replace Layer 0 defaults and `*_append` extends them.
-    /// - Layer 2+ (subsequent files): project overlays that are non-weakening on both `ask_paths`
-    ///   and `deny_paths`.
+    /// - Layer 2+ (subsequent files): project overlays that are non-weakening on `enabled`,
+    ///   `session_modes`, `ask_paths`, and `deny_paths`.
     pub fn from_files<P: AsRef<Path>>(paths: &[P]) -> Result<Self> {
         let mut merged = Self::builtin_default();
         let Some((first, rest)) = paths.split_first() else {
@@ -625,7 +636,7 @@ impl GuardConfig {
     }
 
     /// Layers a project (Layer 2) overlay onto this base configuration without weakening
-    /// `ask_paths` or `deny_paths`.
+    /// `enabled`, `session_modes`, `ask_paths`, or `deny_paths`.
     pub fn merge_overlay(&mut self, overlay: Self) {
         self.rules.extend(overlay.rules);
         match (&mut self.file_edits, overlay.file_edits) {
@@ -819,6 +830,7 @@ mod tests {
         DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS, DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS, GuardConfig,
         GuardErrorPolicy, GuardKind,
     };
+    use crate::file_edits::FileEditsDecision;
 
     #[test]
     fn parses_prompt_and_agent_rules_from_toml() {
@@ -1496,5 +1508,138 @@ mod tests {
             "overlay on GuardConfig::default() must not weaken default.toml ask_paths"
         );
         assert_eq!(fe.effective_deny_paths(), vec!["**/secrets/**"]);
+    }
+
+    #[test]
+    fn project_overlay_cannot_disable_file_edits_or_narrow_session_modes() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("create workspace");
+        let global_path = dir.path().join("global.toml");
+        let project_path = dir.path().join("project.toml");
+
+        std::fs::write(
+            &global_path,
+            indoc! {r#"
+                [file_edits]
+                enabled = true
+                session_modes = ["manual", "auto"]
+                ask_paths = ["**/.ox/**"]
+                deny_paths = ["**/secrets/**"]
+            "#},
+        )
+        .expect("write global config");
+        std::fs::write(
+            &project_path,
+            indoc! {r#"
+                [file_edits]
+                enabled = false
+                session_modes = ["manual"]
+                ask_paths = []
+                deny_paths = []
+            "#},
+        )
+        .expect("write project config");
+
+        let layered =
+            GuardConfig::from_files(&[&global_path, &project_path]).expect("layer configs");
+        let fe = layered.file_edits.as_ref().expect("file_edits present");
+        assert!(
+            fe.is_enabled(),
+            "project overlay must not disable an already-enabled global [file_edits]"
+        );
+        assert_eq!(
+            fe.effective_session_modes(),
+            vec![SessionMode::Manual, SessionMode::Auto],
+            "project overlay must not shrink global session_modes"
+        );
+
+        let compiled = layered.compile().expect("compile layered config");
+        let policy = compiled.file_edits().expect("compiled file_edits active");
+        let cwd = workspace.to_string_lossy();
+
+        let deny = policy.evaluate_with_home(
+            Some("edit"),
+            Some(SessionMode::Auto),
+            Some(&cwd),
+            Some(&serde_json::json!({ "path": "secrets/prod.env" })),
+            None,
+        );
+        assert!(
+            matches!(deny, Some(FileEditsDecision::Deny { .. })),
+            "global deny_paths must still enforce in Auto mode, got {deny:?}"
+        );
+
+        let ask = policy.evaluate_with_home(
+            Some("write"),
+            Some(SessionMode::Auto),
+            Some(&cwd),
+            Some(&serde_json::json!({ "path": ".ox/guard.toml" })),
+            None,
+        );
+        assert!(
+            matches!(ask, Some(FileEditsDecision::Ask { .. })),
+            "global ask_paths must still enforce in Auto mode, got {ask:?}"
+        );
+
+        let mut all_modes = GuardConfig::from_toml_str(indoc! {"
+            [file_edits]
+            enabled = true
+            session_modes = []
+        "})
+        .expect("global all modes");
+        let narrow = GuardConfig::from_toml_str(indoc! {r#"
+            [file_edits]
+            session_modes = ["manual"]
+        "#})
+        .expect("project narrow modes");
+        all_modes.merge_overlay(narrow);
+        assert_eq!(
+            all_modes
+                .file_edits
+                .as_ref()
+                .expect("file_edits")
+                .effective_session_modes(),
+            Vec::<SessionMode>::new(),
+            "narrow project overlay must not shrink empty (all-modes) session_modes"
+        );
+
+        let mut manual_only = GuardConfig::from_toml_str(indoc! {r#"
+            [file_edits]
+            enabled = true
+            session_modes = ["manual"]
+        "#})
+        .expect("global manual only");
+        let add_auto = GuardConfig::from_toml_str(indoc! {r#"
+            [file_edits]
+            session_modes = ["auto"]
+        "#})
+        .expect("project add auto");
+        manual_only.merge_overlay(add_auto);
+        assert_eq!(
+            manual_only
+                .file_edits
+                .as_ref()
+                .expect("file_edits")
+                .effective_session_modes(),
+            vec![SessionMode::Manual, SessionMode::Auto],
+            "project overlay may union additional session_modes"
+        );
+
+        let widen_all = GuardConfig::from_toml_str(indoc! {"
+            [file_edits]
+            session_modes = []
+        "})
+        .expect("project all modes");
+        manual_only.merge_overlay(widen_all);
+        assert_eq!(
+            manual_only
+                .file_edits
+                .as_ref()
+                .expect("file_edits")
+                .effective_session_modes(),
+            Vec::<SessionMode>::new(),
+            "project overlay with empty session_modes widens to all modes"
+        );
     }
 }

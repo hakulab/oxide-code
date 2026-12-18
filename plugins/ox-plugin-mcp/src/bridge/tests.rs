@@ -473,6 +473,91 @@ async fn initialize_connects_in_parallel_and_bounds_stalled_server_by_startup_ti
 }
 
 #[tokio::test]
+async fn shutdown_closes_unresponsive_servers_concurrently_within_bounded_timeout() {
+    let server = MockServer::start().await;
+    let delete_arrivals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut servers = BTreeMap::new();
+
+    for idx in 1..=4 {
+        let endpoint = format!("/hang-{idx}");
+        MockMcpServerBuilder::new()
+            .path(&endpoint)
+            .session_id(format!("session-{idx}"))
+            .tool("ping", "Ping tool")
+            .mount(&server)
+            .await;
+
+        let arrivals = Arc::clone(&delete_arrivals);
+        wiremock::Mock::given(wiremock::matchers::method("DELETE"))
+            .and(wiremock::matchers::path(endpoint.as_str()))
+            .respond_with(move |_req: &wiremock::Request| {
+                arrivals
+                    .lock()
+                    .expect("lock delete arrivals")
+                    .push(Instant::now());
+                wiremock::ResponseTemplate::new(200).set_delay(Duration::from_secs(5))
+            })
+            .mount(&server)
+            .await;
+
+        servers.insert(
+            format!("srv_{idx}"),
+            McpServerConfig::Http(HttpServerConfig {
+                url: format!("{}{endpoint}", server.uri()),
+                headers: BTreeMap::new(),
+                header_files: BTreeMap::new(),
+                bearer_token_file: None,
+                auth_command: None,
+                extra_ca_certs: Vec::new(),
+                no_proxy: false,
+                timeout_ms: Some(400),
+                startup_timeout_ms: Some(2_000),
+                defer_tools: None,
+            }),
+        );
+    }
+
+    let bridge = TestBridge::new(McpConfig {
+        servers,
+        ..McpConfig::default()
+    });
+    let (resp, _) = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+    assert_eq!(manifest.tools.len(), 4);
+
+    let started = Instant::now();
+    bridge.shutdown().await;
+    let elapsed = started.elapsed();
+
+    let arrivals = delete_arrivals.lock().expect("lock delete arrivals");
+    assert_eq!(
+        arrivals.len(),
+        4,
+        "expected all 4 servers to initiate DELETE teardown"
+    );
+    let first = arrivals.iter().min().copied().expect("first arrival");
+    let last = arrivals.iter().max().copied().expect("last arrival");
+    let spread = last.saturating_duration_since(first);
+
+    assert!(
+        spread < Duration::from_secs(1),
+        "expected all 4 DELETE teardowns to overlap concurrently (spread {spread:?} >= 1s)"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(350),
+        "expected hanging DELETE teardown to hit per-client 400ms timeout, finished in {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "expected 4 unresponsive servers with 400ms timeout to shut down concurrently, took {elapsed:?}"
+    );
+}
+
+#[tokio::test]
 async fn handle_request_covers_notifications_invalid_params_and_unknown_command_server() {
     let bridge = TestBridge::new(McpConfig::default());
 

@@ -23,7 +23,8 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::bash::{
-    DRAIN_TIMEOUT, MAX_SPILL_BYTES, Termination, build_shell_command, format_signal_summary,
+    AbortReadersGuard, DRAIN_TIMEOUT, MAX_SPILL_BYTES, Termination, build_shell_command,
+    format_signal_summary,
 };
 use crate::display::clamped_text_block;
 use crate::{
@@ -495,6 +496,8 @@ async fn run_background_task(run: BackgroundTaskRun) {
         Arc::clone(&log_writer),
         notifications.clone(),
     ));
+    let mut readers_guard =
+        AbortReadersGuard::new(stdout_handle.abort_handle(), stderr_handle.abort_handle());
 
     let termination = tokio::select! {
         biased;
@@ -524,6 +527,7 @@ async fn run_background_task(run: BackgroundTaskRun) {
             }
         }
     };
+    readers_guard.disarm();
 
     _ = log_writer.lock().await.finish().await;
 
@@ -1279,5 +1283,29 @@ mod tests {
         assert!(stdout_only.content.len() <= MAX_OUTPUT_BYTES);
         assert!(!stdout_only.content.contains("oldest-marker"));
         assert!(stdout_only.content.contains("newest-marker"));
+    }
+
+    #[tokio::test]
+    async fn abort_readers_guard_aborts_readers_when_dropped_armed_and_preserves_when_disarmed() {
+        let h1 = tokio::spawn(std::future::pending::<()>());
+        let h2 = tokio::spawn(std::future::pending::<()>());
+        {
+            let _guard = AbortReadersGuard::new(h1.abort_handle(), h2.abort_handle());
+        }
+        assert!(h1.await.expect_err("h1 aborted").is_cancelled());
+        assert!(h2.await.expect_err("h2 aborted").is_cancelled());
+
+        let (tx1, rx1) = tokio::sync::oneshot::channel::<()>();
+        let (tx2, rx2) = tokio::sync::oneshot::channel::<()>();
+        let h3 = tokio::spawn(async move { _ = rx1.await });
+        let h4 = tokio::spawn(async move { _ = rx2.await });
+        {
+            let mut guard = AbortReadersGuard::new(h3.abort_handle(), h4.abort_handle());
+            guard.disarm();
+        }
+        _ = tx1.send(());
+        _ = tx2.send(());
+        h3.await.expect("h3 completed after disarm");
+        h4.await.expect("h4 completed after disarm");
     }
 }

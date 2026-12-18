@@ -123,7 +123,7 @@ pub struct StdioServerConfig {
     pub clear_proxy: bool,
     /// Per-request timeout in milliseconds.
     pub timeout_ms: Option<u64>,
-    /// Per-server startup timeout in milliseconds. Defaults to `timeout_ms`, or 10 seconds.
+    /// Per-server startup timeout in milliseconds. Defaults to `timeout_ms`, or 30 seconds.
     pub startup_timeout_ms: Option<u64>,
     /// Optional per-server override for `defer_tools`.
     pub defer_tools: Option<bool>,
@@ -206,7 +206,7 @@ pub struct HttpServerConfig {
     pub no_proxy: bool,
     /// Per-request timeout in milliseconds.
     pub timeout_ms: Option<u64>,
-    /// Per-server startup timeout in milliseconds. Defaults to `timeout_ms`, or 10 seconds.
+    /// Per-server startup timeout in milliseconds. Defaults to `timeout_ms`, or 30 seconds.
     pub startup_timeout_ms: Option<u64>,
     /// Optional per-server override for `defer_tools`.
     pub defer_tools: Option<bool>,

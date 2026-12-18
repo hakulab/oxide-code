@@ -202,9 +202,7 @@ impl McpBridge {
             guard.shutting_down = true;
             guard.drain_for_shutdown()
         };
-        for client in clients {
-            client.shutdown_shared().await;
-        }
+        shutdown_clients(clients).await;
     }
 
     async fn handle_initialize(
@@ -613,9 +611,7 @@ impl McpBridge {
             (old_clients, server_entries)
         };
 
-        for client in old_clients {
-            client.shutdown_shared().await;
-        }
+        shutdown_clients(old_clients).await;
 
         let results: Vec<(String, Result<ServerInitOutput, String>)> =
             join_all(server_entries.into_iter().map(
@@ -669,9 +665,7 @@ impl McpBridge {
             }
         };
         if shutting_down {
-            for client in clients.into_values() {
-                client.shutdown_shared().await;
-            }
+            shutdown_clients(clients.into_values()).await;
         }
         manifest
     }
@@ -785,6 +779,10 @@ impl McpBridge {
             "unknown MCP server `{server_name}`"
         )))
     }
+}
+
+async fn shutdown_clients(clients: impl IntoIterator<Item = Arc<McpClient>>) {
+    join_all(clients.into_iter().map(McpClient::shutdown_shared)).await;
 }
 
 enum CommandArgToken {

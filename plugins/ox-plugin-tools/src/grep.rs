@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{self, BufRead as _, BufReader, Cursor, Read as _};
+use std::io::{self, BufRead, BufReader, Cursor, Read as _};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
@@ -28,6 +28,7 @@ const MAX_LIMIT: usize = 500;
 const MAX_MATCHES_PER_FILE: usize = 20;
 const MAX_CONTEXT: usize = 10;
 const MAX_LINE_BYTES: usize = 512;
+const MAX_READ_LINE_BYTES: usize = 64 * 1024;
 const MAX_WALK_FILE_SIZE: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -304,14 +305,13 @@ fn search_file(
         if params.cancel.is_cancelled() {
             return Ok(ControlFlow::Break(()));
         }
-        raw.clear();
-        let bytes_read = reader.read_until(b'\n', &mut raw)?;
-        if bytes_read == 0 {
+        let Some(line_truncated) = read_line_capped(&mut reader, &mut raw, MAX_READ_LINE_BYTES)?
+        else {
             break;
-        }
+        };
         line_no += 1;
 
-        let line = decode_line(&raw, line_no == 1);
+        let line = decode_line(&raw, line_no == 1, line_truncated);
         let first_match = params.regex.find(&line);
 
         if let Some(matched) = first_match {
@@ -418,13 +418,67 @@ fn sniff_text_prefix(file: &mut File) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(buf))
 }
 
-fn decode_line(raw: &[u8], is_first_line: bool) -> Cow<'_, str> {
+fn read_line_capped<R: BufRead>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> io::Result<Option<bool>> {
+    out.clear();
+    let mut saw_any = false;
+    let mut truncated = false;
+
+    loop {
+        let chunk = match reader.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        if chunk.is_empty() {
+            break;
+        }
+        saw_any = true;
+
+        let (slice, found_newline) = match chunk.iter().position(|&b| b == b'\n') {
+            Some(pos) => (&chunk[..=pos], true),
+            None => (chunk, false),
+        };
+
+        let remaining = max_bytes.saturating_sub(out.len());
+        if remaining > 0 {
+            let to_copy = slice.len().min(remaining);
+            out.extend_from_slice(&slice[..to_copy]);
+            if to_copy < slice.len() {
+                truncated = true;
+            }
+        } else {
+            truncated = true;
+        }
+
+        let consumed = slice.len();
+        reader.consume(consumed);
+        if found_newline {
+            break;
+        }
+    }
+
+    Ok(saw_any.then_some(truncated))
+}
+
+fn decode_line(raw: &[u8], is_first_line: bool, truncated: bool) -> Cow<'_, str> {
     let trimmed = raw.strip_suffix(b"\n").unwrap_or(raw);
     let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
     let trimmed = if is_first_line {
         trimmed
             .strip_prefix("\u{FEFF}".as_bytes())
             .unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let trimmed = if truncated {
+        match std::str::from_utf8(trimmed) {
+            Err(err) if err.error_len().is_none() => &trimmed[..err.valid_up_to()],
+            Ok(_) | Err(_) => trimmed,
+        }
     } else {
         trimmed
     };
@@ -859,6 +913,47 @@ mod tests {
         assert!(lines[2].starts_with("utf8.txt-3-é"));
         assert!(lines[2].ends_with("..."));
         assert!(lines[2].len() <= "utf8.txt-3-".len() + MAX_LINE_BYTES + "...".len());
+    }
+
+    #[tokio::test]
+    async fn grep_caps_overlong_line_reads_and_matches_subsequent_lines() {
+        let mut raw = Vec::new();
+        let overlong_utf8 = format!("{}\nnext line\n", "é".repeat(MAX_READ_LINE_BYTES));
+        let mut cursor = Cursor::new(overlong_utf8.into_bytes());
+
+        let first_truncated = read_line_capped(&mut cursor, &mut raw, MAX_READ_LINE_BYTES)
+            .expect("capped first line")
+            .expect("first line present");
+        assert!(first_truncated);
+        assert!(raw.len() <= MAX_READ_LINE_BYTES);
+        let decoded = decode_line(&raw, true, first_truncated);
+        assert!(
+            !decoded.contains(char::REPLACEMENT_CHARACTER),
+            "truncated UTF-8 boundary should not produce replacement chars"
+        );
+
+        let second_truncated = read_line_capped(&mut cursor, &mut raw, MAX_READ_LINE_BYTES)
+            .expect("second line")
+            .expect("second line present");
+        assert!(!second_truncated);
+        assert_eq!(decode_line(&raw, false, second_truncated), "next line");
+
+        let dir = tempdir().expect("tempdir");
+        let giant_line = format!(
+            "prefix needle {}\nsecond line needle\n",
+            "x".repeat(MAX_READ_LINE_BYTES * 2)
+        );
+        fs::write(dir.path().join("giant.log"), giant_line).expect("write giant.log");
+
+        let ctx = ToolContext::new(dir.path());
+        let out = execute(&ctx, json!({ "pattern": "needle", "path": "giant.log" }))
+            .await
+            .expect("grep giant.log");
+        let lines: Vec<&str> = out.content.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("giant.log:1:prefix needle "));
+        assert!(lines[0].ends_with("..."));
+        assert_eq!(lines[1], "giant.log:2:second line needle");
     }
 
     #[tokio::test]
