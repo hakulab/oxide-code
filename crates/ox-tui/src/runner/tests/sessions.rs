@@ -582,3 +582,49 @@ fn resume_and_manual_compact_project_compaction_summary_card_identically() {
         Some(TranscriptEntry::System(msg)) if msg.contains("Compacted context (manual)")
     ));
 }
+
+#[test]
+fn switch_session_and_replacing_fork_reset_usage_context() {
+    let usage = ox_core::client::Usage {
+        input_tokens: 1_200,
+        output_tokens: 300,
+        cache_read_tokens: 500,
+        ..ox_core::client::Usage::default()
+    };
+
+    let mut switch_app = test_app()
+        .with_session_id("s-old")
+        .with_messages(vec![Message::user("old")]);
+    switch_app.apply_agent_event(AgentEvent::TurnUsage(usage));
+    assert!(switch_app.latest_context_tokens() > 0);
+
+    super::super::handle_switch_session(&mut switch_app, "s-new", &mut |_| {
+        Ok(vec![Message::user("fresh")])
+    });
+    assert_eq!(
+        switch_app.latest_context_tokens(),
+        0,
+        "switching sessions must reset stale usage context"
+    );
+
+    let (mut fork_app, store) =
+        test_app_with_sessions([SessionSeed::new("s-src").messages([Message::user("hello")])]);
+    fork_app = fork_app.with_session_id("s-src");
+    fork_app.apply_agent_event(AgentEvent::TurnUsage(usage));
+    assert!(fork_app.latest_context_tokens() > 0);
+
+    let store_fork = Arc::clone(&store);
+    let mut host = TestHost::<TestBackend> {
+        fork_session: Box::new(move |source_id, at, title| {
+            fork_from_store(&store_fork, source_id.unwrap_or("s-src"), at, title)
+        }),
+        switch_session: Box::new(|_| Ok(vec![Message::user("hello")])),
+        ..TestHost::default()
+    };
+    super::super::handle_fork_session(&mut fork_app, "s-src", ForkPoint::Head, None, &mut host);
+    assert_eq!(
+        fork_app.latest_context_tokens(),
+        0,
+        "replacing fork must reset stale usage context"
+    );
+}

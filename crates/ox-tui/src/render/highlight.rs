@@ -83,6 +83,8 @@ impl HighlightState {
     /// Falls back to a single `theme.markdown.code_block` span when inactive, empty, or over
     /// `MAX_HIGHLIGHT_LINE_BYTES`.
     pub(crate) fn highlight_line(&mut self, line: &str, theme: &Theme) -> Vec<Span<'static>> {
+        let clean = crate::sanitize_body_line(line);
+        let line = clean.as_ref();
         if line.is_empty() || line.len() > MAX_HIGHLIGHT_LINE_BYTES {
             return vec![Span::styled(line.to_owned(), theme.markdown.code_block)];
         }
@@ -365,5 +367,34 @@ mod tests {
                 .iter()
                 .any(|s| s.content == "// 注释" && s.style == theme.code.comment)
         );
+    }
+
+    #[test]
+    fn sanitizes_escape_and_control_sequences_while_preserving_highlighting() {
+        let theme = Theme::default();
+        let mut state = HighlightState::for_lang("rust");
+
+        let spans = state.highlight_line(
+            "fn \x1b]52;c;ZGF0YQ==\x07main() { \x1b[31m42\x1b[0m\x07 }",
+            &theme,
+        );
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "fn main() { 42 }");
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content == "fn" && s.style == theme.code.keyword)
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content == "42" && s.style == theme.code.number)
+        );
+
+        let mut plain = HighlightState::for_lang("");
+        let plain_spans = plain.highlight_line("raw\x1b[2J\x07\u{009b}1m", &theme);
+        assert_eq!(plain_spans.len(), 1);
+        assert!(!plain_spans[0].content.chars().any(char::is_control));
+        assert!(plain_spans[0].content.starts_with("raw"));
     }
 }

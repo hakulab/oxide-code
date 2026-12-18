@@ -336,21 +336,24 @@ fn read_cli_clipboard(
     text_args: &[&str],
     run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
 ) -> Result<Option<ClipboardContent>> {
-    let Ok((true, types_bytes)) = run(program, list_args) else {
-        return Ok(None);
-    };
-
-    let types = String::from_utf8_lossy(&types_bytes);
-    if let Some(mime) = pick_preferred_image_mime(&types) {
-        let mut args = Vec::with_capacity(image_prefix.len() + 1 + image_suffix.len());
-        args.extend_from_slice(image_prefix);
-        args.push(mime);
-        args.extend_from_slice(image_suffix);
-        let (ok, stdout) = run(program, &args)
-            .with_context(|| format!("failed to invoke `{program}` for image"))?;
-        if ok && !stdout.is_empty() {
-            return Ok(Some(decode_clipboard_image(mime, stdout)?));
+    match run(program, list_args) {
+        Ok((true, types_bytes)) => {
+            let types = String::from_utf8_lossy(&types_bytes);
+            if let Some(mime) = pick_preferred_image_mime(&types) {
+                let mut args = Vec::with_capacity(image_prefix.len() + 1 + image_suffix.len());
+                args.extend_from_slice(image_prefix);
+                args.push(mime);
+                args.extend_from_slice(image_suffix);
+                let (ok, stdout) = run(program, &args)
+                    .with_context(|| format!("failed to invoke `{program}` for image"))?;
+                if ok && !stdout.is_empty() {
+                    return Ok(Some(decode_clipboard_image(mime, stdout)?));
+                }
+            }
         }
+        Ok((false, _)) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err).with_context(|| format!("failed to invoke `{program}`")),
     }
 
     let (ok, stdout) =

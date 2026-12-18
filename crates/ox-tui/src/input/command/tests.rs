@@ -165,6 +165,30 @@ fn format_help_markdown_reflects_active_keymap_and_unbound_actions() {
             "| `toggle-expand` | *(unbound)* | Toggle expanded thinking and tool output |"
         )
     );
+    assert!(help.contains("| `/clear-screen [turns]` |"));
+    assert!(help.contains("| `/fork [turn]` |"));
+    assert!(help.contains("| `/rewind [--no-prefill]` |"));
+    assert!(help.contains(r"| `/diff [close \| refresh]` |"));
+
+    let theme = crate::style::theme::Theme::default();
+    let rendered = crate::render::markdown::render_markdown(
+        &help,
+        &crate::render::markdown::MarkdownOptions::new(&theme).width(Some(100)),
+    );
+    let rendered_text: String = rendered
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rendered_text.contains("/diff [close | refresh]"),
+        "escaped pipe in /help usage should render cleanly inside table cell:\n{rendered_text}"
+    );
 }
 
 #[test]

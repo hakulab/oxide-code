@@ -530,6 +530,86 @@ fn permission_request_closes_active_plugin_view() {
     );
 }
 
+#[test]
+fn open_plugin_view_preserves_queued_permission_behind_existing_overlay() {
+    let mut app = App::new(TEST_MODEL);
+    app.open_palette();
+    assert!(app.overlay().is_some());
+
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
+        "bash",
+        serde_json::json!({ "command": "rm -rf /tmp/x" }),
+        Some("dangerous".into()),
+        tx,
+    ));
+    assert!(app.active_permission_prompt().is_none());
+
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("week"), 2),
+        "week".into(),
+        (104, 25),
+    );
+    assert!(
+        app.fullscreen().is_none(),
+        "open_plugin_view must not preempt queued permissions or clear their blocking overlay"
+    );
+    assert!(app.overlay().is_some());
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(
+        app.active_permission_prompt().is_some(),
+        "dismissing the blocking overlay must promote the queued permission"
+    );
+    assert_eq!(app.handle_key(key('y')), None);
+    assert_eq!(
+        rx.try_recv().expect("permission decision sent"),
+        ox_core::hooks::PermissionDecision::Allow
+    );
+}
+
+#[test]
+fn closing_fullscreen_promotes_queued_permission() {
+    let mut app = App::new(TEST_MODEL);
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("week"), 2),
+        "week".into(),
+        (104, 25),
+    );
+    app.open_palette();
+
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
+        "bash",
+        serde_json::json!({ "command": "echo ok" }),
+        None,
+        tx,
+    ));
+    assert!(app.active_permission_prompt().is_none());
+
+    // Clear the non-permission overlay without dismissing fullscreen, then close fullscreen.
+    app.clear_overlay();
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::PluginView(_))
+    ));
+    assert_eq!(app.handle_key(key('q')), None);
+    assert!(app.fullscreen().is_none());
+    assert!(
+        app.active_permission_prompt().is_some(),
+        "closing fullscreen must promote any queued permission"
+    );
+    assert_eq!(app.handle_key(key('y')), None);
+    assert_eq!(
+        rx.try_recv().expect("permission decision sent"),
+        ox_core::hooks::PermissionDecision::Allow
+    );
+}
+
 fn sample_view(active_filter: Option<&str>, tab_count: usize) -> CachedPluginView {
     let tabs = (0..tab_count)
         .map(|idx| CachedViewTab {

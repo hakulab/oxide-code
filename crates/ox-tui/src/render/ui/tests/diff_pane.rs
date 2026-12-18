@@ -316,6 +316,53 @@ fn diff_pane_selected_stats_use_selected_style_and_footer_drops_trailing_hints()
     );
 }
 
+#[test]
+fn diff_pane_sanitizes_escape_and_control_sequences_in_paths_and_patches() {
+    let mut app = test_app();
+    _ = app.open_diff_pane(true);
+    let snap = DiffSnapshot::from_files(
+        "main".into(),
+        None,
+        DiffScope::WorkingTree,
+        vec![DiffFile {
+            path: "src/\x1b]52;c;ZGF0YQ==\x07evil\x1b[31m.rs".into(),
+            status: DiffFileStatus::Modified,
+            additions: 1,
+            deletions: 1,
+            patch: indoc! {"
+                @@ -1,1 +1,1 @@
+                -\x1b[31mold\x1b[0m\x07
+                +\x1b]0;title\x07new\r\u{009b}2J
+            "}
+            .into(),
+        }],
+        false,
+    );
+    app.set_diff_snapshot(snap);
+
+    let buf = render_buffer(&app, 120, 20);
+    let rendered = render_to_string(&app, 120, 20);
+    assert!(
+        !rendered.chars().any(|c| c.is_control() && c != '\n'),
+        "diff pane must never emit control or escape bytes: {rendered:?}"
+    );
+    assert!(rendered.contains("src/evil.rs"));
+    assert!(rendered.contains("-old"));
+    assert!(rendered.contains("+new"));
+
+    let split_x = (0..120)
+        .find(|&x| buf[(x, 0)].symbol() == "╭")
+        .expect("diff border");
+    let added_cell = (0..20)
+        .find_map(|y| {
+            (split_x..120)
+                .find(|&x| buf[(x, y)].symbol() == "+" && row_text(&buf, y).contains("+new"))
+                .map(|x| &buf[(x, y)])
+        })
+        .expect("sanitized added line keeps diff style");
+    assert_eq!(added_cell.style().fg, app.theme().diff.added.fg);
+}
+
 fn find_hit(app: &App, width: u16, height: u16, target: HitTarget) -> (u16, u16) {
     let hits = app.hit_map().borrow();
     for y in 0..height {

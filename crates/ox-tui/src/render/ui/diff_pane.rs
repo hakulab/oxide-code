@@ -310,7 +310,8 @@ fn format_file_row(
 
     let lead_w = prefix.width() + status.width();
     let path_budget = width.saturating_sub(lead_w + stats_w);
-    let display_path = truncate_path_left(&file.path, path_budget, ascii);
+    let clean_path = crate::sanitize_body_line(&file.path);
+    let display_path = truncate_path_left(&clean_path, path_budget, ascii);
     let used_w = lead_w + display_path.width() + stats_w;
     let pad = width.saturating_sub(used_w);
 
@@ -446,18 +447,19 @@ fn render_diff_footer(view: DiffPaneRenderCtx<'_>, theme: &Theme, frame: &mut Fr
 }
 
 fn style_diff_line(line: &str, theme: &Theme) -> Line<'static> {
-    let style = if line.starts_with("@@") {
+    let clean = crate::sanitize_body_line(line);
+    let style = if clean.starts_with("@@") {
         theme.markdown.bullet
-    } else if line.starts_with('\\') {
+    } else if clean.starts_with('\\') {
         theme.chrome.muted
-    } else if line.starts_with('+') {
+    } else if clean.starts_with('+') {
         theme.diff.added
-    } else if line.starts_with('-') {
+    } else if clean.starts_with('-') {
         theme.diff.removed
     } else {
         theme.tool.body
     };
-    Line::from(Span::styled(line.to_owned(), style))
+    Line::from(Span::styled(clean.into_owned(), style))
 }
 
 fn window_start(selected: usize, total: usize, visible: usize) -> usize {

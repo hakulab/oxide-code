@@ -343,7 +343,7 @@ fn render_markdown_incremental_reuses_unchanged_trailing_code_block_and_commits_
 #[test]
 fn complete_blocks_len_defers_unclosed_fenced_code_blocks() {
     assert_eq!(complete_blocks_len("no newline yet"), 0);
-    assert_eq!(complete_blocks_len("line 1\nline 2"), "line 1\n".len());
+    assert_eq!(complete_blocks_len("line 1\nline 2"), 0);
     assert_eq!(complete_blocks_len("line 1\n\nline 2"), "line 1\n\n".len());
 
     let unclosed = indoc! {"
@@ -1010,6 +1010,152 @@ fn apply_copied_feedback_falls_back_to_short_label_or_preserves_original_on_tigh
     assert_eq!(line_text(&tight.lines[0]), "+- rust  copy");
     assert_eq!(tight.copy_anchors[0].col_offset, 9);
     assert_eq!(tight.copy_anchors[0].width, 4);
+}
+
+#[test]
+fn render_markdown_sanitizes_escape_and_control_sequences() {
+    let theme = Theme::default();
+    let opts = MarkdownOptions::new(&theme);
+    let md = indoc! {"
+        Hello \x1b]52;c;ZGF0YQ==\x07world\x1b[31m!\x1b[0m\x07
+
+        Inline `\x1b[32m code\x1b[0m\x07` and [link\x1b[31m](https://example.com)
+
+        ```rust\x1b[31m
+        fn \x1b]0;pwn\x07main() { 42 }
+        ```
+    "};
+
+    let lines = render_markdown(md, &opts);
+    for line in &lines {
+        for span in &line.spans {
+            assert!(
+                !span.content.chars().any(char::is_control),
+                "markdown spans must never contain escape or control characters: {:?}",
+                span.content
+            );
+        }
+    }
+    let text = rendered_text(&lines);
+    assert!(text.contains("Hello world!"));
+    assert!(text.contains("code"));
+    assert!(text.contains("fn main() { 42 }"));
+}
+
+#[test]
+fn render_markdown_incremental_matches_full_rendering_for_commonmark_edge_cases() {
+    let theme = Theme::default();
+    let opts = MarkdownOptions::new(&theme).width(Some(60));
+    let cases = [
+        (
+            "multiline setext h1",
+            indoc! {"
+                Heading line one
+                Heading line two
+                ===
+
+                Paragraph after heading.
+            "},
+        ),
+        (
+            "multiline setext h2",
+            indoc! {"
+                Subheading one
+                Subheading two
+                ---
+
+                Trailing text.
+            "},
+        ),
+        (
+            "loose bullet list with continuation",
+            indoc! {"
+                - first item
+
+                  continuation paragraph
+
+                - second item
+
+                After list.
+            "},
+        ),
+        (
+            "loose ordered list numbering",
+            indoc! {"
+                1. first
+
+                1. second
+
+                1. third
+
+                Done.
+            "},
+        ),
+        (
+            "four-space indented fence is indented code",
+            indoc! {"
+                Intro
+
+                    ```rust
+                    fn main() {}
+                    ```
+
+                After indented block.
+            "},
+        ),
+        (
+            "backticks in fence info string are not a fence",
+            indoc! {"
+                ```foo`bar
+                still a paragraph
+
+                ```inline```
+
+                After inline code.
+            "},
+        ),
+        (
+            "leading ANSI escapes before fenced code block and loose list",
+            indoc! {"
+                \x1b[31m```rust
+                let a = 1;
+
+                let b = 2;
+                ```
+
+                \x1b[32m- first item
+
+                  continued line
+
+                \x1b[33m- second item
+
+                After list.
+            "},
+        ),
+    ];
+
+    for (name, doc) in cases {
+        for step in [1usize, 3, 7] {
+            let mut cache = MarkdownCache::new();
+            let mut cursor = 0;
+            while cursor < doc.len() {
+                let mut next = (cursor + step).min(doc.len());
+                while next < doc.len() && !doc.is_char_boundary(next) {
+                    next += 1;
+                }
+                let slice = &doc[..next];
+                let incremental = render_markdown_incremental(&mut cache, slice, &opts);
+                let expected = render_markdown(slice, &opts);
+                assert_eq!(
+                    incremental,
+                    expected,
+                    "{name}: mismatch at step={step}, len={next}/{}\nslice={slice:?}",
+                    doc.len()
+                );
+                cursor = next;
+            }
+        }
+    }
 }
 
 fn rendered_text(lines: &[Line<'_>]) -> String {

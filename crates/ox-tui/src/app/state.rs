@@ -369,6 +369,7 @@ impl TranscriptState {
         self.hidden_turns = 0;
         self.messages.clear();
         self.scroll.reset();
+        self.markdown_caches.borrow_mut().clear();
         self.cleared_since_check = true;
     }
 
@@ -394,6 +395,7 @@ impl TranscriptState {
             .map(|(idx, _)| idx);
 
         if let Some(idx) = entry_idx {
+            let old_visible_start = self.visible_start;
             self.messages.truncate(msg_idx);
             self.entries.truncate(idx);
             self.visible_start = self.visible_start.min(self.entries.len());
@@ -403,6 +405,9 @@ impl TranscriptState {
                 .take(self.visible_start)
                 .filter(|entry| entry.is_user_turn_entry())
                 .count();
+            self.markdown_caches
+                .borrow_mut()
+                .truncate(idx.saturating_sub(old_visible_start));
             self.scroll.reset();
         } else {
             self.messages.truncate(msg_idx);
