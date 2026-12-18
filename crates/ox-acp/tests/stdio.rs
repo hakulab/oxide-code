@@ -4135,52 +4135,40 @@ async fn available_commands_update_emitted_across_lifecycle_and_plugin_restart()
 async fn immediate_slash_commands_execute_mid_turn_without_waiting_on_prompt_queue() -> Result<()> {
     let dir = TempDir::new()?;
     let (ev_tx, ev_rx) = tokio::sync::mpsc::channel(8);
-    let wire: Arc<dyn Wire> = Arc::new(ChannelWire {
+    let wire: Arc<dyn Wire> = Arc::new(WarmupThenChannelWire {
+        warmup_usage: Mutex::new(Some(Usage {
+            input_tokens: 12_000,
+            output_tokens: 3_000,
+            ..Usage::default()
+        })),
         rx: Mutex::new(Some(ev_rx)),
     });
-    let resolver = make_test_model_resolver(Arc::clone(&wire));
-    let doctor: Arc<dyn DoctorRunner> = Arc::new(StubDoctorRunner {
-        report: DoctorReport {
-            checks: vec![DoctorCheck {
-                name: "config".into(),
-                status: DoctorCheckStatus::Pass,
-                summary: "All checks nominal".into(),
-                details: vec![],
-            }],
-        },
-    });
-    let plugins = connect_dash_display_plugin().await;
-    let cwd = dir.path().to_path_buf();
-
-    let mut harness = TestHarness::spawn_with_factory(move |req| {
-        let mut cfg = AgentConfig::new(TEST_MODEL);
-        cfg.context_window = Some(100_000);
-        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| cwd.clone()))
-            .wire(Arc::clone(&wire))
-            .config(cfg)
-            .build()
-            .with_plugins(Arc::clone(&plugins));
-        Ok(AcpSession::new(agent)
-            .with_model_resolver(Arc::clone(&resolver))
-            .with_active_model_key("primary")
-            .with_doctor_runner(Arc::clone(&doctor)))
-    });
+    let mut harness = spawn_mid_turn_slash_harness(dir.path().to_path_buf(), wire).await;
 
     let session_id = harness.new_session(1).await?;
+    harness
+        .send_prompt(10, &session_id, json!("warmup"))
+        .await?;
+    assert_eq!(
+        harness.read().await?["params"]["update"]["content"]["text"],
+        "warmed"
+    );
+    assert_eq!(
+        harness.read().await?["params"]["update"]["sessionUpdate"],
+        "usage_update"
+    );
+    assert_eq!(harness.read().await?["id"], 10);
+
     harness
         .send_prompt(2, &session_id, json!("slow in-flight turn"))
         .await?;
     ev_tx
-        .send(ResponseEvent::Usage(Usage {
-            input_tokens: 12_000,
-            output_tokens: 3_000,
-            ..Usage::default()
-        }))
+        .send(ResponseEvent::TextDelta("working...".into()))
         .await
-        .expect("send usage");
+        .expect("send partial");
     assert_eq!(
-        harness.read().await?["params"]["update"]["sessionUpdate"],
-        "usage_update"
+        harness.read().await?["params"]["update"]["content"]["text"],
+        "working..."
     );
 
     let ctx = send_prompt_and_read_reply(&mut harness, 3, &session_id, "/context", &[]).await?;
@@ -4236,6 +4224,63 @@ async fn immediate_slash_commands_execute_mid_turn_without_waiting_on_prompt_que
     harness.send_rpc(9, "shutdown", None).await?;
     assert_eq!(harness.read().await?["id"], 9);
     harness.finish().await
+}
+
+async fn spawn_mid_turn_slash_harness(cwd: PathBuf, wire: Arc<dyn Wire>) -> TestHarness {
+    let resolver = make_test_model_resolver(Arc::clone(&wire));
+    let doctor: Arc<dyn DoctorRunner> = Arc::new(StubDoctorRunner {
+        report: DoctorReport {
+            checks: vec![DoctorCheck {
+                name: "config".into(),
+                status: DoctorCheckStatus::Pass,
+                summary: "All checks nominal".into(),
+                details: vec![],
+            }],
+        },
+    });
+    let plugins = connect_dash_display_plugin().await;
+
+    TestHarness::spawn_with_factory(move |req| {
+        let mut cfg = AgentConfig::new(TEST_MODEL);
+        cfg.context_window = Some(100_000);
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| cwd.clone()))
+            .wire(Arc::clone(&wire))
+            .config(cfg)
+            .build()
+            .with_plugins(Arc::clone(&plugins));
+        Ok(AcpSession::new(agent)
+            .with_model_resolver(Arc::clone(&resolver))
+            .with_active_model_key("primary")
+            .with_doctor_runner(Arc::clone(&doctor)))
+    })
+}
+
+struct WarmupThenChannelWire {
+    warmup_usage: Mutex<Option<Usage>>,
+    rx: Mutex<Option<tokio::sync::mpsc::Receiver<ResponseEvent>>>,
+}
+
+#[async_trait]
+impl Wire for WarmupThenChannelWire {
+    async fn stream(&self, _req: Request) -> std::result::Result<EventStream, ClientError> {
+        if let Some(usage) = self.warmup_usage.lock().expect("lock warmup").take() {
+            return Ok(Box::pin(stream::iter(vec![
+                Ok(ResponseEvent::TextDelta("warmed".into())),
+                Ok(ResponseEvent::Usage(usage)),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ])));
+        }
+        let rx = self
+            .rx
+            .lock()
+            .expect("lock rx")
+            .take()
+            .expect("in-flight turn");
+        let stream = stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|ev| (Ok(ev), rx))
+        });
+        Ok(Box::pin(stream))
+    }
 }
 
 #[tokio::test]

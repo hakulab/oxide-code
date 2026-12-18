@@ -948,3 +948,51 @@ async fn set_plugins_updates_active_attachment_resolver() {
 
     _ = p2.shutdown().await;
 }
+
+#[tokio::test]
+async fn multiple_usage_events_in_single_turn_emit_turn_usage_once_with_final_usage() {
+    let final_usage = Usage {
+        input_tokens: 100,
+        output_tokens: 25,
+        reasoning_tokens: 5,
+        cache_read_tokens: 10,
+        cache_write_tokens: 0,
+    };
+    let wire = Arc::new(ScriptedWire::from_turns([events_turn([
+        ResponseEvent::TextDelta("Hello ".into()),
+        ResponseEvent::Usage(Usage {
+            input_tokens: 100,
+            output_tokens: 5,
+            reasoning_tokens: 0,
+            cache_read_tokens: 10,
+            cache_write_tokens: 0,
+        }),
+        ResponseEvent::TextDelta("world".into()),
+        ResponseEvent::Usage(Usage {
+            input_tokens: 100,
+            output_tokens: 15,
+            reasoning_tokens: 2,
+            cache_read_tokens: 10,
+            cache_write_tokens: 0,
+        }),
+        ResponseEvent::Usage(final_usage),
+        ResponseEvent::Done(StopReason::EndTurn),
+    ])]));
+
+    let dir = tempdir().expect("create tempdir");
+    let agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
+
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("hi")], RunOptions::default())
+        .collect()
+        .await;
+
+    let usage_events: Vec<Usage> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::TurnUsage(usage) => Some(*usage),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(usage_events, vec![final_usage]);
+}

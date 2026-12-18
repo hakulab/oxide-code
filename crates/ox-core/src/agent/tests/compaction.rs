@@ -263,13 +263,13 @@ async fn auto_compact_respects_threshold_and_enabled_flag() {
             "## Goal\nUnused summary",
         ),
         (
-            "zero pct triggers immediately",
+            "zero pct skips auto-compaction",
             true,
             0,
             false,
             vec![text_turn("All done.")],
             "next turn",
-            true,
+            false,
             1,
             None,
             "## Goal\nZero pct summary",
@@ -340,10 +340,14 @@ async fn auto_compact_respects_threshold_and_enabled_flag() {
 #[tokio::test]
 async fn auto_compact_without_plugin_continues_without_failing_turn() {
     let dir = tempdir().expect("create tempdir");
-    let wire = Arc::new(ScriptedWire::from_turns([text_turn("All done.")]));
+    let wire = Arc::new(ScriptedWire::from_turns([
+        high_usage_write_turn("no-plugin.txt"),
+        text_turn("All done."),
+    ]));
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .config(auto_compact_config(true, 0))
+        .tools(stub_file_tools_registry())
+        .config(auto_compact_config(true, 80))
         .build();
 
     let events: Vec<AgentEvent> = agent
@@ -368,7 +372,7 @@ async fn auto_compact_without_plugin_continues_without_failing_turn() {
             .iter()
             .any(|ev| matches!(ev, AgentEvent::Done { .. }))
     );
-    assert_eq!(wire.recorded_requests().len(), 1);
+    assert_eq!(wire.recorded_requests().len(), 2);
 }
 
 #[tokio::test]
@@ -1200,4 +1204,54 @@ fn low_usage_write_turn(path: &str) -> ScriptedTurn {
         }),
         ResponseEvent::Done(StopReason::ToolUse),
     ])
+}
+
+#[tokio::test]
+async fn auto_compaction_skips_when_effective_threshold_is_zero() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        scripted_write_usage_turn("zero-1", "out.txt", "ok\n", 5_000),
+        text_turn("done"),
+    ]));
+
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.compaction.enabled = true;
+    cfg.compaction.keep_recent_tokens = 0;
+    cfg.compaction.reserve_tokens = 12_000;
+    cfg.context_window = Some(10_000);
+    assert_eq!(cfg.compaction.effective_threshold(10_000), 0);
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .config(cfg)
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .build()
+        .with_plugins(compactor_plugin("## Summary").await);
+
+    let history = vec![
+        Message::user("first"),
+        Message::assistant("reply"),
+        Message::user("second"),
+    ];
+    let events: Vec<AgentEvent> = agent.run(history, RunOptions::default()).collect().await;
+
+    assert_eq!(
+        wire.recorded_requests().len(),
+        2,
+        "expected Turn 1 tool call and Turn 2 text reply"
+    );
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Compacting { .. }
+                | AgentEvent::Compacted { .. }
+                | AgentEvent::CompactionWarning(_)
+        )),
+        "zero threshold should skip auto-compaction and warning: {events:?}"
+    );
+
+    let mut guard = AutoCompactionGuard::default();
+    guard.record_compacted();
+    assert!(!guard.observe_turn_usage(5_000, 0));
+    assert!(guard.can_attempt());
 }

@@ -68,6 +68,9 @@ impl AutoCompactionGuard {
     /// Returns `true` when post-compaction usage stayed at or above `threshold` and just tripped
     /// the high-water breaker.
     pub(super) const fn observe_turn_usage(&mut self, context_fill: u64, threshold: u64) -> bool {
+        if threshold == 0 {
+            return false;
+        }
         if context_fill < threshold {
             self.awaiting_post_compaction_usage = false;
             self.high_water_locked = false;
@@ -206,7 +209,7 @@ impl LoopState {
             return;
         };
         let threshold_tokens = self.config.compaction.effective_threshold(context_window);
-        if self.last_context_fill < threshold_tokens {
+        if threshold_tokens == 0 || self.last_context_fill < threshold_tokens {
             return;
         }
         if !self.auto_compaction_guard.can_attempt() {

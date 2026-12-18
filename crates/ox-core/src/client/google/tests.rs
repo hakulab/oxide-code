@@ -234,56 +234,290 @@ async fn tool_call_and_finish_reason_in_separate_chunks_yields_tool_use() {
 
 #[tokio::test]
 async fn synthesizes_missing_tool_call_ids_and_maps_non_stop_finish_reasons() {
-    let cases = [
-        (
-            "id-less args-less function calls with MAX_TOKENS",
-            vec![
-                indoc! {r#"
-                    data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"list_dir"}}]}}]}
+    let omitted_id_events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+        vec![
+            indoc! {r#"
+                data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"list_dir"}}]}}]}
 
-                "#},
-                indoc! {r#"
-                    data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"get_status"}}]},"finishReason":"MAX_TOKENS"}]}
+            "#}
+            .as_bytes()
+            .to_vec(),
+            indoc! {r#"
+                data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"get_status"}}]},"finishReason":"MAX_TOKENS"}]}
 
-                "#},
-            ],
-            vec![
-                ResponseEvent::ToolCall {
-                    id: "call_1".into(),
-                    name: "list_dir".into(),
-                    arguments: json!({}),
+            "#}
+            .as_bytes()
+            .to_vec(),
+        ],
+        GoogleSseParser::default(),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect();
+
+    assert_eq!(omitted_id_events.len(), 3);
+    let first_id = match &omitted_id_events[0] {
+        ResponseEvent::ToolCall {
+            id,
+            name,
+            arguments,
+            thought_signature,
+        } => {
+            assert!(id.starts_with("call_"), "unexpected synthetic id `{id}`");
+            assert_eq!(name, "list_dir");
+            assert_eq!(arguments, &json!({}));
+            assert_eq!(thought_signature, &None);
+            id.clone()
+        }
+        other => panic!("expected first ToolCall, got {other:?}"),
+    };
+    let second_id = match &omitted_id_events[1] {
+        ResponseEvent::ToolCall {
+            id,
+            name,
+            arguments,
+            thought_signature,
+        } => {
+            assert!(id.starts_with("call_"), "unexpected synthetic id `{id}`");
+            assert_eq!(name, "get_status");
+            assert_eq!(arguments, &json!({}));
+            assert_eq!(thought_signature, &None);
+            id.clone()
+        }
+        other => panic!("expected second ToolCall, got {other:?}"),
+    };
+    assert_ne!(first_id, second_id);
+    assert_eq!(
+        omitted_id_events[2],
+        ResponseEvent::Done(StopReason::MaxTokens)
+    );
+
+    let safety_chunk = indoc! {r#"
+        data: {"candidates":[{"finishReason":"SAFETY"}]}
+
+    "#};
+    let safety_events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+        vec![safety_chunk.as_bytes().to_vec()],
+        GoogleSseParser::default(),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect();
+    assert_eq!(
+        safety_events,
+        vec![ResponseEvent::Done(StopReason::Other("SAFETY".into()))]
+    );
+}
+
+#[tokio::test]
+async fn multi_turn_omitted_tool_call_ids_and_legacy_duplicate_id_replay() {
+    let turn1_chunk = indoc! {r#"
+        data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"read","args":{"path":"a.txt"}}}]},"finishReason":"STOP"}]}
+
+    "#};
+    let turn1_events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+        vec![turn1_chunk.as_bytes().to_vec()],
+        GoogleSseParser::default(),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect();
+    let turn2_chunk = indoc! {r#"
+        data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"bash","args":{"command":"ls"}}}]},"finishReason":"STOP"}]}
+
+    "#};
+    let turn2_events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+        vec![turn2_chunk.as_bytes().to_vec()],
+        GoogleSseParser::default(),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect();
+
+    let id1 = match &turn1_events[0] {
+        ResponseEvent::ToolCall { id, name, .. } => {
+            assert_eq!(name, "read");
+            id.clone()
+        }
+        other => panic!("expected turn 1 ToolCall, got {other:?}"),
+    };
+    let id2 = match &turn2_events[0] {
+        ResponseEvent::ToolCall { id, name, .. } => {
+            assert_eq!(name, "bash");
+            id.clone()
+        }
+        other => panic!("expected turn 2 ToolCall, got {other:?}"),
+    };
+    assert_ne!(
+        id1, id2,
+        "synthetic tool-call IDs must be unique across turns"
+    );
+
+    let replay_req = two_tool_turn_request("Inspect workspace", &id1, &id2);
+    let encoded = serde_json::to_value(GeminiRequest::from_request(&replay_req).unwrap()).unwrap();
+    assert_eq!(
+        encoded["contents"][2]["parts"][0]["functionResponse"]["id"],
+        id1
+    );
+    assert_eq!(
+        encoded["contents"][2]["parts"][0]["functionResponse"]["name"],
+        "read"
+    );
+    assert_eq!(
+        encoded["contents"][4]["parts"][0]["functionResponse"]["id"],
+        id2
+    );
+    assert_eq!(
+        encoded["contents"][4]["parts"][0]["functionResponse"]["name"],
+        "bash"
+    );
+
+    // Legacy persisted history with duplicate synthetic IDs still pairs each ToolResult with its
+    // preceding ToolCall.
+    let legacy_req = two_tool_turn_request("Legacy session", "call_1", "call_1");
+    let legacy_encoded =
+        serde_json::to_value(GeminiRequest::from_request(&legacy_req).unwrap()).unwrap();
+    assert_eq!(
+        legacy_encoded["contents"][2]["parts"][0]["functionResponse"]["name"],
+        "read"
+    );
+    assert_eq!(
+        legacy_encoded["contents"][4]["parts"][0]["functionResponse"]["name"],
+        "bash"
+    );
+}
+
+fn two_tool_turn_request(prompt: &str, id1: &str, id2: &str) -> Request {
+    Request {
+        model: TEST_MODEL.into(),
+        system: None,
+        messages: vec![
+            Message::user(prompt),
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::ToolCall {
+                    id: id1.into(),
+                    name: "read".into(),
+                    arguments: json!({"path": "a.txt"}),
                     thought_signature: None,
-                },
-                ResponseEvent::ToolCall {
-                    id: "call_2".into(),
-                    name: "get_status".into(),
-                    arguments: json!({}),
+                }],
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::ToolResult {
+                    call_id: id1.into(),
+                    content: "contents".into(),
+                    is_error: false,
+                }],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::ToolCall {
+                    id: id2.into(),
+                    name: "bash".into(),
+                    arguments: json!({"command": "ls"}),
                     thought_signature: None,
-                },
-                ResponseEvent::Done(StopReason::MaxTokens),
-            ],
-        ),
-        (
-            "unknown finish reason maps to Other",
-            vec![indoc! {r#"
-                data: {"candidates":[{"finishReason":"SAFETY"}]}
+                }],
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::ToolResult {
+                    call_id: id2.into(),
+                    content: "a.txt".into(),
+                    is_error: false,
+                }],
+            },
+        ],
+        tools: Vec::new(),
+        max_output_tokens: None,
+        reasoning_effort: None,
+    }
+}
 
-            "#}],
-            vec![ResponseEvent::Done(StopReason::Other("SAFETY".into()))],
-        ),
+#[tokio::test]
+async fn multi_chunk_usage_metadata_emits_single_final_usage_before_done() {
+    let chunks = vec![
+        indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello "}]}}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":2,"cachedContentTokenCount":20}}
+
+        "#},
+        indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"world"}]}}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":5,"thoughtsTokenCount":1,"cachedContentTokenCount":20}}
+
+        "#},
+        indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"!"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":10,"thoughtsTokenCount":3,"cachedContentTokenCount":20}}
+
+        "#},
     ];
 
-    for (label, chunks, expected) in cases {
-        let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
-            chunks.into_iter().map(|c| c.as_bytes().to_vec()).collect(),
-            GoogleSseParser::default(),
-        )
-        .await
-        .into_iter()
-        .map(Result::unwrap)
-        .collect();
-        assert_eq!(events, expected, "case `{label}`");
-    }
+    let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+        chunks.into_iter().map(|c| c.as_bytes().to_vec()).collect(),
+        GoogleSseParser::default(),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect();
+
+    assert_eq!(
+        events,
+        vec![
+            ResponseEvent::TextDelta("Hello ".into()),
+            ResponseEvent::TextDelta("world".into()),
+            ResponseEvent::TextDelta("!".into()),
+            ResponseEvent::Usage(Usage {
+                input_tokens: 80,
+                output_tokens: 13,
+                reasoning_tokens: 3,
+                cache_read_tokens: 20,
+                cache_write_tokens: 0,
+            }),
+            ResponseEvent::Done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn trailing_usage_metadata_after_finish_reason_flushes_on_eof() {
+    let chunks = vec![
+        indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Done"}]},"finishReason":"STOP"}]}
+
+        "#},
+        indoc! {r#"
+            data: {"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":15,"thoughtsTokenCount":4,"cachedContentTokenCount":30}}
+
+        "#},
+    ];
+
+    let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+        chunks.into_iter().map(|c| c.as_bytes().to_vec()).collect(),
+        GoogleSseParser::default(),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect();
+
+    assert_eq!(
+        events,
+        vec![
+            ResponseEvent::TextDelta("Done".into()),
+            ResponseEvent::Done(StopReason::EndTurn),
+            ResponseEvent::Usage(Usage {
+                input_tokens: 90,
+                output_tokens: 19,
+                reasoning_tokens: 4,
+                cache_read_tokens: 30,
+                cache_write_tokens: 0,
+            }),
+        ]
+    );
 }
 
 #[tokio::test]

@@ -1,6 +1,9 @@
 //! Native Google Gemini streaming wire implementation.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use futures_util::Stream;
@@ -112,9 +115,24 @@ where
     sse_event_stream_from_bytes(byte_stream, GoogleSseParser::default())
 }
 
+static SYNTHETIC_CALL_PREFIX: OnceLock<String> = OnceLock::new();
+static SYNTHETIC_CALL_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn next_synthetic_call_id() -> String {
+    let prefix = SYNTHETIC_CALL_PREFIX.get_or_init(|| {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let pid = std::process::id();
+        format!("call_{nanos:x}_{pid:x}")
+    });
+    let seq = SYNTHETIC_CALL_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}_{seq}")
+}
+
 #[derive(Default)]
 struct GoogleSseParser {
-    call_counter: u64,
+    latest_usage: Option<Usage>,
     saw_tool_call: bool,
     saw_terminal: bool,
 }
@@ -145,7 +163,7 @@ impl SseParser for GoogleSseParser {
         if let Some(usage) = chunk.usage_metadata {
             let cache_read_tokens = usage.cached_content.unwrap_or(0);
             let reasoning_tokens = usage.thoughts.unwrap_or(0);
-            pending.push_back(Ok(ResponseEvent::Usage(Usage {
+            self.latest_usage = Some(Usage {
                 input_tokens: usage.prompt.unwrap_or(0).saturating_sub(cache_read_tokens),
                 output_tokens: usage
                     .candidates
@@ -154,11 +172,14 @@ impl SseParser for GoogleSseParser {
                 reasoning_tokens,
                 cache_read_tokens,
                 cache_write_tokens: 0,
-            })));
+            });
         }
 
         for reason in finish_reasons {
             self.saw_terminal = true;
+            if let Some(usage) = self.latest_usage.take() {
+                pending.push_back(Ok(ResponseEvent::Usage(usage)));
+            }
             let stop = match reason.as_str() {
                 "STOP" if self.saw_tool_call => StopReason::ToolUse,
                 "STOP" => StopReason::EndTurn,
@@ -170,7 +191,11 @@ impl SseParser for GoogleSseParser {
     }
 
     fn on_eof(&mut self, pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {
-        if !self.saw_terminal {
+        if self.saw_terminal {
+            if let Some(usage) = self.latest_usage.take() {
+                pending.push_back(Ok(ResponseEvent::Usage(usage)));
+            }
+        } else {
             pending.push_back(Err(ClientError::StreamParse(
                 "stream ended unexpectedly before completion".into(),
             )));
@@ -186,11 +211,7 @@ impl GoogleSseParser {
     ) {
         if let Some(call) = part.function_call {
             self.saw_tool_call = true;
-            let id = call.id.unwrap_or_else(|| {
-                self.call_counter += 1;
-                let call_id = self.call_counter;
-                format!("call_{call_id}")
-            });
+            let id = call.id.unwrap_or_else(next_synthetic_call_id);
             pending.push_back(Ok(ResponseEvent::ToolCall {
                 id,
                 name: call.name,
@@ -237,28 +258,19 @@ struct GeminiRequest<'a> {
 
 impl<'a> GeminiRequest<'a> {
     fn from_request(req: &'a Request) -> Result<Self, ClientError> {
-        let mut call_names: HashMap<&'a str, &'a str> = HashMap::new();
-        for msg in &req.messages {
-            for block in &msg.content {
-                if let ContentBlock::ToolCall { id, name, .. } = block {
-                    call_names.insert(id.as_str(), name.as_str());
-                }
-            }
-        }
-
         let system_instruction = req.system.as_deref().map(|text| GeminiContent {
             role: None,
             parts: vec![GeminiPart::text(text)],
         });
 
-        let contents = req
-            .messages
-            .iter()
-            .map(|msg| GeminiContent::from_message(msg, &call_names))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .filter(|content| !content.parts.is_empty())
-            .collect();
+        let mut call_names: HashMap<&'a str, &'a str> = HashMap::new();
+        let mut contents = Vec::with_capacity(req.messages.len());
+        for msg in &req.messages {
+            let content = GeminiContent::from_message(msg, &mut call_names)?;
+            if !content.parts.is_empty() {
+                contents.push(content);
+            }
+        }
 
         let tools = if req.tools.is_empty() {
             Vec::new()
@@ -321,7 +333,7 @@ struct GeminiContent<'a> {
 impl<'a> GeminiContent<'a> {
     fn from_message(
         msg: &'a Message,
-        call_names: &HashMap<&'a str, &'a str>,
+        call_names: &mut HashMap<&'a str, &'a str>,
     ) -> Result<Self, ClientError> {
         let role = match msg.role {
             Role::User => "user",
@@ -374,7 +386,7 @@ impl<'a> GeminiPart<'a> {
 
     fn from_block(
         block: &'a ContentBlock,
-        call_names: &HashMap<&'a str, &'a str>,
+        call_names: &mut HashMap<&'a str, &'a str>,
     ) -> Result<Option<Self>, ClientError> {
         match block {
             ContentBlock::Text { text } => Ok(Some(Self::text(text.as_str()))),
@@ -416,15 +428,18 @@ impl<'a> GeminiPart<'a> {
                 name,
                 arguments,
                 thought_signature,
-            } => Ok(Some(Self {
-                thought_signature: thought_signature.as_deref(),
-                function_call: Some(GeminiFunctionCallOut {
-                    id: id.as_str(),
-                    name: name.as_str(),
-                    args: arguments,
-                }),
-                ..Self::default()
-            })),
+            } => {
+                call_names.insert(id.as_str(), name.as_str());
+                Ok(Some(Self {
+                    thought_signature: thought_signature.as_deref(),
+                    function_call: Some(GeminiFunctionCallOut {
+                        id: id.as_str(),
+                        name: name.as_str(),
+                        args: arguments,
+                    }),
+                    ..Self::default()
+                }))
+            }
 
             ContentBlock::ToolResult {
                 call_id,

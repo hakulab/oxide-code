@@ -16,8 +16,8 @@ use wiremock::{Mock, MockServer, Request as WiremockRequest, Respond, ResponseTe
 use super::auth::{read_counter, resolve_with_env_fallback};
 use super::{
     ClientError, MAX_RETRY_DELAY, MAX_SSE_LINE_BYTES, Request, ResponseEvent, SseParser,
-    StopReason, build_http_client, build_wire, collect_sse_chunks, map_sse_error,
-    normalize_media_type, parse_retry_after, retry_delay, send_with_retry,
+    StopReason, build_http_client, build_wire, collect_sse_chunks, format_http_error,
+    map_sse_error, normalize_media_type, parse_retry_after, retry_delay, send_with_retry,
     sse_event_stream_from_bytes,
 };
 use crate::config::{ProviderConfig, ProviderWire};
@@ -798,4 +798,70 @@ async fn static_api_key_does_not_retry_on_401() {
             "wire {wire_kind:?} static api_key must not retry on 401"
         );
     }
+}
+
+#[tokio::test]
+async fn http_error_formats_nested_source_cause_chain() {
+    #[derive(Debug)]
+    struct TestError {
+        message: &'static str,
+        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    }
+
+    impl std::fmt::Display for TestError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.message)
+        }
+    }
+
+    impl std::error::Error for TestError {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.source
+                .as_deref()
+                .map(|err| err as &(dyn std::error::Error + 'static))
+        }
+    }
+
+    let root = TestError {
+        message: "Connection refused (os error 61)",
+        source: None,
+    };
+    let mid = TestError {
+        message: "tcp connect error: Connection refused (os error 61)",
+        source: Some(Box::new(root)),
+    };
+    let top = TestError {
+        message: "error sending request for url (http://127.0.0.1:9/)",
+        source: Some(Box::new(mid)),
+    };
+
+    assert_eq!(
+        format_http_error(&top),
+        "error sending request for url (http://127.0.0.1:9/): tcp connect error: Connection refused (os error 61)"
+    );
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let addr = listener.local_addr().expect("read local addr");
+    drop(listener);
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build reqwest client");
+    let reqwest_err = client
+        .get(format!("http://{addr}/"))
+        .send()
+        .await
+        .expect_err("request to closed port must fail");
+    let plain = reqwest_err.to_string();
+    let wrapped = ClientError::Http(reqwest_err).to_string();
+
+    assert!(
+        wrapped.starts_with("HTTP error: "),
+        "unexpected formatted error: {wrapped}"
+    );
+    assert!(
+        wrapped.len() > "HTTP error: ".len() + plain.len(),
+        "expected nested .source() cause beyond `{plain}`, got `{wrapped}`"
+    );
 }
