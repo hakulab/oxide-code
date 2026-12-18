@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context as _, Result, bail};
 use crossterm::cursor::Show;
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -107,7 +108,12 @@ fn enter_screen(
     mouse_capture: bool,
     keyboard_enhancement: bool,
 ) -> io::Result<()> {
-    execute!(writer, EnterAlternateScreen, EnableBracketedPaste)?;
+    execute!(
+        writer,
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableFocusChange
+    )?;
     if mouse_capture {
         execute!(writer, EnableMouseCapture)?;
     }
@@ -125,7 +131,12 @@ fn reenter_screen(
     mouse_capture: bool,
     keyboard_enhancement: bool,
 ) -> io::Result<()> {
-    execute!(writer, EnterAlternateScreen, EnableBracketedPaste)?;
+    execute!(
+        writer,
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableFocusChange
+    )?;
     if mouse_capture {
         execute!(writer, EnableMouseCapture)?;
     }
@@ -154,7 +165,12 @@ fn leave_screen(
     if mouse_capture {
         execute!(writer, DisableMouseCapture)?;
     }
-    execute!(writer, DisableBracketedPaste, LeaveAlternateScreen)
+    execute!(
+        writer,
+        DisableFocusChange,
+        DisableBracketedPaste,
+        LeaveAlternateScreen
+    )
 }
 
 fn suspend_terminal(
@@ -266,7 +282,9 @@ fn open_in_external_editor_with(editor_cmd: &str, initial: &str) -> Result<Strin
 mod tests {
     use std::fs;
 
-    use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+    use crossterm::event::{
+        DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
+    };
     use crossterm::execute;
     use crossterm::terminal::{EndSynchronizedUpdate, LeaveAlternateScreen};
     use indoc::indoc;
@@ -445,5 +463,39 @@ mod tests {
                 "EndSynchronizedUpdate must precede LeaveAlternateScreen"
             );
         }
+    }
+
+    #[test]
+    fn enter_reenter_and_leave_screen_toggle_focus_change_events() {
+        let mut enable_focus_seq = Vec::new();
+        execute!(&mut enable_focus_seq, EnableFocusChange).expect("encode EnableFocusChange");
+        let mut disable_focus_seq = Vec::new();
+        execute!(&mut disable_focus_seq, DisableFocusChange).expect("encode DisableFocusChange");
+
+        let mut entered = Vec::new();
+        enter_screen(&mut entered, false, false).expect("enter_screen should succeed");
+        assert!(
+            entered
+                .windows(enable_focus_seq.len())
+                .any(|w| w == enable_focus_seq.as_slice()),
+            "enter_screen must emit EnableFocusChange"
+        );
+
+        let mut reentered = Vec::new();
+        reenter_screen(&mut reentered, false, false).expect("reenter_screen should succeed");
+        assert!(
+            reentered
+                .windows(enable_focus_seq.len())
+                .any(|w| w == enable_focus_seq.as_slice()),
+            "reenter_screen must emit EnableFocusChange"
+        );
+
+        let mut left = Vec::new();
+        leave_screen(&mut left, false, false).expect("leave_screen should succeed");
+        assert!(
+            left.windows(disable_focus_seq.len())
+                .any(|w| w == disable_focus_seq.as_slice()),
+            "leave_screen must emit DisableFocusChange"
+        );
     }
 }

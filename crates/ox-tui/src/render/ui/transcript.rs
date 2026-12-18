@@ -450,6 +450,10 @@ fn render_transcript_entry(
             );
             true
         }
+        TranscriptEntry::Recap { content } => {
+            render_recap_card_entry(lines, content, cache, ctx);
+            false
+        }
     }
 }
 
@@ -812,6 +816,50 @@ fn render_compaction_summary_entry(
             Line::from(Span::styled(hint, theme.chrome.muted)),
             &gutter_ctx,
         );
+    }
+}
+
+fn render_recap_card_entry(
+    out: &mut Vec<Line<'static>>,
+    content: &str,
+    cache: &mut MarkdownCache,
+    ctx: TranscriptCtx<'_>,
+) {
+    let glyphs = &ctx.config.glyphs;
+    let theme = ctx.render.theme;
+    let marker = glyphs.tool_expanded.as_str();
+
+    out.push(super::tool_call::build_header_line(
+        super::tool_call::HeaderParts {
+            marker,
+            marker_style: theme.chrome.muted,
+            icon: glyphs.tool_ok.as_str(),
+            name: "Session recap",
+            header_style: theme.chrome.border_focused,
+            target: None,
+            target_style: theme.tool.body,
+            badge: Some(super::tool_call::HeaderBadge::Text(
+                Cow::Borrowed("read-only"),
+                theme.chrome.muted,
+            )),
+            duration: None,
+        },
+        theme,
+        usize::from(ctx.inner_width),
+        ctx.ascii,
+    ));
+
+    let gutter_ctx =
+        super::tool_call::GutterCtx::new(theme, marker, false, ctx.inner_width, ctx.ascii, None);
+    let trimmed = content.trim();
+    if !trimmed.is_empty() {
+        let body_width = u16::try_from(gutter_ctx.body_width).unwrap_or(u16::MAX);
+        let md_opts = MarkdownOptions::new(theme)
+            .width((body_width > 0).then_some(body_width))
+            .ascii(ctx.ascii);
+        for line in render_markdown_incremental(cache, trimmed, &md_opts) {
+            super::tool_call::push_gutter_line(out, line, &gutter_ctx);
+        }
     }
 }
 

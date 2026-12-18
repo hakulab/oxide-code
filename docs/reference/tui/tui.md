@@ -180,6 +180,22 @@ max_visible = 5
 | `elapsed` | Compact elapsed duration since task start (`14s`, `2m15s`), frozen when the task reaches a terminal state        |
 | `summary` | Live activity or latest non-empty output line filling the remaining row width (gracefully truncated when narrow) |
 
+### `[tui.recap]`
+
+Controls opt-in lazy on-return session recaps and optional model or profile overrides for `/recap` (mutually exclusive). Recaps run via `host/complete` and render a read-only card in the transcript without modifying conversation history or invalidating the provider prompt cache.
+
+```toml title="config.toml"
+[tui.recap]
+idle_secs = 900
+profile = "fast"
+```
+
+| Field       | Type      | Default | Description                                                                                                                                                              |
+| ----------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `idle_secs` | `integer` | None    | Idle duration in seconds before lazy on-return recap triggers on `FocusGained`, first keystroke, or `/resume` of an old session (`0` disables; alias: `recap_idle_secs`) |
+| `model`     | `string`  | None    | Optional model key or wire model ID override for recap generation (cannot be combined with `profile`)                                                                    |
+| `profile`   | `string`  | None    | Optional agent profile override for recap generation (cannot be combined with `model`)                                                                                   |
+
 ## Mouse Interaction
 
 While mouse capture is enabled (see [`[tui.input.mouse]`][tui-input-mouse]), mouse scrolling and clicking work across the transcript, inline overlays, completion popups, and fullscreen modes. See [Mouse][keybindings-mouse] for the full interaction table.

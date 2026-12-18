@@ -68,6 +68,7 @@ fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
                 "preserve error handling details".into(),
             ))),
         ),
+        ("/recap", Some(CommandEffect::Recap)),
         ("/context", Some(CommandEffect::OpenContext)),
         ("/fork", Some(CommandEffect::Fork(None))),
         ("/fork 1", Some(CommandEffect::Fork(Some(1)))),

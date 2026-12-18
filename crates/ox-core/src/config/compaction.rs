@@ -1,6 +1,7 @@
 //! Context compaction configuration (`[compaction]` in `config.toml`).
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 
@@ -101,6 +102,10 @@ pub struct CompactionConfig {
     pub prompt_file: Option<PathBuf>,
     /// Optional instructions appended after the resolved compaction prompt template.
     pub compact_prompt_append: Option<String>,
+    /// Optional idle duration in seconds after which interactive sessions run automatic compaction
+    /// once per idle window when history exceeds `keep_recent_tokens`. `None` (or `0`) disables
+    /// idle auto-compaction.
+    pub idle_timeout_secs: Option<u64>,
 }
 
 impl Default for CompactionConfig {
@@ -115,11 +120,19 @@ impl Default for CompactionConfig {
             prompt: None,
             prompt_file: None,
             compact_prompt_append: None,
+            idle_timeout_secs: None,
         }
     }
 }
 
 impl CompactionConfig {
+    /// Returns the effective idle auto-compaction timeout, treating `Some(0)` as disabled.
+    #[must_use]
+    pub fn effective_idle_timeout(&self) -> Option<Duration> {
+        self.idle_timeout_secs
+            .filter(|&secs| secs > 0)
+            .map(Duration::from_secs)
+    }
     /// Returns the effective maximum attempt count, clamping `0` to `1`.
     #[must_use]
     pub const fn effective_max_attempts(&self) -> u32 {
@@ -195,6 +208,7 @@ mod tests {
             prompt = "Summarize concisely."
             prompt_file = "/tmp/compact.md"
             compact_prompt_append = "Preserve exact error traces."
+            idle_timeout_secs = 900
         "#};
 
         let cfg = Config::from_toml(raw).unwrap();
@@ -216,6 +230,19 @@ mod tests {
             cfg.compaction.compact_prompt_append.as_deref(),
             Some("Preserve exact error traces.")
         );
+        assert_eq!(cfg.compaction.idle_timeout_secs, Some(900));
+        assert_eq!(
+            cfg.compaction.effective_idle_timeout(),
+            Some(Duration::from_mins(15))
+        );
+
+        assert_eq!(CompactionConfig::default().idle_timeout_secs, None);
+        assert_eq!(CompactionConfig::default().effective_idle_timeout(), None);
+        let disabled_idle = CompactionConfig {
+            idle_timeout_secs: Some(0),
+            ..CompactionConfig::default()
+        };
+        assert_eq!(disabled_idle.effective_idle_timeout(), None);
 
         for (label, invalid) in [
             (

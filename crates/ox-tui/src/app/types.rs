@@ -65,6 +65,9 @@ pub enum TranscriptEntry {
         archived_session_id: Option<String>,
         archived_seq_range: Option<(i64, i64)>,
     },
+    Recap {
+        content: String,
+    },
 }
 
 impl TranscriptEntry {
@@ -205,6 +208,9 @@ pub enum AppAction {
         title: Option<String>,
     },
     Compact(Option<String>),
+    RequestRecap {
+        manual: bool,
+    },
     RunShell {
         command: String,
         inject: bool,

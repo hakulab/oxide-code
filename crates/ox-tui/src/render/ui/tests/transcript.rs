@@ -799,3 +799,24 @@ fn render_compaction_summary_card_toggles_via_ctrl_o_and_mouse_click() {
         "in-memory summary card should render fallback expand hint:\n{no_ptr_screen}"
     );
 }
+
+#[test]
+fn render_recap_card_is_read_only_and_does_not_mutate_history() {
+    let mut app = test_app();
+    _ = app.submit_user_message("audit cache invalidation".into(), Vec::new());
+    let before = app.messages().to_vec();
+
+    app.push_recap_card("- Goal: audit cache invalidation\n- Next: verify TTL behavior");
+
+    assert_eq!(app.messages(), before.as_slice());
+    let screen = render_to_string(&app, 80, 14);
+    assert!(
+        screen.contains("Session recap") && screen.contains("read-only"),
+        "expected read-only Session recap header in:\n{screen}"
+    );
+    assert!(
+        screen.contains("Goal: audit cache invalidation")
+            && screen.contains("Next: verify TTL behavior"),
+        "expected recap body in:\n{screen}"
+    );
+}

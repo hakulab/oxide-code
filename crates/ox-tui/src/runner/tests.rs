@@ -8,18 +8,20 @@ use async_trait::async_trait;
 use crossterm::event::{Event, KeyCode};
 use futures_util::{Stream, stream};
 use ox_core::agent::{AgentEventStream, CancellationToken, SteeringReceiver};
-use ox_core::compaction::CompactionError;
+use ox_core::compaction::{CompactionError, CompactionOutcome};
 use ox_core::hooks::HookInput;
 use ox_core::message::Message;
 use ox_core::session::{ForkPoint, SessionRecord, SessionStore};
 use ox_core::subagent::ForkedSession;
+use ox_protocol::plugin::HostCompleteParams;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, TestBackend};
 use tokio::sync::mpsc;
 
 use super::{
-    CompactFuture, EditorOutcome, PluginReloadOutcome, PluginReloader, PreparedPlugins, RunnerHost,
-    SinglePluginReloadOutcome, SyncOutputBackend,
+    CompactFuture, CompleteFuture, EditorOutcome, IdleCompactFuture, IdleCompactPrepared,
+    PluginReloadOutcome, PluginReloader, PreparedPlugins, RunnerHost, SinglePluginReloadOutcome,
+    SyncOutputBackend,
 };
 use crate::app::App;
 use crate::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
@@ -81,6 +83,7 @@ macro_rules! delegate_test_backend_methods {
 
 mod btw_side;
 mod commands;
+mod idle_recap;
 mod loop_events;
 mod plugin_loading;
 mod prompt_wait;
@@ -112,6 +115,10 @@ type BoxedFork<'a> = Box<
 >;
 type BoxedSwitch<'a> = Box<dyn FnMut(&str) -> anyhow::Result<Vec<Message>> + 'a>;
 type BoxedCompact<'a> = Box<dyn FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a> + 'a>;
+type BoxedIdleCompact<'a> =
+    Box<dyn FnMut(Vec<Message>, CancellationToken) -> Option<IdleCompactFuture> + 'a>;
+type BoxedComplete<'a> =
+    Box<dyn FnMut(HostCompleteParams, CancellationToken) -> Option<CompleteFuture> + 'a>;
 type BoxedApplyPlugins<'a> = Box<dyn FnMut(PreparedPlugins) -> PluginReloadOutcome + 'a>;
 type BoxedApplySinglePlugin<'a> =
     Box<dyn FnMut(&str, PreparedPlugins) -> SinglePluginReloadOutcome + 'a>;
@@ -130,6 +137,9 @@ struct TestHost<'a, B: Backend> {
     fork_session: BoxedFork<'a>,
     switch_session: BoxedSwitch<'a>,
     on_compact: BoxedCompact<'a>,
+    idle_compaction_config: Option<(Duration, u64)>,
+    start_idle_compact: BoxedIdleCompact<'a>,
+    start_complete: BoxedComplete<'a>,
     plugin_reloader: Option<Arc<dyn PluginReloader>>,
     doctor_runner: Option<Arc<dyn DoctorRunner>>,
     on_apply_prepared_plugins: BoxedApplyPlugins<'a>,
@@ -159,6 +169,9 @@ impl<B: Backend> Default for TestHost<'_, B> {
             fork_session: Box::new(|_, _, _| Ok(None)),
             switch_session: Box::new(|_| bail!("no session store configured")),
             on_compact: Box::new(|_, _| Box::pin(async { Err(CompactionError::NothingToCompact) })),
+            idle_compaction_config: None,
+            start_idle_compact: Box::new(|_, _| None),
+            start_complete: Box::new(|_, _| None),
             plugin_reloader: None,
             doctor_runner: None,
             on_apply_prepared_plugins: Box::new(|_| PluginReloadOutcome::default()),
@@ -238,6 +251,40 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
 
     fn on_compact(&mut self, focus: Option<String>, messages: Vec<Message>) -> CompactFuture<'_> {
         (self.on_compact)(focus, messages)
+    }
+
+    fn idle_compaction_config(&self) -> Option<(Duration, u64)> {
+        self.idle_compaction_config
+    }
+
+    fn start_idle_compact(
+        &mut self,
+        messages: Vec<Message>,
+        cancel: CancellationToken,
+    ) -> Option<IdleCompactFuture> {
+        (self.start_idle_compact)(messages, cancel)
+    }
+
+    fn commit_idle_compact(
+        &mut self,
+        prepared: IdleCompactPrepared,
+        messages: &mut Vec<Message>,
+    ) -> Result<CompactionOutcome, CompactionError> {
+        match prepared {
+            IdleCompactPrepared::Mock(next_messages, outcome) => {
+                *messages = next_messages;
+                Ok(outcome)
+            }
+            IdleCompactPrepared::Agent(_) => Err(CompactionError::NothingToCompact),
+        }
+    }
+
+    fn start_complete(
+        &mut self,
+        params: HostCompleteParams,
+        cancel: CancellationToken,
+    ) -> Option<CompleteFuture> {
+        (self.start_complete)(params, cancel)
     }
 
     fn plugin_reloader(&self) -> Option<Arc<dyn PluginReloader>> {

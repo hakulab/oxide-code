@@ -128,7 +128,8 @@ fn format_entry(entry: &TranscriptEntry) -> Option<String> {
 
         TranscriptEntry::Thinking(_)
         | TranscriptEntry::System(_)
-        | TranscriptEntry::Markdown(_) => None,
+        | TranscriptEntry::Markdown(_)
+        | TranscriptEntry::Recap { .. } => None,
     }
 }
 

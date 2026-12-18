@@ -22,13 +22,15 @@ use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
+use super::recap::{RECAP_NOTICE_KEY, build_recap_params, current_unix_ms, is_session_older_than};
 use super::{
-    ActiveBtw, ActivePluginLoad, ActiveSideTurn, ActiveTurn, BackgroundEvent,
-    ClipboardPasteOutcome, CompactResult, DiffRefreshOutcome, DoctorRunOutcome, EditorOutcome,
-    LoopContext, LoopControl, ModelSwitchOutcome, PluginCommandOutcome, PluginLoadOutcome,
-    PluginReloadOutcome, PreparedPluginPayload, RunnerHost, ServiceRestartOutcome,
-    ServiceRestartTaskOutcome, ShellCommandOutcome, SinglePluginPayload, SinglePluginReloadOutcome,
-    SinglePluginTaskOutcome, cancel_all_active, prune_injected_peer_mail, reload_plugins_in_place,
+    ActiveBtw, ActiveIdleCompact, ActivePluginLoad, ActiveRecap, ActiveSideTurn, ActiveTurn,
+    BackgroundEvent, ClipboardPasteOutcome, CompactResult, DiffRefreshOutcome, DoctorRunOutcome,
+    EditorOutcome, IdleCompactOutcome, LoopContext, LoopControl, ModelSwitchOutcome,
+    PluginCommandOutcome, PluginLoadOutcome, PluginReloadOutcome, PreparedPluginPayload,
+    RecapOutcome, RunnerHost, ServiceRestartOutcome, ServiceRestartTaskOutcome,
+    ShellCommandOutcome, SinglePluginPayload, SinglePluginReloadOutcome, SinglePluginTaskOutcome,
+    cancel_all_active, prune_injected_peer_mail, reload_plugins_in_place,
 };
 use crate::app::{
     App, AppAction, BUSY_COMMAND_NOTICE_KEY, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL,
@@ -86,15 +88,27 @@ where
         }
         AppAction::ListSideChats => handle_side_list(ctx.app),
         AppAction::ListPeers => handle_list_peers(ctx.app).await,
-        AppAction::SwitchSession(id) => {
-            handle_switch_session(ctx.app, &id, &mut |sid| ctx.host.switch_session(sid));
-        }
+        AppAction::SwitchSession(id) => handle_switch_session_action(ctx, &id),
         AppAction::ForkSession {
             session_id,
             at,
             title,
-        } => handle_fork_session(ctx.app, &session_id, at, title.as_deref(), ctx.host),
-        AppAction::Compact(focus) => handle_compact(ctx, focus).await,
+        } => {
+            ctx.active_idle_compact.cancel_and_clear();
+            ctx.active_recap.cancel_and_clear();
+            handle_fork_session(ctx.app, &session_id, at, title.as_deref(), ctx.host);
+        }
+        AppAction::Compact(focus) => {
+            ctx.active_idle_compact.cancel_and_clear();
+            handle_compact(ctx, focus).await;
+        }
+        AppAction::RequestRecap { manual } => spawn_recap(
+            ctx.app,
+            ctx.active_recap,
+            ctx.host,
+            ctx.background_tx,
+            manual,
+        ),
         AppAction::RunShell { command, inject } => spawn_shell_command(
             ctx.app,
             ctx.background_tx,
@@ -191,6 +205,8 @@ fn handle_quit_action<B: Backend, H: RunnerHost<B>>(
         ctx.active_btw,
         ctx.active_side,
         ctx.active_plugin_load,
+        ctx.active_idle_compact,
+        ctx.active_recap,
         ctx.shell_cancel,
     );
     LoopControl::Break
@@ -204,6 +220,7 @@ fn handle_submit_action<B, H>(
     B: Backend,
     H: RunnerHost<B>,
 {
+    ctx.active_idle_compact.cancel_and_clear();
     if ctx.app.is_loading_plugins() {
         ctx.app.queue_pending_submit(text, attachments);
     } else {
@@ -571,6 +588,33 @@ async fn handle_list_peers(app: &mut App) {
     app.push_markdown_message(lines.join("\n"));
 }
 
+fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    session_id: &str,
+) {
+    ctx.active_idle_compact.cancel_and_clear();
+    ctx.active_recap.cancel_and_clear();
+    let resumed_updated_at = session_updated_at(ctx.app, session_id);
+    handle_switch_session(ctx.app, session_id, &mut |sid| ctx.host.switch_session(sid));
+    ctx.app
+        .record_activity(tokio::time::Instant::now().into_std());
+    if let (Some(threshold), Some(updated_at)) = (
+        ctx.app.tui_config().recap.effective_idle_duration(),
+        resumed_updated_at,
+    ) && !ctx.app.messages().is_empty()
+        && is_session_older_than(updated_at, current_unix_ms(), threshold)
+    {
+        ctx.app.mark_recapped_this_window();
+        spawn_recap(
+            ctx.app,
+            ctx.active_recap,
+            ctx.host,
+            ctx.background_tx,
+            false,
+        );
+    }
+}
+
 pub(super) fn handle_switch_session<W>(app: &mut App, session_id: &str, switch_session: &mut W)
 where
     W: FnMut(&str) -> Result<Vec<Message>>,
@@ -745,6 +789,147 @@ pub(super) fn apply_compact_result(app: &mut App, result: CompactResult) {
             app.push_system_message(format!("compaction failed: {err}"));
         }
     }
+}
+
+pub(super) fn spawn_idle_compact<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    active_idle_compact: &mut ActiveIdleCompact,
+    host: &mut H,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
+) {
+    app.mark_idle_compacted();
+    let (generation, cancel) = active_idle_compact.start();
+    let Some(fut) = host.start_idle_compact(app.messages().to_vec(), cancel) else {
+        active_idle_compact.cancel_and_clear();
+        return;
+    };
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        if let Some(result) = fut.await {
+            _ = tx.send(BackgroundEvent::IdleCompact(IdleCompactOutcome {
+                generation,
+                result,
+            }));
+        }
+    });
+}
+
+pub(super) fn apply_idle_compact_outcome<B: Backend, H: RunnerHost<B>>(
+    outcome: IdleCompactOutcome,
+    app: &mut App,
+    active_idle_compact: &mut ActiveIdleCompact,
+    host: &mut H,
+) {
+    if !active_idle_compact.take_if_matching(outcome.generation) || app.is_busy() {
+        return;
+    }
+    match outcome.result {
+        Ok(prepared) => {
+            let mut messages = app.messages().to_vec();
+            match host.commit_idle_compact(prepared, &mut messages) {
+                Ok(compaction) => {
+                    app.apply_agent_event(AgentEvent::Compacted {
+                        before_messages: compaction.before_messages,
+                        after_messages: compaction.after_messages,
+                        summary_chars: compaction.summary.chars().count(),
+                        trigger: compaction.trigger,
+                        messages,
+                    });
+                    host.sync_context_metadata(app);
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to commit idle auto-compaction");
+                }
+            }
+        }
+        Err(CompactionError::NothingToCompact) => {}
+        Err(err) => {
+            tracing::warn!(error = %err, "idle auto-compaction failed");
+        }
+    }
+}
+
+pub(super) fn spawn_recap<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    active_recap: &mut ActiveRecap,
+    host: &mut H,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
+    manual: bool,
+) {
+    if app.messages().is_empty() {
+        if manual {
+            app.push_system_message("Nothing to recap yet.");
+        }
+        return;
+    }
+    let params = build_recap_params(app.messages(), app.session_id(), &app.tui_config().recap);
+    let (generation, cancel) = active_recap.start();
+    let Some(fut) = host.start_complete(params, cancel) else {
+        active_recap.cancel_and_clear();
+        if manual {
+            app.push_system_message("Recap is unavailable for this host.");
+        }
+        return;
+    };
+    if manual {
+        app.notices_mut().upsert(Notice::new(
+            RECAP_NOTICE_KEY,
+            NoticeSeverity::Info,
+            "Generating session recap...",
+        ));
+    }
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        if let Some(result) = fut.await {
+            _ = tx.send(BackgroundEvent::Recap(RecapOutcome {
+                generation,
+                manual,
+                result,
+            }));
+        }
+    });
+}
+
+pub(super) fn apply_recap_outcome(
+    outcome: RecapOutcome,
+    app: &mut App,
+    active_recap: &mut ActiveRecap,
+) {
+    if !active_recap.take_if_matching(outcome.generation) {
+        return;
+    }
+    _ = app.notices_mut().remove(RECAP_NOTICE_KEY);
+    match outcome.result {
+        Ok(res) => {
+            let trimmed = res.content.trim();
+            if trimmed.is_empty() {
+                if outcome.manual {
+                    app.push_system_message("Recap returned an empty response.");
+                }
+            } else {
+                app.push_recap_card(trimmed);
+            }
+        }
+        Err(err) => {
+            if outcome.manual {
+                app.push_system_message(format!("recap failed: {err}"));
+            } else {
+                tracing::warn!(error = %err, "automatic on-return recap failed");
+            }
+        }
+    }
+}
+
+fn session_updated_at(app: &App, session_id: &str) -> Option<i64> {
+    let store = app.session_store()?;
+    with_session_store(store, |guard| {
+        guard
+            .get_session(session_id)
+            .map_err(|err| err.to_string())
+            .map(|opt| opt.map(|record| record.updated_at))
+    })
+    .ok()
+    .flatten()
 }
 
 fn spawn_shell_command(

@@ -2,6 +2,7 @@
 
 mod compaction;
 pub use self::compaction::PreparedCompaction;
+mod complete;
 mod hooks;
 mod steering;
 mod tools;

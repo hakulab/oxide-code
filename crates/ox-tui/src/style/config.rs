@@ -3,8 +3,9 @@
 use std::borrow::Cow;
 use std::path::Path;
 use std::sync::LazyLock;
+use std::time::Duration;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use ox_core::config::deep_merge_table;
 use serde::ser::SerializeMap as _;
 use serde::{Deserialize, Serialize};
@@ -497,6 +498,24 @@ impl Default for TuiTasksConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiRecapConfig {
+    #[serde(alias = "recap_idle_secs")]
+    pub idle_secs: Option<u64>,
+    pub model: Option<String>,
+    pub profile: Option<String>,
+}
+
+impl TuiRecapConfig {
+    #[must_use]
+    pub fn effective_idle_duration(&self) -> Option<Duration> {
+        self.idle_secs
+            .filter(|&secs| secs > 0)
+            .map(Duration::from_secs)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiConfig {
@@ -506,6 +525,8 @@ pub struct TuiConfig {
     pub glyphs: TuiGlyphsConfig,
     pub hints: TuiHintsConfig,
     pub tasks: TuiTasksConfig,
+    #[serde(default)]
+    pub recap: TuiRecapConfig,
 }
 
 impl Default for TuiConfig {
@@ -595,6 +616,9 @@ pub fn resolve_tui_config(
     let mut config: TuiConfig = toml::Value::Table(merged)
         .try_into()
         .context("invalid TUI configuration")?;
+    if config.recap.model.is_some() && config.recap.profile.is_some() {
+        bail!("invalid TUI configuration: `[tui.recap]` cannot specify both `model` and `profile`");
+    }
     config.input.chord_timeout_ms = config.input.chord_timeout_ms.max(50);
     config.input.mouse.scroll_lines = config.input.mouse.scroll_lines.max(1);
     config.tasks.max_visible = config.tasks.max_visible.max(1);
