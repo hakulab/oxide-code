@@ -1,7 +1,7 @@
 //! Low-level NDJSON JSON-RPC 2.0 transport for plugin subprocesses and async streams.
 
 use std::collections::{HashMap, VecDeque};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -22,9 +22,12 @@ use crate::cancelled_or_pending;
 
 const MAX_CANCELLED_IDS: usize = 1024;
 const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
+const MAX_STDERR_TAIL_LINES: usize = 10;
+const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
 const OX_VERSION_ENV: &str = "OX_VERSION";
 
 type WriterTx = Arc<StdMutex<Option<mpsc::UnboundedSender<Vec<u8>>>>>;
+type StderrTail = Arc<StdMutex<VecDeque<String>>>;
 
 pub(super) struct RpcCall<'a> {
     pub(super) id: u64,
@@ -66,8 +69,25 @@ impl PendingState {
     }
 }
 
+struct AbortOnDrop(JoinHandle<()>);
+
+impl AbortOnDrop {
+    async fn drain_or_abort(mut self, timeout: Duration) {
+        _ = tokio::time::timeout(timeout, &mut self.0).await;
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 pub(super) struct PluginTransport {
+    plugin_name: Option<String>,
     child: TokioMutex<Option<ProcessGroupChild>>,
+    stderr_tail: StderrTail,
+    stderr_task: TokioMutex<Option<AbortOnDrop>>,
     writer_tx: WriterTx,
     pending: Arc<StdMutex<PendingState>>,
     reader_task: JoinHandle<()>,
@@ -78,6 +98,7 @@ impl Drop for PluginTransport {
     fn drop(&mut self) {
         self.reader_task.abort();
         self.writer_task.abort();
+        _ = self.stderr_task.get_mut().take();
         *crate::lock_unpoisoned(&self.writer_tx) = None;
     }
 }
@@ -120,9 +141,24 @@ impl PluginTransport {
             .ok_or_else(|| PluginError::Protocol("failed to capture plugin stderr".into()))?;
 
         let plugin_name = config.name.clone();
-        _ = tokio::spawn(forward_stderr_lines(stderr, plugin_name));
+        let stderr_tail = Arc::new(StdMutex::new(VecDeque::with_capacity(
+            MAX_STDERR_TAIL_LINES,
+        )));
+        let stderr_task = AbortOnDrop(tokio::spawn(forward_stderr_lines(
+            stderr,
+            plugin_name.clone(),
+            Arc::clone(&stderr_tail),
+        )));
 
-        Ok(Self::from_parts(Some(child), stdout, stdin, callback))
+        Ok(Self::from_parts(
+            Some(plugin_name),
+            Some(child),
+            stderr_tail,
+            Some(stderr_task),
+            stdout,
+            stdin,
+            callback,
+        ))
     }
 
     pub(super) fn from_io<R, W>(reader: R, writer: W, callback: Arc<dyn HostCallback>) -> Self
@@ -130,11 +166,22 @@ impl PluginTransport {
         R: AsyncRead + Send + 'static,
         W: AsyncWrite + Send + 'static,
     {
-        Self::from_parts(None, reader, writer, callback)
+        Self::from_parts(
+            None,
+            None,
+            Arc::new(StdMutex::new(VecDeque::new())),
+            None,
+            reader,
+            writer,
+            callback,
+        )
     }
 
     fn from_parts<R, W>(
+        plugin_name: Option<String>,
         child: Option<ProcessGroupChild>,
+        stderr_tail: StderrTail,
+        stderr_task: Option<AbortOnDrop>,
         reader: R,
         writer: W,
         callback: Arc<dyn HostCallback>,
@@ -156,12 +203,27 @@ impl PluginTransport {
         ));
 
         Self {
+            plugin_name,
             child: TokioMutex::new(child),
+            stderr_tail,
+            stderr_task: TokioMutex::new(stderr_task),
             writer_tx,
             pending,
             reader_task,
             writer_task,
         }
+    }
+
+    pub(super) fn plugin_name(&self) -> Option<&str> {
+        self.plugin_name.as_deref()
+    }
+
+    pub(super) fn stderr_tail(&self) -> Option<String> {
+        let guard = crate::lock_unpoisoned(&self.stderr_tail);
+        if guard.is_empty() {
+            return None;
+        }
+        Some(guard.iter().cloned().collect::<Vec<_>>().join("\n"))
     }
 
     pub(super) fn is_closed(&self) -> bool {
@@ -224,17 +286,27 @@ impl PluginTransport {
         }
     }
 
-    pub(super) async fn shutdown_child(&self) {
+    pub(super) async fn shutdown_child(&self) -> Option<ExitStatus> {
         fail_all_pending(&self.pending, PluginError::Closed);
         *crate::lock_unpoisoned(&self.writer_tx) = None;
         let mut child_guard = self.child.lock().await;
-        if let Some(mut child) = child_guard.take()
-            && tokio::time::timeout(TERM_GRACE_PERIOD, child.wait())
-                .await
-                .is_err()
-        {
-            child.terminate().await;
+        let exit_status = if let Some(mut child) = child_guard.take() {
+            match tokio::time::timeout(TERM_GRACE_PERIOD, child.wait()).await {
+                Ok(Ok(status)) => Some(status),
+                Ok(Err(_)) => None,
+                Err(_) => {
+                    child.terminate().await;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        drop(child_guard);
+        if let Some(task) = self.stderr_task.lock().await.take() {
+            task.drain_or_abort(STDERR_DRAIN_TIMEOUT).await;
         }
+        exit_status
     }
 }
 
@@ -483,7 +555,7 @@ async fn sleep_or_pending(timeout: Option<Duration>) -> u64 {
     }
 }
 
-async fn forward_stderr_lines<R>(stderr: R, name: String)
+async fn forward_stderr_lines<R>(stderr: R, name: String, tail: StderrTail)
 where
     R: AsyncRead + Unpin,
 {
@@ -508,7 +580,7 @@ where
                 }
                 let line = String::from_utf8_lossy(&buf);
                 if hit_limit {
-                    log_stderr_line(&name, &line, Some(MAX_STDERR_LINE_BYTES));
+                    log_stderr_line(&name, &line, Some(MAX_STDERR_LINE_BYTES), &tail);
                     if let Err(err) = discard_until_newline(&mut reader).await {
                         tracing::debug!(
                             plugin = %name,
@@ -518,7 +590,7 @@ where
                         break;
                     }
                 } else {
-                    log_stderr_line(&name, &line, None);
+                    log_stderr_line(&name, &line, None, &tail);
                 }
             }
 
@@ -530,143 +602,34 @@ where
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StderrLevel {
-    Debug,
-    Warn,
-    Error,
-}
-
-fn log_stderr_line(plugin: &str, line: &str, truncated_max_bytes: Option<usize>) {
-    let Some(level) = classify_stderr_level(line) else {
+fn log_stderr_line(
+    plugin: &str,
+    line: &str,
+    truncated_max_bytes: Option<usize>,
+    tail: &StderrTail,
+) {
+    if line.trim().is_empty() {
         return;
-    };
+    }
 
-    match (level, truncated_max_bytes) {
-        (StderrLevel::Debug, Some(max_bytes)) => tracing::debug!(
+    {
+        let mut guard = crate::lock_unpoisoned(tail);
+        if guard.len() >= MAX_STDERR_TAIL_LINES {
+            _ = guard.pop_front();
+        }
+        guard.push_back(line.to_owned());
+    }
+
+    if let Some(max_bytes) = truncated_max_bytes {
+        tracing::info!(
             plugin = %plugin,
             stderr = %line,
             max_bytes,
             "plugin stderr (truncated)"
-        ),
-        (StderrLevel::Warn, Some(max_bytes)) => tracing::warn!(
-            plugin = %plugin,
-            stderr = %line,
-            max_bytes,
-            "plugin stderr (truncated)"
-        ),
-        (StderrLevel::Error, Some(max_bytes)) => tracing::error!(
-            plugin = %plugin,
-            stderr = %line,
-            max_bytes,
-            "plugin stderr (truncated)"
-        ),
-        (StderrLevel::Debug, None) => {
-            tracing::debug!(plugin = %plugin, stderr = %line, "plugin stderr");
-        }
-        (StderrLevel::Warn, None) => {
-            tracing::warn!(plugin = %plugin, stderr = %line, "plugin stderr");
-        }
-        (StderrLevel::Error, None) => {
-            tracing::error!(plugin = %plugin, stderr = %line, "plugin stderr");
-        }
-    }
-}
-
-fn classify_stderr_level(line: &str) -> Option<StderrLevel> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let lower = trimmed.to_ascii_lowercase();
-    if is_panic_stderr_line(&lower) {
-        return Some(StderrLevel::Error);
-    }
-    if let Some(level) = structured_stderr_level(&lower) {
-        return Some(level);
-    }
-
-    if is_error_stderr_line(trimmed, &lower) {
-        Some(StderrLevel::Error)
-    } else if is_warn_stderr_line(trimmed, &lower) {
-        Some(StderrLevel::Warn)
+        );
     } else {
-        Some(StderrLevel::Debug)
+        tracing::info!(plugin = %plugin, stderr = %line, "plugin stderr");
     }
-}
-
-fn is_panic_stderr_line(lower: &str) -> bool {
-    lower.contains("panicked at") || (lower.contains("thread '") && lower.contains("panicked"))
-}
-
-fn structured_stderr_level(lower: &str) -> Option<StderrLevel> {
-    for token in lower.split_whitespace() {
-        if let Some(raw_value) = token.strip_prefix("level=") {
-            let value = raw_value.trim_matches(['"', '\'']);
-            if let Some(level) = parse_structured_level(value) {
-                return Some(level);
-            }
-        }
-    }
-
-    for (marker, level) in [
-        (r#""level":"error""#, StderrLevel::Error),
-        (r#""level": "error""#, StderrLevel::Error),
-        (r#""level":"fatal""#, StderrLevel::Error),
-        (r#""level": "fatal""#, StderrLevel::Error),
-        (r#""level":"warn""#, StderrLevel::Warn),
-        (r#""level": "warn""#, StderrLevel::Warn),
-        (r#""level":"warning""#, StderrLevel::Warn),
-        (r#""level": "warning""#, StderrLevel::Warn),
-        (r#""level":"info""#, StderrLevel::Debug),
-        (r#""level": "info""#, StderrLevel::Debug),
-        (r#""level":"debug""#, StderrLevel::Debug),
-        (r#""level": "debug""#, StderrLevel::Debug),
-        (r#""level":"trace""#, StderrLevel::Debug),
-        (r#""level": "trace""#, StderrLevel::Debug),
-    ] {
-        if lower.contains(marker) {
-            return Some(level);
-        }
-    }
-
-    None
-}
-
-fn parse_structured_level(value: &str) -> Option<StderrLevel> {
-    match value {
-        "error" | "fatal" => Some(StderrLevel::Error),
-        "warn" | "warning" => Some(StderrLevel::Warn),
-        "info" | "debug" | "trace" => Some(StderrLevel::Debug),
-        _ => None,
-    }
-}
-
-fn is_error_stderr_line(trimmed: &str, lower: &str) -> bool {
-    trimmed.starts_with("ERROR ")
-        || trimmed.starts_with("FATAL ")
-        || lower.starts_with("error:")
-        || lower.starts_with("fatal:")
-        || trimmed.contains(" ERROR ")
-        || trimmed.contains(" FATAL ")
-        || trimmed.contains(" ERROR:")
-        || trimmed.contains(" FATAL:")
-        || trimmed.contains("[ERROR]")
-        || trimmed.contains("[FATAL]")
-}
-
-fn is_warn_stderr_line(trimmed: &str, lower: &str) -> bool {
-    trimmed.starts_with("WARN ")
-        || trimmed.starts_with("WARNING ")
-        || lower.starts_with("warn:")
-        || lower.starts_with("warning:")
-        || trimmed.contains(" WARN ")
-        || trimmed.contains(" WARNING ")
-        || trimmed.contains(" WARN:")
-        || trimmed.contains(" WARNING:")
-        || trimmed.contains("[WARN]")
-        || trimmed.contains("[WARNING]")
 }
 
 async fn discard_until_newline<R>(reader: &mut BufReader<R>) -> std::io::Result<()>
@@ -689,8 +652,8 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::fmt;
+    use std::collections::{BTreeMap, VecDeque};
+    use std::fmt::{self, Write as _};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -700,131 +663,48 @@ mod tests {
     use tracing::field::{Field, Visit};
     use tracing::{Event, Id, Level, Metadata, Subscriber};
 
-    use super::super::NoopHostCallback;
+    use super::super::{NoopHostCallback, PluginClient};
     use super::{
-        MAX_CANCELLED_IDS, MAX_STDERR_LINE_BYTES, OX_VERSION_ENV, PendingState, PluginConfig,
-        PluginError, PluginTransport, RpcCall, StderrLevel, classify_stderr_level,
-        forward_stderr_lines,
+        MAX_CANCELLED_IDS, MAX_STDERR_LINE_BYTES, MAX_STDERR_TAIL_LINES, OX_VERSION_ENV,
+        PendingState, PluginConfig, PluginError, PluginTransport, RpcCall, forward_stderr_lines,
     };
 
-    #[test]
-    fn classify_stderr_level_maps_blank_debug_warn_and_error_lines() {
-        let cases = [
-            ("", None),
-            ("   \t  ", None),
-            (
-                r#"time=2026-12-18T06:00:00Z level=INFO msg="GitHub MCP Server running on stdio""#,
-                Some(StderrLevel::Debug),
-            ),
-            (
-                "chrome-devtools-mcp v0.1.0 started",
-                Some(StderrLevel::Debug),
-            ),
-            ("Usage: my-plugin [OPTIONS]", Some(StderrLevel::Debug)),
-            ("Usage: plugin --log-level=error", Some(StderrLevel::Debug)),
-            (
-                r#"level=INFO msg="retrying after ERROR""#,
-                Some(StderrLevel::Debug),
-            ),
-            (
-                "WARN ox_plugin_mcp::bridge: slow tool response",
-                Some(StderrLevel::Warn),
-            ),
-            (
-                "2026-12-18T06:00:00Z  WARN ox_plugin_mcp::bridge: retrying",
-                Some(StderrLevel::Warn),
-            ),
-            (
-                "2026-12-18 06:00:00 WARN: retrying",
-                Some(StderrLevel::Warn),
-            ),
-            ("[WARN] slow query", Some(StderrLevel::Warn)),
-            (
-                "time=2026-12-18T06:00:00Z level=WARN msg=retrying",
-                Some(StderrLevel::Warn),
-            ),
-            (
-                r#"{"level":"warning","msg":"deprecated"}"#,
-                Some(StderrLevel::Warn),
-            ),
-            ("warning: deprecated flag", Some(StderrLevel::Warn)),
-            ("Error: No such option: --unknown", Some(StderrLevel::Error)),
-            ("error: failed to bind", Some(StderrLevel::Error)),
-            ("fatal: not a git repository", Some(StderrLevel::Error)),
-            ("[ERROR] connection refused", Some(StderrLevel::Error)),
-            (
-                "2026-12-18 06:00:00 ERROR: failed",
-                Some(StderrLevel::Error),
-            ),
-            (
-                "thread 'main' panicked at src/main.rs:12:5:",
-                Some(StderrLevel::Error),
-            ),
-            (
-                "time=2026-12-18T06:00:00Z level=ERROR msg=boom",
-                Some(StderrLevel::Error),
-            ),
-            (
-                r#"{"level":"fatal","msg":"crash"}"#,
-                Some(StderrLevel::Error),
-            ),
-            (
-                "2026-12-18T06:00:00Z ERROR ox_plugin_mcp::bridge: failed",
-                Some(StderrLevel::Error),
-            ),
-        ];
-
-        for (line, expected) in cases {
-            assert_eq!(classify_stderr_level(line), expected, "line `{line}`");
-        }
-    }
-
     #[tokio::test]
-    async fn forward_stderr_lines_routes_levels_and_skips_blank_lines() {
+    async fn forward_stderr_lines_logs_info_skips_blank_lines_and_bounds_tail() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let subscriber = CaptureSubscriber {
             events: Arc::clone(&events),
         };
         let _guard = tracing::subscriber::set_default(subscriber);
 
-        let input = indoc! {"
-
-            time=2026-12-18T06:00:00Z level=INFO msg=ready
-            WARN ox_plugin_mcp::bridge: retrying
-            Error: No such option
-        "};
-        let (mut writer, reader) = tokio::io::duplex(512);
+        let mut input = String::from("\n   \t  \n");
+        for idx in 1..=(MAX_STDERR_TAIL_LINES + 2) {
+            _ = writeln!(input, "line {idx}");
+        }
+        let (mut writer, reader) = tokio::io::duplex(1024);
         writer
             .write_all(input.as_bytes())
             .await
             .expect("write mock stderr");
         drop(writer);
 
-        forward_stderr_lines(reader, "mcp-plugin".to_owned()).await;
+        let tail = Arc::new(Mutex::new(VecDeque::new()));
+        forward_stderr_lines(reader, "mcp-plugin".to_owned(), Arc::clone(&tail)).await;
 
-        assert_eq!(
-            *events.lock().expect("lock events"),
-            vec![
-                RecordedEvent {
-                    level: Some(Level::DEBUG),
-                    message: Some("plugin stderr".to_owned()),
-                    plugin: Some("mcp-plugin".to_owned()),
-                    stderr: Some("time=2026-12-18T06:00:00Z level=INFO msg=ready".to_owned()),
-                },
-                RecordedEvent {
-                    level: Some(Level::WARN),
-                    message: Some("plugin stderr".to_owned()),
-                    plugin: Some("mcp-plugin".to_owned()),
-                    stderr: Some("WARN ox_plugin_mcp::bridge: retrying".to_owned()),
-                },
-                RecordedEvent {
-                    level: Some(Level::ERROR),
-                    message: Some("plugin stderr".to_owned()),
-                    plugin: Some("mcp-plugin".to_owned()),
-                    stderr: Some("Error: No such option".to_owned()),
-                },
-            ]
-        );
+        let recorded = events.lock().expect("lock events");
+        assert_eq!(recorded.len(), MAX_STDERR_TAIL_LINES + 2);
+        assert!(recorded.iter().all(|event| {
+            event.level == Some(Level::INFO)
+                && event.message.as_deref() == Some("plugin stderr")
+                && event.plugin.as_deref() == Some("mcp-plugin")
+        }));
+        assert_eq!(recorded[0].stderr.as_deref(), Some("line 1"));
+
+        let captured_tail: Vec<String> = tail.lock().expect("lock tail").iter().cloned().collect();
+        let expected_tail: Vec<String> = (3..=(MAX_STDERR_TAIL_LINES + 2))
+            .map(|idx| format!("line {idx}"))
+            .collect();
+        assert_eq!(captured_tail, expected_tail);
     }
 
     #[tokio::test]
@@ -848,12 +728,13 @@ mod tests {
                 .expect("write oversized stderr");
         });
 
-        forward_stderr_lines(reader, "noisy-plugin".to_owned()).await;
+        let tail = Arc::new(Mutex::new(VecDeque::new()));
+        forward_stderr_lines(reader, "noisy-plugin".to_owned(), Arc::clone(&tail)).await;
         write_task.await.expect("writer task");
 
         let recorded = events.lock().expect("lock events");
         assert_eq!(recorded.len(), 2);
-        assert_eq!(recorded[0].level, Some(Level::ERROR));
+        assert_eq!(recorded[0].level, Some(Level::INFO));
         assert_eq!(
             recorded[0].message.as_deref(),
             Some("plugin stderr (truncated)")
@@ -862,13 +743,13 @@ mod tests {
             recorded[0].stderr.as_deref().map(str::len),
             Some(MAX_STDERR_LINE_BYTES)
         );
-        assert_eq!(recorded[1].level, Some(Level::DEBUG));
+        assert_eq!(recorded[1].level, Some(Level::INFO));
         assert_eq!(recorded[1].message.as_deref(), Some("plugin stderr"));
         assert_eq!(recorded[1].stderr.as_deref(), Some("after"));
     }
 
     #[tokio::test]
-    async fn forward_stderr_lines_emits_debug_by_default_and_survives_invalid_utf8() {
+    async fn forward_stderr_lines_emits_info_and_survives_invalid_utf8() {
         let replacement = char::REPLACEMENT_CHARACTER;
         let cases: [(&str, &[u8], [&str; 2]); 2] = [
             (
@@ -897,15 +778,17 @@ mod tests {
             writer.write_all(input).await.expect("write mock stderr");
             drop(writer);
 
-            forward_stderr_lines(reader, plugin.to_owned()).await;
+            let tail = Arc::new(Mutex::new(VecDeque::new()));
+            forward_stderr_lines(reader, plugin.to_owned(), tail).await;
 
             let expected: Vec<RecordedEvent> = expected_lines
                 .into_iter()
                 .map(|line| RecordedEvent {
-                    level: Some(Level::DEBUG),
+                    level: Some(Level::INFO),
                     message: Some("plugin stderr".to_owned()),
                     plugin: Some(plugin.to_owned()),
                     stderr: Some(line.to_owned()),
+                    stderr_tail: None,
                 })
                 .collect();
             assert_eq!(
@@ -957,18 +840,62 @@ mod tests {
             captured,
             vec![
                 RecordedEvent {
-                    level: Some(Level::DEBUG),
+                    level: Some(Level::INFO),
                     message: Some("plugin stderr".to_owned()),
                     plugin: Some("stderr-child".to_owned()),
                     stderr: Some("boom line 1".to_owned()),
+                    stderr_tail: None,
                 },
                 RecordedEvent {
-                    level: Some(Level::DEBUG),
+                    level: Some(Level::INFO),
                     message: Some("plugin stderr".to_owned()),
                     plugin: Some("stderr-child".to_owned()),
                     stderr: Some("boom line 2".to_owned()),
+                    stderr_tail: None,
                 },
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_failure_logs_error_with_captured_stderr_tail() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = CaptureSubscriber {
+            events: Arc::clone(&events),
+        };
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let config = PluginConfig {
+            name: "crashing-plugin".to_owned(),
+            command: vec![
+                "sh".to_owned(),
+                "-c".to_owned(),
+                indoc! {"
+                    printf 'fatal startup detail 1\nfatal startup detail 2\n' >&2
+                    exit 2
+                "}
+                .to_owned(),
+            ],
+            enabled: None,
+            timeout_ms: Some(2_000),
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
+
+        let err = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
+            .await
+            .expect_err("crashing plugin should fail initialize");
+        assert!(matches!(err, PluginError::Closed | PluginError::Io(_)));
+
+        let captured = events.lock().expect("lock events");
+        let failure = captured
+            .iter()
+            .find(|event| event.level == Some(Level::ERROR))
+            .expect("expected ERROR event on startup failure");
+        assert_eq!(failure.plugin.as_deref(), Some("crashing-plugin"));
+        assert_eq!(
+            failure.stderr_tail.as_deref(),
+            Some("fatal startup detail 1\nfatal startup detail 2")
         );
     }
 
@@ -1137,6 +1064,7 @@ mod tests {
         message: Option<String>,
         plugin: Option<String>,
         stderr: Option<String>,
+        stderr_tail: Option<String>,
     }
 
     #[derive(Default)]
@@ -1160,6 +1088,7 @@ mod tests {
                 "message" => self.event.message = Some(value),
                 "plugin" => self.event.plugin = Some(value),
                 "stderr" => self.event.stderr = Some(value),
+                "stderr_tail" => self.event.stderr_tail = Some(value),
                 _ => {}
             }
         }

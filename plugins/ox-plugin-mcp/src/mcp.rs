@@ -2,11 +2,11 @@
 
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
@@ -21,7 +21,9 @@ use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use rmcp::{ClientHandler, ServiceExt as _};
 use serde_json::{Map, Value};
 use thiserror::Error;
+use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
 use tokio::process::Command;
+use tokio::task::JoinHandle;
 
 use crate::config::{HttpServerConfig, McpServerConfig, StdioServerConfig};
 use crate::protocol::{
@@ -42,6 +44,11 @@ const PROXY_ENV_VARS: [&str; 8] = [
 ];
 
 const MAX_AUTH_STDERR_BYTES: usize = 256;
+const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
+const MAX_STDERR_TAIL_LINES: usize = 10;
+const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
+
+type StderrTail = Arc<StdMutex<VecDeque<String>>>;
 
 /// Errors produced while communicating with an upstream MCP server.
 #[derive(Debug, Error)]
@@ -90,8 +97,13 @@ pub(crate) enum McpError {
         reason: String,
     },
     /// MCP session initialization failed.
-    #[error("MCP initialize failed: {0}")]
-    Initialize(#[from] Box<ClientInitializeError>),
+    #[error("MCP initialize failed: {source}{}", format_stderr_suffix(.stderr_tail.as_deref()))]
+    Initialize {
+        /// Underlying initialization error.
+        source: Box<ClientInitializeError>,
+        /// Recent child stderr lines captured before failure, if any.
+        stderr_tail: Option<String>,
+    },
     /// Upstream MCP service request failed.
     #[error("MCP request failed: {0}")]
     Service(#[from] Box<ServiceError>),
@@ -99,12 +111,17 @@ pub(crate) enum McpError {
     #[error("MCP tool arguments must be a JSON object")]
     InvalidToolArguments,
     /// An MCP request timed out.
-    #[error("MCP request `{method}` timed out after {timeout_ms}ms")]
+    #[error(
+        "MCP request `{method}` timed out after {timeout_ms}ms{}",
+        format_stderr_suffix(.stderr_tail.as_deref())
+    )]
     Timeout {
         /// Method that timed out.
         method: String,
         /// Timeout in milliseconds.
         timeout_ms: u64,
+        /// Recent child stderr lines captured before timeout, if any.
+        stderr_tail: Option<String>,
     },
 }
 
@@ -119,22 +136,48 @@ impl ClientHandler for OxMcpClientHandler {
     }
 }
 
+struct AbortOnDrop(JoinHandle<()>);
+
+impl AbortOnDrop {
+    async fn drain_or_abort(mut self, timeout: Duration) {
+        _ = tokio::time::timeout(timeout, &mut self.0).await;
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Connected MCP client over either stdio or Streamable HTTP.
 pub(crate) struct McpClient {
     service: RunningService<RoleClient, OxMcpClientHandler>,
     timeout: Duration,
+    stderr_tail: Option<StderrTail>,
+    _stderr_task: Option<AbortOnDrop>,
 }
 
 impl McpClient {
     /// Connects to an MCP server, runs the `initialize` handshake, and returns the live client.
-    pub(crate) async fn connect(config: &McpServerConfig) -> Result<Self, McpError> {
+    pub(crate) async fn connect(
+        server_name: &str,
+        config: &McpServerConfig,
+        startup_timeout: Option<Duration>,
+    ) -> Result<Self, McpError> {
         match config {
-            McpServerConfig::Stdio(stdio) => Self::connect_stdio(stdio).await,
-            McpServerConfig::Http(http) => Self::connect_http(http).await,
+            McpServerConfig::Stdio(stdio) => {
+                Self::connect_stdio(server_name, stdio, startup_timeout).await
+            }
+            McpServerConfig::Http(http) => Self::connect_http(http, startup_timeout).await,
         }
     }
 
-    async fn connect_stdio(config: &StdioServerConfig) -> Result<Self, McpError> {
+    async fn connect_stdio(
+        server_name: &str,
+        config: &StdioServerConfig,
+        startup_timeout: Option<Duration>,
+    ) -> Result<Self, McpError> {
         let command_line = config.argv();
         let Some((program, args)) = command_line.split_first() else {
             return Err(McpError::Spawn {
@@ -149,26 +192,70 @@ impl McpClient {
         let resolved_env = resolve_stdio_env(config).await?;
         let command = build_stdio_command(program, args, config, resolved_env);
 
-        let transport = TokioChildProcess::new(command).map_err(|source| McpError::Spawn {
-            program: program.clone(),
-            source,
-        })?;
-        let startup_timeout = config.startup_timeout();
-        let service = with_timeout(
+        let (transport, child_stderr) = TokioChildProcess::builder(command)
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|source| McpError::Spawn {
+                program: program.clone(),
+                source,
+            })?;
+
+        let stderr_tail = Arc::new(StdMutex::new(VecDeque::with_capacity(
+            MAX_STDERR_TAIL_LINES,
+        )));
+        let mut stderr_task = child_stderr.map(|stderr| {
+            AbortOnDrop(tokio::spawn(drain_child_stderr(
+                stderr,
+                server_name.to_owned(),
+                Arc::clone(&stderr_tail),
+            )))
+        });
+
+        let startup_timeout = startup_timeout.unwrap_or_else(|| config.startup_timeout());
+        let service = match with_timeout(
             startup_timeout,
             "initialize",
             OxMcpClientHandler.serve(transport),
         )
-        .await?
-        .map_err(|err| McpError::Initialize(Box::new(err)))?;
+        .await
+        {
+            Ok(Ok(service)) => service,
+            Ok(Err(err)) => {
+                drain_stderr_task(&mut stderr_task).await;
+                return Err(McpError::Initialize {
+                    source: Box::new(err),
+                    stderr_tail: snapshot_stderr_tail(&stderr_tail),
+                });
+            }
+            Err(McpError::Timeout {
+                method, timeout_ms, ..
+            }) => {
+                drain_stderr_task(&mut stderr_task).await;
+                return Err(McpError::Timeout {
+                    method,
+                    timeout_ms,
+                    stderr_tail: snapshot_stderr_tail(&stderr_tail),
+                });
+            }
+            Err(err) => {
+                drain_stderr_task(&mut stderr_task).await;
+                return Err(err);
+            }
+        };
+
         Ok(Self {
             service,
             timeout: config.timeout(),
+            stderr_tail: Some(stderr_tail),
+            _stderr_task: stderr_task,
         })
     }
 
-    async fn connect_http(config: &HttpServerConfig) -> Result<Self, McpError> {
-        let startup_timeout = config.startup_timeout();
+    async fn connect_http(
+        config: &HttpServerConfig,
+        startup_timeout: Option<Duration>,
+    ) -> Result<Self, McpError> {
+        let startup_timeout = startup_timeout.unwrap_or_else(|| config.startup_timeout());
         let custom_headers = resolve_http_headers(config).await?;
         let http_client = build_http_client(config).await?;
         let transport_config = StreamableHttpClientTransportConfig::with_uri(config.url.clone())
@@ -181,11 +268,26 @@ impl McpClient {
             OxMcpClientHandler.serve(transport),
         )
         .await?
-        .map_err(|err| McpError::Initialize(Box::new(err)))?;
+        .map_err(|err| McpError::Initialize {
+            source: Box::new(err),
+            stderr_tail: None,
+        })?;
         Ok(Self {
             service,
             timeout: config.timeout(),
+            stderr_tail: None,
+            _stderr_task: None,
         })
+    }
+
+    /// Returns `true` when the underlying MCP transport has closed.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.service.is_closed()
+    }
+
+    /// Returns the recent non-empty stderr lines captured from a stdio MCP child process, if any.
+    pub(crate) fn stderr_tail(&self) -> Option<String> {
+        self.stderr_tail.as_deref().and_then(snapshot_stderr_tail)
     }
 
     /// Discovers tools from the server via `tools/list` and namespaces them under `server_name`.
@@ -495,6 +597,7 @@ async fn run_auth_command(command: &[String], timeout: Duration) -> Result<Strin
             return Err(McpError::Timeout {
                 method: "auth_command".to_owned(),
                 timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                stderr_tail: None,
             });
         }
     };
@@ -551,7 +654,98 @@ async fn with_timeout<T>(
         .map_err(|_| McpError::Timeout {
             method: method.to_owned(),
             timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            stderr_tail: None,
         })
+}
+
+async fn drain_child_stderr<R>(stderr: R, server_name: String, tail: StderrTail)
+where
+    R: AsyncRead + Unpin,
+{
+    let mut reader = BufReader::new(stderr);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match (&mut reader)
+            .take(MAX_STDERR_LINE_BYTES as u64)
+            .read_until(b'\n', &mut buf)
+            .await
+        {
+            Ok(0) => break,
+
+            Ok(_) => {
+                let hit_limit = buf.len() == MAX_STDERR_LINE_BYTES && !buf.ends_with(b"\n");
+                if buf.ends_with(b"\n") {
+                    buf.pop();
+                    if buf.ends_with(b"\r") {
+                        buf.pop();
+                    }
+                }
+                let line = String::from_utf8_lossy(&buf);
+                if !line.trim().is_empty() {
+                    {
+                        let mut guard = tail.lock().unwrap_or_else(PoisonError::into_inner);
+                        if guard.len() >= MAX_STDERR_TAIL_LINES {
+                            _ = guard.pop_front();
+                        }
+                        guard.push_back(line.clone().into_owned());
+                    }
+                    tracing::debug!(server = %server_name, stderr = %line, "MCP server stderr");
+                }
+                if hit_limit && discard_until_newline(&mut reader).await.is_err() {
+                    break;
+                }
+            }
+
+            Err(err) => {
+                tracing::debug!(
+                    server = %server_name,
+                    error = %err,
+                    "failed reading MCP server stderr"
+                );
+                break;
+            }
+        }
+    }
+}
+
+async fn discard_until_newline<R>(reader: &mut BufReader<R>) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+{
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+            reader.consume(pos + 1);
+            return Ok(());
+        }
+        let len = chunk.len();
+        reader.consume(len);
+    }
+}
+
+async fn drain_stderr_task(stderr_task: &mut Option<AbortOnDrop>) {
+    if let Some(task) = stderr_task.take() {
+        task.drain_or_abort(STDERR_DRAIN_TIMEOUT).await;
+    }
+}
+
+fn snapshot_stderr_tail(tail: &StdMutex<VecDeque<String>>) -> Option<String> {
+    let guard = tail.lock().unwrap_or_else(PoisonError::into_inner);
+    if guard.is_empty() {
+        return None;
+    }
+    Some(guard.iter().cloned().collect::<Vec<_>>().join("\n"))
+}
+
+pub(crate) fn format_stderr_suffix(tail: Option<&str>) -> String {
+    match tail {
+        Some(lines) if !lines.is_empty() => format!(" (stderr: {lines})"),
+        _ => String::new(),
+    }
 }
 
 fn convert_call_tool_result(result: CallToolResult) -> ToolCallResult {
@@ -660,12 +854,14 @@ fn try_pretty_json(content: &str, is_error: bool) -> Option<String> {
 mod tests {
     use std::collections::BTreeMap;
     use std::ffi::OsStr;
+    use std::fmt::Write as _;
     use std::io::Write as _;
     use std::path::Path;
 
     use indoc::indoc;
     use serde_json::json;
     use tempfile::NamedTempFile;
+    use tokio::io::AsyncWriteExt as _;
     use wiremock::MockServer;
 
     use super::*;
@@ -736,7 +932,9 @@ mod tests {
             ..test_http_config(server.uri())
         });
 
-        let client = McpClient::connect(&config).await.expect("connect http");
+        let client = McpClient::connect("http-test", &config, None)
+            .await
+            .expect("connect http");
         let tools = client
             .list_tools("remote", true, None)
             .await
@@ -777,7 +975,9 @@ mod tests {
             .await;
 
         let config = McpServerConfig::Http(test_http_config(server.uri()));
-        let client = McpClient::connect(&config).await.expect("connect http");
+        let client = McpClient::connect("http-test", &config, None)
+            .await
+            .expect("connect http");
         let tools = client
             .list_tools("svc", false, None)
             .await
@@ -822,7 +1022,9 @@ mod tests {
             ..test_http_config(server.uri())
         });
 
-        let client = McpClient::connect(&config).await.expect("connect http");
+        let client = McpClient::connect("http-test", &config, None)
+            .await
+            .expect("connect http");
         let result = client
             .call_tool("ping", json!({}))
             .await
@@ -841,7 +1043,7 @@ mod tests {
             ..test_http_config("http://127.0.0.1:1")
         });
 
-        let err = McpClient::connect(&config)
+        let err = McpClient::connect("http-test", &config, None)
             .await
             .err()
             .expect("invalid header should fail");
@@ -1129,7 +1331,7 @@ mod tests {
             "noisy".into(),
         ])));
 
-        let client = McpClient::connect(&noisy_cfg)
+        let client = McpClient::connect("noisy", &noisy_cfg, None)
             .await
             .expect("noisy server handshake should succeed");
         client.shutdown().await;
@@ -1143,11 +1345,11 @@ mod tests {
             "exit 0".into(),
         ])));
 
-        let err = McpClient::connect(&eof_cfg)
+        let err = McpClient::connect("eof", &eof_cfg, None)
             .await
             .err()
             .expect("eof should fail");
-        assert!(matches!(err, McpError::Initialize(_)));
+        assert!(matches!(err, McpError::Initialize { .. }));
     }
 
     #[tokio::test]
@@ -1161,11 +1363,54 @@ mod tests {
             ]))
         });
 
-        let err = McpClient::connect(&timeout_cfg)
+        let err = McpClient::connect("timeout", &timeout_cfg, None)
             .await
             .err()
             .expect("stalled server should time out");
         assert!(matches!(err, McpError::Timeout { ref method, .. } if method == "initialize"));
+    }
+
+    #[tokio::test]
+    async fn drain_child_stderr_skips_blank_bounds_tail_and_caps_oversized_lines() {
+        let mut input = String::from("\n   \t  \n");
+        for idx in 1..=(MAX_STDERR_TAIL_LINES + 2) {
+            _ = writeln!(input, "line {idx}");
+        }
+        let oversized = format!(
+            "{}{}\nafter-oversized\n",
+            "x".repeat(MAX_STDERR_LINE_BYTES),
+            "y".repeat(64)
+        );
+        input.push_str(&oversized);
+
+        let (mut writer, reader) = tokio::io::duplex(MAX_STDERR_LINE_BYTES * 2);
+        let write_task = tokio::spawn(async move {
+            writer
+                .write_all(input.as_bytes())
+                .await
+                .expect("write mock child stderr");
+        });
+
+        let tail = Arc::new(StdMutex::new(VecDeque::with_capacity(
+            MAX_STDERR_TAIL_LINES,
+        )));
+        drain_child_stderr(reader, "demo".to_owned(), Arc::clone(&tail)).await;
+        write_task.await.expect("writer task");
+
+        let captured: Vec<String> = tail.lock().expect("lock tail").iter().cloned().collect();
+        assert_eq!(captured.len(), MAX_STDERR_TAIL_LINES);
+        assert_eq!(captured[0], "line 5");
+        assert_eq!(captured[MAX_STDERR_TAIL_LINES - 3], "line 12");
+        assert_eq!(
+            captured[MAX_STDERR_TAIL_LINES - 2].len(),
+            MAX_STDERR_LINE_BYTES
+        );
+        assert!(
+            captured[MAX_STDERR_TAIL_LINES - 2]
+                .bytes()
+                .all(|b| b == b'x')
+        );
+        assert_eq!(captured[MAX_STDERR_TAIL_LINES - 1], "after-oversized");
     }
 
     #[test]

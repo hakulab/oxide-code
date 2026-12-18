@@ -9,6 +9,7 @@ use std::fmt;
 use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -422,7 +423,7 @@ impl PluginClient {
             }
             Arc::clone(&slot.transport)
         };
-        old_transport.shutdown_child().await;
+        _ = old_transport.shutdown_child().await;
 
         match self.spawn_and_init(source, Some(&self.shutdown)).await {
             Ok((new_transport, new_manifest)) => {
@@ -644,7 +645,8 @@ impl PluginClient {
         let _restart_guard = self.restart_lock.lock().await;
         let transport = Arc::clone(&crate::lock_unpoisoned(&self.slot).transport);
         if transport.is_closed() {
-            transport.shutdown_child().await;
+            let exit_status = transport.shutdown_child().await;
+            log_nonzero_shutdown_exit(&self.manifest_name(), exit_status, &transport);
             return Ok(());
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -657,7 +659,8 @@ impl PluginClient {
                 cancel: None,
             })
             .await;
-        transport.shutdown_child().await;
+        let exit_status = transport.shutdown_child().await;
+        log_nonzero_shutdown_exit(&self.manifest_name(), exit_status, &transport);
         match result {
             Ok(_) | Err(PluginError::Closed) => Ok(()),
             Err(PluginError::Io(err))
@@ -790,7 +793,8 @@ impl PluginClient {
             return Err(PluginError::Closed);
         };
 
-        old_transport.shutdown_child().await;
+        let exit_status = old_transport.shutdown_child().await;
+        log_unexpected_plugin_exit(&self.manifest_name(), exit_status, &old_transport);
 
         let mut last_error = String::new();
         let max_attempts = self.restart_backoffs.len();
@@ -956,7 +960,7 @@ impl PluginClient {
             }
         };
         if shut_down {
-            new_transport.shutdown_child().await;
+            _ = new_transport.shutdown_child().await;
             return Err(PluginError::Closed);
         }
         Ok(new_transport)
@@ -1056,25 +1060,88 @@ async fn initialize_transport(
     {
         Ok(res) => res,
         Err(err) => {
-            transport.shutdown_child().await;
+            let exit_status = transport.shutdown_child().await;
+            log_plugin_init_failure(transport, exit_status, &err);
             return Err(err);
         }
     };
     let manifest: PluginManifest = match serde_json::from_value(init_result) {
         Ok(manifest) => manifest,
         Err(err) => {
-            transport.shutdown_child().await;
-            return Err(PluginError::Serialize(err));
+            let plugin_err = PluginError::Serialize(err);
+            let exit_status = transport.shutdown_child().await;
+            log_plugin_init_failure(transport, exit_status, &plugin_err);
+            return Err(plugin_err);
         }
     };
     let negotiated = match negotiate_protocol(SUPPORTED_PROTOCOL_VERSIONS, &manifest) {
         Ok(negotiated) => negotiated,
         Err(err) => {
-            transport.shutdown_child().await;
-            return Err(PluginError::IncompatibleProtocol(err));
+            let plugin_err = PluginError::IncompatibleProtocol(err);
+            let exit_status = transport.shutdown_child().await;
+            log_plugin_init_failure(transport, exit_status, &plugin_err);
+            return Err(plugin_err);
         }
     };
     Ok((manifest, negotiated))
+}
+
+fn log_plugin_init_failure(
+    transport: &PluginTransport,
+    exit_status: Option<ExitStatus>,
+    err: &PluginError,
+) {
+    if matches!(err, PluginError::Cancelled) {
+        return;
+    }
+    let Some(plugin) = transport.plugin_name() else {
+        return;
+    };
+    let stderr_tail = transport.stderr_tail();
+    tracing::error!(
+        plugin = %plugin,
+        exit_status = exit_status.map(tracing::field::display),
+        error = %err,
+        stderr_tail = stderr_tail.as_deref(),
+        "plugin failed to initialize"
+    );
+}
+
+fn log_unexpected_plugin_exit(
+    plugin: &str,
+    exit_status: Option<ExitStatus>,
+    transport: &PluginTransport,
+) {
+    let stderr_tail = transport.stderr_tail();
+    if stderr_tail.is_none() && exit_status.is_none_or(|status| status.success()) {
+        return;
+    }
+    tracing::warn!(
+        plugin = %plugin,
+        exit_status = exit_status.map(tracing::field::display),
+        stderr_tail = stderr_tail.as_deref(),
+        "plugin process exited unexpectedly"
+    );
+}
+
+fn log_nonzero_shutdown_exit(
+    plugin: &str,
+    exit_status: Option<ExitStatus>,
+    transport: &PluginTransport,
+) {
+    let Some(status) = exit_status else {
+        return;
+    };
+    if status.success() {
+        return;
+    }
+    let stderr_tail = transport.stderr_tail();
+    tracing::warn!(
+        plugin = %plugin,
+        exit_status = %status,
+        stderr_tail = stderr_tail.as_deref(),
+        "plugin exited with non-zero status during shutdown"
+    );
 }
 
 const fn is_restartable_transport_error(err: &PluginError) -> bool {
