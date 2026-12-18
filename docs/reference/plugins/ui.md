@@ -141,13 +141,7 @@ Layout constraints for the four shell regions:
 - **Body**: Adds 1-column horizontal padding on each side.
 - **Footer**: Appends optional custom `footer` text and a right-aligned scroll indicator (`first-last / total`) whenever content exceeds the viewport height.
 
-| Action        | Keyboard                                                      | Mouse                                                           |
-| ------------- | ------------------------------------------------------------- | --------------------------------------------------------------- |
-| Switch tabs   | `Tab` / `Right` / `l`, `Shift+Tab` / `Left` / `h`, `1`-`9`    | Click a tab label in the header                                 |
-| Cycle filters | `]` / `f` / `t` (next), `[` (previous)                        | Click a filter pill in the header or `[/] filter` in the footer |
-| Scroll body   | `j` / `Down`, `k` / `Up`, `PageDown`, `PageUp`, `Home`, `End` | Scroll wheel (3 lines per notch)                                |
-| Refresh view  | `r`                                                           | Click `r refresh` in the footer                                 |
-| Close view    | `q`, `Esc`, `Ctrl+C`                                          | Click `q/Esc close` in the footer                               |
+See [Plugin View][keybindings-plugin-view] and [Mouse][keybindings-mouse] for keyboard and mouse controls (tab switching, filter cycling, scrolling, copying, refreshing, and closing).
 
 Selecting a filter or pressing `r` re-invokes `command/invoke` with the selected filter's `args` (or the last command arguments when no filter is active). When the view updates in place for the same plugin and command, the shell preserves `active_tab` (clamped to the new tab count) and resets `scroll_offset` to `0`.
 
@@ -212,9 +206,11 @@ Before rendering, the host clamps `display` payloads to these limits:
 
 - **Single-line fields** (`summary`, `preview`, titles, langs, paths, and `fields` entries): Sanitized and capped at `120` characters.
 - **Block `content`**: Capped at `200` lines and `16 KiB` (`16384` UTF-8 bytes). When shortened, `truncated` is set to `true` and dropped lines accumulate in `omitted_lines`.
-- **Structured `diff` snapshots** (`old_text` and `new_text`): Preserved intact without truncation up to `1 MiB` (`1048576` combined UTF-8 bytes, `MAX_DIFF_TEXT_BYTES`). When the combined size exceeds that cap, both `old_text` and `new_text` are omitted while the clamped unified diff `content` is kept.
+- **Structured `diff` snapshots** (`old_text` and `new_text`): Preserved intact without truncation up to `1 MiB` combined UTF-8 bytes. When the combined size exceeds that cap, both `old_text` and `new_text` are omitted while the clamped unified diff `content` is kept.
 
 [command-invoke]: methods.md#commandinvoke
+[keybindings-mouse]: ../tui/keybindings.md#mouse
+[keybindings-plugin-view]: ../tui/keybindings.md#plugin-view
 [Plugin Methods]: methods.md
 [Plugin Protocol]: protocol.md
 [Statusline]: ../tui/statusline.md

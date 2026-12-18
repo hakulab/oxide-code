@@ -76,7 +76,7 @@ Sends a single prompt directly to the configured provider without tools and stre
 
 ### `ox doctor`
 
-Runs offline, read-only diagnostics across configuration, model catalogs, instruction files, skills, prompt overrides, plugins, command hooks, SQLite databases (`sessions.db` and `stats.db`, reporting database + WAL sizes and warning when a `-wal` sidecar exceeds 64 MiB), and TLS / proxy settings. Exits with a non-zero status when any check fails.
+Runs offline, read-only diagnostics across configuration, model catalogs, instruction files, skills, prompt overrides, plugins, command hooks, SQLite databases (`sessions.db` and `stats.db`), and TLS / proxy settings. Exits with a non-zero status when any check fails.
 
 | Flag                    | Description                                                         |
 | ----------------------- | ------------------------------------------------------------------- |
@@ -91,7 +91,7 @@ Runs offline, read-only diagnostics across configuration, model catalogs, instru
 
 Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` globally.
 
-- `ox sessions list [--archived | --all]`: List persisted sessions as a parent-child tree ordered by subtree recency, indenting child sessions with tree connectors and annotating compacted sessions with `[N compacted]` and archived sessions with `[archived]`. Shows active sessions by default; pass `--archived` for archived-only or `--all` for both.
+- `ox sessions list [--archived | --all]`: List persisted sessions as a parent-child tree ordered by subtree recency, indenting child sessions with tree connectors and annotating compacted sessions with `[N compacted]` and archived sessions with `[archived]`. Shows active sessions by default, or pass `--archived` for archived-only or `--all` for both.
 
 - `ox sessions live [--json]`: List currently running `ox` sessions registered for cross-process peer messaging (pruning stale entries), or emit raw JSON with `--json`.
 
@@ -109,12 +109,12 @@ Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` gl
 
 - `ox sessions prune`: Transactionally prune persisted sessions and unreferenced attachment blobs while automatically excluding live running sessions. Requires at least one selection filter:
 
-  - `--older-than <duration>`: Prune sessions not updated within `<duration>` (for example `30d`, `24h`, `90m`, `60s`, or `2w`).
+  - `--older-than <duration>`: Prune sessions not updated within `<duration>` (units: `s`, `m`, `h`, `d`, `w`, for example `30d` or `12h`).
   - `--keep-latest <n>`: Retain at least the `N` most recently updated sessions within the candidate scope.
   - `--archived-only`: Restrict pruning to archived sessions only.
   - `--dry-run`: Print matching sessions and orphaned blobs without modifying the database.
 
-- `ox sessions vacuum`: Compact `sessions.db` with `VACUUM`, truncate its `-wal` sidecar with `PRAGMA wal_checkpoint(TRUNCATE)`, and print before/after sizes and reclaimed bytes.
+- `ox sessions vacuum`: Compact `sessions.db`, truncate its `-wal` sidecar, and print before/after sizes and reclaimed bytes.
 
 ### `ox mcp`
 

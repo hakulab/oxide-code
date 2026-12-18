@@ -112,18 +112,18 @@ ox run -p "Summarize the workspace layout"
 ox complete -p "Explain Rust lifetimes in three sentences"
 ```
 
-Bundled official plugins (`ox-plugin-tools`, `ox-plugin-compaction`, `ox-plugin-memory`, `ox-plugin-stats`, and `ox-plugin-statusline`) auto-enable when installed alongside `ox` or on `PATH`. Interactive launches prompt once to trust project-local `.ox/` configuration and record your decision in `$XDG_STATE_HOME/ox/trusted.toml` (see [Project Trust]).
+Bundled official plugins auto-enable when installed alongside `ox` or on `PATH` (see [Official Plugins]). Interactive launches prompt once to trust project-local `.ox/` configuration and record your decision in `$XDG_STATE_HOME/ox/trusted.toml` (see [Project Trust]).
 
 When no configuration file is found, `ox` requires `--model <id>` and defaults to the `google` wire.
 
 ## Next Steps
 
-- [Comparison & Migration] — compare harnesses and run agent-driven migration skills from Claude Code, Codex, Pi / OMP, OpenCode, or DSH
-- [Configuration Reference] — providers, models, profiles, and layered `config.toml`
-- [CLI Reference] — subcommands, flags, and session management
-- [Commands] and [Keybindings] — interactive slash commands and shortcuts
-- [TUI] and [Themes] — layout presets, statusline styles, and color palettes
-- [Official Plugins] — enabling MCP servers, `/stats`, guard hooks, or custom compaction
+- [Comparison & Migration]: compare harnesses and run agent-driven migration skills from Claude Code, Codex, Pi / OMP, OpenCode, or DSH
+- [Configuration Reference]: providers, models, profiles, and layered `config.toml`
+- [CLI Reference]: subcommands, flags, and session management
+- [Commands] and [Keybindings]: interactive slash commands and shortcuts
+- [TUI] and [Themes]: layout presets, statusline styles, and color palettes
+- [Official Plugins]: enabling MCP servers, `/stats`, guard hooks, or custom compaction
 
 [CLI Reference]: ../reference/core/cli.md
 [Commands]: ../reference/tui/commands.md

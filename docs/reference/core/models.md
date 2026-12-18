@@ -94,7 +94,7 @@ cache_write = 3.75
 | `cache_write` | `float` | `0.0`    | USD per million cache-write input tokens |
 
 - Every rate must be a finite non-negative number, and unknown keys are rejected.
-- When pricing is configured for the active model, `ox` estimates per-turn `cost_micros` (1 USD = 1,000,000 micros) in `usage_events` for `/stats` and accumulates `cost_usd` in the statusline payload.
+- When pricing is configured for the active model, `ox` estimates per-turn costs for `/stats` and accumulates `cost_usd` in the statusline payload.
 - `reasoning_tokens` is excluded from the sum because providers already count reasoning tokens inside `output_tokens`.
 
 ## Reasoning Effort Clamping

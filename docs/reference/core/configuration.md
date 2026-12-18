@@ -256,7 +256,7 @@ Optional conversation compaction settings controlling automatic context window c
 | `prompt`                | `string`  | None     | Optional inline summarization prompt overriding the built-in compaction template                                         |
 | `prompt_file`           | `path`    | None     | Optional path to a summarization prompt file overriding both `prompt` and the built-in default template                  |
 | `compact_prompt_append` | `string`  | None     | Optional instructions appended after the resolved compaction prompt (supports `{{default}}`, `{{cwd}}`, `{{model}}`)     |
-| `idle_timeout_secs`     | `integer` | None     | Optional idle timeout in seconds for once-per-idle-window auto-compaction in the TUI (`0` disables; set above cache TTL) |
+| `idle_timeout_secs`     | `integer` | None     | Optional idle timeout in seconds for once-per-idle-window auto-compaction in the TUI (`0` disables, set above cache TTL) |
 
 ## Extensions
 

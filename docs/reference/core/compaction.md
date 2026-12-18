@@ -54,7 +54,7 @@ Setting `threshold_tokens = 0` disables the absolute token ceiling so only the p
 
 When `[compaction].enabled = false`, automatic compaction is disabled while manual `/compact` remains available.
 
-During automatic compaction, `ox` retries transient plugin failures up to `[compaction].max_attempts` times with cancellable capped exponential backoff (see [`crates/ox-core/src/agent/compaction.rs`][agent-compaction-src]) while reporting progress in the TUI working spinner (`Compacting context...`, then `Compacting context (attempt N/M)...`).
+During automatic compaction, `ox` retries transient plugin failures up to `[compaction].max_attempts` times with cancellable capped exponential backoff (see [`crates/ox-core/src/agent/compaction.rs`][agent-compaction-src]) while reporting progress in the TUI activity spinner.
 
 To prevent tight compaction loops when context remains near the limit, `ox` enforces a per-run high-water circuit breaker:
 
@@ -63,7 +63,7 @@ To prevent tight compaction loops when context remains near the limit, `ox` enfo
 
 ### Idle
 
-Set `[compaction].idle_timeout_secs` in `config.toml` (opt-in, default unset; recommended above your provider's prompt-cache TTL) to run automatic compaction during idle periods in the interactive TUI. Once idle time since the last user input or turn completion exceeds `idle_timeout_secs` and history exceeds `keep_recent_tokens`, `ox` runs compaction at most once per idle window and cancels immediately if you start typing or submit input.
+Set `[compaction].idle_timeout_secs` in `config.toml` (opt-in, recommended above your provider's prompt-cache TTL) to run automatic compaction during idle periods in the interactive TUI. Once idle time since the last user input or turn completion exceeds `idle_timeout_secs` and history exceeds `keep_recent_tokens`, `ox` runs compaction at most once per idle window and cancels immediately if you start typing or submit input.
 
 ### Manual
 
@@ -125,7 +125,7 @@ Additional customization hooks into the same pipeline:
 
 Compaction appends a boundary record to the SQLite `compactions` table while leaving all original rows in `messages` intact.
 
-In the TUI, automatic and manual compaction, `/resume`, CLI `--session` / `--continue`, and `/rewind` all project active history through one shared path that clears pre-compaction turns from the active viewport and renders the summary as a collapsible `Compaction summary` card. Each card starts collapsed with a single-line preview and archival lookup hint, and expands or collapses with `Ctrl+O` or a mouse click.
+In the TUI, compaction clears pre-compaction turns from the active viewport and renders the summary as a collapsible `Compaction summary` card (also used after `/resume`, `--session`, `--continue`, and `/rewind`). Each card starts collapsed with a single-line preview and archival lookup hint, and expands or collapses with `Ctrl+O` or a mouse click.
 
 ![Collapsible compaction summary card expanding via Ctrl+O](../../assets/tui/compaction-card.webp)
 
