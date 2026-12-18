@@ -1329,6 +1329,7 @@ fn test_switching_fixture() -> (Agent, Arc<ConfigModelResolver>) {
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: Some(ReasoningEffort::Xhigh),
+        catalog_model: None,
     };
     let resolver = Arc::new(ConfigModelResolver::new(
         Arc::clone(&parent_wire),
@@ -1588,6 +1589,7 @@ fn switch_agent_model_and_effort_use_extends_catalog_entry() {
         context_window: None,
         max_output_tokens: None,
         reasoning_effort: None,
+        catalog_model: None,
     };
     let resolver = ConfigModelResolver::new(
         Arc::clone(&wire),

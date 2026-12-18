@@ -2601,6 +2601,7 @@ mod tests {
             context_window: Some(128_000),
             max_output_tokens: Some(16_384),
             reasoning_effort: None,
+            catalog_model: None,
         };
         agent.apply_model_target(&target_b, Some(&model_b));
 
@@ -2674,6 +2675,60 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rebuild_agent_plugins_preserves_active_profile_system_prompt() {
+        let dir = TempDir::new().expect("tempdir");
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+
+        let mut runtime = test_resolved_runtime();
+        runtime.active_profile = Some(ox_core::config::AgentProfile {
+            system_prompt: Some("You are a strict auditor.".to_owned()),
+            ..ox_core::config::AgentProfile::default()
+        });
+        let ws = WorkspaceRuntime {
+            workdir: dir.path().to_path_buf(),
+            trust: TrustDecision::Allowed,
+            runtime,
+            wire: Arc::clone(&wire),
+        };
+        let mut agent = AgentTestBuilder::new(dir.path())
+            .wire(Arc::clone(&wire))
+            .build();
+        let skills = Arc::new(ox_core::skills::SkillRegistry::new());
+        let host_callback = Arc::new(WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            wire,
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        ));
+
+        ws.rebuild_agent_plugins(
+            &mut agent,
+            &[],
+            Vec::new(),
+            empty_plugin_apply_inputs(&skills, &host_callback),
+        );
+        let rebuilt = agent.config().system.as_deref().unwrap_or_default();
+        assert!(
+            rebuilt.contains("You are a strict auditor."),
+            "rebuild without explicit_system must preserve active_profile.system_prompt, got: {rebuilt}"
+        );
+
+        let mut explicit_inputs = empty_plugin_apply_inputs(&skills, &host_callback);
+        explicit_inputs.explicit_system = Some("Explicit CLI prompt.");
+        ws.rebuild_agent_plugins(&mut agent, &[], Vec::new(), explicit_inputs);
+        let overridden = agent.config().system.as_deref().unwrap_or_default();
+        assert!(
+            overridden.contains("Explicit CLI prompt."),
+            "explicit_system should override active_profile.system_prompt, got: {overridden}"
+        );
+        assert!(
+            !overridden.contains("You are a strict auditor."),
+            "active_profile.system_prompt must not leak when explicit_system is set: {overridden}"
+        );
+    }
+
     #[tokio::test]
     async fn rebuild_agent_plugins_does_not_route_startup_provider_to_switched_wire() {
         let dir = TempDir::new().expect("tempdir");
@@ -2726,6 +2781,7 @@ mod tests {
             context_window: Some(128_000),
             max_output_tokens: Some(16_384),
             reasoning_effort: None,
+            catalog_model: None,
         };
         agent.apply_model_target(&target_b, None);
 
@@ -3348,6 +3404,7 @@ mod tests {
             context_window: Some(128_000),
             max_output_tokens: Some(16_384),
             reasoning_effort: None,
+            catalog_model: None,
         };
         config_resolver.set_default_target_with_key(switched_target, Some("alt".to_owned()));
 

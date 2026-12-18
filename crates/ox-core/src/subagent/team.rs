@@ -572,6 +572,7 @@ async fn run_agent_loop(ctx: AgentTaskContext, mut current_run: SpawnRun, mut pr
         &ctx,
         guard,
         final_state,
+        session_id.as_deref(),
         last_assistant_message,
         oneshot_notification,
     )
@@ -718,13 +719,22 @@ async fn finalize_agent(
     ctx: &AgentTaskContext,
     guard: TeammateTeardownGuard<'_>,
     final_state: TeammateState,
+    session_id: Option<&str>,
     last_assistant_message: Option<String>,
     oneshot_notification: Option<Result<String, String>>,
 ) {
     if ctx.base_spec.fire_hooks {
         let effective_trust = ctx.base_spec.trusted.or(ctx.spawner.trusted);
+        let hook_session_id = session_id
+            .or(ctx.base_spec.session_id.as_deref())
+            .or(ctx.spawner.session_id.as_deref());
         ctx.spawner
-            .run_subagent_stop_hook(&ctx.base_spec.cwd, effective_trust, last_assistant_message)
+            .run_subagent_stop_hook(
+                &ctx.base_spec.cwd,
+                effective_trust,
+                hook_session_id,
+                last_assistant_message,
+            )
             .await;
     }
     if ctx.base_spec.lifecycle == SpawnLifecycle::OneShot

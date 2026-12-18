@@ -370,8 +370,9 @@ async fn oneshot_agent_auto_names_notifies_peer_streams_events_and_fires_subagen
         timeout_ms: None,
         on_error: HookErrorPolicy::default(),
     }]);
-    let spawner =
+    let mut spawner =
         AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL).with_hooks(hooks);
+    spawner.session_id = Some("team-session-99".to_owned());
 
     let mailbox = Arc::new(AgentMailbox::new());
     let (root_tx, _root_rx) = steering_channel();
@@ -428,6 +429,7 @@ async fn oneshot_agent_auto_names_notifies_peer_streams_events_and_fires_subagen
     let recorded = std::fs::read_to_string(&marker).expect("SubagentStop hook should run");
     assert!(recorded.contains(r#""SubagentStop""#));
     assert!(recorded.contains(r#""last_assistant_message":"audit complete""#));
+    assert!(recorded.contains(r#""session_id":"team-session-99""#));
 }
 
 #[tokio::test]
@@ -859,6 +861,7 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
             context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            catalog_model: None,
         },
         BTreeMap::new(),
         BTreeMap::new(),

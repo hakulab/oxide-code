@@ -4874,6 +4874,7 @@ fn make_two_provider_model_resolver(wire: Arc<dyn Wire>) -> Arc<ConfigModelResol
         max_output_tokens: None,
         reasoning_effort: None,
         pricing: None,
+        catalog_model: None,
     };
     Arc::new(ConfigModelResolver::new(
         wire,
@@ -5256,6 +5257,7 @@ fn make_test_model_resolver(wire: Arc<dyn Wire>) -> Arc<ConfigModelResolver> {
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
+        catalog_model: None,
     };
 
     Arc::new(ConfigModelResolver::new(

@@ -431,20 +431,34 @@ async fn permission_request_hook_and_fallback_handler_gate_tool_calls() {
 #[tokio::test]
 async fn pre_compact_hook_returns_compaction_guidance() {
     let dir = tempdir().expect("create tempdir");
+    let recorded_input = dir.path().join("pre_compact.json");
+    let recorded_path = recorded_input.display();
     let compact_hooks = HookRunner::new(vec![sh_hook(
         HookEvent::PreCompact,
         None,
-        r#"printf '{"systemMessage":"Keep error traces."}'"#,
+        formatdoc! {r#"
+            cat > '{recorded_path}'
+            printf '{{"systemMessage":"Keep error traces."}}'
+        "#},
     )]);
-    let agent = AgentTestBuilder::new(dir.path())
-        .build()
-        .with_hooks(compact_hooks);
+    let agent = Agent::new(
+        Arc::new(ScriptedWire::from_turns([])),
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path().to_path_buf()).with_session_id("session-no-store"),
+        AgentConfig::new(TEST_MODEL),
+    )
+    .with_hooks(compact_hooks);
     assert_eq!(
         agent
             .run_pre_compact_hooks(crate::compaction::CompactionTrigger::Manual, None)
             .await
             .as_deref(),
         Some("Keep error traces.")
+    );
+    let payload = std::fs::read_to_string(&recorded_input).expect("read PreCompact hook payload");
+    assert!(
+        payload.contains(r#""session_id":"session-no-store""#),
+        "PreCompact hook should receive tool_ctx session_id without SessionStore: {payload}"
     );
 }
 

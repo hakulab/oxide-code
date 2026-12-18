@@ -93,11 +93,12 @@ impl Agent {
         trigger: CompactionTrigger,
         custom_instructions: Option<&str>,
     ) -> Option<String> {
+        let session_id = self.runtime.session_id();
         run_pre_compact_hooks_inner(
             &self.runtime.hooks,
             &self.runtime.tool_ctx.cwd,
             self.runtime.tool_ctx.trusted,
-            self.runtime.session.as_ref().map(|(_, id)| id.as_str()),
+            session_id.as_deref(),
             trigger,
             custom_instructions,
         )
@@ -381,11 +382,12 @@ async fn run_compaction(
     trigger: CompactionTrigger,
     focus: Option<&str>,
 ) -> Result<(Vec<Message>, CompactionOutcome), CompactionError> {
+    let session_id = runtime.session_id();
     let hook_guidance = run_pre_compact_hooks_inner(
         &runtime.hooks,
         &runtime.tool_ctx.cwd,
         runtime.tool_ctx.trusted,
-        runtime.session.as_ref().map(|(_, id)| id.as_str()),
+        session_id.as_deref(),
         trigger,
         focus,
     )

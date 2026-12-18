@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex as StdMutex, OnceLock};
 
 use futures_util::StreamExt as _;
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
 use tempfile::tempdir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -1391,7 +1391,7 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
     assert_eq!(init_params.capabilities, HostCapabilities::v1_default());
     assert_eq!(
         client.negotiated_protocol(),
-        &NegotiatedProtocol {
+        NegotiatedProtocol {
             version: PROTOCOL_VERSION,
             capabilities: PluginCapabilities {
                 cancellation: true,
@@ -2382,4 +2382,56 @@ async fn restart_service_updates_cached_manifest_in_place_and_full_replace() {
         client.manifest().services[1].summary.as_deref(),
         Some("3 tools")
     );
+}
+
+#[tokio::test]
+async fn reload_refreshes_negotiated_protocol_capabilities() {
+    let dir = tempdir().expect("tempdir");
+    let count_file = dir.path().join("spawn-count");
+    let count_path = count_file.display();
+    let script = formatdoc! {r#"
+        count=0
+        if [ -f '{count_path}' ]; then
+            count=$(cat '{count_path}')
+        fi
+        count=$((count + 1))
+        printf '%s' "$count" > '{count_path}'
+        if [ "$count" -eq 1 ]; then
+            caps='{{"dynamic_commands":false,"service_restart":false}}'
+        else
+            caps='{{"dynamic_commands":true,"service_restart":true}}'
+        fi
+        while IFS= read -r line; do
+            case "$line" in
+                *'"method":"initialize"'*)
+                    printf '{{"jsonrpc":"2.0","id":1,"result":{{"protocol_version":1,"name":"cap-shift","version":"0.1.0","capabilities":%s}}}}\n' "$caps"
+                    ;;
+                *'"method":"shutdown"'*)
+                    exit 0
+                    ;;
+            esac
+        done
+    "#};
+    let cfg = PluginConfig {
+        name: "cap-shift".into(),
+        command: vec!["sh".into(), "-c".into(), script],
+        config: json!({}),
+        env: std::collections::BTreeMap::new(),
+        enabled: Some(true),
+        timeout_ms: Some(5_000),
+    };
+
+    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        .await
+        .expect("initial spawn");
+    let initial = client.negotiated_protocol();
+    assert!(!initial.capabilities.dynamic_commands);
+    assert!(!initial.capabilities.service_restart);
+
+    client.reload().await.expect("reload should succeed");
+    let reloaded = client.negotiated_protocol();
+    assert!(reloaded.capabilities.dynamic_commands);
+    assert!(reloaded.capabilities.service_restart);
+
+    client.shutdown().await.expect("shutdown");
 }

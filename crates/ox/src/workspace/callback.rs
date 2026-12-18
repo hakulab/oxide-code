@@ -656,7 +656,9 @@ impl WorkspaceHostCallback {
                 .session_mode
                 .read()
                 .unwrap_or_else(PoisonError::into_inner);
-            let base_spawner = is_subagent.then_some(ctx.base_spawner);
+            let subagent_allowed =
+                is_subagent && ctx.tools.get(INVOKE_SUBAGENT_TOOL_NAME).is_some();
+            let base_spawner = subagent_allowed.then_some(ctx.base_spawner);
             let team = base_spawner.is_some().then(|| state.team.clone()).flatten();
             let tools = base_spawner.is_none().then_some(ctx.tools);
             ResolvedInvokeToolContext {
@@ -674,7 +676,14 @@ impl WorkspaceHostCallback {
                 .session_mode
                 .read()
                 .unwrap_or_else(PoisonError::into_inner);
-            let base_spawner = is_subagent.then(|| state.base_spawner.clone()).flatten();
+            let subagent_allowed = is_subagent
+                && state
+                    .tools
+                    .as_ref()
+                    .is_some_and(|tools| tools.get(INVOKE_SUBAGENT_TOOL_NAME).is_some());
+            let base_spawner = subagent_allowed
+                .then(|| state.base_spawner.clone())
+                .flatten();
             let team = base_spawner.is_some().then(|| state.team.clone()).flatten();
             let tools = base_spawner
                 .is_none()
@@ -1002,8 +1011,8 @@ mod tests {
         TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
     };
     use ox_core::subagent::{
-        AgentSpawner, ConfigModelResolver, INVOKE_SUBAGENT_TOOL_NAME, ModelResolver,
-        ResolvedModelTarget, SpawnError, TeamEvent, TeamHandle, TeammateState,
+        AgentSpawner, ConfigModelResolver, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool,
+        ModelResolver, ResolvedModelTarget, SpawnError, TeamEvent, TeamHandle, TeammateState,
     };
     use ox_core::test_support::{
         ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, error_turn,
@@ -1532,6 +1541,9 @@ mod tests {
             TEST_MODEL,
         )
         .with_hooks(hooks);
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(InvokeSubagentTool::new(spawner.clone())));
+        callback.set_tools(Arc::new(tools));
         callback.set_base_spawner(spawner);
 
         // Config name ("guard") intentionally differs from manifest name ("ox-plugin-guard").
@@ -1574,6 +1586,12 @@ mod tests {
         let spawner =
             AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL).with_team(&team);
         team.set_spawner(spawner.clone());
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(InvokeSubagentTool::with_team(
+            spawner.clone(),
+            Arc::clone(&team),
+        )));
+        callback.set_tools(Arc::new(tools));
         callback.set_base_spawner(spawner);
         callback.set_team(Some(Arc::clone(&team)));
 
@@ -1642,6 +1660,83 @@ mod tests {
                 .content
                 .contains("background subagents are not supported in this runtime")
         );
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_invoke_tool_rejects_disallowed_invoke_subagent() {
+        let dir = TempDir::new().expect("create temp dir");
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn("should not run")]));
+        let callback = WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        );
+        *callback.session_mode_handle().write().unwrap() = SessionMode::Yolo;
+
+        let spawner = AgentSpawner::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            TEST_MODEL,
+        );
+        // Workspace registry omits invoke_subagent (e.g., filtered out by active_profile.tools).
+        callback.set_tools(Arc::new(ToolRegistry::new()));
+        callback.set_base_spawner(spawner.clone());
+
+        let ws_err = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({
+                    "name": INVOKE_SUBAGENT_TOOL_NAME,
+                    "arguments": { "prompt": "blocked workspace call" },
+                }),
+            )
+            .await
+            .expect_err("workspace invoke_subagent must be rejected when absent from ToolRegistry");
+        assert_eq!(ws_err.code, ox_core::plugin::RPC_INVALID_PARAMS);
+        assert!(
+            ws_err.message.contains("tool not found: invoke_subagent"),
+            "unexpected workspace error: {ws_err:?}"
+        );
+
+        // Per-session registry also omits invoke_subagent while still holding a base_spawner.
+        callback.register_session(
+            "filtered-session".to_owned(),
+            SessionContextUpdate {
+                workdir: dir.path().to_path_buf(),
+                trusted: Some(true),
+                tools: Arc::new(ToolRegistry::new()),
+                base_spawner: spawner,
+                session_mode: Arc::new(RwLock::new(SessionMode::Yolo)),
+                wire: Arc::clone(&wire) as Arc<dyn Wire>,
+                model: TEST_MODEL.to_owned(),
+                model_resolver: None,
+            },
+            Arc::new(CountingCallbackHandler {
+                decision: PermissionDecision::Allow,
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+        );
+        let session_err = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({
+                    "name": INVOKE_SUBAGENT_TOOL_NAME,
+                    "arguments": { "prompt": "blocked session call" },
+                    "session_id": "filtered-session",
+                }),
+            )
+            .await
+            .expect_err("session invoke_subagent must be rejected when absent from ToolRegistry");
+        assert_eq!(session_err.code, ox_core::plugin::RPC_INVALID_PARAMS);
+        assert!(
+            session_err
+                .message
+                .contains("tool not found: invoke_subagent"),
+            "unexpected session error: {session_err:?}"
+        );
+        assert_eq!(wire.recorded_requests().len(), 0);
     }
 
     #[tokio::test]
@@ -1776,6 +1871,7 @@ mod tests {
                 context_window: Some(4096),
                 max_output_tokens: Some(512),
                 reasoning_effort: None,
+                catalog_model: None,
             },
             BTreeMap::new(),
             BTreeMap::new(),
@@ -2014,11 +2110,15 @@ mod tests {
             None,
         ));
         *callback.session_mode_handle().write().unwrap() = SessionMode::Yolo;
-        callback.set_base_spawner(AgentSpawner::new(
+        let spawner = AgentSpawner::new(
             Arc::clone(&wire) as Arc<dyn Wire>,
             Arc::new(ToolRegistry::new()),
             TEST_MODEL,
-        ));
+        );
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(InvokeSubagentTool::new(spawner.clone())));
+        callback.set_tools(Arc::new(tools));
+        callback.set_base_spawner(spawner);
 
         let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
         let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
@@ -2133,6 +2233,7 @@ mod tests {
                 context_window: None,
                 max_output_tokens: None,
                 reasoning_effort: None,
+                catalog_model: None,
             },
             BTreeMap::new(),
             BTreeMap::from([("broken-alias".to_owned(), broken_model)]),
@@ -2853,6 +2954,7 @@ mod tests {
                 context_window: None,
                 max_output_tokens: None,
                 reasoning_effort: None,
+                catalog_model: None,
             },
             BTreeMap::new(),
             BTreeMap::new(),
