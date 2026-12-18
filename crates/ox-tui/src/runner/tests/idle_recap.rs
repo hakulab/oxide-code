@@ -11,15 +11,19 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::compaction::{CompactionOutcome, CompactionTrigger};
 use ox_core::message::Message;
+use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode};
 use ox_core::session::SessionStore;
 use ox_protocol::plugin::{HostCompleteParams, HostCompleteResult};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio::sync::{Notify, mpsc};
 
-use super::super::actions::apply_idle_compact_outcome;
+use super::super::actions::{apply_idle_compact_outcome, apply_recap_outcome, spawn_recap};
 use super::super::recap::{RECAP_NOTICE_KEY, current_unix_ms, is_session_older_than};
-use super::super::{ActiveBackgroundOp, IdleCompactOutcome, IdleCompactPrepared, run_loop};
+use super::super::{
+    ActiveBackgroundOp, BackgroundEvent, IdleCompactOutcome, IdleCompactPrepared, LoopState,
+    PluginCommandOutcome, RecapOutcome, handle_background_event, run_loop,
+};
 use super::TestHost;
 use crate::app::TranscriptEntry;
 use crate::style::config::TuiConfig;
@@ -610,4 +614,216 @@ async fn failed_resume_does_not_trigger_old_session_recap() {
         0,
         "failed /resume must not trigger an old-session recap"
     );
+}
+
+#[test]
+fn manual_recap_reports_unavailable_empty_and_error_outcomes() {
+    let (bg_tx, _bg_rx) = mpsc::unbounded_channel();
+
+    // Unavailable host: manual /recap reports system message and leaves no loading notice.
+    let mut app = test_app().with_messages(sample_history());
+    let mut active_recap = ActiveBackgroundOp::default();
+    let mut unavailable_host = TestHost::<TestBackend>::default();
+    spawn_recap(
+        &mut app,
+        &mut active_recap,
+        &mut unavailable_host,
+        &bg_tx,
+        true,
+    );
+    assert!(!active_recap.is_active());
+    assert!(app.notices().get(RECAP_NOTICE_KEY).is_none());
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg == "Recap is unavailable for this host."
+    ));
+
+    // Manual empty response and provider error push system messages and clear loading notice.
+    let mut app = test_app().with_messages(sample_history());
+    let mut active_recap = ActiveBackgroundOp::default();
+    let (gen1, _tok1) = active_recap.start();
+    app.notices_mut().upsert(crate::notices::Notice::new(
+        RECAP_NOTICE_KEY,
+        crate::notices::NoticeSeverity::Info,
+        "Generating session recap...",
+    ));
+    apply_recap_outcome(
+        RecapOutcome {
+            generation: gen1,
+            manual: true,
+            result: Ok(HostCompleteResult {
+                content: "   \n ".into(),
+            }),
+        },
+        &mut app,
+        &mut active_recap,
+    );
+    assert!(app.notices().get(RECAP_NOTICE_KEY).is_none());
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg == "Recap returned an empty response."
+    ));
+
+    let (gen2, _tok2) = active_recap.start();
+    apply_recap_outcome(
+        RecapOutcome {
+            generation: gen2,
+            manual: true,
+            result: Err("provider 503".into()),
+        },
+        &mut app,
+        &mut active_recap,
+    );
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg == "recap failed: provider 503"
+    ));
+}
+
+#[test]
+fn auto_recap_silently_ignores_empty_error_and_stale_outcomes() {
+    let mut auto_app = test_app().with_messages(sample_history());
+    let before_entries = auto_app.entries().len();
+    let mut auto_recap = ActiveBackgroundOp::default();
+
+    let (gen_empty, _) = auto_recap.start();
+    apply_recap_outcome(
+        RecapOutcome {
+            generation: gen_empty,
+            manual: false,
+            result: Ok(HostCompleteResult {
+                content: " \t ".into(),
+            }),
+        },
+        &mut auto_app,
+        &mut auto_recap,
+    );
+
+    let (gen_err, _) = auto_recap.start();
+    apply_recap_outcome(
+        RecapOutcome {
+            generation: gen_err,
+            manual: false,
+            result: Err("timeout".into()),
+        },
+        &mut auto_app,
+        &mut auto_recap,
+    );
+
+    let (gen_live, _) = auto_recap.start();
+    apply_recap_outcome(
+        RecapOutcome {
+            generation: gen_live.wrapping_add(99),
+            manual: false,
+            result: Ok(HostCompleteResult {
+                content: "- Stale summary".into(),
+            }),
+        },
+        &mut auto_app,
+        &mut auto_recap,
+    );
+    assert!(
+        auto_recap.is_active(),
+        "stale recap outcome must not clear a newer active generation"
+    );
+    assert_eq!(
+        auto_app.entries().len(),
+        before_entries,
+        "automatic empty, error, and stale recap outcomes must not add transcript entries"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn paste_after_idle_triggers_recap_once_and_inserts_text() {
+    let mut cfg = TuiConfig::default();
+    cfg.recap.idle_secs = Some(120);
+    let mut app = test_app()
+        .with_tui_config(cfg)
+        .with_messages(sample_history());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_ref = Arc::clone(&calls);
+
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let mut events = channel_event_stream(ev_rx);
+    let mut signals = stream::pending();
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("test terminal");
+
+    let host = TestHost {
+        start_complete: Box::new(move |_params, _cancel| {
+            let calls = Arc::clone(&calls_ref);
+            Some(Box::pin(async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Some(Ok(HostCompleteResult {
+                    content: "- Paste return summary".into(),
+                }))
+            }))
+        }),
+        ..TestHost::default()
+    };
+
+    let driver = async {
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(125)).await;
+        _ = ev_tx.send(Ok(Event::Paste("pasted snippet".into())));
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+
+        _ = ev_tx.send(Ok(Event::Paste(" more".into())));
+        tokio::task::yield_now().await;
+        drop(ev_tx);
+    };
+
+    let (res, ()) = tokio::join!(
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+        driver,
+    );
+    res.expect("run_loop should exit cleanly");
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "idle paste must trigger on-return recap once"
+    );
+    assert_eq!(app.input(), "pasted snippet more");
+    assert!(
+        app.entries().iter().any(|e| matches!(
+            e,
+            TranscriptEntry::Recap { content } if content == "- Paste return summary"
+        )),
+        "idle paste must render the read-only recap card"
+    );
+}
+
+#[tokio::test]
+async fn plugin_prompt_command_cancels_active_idle_compaction() {
+    let mut app = test_app().with_messages(sample_history());
+    let mut host = TestHost::<TestBackend>::default();
+    let mut state = LoopState::new((80, 16), &mut app, &host);
+    let (_gen, cancel_token) = state.active_idle_compact.start();
+
+    handle_background_event(
+        BackgroundEvent::PluginCommand(Box::new(PluginCommandOutcome {
+            plugin: "demo".into(),
+            command: "prompt".into(),
+            args: String::new(),
+            viewport: (80, 16),
+            resize_generation: None,
+            parsed_view: None,
+            result: Ok(PluginCommandOutput {
+                content: "run follow-up".into(),
+                description: None,
+                mode: PluginCommandOutputMode::Prompt,
+                view: None,
+            }),
+        })),
+        &mut app,
+        &mut state,
+        &mut host,
+    );
+
+    assert!(
+        cancel_token.is_cancelled(),
+        "prompt-mode plugin command must cancel active idle compaction"
+    );
+    assert!(!state.active_idle_compact.is_active());
 }

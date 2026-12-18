@@ -185,6 +185,11 @@ async fn detached_compact_and_commit_compaction_persists_epoch_and_updates_messa
         .expect("detached compaction should not be cancelled")
         .expect("prepare detached compaction");
 
+    assert!(prepared.matches_history(&history));
+    let mut diverged = history.clone();
+    diverged.push(Message::user("extra turn"));
+    assert!(!prepared.matches_history(&diverged));
+
     let outcome = agent
         .commit_compaction(prepared, &mut history)
         .expect("commit compaction");
