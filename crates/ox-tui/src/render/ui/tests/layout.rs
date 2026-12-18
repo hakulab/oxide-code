@@ -1216,7 +1216,8 @@ fn render_plugin_restart_and_unavailable_status_indicators() {
     assert!(
         unavailable_one.contains("/plugin reload")
             && unavailable_one.contains("ox.log")
-            && unavailable_one.contains("ox doctor"),
+            && unavailable_one.contains("ox doctor")
+            && unavailable_one.contains("/feedback"),
         "expected recovery guidance in:\n{unavailable_one}"
     );
 

@@ -342,7 +342,7 @@ where
                     .writer
                     .send_error(
                         id,
-                        RpcError::internal_error(format!("failed to create agent: {err}")),
+                        crate::internal_error(format!("failed to create agent: {err}")),
                     )
                     .await?;
                 return Ok(());
@@ -363,7 +363,7 @@ where
                     .writer
                     .send_error(
                         id,
-                        RpcError::internal_error(format!("failed to persist session: {err}")),
+                        crate::internal_error(format!("failed to persist session: {err}")),
                     )
                     .await?;
                 return Ok(());
@@ -453,7 +453,7 @@ where
                     .writer
                     .send_error(
                         id,
-                        RpcError::internal_error(format!("failed to list sessions: {err}")),
+                        crate::internal_error(format!("failed to list sessions: {err}")),
                     )
                     .await?;
                 return Ok(());
@@ -557,7 +557,7 @@ where
                     .writer
                     .send_error(
                         id,
-                        RpcError::internal_error(format!("failed to create agent: {err}")),
+                        crate::internal_error(format!("failed to create agent: {err}")),
                     )
                     .await?;
                 return Ok(());
@@ -662,7 +662,7 @@ where
                     .writer
                     .send_error(
                         id,
-                        RpcError::internal_error(format!("failed to create agent: {err}")),
+                        crate::internal_error(format!("failed to create agent: {err}")),
                     )
                     .await?;
                 return Ok(());
@@ -1203,7 +1203,7 @@ fn ensure_persisted_session_exists(
         Ok(None) => Err(RpcError::invalid_params(format!(
             "unknown session `{session_id}`"
         ))),
-        Err(err) => Err(RpcError::internal_error(format!(
+        Err(err) => Err(crate::internal_error(format!(
             "failed to load session `{session_id}`: {err}"
         ))),
     }
@@ -1219,14 +1219,14 @@ fn load_persisted_session(
             .load_hydrated_active_messages(session_id)
             .map(|messages| (record, messages))
             .map_err(|err| {
-                RpcError::internal_error(format!(
+                crate::internal_error(format!(
                     "failed to load messages for session `{session_id}`: {err}"
                 ))
             }),
         Ok(None) => Err(RpcError::invalid_params(format!(
             "unknown session `{session_id}`"
         ))),
-        Err(err) => Err(RpcError::internal_error(format!(
+        Err(err) => Err(crate::internal_error(format!(
             "failed to load session `{session_id}`: {err}"
         ))),
     }
@@ -1245,7 +1245,7 @@ fn fork_persisted_session(
             )));
         }
         Err(err) => {
-            return Err(RpcError::internal_error(format!(
+            return Err(crate::internal_error(format!(
                 "failed to fork session `{source_id}`: {err}"
             )));
         }
@@ -1255,7 +1255,7 @@ fn fork_persisted_session(
         Err(err) => {
             _ = guard.delete_session(&forked.id);
             let forked_id = &forked.id;
-            return Err(RpcError::internal_error(format!(
+            return Err(crate::internal_error(format!(
                 "failed to load messages for forked session `{forked_id}`: {err}"
             )));
         }

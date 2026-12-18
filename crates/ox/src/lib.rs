@@ -322,6 +322,7 @@ pub async fn run() -> Result<()> {
         ) => logging::LogMode::Headless,
     };
     logging::init(log_mode);
+    logging::install_panic_hook();
     dispatch(cli).await
 }
 
