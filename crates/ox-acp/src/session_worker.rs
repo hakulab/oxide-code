@@ -682,7 +682,7 @@ impl SessionWorker {
                     if self
                         .send_error(
                             id,
-                            RpcError::internal_error(format!(
+                            crate::internal_error(format!(
                                 "failed to persist turn messages: {err}"
                             )),
                         )

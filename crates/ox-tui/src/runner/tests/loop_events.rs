@@ -1986,6 +1986,7 @@ async fn run_loop_renders_plugin_lifecycle_restart_and_unavailable_events() {
                 && msg.contains("/plugin reload")
                 && msg.contains("ox.log")
                 && msg.contains("ox doctor")
+                && msg.contains("/feedback")
     ));
 }
 

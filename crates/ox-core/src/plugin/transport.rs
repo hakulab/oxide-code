@@ -22,6 +22,7 @@ use crate::cancelled_or_pending;
 
 const MAX_CANCELLED_IDS: usize = 1024;
 const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
+const OX_VERSION_ENV: &str = "OX_VERSION";
 
 type WriterTx = Arc<StdMutex<Option<mpsc::UnboundedSender<Vec<u8>>>>>;
 
@@ -92,7 +93,10 @@ impl PluginTransport {
             .ok_or(PluginError::EmptyCommand)?;
 
         let mut command = Command::new(program);
-        command.args(args).envs(&config.env);
+        command
+            .args(args)
+            .env(OX_VERSION_ENV, env!("CARGO_PKG_VERSION"))
+            .envs(&config.env);
 
         command
             .stdin(Stdio::piped())
@@ -698,8 +702,9 @@ mod tests {
 
     use super::super::NoopHostCallback;
     use super::{
-        MAX_CANCELLED_IDS, MAX_STDERR_LINE_BYTES, PendingState, PluginConfig, PluginError,
-        PluginTransport, RpcCall, StderrLevel, classify_stderr_level, forward_stderr_lines,
+        MAX_CANCELLED_IDS, MAX_STDERR_LINE_BYTES, OX_VERSION_ENV, PendingState, PluginConfig,
+        PluginError, PluginTransport, RpcCall, StderrLevel, classify_stderr_level,
+        forward_stderr_lines,
     };
 
     #[test]
@@ -965,6 +970,61 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn spawn_sets_ox_version_env_and_allows_config_override() {
+        let cases = [
+            ("default", BTreeMap::new(), env!("CARGO_PKG_VERSION")),
+            (
+                "config override",
+                BTreeMap::from([(OX_VERSION_ENV.to_owned(), "9.9.9-custom".to_owned())]),
+                "9.9.9-custom",
+            ),
+        ];
+
+        for (label, env, expected) in cases {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let subscriber = CaptureSubscriber {
+                events: Arc::clone(&events),
+            };
+            let _guard = tracing::subscriber::set_default(subscriber);
+
+            let config = PluginConfig {
+                name: "version-child".to_owned(),
+                command: vec![
+                    "sh".to_owned(),
+                    "-c".to_owned(),
+                    r#"printf '%s\n' "$OX_VERSION" >&2"#.to_owned(),
+                ],
+                enabled: None,
+                timeout_ms: Some(2_000),
+                env,
+                config: Value::Null,
+            };
+
+            let _transport = PluginTransport::spawn(&config, Arc::new(NoopHostCallback))
+                .expect("spawn plugin transport");
+
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                if !events.lock().expect("lock events").is_empty() {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "timed out waiting for OX_VERSION event ({label})"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+
+            let captured = events.lock().expect("lock events").clone();
+            assert_eq!(
+                captured[0].stderr.as_deref(),
+                Some(expected),
+                "OX_VERSION propagation case: {label}"
+            );
+        }
     }
 
     #[test]

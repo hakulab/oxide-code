@@ -333,7 +333,7 @@ fn apply_model_option(
             SpawnError::UnknownProfile(_) | SpawnError::UnknownProvider { .. } => {
                 RpcError::invalid_params(err.to_string())
             }
-            other => RpcError::internal_error(other.to_string()),
+            other => crate::internal_error(other),
         })?;
     let next_active_key = Some(target.to_owned());
     let catalog_model = resolver.catalog_model_for(Some(target), &switched.model);

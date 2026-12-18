@@ -1227,7 +1227,7 @@ impl App {
                 );
                 if self.unavailable_plugins.insert(plugin.clone()) {
                     self.transcript.push_system_message(format!(
-                        "Plugin `{plugin}` is unavailable ({summary}). Run `/plugin reload` to restart it, check `ox.log`, or run `ox doctor`."
+                        "Plugin `{plugin}` is unavailable ({summary}). Run `/plugin reload` to restart it, check `ox.log`, run `ox doctor`, or use `/feedback` to report a bug."
                     ));
                 }
                 self.sync_unavailable_plugins_notice();

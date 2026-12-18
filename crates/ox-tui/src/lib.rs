@@ -76,7 +76,8 @@ pub use render::statusline::{
 };
 pub use render::ui::render;
 pub use runner::{
-    PluginReloadOutcome, PluginReloader, PreparedPlugins, SinglePluginReloadOutcome, run_tui,
+    PluginReloadOutcome, PluginReloader, PreparedPlugins, SinglePluginReloadOutcome,
+    restore_terminal_on_panic, run_tui,
 };
 pub use style::config::{
     Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TaskStripSegment,

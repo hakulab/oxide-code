@@ -4,8 +4,10 @@ use std::env;
 use std::fs;
 use std::io;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result, bail};
+use crossterm::cursor::Show;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
@@ -19,6 +21,27 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 use super::EditorOutcome;
+
+static TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
+static TERMINAL_MOUSE_CAPTURE: AtomicBool = AtomicBool::new(false);
+static TERMINAL_KEYBOARD_ENHANCEMENT: AtomicBool = AtomicBool::new(false);
+
+/// Restores the terminal out of raw mode and the alternate screen if a TUI terminal session is
+/// currently active.
+///
+/// Safe to call from a panic hook in all modes: when no TUI terminal is active (such as headless
+/// CLI or ACP mode), this is a no-op that never writes to stdout.
+pub fn restore_terminal_on_panic() {
+    if !TERMINAL_ACTIVE.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let mouse_capture = TERMINAL_MOUSE_CAPTURE.load(Ordering::Relaxed);
+    let keyboard_enhancement = TERMINAL_KEYBOARD_ENHANCEMENT.load(Ordering::Relaxed);
+    let mut stdout = io::stdout();
+    _ = disable_raw_mode();
+    _ = leave_screen(&mut stdout, mouse_capture, keyboard_enhancement);
+    _ = execute!(&mut stdout, Show);
+}
 
 pub(super) struct TerminalGuard {
     terminal: Terminal<CrosstermBackend<io::Stdout>>,
@@ -37,11 +60,16 @@ impl TerminalGuard {
         }
         let backend = CrosstermBackend::new(stdout);
         match Terminal::new(backend) {
-            Ok(terminal) => Ok(Self {
-                terminal,
-                mouse_capture,
-                keyboard_enhancement,
-            }),
+            Ok(terminal) => {
+                TERMINAL_MOUSE_CAPTURE.store(mouse_capture, Ordering::Relaxed);
+                TERMINAL_KEYBOARD_ENHANCEMENT.store(keyboard_enhancement, Ordering::Relaxed);
+                TERMINAL_ACTIVE.store(true, Ordering::Release);
+                Ok(Self {
+                    terminal,
+                    mouse_capture,
+                    keyboard_enhancement,
+                })
+            }
 
             Err(err) => {
                 _ = leave_screen(&mut io::stdout(), mouse_capture, keyboard_enhancement);
@@ -62,13 +90,15 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        _ = disable_raw_mode();
-        _ = leave_screen(
-            self.terminal.backend_mut(),
-            self.mouse_capture,
-            self.keyboard_enhancement,
-        );
-        _ = self.terminal.show_cursor();
+        if TERMINAL_ACTIVE.swap(false, Ordering::AcqRel) {
+            _ = disable_raw_mode();
+            _ = leave_screen(
+                self.terminal.backend_mut(),
+                self.mouse_capture,
+                self.keyboard_enhancement,
+            );
+            _ = self.terminal.show_cursor();
+        }
     }
 }
 
@@ -138,6 +168,7 @@ fn suspend_terminal(
         return Err(err.into());
     }
     _ = terminal.show_cursor();
+    TERMINAL_ACTIVE.store(false, Ordering::Release);
     Ok(())
 }
 
@@ -151,6 +182,9 @@ pub(super) fn resume_terminal(
     let raw_err = enable_raw_mode().err();
     let clear_err = terminal.clear().err();
 
+    if enter_err.is_none() || raw_err.is_none() {
+        TERMINAL_ACTIVE.store(true, Ordering::Release);
+    }
     if let Some(err) = enter_err.or(raw_err).or(clear_err) {
         return Err(err.into());
     }

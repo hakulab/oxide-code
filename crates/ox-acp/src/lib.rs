@@ -12,6 +12,7 @@ mod session_worker;
 mod updates;
 mod writer;
 
+use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -22,6 +23,7 @@ use ox_core::doctor::DoctorRunner;
 use ox_core::plugin::PluginLifecycleEvent;
 use ox_core::session::SessionStore;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
+use ox_jsonrpc::RpcError;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
@@ -235,4 +237,48 @@ where
     Fut: Future<Output = Result<AcpSession>>,
 {
     server::serve_stdio(reader, writer, config, factory).await
+}
+
+const INTERNAL_BUG_HINT: &str =
+    "This appears to be an internal ox bug. Check ox.log and run /feedback to report it.";
+
+pub(crate) fn internal_error(detail: impl fmt::Display) -> RpcError {
+    let detail = detail.to_string();
+    let trimmed = detail.trim_end();
+    let message = if trimmed.is_empty() {
+        INTERNAL_BUG_HINT.to_owned()
+    } else if trimmed.ends_with(['.', '!', '?']) {
+        format!("{trimmed} {INTERNAL_BUG_HINT}")
+    } else {
+        format!("{trimmed}. {INTERNAL_BUG_HINT}")
+    };
+    RpcError::internal_error(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use ox_jsonrpc::INTERNAL_ERROR;
+
+    use super::{INTERNAL_BUG_HINT, internal_error};
+
+    #[test]
+    fn internal_error_preserves_detail_and_appends_feedback_hint() {
+        let plain = internal_error("failed to create agent: boom");
+        assert_eq!(plain.code, INTERNAL_ERROR);
+        assert_eq!(
+            plain.message,
+            format!("failed to create agent: boom. {INTERNAL_BUG_HINT}")
+        );
+
+        let punctuated = internal_error("database locked!");
+        assert_eq!(punctuated.code, INTERNAL_ERROR);
+        assert_eq!(
+            punctuated.message,
+            format!("database locked! {INTERNAL_BUG_HINT}")
+        );
+
+        let empty = internal_error("   ");
+        assert_eq!(empty.code, INTERNAL_ERROR);
+        assert_eq!(empty.message, INTERNAL_BUG_HINT);
+    }
 }
