@@ -74,10 +74,10 @@ Merge behavior depends on value kind:
 
 `ox` auto-discovers native resource packages containing `package.toml` at lowest precedence (`workspace > user config > explicit package_roots > bundled packages`), deduplicated by canonical path. Search locations load from lowest to highest precedence:
 
-1. `<exe-dir>/packages/*` — extracted release archives
-2. `<exe-dir>/../share/ox/packages/*` — Homebrew and FHS installs
-3. `<dir>/ox/packages/*` for each entry in `$XDG_DATA_DIRS` — wrapped Nix packages, where earlier `XDG_DATA_DIRS` entries take precedence
-4. `$XDG_DATA_HOME/ox/packages/*` — Home Manager and user data installs
+1. `<exe-dir>/packages/*`: extracted release archives
+2. `<exe-dir>/../share/ox/packages/*`: Homebrew and FHS installs
+3. `<dir>/ox/packages/*` for each entry in `$XDG_DATA_DIRS`: wrapped Nix packages, where earlier `XDG_DATA_DIRS` entries take precedence
+4. `$XDG_DATA_HOME/ox/packages/*`: Home Manager and user data installs
 
 Bundled packages load even without a user `config.toml`, and `ox doctor` reports all discovered packages along with any `min_ox_version` compatibility warnings.
 
