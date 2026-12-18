@@ -9,7 +9,9 @@ use std::ops::Range;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr as _;
 
+pub(crate) use self::cache::render_markdown_incremental_with_anchors;
 pub use self::cache::{MarkdownCache, render_markdown_incremental};
 use self::links::push_autolinked_spans;
 pub use self::links::{Hyperlink, extract_links, format_osc8};
@@ -19,6 +21,7 @@ use crate::style::theme::Theme;
 
 const THEMATIC_BREAK_RULE: &str = "────────────────────";
 const ASCII_THEMATIC_BREAK_RULE: &str = "--------------------";
+const CODE_COPY_MIN_GAP: usize = 2;
 
 const fn parser_options() -> Options {
     Options::ENABLE_TABLES
@@ -81,6 +84,7 @@ pub struct MarkdownOptions<'a> {
     first_prefix: Option<(&'a str, Style)>,
     width: Option<u16>,
     ascii: bool,
+    copy_label: Option<&'a str>,
 }
 
 impl<'a> MarkdownOptions<'a> {
@@ -93,6 +97,7 @@ impl<'a> MarkdownOptions<'a> {
             first_prefix: None,
             width: None,
             ascii: false,
+            copy_label: None,
         }
     }
 
@@ -120,10 +125,40 @@ impl<'a> MarkdownOptions<'a> {
         self.ascii = ascii;
         self
     }
+
+    /// Right-aligned copy affordance label rendered on fenced code block headers when `width` fits.
+    #[must_use]
+    pub const fn copy_label(mut self, label: Option<&'a str>) -> Self {
+        self.copy_label = label;
+        self
+    }
+}
+
+/// Positioned copy-button metadata for a rendered fenced code block header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CodeBlockCopyAnchor {
+    pub(crate) line_idx: usize,
+    pub(crate) col_offset: usize,
+    pub(crate) width: usize,
+    pub(crate) code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RenderedMarkdown {
+    pub(crate) lines: Vec<Line<'static>>,
+    pub(crate) copy_anchors: Vec<CodeBlockCopyAnchor>,
 }
 
 #[must_use]
 pub fn render_markdown(text: &str, opts: &MarkdownOptions<'_>) -> Vec<Line<'static>> {
+    render_markdown_with_anchors(text, opts).lines
+}
+
+#[must_use]
+pub(crate) fn render_markdown_with_anchors(
+    text: &str,
+    opts: &MarkdownOptions<'_>,
+) -> RenderedMarkdown {
     let mut renderer = MarkdownRenderer::new(text, *opts);
     renderer.render();
     renderer.finish()
@@ -141,6 +176,7 @@ struct ListState {
 }
 
 struct CodeBlockState {
+    fenced: bool,
     lang: String,
     buffer: String,
 }
@@ -161,8 +197,10 @@ struct MarkdownRenderer<'a> {
     width: Option<u16>,
     rule_width: Option<usize>,
     ascii: bool,
+    copy_label: Option<&'a str>,
 
     out: Vec<Line<'static>>,
+    copy_anchors: Vec<CodeBlockCopyAnchor>,
     current_spans: Vec<Span<'static>>,
     line_has_content: bool,
 
@@ -188,7 +226,9 @@ impl<'a> MarkdownRenderer<'a> {
             width: opts.width,
             rule_width: opts.width.map(|w| usize::from(w).clamp(1, 60)),
             ascii: opts.ascii,
+            copy_label: opts.copy_label,
             out: Vec::new(),
+            copy_anchors: Vec::new(),
             current_spans: Vec::new(),
             line_has_content: false,
             style_stack: vec![opts.base_style],
@@ -220,8 +260,11 @@ impl<'a> MarkdownRenderer<'a> {
         }
     }
 
-    fn finish(self) -> Vec<Line<'static>> {
-        self.out
+    fn finish(self) -> RenderedMarkdown {
+        RenderedMarkdown {
+            lines: self.out,
+            copy_anchors: self.copy_anchors,
+        }
     }
 
     fn maybe_insert_blank_line(&mut self, start: usize) {
@@ -439,22 +482,15 @@ impl<'a> MarkdownRenderer<'a> {
         self.flush_line();
         self.maybe_insert_blank_line(start);
         self.block_depth += 1;
-        let lang = match kind {
-            CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or("").to_owned(),
-            CodeBlockKind::Indented => String::new(),
+        let (fenced, lang) = match kind {
+            CodeBlockKind::Fenced(info) => (
+                true,
+                info.split_whitespace().next().unwrap_or("").to_owned(),
+            ),
+            CodeBlockKind::Indented => (false, String::new()),
         };
-        let mut spans = self.blockquote_prefix_spans();
-        let chrome_style = self.code_block_chrome_style();
-        if lang.is_empty() {
-            let fence = if self.ascii { "+-" } else { "╭─" };
-            spans.push(Span::styled(fence, chrome_style));
-        } else {
-            let fence = if self.ascii { "+- " } else { "╭─ " };
-            spans.push(Span::styled(fence, chrome_style));
-            spans.push(Span::styled(lang.clone(), self.theme.markdown.code_fence));
-        }
-        self.push_line(spans);
         self.code_block = Some(CodeBlockState {
+            fenced,
             lang,
             buffer: String::new(),
         });
@@ -468,6 +504,48 @@ impl<'a> MarkdownRenderer<'a> {
             .buffer
             .strip_suffix('\n')
             .unwrap_or(&code_block.buffer);
+
+        let mut header_spans = self.blockquote_prefix_spans();
+        let chrome_style = self.code_block_chrome_style();
+        if code_block.lang.is_empty() {
+            let fence = if self.ascii { "+-" } else { "╭─" };
+            header_spans.push(Span::styled(fence, chrome_style));
+        } else {
+            let fence = if self.ascii { "+- " } else { "╭─ " };
+            header_spans.push(Span::styled(fence, chrome_style));
+            header_spans.push(Span::styled(
+                code_block.lang.clone(),
+                self.theme.markdown.code_fence,
+            ));
+        }
+
+        if code_block.fenced
+            && !body.is_empty()
+            && let Some(label) = self.copy_label
+            && let Some(total_width) = self.width
+        {
+            let first_prefix_w = self.first_prefix.map_or(0, |(prefix, _)| prefix.width());
+            let left_w = first_prefix_w
+                + header_spans
+                    .iter()
+                    .map(|span| span.content.width())
+                    .sum::<usize>();
+            let label_w = label.width();
+            let total_w = usize::from(total_width);
+            if label_w > 0 && left_w + CODE_COPY_MIN_GAP + label_w <= total_w {
+                let pad_w = total_w - left_w - label_w;
+                header_spans.push(Span::raw(" ".repeat(pad_w)));
+                header_spans.push(Span::styled(label.to_owned(), self.theme.chrome.muted));
+                self.copy_anchors.push(CodeBlockCopyAnchor {
+                    line_idx: self.out.len(),
+                    col_offset: left_w + pad_w,
+                    width: label_w,
+                    code: code_block.buffer.clone(),
+                });
+            }
+        }
+        self.push_line(header_spans);
+
         if !body.is_empty() {
             let gutter = self.code_block_gutter_span();
             let mut highlight_state = HighlightState::for_lang(&code_block.lang);

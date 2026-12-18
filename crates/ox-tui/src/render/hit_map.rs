@@ -69,6 +69,7 @@ pub(crate) enum HitTarget {
     DiffFileRow(usize),
     DiffScopeToggle,
     TranscriptToggleExpand,
+    CodeBlockCopy(usize),
     AttachmentChip(usize),
     TaskChip(usize),
     NoticeBar,
@@ -84,11 +85,13 @@ pub(crate) struct HitRegion {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HitMap {
     regions: Vec<HitRegion>,
+    code_blocks: Vec<String>,
 }
 
 impl HitMap {
     pub(crate) fn clear(&mut self) {
         self.regions.clear();
+        self.code_blocks.clear();
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -112,22 +115,30 @@ impl HitMap {
         width: usize,
         target: HitTarget,
     ) {
-        if row_offset >= usize::from(area.height)
-            || col_offset >= usize::from(area.width)
-            || width == 0
-        {
-            return;
+        if let Some(rect) = clipped_row_span(area, row_offset, col_offset, width) {
+            self.push(rect, target);
         }
-        let rect = Rect::new(
-            area.x
-                .saturating_add(u16::try_from(col_offset).unwrap_or(u16::MAX)),
-            area.y
-                .saturating_add(u16::try_from(row_offset).unwrap_or(u16::MAX)),
-            u16::try_from(width).unwrap_or(u16::MAX),
-            1,
-        )
-        .intersection(area);
-        self.push(rect, target);
+    }
+
+    /// Records a 1-row clickable copy button for a fenced code block, storing its raw text.
+    pub(crate) fn push_code_block_copy(
+        &mut self,
+        area: Rect,
+        row_offset: usize,
+        col_offset: usize,
+        width: usize,
+        code: String,
+    ) {
+        let Some(rect) = clipped_row_span(area, row_offset, col_offset, width) else {
+            return;
+        };
+        let idx = self.code_blocks.len();
+        self.code_blocks.push(code);
+        self.push(rect, HitTarget::CodeBlockCopy(idx));
+    }
+
+    pub(crate) fn code_block(&self, idx: usize) -> Option<&str> {
+        self.code_blocks.get(idx).map(String::as_str)
     }
 
     pub(crate) fn hit_test(&self, col: u16, row: u16) -> Option<HitTarget> {
@@ -145,6 +156,28 @@ impl HitMap {
             .find(|region| region.area.contains(pos) && predicate(&region.target))
             .map(|region| region.target)
     }
+}
+
+fn clipped_row_span(
+    area: Rect,
+    row_offset: usize,
+    col_offset: usize,
+    width: usize,
+) -> Option<Rect> {
+    if row_offset >= usize::from(area.height) || col_offset >= usize::from(area.width) || width == 0
+    {
+        return None;
+    }
+    let rect = Rect::new(
+        area.x
+            .saturating_add(u16::try_from(col_offset).unwrap_or(u16::MAX)),
+        area.y
+            .saturating_add(u16::try_from(row_offset).unwrap_or(u16::MAX)),
+        u16::try_from(width).unwrap_or(u16::MAX),
+        1,
+    )
+    .intersection(area);
+    (rect.width > 0 && rect.height > 0).then_some(rect)
 }
 
 #[cfg(test)]

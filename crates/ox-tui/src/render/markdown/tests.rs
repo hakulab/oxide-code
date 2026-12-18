@@ -4,8 +4,9 @@ use ratatui::text::Line;
 
 use super::cache::complete_blocks_len;
 use super::{
-    CodeBlockSnippet, MarkdownCache, MarkdownOptions, THEMATIC_BREAK_RULE, extract_code_blocks,
-    render_markdown, render_markdown_incremental,
+    CodeBlockCopyAnchor, CodeBlockSnippet, MarkdownCache, MarkdownOptions, THEMATIC_BREAK_RULE,
+    extract_code_blocks, render_markdown, render_markdown_incremental,
+    render_markdown_incremental_with_anchors, render_markdown_with_anchors,
 };
 use crate::style::theme::Theme;
 use crate::test_support::line_text;
@@ -844,6 +845,133 @@ fn extract_code_blocks_returns_empty_when_none_present() {
     assert_eq!(
         extract_code_blocks("Just a paragraph with `inline` code."),
         Vec::new()
+    );
+}
+
+#[test]
+fn render_markdown_code_block_copy_affordance_aligns_and_omits_when_narrow() {
+    let theme = Theme::default();
+    let rust_md = indoc! {"
+        ```rust
+        fn main() {}
+        ```
+    "};
+
+    let wide = render_markdown_with_anchors(
+        rust_md,
+        &MarkdownOptions::new(&theme)
+            .width(Some(24))
+            .copy_label(Some("⧉ copy")),
+    );
+    assert_eq!(line_text(&wide.lines[0]), "╭─ rust           ⧉ copy");
+    assert_eq!(
+        wide.copy_anchors,
+        vec![CodeBlockCopyAnchor {
+            line_idx: 0,
+            col_offset: 18,
+            width: 6,
+            code: "fn main() {}\n".into(),
+        }]
+    );
+
+    let ascii = render_markdown_with_anchors(
+        indoc! {"
+            ```
+            plain
+            ```
+        "},
+        &MarkdownOptions::new(&theme)
+            .width(Some(16))
+            .ascii(true)
+            .copy_label(Some("copy")),
+    );
+    assert_eq!(line_text(&ascii.lines[0]), "+-          copy");
+    assert_eq!(
+        ascii.copy_anchors,
+        vec![CodeBlockCopyAnchor {
+            line_idx: 0,
+            col_offset: 12,
+            width: 4,
+            code: "plain\n".into(),
+        }]
+    );
+
+    // 7 ("╭─ rust") + 2 (min gap) + 6 ("⧉ copy") = 15 > 14 -> omit gracefully.
+    let narrow = render_markdown_with_anchors(
+        rust_md,
+        &MarkdownOptions::new(&theme)
+            .width(Some(14))
+            .copy_label(Some("⧉ copy")),
+    );
+    assert_eq!(line_text(&narrow.lines[0]), "╭─ rust");
+    assert_eq!(narrow.copy_anchors, Vec::new());
+
+    // Empty fenced blocks and indented code blocks omit the copy affordance.
+    let skipped = render_markdown_with_anchors(
+        indoc! {"
+            ```rust
+            ```
+
+                indented
+        "},
+        &MarkdownOptions::new(&theme)
+            .width(Some(30))
+            .copy_label(Some("⧉ copy")),
+    );
+    assert_eq!(line_text(&skipped.lines[0]), "╭─ rust");
+    assert_eq!(skipped.copy_anchors, Vec::new());
+}
+
+#[test]
+fn render_markdown_incremental_copy_anchors_stream_and_invalidate_on_label_change() {
+    let theme = Theme::default();
+    let chunk1 = indoc! {"
+        Intro
+
+        ```rust
+        let a = 1;
+        ```
+
+    "};
+    let full = indoc! {"
+        Intro
+
+        ```rust
+        let a = 1;
+        ```
+
+        ```sh
+        echo hi
+        ```
+    "};
+    let mut cache = MarkdownCache::new();
+    let opts_unicode = MarkdownOptions::new(&theme)
+        .width(Some(24))
+        .copy_label(Some("⧉ copy"));
+    let streamed_first =
+        render_markdown_incremental_with_anchors(&mut cache, chunk1, &opts_unicode);
+    assert!(
+        cache.cached_len() > 0,
+        "first closed code block should commit into cached_prefix"
+    );
+    assert_eq!(
+        streamed_first,
+        render_markdown_with_anchors(chunk1, &opts_unicode)
+    );
+
+    let streamed_full = render_markdown_incremental_with_anchors(&mut cache, full, &opts_unicode);
+    assert_eq!(
+        streamed_full,
+        render_markdown_with_anchors(full, &opts_unicode)
+    );
+
+    let opts_alt_label = MarkdownOptions::new(&theme)
+        .width(Some(24))
+        .copy_label(Some("cp"));
+    let relabeled = render_markdown_incremental_with_anchors(&mut cache, full, &opts_alt_label);
+    assert_eq!(
+        relabeled,
+        render_markdown_with_anchors(full, &opts_alt_label)
     );
 }
 

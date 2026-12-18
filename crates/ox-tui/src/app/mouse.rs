@@ -103,6 +103,8 @@ impl App {
                         self.cancel_previewed_task()
                     }
 
+                    Some(HitTarget::CodeBlockCopy(idx)) => self.copy_code_block_hit(idx),
+
                     Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Close)) => {
                         self.close_task_preview();
                         None
@@ -566,6 +568,9 @@ impl App {
                 };
                 if inside_side {
                     _ = self.focus_side_chat();
+                    if let Some(HitTarget::CodeBlockCopy(idx)) = hit {
+                        return self.copy_code_block_hit(idx);
+                    }
                     if matches!(hit, Some(HitTarget::TranscriptToggleExpand)) {
                         self.transcript.expanded = !self.transcript.expanded;
                     }
@@ -584,6 +589,9 @@ impl App {
                 }
                 self.focus_composer();
                 match hit {
+                    Some(HitTarget::CodeBlockCopy(idx)) => {
+                        return self.copy_code_block_hit(idx);
+                    }
                     Some(HitTarget::TaskChip(idx)) => {
                         _ = self.open_task_preview(idx);
                     }
@@ -605,5 +613,12 @@ impl App {
 
             _ => None,
         }
+    }
+
+    fn copy_code_block_hit(&self, idx: usize) -> Option<AppAction> {
+        self.hit_map()
+            .borrow()
+            .code_block(idx)
+            .map(|code| AppAction::CopyToClipboard(code.to_owned()))
     }
 }

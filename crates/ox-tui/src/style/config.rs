@@ -397,6 +397,7 @@ pub struct TuiGlyphsConfig {
     pub status_separator: String,
     pub attachment: String,
     pub search: String,
+    pub copy: String,
 }
 
 impl Default for TuiGlyphsConfig {
@@ -417,6 +418,7 @@ impl TuiGlyphsConfig {
             && self.status_separator.is_ascii()
             && self.attachment.is_ascii()
             && self.search.is_ascii()
+            && self.copy.is_ascii()
     }
 
     /// True when any glyph uses a Private Use Area (Nerd Font) codepoint.
@@ -444,6 +446,7 @@ impl TuiGlyphsConfig {
             || has_pua(&self.status_separator)
             || has_pua(&self.attachment)
             || has_pua(&self.search)
+            || has_pua(&self.copy)
     }
 
     /// Falls back to `"..."` when `spinner` is empty.
@@ -459,6 +462,17 @@ impl TuiGlyphsConfig {
             .as_ref()
             .and_then(|frames| frames.frame(tick))
             .unwrap_or_else(|| self.spinner_frame(tick))
+    }
+
+    /// Formatted label for the clickable code-block copy affordance (e.g. `"⧉ copy"` or `"copy"`).
+    #[must_use]
+    pub fn code_copy_label(&self) -> Cow<'static, str> {
+        let glyph = self.copy.trim();
+        if glyph.is_empty() {
+            Cow::Borrowed("copy")
+        } else {
+            Cow::Owned(format!("{glyph} copy"))
+        }
     }
 }
 

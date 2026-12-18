@@ -3,20 +3,23 @@
 use ratatui::style::Style;
 use ratatui::text::Line;
 
-use super::{MarkdownOptions, render_markdown};
+use super::{CodeBlockCopyAnchor, MarkdownOptions, RenderedMarkdown, render_markdown_with_anchors};
 use crate::style::theme::Theme;
 
 #[derive(Debug, Clone, Default)]
 pub struct MarkdownCache {
     cached_prefix: String,
     cached_lines: Vec<Line<'static>>,
+    cached_anchors: Vec<CodeBlockCopyAnchor>,
     cached_tail: String,
     cached_tail_lines: Vec<Line<'static>>,
+    cached_tail_anchors: Vec<CodeBlockCopyAnchor>,
     theme: Option<Theme>,
     base_style: Style,
     first_prefix: Option<(String, Style)>,
     width: Option<u16>,
     ascii: bool,
+    copy_label: Option<String>,
 }
 
 impl MarkdownCache {
@@ -24,26 +27,32 @@ impl MarkdownCache {
         Self {
             cached_prefix: String::new(),
             cached_lines: Vec::new(),
+            cached_anchors: Vec::new(),
             cached_tail: String::new(),
             cached_tail_lines: Vec::new(),
+            cached_tail_anchors: Vec::new(),
             theme: None,
             base_style: Style::new(),
             first_prefix: None,
             width: None,
             ascii: false,
+            copy_label: None,
         }
     }
 
     pub fn clear(&mut self) {
         self.cached_prefix.clear();
         self.cached_lines.clear();
+        self.cached_anchors.clear();
         self.cached_tail.clear();
         self.cached_tail_lines.clear();
+        self.cached_tail_anchors.clear();
         self.theme = None;
         self.base_style = Style::new();
         self.first_prefix = None;
         self.width = None;
         self.ascii = false;
+        self.copy_label = None;
     }
 
     /// Byte length of the cached closed-block prefix.
@@ -60,6 +69,15 @@ pub fn render_markdown_incremental(
     text: &str,
     opts: &MarkdownOptions<'_>,
 ) -> Vec<Line<'static>> {
+    render_markdown_incremental_with_anchors(cache, text, opts).lines
+}
+
+#[must_use]
+pub(crate) fn render_markdown_incremental_with_anchors(
+    cache: &mut MarkdownCache,
+    text: &str,
+    opts: &MarkdownOptions<'_>,
+) -> RenderedMarkdown {
     let prefix_changed = match (&cache.first_prefix, opts.first_prefix) {
         (Some((cached_text, cached_style)), Some((prefix, style))) => {
             cached_text != prefix || *cached_style != style
@@ -75,6 +93,7 @@ pub fn render_markdown_incremental(
         || cache.base_style != opts.base_style
         || cache.width != opts.width
         || cache.ascii != opts.ascii
+        || cache.copy_label.as_deref() != opts.copy_label
         || prefix_changed
         || !text.starts_with(&cache.cached_prefix)
     {
@@ -86,12 +105,18 @@ pub fn render_markdown_incremental(
             .map(|(prefix, style)| (prefix.to_owned(), style));
         cache.width = opts.width;
         cache.ascii = opts.ascii;
+        cache.copy_label = opts.copy_label.map(str::to_owned);
         cache_reset = true;
     }
 
     let remaining = &text[cache.cached_prefix.len()..];
     if !cache_reset && remaining == cache.cached_tail {
-        return assemble_lines(&cache.cached_lines, &cache.cached_tail_lines);
+        return assemble_rendered(
+            &cache.cached_lines,
+            &cache.cached_anchors,
+            &cache.cached_tail_lines,
+            &cache.cached_tail_anchors,
+        );
     }
 
     let newly_closed = complete_blocks_len(remaining);
@@ -104,8 +129,15 @@ pub fn render_markdown_incremental(
                 .flatten(),
             ..*opts
         };
-        let closed_lines = render_markdown(&remaining[..newly_closed], &block_opts);
-        cache.cached_lines.extend(closed_lines);
+        let base_line = cache.cached_lines.len();
+        let closed = render_markdown_with_anchors(&remaining[..newly_closed], &block_opts);
+        cache.cached_lines.extend(closed.lines);
+        cache
+            .cached_anchors
+            .extend(closed.copy_anchors.into_iter().map(|mut anchor| {
+                anchor.line_idx += base_line;
+                anchor
+            }));
         cache.cached_prefix.push_str(&remaining[..newly_closed]);
     }
 
@@ -118,22 +150,42 @@ pub fn render_markdown_incremental(
             .flatten(),
         ..*opts
     };
-    let tail_lines = render_markdown(tail, &tail_opts);
+    let tail_rendered = render_markdown_with_anchors(tail, &tail_opts);
     cache.cached_tail.clear();
     cache.cached_tail.push_str(tail);
-    cache.cached_tail_lines = tail_lines;
+    cache.cached_tail_lines = tail_rendered.lines;
+    cache.cached_tail_anchors = tail_rendered.copy_anchors;
 
-    assemble_lines(&cache.cached_lines, &cache.cached_tail_lines)
+    assemble_rendered(
+        &cache.cached_lines,
+        &cache.cached_anchors,
+        &cache.cached_tail_lines,
+        &cache.cached_tail_anchors,
+    )
 }
 
-fn assemble_lines(
+fn assemble_rendered(
     cached_lines: &[Line<'static>],
+    cached_anchors: &[CodeBlockCopyAnchor],
     tail_lines: &[Line<'static>],
-) -> Vec<Line<'static>> {
-    let mut out = Vec::with_capacity(cached_lines.len() + tail_lines.len());
-    out.extend(cached_lines.iter().cloned());
-    out.extend(tail_lines.iter().cloned());
-    out
+    tail_anchors: &[CodeBlockCopyAnchor],
+) -> RenderedMarkdown {
+    let mut lines = Vec::with_capacity(cached_lines.len() + tail_lines.len());
+    lines.extend(cached_lines.iter().cloned());
+    lines.extend(tail_lines.iter().cloned());
+
+    let tail_base = cached_lines.len();
+    let mut copy_anchors = Vec::with_capacity(cached_anchors.len() + tail_anchors.len());
+    copy_anchors.extend(cached_anchors.iter().cloned());
+    copy_anchors.extend(tail_anchors.iter().cloned().map(|mut anchor| {
+        anchor.line_idx += tail_base;
+        anchor
+    }));
+
+    RenderedMarkdown {
+        lines,
+        copy_anchors,
+    }
 }
 
 /// Byte length of the longest closed-block prefix, stopping before lines a follower could turn
