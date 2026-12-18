@@ -104,6 +104,15 @@ impl PluginViewState {
         self.invoke_action(args)
     }
 
+    #[must_use]
+    pub fn copy_text(&self) -> Option<String> {
+        self.view.format_tab_text(self.active_tab)
+    }
+
+    pub(crate) fn copy_action(&self) -> Option<AppAction> {
+        self.copy_text().map(AppAction::CopyToClipboard)
+    }
+
     pub(crate) fn scroll_by(&self, lines: u16, up: bool) {
         self.scroll.scroll_by(lines, up);
     }
@@ -163,6 +172,7 @@ impl App {
             return;
         }
         self.clear_overlay();
+        self.clear_fullscreen_notice();
         self.last_click = None;
         self.composer.clear_trigger();
         self.fullscreen = Some(FullscreenMode::PluginView(PluginViewState::new(
@@ -273,6 +283,13 @@ impl App {
                     return None;
                 };
                 state.cycle_filter_action(false)
+            }
+
+            (KeyCode::Char('c' | 'y'), KeyModifiers::NONE) => {
+                let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref() else {
+                    return None;
+                };
+                state.copy_action()
             }
 
             (KeyCode::Char('r'), KeyModifiers::NONE) => {

@@ -343,6 +343,34 @@ fn copy_and_report_to_formats_counts_warns_on_large_payload_and_reports_errors()
         err_notice.message,
         "failed to copy to clipboard: broken pipe"
     );
+
+    let mut fs_app = App::new("test-model");
+    let view = crate::CachedPluginView::from_value(serde_json::json!({
+        "title": "Stats",
+        "lines": ["hello"],
+    }))
+    .expect("valid view");
+    fs_app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        view,
+        String::new(),
+        (80, 24),
+    );
+    buf.clear();
+    copy_and_report_to(&mut fs_app, &mut buf, "hello\nworld");
+    let fs_notice = fs_app.fullscreen_notice().expect("fullscreen copy notice");
+    assert_eq!(fs_notice.severity, crate::notices::NoticeSeverity::Info);
+    assert_eq!(fs_notice.message, "Copied 2 lines (11 bytes) to clipboard");
+    assert!(fs_app.notices().is_empty());
+    assert_eq!(fs_app.entries(), []);
+
+    copy_and_report_to(&mut fs_app, &mut failing, "hello");
+    let fs_err = fs_app.fullscreen_notice().expect("fullscreen error notice");
+    assert_eq!(fs_err.severity, crate::notices::NoticeSeverity::Error);
+    assert_eq!(fs_err.message, "failed to copy to clipboard: broken pipe");
+    assert!(fs_app.notices().is_empty());
+    assert_eq!(fs_app.entries(), []);
 }
 
 #[test]

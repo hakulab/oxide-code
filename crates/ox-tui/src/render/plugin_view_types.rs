@@ -122,6 +122,71 @@ impl CachedPluginView {
             single_tab_shorthand,
         })
     }
+
+    /// Formats the tab at `tab_idx` as deterministic plain text / Markdown suitable for
+    /// clipboard copy, stripping ANSI styles and trailing right-edge padding.
+    #[must_use]
+    pub fn format_tab_text(&self, tab_idx: usize) -> Option<String> {
+        let tab = self.tabs.get(tab_idx)?;
+        let heading = self.format_tab_heading(tab);
+
+        let raw_lines: Vec<String> = tab
+            .lines
+            .iter()
+            .map(|line| {
+                let mut text = String::new();
+                for span in &line.spans {
+                    text.push_str(span.content.as_ref());
+                }
+                text.trim_end().to_owned()
+            })
+            .collect();
+
+        let first_non_empty = raw_lines.iter().position(|line| !line.is_empty());
+        let last_non_empty = raw_lines.iter().rposition(|line| !line.is_empty());
+        let body = match (first_non_empty, last_non_empty) {
+            (Some(start), Some(end)) => Some(raw_lines[start..=end].join("\n")),
+            _ => None,
+        };
+
+        match (heading, body) {
+            (Some(heading), Some(body)) => Some(format!("# {heading}\n\n{body}")),
+            (Some(heading), None) => Some(format!("# {heading}")),
+            (None, Some(body)) => Some(body),
+            (None, None) => None,
+        }
+    }
+
+    fn format_tab_heading(&self, tab: &CachedViewTab) -> Option<String> {
+        let primary = if self.single_tab_shorthand {
+            (!self.title.is_empty()).then(|| self.title.clone())
+        } else if self.title.is_empty() || self.title == tab.label {
+            Some(tab.label.clone())
+        } else {
+            Some(format!("{} — {}", self.title, tab.label))
+        }?;
+
+        let active_filter_label = tab
+            .filterable
+            .then(|| {
+                let active_id = self.active_filter.as_deref()?;
+                self.filters
+                    .iter()
+                    .find(|filter| filter.id == active_id)
+                    .map(|filter| filter.label.as_str())
+            })
+            .flatten();
+        let context = tab
+            .scope_label
+            .as_deref()
+            .or(active_filter_label)
+            .or(self.subtitle.as_deref());
+
+        match context {
+            Some(context) if !context.is_empty() => Some(format!("{primary} ({context})")),
+            _ => Some(primary),
+        }
+    }
 }
 
 fn parse_tab_lines(raw_lines: &[String], remaining_bytes: &mut usize) -> Vec<Line<'static>> {
@@ -155,6 +220,7 @@ fn sanitize_label(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
     use serde_json::json;
 
     use super::*;
@@ -212,5 +278,91 @@ mod tests {
         assert_eq!(parsed.title.chars().count(), MAX_VIEW_LABEL_CHARS);
         assert!(parsed.title.ends_with("..."));
         assert!(parsed.tabs[0].lines[0].to_string().len() <= MAX_VIEW_LINE_BYTES);
+    }
+
+    #[test]
+    fn format_tab_text_strips_ansi_and_trailing_space_and_formats_headings() {
+        let multi = CachedPluginView::from_value(json!({
+            "title": "Stats",
+            "filters": [{ "id": "30d", "label": "30d", "args": "30d" }],
+            "active_filter": "30d",
+            "tabs": [
+                {
+                    "id": "overview",
+                    "label": "Overview",
+                    "scope_label": "Last 30 days",
+                    "filterable": true,
+                    "lines": [
+                        "   ",
+                        "\x1b[1;38;2;137;180;250mTokens\x1b[0m   12.4k   ",
+                        "",
+                        "  Cost   $1.20  ",
+                        "   ",
+                    ],
+                },
+                {
+                    "id": "models",
+                    "label": "Models",
+                    "filterable": true,
+                    "lines": ["model-a  100%"],
+                },
+                {
+                    "id": "empty",
+                    "label": "Empty",
+                    "filterable": false,
+                    "lines": ["   ", ""],
+                },
+            ],
+        }))
+        .unwrap();
+
+        assert_eq!(
+            multi.format_tab_text(0).as_deref(),
+            Some(indoc! {"
+                # Stats — Overview (Last 30 days)
+
+                Tokens   12.4k
+
+                  Cost   $1.20"
+            })
+        );
+        assert_eq!(
+            multi.format_tab_text(1).as_deref(),
+            Some(indoc! {"
+                # Stats — Models (30d)
+
+                model-a  100%"
+            })
+        );
+        assert_eq!(multi.format_tab_text(2).as_deref(), Some("# Stats — Empty"));
+        assert_eq!(multi.format_tab_text(3), None);
+
+        let titled_short = CachedPluginView::from_value(json!({
+            "title": "Logs",
+            "subtitle": "Live tail",
+            "lines": ["row 1   ", "row 2"],
+        }))
+        .unwrap();
+        assert_eq!(
+            titled_short.format_tab_text(0).as_deref(),
+            Some(indoc! {"
+                # Logs (Live tail)
+
+                row 1
+                row 2"
+            })
+        );
+
+        let untitled_short = CachedPluginView::from_value(json!({
+            "lines": ["\x1b[32mok\x1b[0m  "],
+        }))
+        .unwrap();
+        assert_eq!(untitled_short.format_tab_text(0).as_deref(), Some("ok"));
+
+        let blank_untitled = CachedPluginView::from_value(json!({
+            "lines": ["   "],
+        }))
+        .unwrap();
+        assert_eq!(blank_untitled.format_tab_text(0), None);
     }
 }

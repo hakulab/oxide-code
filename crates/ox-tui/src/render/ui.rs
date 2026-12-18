@@ -29,7 +29,7 @@ use unicode_width::UnicodeWidthStr as _;
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, fit_hint_bar, render_interactive_hint_bar};
 use crate::app::{
-    App, AppStatus, BackgroundTaskRecord, FullscreenMode, RewindState, TaskState,
+    App, AppStatus, BackgroundTaskRecord, FullscreenMode, FullscreenNotice, RewindState, TaskState,
     YOLO_MODE_NOTICE_KEY, format_attachment_label, format_elapsed_compact,
 };
 use crate::input::trigger::ActiveTrigger;
@@ -489,7 +489,11 @@ fn render_fullscreen(
                 content_area,
                 hits,
             );
-            render_rewind_footer(state, ctx, config, frame, footer_area, hits);
+            if let Some(notice) = app.fullscreen_notice() {
+                render_fullscreen_notice_footer(notice, ctx, config, frame, footer_area);
+            } else {
+                render_rewind_footer(state, ctx, config, frame, footer_area, hits);
+            }
         }
 
         FullscreenMode::Resume(state) => {
@@ -509,9 +513,12 @@ fn render_fullscreen(
 
         FullscreenMode::PluginView(state) => {
             plugin_view::render_plugin_view(
-                state,
-                ctx,
-                config,
+                plugin_view::PluginViewRenderCtx {
+                    state,
+                    notice: app.fullscreen_notice(),
+                    render: ctx,
+                    config,
+                },
                 frame,
                 content_area,
                 footer_area,
@@ -534,6 +541,29 @@ fn render_fullscreen(
             );
         }
     }
+}
+
+pub(super) fn render_fullscreen_notice_footer(
+    notice: &FullscreenNotice,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let width = usize::from(area.width);
+    if width == 0 || area.height == 0 {
+        return;
+    }
+    let ascii = config.glyphs.is_ascii();
+    let (glyph, style) = match notice.severity {
+        NoticeSeverity::Error => (config.glyphs.tool_error.as_str(), ctx.theme.tool.error),
+        NoticeSeverity::Warn if ascii => ("!", ctx.theme.tool.running),
+        NoticeSeverity::Warn => ("⚠", ctx.theme.tool.running),
+        NoticeSeverity::Info => (config.glyphs.tool_ok.as_str(), ctx.theme.tool.ok),
+    };
+    let text = format!("{glyph} {}", notice.message);
+    let line = Line::from(Span::styled(truncate_to_width(&text, width, ascii), style));
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 fn render_rewind_footer(

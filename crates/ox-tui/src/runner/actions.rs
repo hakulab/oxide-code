@@ -833,7 +833,7 @@ fn copy_and_report(app: &mut App, text: &str) {
 }
 
 pub(super) fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, text: &str) {
-    match copy_to_clipboard(writer, text) {
+    let (severity, msg) = match copy_to_clipboard(writer, text) {
         Ok(summary) => {
             let line_word = crate::pluralize(summary.lines, "line", "lines");
             let mut msg = format!(
@@ -846,24 +846,23 @@ pub(super) fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, te
             } else {
                 NoticeSeverity::Info
             };
-            app.notices_mut().upsert(
-                Notice::new(CLIPBOARD_COPY_NOTICE_KEY, severity, msg)
-                    .with_default_action_hint()
-                    .queued_for(CLIPBOARD_NOTICE_TTL),
-            );
+            (severity, msg)
         }
 
-        Err(err) => {
-            app.notices_mut().upsert(
-                Notice::new(
-                    CLIPBOARD_COPY_NOTICE_KEY,
-                    NoticeSeverity::Error,
-                    format!("failed to copy to clipboard: {err}"),
-                )
+        Err(err) => (
+            NoticeSeverity::Error,
+            format!("failed to copy to clipboard: {err}"),
+        ),
+    };
+
+    if app.fullscreen().is_some() {
+        app.set_fullscreen_notice(severity, msg, CLIPBOARD_NOTICE_TTL);
+    } else {
+        app.notices_mut().upsert(
+            Notice::new(CLIPBOARD_COPY_NOTICE_KEY, severity, msg)
                 .with_default_action_hint()
                 .queued_for(CLIPBOARD_NOTICE_TTL),
-            );
-        }
+        );
     }
 }
 

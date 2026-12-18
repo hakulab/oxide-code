@@ -1,9 +1,12 @@
+use std::time::{Duration, Instant};
+
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ox_core::test_support::TEST_MODEL;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
 use crate::app::{App, AppAction, FullscreenMode, PluginViewState};
+use crate::notices::NoticeSeverity;
 use crate::render::hit_map::{HitMap, HitTarget, PluginViewFooterAction};
 use crate::render::plugin_view_types::{CachedPluginView, CachedViewTab, ViewFilter};
 use crate::test_support::{ctrl, key};
@@ -317,11 +320,15 @@ fn mouse_clicks_and_wheel_dispatch_tabs_filters_footer_and_scroll() {
         HitTarget::PluginViewAction(PluginViewFooterAction::CycleFilter),
     );
     hits.push(
-        Rect::new(10, 20, 9, 1),
+        Rect::new(10, 20, 6, 1),
+        HitTarget::PluginViewAction(PluginViewFooterAction::Copy),
+    );
+    hits.push(
+        Rect::new(18, 20, 9, 1),
         HitTarget::PluginViewAction(PluginViewFooterAction::Refresh),
     );
     hits.push(
-        Rect::new(21, 20, 9, 1),
+        Rect::new(29, 20, 9, 1),
         HitTarget::PluginViewAction(PluginViewFooterAction::Close),
     );
     app.set_hit_map(hits);
@@ -353,14 +360,73 @@ fn mouse_clicks_and_wheel_dispatch_tabs_filters_footer_and_scroll() {
     );
     assert_eq!(
         app.handle_mouse(mouse_click(12, 20)),
+        Some(AppAction::CopyToClipboard(
+            plugin_state(&app).copy_text().expect("copyable tab text")
+        ))
+    );
+    assert_eq!(
+        app.handle_mouse(mouse_click(20, 20)),
         Some(AppAction::InvokePluginCommand {
             plugin: "ox-stats".into(),
             command: "stats".into(),
             args: "week".into(),
         })
     );
-    assert_eq!(app.handle_mouse(mouse_click(22, 20)), None);
+    assert_eq!(app.handle_mouse(mouse_click(30, 20)), None);
     assert!(app.fullscreen().is_none());
+}
+
+#[test]
+fn copy_keys_dispatch_active_tab_and_clear_transient_fullscreen_notice_on_input() {
+    let mut app = App::new(TEST_MODEL);
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("week"), 2),
+        "week".into(),
+        (104, 25),
+    );
+
+    let tab0_text = plugin_state(&app).copy_text().expect("tab 0 text");
+    assert_eq!(
+        app.handle_key(key('c')),
+        Some(AppAction::CopyToClipboard(tab0_text.clone()))
+    );
+    assert_eq!(
+        app.handle_key(key('y')),
+        Some(AppAction::CopyToClipboard(tab0_text))
+    );
+
+    let now = Instant::now();
+    app.set_fullscreen_notice_at(
+        NoticeSeverity::Info,
+        "Copied 1 line (10 bytes) to clipboard",
+        Duration::from_secs(4),
+        now,
+    );
+    assert!(app.fullscreen_notice().is_some());
+    assert_eq!(app.next_notice_expiry(), Some(now + Duration::from_secs(4)));
+
+    // Subsequent key press clears the transient fullscreen notice before dispatching.
+    assert_eq!(app.handle_key(key(KeyCode::Tab)), None);
+    assert!(app.fullscreen_notice().is_none());
+    let tab1_text = plugin_state(&app).copy_text().expect("tab 1 text");
+    assert_eq!(
+        app.handle_key(key('c')),
+        Some(AppAction::CopyToClipboard(tab1_text))
+    );
+
+    // Expiry clears the transient fullscreen notice.
+    app.set_fullscreen_notice_at(
+        NoticeSeverity::Warn,
+        "Copied large payload",
+        Duration::from_secs(4),
+        now,
+    );
+    assert!(!app.prune_expired_notices(now + Duration::from_secs(3)));
+    assert!(app.fullscreen_notice().is_some());
+    assert!(app.prune_expired_notices(now + Duration::from_secs(4)));
+    assert!(app.fullscreen_notice().is_none());
 }
 
 #[test]

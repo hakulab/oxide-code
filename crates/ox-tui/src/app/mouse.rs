@@ -53,6 +53,9 @@ impl App {
     }
 
     fn handle_fullscreen_mouse(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+            self.clear_fullscreen_notice();
+        }
         match self.fullscreen {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_mouse(mouse, now),
             Some(FullscreenMode::Resume(_)) => self.handle_resume_mouse(mouse, now),
@@ -148,6 +151,14 @@ impl App {
                             return None;
                         };
                         state.cycle_filter_action(true)
+                    }
+
+                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::Copy)) => {
+                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
+                        else {
+                            return None;
+                        };
+                        state.copy_action()
                     }
 
                     Some(HitTarget::PluginViewAction(PluginViewFooterAction::Refresh)) => {

@@ -16,6 +16,7 @@ use super::state::{ScrollState, TopScrollState};
 use crate::diff::DiffScope;
 use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::Overlay;
+use crate::notices::NoticeSeverity;
 use crate::render::hit_map::HitTarget;
 use crate::render::markdown::CodeBlockSnippet;
 use crate::render::plugin_view_types::CachedPluginView;
@@ -368,6 +369,13 @@ pub struct TaskPreviewState {
     /// Cursor byte offset within [`Self::message_draft`].
     pub message_cursor: usize,
     pub notice: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FullscreenNotice {
+    pub severity: NoticeSeverity,
+    pub message: String,
+    pub expires_at: Instant,
 }
 
 #[derive(Debug, Clone, PartialEq)]

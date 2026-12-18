@@ -66,10 +66,10 @@ use self::types::{
     ActiveOverlay, LastClick, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey, ThemeRestore,
 };
 pub use self::types::{
-    AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FocusTarget, FullscreenMode, ModePolicySummary,
-    NormalFocus, PendingAttachment, PendingSubmit, PluginRestartStatus, PluginViewState,
-    QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState, RewindState, SidePane, TaskId,
-    TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
+    AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FocusTarget, FullscreenMode, FullscreenNotice,
+    ModePolicySummary, NormalFocus, PendingAttachment, PendingSubmit, PluginRestartStatus,
+    PluginViewState, QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState, RewindState, SidePane,
+    TaskId, TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
 };
 pub(crate) use self::types::{PendingCompact, PluginLoadKind};
 use crate::doctor::DoctorRunner;
@@ -163,6 +163,7 @@ pub struct App {
     commands: CommandRegistry,
     overlay: Option<ActiveOverlay>,
     fullscreen: Option<FullscreenMode>,
+    fullscreen_notice: Option<FullscreenNotice>,
     side_chat: Option<SideChatState>,
     diff_pane: DiffPaneState,
     normal_focus: NormalFocus,
@@ -226,6 +227,7 @@ impl App {
             commands: CommandRegistry::with_builtins(),
             overlay: None,
             fullscreen: None,
+            fullscreen_notice: None,
             side_chat: None,
             diff_pane: DiffPaneState::default(),
             normal_focus: NormalFocus::Composer,
@@ -1629,7 +1631,62 @@ impl App {
     }
 
     pub fn prune_expired_notices(&mut self, now: Instant) -> bool {
-        self.notices.prune_expired(now)
+        let pruned_bar = self.notices.prune_expired(now);
+        let pruned_fullscreen = self
+            .fullscreen_notice
+            .as_ref()
+            .is_some_and(|notice| self.fullscreen.is_none() || now >= notice.expires_at);
+        if pruned_fullscreen {
+            self.fullscreen_notice = None;
+        }
+        pruned_bar || pruned_fullscreen
+    }
+
+    #[must_use]
+    pub fn fullscreen_notice(&self) -> Option<&FullscreenNotice> {
+        self.fullscreen
+            .as_ref()
+            .and(self.fullscreen_notice.as_ref())
+    }
+
+    pub fn set_fullscreen_notice(
+        &mut self,
+        severity: NoticeSeverity,
+        message: impl Into<String>,
+        duration: Duration,
+    ) {
+        self.set_fullscreen_notice_at(severity, message, duration, Instant::now());
+    }
+
+    pub fn set_fullscreen_notice_at(
+        &mut self,
+        severity: NoticeSeverity,
+        message: impl Into<String>,
+        duration: Duration,
+        now: Instant,
+    ) {
+        if self.fullscreen.is_none() {
+            return;
+        }
+        self.fullscreen_notice = Some(FullscreenNotice {
+            severity,
+            message: message.into(),
+            expires_at: now + duration,
+        });
+    }
+
+    pub fn clear_fullscreen_notice(&mut self) {
+        self.fullscreen_notice = None;
+    }
+
+    #[must_use]
+    pub fn next_notice_expiry(&self) -> Option<Instant> {
+        let bar = self.notices.next_expiry();
+        let fullscreen = self.fullscreen_notice().map(|notice| notice.expires_at);
+        match (bar, fullscreen) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub(super) fn handle_notice_bar_click(&mut self, now: Instant) {
