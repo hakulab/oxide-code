@@ -9,14 +9,14 @@ sidebar:
 
 ## At a Glance
 
-| Harness             | Runtime                       | Surfaces                 | Config                               | Extensions                         | Prompts & Skills                                         |
-| ------------------- | ----------------------------- | ------------------------ | ------------------------------------ | ---------------------------------- | -------------------------------------------------------- |
-| `oxide-code` (`ox`) | Native Rust                   | TUI, `ox run`, `ox acp`  | Read-only TOML, XDG, symlinks        | Out-of-process stdio JSON-RPC 2.0  | Layered `AGENTS.md`, matcher `SKILL.md`, deferred MCP    |
-| [Claude Code]       | Bundled Bun (closed-source)   | TUI, `-p`, no native ACP | Mutable `~/.claude.json`, `EROFS`    | Hooks, in-process JS mods, MCP     | `CLAUDE.md`, heuristic skill triggers, eager MCP schemas |
-| [Codex CLI]         | Native monolith + daemon      | TUI, `codex exec`        | Mutates `config.toml` with trust     | Plugin bundles, hooks, MCP         | `AGENTS.md`, skills, 32 KiB truncation                   |
-| [Pi] / [OMP]        | Bun / TypeScript              | TUI, headless CLI        | Mutable JS / JSON                    | In-process TS / `jiti` extensions  | Lean Pi prompt vs ~40K OMP prompt                        |
-| [OpenCode]          | Bun / TypeScript              | Server, Web UI, CLI      | JSON + `node_modules` in `~/.config` | In-process Bun / Effect-TS plugins | `AGENTS.md`, heavy [OMO] orchestration layer             |
-| [DSH]               | Electron / V8 (4 GB heap cap) | Desktop GUI, no TUI      | Mutable YAML / GUI write-back        | In-process Cordis plugins          | 1-level skill scan, 110 KB catalog copy                  |
+| Harness             | Runtime & Surfaces                                    | Config                               | Extensions                         |
+| ------------------- | ----------------------------------------------------- | ------------------------------------ | ---------------------------------- |
+| `oxide-code` (`ox`) | Native Rust (TUI, `ox run`, `ox acp`)                 | Read-only TOML, XDG, symlinks        | Out-of-process stdio JSON-RPC 2.0  |
+| [Claude Code]       | Bundled Bun, closed-source (TUI, `-p`, no native ACP) | Mutable `~/.claude.json`, `EROFS`    | Hooks, in-process JS mods, MCP     |
+| [Codex CLI]         | Native monolith + daemon (TUI, `codex exec`)          | Mutates `config.toml` with trust     | Plugin bundles, hooks, MCP         |
+| [Pi] / [OMP]        | Bun / TypeScript (TUI, headless CLI)                  | Mutable JS / JSON                    | In-process TS / `jiti` extensions  |
+| [OpenCode]          | Bun / TypeScript (Server, Web UI, CLI)                | JSON + `node_modules` in `~/.config` | In-process Bun / Effect-TS plugins |
+| [DSH]               | Electron / V8, 4 GB heap cap (Desktop GUI, no TUI)    | Mutable YAML / GUI write-back        | In-process Cordis plugins          |
 
 ## End-User Perspective
 
@@ -51,7 +51,7 @@ Each skill scans local configs and session stores, presents a concise migration 
 - [Migrating from Claude Code]: silent regressions, telemetry gating, permission and proxy traps, `CLAUDE.md`, rules, hooks, and `.mcp.json`
 - [Migrating from Codex]: rewind and `steer` UX, scroll and sandbox lockouts, daemon-free operation, read-only `config.toml`, and profiles
 - [Migrating from Pi / OMP]: lean prompts, exact-match editing, UI responsiveness, `package_roots`, and isolated plugins
-- [Migrating from OpenCode]: OMO orchestration and context-cap overhead, XDG-clean TOML, read-only profiles, and MCP deferral
+- [Migrating from OpenCode]: [OMO] orchestration and context-cap overhead, XDG-clean TOML, read-only profiles, and MCP deferral
 - [Migrating from DeepSeek Harness (DSH)]: native TUI without Electron OOM, update and ACL stability, private local IPC, and decoupled plugins
 
 [^desktop-gui]: Planned ACP-backed desktop GUI frontend reusing the `ox` core, tracked in [#1174][Issue 1174].

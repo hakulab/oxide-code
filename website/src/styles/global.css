@@ -101,6 +101,10 @@
   overflow-wrap: break-word;
 }
 
+.sl-markdown-content td:first-child code {
+  white-space: nowrap;
+}
+
 .sl-markdown-content .table-scroll th,
 .sl-markdown-content .table-scroll td[data-col='compact'] {
   white-space: nowrap;

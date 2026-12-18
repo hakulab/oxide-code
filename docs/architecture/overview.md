@@ -57,7 +57,7 @@ config:
 ---
 flowchart TB
   ox_core["crates/ox-core"] -. "stdio JSON-RPC" .-> core_plugins["plugins/* (core)"]
-  ox_tui["crates/ox-tui"] -. "Unix socket / stdio JSON-RPC" .-> tui_plugins["plugins/* (TUI)"]
+  ox_tui["crates/ox-tui"] -. "Unix socket / stdio<br/>JSON-RPC" .-> tui_plugins["plugins/* (TUI)"]
 
   subgraph leaves["Shared Leaf Crates (zero ox-core dependency)"]
     direction LR
