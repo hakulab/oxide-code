@@ -274,6 +274,7 @@ When mouse capture is enabled (the default), scrolling, clicking controls (butto
 | Background task strip               | Click task row                                                           | Open the fullscreen live preview for that background task                                                   |
 | Notice bar                          | Click notice pill                                                        | Open the inline `/plugin` inspector for plugin or MCP notices, or dismiss other notices                     |
 | Task preview                        | Scroll wheel or click controls                                           | Scroll the preview output, toggle expanded blocks, or trigger footer actions                                |
+| Plugin view                         | Click tabs, filters, footer, or wheel                                    | Switch tabs, cycle filters, scroll the view body, or copy, refresh, and close via footer actions            |
 
 Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) to bypass mouse capture for native terminal text selection. Set `capture = false` under [`[tui.input.mouse]`][tui-input-mouse] in `config.toml` to disable mouse capture completely.
 

@@ -91,7 +91,7 @@ Runs offline, read-only diagnostics across configuration, model catalogs, instru
 
 Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` globally.
 
-- `ox sessions list [--archived | --all]`: List persisted sessions as a parent-child tree ordered by subtree recency, indenting child sessions with tree connectors and annotating compacted sessions with `[N compacted]` and archived sessions with `[archived]`. Shows active sessions by default; pass `--archived` for archived-only or `--all` for both.
+- `ox sessions list [--archived | --all]`: List persisted sessions as a parent-child tree ordered by subtree recency, indenting child sessions with tree connectors and annotating compacted sessions with `[N compacted]` and archived sessions with `[archived]`. Shows active sessions by default, or pass `--archived` for archived-only or `--all` for both.
 
 - `ox sessions live [--json]`: List currently running `ox` sessions registered for cross-process peer messaging (pruning stale entries), or emit raw JSON with `--json`.
 

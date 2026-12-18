@@ -118,12 +118,12 @@ When no configuration file is found, `ox` requires `--model <id>` and defaults t
 
 ## Next Steps
 
-- [Comparison & Migration] — compare harnesses and run agent-driven migration skills from Claude Code, Codex, Pi / OMP, OpenCode, or DSH
-- [Configuration Reference] — providers, models, profiles, and layered `config.toml`
-- [CLI Reference] — subcommands, flags, and session management
-- [Commands] and [Keybindings] — interactive slash commands and shortcuts
-- [TUI] and [Themes] — layout presets, statusline styles, and color palettes
-- [Official Plugins] — enabling MCP servers, `/stats`, guard hooks, or custom compaction
+- [Comparison & Migration]: compare harnesses and run agent-driven migration skills from Claude Code, Codex, Pi / OMP, OpenCode, or DSH
+- [Configuration Reference]: providers, models, profiles, and layered `config.toml`
+- [CLI Reference]: subcommands, flags, and session management
+- [Commands] and [Keybindings]: interactive slash commands and shortcuts
+- [TUI] and [Themes]: layout presets, statusline styles, and color palettes
+- [Official Plugins]: enabling MCP servers, `/stats`, guard hooks, or custom compaction
 
 [CLI Reference]: ../reference/core/cli.md
 [Commands]: ../reference/tui/commands.md

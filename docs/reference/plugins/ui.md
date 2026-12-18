@@ -141,7 +141,7 @@ Layout constraints for the four shell regions:
 - **Body**: Adds 1-column horizontal padding on each side.
 - **Footer**: Appends optional custom `footer` text and a right-aligned scroll indicator (`first-last / total`) whenever content exceeds the viewport height.
 
-See [Plugin View][keybindings-plugin-view] for keyboard and mouse controls (tab switching, filter cycling, scrolling, copying, refreshing, and closing).
+See [Plugin View][keybindings-plugin-view] and [Mouse][keybindings-mouse] for keyboard and mouse controls (tab switching, filter cycling, scrolling, copying, refreshing, and closing).
 
 Selecting a filter or pressing `r` re-invokes `command/invoke` with the selected filter's `args` (or the last command arguments when no filter is active). When the view updates in place for the same plugin and command, the shell preserves `active_tab` (clamped to the new tab count) and resets `scroll_offset` to `0`.
 
@@ -209,6 +209,7 @@ Before rendering, the host clamps `display` payloads to these limits:
 - **Structured `diff` snapshots** (`old_text` and `new_text`): Preserved intact without truncation up to `1 MiB` combined UTF-8 bytes. When the combined size exceeds that cap, both `old_text` and `new_text` are omitted while the clamped unified diff `content` is kept.
 
 [command-invoke]: methods.md#commandinvoke
+[keybindings-mouse]: ../tui/keybindings.md#mouse
 [keybindings-plugin-view]: ../tui/keybindings.md#plugin-view
 [Plugin Methods]: methods.md
 [Plugin Protocol]: protocol.md
