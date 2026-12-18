@@ -281,6 +281,20 @@ fn find_orphan_blobs(
     tx: &Transaction<'_>,
     pruned_session_ids: &HashSet<&str>,
 ) -> Result<Vec<(String, u64)>, SessionError> {
+    let blobs: Vec<(String, u64)> = {
+        let mut stmt = tx.prepare("SELECT sha256, size_bytes FROM blobs ORDER BY sha256 ASC")?;
+        let rows = stmt.query_map([], |row| {
+            let sha256: String = row.get(0)?;
+            let size_bytes: i64 = row.get(1)?;
+            Ok((sha256, u64::try_from(size_bytes).unwrap_or(0)))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+
+    if blobs.is_empty() {
+        return Ok(Vec::new());
+    }
+
     let mut referenced = HashSet::new();
     {
         let mut stmt = tx.prepare(indoc! {"
@@ -309,16 +323,8 @@ fn find_orphan_blobs(
         }
     }
 
-    let mut stmt = tx.prepare("SELECT sha256, size_bytes FROM blobs ORDER BY sha256 ASC")?;
-    let rows = stmt.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-    })?;
-    let mut orphans = Vec::new();
-    for row in rows {
-        let (sha256, size_bytes) = row?;
-        if !referenced.contains(&sha256) {
-            orphans.push((sha256, u64::try_from(size_bytes).unwrap_or(0)));
-        }
-    }
-    Ok(orphans)
+    Ok(blobs
+        .into_iter()
+        .filter(|(sha256, _)| !referenced.contains(sha256))
+        .collect())
 }

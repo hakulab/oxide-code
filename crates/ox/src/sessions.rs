@@ -607,26 +607,32 @@ pub(crate) fn run_sessions_vacuum(store: &SessionStore, mut stdout: impl Write) 
 /// Parses a human-friendly duration such as `30d`, `24h`, `90m`, `60s`, or `2w` into milliseconds.
 pub(crate) fn parse_duration_millis(raw: &str) -> Result<i64> {
     let trimmed = raw.trim();
-    if trimmed.len() < 2 {
+    let Some((unit_index, unit_char)) = trimmed.char_indices().next_back() else {
+        bail!(
+            "invalid duration '{raw}': expected a non-negative integer with unit s, m, h, d, or w (for example 30d or 12h)"
+        );
+    };
+    let digits = &trimmed[..unit_index];
+    if digits.is_empty() {
         bail!(
             "invalid duration '{raw}': expected a non-negative integer with unit s, m, h, d, or w (for example 30d or 12h)"
         );
     }
-    let unit_index = trimmed.len() - 1;
-    let (digits, unit) = trimmed.split_at(unit_index);
     let value: u64 = digits.parse().map_err(|_| {
         anyhow!(
             "invalid duration '{raw}': expected a non-negative integer with unit s, m, h, d, or w (for example 30d or 12h)"
         )
     })?;
-    let unit_ms: u64 = match unit.to_ascii_lowercase().as_str() {
-        "s" => 1_000,
-        "m" => 60_000,
-        "h" => 3_600_000,
-        "d" => 86_400_000,
-        "w" => 604_800_000,
+    let unit_ms: u64 = match unit_char.to_ascii_lowercase() {
+        's' => 1_000,
+        'm' => 60_000,
+        'h' => 3_600_000,
+        'd' => 86_400_000,
+        'w' => 604_800_000,
         _ => {
-            bail!("invalid duration '{raw}': unsupported unit '{unit}' (expected s, m, h, d, or w)")
+            bail!(
+                "invalid duration '{raw}': unsupported unit '{unit_char}' (expected s, m, h, d, or w)"
+            )
         }
     };
     let millis = value
@@ -1595,7 +1601,17 @@ mod tests {
         assert_eq!(parse_duration_millis("2w").expect("2w"), 1_209_600_000);
         assert_eq!(parse_duration_millis("0s").expect("0s"), 0);
 
-        for invalid in ["", "30", "d", "-5d", "10x", "abc"] {
+        for invalid in [
+            "",
+            "30",
+            "d",
+            "-5d",
+            "10x",
+            "abc",
+            "30天",
+            "é",
+            "99999999999999w",
+        ] {
             assert!(
                 parse_duration_millis(invalid).is_err(),
                 "expected '{invalid}' to fail"
