@@ -64,20 +64,24 @@ To approve routine workspace file edits (`edit` / `write`) deterministically wit
 ```toml title="guard.toml"
 [file_edits]
 enabled = true
-# Defaults:
+# Built-in defaults (from ox-plugin-guard default.toml):
 # session_modes = ["manual", "auto"]
 # allow_paths = ["$WORKSPACE"]
-# deny_paths = [
+# ask_paths = [
 #   "**/.git/hooks/**",
 #   "**/.ox/**",
 #   "~/.ssh/**",
 # ]
+# deny_paths = []
 # Extend defaults without replacing them:
 # allow_paths_append = ["~/shared-docs/**"]
+# ask_paths_append = ["$WORKSPACE/deploy/**"]
 # deny_paths_append = ["**/secrets/**"]
 ```
 
-Target paths are canonicalized across `..` segments and symlinks so escapes outside allowed roots cannot bypass checks. When both `$XDG_CONFIG_HOME/ox/guard.toml` and a trusted `<workdir>/.ox/guard.toml` exist, `ox` layers the project file onto the global baseline while preserving all global `deny_paths`, so a project config can only extend (never weaken) global protections. See [ox-plugin-guard README](../../../plugins/ox-plugin-guard/README.md#workspace-file-edit-policy-file_edits) for the full `[file_edits]` schema.
+`[file_edits]` applies tri-state precedence: `deny_paths` (hard `deny`, skipping `ask_paths`, `allow_paths`, and `[auto_classifier]`) → `ask_paths` (always `ask`, requiring explicit confirmation and failing closed in headless runs) → `allow_paths` (auto-`allow`) → fallback to custom `[[rules]]` and `[auto_classifier]`. Target paths are canonicalized across `..` segments and symlinks so escapes outside allowed roots cannot bypass checks, and `$WORKSPACE` / `$WORKSPACE/...` expand to the canonicalized session working directory in `allow_paths`, `ask_paths`, and `deny_paths`.
+
+Configuration composes across three layers: built-in `default.toml` (Layer 0) ← global `$XDG_CONFIG_HOME/ox/guard.toml` or `[guard]` in `config.toml` (Layer 1, which can replace or extend Layer 0 lists) ← trusted `<workdir>/.ox/guard.toml` (Layer 2, non-weakening on both `ask_paths` and `deny_paths`, so a project config can only extend and never weaken global protections). See [ox-plugin-guard README](../../../plugins/ox-plugin-guard/README.md#workspace-file-edit-policy-file_edits) for the full `[file_edits]` schema.
 
 To pair deterministic file edits with an LLM classifier for other mutating tools (such as `bash`), enable `[auto_classifier]` in `guard.toml` (or `[guard.auto_classifier]` in `config.toml`) and point it at a fast profile or small model:
 

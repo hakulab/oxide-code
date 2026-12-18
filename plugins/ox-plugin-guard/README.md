@@ -121,18 +121,26 @@ Enable `[file_edits]` in `guard.toml`, `[guard.file_edits]` in `config.toml`, or
 enabled = true
 ```
 
-Target paths are resolved against `cwd`, expanded for `~/`, and canonicalized across symlinks (including broken symlinks) and `..` segments before matching. Precedence is `deny_paths` (returns `ask` so the user confirms sensitive edits) → `allow_paths` (returns `allow`) → custom `[[rules]]` → `[auto_classifier]` → fallback `ask`.
+Target paths are resolved against `cwd`, expanded for `~/`, and canonicalized across symlinks (including broken symlinks) and `..` segments before matching. In `allow_paths`, `ask_paths`, and `deny_paths` (and their `*_append` variants), `$WORKSPACE` and `$WORKSPACE/...` expand to the canonicalized session working directory (`cwd`), `~` and `~/...` expand to `HOME`, relative paths resolve against `cwd`, and `"*"` matches all paths.
 
-| Field                | Type       | Default                                          | Description                                                                                   |
-| -------------------- | ---------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `enabled`            | `boolean`  | `false`                                          | Enables deterministic `edit` / `write` evaluation                                             |
-| `session_modes`      | `string[]` | `["manual", "auto"]`                             | Session modes covered (`"auto"`, `"plan"`, `"manual"`, `"yolo"`). Empty matches all modes     |
-| `allow_paths`        | `string[]` | `["$WORKSPACE"]`                                 | Allowed roots or globs (`$WORKSPACE`, explicit paths, `~/...`, or `"*"` for all paths)        |
-| `deny_paths`         | `string[]` | `["**/.git/hooks/**", "**/.ox/**", "~/.ssh/**"]` | Protected roots or globs that always return `ask` before `allow_paths` or `[auto_classifier]` |
-| `allow_paths_append` | `string[]` | `[]`                                             | Extra allowed roots or globs appended to `allow_paths` without replacing defaults             |
-| `deny_paths_append`  | `string[]` | `[]`                                             | Extra protected roots or globs appended to `deny_paths` without replacing defaults            |
+Evaluation uses tri-state precedence: `deny_paths` (returns `deny`, hard-rejecting the edit and skipping `ask_paths`, `allow_paths`, and `[auto_classifier]`) → `ask_paths` (returns `ask`, requiring explicit confirmation in interactive sessions and failing closed without an interactive handler, skipping `allow_paths` and `[auto_classifier]`) → `allow_paths` (returns `allow`) → custom `[[rules]]` → `[auto_classifier]` → fallback `ask`.
 
-When layering trusted `<workdir>/.ox/guard.toml` onto global `$XDG_CONFIG_HOME/ox/guard.toml`, project `allow_paths_append`, `deny_paths_append`, and `[[rules]]` compose cleanly onto the global baseline, while global effective `deny_paths` are always preserved so a project config can only extend (never weaken or remove) them.
+| Field                | Type       | Default                                          | Description                                                                                                    |
+| -------------------- | ---------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `enabled`            | `boolean`  | `false`                                          | Enables deterministic `edit` / `write` evaluation                                                              |
+| `session_modes`      | `string[]` | `["manual", "auto"]`                             | Session modes covered (`"auto"`, `"plan"`, `"manual"`, `"yolo"`). Empty matches all modes                      |
+| `allow_paths`        | `string[]` | `["$WORKSPACE"]`                                 | Allowed roots or globs that return `allow` (`$WORKSPACE`, `$WORKSPACE/...`, explicit paths, `~/...`, or `"*"`) |
+| `ask_paths`          | `string[]` | `["**/.git/hooks/**", "**/.ox/**", "~/.ssh/**"]` | Protected roots or globs that always return `ask` before `allow_paths` or `[auto_classifier]`                  |
+| `deny_paths`         | `string[]` | `[]`                                             | Hard-denied roots or globs that always return `deny` before `ask_paths`, `allow_paths`, or `[auto_classifier]` |
+| `allow_paths_append` | `string[]` | `[]`                                             | Extra allowed roots or globs appended to `allow_paths` without replacing the base list                         |
+| `ask_paths_append`   | `string[]` | `[]`                                             | Extra ask-protected roots or globs appended to `ask_paths` without replacing the base list                     |
+| `deny_paths_append`  | `string[]` | `[]`                                             | Extra hard-denied roots or globs appended to `deny_paths` without replacing the base list                      |
+
+Configuration composes across three layers:
+
+1. **Layer 0 (built-in `default.toml`)**: Ships the default `[file_edits]` values shown above using the same TOML schema as `guard.toml`.
+2. **Layer 1 (global `$XDG_CONFIG_HOME/ox/guard.toml` or `[guard]` in `config.toml`)**: Explicit `allow_paths`, `ask_paths`, and `deny_paths` replace Layer 0 defaults (for example, `ask_paths = []` clears the built-in ask list), while `*_append` fields extend them.
+3. **Layer 2 (trusted project `<workdir>/.ox/guard.toml`)**: Composes `allow_paths_append`, `ask_paths_append`, `deny_paths_append`, and `[[rules]]` onto the global baseline and inherits global `enabled` when omitted. Layer 2 is non-weakening on both `ask_paths` and `deny_paths`, so a project config can only extend (never clear or drop) global protections.
 
 ### Auto-Mode Classifier Preset (`[auto_classifier]`)
 

@@ -49,6 +49,8 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    let mut is_builtin_only = initial_config == GuardConfig::builtin_default()
+        || initial_config == GuardConfig::default();
     let mut active_config = initial_config.compile()?;
     let mut next_callback_id: u64 = 1;
 
@@ -57,10 +59,12 @@ where
         let params = req.params.unwrap_or(Value::Null);
 
         match req.method.as_str() {
-            "initialize" => match handle_initialize(params, &mut active_config) {
-                Ok(manifest) => DispatchAction::Reply(Response::ok_serialize(id, &manifest)),
-                Err(err) => DispatchAction::Reply(Response::err(id, err)),
-            },
+            "initialize" => {
+                match handle_initialize(params, &mut active_config, &mut is_builtin_only) {
+                    Ok(manifest) => DispatchAction::Reply(Response::ok_serialize(id, &manifest)),
+                    Err(err) => DispatchAction::Reply(Response::err(id, err)),
+                }
+            }
 
             "hook/invoke" => match handle_hook_invoke(
                 params,
@@ -87,6 +91,7 @@ where
 fn handle_initialize(
     params: Value,
     active_config: &mut CompiledGuardConfig,
+    is_builtin_only: &mut bool,
 ) -> std::result::Result<PluginManifest, RpcError> {
     let parsed: InitializeParams = parse_optional_params("initialize", params)?;
 
@@ -95,7 +100,12 @@ fn handle_initialize(
         || parsed.config.auto_classifier.is_some()
     {
         let mut candidate = active_config.config().clone();
-        candidate.merge_overlay(parsed.config);
+        if *is_builtin_only {
+            candidate.merge_override(parsed.config);
+            *is_builtin_only = false;
+        } else {
+            candidate.merge_overlay(parsed.config);
+        }
         *active_config = candidate
             .compile()
             .map_err(|err| RpcError::invalid_params(err.to_string()))?;
@@ -899,6 +909,7 @@ mod tests {
         let config = GuardConfig::from_toml_str(indoc! {r#"
             [file_edits]
             enabled = true
+            deny_paths = ["**/secrets/**"]
 
             [auto_classifier]
             enabled = true
@@ -953,16 +964,29 @@ mod tests {
             &edit_req(3, "write", ".git/hooks/pre-commit".to_owned()),
         )
         .await;
-        let deny_path_result = read_hook_result(&mut host_in).await;
+        let ask_path_result = read_hook_result(&mut host_in).await;
         assert_eq!(
-            deny_path_result
+            ask_path_result
                 .hook_specific_output
                 .and_then(|o| o.permission_decision),
             Some(ox_protocol::plugin::PermissionDecision::Ask)
         );
 
+        send_json(
+            &mut host_out,
+            &edit_req(4, "write", "config/secrets/prod.env".to_owned()),
+        )
+        .await;
+        let deny_path_result = read_hook_result(&mut host_in).await;
+        assert_eq!(
+            deny_path_result
+                .hook_specific_output
+                .and_then(|o| o.permission_decision),
+            Some(ox_protocol::plugin::PermissionDecision::Deny)
+        );
+
         let outside_path = outside.join("notes.txt").to_string_lossy().into_owned();
-        send_json(&mut host_out, &edit_req(4, "write", outside_path)).await;
+        send_json(&mut host_out, &edit_req(5, "write", outside_path)).await;
         let cb: Request =
             serde_json::from_value(read_json(&mut host_in).await).expect("classifier callback");
         assert_eq!(cb.method, HOST_METHOD_COMPLETE);
@@ -982,7 +1006,71 @@ mod tests {
             Some(ox_protocol::plugin::PermissionDecision::Ask)
         );
 
-        send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
+        send_json(&mut host_out, &Request::new(6, "shutdown", json!({}))).await;
+        _ = read_json(&mut host_in).await;
+        server.await.expect("join").expect("clean shutdown");
+    }
+
+    #[tokio::test]
+    async fn inline_initialize_config_replaces_builtin_ask_paths_when_no_file_loaded() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(workspace.join(".ox")).expect("create .ox");
+        let cwd = workspace.to_string_lossy().into_owned();
+
+        let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
+        let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
+        let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardConfig::builtin_default()));
+
+        let mut host_in = BufReader::new(host_rx);
+        let mut host_out = host_tx;
+
+        send_json(
+            &mut host_out,
+            &Request::new(
+                1,
+                "initialize",
+                json!({
+                    "config": {
+                        "file_edits": {
+                            "enabled": true,
+                            "ask_paths": []
+                        }
+                    }
+                }),
+            ),
+        )
+        .await;
+        let init_resp: Response =
+            serde_json::from_value(read_json(&mut host_in).await).expect("init response");
+        assert!(init_resp.into_result().is_ok());
+
+        send_json(
+            &mut host_out,
+            &Request::new(
+                2,
+                "hook/invoke",
+                json!({
+                    "event": "PermissionRequest",
+                    "cwd": cwd,
+                    "session_mode": "auto",
+                    "tool_name": "edit",
+                    "tool_input": { "path": ".ox/guard.toml" },
+                    "tool_read_only": false,
+                }),
+            ),
+        )
+        .await;
+        let result = read_hook_result(&mut host_in).await;
+        assert_eq!(
+            result
+                .hook_specific_output
+                .and_then(|o| o.permission_decision),
+            Some(ox_protocol::plugin::PermissionDecision::Allow),
+            "inline Layer 1 ask_paths = [] should replace default.toml ask_paths"
+        );
+
+        send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
         _ = read_json(&mut host_in).await;
         server.await.expect("join").expect("clean shutdown");
     }
