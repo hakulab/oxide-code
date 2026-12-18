@@ -606,7 +606,7 @@ impl GuardConfig {
     /// - Layer 1 (first file): global baseline where explicit `allow_paths`, `ask_paths`, and
     ///   `deny_paths` replace Layer 0 defaults and `*_append` extends them.
     /// - Layer 2+ (subsequent files): project overlays that are non-weakening on `enabled`,
-    ///   `session_modes`, `ask_paths`, and `deny_paths`.
+    ///   `session_modes`, `ask_paths`, `deny_paths`, and an enabled `[auto_classifier]`.
     pub fn from_files<P: AsRef<Path>>(paths: &[P]) -> Result<Self> {
         let mut merged = Self::builtin_default();
         let Some((first, rest)) = paths.split_first() else {
@@ -636,7 +636,7 @@ impl GuardConfig {
     }
 
     /// Layers a project (Layer 2) overlay onto this base configuration without weakening
-    /// `enabled`, `session_modes`, `ask_paths`, or `deny_paths`.
+    /// `enabled`, `session_modes`, `ask_paths`, `deny_paths`, or an enabled `[auto_classifier]`.
     pub fn merge_overlay(&mut self, overlay: Self) {
         self.rules.extend(overlay.rules);
         match (&mut self.file_edits, overlay.file_edits) {
@@ -648,7 +648,12 @@ impl GuardConfig {
             }
             _ => {}
         }
-        if let Some(auto_classifier) = overlay.auto_classifier {
+        if let Some(auto_classifier) = overlay.auto_classifier
+            && !self
+                .auto_classifier
+                .as_ref()
+                .is_some_and(|base| base.enabled)
+        {
             self.auto_classifier = Some(auto_classifier);
         }
     }
@@ -1641,5 +1646,114 @@ mod tests {
             Vec::<SessionMode>::new(),
             "project overlay with empty session_modes widens to all modes"
         );
+    }
+
+    #[test]
+    fn project_overlay_cannot_disable_or_replace_enabled_auto_classifier() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let global_path = dir.path().join("global.toml");
+        let disable_overlay_path = dir.path().join("disable-overlay.toml");
+        let weaken_overlay_path = dir.path().join("weaken-overlay.toml");
+
+        std::fs::write(
+            &global_path,
+            indoc! {r#"
+                [auto_classifier]
+                enabled = true
+                profile = "strict"
+                on_error = "block"
+                system = "Global system."
+                prompt = "Global prompt."
+            "#},
+        )
+        .expect("write global config");
+        std::fs::write(
+            &disable_overlay_path,
+            indoc! {r#"
+                [auto_classifier]
+                enabled = false
+                on_error = "allow"
+                system = "Disabled system."
+                prompt = "Disabled prompt."
+            "#},
+        )
+        .expect("write disable overlay");
+        std::fs::write(
+            &weaken_overlay_path,
+            indoc! {r#"
+                [auto_classifier]
+                enabled = true
+                on_error = "allow"
+                system = "Weak system."
+                prompt = "Weak prompt."
+            "#},
+        )
+        .expect("write weaken overlay");
+
+        for (label, overlay_path) in [
+            ("disable overlay", &disable_overlay_path),
+            ("weaken overlay", &weaken_overlay_path),
+        ] {
+            let layered =
+                GuardConfig::from_files(&[&global_path, overlay_path]).expect("layer configs");
+            let compiled = layered.compile().expect("compile layered config");
+
+            assert!(
+                compiled.has_permission_classifier(),
+                "{label}: global auto_classifier must remain active"
+            );
+            assert_eq!(compiled.rules().len(), 1, "{label}: expected one rule");
+            let rule = &compiled.rules()[0].rule;
+            assert_eq!(rule.on_error, GuardErrorPolicy::Block, "{label}");
+            assert_eq!(rule.profile.as_deref(), Some("strict"), "{label}");
+            assert_eq!(rule.system.as_deref(), Some("Global system."), "{label}");
+            assert_eq!(rule.prompt, "Global prompt.", "{label}");
+        }
+    }
+
+    #[test]
+    fn project_overlay_can_enable_auto_classifier_when_global_unset_or_disabled() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let unset_global_path = dir.path().join("global-unset.toml");
+        let disabled_global_path = dir.path().join("global-disabled.toml");
+        let project_path = dir.path().join("project.toml");
+
+        std::fs::write(&unset_global_path, "").expect("write unset global config");
+        std::fs::write(
+            &disabled_global_path,
+            indoc! {"
+                [auto_classifier]
+                enabled = false
+            "},
+        )
+        .expect("write disabled global config");
+        std::fs::write(
+            &project_path,
+            indoc! {r#"
+                [auto_classifier]
+                enabled = true
+                on_error = "ask"
+                prompt = "Project classifier prompt."
+            "#},
+        )
+        .expect("write project config");
+
+        for (label, global_path) in [
+            ("global unset", &unset_global_path),
+            ("global disabled", &disabled_global_path),
+        ] {
+            let layered =
+                GuardConfig::from_files(&[global_path, &project_path]).expect("layer configs");
+            let compiled = layered.compile().expect("compile layered config");
+
+            assert!(
+                compiled.has_permission_classifier(),
+                "{label}: project overlay should enable auto_classifier"
+            );
+            assert_eq!(compiled.rules().len(), 1, "{label}: expected one rule");
+            let rule = &compiled.rules()[0].rule;
+            assert_eq!(rule.on_error, GuardErrorPolicy::Ask, "{label}");
+            assert_eq!(rule.prompt, "Project classifier prompt.", "{label}");
+        }
     }
 }
