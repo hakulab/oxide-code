@@ -96,16 +96,16 @@ pub struct CompactionConfig {
         deserialize_with = "deserialize_max_attempts"
     )]
     pub max_attempts: u32,
+    /// Optional idle duration in seconds after which interactive sessions run automatic compaction
+    /// once per idle window when history exceeds `keep_recent_tokens`. `None` (or `0`) disables
+    /// idle auto-compaction.
+    pub idle_timeout_secs: Option<u64>,
     /// Optional inline summarization prompt overriding the built-in compaction template.
     pub prompt: Option<String>,
     /// Optional path to a summarization prompt file overriding `prompt` and the built-in template.
     pub prompt_file: Option<PathBuf>,
     /// Optional instructions appended after the resolved compaction prompt template.
     pub compact_prompt_append: Option<String>,
-    /// Optional idle duration in seconds after which interactive sessions run automatic compaction
-    /// once per idle window when history exceeds `keep_recent_tokens`. `None` (or `0`) disables
-    /// idle auto-compaction.
-    pub idle_timeout_secs: Option<u64>,
 }
 
 impl Default for CompactionConfig {
@@ -117,10 +117,10 @@ impl Default for CompactionConfig {
             reserve_tokens: DEFAULT_RESERVE_TOKENS,
             keep_recent_tokens: DEFAULT_KEEP_RECENT_TOKENS,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
+            idle_timeout_secs: None,
             prompt: None,
             prompt_file: None,
             compact_prompt_append: None,
-            idle_timeout_secs: None,
         }
     }
 }
@@ -133,6 +133,7 @@ impl CompactionConfig {
             .filter(|&secs| secs > 0)
             .map(Duration::from_secs)
     }
+
     /// Returns the effective maximum attempt count, clamping `0` to `1`.
     #[must_use]
     pub const fn effective_max_attempts(&self) -> u32 {
@@ -205,10 +206,10 @@ mod tests {
             reserve_tokens = 8192
             keep_recent_tokens = 12000
             max_attempts = 5
+            idle_timeout_secs = 900
             prompt = "Summarize concisely."
             prompt_file = "/tmp/compact.md"
             compact_prompt_append = "Preserve exact error traces."
-            idle_timeout_secs = 900
         "#};
 
         let cfg = Config::from_toml(raw).unwrap();
@@ -218,6 +219,11 @@ mod tests {
         assert_eq!(cfg.compaction.reserve_tokens, 8_192);
         assert_eq!(cfg.compaction.keep_recent_tokens, 12_000);
         assert_eq!(cfg.compaction.max_attempts, 5);
+        assert_eq!(cfg.compaction.idle_timeout_secs, Some(900));
+        assert_eq!(
+            cfg.compaction.effective_idle_timeout(),
+            Some(Duration::from_mins(15))
+        );
         assert_eq!(
             cfg.compaction.prompt.as_deref(),
             Some("Summarize concisely.")
@@ -229,11 +235,6 @@ mod tests {
         assert_eq!(
             cfg.compaction.compact_prompt_append.as_deref(),
             Some("Preserve exact error traces.")
-        );
-        assert_eq!(cfg.compaction.idle_timeout_secs, Some(900));
-        assert_eq!(
-            cfg.compaction.effective_idle_timeout(),
-            Some(Duration::from_mins(15))
         );
 
         assert_eq!(CompactionConfig::default().idle_timeout_secs, None);

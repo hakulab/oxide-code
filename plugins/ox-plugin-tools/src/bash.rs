@@ -541,89 +541,6 @@ fn build_tool_output(
     }
 }
 
-struct BashDisplayInput<'a> {
-    command: &'a str,
-    stdout: &'a str,
-    stdout_truncated: bool,
-    stderr: &'a str,
-    stderr_truncated: bool,
-    termination: Termination,
-    stdout_spill: Option<&'a SpillResult>,
-    stderr_spill: Option<&'a SpillResult>,
-}
-
-fn build_bash_display(input: &BashDisplayInput<'_>) -> ToolDisplay {
-    let &BashDisplayInput {
-        command,
-        stdout,
-        stdout_truncated,
-        stderr,
-        stderr_truncated,
-        termination,
-        stdout_spill,
-        stderr_spill,
-    } = input;
-    let preview = match termination {
-        Termination::Exited(0) => {
-            let line_count = stdout.lines().count() + stderr.lines().count();
-            match line_count {
-                0 => "exit 0".to_owned(),
-                1 => "1 line".to_owned(),
-                n => format!("{n} lines"),
-            }
-        }
-        Termination::Exited(code) => format!("exit {code}"),
-        Termination::Signaled(sig) => format_signal_summary(sig),
-        Termination::TimedOut(secs) => format!("timed out after {secs}s"),
-        Termination::Cancelled => "cancelled".to_owned(),
-    };
-
-    let mut display = ToolDisplay::default().with_preview(preview);
-    if let Some(summary) = sanitize_single_line(command) {
-        display = display.with_summary(summary);
-    }
-
-    if !stdout.is_empty() {
-        display = display.with_block(clamped_text_block(
-            (!stderr.is_empty()).then(|| "stdout".to_owned()),
-            stdout,
-            false,
-            stdout_truncated,
-        ));
-    }
-
-    if !stderr.is_empty() {
-        display = display.with_block(clamped_text_block(
-            (!stdout.is_empty()).then(|| "stderr".to_owned()),
-            stderr,
-            true,
-            stderr_truncated,
-        ));
-    }
-
-    let mut spill_fields = Vec::new();
-    if let Some(out) = stdout_spill {
-        spill_fields.push(DisplayField {
-            key: "stdout log".to_owned(),
-            value: out.path.display().to_string(),
-        });
-    }
-    if let Some(err) = stderr_spill {
-        spill_fields.push(DisplayField {
-            key: "stderr log".to_owned(),
-            value: err.path.display().to_string(),
-        });
-    }
-    if !spill_fields.is_empty() {
-        display = display.with_block(DisplayBlock::Fields {
-            title: None,
-            fields: spill_fields,
-        });
-    }
-
-    display
-}
-
 fn format_spill_notice(
     stdout_spill: Option<&SpillResult>,
     stderr_spill: Option<&SpillResult>,
@@ -755,29 +672,6 @@ fn format_signal_status(sig: i32) -> String {
     }
 }
 
-pub(crate) fn format_signal_summary(sig: i32) -> String {
-    match signal_name(sig) {
-        Some(name) => name.to_owned(),
-        None if sig > 0 => format!("signal {sig}"),
-        None => "signaled".to_owned(),
-    }
-}
-
-pub(crate) fn signal_name(sig: i32) -> Option<&'static str> {
-    match sig {
-        1 => Some("SIGHUP"),
-        2 => Some("SIGINT"),
-        3 => Some("SIGQUIT"),
-        6 => Some("SIGABRT"),
-        9 => Some("SIGKILL"),
-        11 => Some("SIGSEGV"),
-        13 => Some("SIGPIPE"),
-        14 => Some("SIGALRM"),
-        15 => Some("SIGTERM"),
-        _ => None,
-    }
-}
-
 fn append_footer_line(body: &mut String, line: Option<&str>) {
     if let Some(line) = line {
         if !body.is_empty() && !body.ends_with('\n') {
@@ -805,6 +699,112 @@ fn truncate_utf8_tail(input: &str, max_bytes: usize, already_truncated: bool) ->
 
     let start = input.ceil_char_boundary(input.len().saturating_sub(max_bytes));
     format!("... [stderr truncated]\n{}", &input[start..])
+}
+
+struct BashDisplayInput<'a> {
+    command: &'a str,
+    stdout: &'a str,
+    stdout_truncated: bool,
+    stderr: &'a str,
+    stderr_truncated: bool,
+    termination: Termination,
+    stdout_spill: Option<&'a SpillResult>,
+    stderr_spill: Option<&'a SpillResult>,
+}
+
+fn build_bash_display(input: &BashDisplayInput<'_>) -> ToolDisplay {
+    let &BashDisplayInput {
+        command,
+        stdout,
+        stdout_truncated,
+        stderr,
+        stderr_truncated,
+        termination,
+        stdout_spill,
+        stderr_spill,
+    } = input;
+    let preview = match termination {
+        Termination::Exited(0) => {
+            let line_count = stdout.lines().count() + stderr.lines().count();
+            match line_count {
+                0 => "exit 0".to_owned(),
+                1 => "1 line".to_owned(),
+                n => format!("{n} lines"),
+            }
+        }
+        Termination::Exited(code) => format!("exit {code}"),
+        Termination::Signaled(sig) => format_signal_summary(sig),
+        Termination::TimedOut(secs) => format!("timed out after {secs}s"),
+        Termination::Cancelled => "cancelled".to_owned(),
+    };
+
+    let mut display = ToolDisplay::default().with_preview(preview);
+    if let Some(summary) = sanitize_single_line(command) {
+        display = display.with_summary(summary);
+    }
+
+    if !stdout.is_empty() {
+        display = display.with_block(clamped_text_block(
+            (!stderr.is_empty()).then(|| "stdout".to_owned()),
+            stdout,
+            false,
+            stdout_truncated,
+        ));
+    }
+
+    if !stderr.is_empty() {
+        display = display.with_block(clamped_text_block(
+            (!stdout.is_empty()).then(|| "stderr".to_owned()),
+            stderr,
+            true,
+            stderr_truncated,
+        ));
+    }
+
+    let mut spill_fields = Vec::new();
+    if let Some(out) = stdout_spill {
+        spill_fields.push(DisplayField {
+            key: "stdout log".to_owned(),
+            value: out.path.display().to_string(),
+        });
+    }
+    if let Some(err) = stderr_spill {
+        spill_fields.push(DisplayField {
+            key: "stderr log".to_owned(),
+            value: err.path.display().to_string(),
+        });
+    }
+    if !spill_fields.is_empty() {
+        display = display.with_block(DisplayBlock::Fields {
+            title: None,
+            fields: spill_fields,
+        });
+    }
+
+    display
+}
+
+pub(crate) fn format_signal_summary(sig: i32) -> String {
+    match signal_name(sig) {
+        Some(name) => name.to_owned(),
+        None if sig > 0 => format!("signal {sig}"),
+        None => "signaled".to_owned(),
+    }
+}
+
+pub(crate) fn signal_name(sig: i32) -> Option<&'static str> {
+    match sig {
+        1 => Some("SIGHUP"),
+        2 => Some("SIGINT"),
+        3 => Some("SIGQUIT"),
+        6 => Some("SIGABRT"),
+        9 => Some("SIGKILL"),
+        11 => Some("SIGSEGV"),
+        13 => Some("SIGPIPE"),
+        14 => Some("SIGALRM"),
+        15 => Some("SIGTERM"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
