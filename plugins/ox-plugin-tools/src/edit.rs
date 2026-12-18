@@ -4,15 +4,11 @@
 use ox_protocol::plugin::ToolDefinition;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use similar::{ChangeTag, TextDiff};
 
 use crate::display::build_diff_display;
 use crate::{
-    ToolContext, ToolDisplay, ToolError, ToolOutput, commit_tracked_write, parse_args,
-    resolve_non_empty_path,
+    ToolContext, ToolError, ToolOutput, commit_tracked_write, parse_args, resolve_non_empty_path,
 };
-
-const DIFF_CONTEXT_LINES: usize = 3;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -123,7 +119,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
         updated_lf.replace_range(span.start..span.end, &span.new_text);
     }
 
-    let display = build_edit_display(&args.path, &lf_body, &updated_lf);
+    let display = build_diff_display(&args.path, Some(&lf_body), &updated_lf);
 
     let mut updated = if eol == "\r\n" {
         updated_lf.replace('\n', "\r\n")
@@ -201,24 +197,6 @@ fn match_edit_op(
             new_text: lf_new.clone(),
         })
         .collect())
-}
-
-fn build_edit_display(path: &str, old_text: &str, new_text: &str) -> ToolDisplay {
-    let diff = TextDiff::from_lines(old_text, new_text);
-    let mut additions = 0usize;
-    let mut deletions = 0usize;
-    for change in diff.iter_all_changes() {
-        match change.tag() {
-            ChangeTag::Insert => additions += 1,
-            ChangeTag::Delete => deletions += 1,
-            ChangeTag::Equal => {}
-        }
-    }
-    let raw_diff = diff
-        .unified_diff()
-        .context_radius(DIFF_CONTEXT_LINES)
-        .to_string();
-    build_diff_display(path, additions, deletions, raw_diff.trim_end_matches('\n'))
 }
 
 #[cfg(test)]

@@ -101,7 +101,7 @@ During `session/prompt` and `session/load` history replay, `ox acp` emits `sessi
 - `agent_message_chunk`: incremental assistant text (`content.type = "text"`).
 - `agent_thought_chunk`: incremental reasoning text (`content.type = "text"`).
 - `tool_call`: tool invocation start with `toolCallId`, `kind`, `title`, `name`, `status = "in_progress"`, `rawInput`, and `locations` when the arguments reference a file path.
-- `tool_call_update`: tool completion with `toolCallId`, `title`, `status = "completed"` or `"failed"`, `locations` (enriched with the first diff hunk line when available), and `rawOutput`. Its `content` field carries structured `diff` entries for file edits and writes (with `oldText: null` for newly created files) or a plain text fallback.
+- `tool_call_update`: tool completion with `toolCallId`, `title`, `status = "completed"` or `"failed"`, `locations` (enriched with the diff's `start_line` when available), and `rawOutput`. Its `content` field carries structured `diff` entries for file edits and writes (with `oldText: null` for newly created files) or a plain text fallback.
 - `usage_update`: context window usage (`used` and `size`) and optional cumulative USD `cost` emitted after each model turn that reports token usage.
 - `current_mode_update`: active session mode change with `currentModeId`, emitted on `session/set_mode`, `session/set_config_option` (`mode`), `/mode`, and agent-initiated `exit_plan_mode` transitions.
 - `config_option_update`: refreshed `configOptions` array emitted when `mode`, `model`, or `thought_level` changes.

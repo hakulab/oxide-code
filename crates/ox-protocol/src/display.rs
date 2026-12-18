@@ -120,12 +120,21 @@ pub enum DisplayBlock {
         /// Optional language identifier for the edited file.
         #[serde(skip_serializing_if = "Option::is_none")]
         lang: Option<String>,
+        /// Optional 1-indexed line number of the first change in the updated file.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        start_line: Option<usize>,
         /// Optional count of added lines.
         #[serde(skip_serializing_if = "Option::is_none")]
         additions: Option<usize>,
         /// Optional count of deleted lines.
         #[serde(skip_serializing_if = "Option::is_none")]
         deletions: Option<usize>,
+        /// Optional full file text before the change (`None` for newly created files).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        old_text: Option<String>,
+        /// Optional full file text after the change.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        new_text: Option<String>,
         /// Unified diff body.
         content: String,
         /// Whether `content` was truncated for display.
@@ -372,8 +381,11 @@ fn clamp_block(block: DisplayBlock) -> DisplayBlock {
         DisplayBlock::Diff {
             path,
             lang,
+            start_line,
             additions,
             deletions,
+            old_text,
+            new_text,
             content,
             truncated,
             omitted_lines,
@@ -383,8 +395,11 @@ fn clamp_block(block: DisplayBlock) -> DisplayBlock {
             DisplayBlock::Diff {
                 path: path.as_deref().and_then(sanitize_single_line),
                 lang: lang.as_deref().and_then(sanitize_single_line),
+                start_line,
                 additions,
                 deletions,
+                old_text,
+                new_text,
                 content,
                 truncated,
                 omitted_lines,
@@ -476,8 +491,11 @@ mod tests {
             .with_block(DisplayBlock::Diff {
                 path: Some("src/lib.rs".into()),
                 lang: Some("rs".into()),
+                start_line: Some(1),
                 additions: Some(2),
                 deletions: Some(1),
+                old_text: Some("a\n".into()),
+                new_text: Some("b\nc\n".into()),
                 content: indoc! {"
                     @@ -1,1 +1,2 @@
                     -a
@@ -517,6 +535,9 @@ mod tests {
         assert!(encoded["blocks"][0].get("truncated").is_none());
         assert!(encoded["blocks"][0].get("omitted_lines").is_none());
         assert_eq!(encoded["blocks"][1]["type"], "diff");
+        assert_eq!(encoded["blocks"][1]["start_line"], 1);
+        assert_eq!(encoded["blocks"][1]["old_text"], "a\n");
+        assert_eq!(encoded["blocks"][1]["new_text"], "b\nc\n");
         assert_eq!(encoded["blocks"][1]["truncated"], true);
         assert_eq!(encoded["blocks"][1]["omitted_lines"], 42);
         assert_eq!(encoded["blocks"][2]["type"], "markdown");
@@ -578,8 +599,11 @@ mod tests {
                 DisplayBlock::Diff {
                     path: None,
                     lang: None,
+                    start_line: None,
                     additions: None,
                     deletions: None,
+                    old_text: None,
+                    new_text: None,
                     content: "+x".into(),
                     truncated: true,
                     omitted_lines: None,
@@ -844,9 +868,12 @@ mod tests {
             .with_block(DisplayBlock::Diff {
                 path: None,
                 lang: None,
+                start_line: Some(3),
                 additions: None,
                 deletions: None,
-                content: extra_lines,
+                old_text: Some(extra_lines.clone()),
+                new_text: Some(extra_lines.clone()),
+                content: extra_lines.clone(),
                 truncated: true,
                 omitted_lines: Some(5),
             })
@@ -881,12 +908,15 @@ mod tests {
             }
         ));
         assert!(matches!(
-            display.blocks[1],
+            &display.blocks[1],
             DisplayBlock::Diff {
+                start_line: Some(3),
+                old_text: Some(old),
+                new_text: Some(new),
                 truncated: true,
                 omitted_lines: Some(20),
                 ..
-            }
+            } if old == &extra_lines && new == &extra_lines
         ));
         assert!(matches!(
             display.blocks[2],

@@ -101,6 +101,7 @@ pub(super) fn render_display_blocks(
                 content,
                 truncated,
                 omitted_lines,
+                ..
             } => render_diff_block(
                 out,
                 DiffBlock {
