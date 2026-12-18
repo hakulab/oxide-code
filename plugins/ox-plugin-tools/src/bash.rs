@@ -1119,5 +1119,27 @@ mod tests {
             .expect("bash without session_id");
         assert!(!without_session.is_error);
         assert_eq!(without_session.content, "unset");
+
+        let bg_ctx = ToolContext::new(dir.path()).with_session_id("session-42");
+        let started = execute(
+            &bg_ctx,
+            json!({
+                "command": "printf '%s' \"${OX_SESSION_ID-unset}\"",
+                "run_in_background": true
+            }),
+        )
+        .await
+        .expect("background bash with session_id");
+        assert!(!started.is_error);
+        let bg_output =
+            crate::tasks::execute_output(&bg_ctx, json!({ "task_id": "bash-1", "wait_secs": 5 }))
+                .await
+                .expect("wait for background bash");
+        assert!(!bg_output.is_error);
+        assert!(
+            bg_output.content.contains("session-42"),
+            "expected OX_SESSION_ID in background output, got: {}",
+            bg_output.content
+        );
     }
 }

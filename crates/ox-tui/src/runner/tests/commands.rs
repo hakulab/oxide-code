@@ -1703,6 +1703,7 @@ async fn archive_command_archives_session_and_starts_fresh_session() {
         .expect("create initial session");
 
     let mut app = App::new(TEST_MODEL)
+        .with_model_display_name("Display Name")
         .with_cwd("/work")
         .with_session_id("session-initial")
         .with_session_store(Arc::clone(&store));
@@ -1756,14 +1757,12 @@ async fn archive_command_archives_session_and_starts_fresh_session() {
             .archived_at
             .is_some()
     );
-    assert!(
-        guard
-            .get_session(&new_id)
-            .expect("get fresh")
-            .expect("fresh exists")
-            .archived_at
-            .is_none()
-    );
+    let fresh = guard
+        .get_session(&new_id)
+        .expect("get fresh")
+        .expect("fresh exists");
+    assert!(fresh.archived_at.is_none());
+    assert_eq!(fresh.model, TEST_MODEL);
 }
 
 #[tokio::test]

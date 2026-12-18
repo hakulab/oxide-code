@@ -639,7 +639,7 @@ fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCon
     };
 
     let new_id = generate_session_id();
-    let model = ctx.app.model_display_name().to_owned();
+    let model = ctx.app.model().to_owned();
     let working_dir = ctx.app.cwd().unwrap_or(".").to_owned();
     let archive_and_create = with_session_store(&store, |s| {
         s.archive_session(&session_id)?;
@@ -656,6 +656,7 @@ fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCon
     }
 
     if let Err(err) = ctx.host.switch_session(&new_id) {
+        _ = with_session_store(&store, |s| s.delete_session(&new_id));
         ctx.app.push_notice(
             SESSION_ARCHIVE_NOTICE_KEY,
             NoticeSeverity::Error,
