@@ -1640,6 +1640,7 @@ fn code_block_copy_feedback_scopes_to_clicked_block_switches_targets_and_reverts
 
     let copied1 = render_buffer(&app, width, 18);
     let (copied1_col, _) = find_text_on_row(&copied1, row1, "✓ copied");
+    assert!(copied1_col < copy1_col);
     assert_eq!(
         copied1_col + label_width_u16("✓ copied"),
         right_edge,
@@ -1649,6 +1650,16 @@ fn code_block_copy_feedback_scopes_to_clicked_block_switches_targets_and_reverts
         copied1[(copied1_col, row1)].style().fg,
         app.theme().tool.ok.fg,
         "copied label must use theme success color"
+    );
+    assert_eq!(
+        app.handle_mouse(left_click(copied1_col, row1)),
+        Some(copy_block_action(
+            CodeBlockSurface::Transcript,
+            1,
+            0,
+            "first();\n"
+        )),
+        "hit region must widen to include the left edge of `✓ copied`"
     );
     _ = find_text_on_row(&copied1, row2, "⧉ copy");
     assert_eq!(
@@ -1739,6 +1750,64 @@ fn code_block_copy_feedback_degrades_in_ascii_and_omits_in_narrow_viewport() {
         !narrow_line1.contains("copy") && !narrow_line1.contains("copied"),
         "narrow viewport should omit copy button on `+- rust`:\n{narrow_line1}"
     );
+}
+
+#[test]
+fn copied_code_block_clears_across_surface_reset_rewind_side_chat_and_task_preview_transitions() {
+    let mut app = test_app().with_messages(vec![
+        Message::user("turn 1"),
+        Message::assistant("```rust\nfirst();\n```\n"),
+    ]);
+    let transcript_block = CodeBlockId {
+        surface: CodeBlockSurface::Transcript,
+        entry_idx: 1,
+        block_idx: 0,
+    };
+    let side_block = CodeBlockId {
+        surface: CodeBlockSurface::SideChat,
+        entry_idx: 1,
+        block_idx: 0,
+    };
+    let task_block = CodeBlockId {
+        surface: CodeBlockSurface::TaskPreview,
+        entry_idx: 0,
+        block_idx: 0,
+    };
+
+    // Transcript replace & rewind clear Transcript copied state without touching other surfaces.
+    app.mark_code_block_copied(transcript_block);
+    app.replace_transcript_from_messages(vec![
+        Message::user("turn 1"),
+        Message::assistant("```rust\nsecond();\n```\n"),
+    ]);
+    assert_eq!(app.copied_code_block(), None);
+
+    app.mark_code_block_copied(transcript_block);
+    assert!(app.apply_rewind(0, false).is_some());
+    assert_eq!(app.copied_code_block(), None);
+
+    // Side chat open & close clear SideChat copied state.
+    app.mark_code_block_copied(side_block);
+    app.open_side_chat(Some("s1".into()), "Audit".into(), Vec::new(), 0);
+    assert_eq!(app.copied_code_block(), None);
+
+    app.mark_code_block_copied(side_block);
+    app.close_side_chat();
+    assert_eq!(app.copied_code_block(), None);
+
+    // Task preview open & close clear TaskPreview copied state.
+    app.apply_team_event(spawn_subagent_event(
+        "worker",
+        "check",
+        ox_core::subagent::TeammateState::Running,
+    ));
+    app.mark_code_block_copied(task_block);
+    assert!(app.open_task_preview(0));
+    assert_eq!(app.copied_code_block(), None);
+
+    app.mark_code_block_copied(task_block);
+    app.close_task_preview();
+    assert_eq!(app.copied_code_block(), None);
 }
 
 fn copy_block_action(

@@ -1339,7 +1339,7 @@ async fn run_loop_plays_queued_toasts_sequentially_and_clears_when_finished() {
     assert_eq!(app.notices().next_expiry(), None);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn run_loop_redraws_when_code_block_copied_feedback_expires_without_input() {
     let mut app = test_app();
     app.submit_user_message("snippet".into(), Vec::new());
@@ -1354,10 +1354,7 @@ async fn run_loop_redraws_when_code_block_copied_feedback_expires_without_input(
         entry_idx: 1,
         block_idx: 0,
     };
-    let armed_at = std::time::Instant::now()
-        .checked_sub(crate::CODE_BLOCK_COPIED_TTL.saturating_sub(Duration::from_millis(50)))
-        .expect("instant subtraction");
-    app.mark_code_block_copied_at(block, armed_at);
+    app.mark_code_block_copied(block);
 
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();

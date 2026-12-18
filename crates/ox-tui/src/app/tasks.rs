@@ -684,6 +684,7 @@ impl App {
         _ = self.tasks.select_at(index);
         self.unfocus_task_strip();
         self.tasks.clear_preview_markdown_caches();
+        self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
         self.set_fullscreen(FullscreenMode::TaskPreview(TaskPreviewState::new(
             id,
             self.transcript.expanded || !is_subagent,
@@ -780,6 +781,7 @@ impl App {
             state.message_cursor = 0;
             state.notice = None;
             self.tasks.clear_preview_markdown_caches();
+            self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
         } else {
             self.close_task_preview();
         }
