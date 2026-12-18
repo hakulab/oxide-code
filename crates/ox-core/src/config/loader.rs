@@ -1,19 +1,97 @@
 //! Layered configuration directory and declarative package root loading.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use ox_sys::xdg;
 use serde::{Deserialize, Serialize};
 
 use super::{AgentProfile, Config, ConfigError, deep_merge_table, parse_profile_file};
 use crate::prompt::AGENTS_FILENAME;
 
+/// Manifest filename searched inside each package root directory.
+pub const PACKAGE_MANIFEST_FILENAME: &str = "package.toml";
+
 /// Optional `package.toml` manifest inside a package root directory.
+///
+/// Unknown fields are ignored for forward compatibility with newer package metadata.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageManifest {
     /// Optional human-readable package name, defaulting to the root directory name.
     pub name: Option<String>,
+    /// Optional semantic version string (for example `"0.2.0-rc.1"`).
+    pub version: Option<String>,
+    /// Optional short summary of the package.
+    pub description: Option<String>,
+    /// Optional SPDX license identifier.
+    pub license: Option<String>,
+    /// Optional list of package authors.
+    #[serde(default)]
+    pub authors: Vec<String>,
+    /// Optional homepage URL.
+    pub homepage: Option<String>,
+    /// Optional source repository URL.
+    pub repository: Option<String>,
+    /// Optional minimum `ox` semantic version required by this package.
+    pub min_ox_version: Option<String>,
+}
+
+/// Result of comparing a package's `min_ox_version` against the running `ox` version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VersionCompatibility {
+    /// No `min_ox_version` was declared, or the running version satisfies it.
+    Compatible,
+    /// Running version is lower than the declared `min_ox_version`.
+    TooOld {
+        /// Minimum version required by the package.
+        required: String,
+        /// Running `ox` version.
+        current: String,
+    },
+    /// The declared `min_ox_version` could not be parsed as a semantic version.
+    InvalidRequirement(String),
+}
+
+impl PackageManifest {
+    /// Checks whether `current_version` satisfies [`Self::min_ox_version`].
+    #[must_use]
+    pub fn check_min_ox_version(&self, current_version: &str) -> VersionCompatibility {
+        let Some(raw_required) = self
+            .min_ox_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return VersionCompatibility::Compatible;
+        };
+
+        let Some(required) = SemVer::parse(raw_required) else {
+            return VersionCompatibility::InvalidRequirement(raw_required.to_owned());
+        };
+        let Some(current) = SemVer::parse(current_version.trim()) else {
+            return VersionCompatibility::Compatible;
+        };
+
+        if current < required {
+            VersionCompatibility::TooOld {
+                required: raw_required.to_owned(),
+                current: current_version.trim().to_owned(),
+            }
+        } else {
+            VersionCompatibility::Compatible
+        }
+    }
+}
+
+/// How a [`PackageRoot`] was discovered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageOrigin {
+    /// Auto-discovered from a bundled package search directory (`packages/*`).
+    Bundled,
+    /// Explicitly listed in user configuration `package_roots`.
+    Explicit,
 }
 
 /// Discovered declarative package root and its standard resource locations.
@@ -21,7 +99,11 @@ pub struct PackageManifest {
 pub struct PackageRoot {
     /// Package name from `package.toml` or the root directory name.
     pub name: String,
-    /// Configured path to the package root.
+    /// Parsed `package.toml` manifest metadata (default when no manifest file is present).
+    pub manifest: PackageManifest,
+    /// Whether this package was auto-discovered as a bundled package or explicitly declared.
+    pub origin: PackageOrigin,
+    /// Configured or discovered path to the package root.
     pub root: PathBuf,
     /// Canonicalized path used for symlink-safe deduplication.
     pub canonical_root: PathBuf,
@@ -37,15 +119,19 @@ pub struct PackageRoot {
     pub instructions_file: Option<PathBuf>,
 }
 
-/// Result of loading a layered configuration root and any declared package roots.
+/// Result of loading a layered configuration root and any declared or bundled package roots.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct LoadedConfig {
     /// Final merged configuration.
     pub config: Config,
     /// Ordered list of loaded configuration and profile files (lowest to highest precedence).
     pub sources: Vec<PathBuf>,
-    /// Discovered package roots in precedence order, deduplicated by canonical path.
+    /// Discovered package roots in lowest-to-highest precedence order, deduplicated by canonical
+    /// path.
     pub package_roots: Vec<PackageRoot>,
+    /// Whether the user configuration root itself contributed any config files, explicit
+    /// `package_roots`, themes, or TUI presets.
+    pub has_user_config: bool,
     /// Discovered `themes/<name>.toml` files across package roots and the config root.
     pub themes: BTreeMap<String, PathBuf>,
     /// Discovered `tui/<name>.toml` preset files across package roots and the config root.
@@ -69,6 +155,17 @@ impl LoadedConfig {
     #[must_use]
     pub fn resolve_tui_preset(&self, name: &str) -> Option<&Path> {
         self.tui_presets.get(name).map(PathBuf::as_path)
+    }
+
+    /// Returns all discovered `skills/` directories from package roots (bundled and explicit) in
+    /// lowest-to-highest precedence order, deduplicated by canonical path.
+    #[must_use]
+    pub fn package_skill_dirs(&self) -> Vec<PathBuf> {
+        dedup_canonical_paths(
+            self.package_roots
+                .iter()
+                .filter_map(|pkg| pkg.skills_dir.clone()),
+        )
     }
 
     /// Returns all discovered `skills/` directories from package roots and the config root in
@@ -108,20 +205,166 @@ impl LoadedConfig {
     }
 }
 
-pub(super) fn load_from_file(path: &Path) -> Result<LoadedConfig, ConfigError> {
-    let root_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    load_layered_root(root_dir, Some(path))
+/// Discovers bundled native resource package directories using the current process executable
+/// directory and XDG data environment variables.
+#[must_use]
+pub fn default_bundled_package_dirs() -> Vec<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+    let data_dirs = xdg::data_dirs();
+    let data_home = xdg::data_home();
+    discover_bundled_package_dirs(exe_dir.as_deref(), &data_dirs, data_home.as_deref())
 }
 
-pub(super) fn load_from_dir(root: &Path) -> Result<LoadedConfig, ConfigError> {
+/// Discovers bundled native resource package directories (subdirectories containing
+/// `package.toml`) across the standard search locations in lowest-to-highest precedence order,
+/// deduplicated by canonical path:
+///
+/// 1. `<exe-dir>/packages/*`
+/// 2. `<exe-dir>/../share/ox/packages/*`
+/// 3. `$XDG_DATA_DIRS/ox/packages/*` (entries reversed so earlier XDG directories win)
+/// 4. `$XDG_DATA_HOME/ox/packages/*`
+#[must_use]
+pub fn discover_bundled_package_dirs(
+    exe_dir: Option<&Path>,
+    data_dirs: &[PathBuf],
+    data_home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut search_roots = Vec::new();
+    if let Some(dir) = exe_dir {
+        search_roots.push(dir.join("packages"));
+        if let Some(prefix) = dir.parent() {
+            search_roots.push(prefix.join("share").join("ox").join("packages"));
+        }
+    }
+    for dir in data_dirs.iter().rev() {
+        search_roots.push(dir.join("ox").join("packages"));
+    }
+    if let Some(dir) = data_home {
+        search_roots.push(dir.join("ox").join("packages"));
+    }
+
+    let mut discovered = Vec::new();
+    let mut seen_canonical = BTreeSet::new();
+
+    for packages_dir in search_roots {
+        let entries = match fs::read_dir(&packages_dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                tracing::warn!(
+                    path = %packages_dir.display(),
+                    error = %err,
+                    "failed to read bundled packages directory"
+                );
+                continue;
+            }
+        };
+
+        let mut candidates = Vec::new();
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) => {
+                    tracing::warn!(
+                        path = %packages_dir.display(),
+                        error = %err,
+                        "failed to read entry in bundled packages directory"
+                    );
+                    continue;
+                }
+            };
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            if fs::metadata(&path).is_ok_and(|meta| meta.is_dir())
+                && path.join(PACKAGE_MANIFEST_FILENAME).is_file()
+            {
+                candidates.push(path);
+            }
+        }
+        candidates.sort();
+
+        for pkg_dir in candidates {
+            let canonical = match fs::canonicalize(&pkg_dir) {
+                Ok(canonical) => canonical,
+                Err(err) => {
+                    tracing::warn!(
+                        path = %pkg_dir.display(),
+                        error = %err,
+                        "failed to canonicalize bundled package directory"
+                    );
+                    continue;
+                }
+            };
+            if seen_canonical.insert(canonical) {
+                discovered.push(pkg_dir);
+            }
+        }
+    }
+
+    discovered
+}
+
+pub(super) fn load_from_file(
+    path: &Path,
+    bundled_packages: &[PathBuf],
+) -> Result<LoadedConfig, ConfigError> {
+    let root_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    load_layered_root(root_dir, Some(path), bundled_packages)
+}
+
+pub(super) fn load_from_dir(
+    root: &Path,
+    bundled_packages: &[PathBuf],
+) -> Result<LoadedConfig, ConfigError> {
     let default_file = root.join("config.toml");
     let explicit = path_entry_exists(&default_file).then_some(default_file);
-    load_layered_root(root, explicit.as_deref())
+    load_layered_root(root, explicit.as_deref(), bundled_packages)
+}
+
+pub(super) fn load_bundled_only(bundled_packages: &[PathBuf]) -> Result<LoadedConfig, ConfigError> {
+    let mut final_table = toml::Table::new();
+    let mut all_sources = Vec::new();
+    let mut all_themes = BTreeMap::new();
+    let mut all_tui_presets = BTreeMap::new();
+    let mut discovered_packages = Vec::new();
+    let mut seen_canonical = BTreeSet::new();
+
+    load_bundled_package_list(
+        bundled_packages,
+        &mut seen_canonical,
+        &mut final_table,
+        &mut all_sources,
+        &mut all_themes,
+        &mut all_tui_presets,
+        &mut discovered_packages,
+    )?;
+
+    let final_cfg: Config = toml::Value::Table(final_table).try_into()?;
+
+    Ok(LoadedConfig {
+        config: final_cfg,
+        sources: all_sources,
+        package_roots: discovered_packages,
+        has_user_config: false,
+        themes: all_themes,
+        tui_presets: all_tui_presets,
+        skills_dir: None,
+        prompts_dir: None,
+        instructions_file: None,
+    })
 }
 
 fn load_layered_root(
     root_dir: &Path,
     config_file: Option<&Path>,
+    bundled_packages: &[PathBuf],
 ) -> Result<LoadedConfig, ConfigError> {
     let mut user_table = toml::Table::new();
     let mut user_sources = Vec::new();
@@ -144,6 +387,10 @@ fn load_layered_root(
     )?;
 
     let user_package_roots = extract_package_roots(&user_table);
+    let has_user_config = !user_sources.is_empty()
+        || !user_package_roots.is_empty()
+        || !user_themes.is_empty()
+        || !user_tui_presets.is_empty();
 
     let mut final_table = toml::Table::new();
     let mut all_sources = Vec::new();
@@ -151,6 +398,16 @@ fn load_layered_root(
     let mut all_tui_presets = BTreeMap::new();
     let mut discovered_packages = Vec::new();
     let mut seen_canonical = BTreeSet::new();
+
+    load_bundled_package_list(
+        bundled_packages,
+        &mut seen_canonical,
+        &mut final_table,
+        &mut all_sources,
+        &mut all_themes,
+        &mut all_tui_presets,
+        &mut discovered_packages,
+    )?;
 
     for raw_pkg_path in &user_package_roots {
         let resolved = if raw_pkg_path.is_absolute() {
@@ -166,7 +423,13 @@ fn load_layered_root(
             continue;
         }
 
-        let pkg = load_package_root(&resolved, canonical, &mut final_table, &mut all_sources)?;
+        let pkg = load_package_root(
+            &resolved,
+            canonical,
+            PackageOrigin::Explicit,
+            &mut final_table,
+            &mut all_sources,
+        )?;
         all_themes.extend(pkg.themes.clone());
         all_tui_presets.extend(pkg.tui_presets.clone());
         discovered_packages.push(pkg);
@@ -186,6 +449,7 @@ fn load_layered_root(
         config: final_cfg,
         sources: all_sources,
         package_roots: discovered_packages,
+        has_user_config,
         themes: all_themes,
         tui_presets: all_tui_presets,
         skills_dir,
@@ -194,27 +458,88 @@ fn load_layered_root(
     })
 }
 
+fn load_bundled_package_list(
+    bundled_packages: &[PathBuf],
+    seen_canonical: &mut BTreeSet<PathBuf>,
+    target_table: &mut toml::Table,
+    sources: &mut Vec<PathBuf>,
+    themes: &mut BTreeMap<String, PathBuf>,
+    tui_presets: &mut BTreeMap<String, PathBuf>,
+    discovered_packages: &mut Vec<PackageRoot>,
+) -> Result<(), ConfigError> {
+    for pkg_path in bundled_packages {
+        let canonical = match fs::canonicalize(pkg_path) {
+            Ok(canonical) => canonical,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => {
+                return Err(ConfigError::ReadDir {
+                    path: pkg_path.clone(),
+                    source,
+                });
+            }
+        };
+        if !seen_canonical.insert(canonical.clone()) {
+            continue;
+        }
+
+        let pkg = load_package_root(
+            pkg_path,
+            canonical,
+            PackageOrigin::Bundled,
+            target_table,
+            sources,
+        )?;
+        themes.extend(pkg.themes.clone());
+        tui_presets.extend(pkg.tui_presets.clone());
+        discovered_packages.push(pkg);
+    }
+    Ok(())
+}
+
 fn load_package_root(
     root: &Path,
     canonical_root: PathBuf,
+    origin: PackageOrigin,
     target_table: &mut toml::Table,
     sources: &mut Vec<PathBuf>,
 ) -> Result<PackageRoot, ConfigError> {
-    let manifest_path = root.join("package.toml");
-    let manifest_name = if path_entry_exists(&manifest_path) {
-        let manifest: PackageManifest = read_toml_file(&manifest_path)?;
-        manifest.name
+    let manifest_path = root.join(PACKAGE_MANIFEST_FILENAME);
+    let manifest: PackageManifest = if path_entry_exists(&manifest_path) {
+        read_toml_file(&manifest_path)?
     } else {
-        None
+        PackageManifest::default()
     };
 
-    let name = manifest_name
+    let name = manifest
+        .name
+        .clone()
         .or_else(|| {
             root.file_name()
                 .and_then(|s| s.to_str())
                 .map(ToOwned::to_owned)
         })
         .unwrap_or_else(|| root.display().to_string());
+
+    match manifest.check_min_ox_version(env!("CARGO_PKG_VERSION")) {
+        VersionCompatibility::Compatible => {}
+        VersionCompatibility::TooOld { required, current } => {
+            tracing::warn!(
+                package = %name,
+                path = %root.display(),
+                required = %required,
+                current = %current,
+                "package requires a newer version of ox"
+            );
+        }
+        VersionCompatibility::InvalidRequirement(raw) => {
+            tracing::warn!(
+                package = %name,
+                path = %root.display(),
+                min_ox_version = %raw,
+                "package declares an invalid min_ox_version"
+            );
+        }
+    }
 
     let pkg_config_path = root.join("config.toml");
     if path_entry_exists(&pkg_config_path) {
@@ -241,6 +566,8 @@ fn load_package_root(
 
     Ok(PackageRoot {
         name,
+        manifest,
+        origin,
         root: root.to_path_buf(),
         canonical_root,
         themes,
@@ -533,6 +860,99 @@ fn dedup_canonical_paths(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBu
         }
     }
     deduped
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PreReleaseIdent {
+    Numeric(u64),
+    AlphaNumeric(String),
+}
+
+impl Ord for PreReleaseIdent {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::AlphaNumeric(_)) => Ordering::Less,
+            (Self::AlphaNumeric(_), Self::Numeric(_)) => Ordering::Greater,
+            (Self::AlphaNumeric(a), Self::AlphaNumeric(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreReleaseIdent {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Vec<PreReleaseIdent>,
+}
+
+impl SemVer {
+    fn parse(input: &str) -> Option<Self> {
+        // Strip optional build metadata (+...), ignored in precedence per SemVer 2.0.0.
+        let without_build = input.split('+').next()?;
+        let (core, pre_str) = match without_build.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (without_build, None),
+        };
+
+        let mut parts = core.split('.');
+        let major = parts.next()?.parse::<u64>().ok()?;
+        let minor = parts.next()?.parse::<u64>().ok()?;
+        let patch = parts.next()?.parse::<u64>().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+
+        let mut pre = Vec::new();
+        if let Some(raw_pre) = pre_str {
+            if raw_pre.is_empty() {
+                return None;
+            }
+            for ident in raw_pre.split('.') {
+                if ident.is_empty() {
+                    return None;
+                }
+                if ident.bytes().all(|b| b.is_ascii_digit()) {
+                    pre.push(PreReleaseIdent::Numeric(ident.parse::<u64>().ok()?));
+                } else {
+                    pre.push(PreReleaseIdent::AlphaNumeric(ident.to_owned()));
+                }
+            }
+        }
+
+        Some(Self {
+            major,
+            minor,
+            patch,
+            pre,
+        })
+    }
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => self.pre.cmp(&other.pre),
+            })
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 #[cfg(test)]

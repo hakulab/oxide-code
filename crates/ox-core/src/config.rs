@@ -18,7 +18,10 @@ pub use compaction::{
     CompactionConfig, DEFAULT_AUTO_COMPACT_PCT, DEFAULT_KEEP_RECENT_TOKENS, DEFAULT_MAX_ATTEMPTS,
     DEFAULT_RESERVE_TOKENS, DEFAULT_THRESHOLD_TOKENS,
 };
-pub use loader::{LoadedConfig, PackageManifest, PackageRoot};
+pub use loader::{
+    LoadedConfig, PACKAGE_MANIFEST_FILENAME, PackageManifest, PackageOrigin, PackageRoot,
+    VersionCompatibility, default_bundled_package_dirs, discover_bundled_package_dirs,
+};
 pub use profile::{
     AgentProfile, ProfileError, discover_profiles_in_dir, parse_profile_content, parse_profile_file,
 };
@@ -241,7 +244,15 @@ impl Config {
     /// Strictly read-only: never creates or mutates files in the config directory, so Nix / Home
     /// Manager read-only symlinks work without wrappers.
     pub fn load_from_file(path: &Path) -> Result<LoadedConfig, ConfigError> {
-        loader::load_from_file(path)
+        loader::load_from_file(path, &[])
+    }
+
+    /// Loads a config file layered on top of `bundled_packages` (mounted at lowest precedence).
+    pub fn load_from_file_with_bundled(
+        path: &Path,
+        bundled_packages: &[PathBuf],
+    ) -> Result<LoadedConfig, ConfigError> {
+        loader::load_from_file(path, bundled_packages)
     }
 
     /// Loads a configuration root directory (for example `$XDG_CONFIG_HOME/ox/`), reading optional
@@ -249,7 +260,21 @@ impl Config {
     ///
     /// Strictly read-only: never creates or mutates files in the config directory.
     pub fn load_from_dir(root: &Path) -> Result<LoadedConfig, ConfigError> {
-        loader::load_from_dir(root)
+        loader::load_from_dir(root, &[])
+    }
+
+    /// Loads a configuration root directory layered on top of `bundled_packages` (mounted at
+    /// lowest precedence).
+    pub fn load_from_dir_with_bundled(
+        root: &Path,
+        bundled_packages: &[PathBuf],
+    ) -> Result<LoadedConfig, ConfigError> {
+        loader::load_from_dir(root, bundled_packages)
+    }
+
+    /// Loads only discovered bundled resource packages when no user configuration root exists.
+    pub fn load_bundled_only(bundled_packages: &[PathBuf]) -> Result<LoadedConfig, ConfigError> {
+        loader::load_bundled_only(bundled_packages)
     }
 
     /// Looks up a named agent profile by key.

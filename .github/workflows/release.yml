@@ -15,7 +15,7 @@ on:
       - 'crates/*/Cargo.toml'
       - 'plugins/*/Cargo.toml'
       - 'rust-toolchain.toml'
-      - 'skills/**'
+      - 'packages/**'
   workflow_dispatch:
     inputs:
       notes:
@@ -108,7 +108,7 @@ jobs:
         uses: taiki-e/upload-rust-binary-action@v1
         with:
           bin: ${{ steps.bins.outputs.list }}
-          include: LICENSE,THIRD-PARTY-NOTICES,skills
+          include: LICENSE,THIRD-PARTY-NOTICES,packages
           archive: oxide-code-$target
           target: ${{ matrix.target }}
           tar: unix
