@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-`oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON), where each message is a single UTF-8 JSON object terminated by `\n`. The host pipes plugin stderr to warning-level entries in the log file so diagnostics never corrupt the TUI, and terminates the child process on exit.
+`oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON), where each message is a single UTF-8 JSON object terminated by `\n`. The host pipes plugin stderr to the log file so diagnostics never corrupt the TUI—skipping blank lines, logging routine output at `DEBUG`, and elevating warnings, errors, and panics to `WARN` or `ERROR`—and terminates the child process on exit.
 
 ```mermaid
 ---
