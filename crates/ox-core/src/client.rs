@@ -41,7 +41,7 @@ pub enum ClientError {
     #[error(transparent)]
     Config(#[from] ConfigError),
     /// Underlying HTTP transport error.
-    #[error("HTTP error: {0}")]
+    #[error("HTTP error: {}", format_http_error(.0))]
     Http(#[from] reqwest::Error),
     /// Server returned a non-success HTTP status.
     #[error("provider returned HTTP {status}: {body}")]
@@ -73,6 +73,20 @@ pub enum ClientError {
     /// Request contained a content block not supported by this provider wire.
     #[error("unsupported content block: {0}")]
     UnsupportedContent(String),
+}
+
+fn format_http_error(err: &dyn std::error::Error) -> String {
+    let mut out = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        let detail = cause.to_string();
+        if !detail.is_empty() && !out.contains(&detail) {
+            out.push_str(": ");
+            out.push_str(&detail);
+        }
+        source = cause.source();
+    }
+    out
 }
 
 /// Reason a model stopped generating tokens.

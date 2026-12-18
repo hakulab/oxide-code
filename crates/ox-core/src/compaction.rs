@@ -848,7 +848,7 @@ fn escape_xml_attr(value: &str) -> String {
 
 fn extract_tag_inner<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
     let start = text.find(open)? + open.len();
-    let end = text[start..].find(close)? + start;
+    let end = text[start..].rfind(close)? + start;
     Some(text[start..end].trim())
 }
 

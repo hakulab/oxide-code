@@ -69,7 +69,7 @@ impl PendingState {
     }
 }
 
-struct AbortOnDrop(JoinHandle<()>);
+pub(super) struct AbortOnDrop(pub(super) JoinHandle<()>);
 
 impl AbortOnDrop {
     async fn drain_or_abort(mut self, timeout: Duration) {

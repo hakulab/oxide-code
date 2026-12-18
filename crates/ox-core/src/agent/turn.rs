@@ -89,6 +89,12 @@ pub(super) async fn run_turn(
         }
     }
 
+    if let Some(usage) = acc.usage
+        && tx.send(AgentEvent::TurnUsage(usage)).is_err()
+    {
+        return TurnResult::Closed;
+    }
+
     TurnResult::Completed(acc.finish(interrupted, elapsed_ms(started)))
 }
 
@@ -180,7 +186,7 @@ impl TurnAccumulator {
 
             ResponseEvent::Usage(usage) => {
                 self.usage = Some(usage);
-                tx.send(AgentEvent::TurnUsage(usage)).is_ok()
+                true
             }
 
             ResponseEvent::Done(reason) => {

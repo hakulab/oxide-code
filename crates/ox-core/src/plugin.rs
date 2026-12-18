@@ -20,7 +20,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex as TokioMutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use self::transport::{PluginTransport, RpcCall};
+use self::transport::{AbortOnDrop, PluginTransport, RpcCall};
 use crate::hooks::HookInput;
 use crate::message::{ContentBlock, ToolSpec};
 use crate::prompt::PromptSection;
@@ -986,14 +986,6 @@ impl PluginClient {
             });
         }
         marked
-    }
-}
-
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 

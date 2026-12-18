@@ -11,9 +11,9 @@ use super::{
     CompactionTrigger, MAX_PRESERVED_SKILLS_CHARS, MAX_PRESERVED_SUBAGENT_OUTPUTS,
     SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG, attach_archive_pointer, compact_messages,
     estimate_message_tokens, estimate_text_tokens, extract_active_skills_block,
-    extract_active_skills_block_excluding, extract_subagent_outputs_block, find_cut_point,
-    format_active_skills_block_with_budget, parse_compaction_summary, prune_deferred_tools,
-    strip_envelope_blocks,
+    extract_active_skills_block_excluding, extract_prior_summary, extract_subagent_outputs_block,
+    find_cut_point, format_active_skills_block_with_budget, parse_compaction_summary,
+    prune_deferred_tools, strip_envelope_blocks,
 };
 use crate::config::CompactionConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
@@ -964,6 +964,44 @@ fn extract_active_skills_block_excluding_trims_pinned_skill_names() {
         extract_active_skills_block_excluding(&prefix, None, &skills, &["  rust  ".to_owned()])
             .is_none()
     );
+}
+
+#[test]
+fn parse_compaction_summary_preserves_embedded_closing_tag_and_envelope_metadata() {
+    let wrapped = indoc! {r#"
+        <compaction-summary>
+        ## Goal
+        Fixed parser handling of literal `</compaction-summary>` markers in prose.
+
+        ## Progress
+        Still working on follow-ups.
+
+        <active-skills>
+        <skill name="rust">
+        Follow Rust style.
+        </skill>
+        </active-skills>
+
+        <archived-transcript session="session-42" seq="0..=9" command="ox sessions show session-42 --full" />
+        </compaction-summary>"#
+    };
+
+    let parsed = parse_compaction_summary(wrapped).expect("parse wrapped summary");
+    assert!(
+        parsed
+            .summary
+            .contains("literal `</compaction-summary>` markers")
+    );
+    assert!(parsed.summary.contains("Still working on follow-ups."));
+    assert!(parsed.summary.contains("<active-skills>"));
+    assert_eq!(parsed.archived_session_id.as_deref(), Some("session-42"));
+    assert_eq!(parsed.archived_seq_range, Some((0, 9)));
+
+    let messages = [Message::user(wrapped)];
+    let prior = extract_prior_summary(&messages).expect("extract prior summary");
+    assert!(prior.contains("Still working on follow-ups."));
+    assert!(prior.contains("<active-skills>"));
+    assert!(prior.contains(r#"session="session-42""#));
 }
 
 fn write_skill(

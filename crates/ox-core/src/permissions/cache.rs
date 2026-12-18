@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 use serde_json::Value;
 
@@ -160,7 +160,7 @@ impl SessionPermissionCache {
             return None;
         }
 
-        let guard = lock_unpoisoned(&self.rules);
+        let guard = crate::lock_unpoisoned(&self.rules);
         let mut all_allowed = true;
         for key in &keys {
             match guard.get(key) {
@@ -188,7 +188,7 @@ impl SessionPermissionCache {
             return false;
         }
 
-        let mut guard = lock_unpoisoned(&self.rules);
+        let mut guard = crate::lock_unpoisoned(&self.rules);
         match decision {
             PermissionDecision::Allow => {
                 for key in keys {
@@ -220,26 +220,20 @@ impl SessionPermissionCache {
 
     /// Removes all cached session rules.
     pub fn clear(&self) {
-        lock_unpoisoned(&self.rules).clear();
+        crate::lock_unpoisoned(&self.rules).clear();
     }
 
     /// Returns the number of cached rule keys.
     #[must_use]
     pub fn len(&self) -> usize {
-        lock_unpoisoned(&self.rules).len()
+        crate::lock_unpoisoned(&self.rules).len()
     }
 
     /// Returns `true` when no session rules are cached.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        lock_unpoisoned(&self.rules).is_empty()
+        crate::lock_unpoisoned(&self.rules).is_empty()
     }
-}
-
-fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn extract_bash_rule_keys(cmd: &str) -> Option<Vec<PermissionRuleKey>> {
