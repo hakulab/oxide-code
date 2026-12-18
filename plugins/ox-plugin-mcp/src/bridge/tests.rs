@@ -1279,6 +1279,88 @@ async fn serve_isolates_stdio_server_stderr_and_emits_host_log_warn_on_startup_f
     assert_eq!(lines[2]["result"], json!({}));
 }
 
+#[tokio::test]
+async fn serve_with_socket_omits_host_log_notifications_on_socket_stream() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sock_path = dir.path().join("mcp.sock");
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "broken".to_owned(),
+        McpServerConfig::Stdio(StdioServerConfig {
+            command: CommandSpec::List(vec![
+                "sh".to_owned(),
+                "-c".to_owned(),
+                "printf 'broken child stderr\\n' >&2; exit 2".to_owned(),
+            ]),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            env_files: BTreeMap::new(),
+            clear_proxy: false,
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: Some(2_000),
+            defer_tools: None,
+        }),
+    );
+    let config = McpConfig {
+        servers,
+        ..McpConfig::default()
+    };
+
+    let (mut stdio_client, stdio_server) = tokio::io::duplex(4096);
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let server_task = tokio::spawn(async move {
+        serve_with_ready(
+            stdio_server,
+            tokio::io::sink(),
+            config,
+            Some(sock_path),
+            Some(ready_tx),
+        )
+        .await
+    });
+    ready_rx.await.expect("socket listener bound");
+
+    let stream = UnixStream::connect(dir.path().join("mcp.sock"))
+        .await
+        .expect("connect to Unix socket");
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+
+    write_half
+        .write_all(
+            indoc! {r#"
+                {"jsonrpc":"2.0","id":1,"method":"service/restart","params":{"name":"broken"}}
+            "#}
+            .as_bytes(),
+        )
+        .await
+        .expect("write service/restart");
+    write_half.flush().await.expect("flush");
+
+    let mut line = String::new();
+    reader.read_line(&mut line).await.expect("read response");
+    let resp: Value = serde_json::from_str(line.trim()).expect("parse json response");
+    assert_eq!(resp["id"], json!(1));
+    assert!(resp.get("method").is_none());
+    assert_eq!(resp["result"]["service"]["name"], json!("broken"));
+    assert_eq!(resp["result"]["service"]["state"], json!("failed"));
+
+    stdio_client
+        .write_all(
+            indoc! {r#"
+                {"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}}
+            "#}
+            .as_bytes(),
+        )
+        .await
+        .expect("write stdio shutdown");
+    drop(stdio_client);
+    server_task
+        .await
+        .expect("server task")
+        .expect("serve_with_ready succeeds");
+}
+
 fn http_server_config(url: String) -> McpServerConfig {
     McpServerConfig::Http(HttpServerConfig {
         url,

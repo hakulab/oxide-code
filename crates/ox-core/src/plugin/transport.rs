@@ -69,11 +69,25 @@ impl PendingState {
     }
 }
 
+struct AbortOnDrop(JoinHandle<()>);
+
+impl AbortOnDrop {
+    async fn drain_or_abort(mut self, timeout: Duration) {
+        _ = tokio::time::timeout(timeout, &mut self.0).await;
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 pub(super) struct PluginTransport {
     plugin_name: Option<String>,
     child: TokioMutex<Option<ProcessGroupChild>>,
     stderr_tail: StderrTail,
-    stderr_task: TokioMutex<Option<JoinHandle<()>>>,
+    stderr_task: TokioMutex<Option<AbortOnDrop>>,
     writer_tx: WriterTx,
     pending: Arc<StdMutex<PendingState>>,
     reader_task: JoinHandle<()>,
@@ -84,9 +98,7 @@ impl Drop for PluginTransport {
     fn drop(&mut self) {
         self.reader_task.abort();
         self.writer_task.abort();
-        if let Some(task) = self.stderr_task.get_mut().take() {
-            task.abort();
-        }
+        _ = self.stderr_task.get_mut().take();
         *crate::lock_unpoisoned(&self.writer_tx) = None;
     }
 }
@@ -132,11 +144,11 @@ impl PluginTransport {
         let stderr_tail = Arc::new(StdMutex::new(VecDeque::with_capacity(
             MAX_STDERR_TAIL_LINES,
         )));
-        let stderr_task = tokio::spawn(forward_stderr_lines(
+        let stderr_task = AbortOnDrop(tokio::spawn(forward_stderr_lines(
             stderr,
             plugin_name.clone(),
             Arc::clone(&stderr_tail),
-        ));
+        )));
 
         Ok(Self::from_parts(
             Some(plugin_name),
@@ -169,7 +181,7 @@ impl PluginTransport {
         plugin_name: Option<String>,
         child: Option<ProcessGroupChild>,
         stderr_tail: StderrTail,
-        stderr_task: Option<JoinHandle<()>>,
+        stderr_task: Option<AbortOnDrop>,
         reader: R,
         writer: W,
         callback: Arc<dyn HostCallback>,
@@ -292,7 +304,7 @@ impl PluginTransport {
         };
         drop(child_guard);
         if let Some(task) = self.stderr_task.lock().await.take() {
-            _ = tokio::time::timeout(STDERR_DRAIN_TIMEOUT, task).await;
+            task.drain_or_abort(STDERR_DRAIN_TIMEOUT).await;
         }
         exit_status
     }

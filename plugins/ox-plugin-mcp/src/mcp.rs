@@ -138,6 +138,12 @@ impl ClientHandler for OxMcpClientHandler {
 
 struct AbortOnDrop(JoinHandle<()>);
 
+impl AbortOnDrop {
+    async fn drain_or_abort(mut self, timeout: Duration) {
+        _ = tokio::time::timeout(timeout, &mut self.0).await;
+    }
+}
+
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
@@ -157,16 +163,20 @@ impl McpClient {
     pub(crate) async fn connect(
         server_name: &str,
         config: &McpServerConfig,
+        startup_timeout: Option<Duration>,
     ) -> Result<Self, McpError> {
         match config {
-            McpServerConfig::Stdio(stdio) => Self::connect_stdio(server_name, stdio).await,
-            McpServerConfig::Http(http) => Self::connect_http(http).await,
+            McpServerConfig::Stdio(stdio) => {
+                Self::connect_stdio(server_name, stdio, startup_timeout).await
+            }
+            McpServerConfig::Http(http) => Self::connect_http(http, startup_timeout).await,
         }
     }
 
     async fn connect_stdio(
         server_name: &str,
         config: &StdioServerConfig,
+        startup_timeout: Option<Duration>,
     ) -> Result<Self, McpError> {
         let command_line = config.argv();
         let Some((program, args)) = command_line.split_first() else {
@@ -194,14 +204,14 @@ impl McpClient {
             MAX_STDERR_TAIL_LINES,
         )));
         let mut stderr_task = child_stderr.map(|stderr| {
-            tokio::spawn(drain_child_stderr(
+            AbortOnDrop(tokio::spawn(drain_child_stderr(
                 stderr,
                 server_name.to_owned(),
                 Arc::clone(&stderr_tail),
-            ))
+            )))
         });
 
-        let startup_timeout = config.startup_timeout();
+        let startup_timeout = startup_timeout.unwrap_or_else(|| config.startup_timeout());
         let service = match with_timeout(
             startup_timeout,
             "initialize",
@@ -237,12 +247,15 @@ impl McpClient {
             service,
             timeout: config.timeout(),
             stderr_tail: Some(stderr_tail),
-            _stderr_task: stderr_task.map(AbortOnDrop),
+            _stderr_task: stderr_task,
         })
     }
 
-    async fn connect_http(config: &HttpServerConfig) -> Result<Self, McpError> {
-        let startup_timeout = config.startup_timeout();
+    async fn connect_http(
+        config: &HttpServerConfig,
+        startup_timeout: Option<Duration>,
+    ) -> Result<Self, McpError> {
+        let startup_timeout = startup_timeout.unwrap_or_else(|| config.startup_timeout());
         let custom_headers = resolve_http_headers(config).await?;
         let http_client = build_http_client(config).await?;
         let transport_config = StreamableHttpClientTransportConfig::with_uri(config.url.clone())
@@ -714,9 +727,9 @@ where
     }
 }
 
-async fn drain_stderr_task(stderr_task: &mut Option<JoinHandle<()>>) {
+async fn drain_stderr_task(stderr_task: &mut Option<AbortOnDrop>) {
     if let Some(task) = stderr_task.take() {
-        _ = tokio::time::timeout(STDERR_DRAIN_TIMEOUT, task).await;
+        task.drain_or_abort(STDERR_DRAIN_TIMEOUT).await;
     }
 }
 
@@ -841,12 +854,14 @@ fn try_pretty_json(content: &str, is_error: bool) -> Option<String> {
 mod tests {
     use std::collections::BTreeMap;
     use std::ffi::OsStr;
+    use std::fmt::Write as _;
     use std::io::Write as _;
     use std::path::Path;
 
     use indoc::indoc;
     use serde_json::json;
     use tempfile::NamedTempFile;
+    use tokio::io::AsyncWriteExt as _;
     use wiremock::MockServer;
 
     use super::*;
@@ -917,7 +932,7 @@ mod tests {
             ..test_http_config(server.uri())
         });
 
-        let client = McpClient::connect("http-test", &config)
+        let client = McpClient::connect("http-test", &config, None)
             .await
             .expect("connect http");
         let tools = client
@@ -960,7 +975,7 @@ mod tests {
             .await;
 
         let config = McpServerConfig::Http(test_http_config(server.uri()));
-        let client = McpClient::connect("http-test", &config)
+        let client = McpClient::connect("http-test", &config, None)
             .await
             .expect("connect http");
         let tools = client
@@ -1007,7 +1022,7 @@ mod tests {
             ..test_http_config(server.uri())
         });
 
-        let client = McpClient::connect("http-test", &config)
+        let client = McpClient::connect("http-test", &config, None)
             .await
             .expect("connect http");
         let result = client
@@ -1028,7 +1043,7 @@ mod tests {
             ..test_http_config("http://127.0.0.1:1")
         });
 
-        let err = McpClient::connect("http-test", &config)
+        let err = McpClient::connect("http-test", &config, None)
             .await
             .err()
             .expect("invalid header should fail");
@@ -1316,7 +1331,7 @@ mod tests {
             "noisy".into(),
         ])));
 
-        let client = McpClient::connect("noisy", &noisy_cfg)
+        let client = McpClient::connect("noisy", &noisy_cfg, None)
             .await
             .expect("noisy server handshake should succeed");
         client.shutdown().await;
@@ -1330,7 +1345,7 @@ mod tests {
             "exit 0".into(),
         ])));
 
-        let err = McpClient::connect("eof", &eof_cfg)
+        let err = McpClient::connect("eof", &eof_cfg, None)
             .await
             .err()
             .expect("eof should fail");
@@ -1348,11 +1363,54 @@ mod tests {
             ]))
         });
 
-        let err = McpClient::connect("timeout", &timeout_cfg)
+        let err = McpClient::connect("timeout", &timeout_cfg, None)
             .await
             .err()
             .expect("stalled server should time out");
         assert!(matches!(err, McpError::Timeout { ref method, .. } if method == "initialize"));
+    }
+
+    #[tokio::test]
+    async fn drain_child_stderr_skips_blank_bounds_tail_and_caps_oversized_lines() {
+        let mut input = String::from("\n   \t  \n");
+        for idx in 1..=(MAX_STDERR_TAIL_LINES + 2) {
+            _ = writeln!(input, "line {idx}");
+        }
+        let oversized = format!(
+            "{}{}\nafter-oversized\n",
+            "x".repeat(MAX_STDERR_LINE_BYTES),
+            "y".repeat(64)
+        );
+        input.push_str(&oversized);
+
+        let (mut writer, reader) = tokio::io::duplex(MAX_STDERR_LINE_BYTES * 2);
+        let write_task = tokio::spawn(async move {
+            writer
+                .write_all(input.as_bytes())
+                .await
+                .expect("write mock child stderr");
+        });
+
+        let tail = Arc::new(StdMutex::new(VecDeque::with_capacity(
+            MAX_STDERR_TAIL_LINES,
+        )));
+        drain_child_stderr(reader, "demo".to_owned(), Arc::clone(&tail)).await;
+        write_task.await.expect("writer task");
+
+        let captured: Vec<String> = tail.lock().expect("lock tail").iter().cloned().collect();
+        assert_eq!(captured.len(), MAX_STDERR_TAIL_LINES);
+        assert_eq!(captured[0], "line 5");
+        assert_eq!(captured[MAX_STDERR_TAIL_LINES - 3], "line 12");
+        assert_eq!(
+            captured[MAX_STDERR_TAIL_LINES - 2].len(),
+            MAX_STDERR_LINE_BYTES
+        );
+        assert!(
+            captured[MAX_STDERR_TAIL_LINES - 2]
+                .bytes()
+                .all(|b| b == b'x')
+        );
+        assert_eq!(captured[MAX_STDERR_TAIL_LINES - 1], "after-oversized");
     }
 
     #[test]

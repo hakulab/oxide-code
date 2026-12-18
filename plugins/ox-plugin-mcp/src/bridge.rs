@@ -930,42 +930,39 @@ async fn initialize_server(
     deferred: bool,
 ) -> Result<ServerInitOutput, String> {
     let startup_timeout = server_config.startup_timeout();
-    let timeout_ms = u64::try_from(startup_timeout.as_millis()).unwrap_or(u64::MAX);
     let deadline = tokio::time::Instant::now() + startup_timeout;
 
-    tokio::time::timeout(startup_timeout, async {
-        let client = McpClient::connect(name, server_config)
-            .await
-            .map_err(|err| err.to_string())?;
+    let client = McpClient::connect(name, server_config, Some(startup_timeout))
+        .await
+        .map_err(|err| err.to_string())?;
 
-        let tools_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let tools = match client.list_tools(name, deferred, Some(tools_timeout)).await {
-            Ok(tools) => tools,
+    let tools_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let tools = match client.list_tools(name, deferred, Some(tools_timeout)).await {
+        Ok(tools) => tools,
 
-            Err(err) => {
-                client.shutdown().await;
-                return Err(format!("failed to list tools: {err}"));
-            }
-        };
+        Err(err) => {
+            let stderr_suffix = format_stderr_suffix(client.stderr_tail().as_deref());
+            client.shutdown().await;
+            return Err(format!("failed to list tools: {err}{stderr_suffix}"));
+        }
+    };
 
-        let prompts_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let commands = match client.list_prompts(name, Some(prompts_timeout)).await {
-            Ok(commands) => commands,
+    let prompts_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let commands = match client.list_prompts(name, Some(prompts_timeout)).await {
+        Ok(commands) => commands,
 
-            Err(err) => {
-                client.shutdown().await;
-                return Err(format!("failed to list prompts: {err}"));
-            }
-        };
+        Err(err) => {
+            let stderr_suffix = format_stderr_suffix(client.stderr_tail().as_deref());
+            client.shutdown().await;
+            return Err(format!("failed to list prompts: {err}{stderr_suffix}"));
+        }
+    };
 
-        Ok(ServerInitOutput {
-            client,
-            tools,
-            commands,
-        })
+    Ok(ServerInitOutput {
+        client,
+        tools,
+        commands,
     })
-    .await
-    .unwrap_or_else(|_| Err(format!("startup timed out after {timeout_ms}ms")))
 }
 
 fn build_mcp_tools_prompt_section(tools: &[ToolDefinition]) -> Option<PromptSection> {

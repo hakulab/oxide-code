@@ -1091,36 +1091,20 @@ fn log_plugin_init_failure(
     exit_status: Option<ExitStatus>,
     err: &PluginError,
 ) {
+    if matches!(err, PluginError::Cancelled) {
+        return;
+    }
     let Some(plugin) = transport.plugin_name() else {
         return;
     };
     let stderr_tail = transport.stderr_tail();
-    match (exit_status, stderr_tail.as_deref()) {
-        (Some(status), Some(tail)) => tracing::error!(
-            plugin = %plugin,
-            exit_status = %status,
-            error = %err,
-            stderr_tail = %tail,
-            "plugin failed to initialize"
-        ),
-        (Some(status), None) => tracing::error!(
-            plugin = %plugin,
-            exit_status = %status,
-            error = %err,
-            "plugin failed to initialize"
-        ),
-        (None, Some(tail)) => tracing::error!(
-            plugin = %plugin,
-            error = %err,
-            stderr_tail = %tail,
-            "plugin failed to initialize"
-        ),
-        (None, None) => tracing::error!(
-            plugin = %plugin,
-            error = %err,
-            "plugin failed to initialize"
-        ),
-    }
+    tracing::error!(
+        plugin = %plugin,
+        exit_status = exit_status.map(tracing::field::display),
+        error = %err,
+        stderr_tail = stderr_tail.as_deref(),
+        "plugin failed to initialize"
+    );
 }
 
 fn log_unexpected_plugin_exit(
@@ -1132,25 +1116,12 @@ fn log_unexpected_plugin_exit(
     if stderr_tail.is_none() && exit_status.is_none_or(|status| status.success()) {
         return;
     }
-    match (exit_status, stderr_tail.as_deref()) {
-        (Some(status), Some(tail)) => tracing::warn!(
-            plugin = %plugin,
-            exit_status = %status,
-            stderr_tail = %tail,
-            "plugin process exited unexpectedly"
-        ),
-        (Some(status), None) => tracing::warn!(
-            plugin = %plugin,
-            exit_status = %status,
-            "plugin process exited unexpectedly"
-        ),
-        (None, Some(tail)) => tracing::warn!(
-            plugin = %plugin,
-            stderr_tail = %tail,
-            "plugin process exited unexpectedly"
-        ),
-        (None, None) => {}
-    }
+    tracing::warn!(
+        plugin = %plugin,
+        exit_status = exit_status.map(tracing::field::display),
+        stderr_tail = stderr_tail.as_deref(),
+        "plugin process exited unexpectedly"
+    );
 }
 
 fn log_nonzero_shutdown_exit(
@@ -1164,20 +1135,13 @@ fn log_nonzero_shutdown_exit(
     if status.success() {
         return;
     }
-    if let Some(tail) = transport.stderr_tail() {
-        tracing::warn!(
-            plugin = %plugin,
-            exit_status = %status,
-            stderr_tail = %tail,
-            "plugin exited with non-zero status during shutdown"
-        );
-    } else {
-        tracing::warn!(
-            plugin = %plugin,
-            exit_status = %status,
-            "plugin exited with non-zero status during shutdown"
-        );
-    }
+    let stderr_tail = transport.stderr_tail();
+    tracing::warn!(
+        plugin = %plugin,
+        exit_status = %status,
+        stderr_tail = stderr_tail.as_deref(),
+        "plugin exited with non-zero status during shutdown"
+    );
 }
 
 const fn is_restartable_transport_error(err: &PluginError) -> bool {
