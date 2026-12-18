@@ -13,10 +13,14 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
+use tokio::time::Instant;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 use crate::common::{build_sibling_plugin, isolated_ox_cmd, ox_bin};
+
+const SOCKET_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 struct MockMcpResponder;
 
@@ -121,21 +125,7 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
         .spawn()
         .expect("spawn ox-plugin-mcp");
 
-    // Wait for the Unix socket file to be created.
-    for _ in 0..40 {
-        if sock.exists() {
-            break;
-        }
-        if let Some(status) = plugin.try_wait().expect("poll ox-plugin-mcp") {
-            let mut stderr = String::new();
-            if let Some(mut pipe) = plugin.stderr.take() {
-                _ = pipe.read_to_string(&mut stderr).await;
-            }
-            panic!("ox-plugin-mcp exited before creating socket ({status}): {stderr}");
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert!(sock.exists(), "ox-plugin-mcp did not create socket file");
+    wait_for_socket(&mut plugin, &sock).await;
 
     // `ox mcp list --socket <sock>`
     let list_out = isolated_ox_cmd(sandbox.path())
@@ -200,4 +190,35 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     let plugin_status = plugin.wait().await.expect("wait plugin");
     assert!(plugin_status.success());
     assert!(!sock.exists(), "socket file should be removed on shutdown");
+}
+
+async fn wait_for_socket(plugin: &mut tokio::process::Child, sock: &Path) {
+    let start = Instant::now();
+    let deadline = start + SOCKET_WAIT_TIMEOUT;
+    loop {
+        if sock.exists() {
+            return;
+        }
+        if let Some(status) = plugin.try_wait().expect("poll ox-plugin-mcp") {
+            let stderr = drain_stderr(plugin).await;
+            panic!("ox-plugin-mcp exited before creating socket ({status}): {stderr}");
+        }
+        if Instant::now() >= deadline {
+            _ = plugin.start_kill();
+            _ = plugin.wait().await;
+            let stderr = drain_stderr(plugin).await;
+            let elapsed = start.elapsed();
+            let sock_path = sock.display();
+            panic!("ox-plugin-mcp did not create socket {sock_path} within {elapsed:?}: {stderr}");
+        }
+        tokio::time::sleep(SOCKET_POLL_INTERVAL).await;
+    }
+}
+
+async fn drain_stderr(child: &mut tokio::process::Child) -> String {
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        _ = pipe.read_to_string(&mut stderr).await;
+    }
+    stderr
 }
