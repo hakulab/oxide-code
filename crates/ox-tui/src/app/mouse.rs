@@ -619,6 +619,9 @@ impl App {
         self.hit_map()
             .borrow()
             .code_block(idx)
-            .map(|code| AppAction::CopyToClipboard(code.to_owned()))
+            .map(|hit| AppAction::CopyCodeBlock {
+                block: hit.id,
+                text: hit.code.clone(),
+            })
     }
 }

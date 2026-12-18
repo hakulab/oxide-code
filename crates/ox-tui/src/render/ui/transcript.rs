@@ -12,10 +12,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
-use crate::app::{App, RewindState, ScrollState, TranscriptEntry};
+use crate::app::{App, CodeBlockId, CodeBlockSurface, RewindState, ScrollState, TranscriptEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{
-    CodeBlockCopyAnchor, MarkdownCache, MarkdownOptions, RenderedMarkdown,
+    CodeBlockCopyAnchor, MarkdownCache, MarkdownOptions, RenderedMarkdown, apply_copied_feedback,
     render_markdown_incremental_with_anchors,
 };
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_owned_line};
@@ -33,6 +33,9 @@ struct TranscriptCtx<'a> {
     inner_width: u16,
     ascii: bool,
     copy_label: Option<&'a str>,
+    copied_label: Option<&'a str>,
+    surface: CodeBlockSurface,
+    copied_block: Option<CodeBlockId>,
 }
 
 struct RawEntrySpan {
@@ -44,6 +47,7 @@ struct RawCodeBlockHit {
     raw_line: usize,
     col_offset: usize,
     width: usize,
+    id: CodeBlockId,
     code: String,
 }
 
@@ -70,10 +74,13 @@ struct PreparedTranscript<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct EntriesView<'a> {
     pub(super) entries: &'a [TranscriptEntry],
+    pub(super) entry_offset: usize,
     pub(super) hidden_turns: usize,
     pub(super) scroll: &'a ScrollState,
     pub(super) markdown_caches: &'a RefCell<Vec<MarkdownCache>>,
     pub(super) spinner_tick: usize,
+    pub(super) surface: CodeBlockSurface,
+    pub(super) copied_block: Option<CodeBlockId>,
     pub(super) pane_target: Option<HitTarget>,
 }
 
@@ -90,6 +97,7 @@ pub(super) fn render_entries(
     }
     view.scroll.set_viewport_height(area.height);
     let copy_label = config.glyphs.code_copy_label();
+    let copied_label = config.glyphs.code_copied_label();
     let prepared = PreparedTranscript {
         area,
         inner_height: usize::from(area.height),
@@ -103,11 +111,15 @@ pub(super) fn render_entries(
             inner_width: area.width,
             ascii: config.glyphs.is_ascii(),
             copy_label: Some(copy_label.as_ref()),
+            copied_label: Some(copied_label.as_ref()),
+            surface: view.surface,
+            copied_block: view.copied_block,
         },
     };
     let mut caches = view.markdown_caches.borrow_mut();
     let built = build_transcript_lines(
         view.entries,
+        view.entry_offset,
         view.hidden_turns,
         None,
         prepared.ctx,
@@ -143,13 +155,18 @@ pub(super) fn render_transcript(
     area: Rect,
     hits: &mut HitMap,
 ) {
+    let entries = app.visible_entries();
+    let entry_offset = app.entries().len().saturating_sub(entries.len());
     render_entries(
         EntriesView {
-            entries: app.visible_entries(),
+            entries,
+            entry_offset,
             hidden_turns: app.hidden_turns(),
             scroll: app.scroll_state(),
             markdown_caches: app.markdown_caches(),
             spinner_tick: app.spinner_tick(),
+            surface: CodeBlockSurface::Transcript,
+            copied_block: app.copied_code_block(),
             pane_target: Some(HitTarget::TranscriptPane),
         },
         ctx,
@@ -173,6 +190,7 @@ pub(super) fn render_rewind_transcript(
     let mut caches = app.markdown_caches().borrow_mut();
     let built = build_transcript_lines(
         app.entries(),
+        0,
         0,
         Some(state.selected_turn),
         prepared.ctx,
@@ -236,9 +254,12 @@ pub(super) fn render_preview_entries(
         inner_width,
         ascii: config.glyphs.is_ascii(),
         copy_label: None,
+        copied_label: None,
+        surface: CodeBlockSurface::Transcript,
+        copied_block: None,
     };
     let mut caches = Vec::new();
-    build_transcript_lines(entries, 0, None, ctx, &mut caches).lines
+    build_transcript_lines(entries, 0, 0, None, ctx, &mut caches).lines
 }
 
 fn prepare_transcript_frame<'a>(
@@ -262,6 +283,9 @@ fn prepare_transcript_frame<'a>(
             inner_width,
             ascii,
             copy_label: None,
+            copied_label: None,
+            surface: CodeBlockSurface::Transcript,
+            copied_block: None,
         },
     }
 }
@@ -334,6 +358,7 @@ fn record_visible_entry_hits(
                 wrapped_row - visible_start,
                 hit.col_offset,
                 hit.width,
+                hit.id,
                 hit.code.clone(),
             );
         }
@@ -342,6 +367,7 @@ fn record_visible_entry_hits(
 
 fn build_transcript_lines(
     entries: &[TranscriptEntry],
+    entry_offset: usize,
     hidden_turns: usize,
     highlight_user_turn: Option<usize>,
     ctx: TranscriptCtx<'_>,
@@ -382,6 +408,7 @@ fn build_transcript_lines(
             &mut lines,
             &mut code_hits,
             entry,
+            entry_offset + idx,
             is_selected,
             &mut markdown_caches[idx],
             ctx,
@@ -419,6 +446,7 @@ fn render_transcript_entry(
     lines: &mut Vec<Line<'static>>,
     code_hits: &mut Vec<RawCodeBlockHit>,
     entry: &TranscriptEntry,
+    entry_idx: usize,
     is_selected: bool,
     cache: &mut MarkdownCache,
     ctx: TranscriptCtx<'_>,
@@ -433,7 +461,7 @@ fn render_transcript_entry(
             text.trim_end().contains('\n')
         }
         TranscriptEntry::Assistant(text) => {
-            render_assistant_entry(lines, code_hits, text, cache, ctx);
+            render_assistant_entry(lines, code_hits, text, entry_idx, cache, ctx);
             false
         }
         TranscriptEntry::ToolCall {
@@ -463,7 +491,7 @@ fn render_transcript_entry(
             false
         }
         TranscriptEntry::Markdown(text) => {
-            render_markdown_entry(lines, code_hits, text, cache, ctx);
+            render_markdown_entry(lines, code_hits, text, entry_idx, cache, ctx);
             false
         }
         TranscriptEntry::Shell {
@@ -491,16 +519,19 @@ fn render_transcript_entry(
             render_compaction_summary_entry(
                 lines,
                 code_hits,
-                summary,
-                archived_session_id.as_deref(),
-                *archived_seq_range,
+                CompactionSummaryView {
+                    summary,
+                    archived_session_id: archived_session_id.as_deref(),
+                    archived_seq_range: *archived_seq_range,
+                },
+                entry_idx,
                 cache,
                 ctx,
             );
             true
         }
         TranscriptEntry::Recap { content } => {
-            render_recap_card_entry(lines, code_hits, content, cache, ctx);
+            render_recap_card_entry(lines, code_hits, content, entry_idx, cache, ctx);
             false
         }
     }
@@ -611,27 +642,51 @@ fn collapsed_thinking_preview(
     ))
 }
 
+fn render_entry_markdown(
+    text: &str,
+    width: Option<u16>,
+    entry_idx: usize,
+    cache: &mut MarkdownCache,
+    ctx: TranscriptCtx<'_>,
+) -> RenderedMarkdown {
+    let md_opts = MarkdownOptions::new(ctx.render.theme)
+        .width(width)
+        .ascii(ctx.ascii)
+        .copy_label(ctx.copy_label);
+    let mut rendered = render_markdown_incremental_with_anchors(cache, text, &md_opts);
+    if let Some(copied) = ctx.copied_block
+        && copied.surface == ctx.surface
+        && copied.entry_idx == entry_idx
+        && let Some(label) = ctx.copied_label
+    {
+        apply_copied_feedback(
+            &mut rendered,
+            copied.block_idx,
+            label,
+            ctx.render.theme.tool.ok,
+        );
+    }
+    rendered
+}
+
 fn render_assistant_entry(
     out: &mut Vec<Line<'static>>,
     code_hits: &mut Vec<RawCodeBlockHit>,
     text: &str,
+    entry_idx: usize,
     cache: &mut MarkdownCache,
     ctx: TranscriptCtx<'_>,
 ) {
     let prefix = &ctx.config.chrome.prefixes.assistant;
     let content_width = prefix.content_width(ctx.inner_width);
-    let md_opts = MarkdownOptions::new(ctx.render.theme)
-        .width(Some(content_width))
-        .ascii(ctx.ascii)
-        .copy_label(ctx.copy_label);
-    let rendered = render_markdown_incremental_with_anchors(cache, text, &md_opts);
+    let rendered = render_entry_markdown(text, Some(content_width), entry_idx, cache, ctx);
     push_prefixed_wrapped_lines(
         out,
         rendered.lines,
         prefix,
         ctx.render.theme.message.assistant_prefix,
         ctx.inner_width,
-        Some((&rendered.copy_anchors, code_hits)),
+        Some((&rendered.copy_anchors, ctx.surface, entry_idx, code_hits)),
     );
 }
 
@@ -669,21 +724,23 @@ fn render_markdown_entry(
     out: &mut Vec<Line<'static>>,
     code_hits: &mut Vec<RawCodeBlockHit>,
     text: &str,
+    entry_idx: usize,
     cache: &mut MarkdownCache,
     ctx: TranscriptCtx<'_>,
 ) {
-    let md_opts = MarkdownOptions::new(ctx.render.theme)
-        .width(Some(ctx.inner_width))
-        .ascii(ctx.ascii)
-        .copy_label(ctx.copy_label);
     let base_line = out.len();
-    let rendered = render_markdown_incremental_with_anchors(cache, text, &md_opts);
+    let rendered = render_entry_markdown(text, Some(ctx.inner_width), entry_idx, cache, ctx);
     out.extend(rendered.lines);
     for anchor in rendered.copy_anchors {
         code_hits.push(RawCodeBlockHit {
             raw_line: base_line + anchor.line_idx,
             col_offset: anchor.col_offset,
             width: anchor.width,
+            id: CodeBlockId {
+                surface: ctx.surface,
+                entry_idx,
+                block_idx: anchor.block_idx,
+            },
             code: anchor.code,
         });
     }
@@ -799,15 +856,26 @@ fn render_shell_entry(
     }
 }
 
+#[derive(Clone, Copy)]
+struct CompactionSummaryView<'a> {
+    summary: &'a str,
+    archived_session_id: Option<&'a str>,
+    archived_seq_range: Option<(i64, i64)>,
+}
+
 fn render_compaction_summary_entry(
     out: &mut Vec<Line<'static>>,
     code_hits: &mut Vec<RawCodeBlockHit>,
-    summary: &str,
-    archived_session_id: Option<&str>,
-    archived_seq_range: Option<(i64, i64)>,
+    view: CompactionSummaryView<'_>,
+    entry_idx: usize,
     cache: &mut MarkdownCache,
     ctx: TranscriptCtx<'_>,
 ) {
+    let CompactionSummaryView {
+        summary,
+        archived_session_id,
+        archived_seq_range,
+    } = view;
     let glyphs = &ctx.config.glyphs;
     let theme = ctx.render.theme;
     let marker = if ctx.render.expanded {
@@ -852,12 +920,21 @@ fn render_compaction_summary_entry(
         let trimmed = summary.trim();
         if !trimmed.is_empty() {
             let body_width = u16::try_from(gutter_ctx.body_width).unwrap_or(u16::MAX);
-            let md_opts = MarkdownOptions::new(theme)
-                .width((body_width > 0).then_some(body_width))
-                .ascii(ctx.ascii)
-                .copy_label(ctx.copy_label);
-            let rendered = render_markdown_incremental_with_anchors(cache, trimmed, &md_opts);
-            push_gutter_markdown_lines(out, rendered, &gutter_ctx, code_hits);
+            let rendered = render_entry_markdown(
+                trimmed,
+                (body_width > 0).then_some(body_width),
+                entry_idx,
+                cache,
+                ctx,
+            );
+            push_gutter_markdown_lines(
+                out,
+                rendered,
+                &gutter_ctx,
+                ctx.surface,
+                entry_idx,
+                code_hits,
+            );
         }
         if let Some(session_id) = archived_session_id {
             let hint = format_archive_pointer_hint(session_id, archived_seq_range);
@@ -888,6 +965,7 @@ fn render_recap_card_entry(
     out: &mut Vec<Line<'static>>,
     code_hits: &mut Vec<RawCodeBlockHit>,
     content: &str,
+    entry_idx: usize,
     cache: &mut MarkdownCache,
     ctx: TranscriptCtx<'_>,
 ) {
@@ -920,12 +998,21 @@ fn render_recap_card_entry(
     let trimmed = content.trim();
     if !trimmed.is_empty() {
         let body_width = u16::try_from(gutter_ctx.body_width).unwrap_or(u16::MAX);
-        let md_opts = MarkdownOptions::new(theme)
-            .width((body_width > 0).then_some(body_width))
-            .ascii(ctx.ascii)
-            .copy_label(ctx.copy_label);
-        let rendered = render_markdown_incremental_with_anchors(cache, trimmed, &md_opts);
-        push_gutter_markdown_lines(out, rendered, &gutter_ctx, code_hits);
+        let rendered = render_entry_markdown(
+            trimmed,
+            (body_width > 0).then_some(body_width),
+            entry_idx,
+            cache,
+            ctx,
+        );
+        push_gutter_markdown_lines(
+            out,
+            rendered,
+            &gutter_ctx,
+            ctx.surface,
+            entry_idx,
+            code_hits,
+        );
     }
 }
 
@@ -933,6 +1020,8 @@ fn push_gutter_markdown_lines(
     out: &mut Vec<Line<'static>>,
     rendered: RenderedMarkdown,
     gutter_ctx: &super::tool_call::GutterCtx<'_>,
+    surface: CodeBlockSurface,
+    entry_idx: usize,
     code_hits: &mut Vec<RawCodeBlockHit>,
 ) {
     let gutter_w = gutter_ctx.gutter.content.width();
@@ -947,6 +1036,11 @@ fn push_gutter_markdown_lines(
                 raw_line,
                 col_offset: gutter_w + anchor.col_offset,
                 width: anchor.width,
+                id: CodeBlockId {
+                    surface,
+                    entry_idx,
+                    block_idx: anchor.block_idx,
+                },
                 code: anchor.code.clone(),
             });
             anchor_idx += 1;
@@ -984,13 +1078,20 @@ fn push_prefixed_text(
     );
 }
 
+type PrefixedAnchorSink<'a> = (
+    &'a [CodeBlockCopyAnchor],
+    CodeBlockSurface,
+    usize,
+    &'a mut Vec<RawCodeBlockHit>,
+);
+
 fn push_prefixed_wrapped_lines<'a>(
     out: &mut Vec<Line<'static>>,
     lines: impl IntoIterator<Item = Line<'a>>,
     prefix: &MessagePrefix,
     prefix_style: Style,
     width: u16,
-    mut anchors: Option<(&[CodeBlockCopyAnchor], &mut Vec<RawCodeBlockHit>)>,
+    mut anchors: Option<PrefixedAnchorSink<'_>>,
 ) {
     let first = prefix.first();
     let continuation = prefix.continuation();
@@ -1018,7 +1119,7 @@ fn push_prefixed_wrapped_lines<'a>(
     let mut anchor_idx = 0usize;
     for (idx, line) in lines.into_iter().enumerate() {
         let raw_line = out.len();
-        if let Some((copy_anchors, code_hits)) = anchors.as_mut() {
+        if let Some((copy_anchors, surface, entry_idx, code_hits)) = anchors.as_mut() {
             let indent_w = if idx == 0 { first_width } else { cont_width };
             while let Some(anchor) = copy_anchors.get(anchor_idx) {
                 if anchor.line_idx != idx {
@@ -1028,6 +1129,11 @@ fn push_prefixed_wrapped_lines<'a>(
                     raw_line,
                     col_offset: indent_w + anchor.col_offset,
                     width: anchor.width,
+                    id: CodeBlockId {
+                        surface: *surface,
+                        entry_idx: *entry_idx,
+                        block_idx: anchor.block_idx,
+                    },
                     code: anchor.code.clone(),
                 });
                 anchor_idx += 1;
@@ -1086,6 +1192,9 @@ mod tests {
                         inner_width: 40,
                         ascii: false,
                         copy_label: None,
+                        copied_label: None,
+                        surface: crate::app::CodeBlockSurface::Transcript,
+                        copied_block: None,
                     },
                 };
                 finish_transcript_render(

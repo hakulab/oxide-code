@@ -171,6 +171,7 @@ impl App {
             messages,
             forked_prefix_len,
         ));
+        self.clear_copied_code_block_for(super::CodeBlockSurface::SideChat);
         self.normal_focus = NormalFocus::SideChat;
     }
 
@@ -194,6 +195,7 @@ impl App {
     /// Clears the in-memory pane while keeping persisted SQLite history intact.
     pub fn close_side_chat(&mut self) {
         self.side_chat = None;
+        self.clear_copied_code_block_for(super::CodeBlockSurface::SideChat);
         self.unfocus_side_chat();
     }
 

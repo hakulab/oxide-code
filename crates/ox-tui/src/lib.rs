@@ -16,11 +16,12 @@ pub(crate) mod test_support;
 pub mod transcript;
 
 pub use app::{
-    App, AppAction, AppStatus, BackgroundTaskRecord, DEFAULT_CLEAR_KEEP_TURNS, DiffPaneState,
-    FocusTarget, MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES,
-    ModePolicySummary, NormalFocus, PendingAttachment, PendingSubmit, PluginRestartStatus,
-    QUIT_CONFIRM_WINDOW, ScrollState, SideChatState, SidePane, TaskId, TaskKind, TaskPreviewState,
-    TaskState, ToolCallStatus, TopScrollState, TranscriptEntry, format_elapsed_compact,
+    App, AppAction, AppStatus, BackgroundTaskRecord, CODE_BLOCK_COPIED_TTL, CodeBlockId,
+    CodeBlockSurface, DEFAULT_CLEAR_KEEP_TURNS, DiffPaneState, FocusTarget, MAX_FINISHED_TASKS,
+    MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES, ModePolicySummary, NormalFocus,
+    PendingAttachment, PendingSubmit, PluginRestartStatus, QUIT_CONFIRM_WINDOW, ScrollState,
+    SideChatState, SidePane, TaskId, TaskKind, TaskPreviewState, TaskState, ToolCallStatus,
+    TopScrollState, TranscriptEntry, format_elapsed_compact,
 };
 pub use clipboard::{
     ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,

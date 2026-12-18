@@ -11,9 +11,11 @@ pub struct MarkdownCache {
     cached_prefix: String,
     cached_lines: Vec<Line<'static>>,
     cached_anchors: Vec<CodeBlockCopyAnchor>,
+    cached_code_blocks: usize,
     cached_tail: String,
     cached_tail_lines: Vec<Line<'static>>,
     cached_tail_anchors: Vec<CodeBlockCopyAnchor>,
+    cached_tail_code_blocks: usize,
     theme: Option<Theme>,
     base_style: Style,
     first_prefix: Option<(String, Style)>,
@@ -28,9 +30,11 @@ impl MarkdownCache {
             cached_prefix: String::new(),
             cached_lines: Vec::new(),
             cached_anchors: Vec::new(),
+            cached_code_blocks: 0,
             cached_tail: String::new(),
             cached_tail_lines: Vec::new(),
             cached_tail_anchors: Vec::new(),
+            cached_tail_code_blocks: 0,
             theme: None,
             base_style: Style::new(),
             first_prefix: None,
@@ -44,9 +48,11 @@ impl MarkdownCache {
         self.cached_prefix.clear();
         self.cached_lines.clear();
         self.cached_anchors.clear();
+        self.cached_code_blocks = 0;
         self.cached_tail.clear();
         self.cached_tail_lines.clear();
         self.cached_tail_anchors.clear();
+        self.cached_tail_code_blocks = 0;
         self.theme = None;
         self.base_style = Style::new();
         self.first_prefix = None;
@@ -111,12 +117,7 @@ pub(crate) fn render_markdown_incremental_with_anchors(
 
     let remaining = &text[cache.cached_prefix.len()..];
     if !cache_reset && remaining == cache.cached_tail {
-        return assemble_rendered(
-            &cache.cached_lines,
-            &cache.cached_anchors,
-            &cache.cached_tail_lines,
-            &cache.cached_tail_anchors,
-        );
+        return assemble_rendered(cache);
     }
 
     let newly_closed = complete_blocks_len(remaining);
@@ -130,14 +131,17 @@ pub(crate) fn render_markdown_incremental_with_anchors(
             ..*opts
         };
         let base_line = cache.cached_lines.len();
+        let base_block = cache.cached_code_blocks;
         let closed = render_markdown_with_anchors(&remaining[..newly_closed], &block_opts);
         cache.cached_lines.extend(closed.lines);
         cache
             .cached_anchors
             .extend(closed.copy_anchors.into_iter().map(|mut anchor| {
                 anchor.line_idx += base_line;
+                anchor.block_idx += base_block;
                 anchor
             }));
+        cache.cached_code_blocks += closed.fenced_code_blocks;
         cache.cached_prefix.push_str(&remaining[..newly_closed]);
     }
 
@@ -155,36 +159,31 @@ pub(crate) fn render_markdown_incremental_with_anchors(
     cache.cached_tail.push_str(tail);
     cache.cached_tail_lines = tail_rendered.lines;
     cache.cached_tail_anchors = tail_rendered.copy_anchors;
+    cache.cached_tail_code_blocks = tail_rendered.fenced_code_blocks;
 
-    assemble_rendered(
-        &cache.cached_lines,
-        &cache.cached_anchors,
-        &cache.cached_tail_lines,
-        &cache.cached_tail_anchors,
-    )
+    assemble_rendered(cache)
 }
 
-fn assemble_rendered(
-    cached_lines: &[Line<'static>],
-    cached_anchors: &[CodeBlockCopyAnchor],
-    tail_lines: &[Line<'static>],
-    tail_anchors: &[CodeBlockCopyAnchor],
-) -> RenderedMarkdown {
-    let mut lines = Vec::with_capacity(cached_lines.len() + tail_lines.len());
-    lines.extend(cached_lines.iter().cloned());
-    lines.extend(tail_lines.iter().cloned());
+fn assemble_rendered(cache: &MarkdownCache) -> RenderedMarkdown {
+    let mut lines = Vec::with_capacity(cache.cached_lines.len() + cache.cached_tail_lines.len());
+    lines.extend(cache.cached_lines.iter().cloned());
+    lines.extend(cache.cached_tail_lines.iter().cloned());
 
-    let tail_base = cached_lines.len();
-    let mut copy_anchors = Vec::with_capacity(cached_anchors.len() + tail_anchors.len());
-    copy_anchors.extend(cached_anchors.iter().cloned());
-    copy_anchors.extend(tail_anchors.iter().cloned().map(|mut anchor| {
-        anchor.line_idx += tail_base;
+    let tail_base_line = cache.cached_lines.len();
+    let tail_base_block = cache.cached_code_blocks;
+    let mut copy_anchors =
+        Vec::with_capacity(cache.cached_anchors.len() + cache.cached_tail_anchors.len());
+    copy_anchors.extend(cache.cached_anchors.iter().cloned());
+    copy_anchors.extend(cache.cached_tail_anchors.iter().cloned().map(|mut anchor| {
+        anchor.line_idx += tail_base_line;
+        anchor.block_idx += tail_base_block;
         anchor
     }));
 
     RenderedMarkdown {
         lines,
         copy_anchors,
+        fenced_code_blocks: cache.cached_code_blocks + cache.cached_tail_code_blocks,
     }
 }
 

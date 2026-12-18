@@ -66,13 +66,15 @@ pub use self::tasks::{
 };
 use self::theme_picker::TuiOverrideLayers;
 use self::types::{
-    ActiveOverlay, LastClick, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey, ThemeRestore,
+    ActiveOverlay, CopiedCodeBlock, LastClick, OverlayKind, PendingChord, PendingQuit,
+    QuitConfirmKey, ThemeRestore,
 };
 pub use self::types::{
-    AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FocusTarget, FullscreenMode, FullscreenNotice,
-    ModePolicySummary, NormalFocus, PendingAttachment, PendingSubmit, PluginRestartStatus,
-    PluginViewState, QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState, RewindState, SidePane,
-    TaskId, TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
+    AppAction, AppStatus, CODE_BLOCK_COPIED_TTL, CodeBlockId, CodeBlockSurface,
+    DEFAULT_CLEAR_KEEP_TURNS, FocusTarget, FullscreenMode, FullscreenNotice, ModePolicySummary,
+    NormalFocus, PendingAttachment, PendingSubmit, PluginRestartStatus, PluginViewState,
+    QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState, RewindState, SidePane, TaskId,
+    TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
 };
 pub(crate) use self::types::{PendingCompact, PluginLoadKind};
 use crate::doctor::DoctorRunner;
@@ -168,6 +170,7 @@ pub struct App {
     overlay: Option<ActiveOverlay>,
     fullscreen: Option<FullscreenMode>,
     fullscreen_notice: Option<FullscreenNotice>,
+    copied_code_block: Option<CopiedCodeBlock>,
     side_chat: Option<SideChatState>,
     diff_pane: DiffPaneState,
     normal_focus: NormalFocus,
@@ -232,6 +235,7 @@ impl App {
             overlay: None,
             fullscreen: None,
             fullscreen_notice: None,
+            copied_code_block: None,
             side_chat: None,
             diff_pane: DiffPaneState::default(),
             normal_focus: NormalFocus::Composer,
@@ -1685,6 +1689,46 @@ impl App {
 
     pub fn clear_fullscreen_notice(&mut self) {
         self.fullscreen_notice = None;
+    }
+
+    pub fn mark_code_block_copied(&mut self, block: CodeBlockId) {
+        self.mark_code_block_copied_at(block, Instant::now());
+    }
+
+    pub fn mark_code_block_copied_at(&mut self, block: CodeBlockId, now: Instant) {
+        self.copied_code_block = Some(CopiedCodeBlock {
+            block,
+            expires_at: now + CODE_BLOCK_COPIED_TTL,
+        });
+    }
+
+    #[must_use]
+    pub fn copied_code_block(&self) -> Option<CodeBlockId> {
+        self.copied_code_block.map(|state| state.block)
+    }
+
+    #[must_use]
+    pub fn copied_code_block_expiry(&self) -> Option<Instant> {
+        self.copied_code_block.map(|state| state.expires_at)
+    }
+
+    pub fn expire_copied_code_block(&mut self, now: Instant) -> bool {
+        let expired = self
+            .copied_code_block
+            .is_some_and(|state| now >= state.expires_at);
+        if expired {
+            self.copied_code_block = None;
+        }
+        expired
+    }
+
+    pub(super) fn clear_copied_code_block_for(&mut self, surface: CodeBlockSurface) {
+        if self
+            .copied_code_block
+            .is_some_and(|state| state.block.surface == surface)
+        {
+            self.copied_code_block = None;
+        }
     }
 
     pub(super) fn set_fullscreen(&mut self, mode: FullscreenMode) {

@@ -867,6 +867,7 @@ fn render_markdown_code_block_copy_affordance_aligns_and_omits_when_narrow() {
     assert_eq!(
         wide.copy_anchors,
         vec![CodeBlockCopyAnchor {
+            block_idx: 0,
             line_idx: 0,
             col_offset: 18,
             width: 6,
@@ -889,6 +890,7 @@ fn render_markdown_code_block_copy_affordance_aligns_and_omits_when_narrow() {
     assert_eq!(
         ascii.copy_anchors,
         vec![CodeBlockCopyAnchor {
+            block_idx: 0,
             line_idx: 0,
             col_offset: 12,
             width: 4,
@@ -973,6 +975,41 @@ fn render_markdown_incremental_copy_anchors_stream_and_invalidate_on_label_chang
         relabeled,
         render_markdown_with_anchors(full, &opts_alt_label)
     );
+}
+
+#[test]
+fn apply_copied_feedback_falls_back_to_short_label_or_preserves_original_on_tight_widths() {
+    let theme = Theme::default();
+    let rust_md = indoc! {"
+        ```rust
+        fn main() {}
+        ```
+    "};
+
+    // Width 15: "╭─ rust" (7) + 2 + "⧉ copy" (6) = 15. "✓ copied" (8) needs 16, so falls back to "copied" (6).
+    let mut mid = render_markdown_with_anchors(
+        rust_md,
+        &MarkdownOptions::new(&theme)
+            .width(Some(15))
+            .copy_label(Some("⧉ copy")),
+    );
+    super::apply_copied_feedback(&mut mid, 0, "✓ copied", theme.tool.ok);
+    assert_eq!(line_text(&mid.lines[0]), "╭─ rust  copied");
+    assert_eq!(mid.copy_anchors[0].col_offset, 9);
+    assert_eq!(mid.copy_anchors[0].width, 6);
+
+    // Width 13 ASCII: "+- rust" (7) + 2 + "copy" (4) = 13. Neither "+ copied" (8) nor "copied" (6) fits with a gap.
+    let mut tight = render_markdown_with_anchors(
+        rust_md,
+        &MarkdownOptions::new(&theme)
+            .width(Some(13))
+            .ascii(true)
+            .copy_label(Some("copy")),
+    );
+    super::apply_copied_feedback(&mut tight, 0, "+ copied", theme.tool.ok);
+    assert_eq!(line_text(&tight.lines[0]), "+- rust  copy");
+    assert_eq!(tight.copy_anchors[0].col_offset, 9);
+    assert_eq!(tight.copy_anchors[0].width, 4);
 }
 
 fn rendered_text(lines: &[Line<'_>]) -> String {

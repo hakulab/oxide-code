@@ -212,6 +212,7 @@ impl App {
     /// rendering a leading `<compaction-summary>` message as a collapsible summary card.
     pub fn replace_transcript_from_messages(&mut self, messages: Vec<Message>) {
         self.transcript.replace_transcript_from_messages(messages);
+        self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
     }
 
     pub fn push_system_message(&mut self, msg: impl Into<String>) {
@@ -242,6 +243,7 @@ impl App {
     /// found.
     pub fn apply_rewind(&mut self, turn_index: usize, prefill: bool) -> Option<String> {
         let prompt = self.transcript.rewind_before_turn(turn_index)?;
+        self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
         if prefill {
             self.set_input(prompt.clone());
         }

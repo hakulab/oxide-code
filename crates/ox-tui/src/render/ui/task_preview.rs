@@ -215,10 +215,13 @@ fn render_body(
     render_entries(
         EntriesView {
             entries: &record.entries,
+            entry_offset: 0,
             hidden_turns: 0,
             scroll: &view.state.scroll,
             markdown_caches: view.app.task_preview_markdown_caches(),
             spinner_tick: view.app.spinner_tick(),
+            surface: crate::app::CodeBlockSurface::TaskPreview,
+            copied_block: view.app.copied_code_block(),
             pane_target: None,
         },
         RenderCtx {

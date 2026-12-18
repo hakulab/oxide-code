@@ -1416,6 +1416,7 @@ impl App {
         }
         self.clear_pending_compact();
         self.transcript.clear();
+        self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
         self.usage.reset_context();
     }
 
