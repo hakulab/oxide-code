@@ -599,29 +599,6 @@ impl GuardConfig {
         Ok(merged)
     }
 
-    /// Loads and layers one or more TOML guard config files onto the built-in `default.toml`
-    /// base.
-    ///
-    /// - Layer 0: built-in `default.toml` ([`Self::builtin_default`]).
-    /// - Layer 1 (first file): global baseline where explicit `allow_paths`, `ask_paths`, and
-    ///   `deny_paths` replace Layer 0 defaults and `*_append` extends them.
-    /// - Layer 2+ (subsequent files): project overlays that are non-weakening on `enabled`,
-    ///   `session_modes`, `ask_paths`, `deny_paths`, and an enabled `[auto_classifier]`.
-    pub fn from_files<P: AsRef<Path>>(paths: &[P]) -> Result<Self> {
-        let mut merged = Self::builtin_default();
-        let Some((first, rest)) = paths.split_first() else {
-            return Ok(merged);
-        };
-        let global = Self::from_file(first.as_ref())?;
-        merged.merge_override(global);
-        for path in rest {
-            let overlay = Self::from_file(path.as_ref())?;
-            merged.merge_overlay(overlay);
-        }
-        merged.validate()?;
-        Ok(merged)
-    }
-
     /// Layers a global (Layer 1) override onto this built-in (Layer 0) base configuration.
     pub fn merge_override(&mut self, overlay: Self) {
         self.rules.extend(overlay.rules);
@@ -828,6 +805,8 @@ impl GuardConfig {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use indoc::indoc;
     use ox_protocol::plugin::{HookErrorPolicy, HookEvent, ReasoningEffort, SessionMode};
 
@@ -1309,7 +1288,7 @@ mod tests {
         );
         assert_eq!(fe.effective_deny_paths(), Vec::<String>::new());
 
-        let empty_files = GuardConfig::from_files::<&str>(&[]).expect("empty paths");
+        let empty_files = GuardConfig::from_override_files::<&str>(&[]).expect("empty paths");
         assert_eq!(empty_files, base);
         assert_eq!(empty_files.subscriptions(), Vec::new());
     }
@@ -1415,7 +1394,7 @@ mod tests {
         )
         .expect("write global config");
 
-        let global_only = GuardConfig::from_files(&[&global_path]).expect("load global");
+        let global_only = GuardConfig::from_override_files(&[&global_path]).expect("load global");
         let global_fe = global_only.file_edits.as_ref().expect("file_edits present");
         assert_eq!(
             global_fe.effective_ask_paths(),
@@ -1445,8 +1424,7 @@ mod tests {
         )
         .expect("write project config");
 
-        let layered =
-            GuardConfig::from_files(&[&global_path, &project_path]).expect("layer configs");
+        let layered = load_layered(&global_path, &project_path);
         let fe = layered.file_edits.as_ref().expect("file_edits present");
         assert!(
             fe.is_enabled(),
@@ -1481,7 +1459,8 @@ mod tests {
             "},
         )
         .expect("write empty ask config");
-        let empty_ask = GuardConfig::from_files(&[&empty_ask_path]).expect("load empty ask");
+        let empty_ask =
+            GuardConfig::from_override_files(&[&empty_ask_path]).expect("load empty ask");
         assert_eq!(
             empty_ask
                 .file_edits
@@ -1546,8 +1525,7 @@ mod tests {
         )
         .expect("write project config");
 
-        let layered =
-            GuardConfig::from_files(&[&global_path, &project_path]).expect("layer configs");
+        let layered = load_layered(&global_path, &project_path);
         let fe = layered.file_edits.as_ref().expect("file_edits present");
         assert!(
             fe.is_enabled(),
@@ -1694,8 +1672,7 @@ mod tests {
             ("disable overlay", &disable_overlay_path),
             ("weaken overlay", &weaken_overlay_path),
         ] {
-            let layered =
-                GuardConfig::from_files(&[&global_path, overlay_path]).expect("layer configs");
+            let layered = load_layered(&global_path, overlay_path);
             let compiled = layered.compile().expect("compile layered config");
 
             assert!(
@@ -1742,8 +1719,7 @@ mod tests {
             ("global unset", &unset_global_path),
             ("global disabled", &disabled_global_path),
         ] {
-            let layered =
-                GuardConfig::from_files(&[global_path, &project_path]).expect("layer configs");
+            let layered = load_layered(global_path, &project_path);
             let compiled = layered.compile().expect("compile layered config");
 
             assert!(
@@ -1755,5 +1731,14 @@ mod tests {
             assert_eq!(rule.on_error, GuardErrorPolicy::Ask, "{label}");
             assert_eq!(rule.prompt, "Project classifier prompt.", "{label}");
         }
+    }
+
+    fn load_layered(global_path: &Path, overlay_path: &Path) -> GuardConfig {
+        let mut config =
+            GuardConfig::from_override_files(&[global_path]).expect("load global config");
+        let overlay = GuardConfig::from_file(overlay_path).expect("load project overlay");
+        config.merge_overlay(overlay);
+        config.validate().expect("validate layered config");
+        config
     }
 }
