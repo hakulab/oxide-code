@@ -328,6 +328,11 @@ where
                 }
             };
 
+        if let Err(err) = validate_cwd_param(parsed.cwd.as_deref()) {
+            _ = self.writer.send_error(id, err).await?;
+            return Ok(());
+        }
+
         let session_id = generate_session_id();
         let (permission_handler, permission_rx) = permission_channel();
         let req = AcpSessionRequest {
@@ -342,7 +347,7 @@ where
                     .writer
                     .send_error(
                         id,
-                        RpcError::internal_error(format!("failed to create agent: {err}")),
+                        RpcError::internal_error(format!("failed to create agent: {err:#}")),
                     )
                     .await?;
                 return Ok(());
@@ -523,6 +528,11 @@ where
             return Ok(());
         };
 
+        if let Err(err) = validate_cwd_param(parsed.cwd.as_deref()) {
+            _ = self.writer.send_error(id, err).await?;
+            return Ok(());
+        }
+
         if let Err(err) = ensure_persisted_session_exists(&store, &parsed.session_id) {
             _ = self.writer.send_error(id, err).await?;
             return Ok(());
@@ -558,7 +568,7 @@ where
                     .writer
                     .send_error(
                         id,
-                        RpcError::internal_error(format!("failed to create agent: {err}")),
+                        RpcError::internal_error(format!("failed to create agent: {err:#}")),
                     )
                     .await?;
                 return Ok(());
@@ -630,6 +640,11 @@ where
             return Ok(());
         };
 
+        if let Err(err) = validate_cwd_param(parsed.cwd.as_deref()) {
+            _ = self.writer.send_error(id, err).await?;
+            return Ok(());
+        }
+
         let (forked, messages) = match fork_persisted_session(&store, &parsed.session_id) {
             Ok(loaded) => loaded,
             Err(err) => {
@@ -663,7 +678,7 @@ where
                     .writer
                     .send_error(
                         id,
-                        RpcError::internal_error(format!("failed to create agent: {err}")),
+                        RpcError::internal_error(format!("failed to create agent: {err:#}")),
                     )
                     .await?;
                 return Ok(());
@@ -1188,6 +1203,18 @@ async fn recv_plugin_lifecycle(
     }
 }
 
+fn validate_cwd_param(cwd: Option<&Path>) -> std::result::Result<(), RpcError> {
+    if let Some(dir) = cwd
+        && !dir.is_dir()
+    {
+        return Err(RpcError::invalid_params(format!(
+            "working directory does not exist or is not a directory: {}",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
 fn canonical_workdir(path: &Path) -> String {
     std::fs::canonicalize(path)
         .unwrap_or_else(|_| path.to_path_buf())
@@ -1470,6 +1497,76 @@ mod tests {
                 "line {line:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn session_new_rejects_nonexistent_cwd_with_invalid_params() {
+        let (mut server, mut out_rx) = test_server();
+        let line = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "session/new",
+            "params": { "cwd": "/nonexistent/ox-acp-cwd" },
+        })
+        .to_string();
+
+        let outcome = server
+            .handle_line(&line)
+            .await
+            .expect("handle_line should succeed");
+
+        assert!(matches!(outcome, DispatchOutcome::Continue));
+        let lines = drain_outbound(&mut out_rx);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["id"], json!(7));
+        assert_eq!(lines[0]["error"]["code"], json!(-32602));
+        let msg = lines[0]["error"]["message"]
+            .as_str()
+            .expect("error message");
+        assert!(msg.contains("working directory does not exist"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn session_new_preserves_factory_error_cause_chain() {
+        let (outbound, mut out_rx, output_closed) = OutboundWriter::channel();
+        let mut server = Server {
+            reader: LineReader::new(tokio::io::empty()),
+            writer: outbound,
+            output_closed,
+            attachment_max_bytes: 1024,
+            session_store: None,
+            plugin_lifecycle_rx: None,
+            factory: |_req: AcpSessionRequest| {
+                std::future::ready(Err(anyhow!("root cause").context("outer context")))
+            },
+            sessions: HashMap::new(),
+            closing_tasks: Vec::new(),
+            permissions: Arc::new(PendingPermissionRegistry::new()),
+            client_session_caps: ClientSessionCapabilities::default(),
+        };
+        let line = json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "session/new",
+            "params": {},
+        })
+        .to_string();
+
+        _ = server
+            .handle_line(&line)
+            .await
+            .expect("handle_line should succeed");
+
+        let lines = drain_outbound(&mut out_rx);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["error"]["code"], json!(-32603));
+        let msg = lines[0]["error"]["message"]
+            .as_str()
+            .expect("error message");
+        assert!(
+            msg.contains("outer context") && msg.contains("root cause"),
+            "expected full cause chain, got: {msg}"
+        );
     }
 
     #[test]

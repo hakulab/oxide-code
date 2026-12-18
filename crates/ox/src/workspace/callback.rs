@@ -705,9 +705,16 @@ impl WorkspaceHostCallback {
                     state.model_resolver.clone(),
                 )
             };
+        let (default_wire, default_model) = match state_resolver
+            .as_deref()
+            .and_then(|resolver| resolver.resolve(None, None, None).ok())
+        {
+            Some(target) => (target.wire, target.model),
+            None => (state_wire, state_model),
+        };
         let result = ox_core::agent::run_host_complete(
-            state_wire,
-            &state_model,
+            default_wire,
+            &default_model,
             &complete,
             state_resolver.as_deref(),
         )

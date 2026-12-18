@@ -21,7 +21,7 @@ use ox_core::plugin::{
 use ox_core::prompt::PromptSection;
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
-use ox_core::subagent::{AgentSpawner, TeamEvent, TeamHandle};
+use ox_core::subagent::{AgentSpawner, ModelResolver, TeamEvent, TeamHandle};
 use ox_core::tools::{ToolContext, ToolRegistry};
 use ox_core::trust::{TrustDecision, TrustStore};
 use tokio::sync::mpsc;
@@ -68,6 +68,7 @@ pub(crate) struct AssembleAgentInputs {
     pub(crate) agent_cfg: AgentConfig,
     pub(crate) skills: Arc<SkillRegistry>,
     pub(crate) channels: PluginChannels,
+    pub(crate) model_resolver: Option<Arc<dyn ModelResolver>>,
     pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
     pub(crate) session_store: Option<Arc<Mutex<SessionStore>>>,
@@ -101,6 +102,7 @@ pub(crate) struct PluginApplyInputs<'a> {
     pub(crate) host_callback: &'a Arc<WorkspaceHostCallback>,
     pub(crate) skills: &'a Arc<SkillRegistry>,
     pub(crate) explicit_system: Option<&'a str>,
+    pub(crate) model_resolver: Option<Arc<dyn ModelResolver>>,
     pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
     pub(crate) session_store: Option<Arc<Mutex<SessionStore>>>,
@@ -146,10 +148,15 @@ impl WorkspaceRuntime {
         })
     }
 
-    pub(crate) async fn start_plugins(&self, channels: PluginChannels) -> Result<WorkspacePlugins> {
-        let model_resolver = self
-            .runtime
-            .build_model_resolver(Arc::clone(&self.wire), self.runtime.model.reasoning_effort);
+    pub(crate) async fn start_plugins(
+        &self,
+        channels: PluginChannels,
+        model_resolver: Option<Arc<dyn ModelResolver>>,
+    ) -> Result<WorkspacePlugins> {
+        let model_resolver = model_resolver.unwrap_or_else(|| {
+            self.runtime
+                .build_model_resolver(Arc::clone(&self.wire), self.runtime.model.reasoning_effort)
+        });
         let (host_callback, hook_runner, clients) = spawn_plugins_and_hooks(PluginSpawnInputs {
             workdir: &self.workdir,
             plugins: &self.runtime.extensions.plugins,
@@ -179,10 +186,15 @@ impl WorkspaceRuntime {
         })
     }
 
-    pub(crate) fn empty_plugins(&self, channels: PluginChannels) -> WorkspacePlugins {
-        let model_resolver = self
-            .runtime
-            .build_model_resolver(Arc::clone(&self.wire), self.runtime.model.reasoning_effort);
+    pub(crate) fn empty_plugins(
+        &self,
+        channels: PluginChannels,
+        model_resolver: Option<Arc<dyn ModelResolver>>,
+    ) -> WorkspacePlugins {
+        let model_resolver = model_resolver.unwrap_or_else(|| {
+            self.runtime
+                .build_model_resolver(Arc::clone(&self.wire), self.runtime.model.reasoning_effort)
+        });
         let host_callback = Arc::new(
             WorkspaceHostCallback::new(
                 self.workdir.clone(),
@@ -215,7 +227,9 @@ impl WorkspaceRuntime {
         mut inputs: AssembleAgentInputs,
     ) -> Result<AssembledAgent> {
         let channels = std::mem::take(&mut inputs.channels);
-        let plugins = self.start_plugins(channels).await?;
+        let plugins = self
+            .start_plugins(channels, inputs.model_resolver.clone())
+            .await?;
         Ok(self.assemble_agent_with_plugins(inputs, plugins))
     }
 
@@ -224,7 +238,7 @@ impl WorkspaceRuntime {
         mut inputs: AssembleAgentInputs,
     ) -> AssembledAgent {
         let channels = std::mem::take(&mut inputs.channels);
-        let plugins = self.empty_plugins(channels);
+        let plugins = self.empty_plugins(channels, inputs.model_resolver.clone());
         self.assemble_agent_with_plugins(inputs, plugins)
     }
 
@@ -264,9 +278,10 @@ impl WorkspaceRuntime {
         });
 
         let profiles = Arc::new(self.runtime.subagent.profiles.clone());
-        let model_resolver = self
-            .runtime
-            .build_model_resolver(Arc::clone(&self.wire), inputs.agent_cfg.reasoning_effort);
+        let model_resolver = inputs.model_resolver.unwrap_or_else(|| {
+            self.runtime
+                .build_model_resolver(Arc::clone(&self.wire), inputs.agent_cfg.reasoning_effort)
+        });
         let (tools, spawner) = build_tool_registry(
             &plugins.clients,
             &inputs.skills,
@@ -425,9 +440,10 @@ impl WorkspaceRuntime {
 
         let live_wire = Arc::clone(agent.wire());
         let profiles = Arc::new(self.runtime.subagent.profiles.clone());
-        let model_resolver = self
-            .runtime
-            .build_model_resolver_for_agent(agent, &self.wire);
+        let model_resolver = inputs.model_resolver.unwrap_or_else(|| {
+            self.runtime
+                .build_model_resolver_for_agent(agent, &self.wire)
+        });
         let (tools, spawner) = build_tool_registry(
             clients,
             inputs.skills,

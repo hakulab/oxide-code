@@ -38,6 +38,7 @@ use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     PluginClient, PluginCommandOutput, PluginError, PluginHint, PluginTaskEvent,
 };
+use ox_core::prompt::PromptSection;
 use ox_core::session::ForkPoint;
 use ox_core::subagent::{
     AgentSpawner, ConfigModelResolver, ForkedSession, ResolvedModelTarget, SpawnContext,
@@ -186,7 +187,13 @@ pub trait PluginReloader: Send + Sync {
 
     /// Rebuilds agent tools, hooks, attachments, and system prompt synchronously after a plugin
     /// refreshed its cached manifest via `service/restart`.
-    fn apply_service_restart(&self, _agent: &mut Agent, _plugin_name: &str) {}
+    fn apply_service_restart(
+        &self,
+        _agent: &mut Agent,
+        _plugin_name: &str,
+        _refreshed_prompt_sections: Option<Vec<PromptSection>>,
+    ) {
+    }
 }
 
 type CompactResult = std::result::Result<(Vec<Message>, CompactionOutcome), CompactionError>;
@@ -346,7 +353,12 @@ trait RunnerHost<B: Backend> {
         SinglePluginReloadOutcome::default()
     }
 
-    fn apply_service_restart(&mut self, _plugin_name: &str) {}
+    fn apply_service_restart(
+        &mut self,
+        _plugin_name: &str,
+        _refreshed_prompt_sections: Option<Vec<PromptSection>>,
+    ) {
+    }
 
     fn sync_context_metadata(&self, _app: &mut App) {}
 
@@ -587,9 +599,13 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         SinglePluginReloadOutcome::default()
     }
 
-    fn apply_service_restart(&mut self, plugin_name: &str) {
+    fn apply_service_restart(
+        &mut self,
+        plugin_name: &str,
+        refreshed_prompt_sections: Option<Vec<PromptSection>>,
+    ) {
         if let Some(reloader) = &self.plugin_reloader {
-            reloader.apply_service_restart(&mut self.agent, plugin_name);
+            reloader.apply_service_restart(&mut self.agent, plugin_name, refreshed_prompt_sections);
         }
     }
 
@@ -885,7 +901,7 @@ struct SinglePluginTaskOutcome {
 }
 
 enum ServiceRestartOutcome {
-    Completed(std::result::Result<(), String>),
+    Completed(std::result::Result<Option<Vec<PromptSection>>, String>),
     FallbackToPluginReload,
 }
 
