@@ -1,21 +1,22 @@
 //! Session persistence helpers and `ox sessions` subcommand handlers.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use jiff::Timestamp;
 use jiff::tz::Offset;
 use ox_core::mailbox::PeerRegistry;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::{
-    ForkPoint, SessionArchiveFilter, SessionError, SessionRecord, SessionStore, build_session_tree,
-    generate_session_id,
+    ForkPoint, PrunePolicy, SessionArchiveFilter, SessionError, SessionRecord, SessionStore,
+    build_session_tree, generate_session_id,
 };
 
-use crate::SessionShowArgs;
+use crate::{SessionPruneArgs, SessionShowArgs};
 
 const MAX_TITLE_CHARS: usize = 60;
 const SESSION_DB_FILENAME: &str = "sessions.db";
@@ -466,6 +467,204 @@ pub(crate) fn run_sessions_delete(
     Ok(())
 }
 
+/// Prunes persisted sessions and orphaned attachment blobs according to `args`, automatically
+/// excluding any live running `ox` sessions discovered in the local peer registry.
+pub(crate) async fn run_sessions_prune(
+    store: &SessionStore,
+    args: &SessionPruneArgs,
+    stdout: impl Write,
+) -> Result<()> {
+    let excluded = discover_live_session_ids().await;
+    run_sessions_prune_with_excluded(store, args, excluded, stdout)
+}
+
+fn run_sessions_prune_with_excluded(
+    store: &SessionStore,
+    args: &SessionPruneArgs,
+    exclude_session_ids: HashSet<String>,
+    mut stdout: impl Write,
+) -> Result<()> {
+    if args.older_than.is_none() && args.keep_latest.is_none() && !args.archived_only {
+        bail!("specify at least one of --older-than, --keep-latest, or --archived-only");
+    }
+
+    let older_than_ms = args
+        .older_than
+        .as_deref()
+        .map(parse_duration_millis)
+        .transpose()?;
+
+    let policy = PrunePolicy {
+        older_than_ms,
+        keep_latest: args.keep_latest,
+        archived_only: args.archived_only,
+        dry_run: args.dry_run,
+        exclude_session_ids,
+    };
+
+    let report = store
+        .prune_sessions(&policy)
+        .context("failed to prune sessions")?;
+
+    let blob_size = format_byte_size(report.reclaimed_blob_bytes);
+    if report.dry_run {
+        if report.pruned_sessions.is_empty() && report.pruned_blobs == 0 {
+            writeln!(
+                stdout,
+                "Dry run: no sessions or orphaned blobs match the prune policy."
+            )?;
+        } else {
+            writeln!(
+                stdout,
+                "Dry run: would prune {} session(s) ({} message(s)) and {} orphaned blob(s) ({blob_size}).",
+                report.pruned_sessions.len(),
+                report.pruned_messages,
+                report.pruned_blobs,
+            )?;
+            for session in &report.pruned_sessions {
+                let updated = format_timestamp_millis(session.updated_at);
+                let archived_tag = if session.archived_at.is_some() {
+                    " [archived]"
+                } else {
+                    ""
+                };
+                writeln!(
+                    stdout,
+                    "  {}  {updated}  {}{archived_tag}",
+                    session.id, session.title
+                )?;
+            }
+        }
+    } else if report.pruned_sessions.is_empty() && report.pruned_blobs == 0 {
+        writeln!(
+            stdout,
+            "No sessions or orphaned blobs matched the prune policy."
+        )?;
+    } else {
+        writeln!(
+            stdout,
+            "Pruned {} session(s) ({} message(s)) and {} orphaned blob(s) ({blob_size}).",
+            report.pruned_sessions.len(),
+            report.pruned_messages,
+            report.pruned_blobs,
+        )?;
+    }
+
+    if report.skipped_excluded > 0 {
+        writeln!(
+            stdout,
+            "Skipped {} live/excluded session(s).",
+            report.skipped_excluded
+        )?;
+    }
+
+    Ok(())
+}
+
+async fn discover_live_session_ids() -> HashSet<String> {
+    let Ok(registry) = PeerRegistry::default_registry() else {
+        return HashSet::new();
+    };
+    match registry.discover_live().await {
+        Ok(live) => live.into_iter().map(|record| record.session_id).collect(),
+        Err(err) => {
+            tracing::debug!(
+                error = %format_args!("{err:#}"),
+                "failed to discover live sessions before pruning"
+            );
+            HashSet::new()
+        }
+    }
+}
+
+/// Runs `VACUUM` and `PRAGMA wal_checkpoint(TRUNCATE)` on `store` and prints reclaimed byte counts.
+pub(crate) fn run_sessions_vacuum(store: &SessionStore, mut stdout: impl Write) -> Result<()> {
+    let report = store
+        .vacuum()
+        .context("failed to vacuum session database")?;
+    writeln!(
+        stdout,
+        "Vacuumed session database: {} -> {} (reclaimed {})",
+        format_byte_size(report.before_total_bytes()),
+        format_byte_size(report.after_total_bytes()),
+        format_byte_size(report.reclaimed_bytes()),
+    )?;
+    writeln!(
+        stdout,
+        "  db:  {} -> {}",
+        format_byte_size(report.before_db_bytes),
+        format_byte_size(report.after_db_bytes),
+    )?;
+    writeln!(
+        stdout,
+        "  wal: {} -> {}",
+        format_byte_size(report.before_wal_bytes),
+        format_byte_size(report.after_wal_bytes),
+    )?;
+    Ok(())
+}
+
+/// Parses a human-friendly duration such as `30d`, `24h`, `90m`, `60s`, or `2w` into milliseconds.
+pub(crate) fn parse_duration_millis(raw: &str) -> Result<i64> {
+    let trimmed = raw.trim();
+    let Some((unit_index, unit_char)) = trimmed.char_indices().next_back() else {
+        bail!(
+            "invalid duration '{raw}': expected a non-negative integer with unit s, m, h, d, or w (for example 30d or 12h)"
+        );
+    };
+    let digits = &trimmed[..unit_index];
+    if digits.is_empty() {
+        bail!(
+            "invalid duration '{raw}': expected a non-negative integer with unit s, m, h, d, or w (for example 30d or 12h)"
+        );
+    }
+    let value: u64 = digits.parse().map_err(|_| {
+        anyhow!(
+            "invalid duration '{raw}': expected a non-negative integer with unit s, m, h, d, or w (for example 30d or 12h)"
+        )
+    })?;
+    let unit_ms: u64 = match unit_char.to_ascii_lowercase() {
+        's' => 1_000,
+        'm' => 60_000,
+        'h' => 3_600_000,
+        'd' => 86_400_000,
+        'w' => 604_800_000,
+        _ => {
+            bail!(
+                "invalid duration '{raw}': unsupported unit '{unit_char}' (expected s, m, h, d, or w)"
+            )
+        }
+    };
+    let millis = value
+        .checked_mul(unit_ms)
+        .and_then(|ms| i64::try_from(ms).ok())
+        .with_context(|| format!("duration '{raw}' exceeds maximum supported range"))?;
+    Ok(millis)
+}
+
+/// Formats a byte count with a human-readable unit and exact byte value.
+pub(crate) fn format_byte_size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * KIB;
+    const GIB: u64 = 1024 * MIB;
+
+    if bytes >= GIB {
+        let whole = bytes / GIB;
+        let frac = ((bytes % GIB) * 100) / GIB;
+        format!("{whole}.{frac:02} GiB ({bytes} B)")
+    } else if bytes >= MIB {
+        let whole = bytes / MIB;
+        let frac = ((bytes % MIB) * 10) / MIB;
+        format!("{whole}.{frac} MiB ({bytes} B)")
+    } else if bytes >= KIB {
+        let whole = bytes / KIB;
+        let frac = ((bytes % KIB) * 10) / KIB;
+        format!("{whole}.{frac} KiB ({bytes} B)")
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 /// Lists live running `ox` sessions discovered via the local peer registry.
 pub(crate) async fn run_sessions_live(json: bool, stdout: impl Write) -> Result<()> {
     let registry = PeerRegistry::default_registry()
@@ -554,11 +753,13 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        ActiveSession, SessionContext, SessionMode, derive_session_title, format_timestamp_millis,
-        prepare_session, resolve_session_db_path, run_sessions_archive, run_sessions_delete,
-        run_sessions_list, run_sessions_live_in, run_sessions_show, run_sessions_unarchive,
+        ActiveSession, SessionContext, SessionMode, derive_session_title, format_byte_size,
+        format_timestamp_millis, parse_duration_millis, prepare_session, resolve_session_db_path,
+        run_sessions_archive, run_sessions_delete, run_sessions_list, run_sessions_live_in,
+        run_sessions_prune_with_excluded, run_sessions_show, run_sessions_unarchive,
+        run_sessions_vacuum,
     };
-    use crate::SessionShowArgs;
+    use crate::{SessionPruneArgs, SessionShowArgs};
 
     #[test]
     fn resolve_session_db_path_honors_override_and_env_default() {
@@ -1389,6 +1590,105 @@ mod tests {
         );
 
         handle.shutdown().await;
+    }
+
+    #[test]
+    fn parse_duration_millis_parses_supported_units_and_rejects_invalid_inputs() {
+        assert_eq!(parse_duration_millis("30s").expect("30s"), 30_000);
+        assert_eq!(parse_duration_millis("5m").expect("5m"), 300_000);
+        assert_eq!(parse_duration_millis("2H").expect("2H"), 7_200_000);
+        assert_eq!(parse_duration_millis("7d").expect("7d"), 604_800_000);
+        assert_eq!(parse_duration_millis("2w").expect("2w"), 1_209_600_000);
+        assert_eq!(parse_duration_millis("0s").expect("0s"), 0);
+
+        for invalid in [
+            "",
+            "30",
+            "d",
+            "-5d",
+            "10x",
+            "abc",
+            "30天",
+            "é",
+            "99999999999999w",
+        ] {
+            assert!(
+                parse_duration_millis(invalid).is_err(),
+                "expected '{invalid}' to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn run_sessions_prune_and_vacuum_format_reports_and_respect_exclusions() {
+        let dir = TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("sessions.db");
+        let store = SessionStore::open(&db_path).expect("open store");
+        store
+            .create_session("s-live", "Live", TEST_MODEL, "/work")
+            .expect("create s-live");
+        store
+            .create_session("s-prune", "Prune me", TEST_MODEL, "/work")
+            .expect("create s-prune");
+        store.archive_session("s-live").expect("archive s-live");
+        store.archive_session("s-prune").expect("archive s-prune");
+
+        // Rejects empty policy.
+        let mut out = Vec::new();
+        let err = run_sessions_prune_with_excluded(
+            &store,
+            &SessionPruneArgs::default(),
+            std::collections::HashSet::new(),
+            &mut out,
+        )
+        .expect_err("empty prune args must fail");
+        assert!(err.to_string().contains("--older-than"));
+
+        // Dry run with s-live excluded reports s-prune and 1 skipped.
+        let excluded = std::collections::HashSet::from(["s-live".to_owned()]);
+        let mut out = Vec::new();
+        run_sessions_prune_with_excluded(
+            &store,
+            &SessionPruneArgs {
+                archived_only: true,
+                dry_run: true,
+                ..Default::default()
+            },
+            excluded.clone(),
+            &mut out,
+        )
+        .expect("dry run");
+        let dry_text = String::from_utf8(out).expect("utf8");
+        assert!(dry_text.contains("Dry run: would prune 1 session(s)"));
+        assert!(dry_text.contains("s-prune"));
+        assert!(dry_text.contains("Skipped 1 live/excluded session(s)."));
+
+        // Real prune deletes s-prune and preserves s-live.
+        let mut out = Vec::new();
+        run_sessions_prune_with_excluded(
+            &store,
+            &SessionPruneArgs {
+                archived_only: true,
+                ..Default::default()
+            },
+            excluded,
+            &mut out,
+        )
+        .expect("real prune");
+        let prune_text = String::from_utf8(out).expect("utf8");
+        assert!(prune_text.contains("Pruned 1 session(s)"));
+        assert!(store.get_session("s-prune").expect("get").is_none());
+        assert!(store.get_session("s-live").expect("get").is_some());
+
+        // Vacuum prints total, db, and wal lines.
+        let mut out = Vec::new();
+        run_sessions_vacuum(&store, &mut out).expect("vacuum");
+        let vacuum_text = String::from_utf8(out).expect("utf8");
+        assert!(vacuum_text.contains("Vacuumed session database:"));
+        assert!(vacuum_text.contains("db:"));
+        assert!(vacuum_text.contains("wal:"));
+        assert_eq!(format_byte_size(512), "512 B");
+        assert_eq!(format_byte_size(2048), "2.0 KiB (2048 B)");
     }
 
     fn run_prepare(

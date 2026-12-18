@@ -76,7 +76,7 @@ Sends a single prompt directly to the configured provider without tools and stre
 
 ### `ox doctor`
 
-Runs offline, read-only diagnostics across configuration, model catalogs, instruction files, skills, prompt overrides, plugins, command hooks, SQLite databases (`sessions.db` and `stats.db`), and TLS / proxy settings. Exits with a non-zero status when any check fails.
+Runs offline, read-only diagnostics across configuration, model catalogs, instruction files, skills, prompt overrides, plugins, command hooks, SQLite databases (`sessions.db` and `stats.db`, warning when combined database + WAL sizes exceed 256 MiB / 128 MiB), and TLS / proxy settings. Exits with a non-zero status when any check fails.
 
 | Flag                    | Description                                                         |
 | ----------------------- | ------------------------------------------------------------------- |
@@ -106,6 +106,15 @@ Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` gl
 - `ox sessions unarchive <id>`: Restore a previously archived session to active listings.
 
 - `ox sessions delete <id>`: Delete a persisted session and its messages.
+
+- `ox sessions prune`: Transactionally prune persisted sessions and unreferenced attachment blobs while automatically excluding live running sessions. Requires at least one selection filter:
+
+  - `--older-than <duration>`: Prune sessions not updated within `<duration>` (for example `30d`, `24h`, `90m`, `60s`, or `2w`).
+  - `--keep-latest <n>`: Retain at least the `N` most recently updated sessions within the candidate scope.
+  - `--archived-only`: Restrict pruning to archived sessions only.
+  - `--dry-run`: Print matching sessions and orphaned blobs without modifying the database.
+
+- `ox sessions vacuum`: Compact `sessions.db` with `VACUUM`, truncate its `-wal` sidecar with `PRAGMA wal_checkpoint(TRUNCATE)`, and print before/after sizes and reclaimed bytes.
 
 ### `ox mcp`
 

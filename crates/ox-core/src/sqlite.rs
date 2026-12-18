@@ -100,6 +100,24 @@ pub struct SqliteInspection {
     pub error: Option<String>,
 }
 
+impl SqliteInspection {
+    /// Returns the combined on-disk size of the main database file and its `-wal` sidecar.
+    #[must_use]
+    pub const fn total_size_bytes(&self) -> u64 {
+        self.size_bytes.saturating_add(self.wal_size_bytes)
+    }
+}
+
+/// Returns `(db_bytes, wal_bytes)` on disk for `path`, defaulting missing or unreadable files to
+/// `0`.
+pub(crate) fn sqlite_file_sizes(path: &Path) -> (u64, u64) {
+    let db_bytes = fs::metadata(path).map_or(0, |meta| meta.len());
+    let mut wal_os = path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let wal_bytes = fs::metadata(PathBuf::from(wal_os)).map_or(0, |meta| meta.len());
+    (db_bytes, wal_bytes)
+}
+
 /// Opens a SQLite database at `path` strictly read-only without creating missing files.
 pub(crate) fn open_sqlite_readonly(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open_with_flags(
