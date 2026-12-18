@@ -49,9 +49,25 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut is_builtin_only = initial_config == GuardConfig::builtin_default()
-        || initial_config == GuardConfig::default();
-    let mut active_config = initial_config.compile()?;
+    serve_with_overlays(reader, writer, initial_config, Vec::new()).await
+}
+
+/// Serves NDJSON-RPC 2.0 plugin requests with a Layer 0/1 `base_config` and separate Layer 2
+/// non-weakening `overlay_configs`.
+///
+/// Inline `config` received on `initialize` merges onto `base_config` with override semantics
+/// (Layer 1) and then re-applies `overlay_configs` with non-weakening semantics (Layer 2).
+pub async fn serve_with_overlays<R, W>(
+    reader: R,
+    writer: W,
+    mut base_config: GuardConfig,
+    overlay_configs: Vec<GuardConfig>,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut active_config = compose_effective(&base_config, &overlay_configs).compile()?;
     let mut next_callback_id: u64 = 1;
 
     serve_ndjson(reader, writer, async move |lines, writer, req| {
@@ -59,12 +75,15 @@ where
         let params = req.params.unwrap_or(Value::Null);
 
         match req.method.as_str() {
-            "initialize" => {
-                match handle_initialize(params, &mut active_config, &mut is_builtin_only) {
-                    Ok(manifest) => DispatchAction::Reply(Response::ok_serialize(id, &manifest)),
-                    Err(err) => DispatchAction::Reply(Response::err(id, err)),
-                }
-            }
+            "initialize" => match handle_initialize(
+                params,
+                &mut base_config,
+                &overlay_configs,
+                &mut active_config,
+            ) {
+                Ok(manifest) => DispatchAction::Reply(Response::ok_serialize(id, &manifest)),
+                Err(err) => DispatchAction::Reply(Response::err(id, err)),
+            },
 
             "hook/invoke" => match handle_hook_invoke(
                 params,
@@ -88,10 +107,19 @@ where
     .context("failed to serve NDJSON-RPC loop")
 }
 
+fn compose_effective(base: &GuardConfig, overlays: &[GuardConfig]) -> GuardConfig {
+    let mut effective = base.clone();
+    for overlay in overlays {
+        effective.merge_overlay(overlay.clone());
+    }
+    effective
+}
+
 fn handle_initialize(
     params: Value,
+    base_config: &mut GuardConfig,
+    overlay_configs: &[GuardConfig],
     active_config: &mut CompiledGuardConfig,
-    is_builtin_only: &mut bool,
 ) -> std::result::Result<PluginManifest, RpcError> {
     let parsed: InitializeParams = parse_optional_params("initialize", params)?;
 
@@ -99,16 +127,13 @@ fn handle_initialize(
         || parsed.config.file_edits.is_some()
         || parsed.config.auto_classifier.is_some()
     {
-        let mut candidate = active_config.config().clone();
-        if *is_builtin_only {
-            candidate.merge_override(parsed.config);
-            *is_builtin_only = false;
-        } else {
-            candidate.merge_overlay(parsed.config);
-        }
-        *active_config = candidate
+        let mut candidate_base = base_config.clone();
+        candidate_base.merge_override(parsed.config);
+        let compiled = compose_effective(&candidate_base, overlay_configs)
             .compile()
             .map_err(|err| RpcError::invalid_params(err.to_string()))?;
+        *base_config = candidate_base;
+        *active_config = compiled;
     }
 
     Ok(PluginManifest {
@@ -1071,6 +1096,136 @@ mod tests {
         );
 
         send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
+        _ = read_json(&mut host_in).await;
+        server.await.expect("join").expect("clean shutdown");
+    }
+
+    #[tokio::test]
+    async fn serve_with_overlays_preserves_layer_semantics_across_inline_and_failed_initialize() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(workspace.join(".ox")).expect("create .ox");
+        std::fs::create_dir_all(workspace.join(".git/hooks")).expect("create hooks");
+        let cwd = workspace.to_string_lossy().into_owned();
+
+        let project_overlay = GuardConfig::from_toml_str(indoc! {r#"
+            [file_edits]
+            allow_paths_append = ["../shared"]
+            ask_paths = []
+            ask_paths_append = ["**/prod/**"]
+            deny_paths = []
+            deny_paths_append = ["**/keys/**"]
+        "#})
+        .expect("valid project overlay");
+
+        let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
+        let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
+        let server = tokio::spawn(super::serve_with_overlays(
+            plugin_rx,
+            plugin_tx,
+            GuardConfig::builtin_default(),
+            vec![project_overlay],
+        ));
+
+        let mut host_in = BufReader::new(host_rx);
+        let mut host_out = host_tx;
+
+        // Failed initialize must not mutate base or active state.
+        send_json(
+            &mut host_out,
+            &Request::new(
+                1,
+                "initialize",
+                json!({
+                    "config": {
+                        "file_edits": {
+                            "enabled": true,
+                            "ask_paths": ["[unclosed"]
+                        }
+                    }
+                }),
+            ),
+        )
+        .await;
+        let bad_resp: Response =
+            serde_json::from_value(read_json(&mut host_in).await).expect("invalid init response");
+        assert!(bad_resp.error.is_some());
+
+        // Subsequent valid inline Layer 1 config replaces Layer 0 ask_paths and sets global
+        // deny_paths, then re-applies the Layer 2 project overlay without weakening them.
+        send_json(
+            &mut host_out,
+            &Request::new(
+                2,
+                "initialize",
+                json!({
+                    "config": {
+                        "file_edits": {
+                            "enabled": true,
+                            "ask_paths": ["**/.ox/**"],
+                            "deny_paths": ["**/secrets/**"]
+                        }
+                    }
+                }),
+            ),
+        )
+        .await;
+        let ok_resp: Response =
+            serde_json::from_value(read_json(&mut host_in).await).expect("valid init response");
+        assert!(ok_resp.into_result().is_ok());
+
+        let check = |id: u64, path: &str| {
+            Request::new(
+                id,
+                "hook/invoke",
+                json!({
+                    "event": "PermissionRequest",
+                    "cwd": cwd,
+                    "session_mode": "auto",
+                    "tool_name": "edit",
+                    "tool_input": { "path": path },
+                    "tool_read_only": false,
+                }),
+            )
+        };
+
+        // Layer 1 replaced default.toml ask_paths, so .git/hooks is now allowed.
+        send_json(&mut host_out, &check(3, ".git/hooks/pre-commit")).await;
+        assert_eq!(
+            read_hook_result(&mut host_in)
+                .await
+                .hook_specific_output
+                .and_then(|o| o.permission_decision),
+            Some(ox_protocol::plugin::PermissionDecision::Allow)
+        );
+
+        // Layer 2 could not clear Layer 1 ask_paths (**/.ox/**) and appended **/prod/**.
+        for (id, path) in [(4, ".ox/guard.toml"), (5, "deploy/prod/app.toml")] {
+            send_json(&mut host_out, &check(id, path)).await;
+            assert_eq!(
+                read_hook_result(&mut host_in)
+                    .await
+                    .hook_specific_output
+                    .and_then(|o| o.permission_decision),
+                Some(ox_protocol::plugin::PermissionDecision::Ask),
+                "path `{path}` expected Ask"
+            );
+        }
+
+        // Layer 2 could not clear Layer 1 deny_paths (**/secrets/**) and appended **/keys/**.
+        for (id, path) in [(6, "config/secrets/a.env"), (7, "certs/keys/tls.key")] {
+            send_json(&mut host_out, &check(id, path)).await;
+            assert_eq!(
+                read_hook_result(&mut host_in)
+                    .await
+                    .hook_specific_output
+                    .and_then(|o| o.permission_decision),
+                Some(ox_protocol::plugin::PermissionDecision::Deny),
+                "path `{path}` expected Deny"
+            );
+        }
+
+        send_json(&mut host_out, &Request::new(8, "shutdown", json!({}))).await;
         _ = read_json(&mut host_in).await;
         server.await.expect("join").expect("clean shutdown");
     }

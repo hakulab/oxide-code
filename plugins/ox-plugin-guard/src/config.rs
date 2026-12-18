@@ -91,10 +91,7 @@ impl FileEditsConfig {
     /// Returns the built-in Layer 0 `[file_edits]` defaults parsed from `default.toml`.
     #[must_use]
     pub fn builtin_default() -> Self {
-        BUILTIN_DEFAULT_CONFIG
-            .file_edits
-            .clone()
-            .expect("bundled default.toml must define [file_edits]")
+        builtin_file_edits().clone()
     }
 
     /// Returns `true` when `[file_edits]` is enabled.
@@ -107,41 +104,40 @@ impl FileEditsConfig {
     #[must_use]
     pub fn effective_session_modes(&self) -> Vec<SessionMode> {
         self.session_modes
-            .clone()
-            .unwrap_or_else(|| Self::builtin_default().session_modes.unwrap_or_default())
+            .as_deref()
+            .or(builtin_file_edits().session_modes.as_deref())
+            .unwrap_or(&[])
+            .to_vec()
     }
 
     /// Returns the effective `allow_paths` with `allow_paths_append` composed.
     #[must_use]
     pub fn effective_allow_paths(&self) -> Vec<String> {
-        let mut paths = self
-            .allow_paths
-            .clone()
-            .unwrap_or_else(|| Self::builtin_default().allow_paths.unwrap_or_default());
-        extend_unique(&mut paths, self.allow_paths_append.iter().cloned());
-        paths
+        compose_effective_paths(
+            self.allow_paths.as_deref(),
+            builtin_file_edits().allow_paths.as_deref(),
+            &self.allow_paths_append,
+        )
     }
 
     /// Returns the effective `ask_paths` with `ask_paths_append` composed.
     #[must_use]
     pub fn effective_ask_paths(&self) -> Vec<String> {
-        let mut paths = self
-            .ask_paths
-            .clone()
-            .unwrap_or_else(|| Self::builtin_default().ask_paths.unwrap_or_default());
-        extend_unique(&mut paths, self.ask_paths_append.iter().cloned());
-        paths
+        compose_effective_paths(
+            self.ask_paths.as_deref(),
+            builtin_file_edits().ask_paths.as_deref(),
+            &self.ask_paths_append,
+        )
     }
 
     /// Returns the effective `deny_paths` with `deny_paths_append` composed.
     #[must_use]
     pub fn effective_deny_paths(&self) -> Vec<String> {
-        let mut paths = self
-            .deny_paths
-            .clone()
-            .unwrap_or_else(|| Self::builtin_default().deny_paths.unwrap_or_default());
-        extend_unique(&mut paths, self.deny_paths_append.iter().cloned());
-        paths
+        compose_effective_paths(
+            self.deny_paths.as_deref(),
+            builtin_file_edits().deny_paths.as_deref(),
+            &self.deny_paths_append,
+        )
     }
 
     /// Validates configured path patterns.
@@ -207,23 +203,38 @@ impl FileEditsConfig {
             overlay.allow_paths,
             overlay.allow_paths_append,
         );
-
-        let mut merged_ask = self.effective_ask_paths();
-        if let Some(overlay_ask) = overlay.ask_paths {
-            extend_unique(&mut merged_ask, overlay_ask);
-        }
-        extend_unique(&mut merged_ask, overlay.ask_paths_append);
-        self.ask_paths = Some(merged_ask);
-        self.ask_paths_append.clear();
-
-        let mut merged_deny = self.effective_deny_paths();
-        if let Some(overlay_deny) = overlay.deny_paths {
-            extend_unique(&mut merged_deny, overlay_deny);
-        }
-        extend_unique(&mut merged_deny, overlay.deny_paths_append);
-        self.deny_paths = Some(merged_deny);
-        self.deny_paths_append.clear();
+        merge_non_weakening_paths(
+            self.effective_ask_paths(),
+            &mut self.ask_paths,
+            &mut self.ask_paths_append,
+            overlay.ask_paths,
+            overlay.ask_paths_append,
+        );
+        merge_non_weakening_paths(
+            self.effective_deny_paths(),
+            &mut self.deny_paths,
+            &mut self.deny_paths_append,
+            overlay.deny_paths,
+            overlay.deny_paths_append,
+        );
     }
+}
+
+fn builtin_file_edits() -> &'static FileEditsConfig {
+    BUILTIN_DEFAULT_CONFIG
+        .file_edits
+        .as_ref()
+        .expect("bundled default.toml must define [file_edits]")
+}
+
+fn compose_effective_paths(
+    configured: Option<&[String]>,
+    fallback: Option<&[String]>,
+    append: &[String],
+) -> Vec<String> {
+    let mut paths = configured.or(fallback).unwrap_or(&[]).to_vec();
+    extend_unique(&mut paths, append.iter().cloned());
+    paths
 }
 
 fn merge_replaceable_paths(
@@ -238,6 +249,22 @@ fn merge_replaceable_paths(
     } else {
         extend_unique(base_append, overlay_append);
     }
+}
+
+fn merge_non_weakening_paths(
+    base_effective: Vec<String>,
+    base_paths: &mut Option<Vec<String>>,
+    base_append: &mut Vec<String>,
+    overlay_paths: Option<Vec<String>>,
+    overlay_append: Vec<String>,
+) {
+    let mut merged = base_effective;
+    if let Some(paths) = overlay_paths {
+        extend_unique(&mut merged, paths);
+    }
+    extend_unique(&mut merged, overlay_append);
+    *base_paths = Some(merged);
+    base_append.clear();
 }
 
 fn extend_unique<I>(target: &mut Vec<String>, items: I)
@@ -549,6 +576,18 @@ impl GuardConfig {
             .with_context(|| format!("failed to parse guard config `{}`", path.display()))
     }
 
+    /// Loads global (Layer 1) TOML guard config files onto the built-in `default.toml` base,
+    /// applying each file with override semantics.
+    pub fn from_override_files<P: AsRef<Path>>(paths: &[P]) -> Result<Self> {
+        let mut merged = Self::builtin_default();
+        for path in paths {
+            let override_cfg = Self::from_file(path.as_ref())?;
+            merged.merge_override(override_cfg);
+        }
+        merged.validate()?;
+        Ok(merged)
+    }
+
     /// Loads and layers one or more TOML guard config files onto the built-in `default.toml`
     /// base.
     ///
@@ -585,13 +624,17 @@ impl GuardConfig {
         }
     }
 
-    /// Layers a project or inline (Layer 2) overlay onto this base configuration without
-    /// weakening `ask_paths` or `deny_paths`.
+    /// Layers a project (Layer 2) overlay onto this base configuration without weakening
+    /// `ask_paths` or `deny_paths`.
     pub fn merge_overlay(&mut self, overlay: Self) {
         self.rules.extend(overlay.rules);
         match (&mut self.file_edits, overlay.file_edits) {
             (Some(base), Some(over)) => base.merge_overlay(over),
-            (None, Some(over)) => self.file_edits = Some(over),
+            (None, Some(over)) => {
+                let mut base = FileEditsConfig::builtin_default();
+                base.merge_overlay(over);
+                self.file_edits = Some(base);
+            }
             _ => {}
         }
         if let Some(auto_classifier) = overlay.auto_classifier {
@@ -1410,29 +1453,48 @@ mod tests {
             .map(|rule| rule.name.as_deref())
             .collect();
         assert_eq!(rule_names, vec![Some("global-rule"), Some("project-rule")]);
-    }
 
-    #[test]
-    fn global_empty_ask_paths_clears_builtin_defaults() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let global_path = dir.path().join("global.toml");
-
+        let empty_ask_path = dir.path().join("global-empty-ask.toml");
         std::fs::write(
-            &global_path,
+            &empty_ask_path,
             indoc! {"
                 [file_edits]
                 enabled = true
                 ask_paths = []
             "},
         )
-        .expect("write global config");
+        .expect("write empty ask config");
+        let empty_ask = GuardConfig::from_files(&[&empty_ask_path]).expect("load empty ask");
+        assert_eq!(
+            empty_ask
+                .file_edits
+                .as_ref()
+                .expect("file_edits present")
+                .effective_ask_paths(),
+            Vec::<String>::new(),
+            "global ask_paths = [] clears default.toml ask_paths"
+        );
+    }
 
-        let loaded = GuardConfig::from_files(&[&global_path]).expect("load global");
-        let fe = loaded.file_edits.as_ref().expect("file_edits present");
+    #[test]
+    fn merge_overlay_on_default_guard_config_preserves_builtin_ask_paths() {
+        let mut base = GuardConfig::default();
+        let project = GuardConfig::from_toml_str(indoc! {r#"
+            [file_edits]
+            enabled = true
+            ask_paths = []
+            deny_paths = ["**/secrets/**"]
+        "#})
+        .expect("valid project config");
+
+        base.merge_overlay(project);
+        let fe = base.file_edits.as_ref().expect("file_edits present");
+        assert!(fe.is_enabled());
         assert_eq!(
             fe.effective_ask_paths(),
-            Vec::<String>::new(),
-            "global ask_paths = [] replaces default.toml ask_paths"
+            vec!["**/.git/hooks/**", "**/.ox/**", "~/.ssh/**"],
+            "overlay on GuardConfig::default() must not weaken default.toml ask_paths"
         );
+        assert_eq!(fe.effective_deny_paths(), vec!["**/secrets/**"]);
     }
 }

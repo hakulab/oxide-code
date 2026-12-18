@@ -39,7 +39,7 @@ When a rule fails with an error, timeout, or malformed verdict, `ox-plugin-guard
 
 `ox` auto-enables `ox-plugin-guard` under `name = "guard"` with `timeout_ms = 0` when the binary is installed and any of the following applies:
 
-- A `guard.toml` file exists in `$XDG_CONFIG_HOME/ox/guard.toml` or a trusted `<workdir>/.ox/guard.toml`. When both exist in a trusted workspace, `ox` passes both `--config` flags in order so `<workdir>/.ox/guard.toml` layers onto `$XDG_CONFIG_HOME/ox/guard.toml`.
+- A `guard.toml` file exists in `$XDG_CONFIG_HOME/ox/guard.toml` or a trusted `<workdir>/.ox/guard.toml`. `ox` passes `$XDG_CONFIG_HOME/ox/guard.toml` via `--config` (Layer 1) and trusted `<workdir>/.ox/guard.toml` via `--overlay` (Layer 2 non-weakening).
 - A top-level `[guard]` table is present in `config.toml` (set `enabled = false` inside `[guard]` to opt out).
 - Inline `[[plugins]]` configuration sets `config` or `enabled = true` for `name = "guard"`.
 
@@ -51,7 +51,7 @@ name = "guard"
 command = [
   "ox-plugin-guard",
   "--config", "/path/to/global-guard.toml",
-  "--config", "/path/to/project-guard.toml",
+  "--overlay", "/path/to/project-guard.toml",
 ]
 ```
 
@@ -222,16 +222,17 @@ Final response:
 
 ## CLI Flags
 
-| Flag              | Value  | Description                                                    |
-| ----------------- | ------ | -------------------------------------------------------------- |
-| `-c`, `--config`  | `PATH` | Load rules from a TOML guard config file (repeatable, layered) |
-| `-V`, `--version` | None   | Print the plugin name and version, then exit                   |
+| Flag              | Value  | Description                                                                    |
+| ----------------- | ------ | ------------------------------------------------------------------------------ |
+| `-c`, `--config`  | `PATH` | Load global (Layer 1) TOML guard config files onto `default.toml` (repeatable) |
+| `-o`, `--overlay` | `PATH` | Load project (Layer 2) non-weakening TOML guard overlay files (repeatable)     |
+| `-V`, `--version` | None   | Print the plugin name and version, then exit                                   |
 
 ## Protocol Behavior
 
 - **`initialize`**:
 
-  - **Config loading**: Loads and layers `--config <path>` files in order, merges inline `config.rules`, `config.file_edits`, and `config.auto_classifier`, and validates the result.
+  - **Config loading**: Starts from built-in `default.toml` (Layer 0), merges `--config <path>` files and inline `config.rules`, `config.file_edits`, and `config.auto_classifier` as Layer 1 overrides, then applies `--overlay <path>` files as Layer 2 non-weakening overlays and validates the result.
   - **Auto-mode capability**: Advertises `capabilities.permission_classifier = true` whenever `[file_edits]` is enabled for `auto` mode, `[auto_classifier]` is enabled, or any `PermissionRequest` rule covers `auto` mode.
   - **Subscriptions**: Returns a plugin manifest named `"ox-plugin-guard"` with at most one aggregated hook subscription per lifecycle event.
 

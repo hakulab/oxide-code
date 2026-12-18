@@ -16,4 +16,4 @@ pub use self::config::{
     GuardRule,
 };
 pub use self::file_edits::{CompiledFileEdits, FileEditsDecision};
-pub use self::server::serve;
+pub use self::server::{serve, serve_with_overlays};

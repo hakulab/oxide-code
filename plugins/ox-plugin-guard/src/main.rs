@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use ox_plugin_guard::{GuardConfig, serve};
+use ox_plugin_guard::{GuardConfig, serve_with_overlays};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -13,15 +13,23 @@ use ox_plugin_guard::{GuardConfig, serve};
     about = "Declarative prompt and agent guard hooks plugin for oxide-code"
 )]
 struct Cli {
-    /// Path(s) to TOML guard configuration files, layered in order.
+    /// Path(s) to global (Layer 1) TOML guard configuration files.
     #[arg(short, long, value_name = "PATH")]
     config: Vec<PathBuf>,
+    /// Path(s) to project (Layer 2) non-weakening TOML guard overlay files.
+    #[arg(short, long, value_name = "PATH")]
+    overlay: Vec<PathBuf>,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let config = GuardConfig::from_files(&cli.config)?;
+    let base = GuardConfig::from_override_files(&cli.config)?;
+    let overlays = cli
+        .overlay
+        .iter()
+        .map(|path| GuardConfig::from_file(path))
+        .collect::<Result<Vec<_>>>()?;
 
-    serve(tokio::io::stdin(), tokio::io::stdout(), config).await
+    serve_with_overlays(tokio::io::stdin(), tokio::io::stdout(), base, overlays).await
 }

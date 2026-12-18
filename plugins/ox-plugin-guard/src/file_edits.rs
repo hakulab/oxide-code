@@ -723,14 +723,14 @@ mod tests {
         );
         assert!(matches!(in_ws, Some(FileEditsDecision::Allow { .. })));
 
-        let ssh_denied = policy.evaluate_with_home(
+        let ssh_ask = policy.evaluate_with_home(
             Some("write"),
             Some(SessionMode::Auto),
             Some(&cwd),
             Some(&json!({ "path": "~/.ssh/id_ed25519" })),
             Some(&home),
         );
-        assert!(matches!(ssh_denied, Some(FileEditsDecision::Ask { .. })));
+        assert!(matches!(ssh_ask, Some(FileEditsDecision::Ask { .. })));
     }
 
     #[test]
