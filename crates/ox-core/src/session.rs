@@ -629,6 +629,16 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Overrides a session's `updated_at` timestamp (Unix epoch milliseconds) for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_updated_at(&self, id: &str, updated_at: i64) -> Result<(), SessionError> {
+        self.conn.execute(
+            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+            params![updated_at, id],
+        )?;
+        Ok(())
+    }
+
     /// Appends a message to an existing session, assigning the next sequence number and bumping the
     /// session's `updated_at` timestamp.
     ///

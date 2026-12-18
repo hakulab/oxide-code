@@ -5,27 +5,23 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use async_trait::async_trait;
-use futures_util::StreamExt as _;
 use ox_core::agent::PermissionHandler;
-use ox_core::client::{Request, ResponseEvent, Wire};
+use ox_core::client::Wire;
 use ox_core::hooks::{HookRunner, PermissionDecision};
 use ox_core::mailbox::{AgentMailbox, MailboxError, PeerSessionRecord, ROOT_PEER_ID};
-use ox_core::message::Message;
 use ox_core::permissions::{
     PermissionGateContext, PermissionRequest, SessionMode, evaluate_permission_request,
     evaluate_tool_permission, format_permission_denied,
 };
 use ox_core::plugin::{
     HOST_METHOD_LOG, HostAskPermissionParams, HostAskPermissionResult, HostCallback,
-    HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
-    HostListPeersResult, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
-    HostSendMessageResult, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
-    PluginHint, PluginTaskEvent, RpcError, TaskFinalState, TaskFinishedParams, TaskOutputParams,
-    TaskStartedParams,
+    HostCompleteParams, HostInvokeToolParams, HostInvokeToolResult, HostListPeersResult,
+    HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams, HostSendMessageResult,
+    METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, PluginHint, PluginTaskEvent,
+    RpcError, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskStartedParams,
 };
 use ox_core::subagent::{
-    AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, ModelResolver, SpawnError,
-    TeamHandle,
+    AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, ModelResolver, TeamHandle,
 };
 use ox_core::tools::{Tool as _, ToolContext, ToolRegistry};
 use serde_json::{Value, json};
@@ -701,12 +697,6 @@ impl WorkspaceHostCallback {
     }
 
     async fn handle_complete(&self, complete: HostCompleteParams) -> Result<Value, RpcError> {
-        if complete.profile.is_some() && complete.model.is_some() {
-            return Err(RpcError::invalid_params(
-                "cannot specify both `profile` and `model` in `host/complete`",
-            ));
-        }
-
         let (state_wire, state_model, state_resolver) =
             if let Some(ctx) = self.session_context(complete.session_id.as_deref()) {
                 (ctx.wire, ctx.model, ctx.model_resolver)
@@ -718,69 +708,18 @@ impl WorkspaceHostCallback {
                     state.model_resolver.clone(),
                 )
             };
-        let has_target = complete.profile.is_some() || complete.model.is_some();
-        let (wire, model, max_output_tokens, reasoning_effort) = if let Some(resolver) =
-            &state_resolver
-            && (has_target || complete.reasoning_effort.is_some())
-        {
-            let target = resolver
-                .resolve(
-                    complete.profile.as_deref(),
-                    complete.model.as_deref(),
-                    complete.reasoning_effort,
-                )
-                .map_err(|err| match err {
-                    SpawnError::UnknownProfile(_) | SpawnError::UnknownProvider { .. } => {
-                        RpcError::invalid_params(err.to_string())
-                    }
-                    other => RpcError::internal_error(other.to_string()),
-                })?;
-            let max_output_tokens = if has_target {
-                complete.max_tokens.or(target.max_output_tokens)
-            } else {
-                complete.max_tokens
-            };
-            (
-                target.wire,
-                target.model,
-                max_output_tokens,
-                target.reasoning_effort,
-            )
-        } else if let Some(profile) = complete.profile {
-            return Err(RpcError::invalid_params(format!(
-                "unknown profile `{profile}`"
-            )));
-        } else {
-            (
-                state_wire,
-                complete.model.unwrap_or(state_model),
-                complete.max_tokens,
-                complete.reasoning_effort,
-            )
-        };
-
-        let req = Request {
-            model,
-            system: complete.system,
-            messages: vec![Message::user(complete.prompt)],
-            tools: Vec::new(),
-            max_output_tokens,
-            reasoning_effort,
-        };
-        let mut stream = wire
-            .stream(req)
-            .await
-            .map_err(|err| RpcError::internal_error(format!("completion request failed: {err}")))?;
-        let mut content = String::new();
-        while let Some(event) = stream.next().await {
-            let event = event.map_err(|err| {
-                RpcError::internal_error(format!("completion stream failed: {err}"))
-            })?;
-            if let ResponseEvent::TextDelta(delta) = event {
-                content.push_str(&delta);
-            }
-        }
-        serde_json::to_value(HostCompleteResult { content }).map_err(|err| {
+        let result = ox_core::agent::run_host_complete(
+            state_wire,
+            &state_model,
+            &complete,
+            state_resolver.as_deref(),
+        )
+        .await
+        .map_err(|err| match err {
+            ox_core::agent::HostCompleteError::InvalidParams(msg) => RpcError::invalid_params(msg),
+            ox_core::agent::HostCompleteError::Internal(msg) => RpcError::internal_error(msg),
+        })?;
+        serde_json::to_value(result).map_err(|err| {
             RpcError::internal_error(format!("failed to serialize completion result: {err}"))
         })
     }

@@ -82,6 +82,8 @@ pub enum CommandEffect {
     Plugin(PluginCmd),
     /// Optional focus instruction for compaction.
     Compact(Option<String>),
+    /// Request a read-only session recap card without mutating conversation history.
+    Recap,
     OpenContext,
     /// `Some(name)` switches directly, and `None` opens the model picker.
     Model(Option<String>),

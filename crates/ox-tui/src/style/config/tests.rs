@@ -393,6 +393,48 @@ fn resolve_tui_config_deduplicates_task_segments_preserving_order() {
     assert_eq!(custom.tasks.max_visible, 3);
 }
 
+#[test]
+fn recap_config_defaults_aliases_and_rejects_model_with_profile() {
+    let default_cfg = TuiConfig::default();
+    assert_eq!(default_cfg.recap.idle_secs, None);
+    assert_eq!(default_cfg.recap.effective_idle_duration(), None);
+    assert_eq!(default_cfg.recap.model, None);
+    assert_eq!(default_cfg.recap.profile, None);
+
+    let configured: toml::Table = toml::from_str(indoc! {r#"
+        [recap]
+        idle_secs = 900
+        profile = "fast"
+    "#})
+    .expect("recap config table should parse");
+    let resolved = resolve_tui_config(None, None, &configured).expect("resolve recap config");
+    assert_eq!(resolved.recap.idle_secs, Some(900));
+    assert_eq!(
+        resolved.recap.effective_idle_duration(),
+        Some(std::time::Duration::from_mins(15))
+    );
+    assert_eq!(resolved.recap.profile.as_deref(), Some("fast"));
+
+    let alias_table: toml::Table = toml::from_str(indoc! {"
+        [recap]
+        recap_idle_secs = 0
+    "})
+    .expect("recap alias table should parse");
+    let alias_resolved = resolve_tui_config(None, None, &alias_table).expect("resolve recap alias");
+    assert_eq!(alias_resolved.recap.idle_secs, Some(0));
+    assert_eq!(alias_resolved.recap.effective_idle_duration(), None);
+
+    let both: toml::Table = toml::from_str(indoc! {r#"
+        [recap]
+        model = "fast-model"
+        profile = "fast"
+    "#})
+    .expect("conflicting recap table should parse as TOML");
+    let err = resolve_tui_config(None, None, &both)
+        .expect_err("setting both model and profile must fail");
+    assert!(err.to_string().contains("cannot specify both"));
+}
+
 fn write_base_preset(dir: &Path) -> PathBuf {
     let base_path = dir.join("base.toml");
     std::fs::write(

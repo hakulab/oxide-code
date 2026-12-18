@@ -1769,6 +1769,56 @@ impl App {
     }
 
     #[must_use]
+    pub const fn last_activity_at(&self) -> Instant {
+        self.activity.last_activity_at()
+    }
+
+    pub const fn record_activity(&mut self, now: Instant) {
+        self.activity.record_activity(now);
+    }
+
+    pub(crate) fn idle_compaction_deadline(
+        &self,
+        timeout: Duration,
+        keep_recent_tokens: u64,
+    ) -> Option<Instant> {
+        if self.is_busy()
+            || self.is_loading_plugins()
+            || self.has_active_permission_overlay()
+            || ox_core::compaction::find_cut_point(&self.transcript.messages, keep_recent_tokens)
+                .is_none()
+        {
+            return None;
+        }
+        self.activity.idle_compaction_deadline(timeout)
+    }
+
+    pub(crate) const fn mark_idle_compacted(&mut self) {
+        self.activity.mark_idle_compacted();
+    }
+
+    pub(crate) fn is_return_recap_due(&self, now: Instant) -> bool {
+        let Some(threshold) = self.tui_config.recap.effective_idle_duration() else {
+            return false;
+        };
+        !self.is_busy()
+            && !self.transcript.messages.is_empty()
+            && self.activity.is_return_recap_due(now, threshold)
+    }
+
+    pub(crate) const fn mark_recapped_this_window(&mut self) {
+        self.activity.mark_recapped();
+    }
+
+    pub fn push_recap_card(&mut self, content: impl Into<String>) {
+        self.transcript.push_recap_card(content);
+    }
+
+    pub(crate) const fn take_transcript_cleared(&mut self) -> bool {
+        self.transcript.take_cleared()
+    }
+
+    #[must_use]
     pub fn elapsed_turn_secs(&self) -> Option<u64> {
         self.activity.elapsed_turn_secs()
     }

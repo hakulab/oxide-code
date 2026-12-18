@@ -1113,14 +1113,9 @@ impl App {
 
             CommandEffect::Plugin(cmd) => self.apply_plugin_command(cmd),
 
-            CommandEffect::Compact(focus) => {
-                if self.is_busy() {
-                    self.queue_pending_compact(focus);
-                    None
-                } else {
-                    Some(AppAction::Compact(focus))
-                }
-            }
+            CommandEffect::Compact(focus) => self.apply_compact_command(focus),
+
+            CommandEffect::Recap => self.apply_recap_command(),
 
             CommandEffect::OpenContext => {
                 self.open_context_overlay();
@@ -1214,6 +1209,24 @@ impl App {
                 "Cannot reload plugins while the agent is busy.",
                 AppAction::ReloadPlugins,
             ),
+        }
+    }
+
+    fn apply_compact_command(&mut self, focus: Option<String>) -> Option<AppAction> {
+        if self.is_busy() {
+            self.queue_pending_compact(focus);
+            None
+        } else {
+            Some(AppAction::Compact(focus))
+        }
+    }
+
+    fn apply_recap_command(&mut self) -> Option<AppAction> {
+        if self.transcript.messages.is_empty() {
+            self.push_system_message("Nothing to recap yet.");
+            None
+        } else {
+            Some(AppAction::RequestRecap { manual: true })
         }
     }
 

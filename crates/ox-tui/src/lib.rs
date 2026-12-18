@@ -82,8 +82,8 @@ pub use runner::{
 pub use style::config::{
     Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TaskStripSegment,
     TuiChromeConfig, TuiConfig, TuiGlyphsConfig, TuiHintsConfig, TuiInputConfig, TuiLayoutConfig,
-    TuiMouseConfig, TuiPasteConfig, TuiPrefixesConfig, TuiTasksConfig, TuiTriggerConfig,
-    builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
+    TuiMouseConfig, TuiPasteConfig, TuiPrefixesConfig, TuiRecapConfig, TuiTasksConfig,
+    TuiTriggerConfig, builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
     load_tui_preset_from_toml, resolve_tui_config,
 };
 pub use style::theme::{

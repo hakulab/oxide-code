@@ -61,6 +61,10 @@ To prevent tight compaction loops when context remains near the limit, `ox` enfo
 - **Exhausted retries**: If all configured attempts fail, `ox` emits an error notice (in the TUI transcript or on `stderr` in `ox run`) and pauses further automatic compaction until usage drops below the threshold or you run `/compact`.
 - **High-water post-compaction usage**: If the turn immediately following automatic compaction still reports usage at or above the threshold, `ox` emits a warning noting fixed prompt or tool overhead or a low threshold and pauses further automatic compaction until usage drops below the threshold or you run `/compact`.
 
+### Idle
+
+Set `[compaction].idle_timeout_secs` in `config.toml` (opt-in, default unset; recommended above your provider's prompt-cache TTL) to run automatic compaction during idle periods in the interactive TUI. Once idle time since the last user input or turn completion exceeds `idle_timeout_secs` and history exceeds `keep_recent_tokens`, `ox` runs compaction at most once per idle window and cancels immediately if you start typing or submit input.
+
 ### Manual
 
 Run `/compact [focus]` in the TUI at any time (see [Commands]). Optional `focus` text is forwarded to the active compaction plugin as user focus instructions.

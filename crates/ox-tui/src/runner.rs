@@ -1,6 +1,7 @@
 //! Async terminal runner driving [`App`] with Crossterm events and [`Agent`].
 
 mod actions;
+mod recap;
 mod statusline;
 mod terminal;
 
@@ -19,12 +20,12 @@ use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use crossterm::event::{Event, EventStream};
+use crossterm::event::{Event, EventStream, KeyEventKind, MouseEventKind};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::{FutureExt as _, Stream, StreamExt as _};
 use ox_core::agent::{
-    Agent, AgentEvent, AgentEventStream, CancellationToken, RunOptions, SteeringOrigin,
-    SteeringReceiver, SteeringSender,
+    Agent, AgentEvent, AgentEventStream, CancellationToken, PreparedCompaction, RunOptions,
+    SteeringOrigin, SteeringReceiver, SteeringSender,
 };
 use ox_core::client::ReasoningEffort;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
@@ -41,6 +42,7 @@ use ox_core::subagent::{
     AgentSpawner, ConfigModelResolver, ForkedSession, ResolvedModelTarget, SpawnContext,
     SpawnLifecycle, SpawnPersistence, SpawnRun, SpawnSpec, TeamEvent,
 };
+use ox_protocol::plugin::{HostCompleteParams, HostCompleteResult};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 use tokio::signal::unix::{SignalKind, signal};
@@ -55,10 +57,11 @@ use self::actions::{
     write_file_and_report,
 };
 use self::actions::{
-    apply_clipboard_paste_outcome, apply_plugin_command_outcome, apply_plugin_load_outcome,
-    apply_service_restart_outcome, apply_single_plugin_task_outcome, handle_app_action,
-    rewind_agent_session, set_agent_reasoning_effort, spawn_diff_refresh, spawn_plugin_load,
-    start_mailbox_turn, switch_agent_model, switch_agent_session,
+    apply_clipboard_paste_outcome, apply_idle_compact_outcome, apply_plugin_command_outcome,
+    apply_plugin_load_outcome, apply_recap_outcome, apply_service_restart_outcome,
+    apply_single_plugin_task_outcome, cancel_active_recap, handle_app_action, rewind_agent_session,
+    set_agent_reasoning_effort, spawn_diff_refresh, spawn_idle_compact, spawn_plugin_load,
+    spawn_recap, start_mailbox_turn, switch_agent_model, switch_agent_session,
 };
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
@@ -188,6 +191,44 @@ pub trait PluginReloader: Send + Sync {
 type CompactResult = std::result::Result<(Vec<Message>, CompactionOutcome), CompactionError>;
 type CompactFuture<'a> = Pin<Box<dyn Future<Output = CompactResult> + 'a>>;
 
+pub(super) enum IdleCompactPrepared {
+    Agent(PreparedCompaction),
+    #[cfg(test)]
+    Mock {
+        original_messages: Vec<Message>,
+        next_messages: Vec<Message>,
+        outcome: CompactionOutcome,
+    },
+}
+
+impl IdleCompactPrepared {
+    pub(super) fn matches_history(&self, messages: &[Message]) -> bool {
+        match self {
+            Self::Agent(prepared) => prepared.matches_history(messages),
+            #[cfg(test)]
+            Self::Mock {
+                original_messages, ..
+            } => original_messages.as_slice() == messages,
+        }
+    }
+}
+
+type IdleCompactFuture = Pin<
+    Box<
+        dyn Future<Output = Option<std::result::Result<IdleCompactPrepared, CompactionError>>>
+            + Send
+            + 'static,
+    >,
+>;
+
+type CompleteFuture = Pin<
+    Box<
+        dyn Future<Output = Option<std::result::Result<HostCompleteResult, String>>>
+            + Send
+            + 'static,
+    >,
+>;
+
 pub(super) struct ModelSwitchOutcome {
     pub(super) target: ResolvedModelTarget,
     pub(super) active_model_key: Option<String>,
@@ -239,6 +280,34 @@ trait RunnerHost<B: Backend> {
     fn switch_session(&mut self, session_id: &str) -> Result<Vec<Message>>;
 
     fn on_compact(&mut self, focus: Option<String>, messages: Vec<Message>) -> CompactFuture<'_>;
+
+    fn idle_compaction_config(&self) -> Option<(Duration, u64)> {
+        None
+    }
+
+    fn start_idle_compact(
+        &mut self,
+        _messages: Vec<Message>,
+        _cancel: CancellationToken,
+    ) -> Option<IdleCompactFuture> {
+        None
+    }
+
+    fn commit_idle_compact(
+        &mut self,
+        _prepared: IdleCompactPrepared,
+        _messages: &mut Vec<Message>,
+    ) -> std::result::Result<CompactionOutcome, CompactionError> {
+        Err(CompactionError::NothingToCompact)
+    }
+
+    fn start_complete(
+        &mut self,
+        _params: HostCompleteParams,
+        _cancel: CancellationToken,
+    ) -> Option<CompleteFuture> {
+        None
+    }
 
     fn switch_model(
         &mut self,
@@ -407,6 +476,62 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
                 .await?;
             Ok((messages, outcome))
         })
+    }
+
+    fn idle_compaction_config(&self) -> Option<(Duration, u64)> {
+        let compaction = &self.agent.config().compaction;
+        compaction
+            .effective_idle_timeout()
+            .map(|timeout| (timeout, compaction.keep_recent_tokens))
+    }
+
+    fn start_idle_compact(
+        &mut self,
+        messages: Vec<Message>,
+        cancel: CancellationToken,
+    ) -> Option<IdleCompactFuture> {
+        let fut = self
+            .agent
+            .compact_detached(messages, CompactionTrigger::Auto, None, cancel);
+        Some(Box::pin(async move {
+            fut.await
+                .map(|result| result.map(IdleCompactPrepared::Agent))
+        }))
+    }
+
+    fn commit_idle_compact(
+        &mut self,
+        prepared: IdleCompactPrepared,
+        messages: &mut Vec<Message>,
+    ) -> std::result::Result<CompactionOutcome, CompactionError> {
+        match prepared {
+            IdleCompactPrepared::Agent(prepared) => {
+                self.agent.commit_compaction(prepared, messages)
+            }
+            #[cfg(test)]
+            IdleCompactPrepared::Mock {
+                next_messages,
+                outcome,
+                ..
+            } => {
+                *messages = next_messages;
+                Ok(outcome)
+            }
+        }
+    }
+
+    fn start_complete(
+        &mut self,
+        params: HostCompleteParams,
+        cancel: CancellationToken,
+    ) -> Option<CompleteFuture> {
+        let resolver = self
+            .model_resolver
+            .as_deref()
+            .map(|resolver| resolver as &dyn ox_core::subagent::ModelResolver);
+        Some(Box::pin(
+            self.agent.complete_detached(&params, resolver, cancel),
+        ))
     }
 
     fn switch_model(
@@ -782,6 +907,58 @@ struct DoctorRunOutcome {
     result: std::result::Result<DoctorReport, String>,
 }
 
+#[derive(Default)]
+pub(super) struct ActiveBackgroundOp {
+    cancel: Option<CancellationToken>,
+    generation: u64,
+}
+
+impl ActiveBackgroundOp {
+    pub(super) const fn is_active(&self) -> bool {
+        self.cancel.is_some()
+    }
+
+    pub(super) fn start(&mut self) -> (u64, CancellationToken) {
+        self.cancel_and_clear();
+        self.generation = self.generation.wrapping_add(1);
+        let token = CancellationToken::new();
+        self.cancel = Some(token.clone());
+        (self.generation, token)
+    }
+
+    pub(super) fn take_if_matching(&mut self, generation: u64) -> bool {
+        if self.cancel.is_some() && self.generation == generation {
+            self.cancel = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn cancel_and_clear(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+    }
+}
+
+impl Drop for ActiveBackgroundOp {
+    fn drop(&mut self) {
+        self.cancel_and_clear();
+    }
+}
+
+struct IdleCompactOutcome {
+    generation: u64,
+    result: std::result::Result<IdleCompactPrepared, CompactionError>,
+}
+
+struct RecapOutcome {
+    generation: u64,
+    manual: bool,
+    result: std::result::Result<HostCompleteResult, String>,
+}
+
 enum BackgroundEvent {
     PluginCommand(Box<PluginCommandOutcome>),
     PluginLoad(PluginLoadOutcome),
@@ -792,6 +969,8 @@ enum BackgroundEvent {
     TaskCancelNotice(String),
     DiffRefresh(DiffRefreshOutcome),
     Doctor(DoctorRunOutcome),
+    IdleCompact(IdleCompactOutcome),
+    Recap(RecapOutcome),
 }
 
 struct CancelOnDrop(CancellationToken);
@@ -825,6 +1004,8 @@ struct LoopContext<'ctx, B: Backend, H: RunnerHost<B>> {
     active_btw: &'ctx mut ActiveBtw,
     active_side: &'ctx mut ActiveSideTurn,
     active_plugin_load: &'ctx mut ActivePluginLoad,
+    active_idle_compact: &'ctx mut ActiveBackgroundOp,
+    active_recap: &'ctx mut ActiveBackgroundOp,
     host: &'ctx mut H,
     background_tx: &'ctx mpsc::UnboundedSender<BackgroundEvent>,
     shell_cancel: &'ctx CancelOnDrop,
@@ -837,6 +1018,8 @@ struct LoopState {
     active_btw: ActiveBtw,
     active_side: ActiveSideTurn,
     active_plugin_load: ActivePluginLoad,
+    active_idle_compact: ActiveBackgroundOp,
+    active_recap: ActiveBackgroundOp,
     shell_cancel: CancelOnDrop,
     refresher: StatuslineRefresher,
     background_tx: mpsc::UnboundedSender<BackgroundEvent>,
@@ -884,6 +1067,8 @@ impl LoopState {
             );
         }
 
+        app.record_activity(Instant::now().into_std());
+
         Self {
             terminal_size: initial_size,
             plugin_view_resize_deadline: None,
@@ -891,6 +1076,8 @@ impl LoopState {
             active_btw: ActiveBtw::default(),
             active_side: ActiveSideTurn::default(),
             active_plugin_load,
+            active_idle_compact: ActiveBackgroundOp::default(),
+            active_recap: ActiveBackgroundOp::default(),
             shell_cancel: CancelOnDrop::new(),
             refresher: StatuslineRefresher::new(),
             background_tx,
@@ -923,6 +1110,8 @@ impl LoopState {
             active_btw: &mut self.active_btw,
             active_side: &mut self.active_side,
             active_plugin_load: &mut self.active_plugin_load,
+            active_idle_compact: &mut self.active_idle_compact,
+            active_recap: &mut self.active_recap,
             host,
             background_tx: &self.background_tx,
             shell_cancel: &self.shell_cancel,
@@ -965,9 +1154,10 @@ where
 
         let statusline_debounce = state.refresher.debounce_deadline();
         let notice_deadline = notice_expiry_deadline(app);
+        let idle_compact_deadline = idle_compaction_deadline(app, &state, &host);
         tokio::select! {
             maybe_signal = signals.next(), if !state.signals_closed => {
-                if matches!(handle_signal_event(maybe_signal, terminal, &mut state, &mut host)?, LoopControl::Break) {
+                if matches!(handle_signal_event(maybe_signal, terminal, app, &mut state, &mut host)?, LoopControl::Break) {
                     break;
                 }
             }
@@ -1029,7 +1219,7 @@ where
             }
 
             () = wait_for_mailbox_notify(state.mailbox_notify.as_deref()), if state.mailbox_notify.is_some() && state.active_turn.stream.is_none() && !app.is_loading_plugins() => {
-                handle_mailbox_notify(app, &mut state.active_turn, &mut host, &mut state.redraw);
+                handle_mailbox_notify(app, &mut state.active_turn, &mut state.active_idle_compact, &mut host, &mut state.redraw);
             }
 
             Some(lines) = state.refresher.result_rx.recv(), if state.refresher.in_flight => {
@@ -1047,6 +1237,10 @@ where
 
             () = sleep_until_optional(notice_deadline.map(|(at, _)| at)), if notice_deadline.is_some() => {
                 handle_notice_expiry(app, notice_deadline, &mut state.redraw);
+            }
+
+            () = sleep_until_optional(idle_compact_deadline), if idle_compact_deadline.is_some() => {
+                spawn_idle_compact(app, &mut state.active_idle_compact, &mut host, &state.background_tx);
             }
         }
     }
@@ -1151,6 +1345,7 @@ fn handle_team_select(
 fn handle_signal_event<B: Backend, H: RunnerHost<B>>(
     maybe_signal: Option<SignalEvent>,
     terminal: &mut Terminal<B>,
+    app: &mut App,
     state: &mut LoopState,
     host: &mut H,
 ) -> Result<LoopControl>
@@ -1160,10 +1355,13 @@ where
     match maybe_signal {
         Some(SignalEvent::Terminate) => {
             cancel_all_active(
+                app,
                 &mut state.active_turn,
                 &mut state.active_btw,
                 &mut state.active_side,
                 &mut state.active_plugin_load,
+                &mut state.active_idle_compact,
+                &mut state.active_recap,
                 &state.shell_cancel,
             );
             Ok(LoopControl::Break)
@@ -1190,6 +1388,14 @@ fn handle_background_event<B: Backend, H: RunnerHost<B>>(
 ) {
     match event {
         BackgroundEvent::PluginCommand(outcome) => {
+            if !app.is_busy()
+                && matches!(
+                    &outcome.result,
+                    Ok(out) if out.mode == ox_core::plugin::PluginCommandOutputMode::Prompt
+                )
+            {
+                state.active_idle_compact.cancel_and_clear();
+            }
             apply_plugin_command_outcome(*outcome, app, &mut state.active_turn, host);
         }
         BackgroundEvent::PluginLoad(outcome) => {
@@ -1203,6 +1409,9 @@ fn handle_background_event<B: Backend, H: RunnerHost<B>>(
             apply_service_restart_outcome(outcome, app, host, &state.background_tx);
         }
         BackgroundEvent::ShellCommand(outcome) => {
+            if outcome.inject {
+                state.active_idle_compact.cancel_and_clear();
+            }
             apply_shell_command_outcome(app, outcome);
             if app.is_diff_pane_open()
                 && let AppAction::RefreshDiff {
@@ -1225,6 +1434,12 @@ fn handle_background_event<B: Backend, H: RunnerHost<B>>(
         }
         BackgroundEvent::Doctor(outcome) => {
             app.apply_doctor_result(outcome.generation, outcome.result);
+        }
+        BackgroundEvent::IdleCompact(outcome) => {
+            apply_idle_compact_outcome(outcome, app, &mut state.active_idle_compact, host);
+        }
+        BackgroundEvent::Recap(outcome) => {
+            apply_recap_outcome(outcome, app, &mut state.active_recap);
         }
     }
 }
@@ -1249,12 +1464,14 @@ fn handle_optional_event<T>(
 fn handle_mailbox_notify<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     active_turn: &mut ActiveTurn,
+    active_idle_compact: &mut ActiveBackgroundOp,
     host: &mut H,
     redraw: &mut RedrawState,
 ) {
     if let Some(mailbox) = app.mailbox().cloned() {
         let pending = mailbox.drain_inbox(ROOT_PEER_ID);
         if !pending.is_empty() {
+            active_idle_compact.cancel_and_clear();
             start_mailbox_turn(app, &pending, active_turn, host);
             redraw.needs_redraw = true;
         }
@@ -1447,14 +1664,14 @@ where
         return Ok(LoopControl::Break);
     };
     match event_result? {
-        Event::Key(key) => {
-            let Some(action) = ctx.app.handle_key(key) else {
-                return Ok(LoopControl::Continue);
-            };
-            handle_app_action(action, ctx).await
-        }
+        Event::Key(key) => handle_key_event(key, ctx).await,
 
         Event::Mouse(mouse) => {
+            if !matches!(mouse.kind, MouseEventKind::Moved) {
+                let now = Instant::now().into_std();
+                ctx.active_idle_compact.cancel_and_clear();
+                ctx.app.record_activity(now);
+            }
             let Some(action) = ctx.app.handle_mouse(mouse) else {
                 return Ok(LoopControl::Continue);
             };
@@ -1462,7 +1679,35 @@ where
         }
 
         Event::Paste(text) => {
+            let now = Instant::now().into_std();
+            ctx.active_idle_compact.cancel_and_clear();
+            if !ctx.active_recap.is_active() && ctx.app.is_return_recap_due(now) {
+                ctx.app.mark_recapped_this_window();
+                spawn_recap(
+                    ctx.app,
+                    ctx.active_recap,
+                    ctx.host,
+                    ctx.background_tx,
+                    false,
+                );
+            }
+            ctx.app.record_activity(now);
             ctx.app.handle_paste(text);
+            Ok(LoopControl::Continue)
+        }
+
+        Event::FocusGained => {
+            let now = Instant::now().into_std();
+            if !ctx.active_recap.is_active() && ctx.app.is_return_recap_due(now) {
+                ctx.app.mark_recapped_this_window();
+                spawn_recap(
+                    ctx.app,
+                    ctx.active_recap,
+                    ctx.host,
+                    ctx.background_tx,
+                    false,
+                );
+            }
             Ok(LoopControl::Continue)
         }
 
@@ -1475,8 +1720,61 @@ where
             Ok(LoopControl::Continue)
         }
 
-        _ => Ok(LoopControl::Continue),
+        Event::FocusLost => Ok(LoopControl::Continue),
     }
+}
+
+async fn handle_key_event<B, H>(
+    key: crossterm::event::KeyEvent,
+    ctx: &mut LoopContext<'_, B, H>,
+) -> Result<LoopControl>
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+    H: RunnerHost<B>,
+{
+    let now = Instant::now().into_std();
+    let is_press = key.kind == KeyEventKind::Press;
+    let recap_due = is_press && !ctx.active_recap.is_active() && ctx.app.is_return_recap_due(now);
+    if is_press {
+        ctx.active_idle_compact.cancel_and_clear();
+    }
+    let action = ctx.app.handle_key(key);
+    let cleared = ctx.app.take_transcript_cleared();
+    if cleared {
+        ctx.active_idle_compact.cancel_and_clear();
+        cancel_active_recap(ctx.app, ctx.active_recap);
+    }
+    if is_press {
+        if recap_due
+            && !cleared
+            && !matches!(
+                action,
+                Some(
+                    AppAction::Quit
+                        | AppAction::RequestRecap { .. }
+                        | AppAction::SwitchSession(_)
+                        | AppAction::Fork(_)
+                        | AppAction::ForkSession { .. }
+                        | AppAction::Rewind(_)
+                )
+            )
+        {
+            ctx.app.mark_recapped_this_window();
+            spawn_recap(
+                ctx.app,
+                ctx.active_recap,
+                ctx.host,
+                ctx.background_tx,
+                false,
+            );
+        }
+        ctx.app.record_activity(now);
+    }
+    let Some(action) = action else {
+        return Ok(LoopControl::Continue);
+    };
+    handle_app_action(action, ctx).await
 }
 
 async fn next_agent_event(stream: &mut Option<AgentEventStream>) -> Option<AgentEvent> {
@@ -1681,18 +1979,40 @@ fn handle_side_event<B: Backend, H: RunnerHost<B>>(
     immediate
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cancels each runner-owned background slot in one place on exit"
+)]
 fn cancel_all_active(
+    app: &mut App,
     active_turn: &mut ActiveTurn,
     active_btw: &mut ActiveBtw,
     active_side: &mut ActiveSideTurn,
     active_plugin_load: &mut ActivePluginLoad,
+    active_idle_compact: &mut ActiveBackgroundOp,
+    active_recap: &mut ActiveBackgroundOp,
     shell_cancel: &CancelOnDrop,
 ) {
     active_turn.cancel_and_clear();
     active_btw.cancel_and_clear();
     active_side.cancel_and_clear();
     active_plugin_load.abort_and_clear();
+    active_idle_compact.cancel_and_clear();
+    cancel_active_recap(app, active_recap);
     shell_cancel.cancel();
+}
+
+fn idle_compaction_deadline<B: Backend, H: RunnerHost<B>>(
+    app: &App,
+    state: &LoopState,
+    host: &H,
+) -> Option<Instant> {
+    if state.active_turn.stream.is_some() || state.active_idle_compact.is_active() {
+        return None;
+    }
+    let (timeout, keep_recent_tokens) = host.idle_compaction_config()?;
+    let deadline_std = app.idle_compaction_deadline(timeout, keep_recent_tokens)?;
+    Some(Instant::from_std(deadline_std))
 }
 
 fn drain_unbounded_events<T>(
@@ -1803,6 +2123,7 @@ fn finish_turn(app: &mut App, active_turn: &mut ActiveTurn) {
     active_turn.cancel = None;
     active_turn.clear_turn_metrics();
     app.restore_pending_steering();
+    app.record_activity(Instant::now().into_std());
 }
 
 fn handle_agent_event(

@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ox_core::agent::{SteeringMessage, SteeringSender};
 use ox_core::catalog::ModelPricing;
@@ -251,6 +251,7 @@ pub(super) struct TranscriptState {
     pub(super) scroll: ScrollState,
     pub(super) expanded: bool,
     pub(super) markdown_caches: RefCell<Vec<MarkdownCache>>,
+    cleared_since_check: bool,
 }
 
 impl Default for TranscriptState {
@@ -264,6 +265,7 @@ impl Default for TranscriptState {
             scroll: ScrollState::new(),
             expanded: false,
             markdown_caches: RefCell::new(Vec::new()),
+            cleared_since_check: false,
         }
     }
 }
@@ -301,6 +303,13 @@ impl TranscriptState {
 
     pub(super) fn push_markdown_message(&mut self, msg: impl Into<String>) {
         self.entries.push(TranscriptEntry::Markdown(msg.into()));
+        self.scroll.reset();
+    }
+
+    pub(super) fn push_recap_card(&mut self, content: impl Into<String>) {
+        self.entries.push(TranscriptEntry::Recap {
+            content: content.into(),
+        });
         self.scroll.reset();
     }
 
@@ -360,6 +369,11 @@ impl TranscriptState {
         self.hidden_turns = 0;
         self.messages.clear();
         self.scroll.reset();
+        self.cleared_since_check = true;
+    }
+
+    pub(super) const fn take_cleared(&mut self) -> bool {
+        std::mem::replace(&mut self.cleared_since_check, false)
     }
 
     pub(super) fn rewind_before_turn(&mut self, turn_index: usize) -> Option<String> {
@@ -640,6 +654,9 @@ pub(super) struct ActivityState {
     task_clock_override: Option<Instant>,
     spinner_tick: usize,
     active_steering: Option<SteeringSender>,
+    last_activity_at: Instant,
+    idle_compacted_this_window: bool,
+    recapped_this_window: bool,
 }
 
 impl Default for ActivityState {
@@ -651,6 +668,9 @@ impl Default for ActivityState {
             task_clock_override: None,
             spinner_tick: 0,
             active_steering: None,
+            last_activity_at: Instant::now(),
+            idle_compacted_this_window: false,
+            recapped_this_window: false,
         }
     }
 }
@@ -718,6 +738,33 @@ impl ActivityState {
 
     pub(super) const fn turn_started_at(&self) -> Option<Instant> {
         self.turn_started_at
+    }
+
+    pub(super) const fn last_activity_at(&self) -> Instant {
+        self.last_activity_at
+    }
+
+    pub(super) const fn record_activity(&mut self, now: Instant) {
+        self.last_activity_at = now;
+        self.idle_compacted_this_window = false;
+        self.recapped_this_window = false;
+    }
+
+    pub(super) fn idle_compaction_deadline(&self, timeout: Duration) -> Option<Instant> {
+        (!self.idle_compacted_this_window).then(|| self.last_activity_at + timeout)
+    }
+
+    pub(super) const fn mark_idle_compacted(&mut self) {
+        self.idle_compacted_this_window = true;
+    }
+
+    pub(super) fn is_return_recap_due(&self, now: Instant, threshold: Duration) -> bool {
+        !self.recapped_this_window
+            && now.saturating_duration_since(self.last_activity_at) >= threshold
+    }
+
+    pub(super) const fn mark_recapped(&mut self) {
+        self.recapped_this_window = true;
     }
 
     pub(super) fn elapsed_turn_secs(&self) -> Option<u64> {

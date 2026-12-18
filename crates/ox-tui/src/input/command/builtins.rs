@@ -78,6 +78,14 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         CommandExecution::Immediate,
         |_, ctx| CommandEffect::MarkdownMessage(ctx.registry.format_help_markdown(ctx.keymap)),
     );
+    register_spec(
+        registry,
+        "recap",
+        "Show a read-only recap card of the current session without changing history",
+        None,
+        CommandExecution::Immediate,
+        |_, _| CommandEffect::Recap,
+    );
 }
 
 fn register_session_builtins(registry: &mut CommandRegistry) {
