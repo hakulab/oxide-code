@@ -68,25 +68,25 @@ let
 
   pluginPackages = workspacePluginPackages // externalPluginPackages;
 
-  ox-skills =
-    pkgs.runCommand "ox-skills-${version}"
+  ox-resources =
+    pkgs.runCommand "ox-resources-${version}"
       {
         meta = {
-          description = "Bundled official skills for oxide-code";
+          description = "Bundled official resource package for oxide-code";
           homepage = "https://github.com/hakulab/oxide-code";
           license = pkgs.lib.licenses.mit;
         };
       }
       ''
-        mkdir -p $out/share/ox
-        cp -r ${pkgs.lib.cleanSource ../skills} $out/share/ox/skills
+        mkdir -p $out/share/ox/packages
+        cp -r ${pkgs.lib.cleanSource ../packages/default} $out/share/ox/packages/default
       '';
 
   oxWithPlugins = pkgs.symlinkJoin {
     name = "ox-${version}";
     paths = [
       ox
-      ox-skills
+      ox-resources
     ]
     ++ builtins.attrValues pluginPackages;
     nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
@@ -96,12 +96,12 @@ let
         --prefix XDG_DATA_DIRS : $out/share
     '';
     meta = ox.meta // {
-      description = "oxide-code with bundled official plugins and skills";
+      description = "oxide-code with bundled official plugins and resources";
     };
   };
 in
 {
   default = oxWithPlugins;
-  inherit ox ox-skills;
+  inherit ox ox-resources;
 }
 // pluginPackages

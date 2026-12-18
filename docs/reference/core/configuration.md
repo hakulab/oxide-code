@@ -52,11 +52,12 @@ $XDG_CONFIG_HOME/ox/
 
 Hidden files (leading `.`) are ignored. `profiles/` loads `.toml` files first and `.md` files second (so Markdown overrides TOML on key collisions within the same directory), while the other per-kind directories load `.toml` files. Layers merge deterministically from lowest to highest precedence:
 
-1. Declared `package_roots` (in list order, deduplicated by canonical path)
-2. `config.toml`
-3. `config.d/*.toml` (lexicographical filename order)
-4. Per-kind directories listed above
-5. CLI flags (see [Provider Flags])
+1. Auto-discovered bundled resource packages (`packages/*`, deduplicated by canonical path)
+2. Declared `package_roots` (in list order, deduplicated by canonical path)
+3. `config.toml`
+4. `config.d/*.toml` (lexicographical filename order)
+5. Per-kind directories listed above
+6. CLI flags (see [Provider Flags])
 
 Merge behavior depends on value kind:
 
@@ -67,13 +68,50 @@ Merge behavior depends on value kind:
 
 ## Package Roots
 
-`package_roots` lists directories that bundle reusable declarative configuration and resources using the same layout as `$XDG_CONFIG_HOME/ox/` above, plus an optional `package.toml` manifest (`name = "..."`).
+`package_roots` lists directories that bundle reusable declarative configuration and resources using the same layout as `$XDG_CONFIG_HOME/ox/` above, plus an optional `package.toml` manifest.
+
+### Bundled Resource Packages
+
+`ox` auto-discovers native resource packages containing `package.toml` at lowest precedence (`workspace > user config > explicit package_roots > bundled packages`), deduplicated by canonical path. Search locations load from lowest to highest precedence:
+
+1. `<exe-dir>/packages/*`: extracted release archives
+2. `<exe-dir>/../share/ox/packages/*`: Homebrew and FHS installs
+3. `<dir>/ox/packages/*` for each entry in `$XDG_DATA_DIRS`: wrapped Nix packages, where earlier `XDG_DATA_DIRS` entries take precedence
+4. `$XDG_DATA_HOME/ox/packages/*`: Home Manager and user data installs
+
+Bundled packages load even without a user `config.toml`, and `ox doctor` reports all discovered packages along with any `min_ox_version` compatibility warnings.
+
+### `package.toml` Manifest
+
+```toml title="package.toml"
+name = "default"
+version = "0.2.0-rc.1"
+description = "Official bundled resources for oxide-code"
+license = "MIT"
+authors = ["hakulab"]
+homepage = "https://ox.hakula.xyz"
+repository = "https://github.com/hakulab/oxide-code"
+min_ox_version = "0.2.0-rc.1"
+```
+
+All fields are optional, and unknown keys are ignored for forward compatibility:
+
+| Field            | Type       | Default        | Description                                                           |
+| ---------------- | ---------- | -------------- | --------------------------------------------------------------------- |
+| `name`           | `string`   | directory name | Human-readable package name                                           |
+| `version`        | `string`   | None           | Semantic version of the package                                       |
+| `description`    | `string`   | None           | Short summary of the package                                          |
+| `license`        | `string`   | None           | SPDX license identifier                                               |
+| `authors`        | `string[]` | `[]`           | Package authors                                                       |
+| `homepage`       | `string`   | None           | Package homepage URL                                                  |
+| `repository`     | `string`   | None           | Source repository URL                                                 |
+| `min_ox_version` | `string`   | None           | Minimum required `ox` semantic version. Warns in logs and `ox doctor` |
 
 Package roots follow these rules:
 
 - **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
 - **Reusable definitions**: Package roots supply named providers, models, profiles, hooks, plugins, and converters, along with overridable `[mcp]`, `[guard]`, `[compaction]`, `[tui]`, `[statusline]`, and `[keybindings]` defaults, without taking over user-global preferences or security boundaries.
-- **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across `package_roots` and the user configuration root, deduplicated by canonical path (see [Skills] and [System Prompt] for precedence order).
+- **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across bundled packages, explicit `package_roots`, and the user configuration root, deduplicated by canonical path (see [Skills] and [System Prompt] for precedence order).
 - **Disallowed keys**: Package roots cannot set user-scoped or chaining keys: `default_model`, `max_stop_blocks`, `theme`, `attachments.policy`, `attachments.max_bytes`, or `package_roots` (setting any of these returns a configuration error).
 
 ## Example

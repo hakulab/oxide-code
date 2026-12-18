@@ -950,3 +950,330 @@ fn load_layered_config_merges_attachments_and_compaction_tables() {
         Some("Preserve exact error traces.")
     );
 }
+
+#[test]
+fn package_manifest_parses_full_metadata_and_ignores_unknown_fields() {
+    let manifest: PackageManifest = toml::from_str(indoc! {r#"
+        name = "default"
+        version = "0.2.0-rc.1"
+        description = "Official bundled resources for oxide-code"
+        license = "MIT"
+        authors = ["hakulab"]
+        homepage = "https://ox.hakula.xyz"
+        repository = "https://github.com/hakulab/oxide-code"
+        min_ox_version = "0.2.0-rc.1"
+        future_field = "ignored"
+    "#})
+    .unwrap();
+
+    assert_eq!(manifest.name.as_deref(), Some("default"));
+    assert_eq!(manifest.version.as_deref(), Some("0.2.0-rc.1"));
+    assert_eq!(
+        manifest.description.as_deref(),
+        Some("Official bundled resources for oxide-code")
+    );
+    assert_eq!(manifest.license.as_deref(), Some("MIT"));
+    assert_eq!(manifest.authors, vec!["hakulab"]);
+    assert_eq!(manifest.homepage.as_deref(), Some("https://ox.hakula.xyz"));
+    assert_eq!(
+        manifest.repository.as_deref(),
+        Some("https://github.com/hakulab/oxide-code")
+    );
+    assert_eq!(manifest.min_ox_version.as_deref(), Some("0.2.0-rc.1"));
+}
+
+#[test]
+fn package_manifest_min_ox_version_checks_semver_and_prereleases() {
+    let check = |min: Option<&str>, current: &str| {
+        let manifest = PackageManifest {
+            min_ox_version: min.map(ToOwned::to_owned),
+            ..PackageManifest::default()
+        };
+        manifest.check_min_ox_version(current)
+    };
+
+    assert_eq!(check(None, "0.2.0-rc.1"), VersionCompatibility::Compatible);
+    assert_eq!(
+        check(Some("0.2.0-rc.1"), "0.2.0-rc.1"),
+        VersionCompatibility::Compatible
+    );
+    assert_eq!(
+        check(Some("0.2.0-rc.1"), "0.2.0-rc.2"),
+        VersionCompatibility::Compatible
+    );
+    assert_eq!(
+        check(Some("0.2.0-rc.2"), "0.2.0-rc.10"),
+        VersionCompatibility::Compatible
+    );
+    assert_eq!(
+        check(Some("0.2.0-rc.1"), "0.2.0"),
+        VersionCompatibility::Compatible
+    );
+    assert_eq!(
+        check(Some("0.2.0-rc.1+build.1"), "0.2.0-rc.1+build.9"),
+        VersionCompatibility::Compatible
+    );
+    assert_eq!(
+        check(Some("0.2.0"), "0.2.0-rc.1"),
+        VersionCompatibility::TooOld {
+            required: "0.2.0".to_owned(),
+            current: "0.2.0-rc.1".to_owned(),
+        }
+    );
+    assert_eq!(
+        check(Some("0.2.0-rc.10"), "0.2.0-rc.2"),
+        VersionCompatibility::TooOld {
+            required: "0.2.0-rc.10".to_owned(),
+            current: "0.2.0-rc.2".to_owned(),
+        }
+    );
+    assert_eq!(
+        check(Some("1.0.0-1"), "1.0.0-alpha"),
+        VersionCompatibility::Compatible
+    );
+    assert_eq!(
+        check(Some("1.0.0-alpha"), "1.0.0-1"),
+        VersionCompatibility::TooOld {
+            required: "1.0.0-alpha".to_owned(),
+            current: "1.0.0-1".to_owned(),
+        }
+    );
+    assert_eq!(
+        check(Some("1.0.0-alpha"), "1.0.0-alpha.1"),
+        VersionCompatibility::Compatible
+    );
+    assert_eq!(
+        check(Some("1.0.0-alpha.1"), "1.0.0-alpha"),
+        VersionCompatibility::TooOld {
+            required: "1.0.0-alpha.1".to_owned(),
+            current: "1.0.0-alpha".to_owned(),
+        }
+    );
+    for invalid in [
+        "not-a-version",
+        "1.0.0+",
+        "1.0.0+a..b",
+        "1.0.0+a+b",
+        "01.2.3",
+        "1.0.0-01",
+        "1.0.0-alpha!",
+    ] {
+        assert_eq!(
+            check(Some(invalid), "0.2.0-rc.1"),
+            VersionCompatibility::InvalidRequirement(invalid.to_owned()),
+            "expected `{invalid}` to be rejected"
+        );
+    }
+}
+
+#[test]
+fn discover_bundled_package_dirs_orders_filters_and_deduplicates() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("install");
+    let exe_dir = prefix.join("bin");
+    let xdg_data_dir_a = dir.path().join("xdg-data-dir-a");
+    let xdg_data_dir_b = dir.path().join("xdg-data-dir-b");
+    let xdg_data_home = dir.path().join("xdg-data-home");
+
+    let write_pkg = |path: &Path| {
+        fs::create_dir_all(path).unwrap();
+        fs::write(path.join("package.toml"), r#"name = "pkg""#).unwrap();
+    };
+
+    let exe_pkg = exe_dir.join("packages/01-exe");
+    let share_pkg = prefix.join("share/ox/packages/02-share");
+    let second_data_dir_pkg = xdg_data_dir_b.join("ox/packages/03-dir-b");
+    let first_data_dir_pkg = xdg_data_dir_a.join("ox/packages/04-dir-a");
+    let home_pkg = xdg_data_home.join("ox/packages/05-home");
+
+    for pkg in [
+        &exe_pkg,
+        &share_pkg,
+        &second_data_dir_pkg,
+        &first_data_dir_pkg,
+        &home_pkg,
+    ] {
+        write_pkg(pkg);
+    }
+
+    // Non-package entries (missing package.toml, hidden directory, regular file) must be ignored.
+    fs::create_dir_all(exe_dir.join("packages/no-manifest")).unwrap();
+    write_pkg(&exe_dir.join("packages/.hidden"));
+    fs::write(exe_dir.join("packages/README.md"), "not a dir").unwrap();
+
+    // Symlink duplicate of exe_pkg in xdg_data_home must be deduplicated by canonical path.
+    std::os::unix::fs::symlink(&exe_pkg, xdg_data_home.join("ox/packages/99-dup")).unwrap();
+
+    let discovered = discover_bundled_package_dirs(
+        Some(&exe_dir),
+        &[xdg_data_dir_a, xdg_data_dir_b],
+        Some(&xdg_data_home),
+    );
+    assert_eq!(
+        discovered,
+        vec![
+            exe_pkg,
+            share_pkg,
+            second_data_dir_pkg,
+            first_data_dir_pkg,
+            home_pkg,
+        ]
+    );
+}
+
+#[test]
+fn bundled_packages_load_at_lowest_precedence_and_support_bundled_only_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundled_pkg = dir.path().join("bundled-default");
+    let explicit_pkg = dir.path().join("explicit-pkg");
+    let user_root = dir.path().join("user");
+
+    fs::create_dir_all(bundled_pkg.join("skills")).unwrap();
+    fs::create_dir_all(bundled_pkg.join("prompts")).unwrap();
+    fs::create_dir_all(bundled_pkg.join("themes")).unwrap();
+    fs::create_dir_all(bundled_pkg.join("profiles")).unwrap();
+    fs::write(
+        bundled_pkg.join("package.toml"),
+        indoc! {r#"
+            name = "default"
+            version = "0.2.0-rc.1"
+            description = "Bundled default"
+        "#},
+    )
+    .unwrap();
+    fs::write(
+        bundled_pkg.join("profiles/helper.toml"),
+        r#"system_prompt = "bundled""#,
+    )
+    .unwrap();
+    fs::write(bundled_pkg.join("themes/base.toml"), "# bundled").unwrap();
+    fs::write(bundled_pkg.join("AGENTS.md"), "bundled agents").unwrap();
+
+    fs::create_dir_all(explicit_pkg.join("skills")).unwrap();
+    fs::create_dir_all(explicit_pkg.join("themes")).unwrap();
+    fs::create_dir_all(explicit_pkg.join("profiles")).unwrap();
+    fs::write(explicit_pkg.join("package.toml"), r#"name = "explicit""#).unwrap();
+    fs::write(
+        explicit_pkg.join("profiles/helper.toml"),
+        r#"system_prompt = "explicit""#,
+    )
+    .unwrap();
+    fs::write(explicit_pkg.join("themes/base.toml"), "# explicit").unwrap();
+
+    fs::create_dir_all(user_root.join("skills")).unwrap();
+    fs::write(
+        user_root.join("config.toml"),
+        format!(r#"package_roots = ["{}"]"#, explicit_pkg.display()),
+    )
+    .unwrap();
+
+    let loaded =
+        Config::load_from_dir_with_bundled(&user_root, std::slice::from_ref(&bundled_pkg)).unwrap();
+    assert!(loaded.has_user_config);
+    assert_eq!(loaded.package_roots.len(), 2);
+    assert_eq!(loaded.package_roots[0].name, "default");
+    assert_eq!(loaded.package_roots[0].origin, PackageOrigin::Bundled);
+    assert_eq!(
+        loaded.package_roots[0].manifest.version.as_deref(),
+        Some("0.2.0-rc.1")
+    );
+    assert_eq!(loaded.package_roots[1].name, "explicit");
+    assert_eq!(loaded.package_roots[1].origin, PackageOrigin::Explicit);
+    assert_eq!(
+        loaded.config.profiles["helper"].system_prompt.as_deref(),
+        Some("explicit")
+    );
+    assert_eq!(
+        loaded.resolve_theme("base"),
+        Some(explicit_pkg.join("themes/base.toml").as_path())
+    );
+    assert_eq!(
+        loaded.package_skill_dirs(),
+        vec![bundled_pkg.join("skills"), explicit_pkg.join("skills")]
+    );
+
+    // Empty user directory must keep has_user_config = false while still loading bundled packages.
+    let empty_user = dir.path().join("empty-user");
+    fs::create_dir_all(&empty_user).unwrap();
+    let empty_loaded =
+        Config::load_from_dir_with_bundled(&empty_user, std::slice::from_ref(&bundled_pkg))
+            .unwrap();
+    assert!(!empty_loaded.has_user_config);
+    assert_eq!(empty_loaded.package_roots.len(), 1);
+    assert_eq!(
+        empty_loaded.package_skill_dirs(),
+        vec![bundled_pkg.join("skills")]
+    );
+
+    // Bundled-only mode (no user config directory at all).
+    let bundled_only = Config::load_bundled_only(std::slice::from_ref(&bundled_pkg)).unwrap();
+    assert!(!bundled_only.has_user_config);
+    assert_eq!(bundled_only.package_roots.len(), 1);
+    assert_eq!(
+        bundled_only.config.profiles["helper"]
+            .system_prompt
+            .as_deref(),
+        Some("bundled")
+    );
+    assert_eq!(
+        bundled_only.instruction_files(),
+        vec![bundled_pkg.join("AGENTS.md")]
+    );
+}
+
+#[test]
+fn explicit_package_root_aliasing_bundled_package_elevates_precedence_and_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundled_a = dir.path().join("bundled-a");
+    let bundled_b = dir.path().join("bundled-b");
+    let user_root = dir.path().join("user");
+
+    for (pkg, name, prompt) in [
+        (&bundled_a, "pkg-a", "from a"),
+        (&bundled_b, "pkg-b", "from b"),
+    ] {
+        fs::create_dir_all(pkg.join("profiles")).unwrap();
+        fs::write(pkg.join("package.toml"), format!(r#"name = "{name}""#)).unwrap();
+        fs::write(
+            pkg.join("profiles/shared.toml"),
+            format!(r#"system_prompt = "{prompt}""#),
+        )
+        .unwrap();
+    }
+
+    let symlink_a = dir.path().join("linked-a");
+    std::os::unix::fs::symlink(&bundled_a, &symlink_a).unwrap();
+
+    fs::create_dir_all(&user_root).unwrap();
+    fs::write(
+        user_root.join("config.toml"),
+        format!(r#"package_roots = ["{}"]"#, symlink_a.display()),
+    )
+    .unwrap();
+
+    // Bundled order is [bundled_a, bundled_b], so bundled_b would normally beat bundled_a.
+    // Explicitly declaring linked-a must elevate bundled_a above bundled_b as Explicit.
+    let loaded = Config::load_from_dir_with_bundled(&user_root, &[bundled_a, bundled_b]).unwrap();
+    assert_eq!(loaded.package_roots.len(), 2);
+    assert_eq!(loaded.package_roots[0].name, "pkg-b");
+    assert_eq!(loaded.package_roots[0].origin, PackageOrigin::Bundled);
+    assert_eq!(loaded.package_roots[1].name, "pkg-a");
+    assert_eq!(loaded.package_roots[1].origin, PackageOrigin::Explicit);
+    assert_eq!(
+        loaded.config.profiles["shared"].system_prompt.as_deref(),
+        Some("from a")
+    );
+}
+
+#[test]
+fn official_default_package_manifest_is_valid_and_compatible() {
+    let manifest_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/default/package.toml");
+    let raw = fs::read_to_string(&manifest_path).unwrap();
+    let manifest: PackageManifest = toml::from_str(&raw).unwrap();
+    assert_eq!(manifest.name.as_deref(), Some("default"));
+    assert_eq!(
+        manifest.check_min_ox_version(env!("CARGO_PKG_VERSION")),
+        VersionCompatibility::Compatible
+    );
+}

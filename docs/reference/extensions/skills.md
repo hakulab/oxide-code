@@ -16,12 +16,9 @@ sidebar:
 3. `$XDG_CONFIG_HOME/ox/skills`
 4. `~/.agents/skills`
 5. `<package_root>/skills` from configured `package_roots` in reverse list order (see [Package Roots])
-6. `$XDG_DATA_HOME/ox/skills` for Home Manager and user data installs
-7. `<dir>/ox/skills` for each entry in `$XDG_DATA_DIRS`, used by wrapped Nix packages
-8. `<exe-dir>/../share/ox/skills` for Homebrew and FHS installs
-9. `<exe-dir>/skills` alongside `ox` in extracted release tarballs
+6. `<bundled_package>/skills` from auto-discovered bundled resource packages (see [Bundled Resource Packages])
 
-Official bundled skills live under the top-level `skills/` directory and ship with `ox` packages. The bundled `/feedback` skill files bug reports and feature requests. Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
+Official bundled resources live in the `packages/default/` native resource package and ship with `ox` packages. The bundled `/feedback` skill files bug reports and feature requests. Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
 
 ## Skill File Format
 
@@ -60,6 +57,7 @@ List fields accept YAML sequences or comma-separated strings. Unknown frontmatte
 - **Matcher-driven injection**: Before each tool executes, `ox` evaluates `on-files` against the tool call's `path` / `file_path` argument and `on-tools` against the tool name. Matching skills not yet loaded are injected into the tool context and marked loaded so each skill is injected at most once per session.
 - **User-invocable slash commands**: The interactive TUI registers each `user-invocable: true` skill as `/<name>` with its frontmatter description, skipping collisions with existing commands or aliases. Running `/<name> [args]` wraps the body in `<skill name="...">...</skill>` with any trailing arguments and submits it as a prompt.
 
+[Bundled Resource Packages]: ../core/configuration.md#bundled-resource-packages
 [Package Roots]: ../core/configuration.md#package-roots
 [Project Trust]: ../core/trust.md
 [YAML 1.2]: https://yaml.org/spec/1.2.2/

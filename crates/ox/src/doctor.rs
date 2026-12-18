@@ -11,7 +11,10 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use clap::Args;
 use ox_core::client::validate_ca_cert_file;
-use ox_core::config::{Config, LoadedConfig};
+use ox_core::config::{
+    Config, ConfigError, LoadedConfig, PackageOrigin, VersionCompatibility,
+    default_bundled_package_dirs,
+};
 use ox_core::hooks::{HookConfig, validate_glob};
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig};
 use ox_core::prompt::{AGENTS_FILENAME, SystemPromptBuilder, load_instructions};
@@ -151,33 +154,55 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
     let mut checks = Vec::new();
     checks.push(check_environment(&workdir, trust));
 
-    let (config_check, loaded_config) =
-        check_config(args.config.clone(), default_config_path.clone());
+    let bundled_packages = default_bundled_package_dirs();
+    let (config_check, user_loaded_config) = check_config_with_bundled(
+        args.config.clone(),
+        default_config_path.clone(),
+        &bundled_packages,
+    );
     checks.push(config_check);
 
+    let (bundled_loaded, bundled_err) = if user_loaded_config.is_some() {
+        (None, None)
+    } else {
+        match Config::load_bundled_only(&bundled_packages) {
+            Ok(loaded) => (Some(loaded), None),
+            Err(err) => (None, Some(err)),
+        }
+    };
+    let effective_config = user_loaded_config.as_ref().or(bundled_loaded.as_ref());
+
+    checks.push(check_packages(effective_config, bundled_err.as_ref()));
+
     checks.push(check_models_catalog(
-        loaded_config.as_ref(),
+        user_loaded_config.as_ref(),
         default_config_path.as_deref(),
         project_root,
     ));
 
     checks.push(check_instructions(
-        loaded_config.as_ref(),
-        default_config_dir.as_deref(),
+        effective_config,
+        user_loaded_config
+            .is_none()
+            .then_some(default_config_dir.as_deref())
+            .flatten(),
         &workdir,
         trust,
     ));
 
-    checks.push(check_skills(loaded_config.as_ref(), &workdir, trust));
+    checks.push(check_skills(effective_config, &workdir, trust));
 
     checks.push(check_prompts(
-        loaded_config.as_ref(),
-        default_config_dir.as_deref(),
+        effective_config,
+        user_loaded_config
+            .is_none()
+            .then_some(default_config_dir.as_deref())
+            .flatten(),
         &workdir,
         trust,
     ));
 
-    let configured_plugins = match loaded_config.as_ref() {
+    let configured_plugins = match effective_config {
         Some(loaded) => match merge_inline_plugin_tables(
             &loaded.config.plugins,
             &loaded.config.mcp,
@@ -200,9 +225,8 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
     let (plugin_checks, plugin_hook_count) = check_plugins(&effective_plugins).await;
     checks.extend(plugin_checks);
 
-    let configured_hooks: &[HookConfig] = loaded_config
-        .as_ref()
-        .map_or(&[], |loaded| loaded.config.hooks.as_slice());
+    let configured_hooks: &[HookConfig] =
+        effective_config.map_or(&[], |loaded| loaded.config.hooks.as_slice());
     let path_env = env::var_os("PATH");
     checks.push(check_hooks(
         configured_hooks,
@@ -217,7 +241,7 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
         &configured_plugins,
     ));
 
-    checks.push(check_tls_proxy(loaded_config.as_ref()));
+    checks.push(check_tls_proxy(effective_config));
 
     let mut summary = DoctorSummary::default();
     for check in &checks {
@@ -260,9 +284,18 @@ fn check_environment(workdir: &Path, trust: TrustDecision) -> DiagnosticCheck {
     }
 }
 
+#[cfg(test)]
 fn check_config(
     config_path: Option<PathBuf>,
     default_config_path: Option<PathBuf>,
+) -> (DiagnosticCheck, Option<LoadedConfig>) {
+    check_config_with_bundled(config_path, default_config_path, &[])
+}
+
+fn check_config_with_bundled(
+    config_path: Option<PathBuf>,
+    default_config_path: Option<PathBuf>,
+    bundled_packages: &[PathBuf],
 ) -> (DiagnosticCheck, Option<LoadedConfig>) {
     let Some(source) = resolve_config_source(config_path, default_config_path) else {
         return (
@@ -279,7 +312,7 @@ fn check_config(
     let is_dir_fallback = matches!(source, ConfigSource::Dir(_));
     let display_path = source.path().to_path_buf();
 
-    let loaded = match source.load() {
+    let loaded = match source.load_with_bundled(bundled_packages) {
         Ok(loaded) => loaded,
         Err(err) => {
             return (
@@ -348,6 +381,81 @@ fn check_config(
     )
 }
 
+fn check_packages(
+    loaded_config: Option<&LoadedConfig>,
+    bundled_err: Option<&ConfigError>,
+) -> DiagnosticCheck {
+    if let Some(err) = bundled_err {
+        return DiagnosticCheck {
+            name: "packages".to_owned(),
+            status: CheckStatus::Fail,
+            summary: "failed to load bundled resource packages".to_owned(),
+            details: vec![err.to_string()],
+        };
+    }
+
+    let packages = loaded_config.map_or(&[][..], |loaded| loaded.package_roots.as_slice());
+    let mut details = Vec::new();
+    let mut warnings = 0usize;
+
+    for pkg in packages {
+        let origin = match pkg.origin {
+            PackageOrigin::Bundled => "bundled",
+            PackageOrigin::Explicit => "package_root",
+        };
+        let version = pkg
+            .manifest
+            .version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| format!(" v{v}"))
+            .unwrap_or_default();
+        details.push(format!(
+            "{origin}: {}{version} ({})",
+            pkg.name,
+            pkg.root.display()
+        ));
+
+        match pkg.manifest.check_min_ox_version(env!("CARGO_PKG_VERSION")) {
+            VersionCompatibility::Compatible => {}
+            VersionCompatibility::TooOld { required, current } => {
+                warnings += 1;
+                details.push(format!(
+                    "warning: package `{}` requires ox >= {required} (running {current})",
+                    pkg.name
+                ));
+            }
+            VersionCompatibility::InvalidRequirement(raw) => {
+                warnings += 1;
+                details.push(format!(
+                    "warning: package `{}` has invalid min_ox_version `{raw}`",
+                    pkg.name
+                ));
+            }
+        }
+    }
+
+    if warnings == 0 {
+        DiagnosticCheck {
+            name: "packages".to_owned(),
+            status: CheckStatus::Pass,
+            summary: format!("{} package(s) discovered", packages.len()),
+            details,
+        }
+    } else {
+        DiagnosticCheck {
+            name: "packages".to_owned(),
+            status: CheckStatus::Warn,
+            summary: format!(
+                "{} package(s) discovered with {warnings} warning(s)",
+                packages.len()
+            ),
+            details,
+        }
+    }
+}
+
 fn validate_config_references(cfg: &Config) -> Vec<String> {
     let mut errors = Vec::new();
     if let Some(default_model) = &cfg.default_model
@@ -411,16 +519,16 @@ fn check_models_catalog(
 
 fn check_instructions(
     loaded_config: Option<&LoadedConfig>,
-    default_config_dir: Option<&Path>,
+    fallback_config_dir: Option<&Path>,
     workdir: &Path,
     trust: TrustDecision,
 ) -> DiagnosticCheck {
-    let mut paths = match loaded_config {
-        Some(loaded) => loaded.instruction_files(),
-        None => default_config_dir
-            .map(|dir| vec![dir.join(AGENTS_FILENAME)])
-            .unwrap_or_default(),
-    };
+    let mut paths = loaded_config
+        .map(LoadedConfig::instruction_files)
+        .unwrap_or_default();
+    if let Some(dir) = fallback_config_dir {
+        paths.push(dir.join(AGENTS_FILENAME));
+    }
     if trust == TrustDecision::Allowed {
         paths.push(workdir.join(AGENTS_FILENAME));
     }
@@ -460,14 +568,8 @@ fn check_skills(
     trust: TrustDecision,
 ) -> DiagnosticCheck {
     let user_skills_dir = loaded_config.and_then(|loaded| loaded.skills_dir.as_deref());
-    let package_skill_dirs: Vec<PathBuf> = loaded_config
-        .map(|loaded| {
-            loaded
-                .package_roots
-                .iter()
-                .filter_map(|pkg| pkg.skills_dir.clone())
-                .collect()
-        })
+    let package_skill_dirs = loaded_config
+        .map(LoadedConfig::package_skill_dirs)
         .unwrap_or_default();
 
     let roots = collect_skill_roots(workdir, trust, user_skills_dir, &package_skill_dirs);
@@ -501,16 +603,16 @@ fn check_skills(
 
 fn check_prompts(
     loaded_config: Option<&LoadedConfig>,
-    default_config_dir: Option<&Path>,
+    fallback_config_dir: Option<&Path>,
     workdir: &Path,
     trust: TrustDecision,
 ) -> DiagnosticCheck {
-    let mut prompt_dirs = match loaded_config {
-        Some(loaded) => loaded.prompt_dirs(),
-        None => default_config_dir
-            .map(|dir| vec![dir.join("prompts")])
-            .unwrap_or_default(),
-    };
+    let mut prompt_dirs = loaded_config
+        .map(LoadedConfig::prompt_dirs)
+        .unwrap_or_default();
+    if let Some(dir) = fallback_config_dir {
+        prompt_dirs.push(dir.join("prompts"));
+    }
     if trust == TrustDecision::Allowed {
         prompt_dirs.push(workdir.join(".ox").join("prompts"));
     }
@@ -1061,9 +1163,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        CheckStatus, DoctorArgs, check_config, check_hooks, check_models_catalog, check_prompts,
-        collect_report, default_stats_db_path, redact_proxy_url, resolve_stats_db_path, run_doctor,
-        storage_check_from_inspection,
+        CheckStatus, DoctorArgs, check_config, check_hooks, check_models_catalog, check_packages,
+        check_prompts, collect_report, default_stats_db_path, redact_proxy_url,
+        resolve_stats_db_path, run_doctor, storage_check_from_inspection,
     };
     use crate::test_support::{DISABLE_OFFICIAL_PLUGINS_TOML, mock_plugin_script};
 
@@ -1549,6 +1651,71 @@ mod tests {
             );
             assert_eq!(loaded.is_some(), expect_loaded, "case `{label}` loaded");
         }
+    }
+
+    #[test]
+    fn check_packages_reports_metadata_and_min_ox_version_warnings() {
+        let dir = TempDir::new().expect("tempdir");
+        let bundled = dir.path().join("bundled");
+        let future_pkg = dir.path().join("future-pkg");
+        let user_root = dir.path().join("user");
+
+        std::fs::create_dir_all(&bundled).expect("create bundled");
+        std::fs::write(
+            bundled.join("package.toml"),
+            formatdoc! {r#"
+                name = "default"
+                version = "{}"
+                min_ox_version = "{}"
+            "#, env!("CARGO_PKG_VERSION"), env!("CARGO_PKG_VERSION")},
+        )
+        .expect("write bundled manifest");
+
+        std::fs::create_dir_all(&future_pkg).expect("create future pkg");
+        std::fs::write(
+            future_pkg.join("package.toml"),
+            indoc! {r#"
+                name = "future"
+                version = "9.0.0"
+                min_ox_version = "99.0.0"
+            "#},
+        )
+        .expect("write future manifest");
+
+        std::fs::create_dir_all(&user_root).expect("create user root");
+        std::fs::write(
+            user_root.join("config.toml"),
+            format!(r#"package_roots = ["{}"]"#, future_pkg.display()),
+        )
+        .expect("write user config");
+
+        let ok_loaded =
+            Config::load_bundled_only(std::slice::from_ref(&bundled)).expect("load bundled only");
+        let ok_check = check_packages(Some(&ok_loaded), None);
+        assert_eq!(ok_check.status, CheckStatus::Pass);
+        assert_eq!(ok_check.summary, "1 package(s) discovered");
+        assert!(ok_check.details[0].contains("bundled: default v"));
+
+        let warn_loaded = Config::load_from_dir_with_bundled(&user_root, &[bundled])
+            .expect("load with future pkg");
+        let warn_check = check_packages(Some(&warn_loaded), None);
+        assert_eq!(warn_check.status, CheckStatus::Warn);
+        assert_eq!(
+            warn_check.summary,
+            "2 package(s) discovered with 1 warning(s)"
+        );
+        assert!(
+            warn_check
+                .details
+                .iter()
+                .any(|line| line.contains("package_root: future v9.0.0"))
+        );
+        assert!(
+            warn_check
+                .details
+                .iter()
+                .any(|line| line.contains("requires ox >= 99.0.0"))
+        );
     }
 
     #[test]

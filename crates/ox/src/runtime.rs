@@ -10,12 +10,12 @@ use ox_core::catalog::{CatalogModel, ModelCatalog, ModelPricing};
 use ox_core::client::{ReasoningEffort, Wire};
 use ox_core::config::{
     AgentProfile, AttachmentsConfig, CompactionConfig, Config, ConfigError, LoadedConfig,
-    ModelConfig, ProviderConfig, ProviderWire, discover_profiles_in_dir,
+    ModelConfig, ProviderConfig, ProviderWire, default_bundled_package_dirs,
+    discover_profiles_in_dir,
 };
 use ox_core::hooks::HookConfig;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginConfig;
-use ox_core::prompt::AGENTS_FILENAME;
 use ox_core::subagent::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
 
 const CONFIG_DIR_NAME: &str = "ox";
@@ -210,6 +210,7 @@ impl ResolvedRuntime {
 pub(crate) struct ProviderLookup<'a> {
     pub(crate) config_path: Option<PathBuf>,
     pub(crate) default_config_path: Option<PathBuf>,
+    pub(crate) bundled_package_dirs: Option<Vec<PathBuf>>,
     pub(crate) project_root: Option<&'a Path>,
     pub(crate) model_arg: Option<&'a str>,
     pub(crate) profile_arg: Option<&'a str>,
@@ -258,20 +259,19 @@ pub(crate) fn resolve_default_config_path() -> Option<PathBuf> {
 }
 
 pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<ResolvedRuntime> {
-    let default_config_dir = lookup
-        .default_config_path
-        .as_deref()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf);
     let user_catalog_path = user_catalog_path_from_config(lookup.default_config_path.as_deref());
     let catalog = load_model_catalog(user_catalog_path.as_deref(), lookup.project_root)?;
+    let bundled_dirs = lookup
+        .bundled_package_dirs
+        .take()
+        .unwrap_or_else(default_bundled_package_dirs);
 
-    if let Some(source) =
+    let mut fallback_loaded = if let Some(source) =
         resolve_config_source(lookup.config_path.take(), lookup.default_config_path.take())
     {
         let is_dir_fallback = matches!(source, ConfigSource::Dir(_));
         let path = source.path().to_path_buf();
-        let loaded = tokio::task::spawn_blocking(move || source.load())
+        let loaded = tokio::task::spawn_blocking(move || source.load_with_bundled(&bundled_dirs))
             .await
             .context("config loader task panicked")?
             .with_context(|| format!("failed to read config {}", path.display()))?;
@@ -279,9 +279,21 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
         if !is_empty_dir_fallback(is_dir_fallback, &loaded) {
             return resolve_runtime_from_config(loaded, &path, lookup, catalog);
         }
-    }
+        loaded
+    } else {
+        tokio::task::spawn_blocking(move || Config::load_bundled_only(&bundled_dirs))
+            .await
+            .context("bundled package loader task panicked")?
+            .context("failed to load bundled resource packages")?
+    };
 
-    let base_profiles = BTreeMap::new();
+    let tui = resolve_tui_from_loaded(&mut fallback_loaded, None);
+    let user_skills_dir = fallback_loaded.skills_dir.clone();
+    let package_skill_dirs = fallback_loaded.package_skill_dirs();
+    let prompt_dirs = fallback_loaded.prompt_dirs();
+    let instruction_files = fallback_loaded.instruction_files();
+    let cfg = fallback_loaded.config;
+    let base_profiles = cfg.profiles;
     let profiles = overlay_project_profiles(&base_profiles, lookup.project_root);
     let active_profile = resolve_active_profile(lookup.profile_arg, &profiles)?;
     let model = lookup
@@ -294,17 +306,8 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
         .reasoning_effort_arg
         .or_else(|| active_profile.as_ref().and_then(|p| p.reasoning_effort));
     let reasoning_effort = catalog.clamp_reasoning_effort(&model, requested_effort);
-    let mut extensions = WorkspaceExtensions::default();
-    if let Some(dir) = default_config_dir {
-        let prompts_dir = dir.join("prompts");
-        if prompts_dir.is_dir() {
-            extensions.prompt_dirs.push(prompts_dir);
-        }
-        let instructions_file = dir.join(AGENTS_FILENAME);
-        if instructions_file.is_file() {
-            extensions.instruction_files.push(instructions_file);
-        }
-    }
+    let plugins = crate::workspace::merge_inline_plugin_tables(&cfg.plugins, &cfg.mcp, &cfg.guard)
+        .context("invalid inline plugin configuration in bundled packages")?;
 
     Ok(ResolvedRuntime {
         model: ModelRuntime {
@@ -331,8 +334,18 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
             catalog_model: catalog_entry.cloned(),
         },
         active_profile,
-        extensions,
-        tui: RawTuiConfig::default(),
+        extensions: WorkspaceExtensions {
+            hooks: cfg.hooks,
+            max_stop_blocks: cfg.max_stop_blocks,
+            plugins,
+            attachments: cfg.attachments,
+            compaction: cfg.compaction,
+            user_skills_dir,
+            package_skill_dirs,
+            prompt_dirs,
+            instruction_files,
+        },
+        tui,
         subagent: SubagentRuntimeConfig {
             base_profiles,
             profiles,
@@ -348,13 +361,9 @@ fn resolve_runtime_from_config(
     lookup: ProviderLookup<'_>,
     catalog: ModelCatalog,
 ) -> Result<ResolvedRuntime> {
-    let tui = resolve_tui_from_loaded(&mut loaded, path);
+    let tui = resolve_tui_from_loaded(&mut loaded, Some(path));
     let user_skills_dir = loaded.skills_dir.clone();
-    let package_skill_dirs = loaded
-        .package_roots
-        .iter()
-        .filter_map(|pkg| pkg.skills_dir.clone())
-        .collect();
+    let package_skill_dirs = loaded.package_skill_dirs();
     let prompt_dirs = loaded.prompt_dirs();
     let instruction_files = loaded.instruction_files();
     let cfg = loaded.config;
@@ -448,7 +457,7 @@ fn resolve_runtime_from_config(
     })
 }
 
-fn resolve_tui_from_loaded(loaded: &mut LoadedConfig, path: &Path) -> RawTuiConfig {
+fn resolve_tui_from_loaded(loaded: &mut LoadedConfig, path: Option<&Path>) -> RawTuiConfig {
     let theme = loaded.config.theme.as_deref().map(|theme| {
         loaded
             .resolve_theme(theme)
@@ -470,7 +479,7 @@ fn resolve_tui_from_loaded(loaded: &mut LoadedConfig, path: &Path) -> RawTuiConf
     };
 
     RawTuiConfig {
-        source_path: Some(path.to_path_buf()),
+        source_path: path.map(Path::to_path_buf),
         theme,
         preset,
         tui,
@@ -551,11 +560,7 @@ fn apply_provider_overrides(
 }
 
 pub(crate) fn is_empty_dir_fallback(is_dir_fallback: bool, loaded: &LoadedConfig) -> bool {
-    is_dir_fallback
-        && loaded.sources.is_empty()
-        && loaded.package_roots.is_empty()
-        && loaded.themes.is_empty()
-        && loaded.tui_presets.is_empty()
+    is_dir_fallback && !loaded.has_user_config
 }
 
 pub(crate) enum ConfigSource {
@@ -571,9 +576,17 @@ impl ConfigSource {
     }
 
     pub(crate) fn load(&self) -> Result<LoadedConfig, ConfigError> {
+        let bundled = default_bundled_package_dirs();
+        self.load_with_bundled(&bundled)
+    }
+
+    pub(crate) fn load_with_bundled(
+        &self,
+        bundled_packages: &[PathBuf],
+    ) -> Result<LoadedConfig, ConfigError> {
         match self {
-            Self::File(file) => Config::load_from_file(file),
-            Self::Dir(dir) => Config::load_from_dir(dir),
+            Self::File(file) => Config::load_from_file_with_bundled(file, bundled_packages),
+            Self::Dir(dir) => Config::load_from_dir_with_bundled(dir, bundled_packages),
         }
     }
 }
@@ -1118,6 +1131,7 @@ mod tests {
 
         let runtime = resolve_provider(ProviderLookup {
             config_path: Some(user_root.join("config.toml")),
+            bundled_package_dirs: Some(Vec::new()),
             ..ProviderLookup::default()
         })
         .await
@@ -1145,6 +1159,7 @@ mod tests {
 
         let fallback_runtime = resolve_provider(ProviderLookup {
             default_config_path: Some(fallback_root.join("config.toml")),
+            bundled_package_dirs: Some(Vec::new()),
             model_arg: Some(TEST_MODEL),
             api_key: Some("cli-key".into()),
             ..ProviderLookup::default()
@@ -1163,6 +1178,109 @@ mod tests {
         assert_eq!(
             fallback_runtime.extensions.instruction_files,
             vec![fallback_root.join("AGENTS.md")]
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_loads_bundled_packages_in_zero_config_and_layered_modes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bundled_pkg = dir.path().join("bundled-default");
+        std::fs::create_dir_all(bundled_pkg.join("skills/feedback")).expect("bundled skill dir");
+        std::fs::create_dir_all(bundled_pkg.join("prompts")).expect("bundled prompts dir");
+        std::fs::write(bundled_pkg.join("package.toml"), r#"name = "default""#)
+            .expect("write package.toml");
+        std::fs::write(
+            bundled_pkg.join("skills/feedback/SKILL.md"),
+            indoc! {"
+                ---
+                name: feedback
+                description: Bundled feedback skill
+                ---
+                File feedback.
+            "},
+        )
+        .expect("write SKILL.md");
+        std::fs::write(bundled_pkg.join("AGENTS.md"), "bundled agents")
+            .expect("write bundled AGENTS.md");
+
+        // Zero-config with no config directory at all.
+        let no_cfg_runtime = resolve_provider(ProviderLookup {
+            bundled_package_dirs: Some(vec![bundled_pkg.clone()]),
+            model_arg: Some(TEST_MODEL),
+            api_key: Some("cli-key".into()),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("zero-config run without config dir should load bundled packages");
+        assert_eq!(
+            no_cfg_runtime.extensions.package_skill_dirs,
+            vec![bundled_pkg.join("skills")]
+        );
+        assert_eq!(
+            no_cfg_runtime.extensions.prompt_dirs,
+            vec![bundled_pkg.join("prompts")]
+        );
+        assert_eq!(
+            no_cfg_runtime.extensions.instruction_files,
+            vec![bundled_pkg.join("AGENTS.md")]
+        );
+
+        // Zero-config with an empty ~/.config/ox/ directory (is_empty_dir_fallback).
+        let empty_user_dir = dir.path().join("empty-user-ox");
+        std::fs::create_dir_all(&empty_user_dir).expect("empty user dir");
+        let empty_dir_runtime = resolve_provider(ProviderLookup {
+            default_config_path: Some(empty_user_dir.join("config.toml")),
+            bundled_package_dirs: Some(vec![bundled_pkg.clone()]),
+            model_arg: Some(TEST_MODEL),
+            api_key: Some("cli-key".into()),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("zero-config run with empty config dir should load bundled packages");
+        assert_eq!(
+            empty_dir_runtime.extensions.package_skill_dirs,
+            vec![bundled_pkg.join("skills")]
+        );
+
+        // Layered config.toml with an explicit package_root overriding bundled defaults.
+        let explicit_pkg = dir.path().join("explicit-pkg");
+        std::fs::create_dir_all(explicit_pkg.join("skills")).expect("explicit skill dir");
+        std::fs::write(explicit_pkg.join("package.toml"), r#"name = "explicit""#)
+            .expect("write explicit package.toml");
+
+        let user_dir = dir.path().join("user-ox");
+        std::fs::create_dir_all(user_dir.join("skills")).expect("user skills dir");
+        std::fs::write(
+            user_dir.join("config.toml"),
+            formatdoc! {r#"
+                default_model = "fast"
+                package_roots = ["{}"]
+
+                [providers.google]
+                wire = "google"
+                api_key = "test-key"
+
+                [models.fast]
+                provider = "google"
+                model = "{TEST_MODEL}"
+            "#, explicit_pkg.display()},
+        )
+        .expect("write user config.toml");
+
+        let layered_runtime = resolve_provider(ProviderLookup {
+            config_path: Some(user_dir.join("config.toml")),
+            bundled_package_dirs: Some(vec![bundled_pkg.clone()]),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("layered config should include bundled packages at lowest precedence");
+        assert_eq!(
+            layered_runtime.extensions.package_skill_dirs,
+            vec![bundled_pkg.join("skills"), explicit_pkg.join("skills")]
+        );
+        assert_eq!(
+            layered_runtime.extensions.user_skills_dir,
+            Some(user_dir.join("skills"))
         );
     }
 

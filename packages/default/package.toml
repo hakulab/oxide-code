@@ -1,0 +1,8 @@
+name = "default"
+version = "0.2.0-rc.1"
+description = "Official bundled resources for oxide-code"
+license = "MIT"
+authors = ["hakulab"]
+homepage = "https://ox.hakula.xyz"
+repository = "https://github.com/hakulab/oxide-code"
+min_ox_version = "0.2.0-rc.1"

@@ -83,6 +83,7 @@ impl ProviderArgs {
         ProviderLookup {
             config_path: self.config.clone(),
             default_config_path: None,
+            bundled_package_dirs: None,
             project_root,
             model_arg: self.model.as_deref(),
             profile_arg: self.profile.as_deref(),

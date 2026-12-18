@@ -12,7 +12,12 @@ fn repo_skills_parse_cleanly() {
 
 #[test]
 fn bundled_skills_parse_cleanly() {
-    assert_skills_dir_parses_cleanly(&workspace_root().join("skills"));
+    assert_skills_dir_parses_cleanly(
+        &workspace_root()
+            .join("packages")
+            .join("default")
+            .join("skills"),
+    );
 }
 
 fn assert_skills_dir_parses_cleanly(skills_root: &Path) {
