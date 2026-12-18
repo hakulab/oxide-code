@@ -13,6 +13,7 @@ mod task_preview;
 mod tool_call;
 mod transcript;
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use ox_core::agent::SteeringMessage;
@@ -757,7 +758,7 @@ fn render_header(
     }
     let ascii = config.glyphs.is_ascii();
     let sep = &config.glyphs.status_separator;
-    let model = app.model_display_name();
+    let model = crate::sanitize_body_line(app.model_display_name());
     let ox_w = "ox".width();
 
     let side_badge = show_side_badge
@@ -805,12 +806,13 @@ fn render_header(
         side_badge_w > 0 && ox_w + sep.width() + mode_reserved + side_badge_w + 4 <= width;
     let side_reserved = if reserve_side { side_badge_w } else { 0 };
     let after_ox = width - ox_w - sep.width() - mode_reserved - side_reserved;
-    if let Some(cwd) = app.cwd()
+    let cwd = app.cwd().map(crate::sanitize_body_line);
+    if let Some(cwd) = cwd.as_deref()
         && (model.width() + sep.width() + cwd.width() <= after_ox
             || model.width() + sep.width() + 4 <= after_ox)
     {
         let cwd_budget = after_ox - model.width() - sep.width();
-        spans.push(Span::styled(model.to_owned(), ctx.theme.chrome.muted));
+        spans.push(Span::styled(model.into_owned(), ctx.theme.chrome.muted));
         spans.push(Span::styled(sep.clone(), ctx.theme.chrome.muted));
         spans.push(Span::styled(
             truncate_to_width(cwd, cwd_budget, ascii),
@@ -818,7 +820,7 @@ fn render_header(
         ));
     } else if after_ox > 0 {
         spans.push(Span::styled(
-            truncate_to_width(model, after_ox, ascii),
+            truncate_to_width(&model, after_ox, ascii),
             ctx.theme.chrome.muted,
         ));
     }
@@ -1140,12 +1142,12 @@ fn measure_task_row_core_width(
         TaskState::Completed => config.glyphs.tool_ok.width() + 1,
         TaskState::Cancelled | TaskState::Failed(_) => config.glyphs.tool_error.width() + 1,
     };
-    let mut width = icon_w + task.name.width();
+    let mut width = icon_w + crate::sanitize_body_line(&task.name).width();
     for &segment in &config.tasks.segments {
         match segment {
             TaskStripSegment::Model => {
                 if let Some(model) = task.model() {
-                    width += 3 + model.width();
+                    width += 3 + crate::sanitize_body_line(model).width();
                 }
             }
             TaskStripSegment::Elapsed => {
@@ -1193,34 +1195,35 @@ fn build_task_row_spans(view: TaskRowView<'_>) -> Vec<Span<'static>> {
     let error_glyph = &config.glyphs.tool_error;
     let mut spans = vec![Span::styled(prefix.to_owned(), ctx.theme.chrome.muted)];
 
+    let name = crate::sanitize_body_line(&task.name).into_owned();
     match &task.state {
         TaskState::Running(_) => {
             spans.push(Span::styled(
                 format!("{running_glyph} "),
                 ctx.theme.tool.running,
             ));
-            spans.push(Span::styled(task.name.clone(), ctx.theme.overlay.title));
+            spans.push(Span::styled(name, ctx.theme.overlay.title));
         }
         TaskState::Waiting => {
-            spans.push(Span::styled(task.name.clone(), ctx.theme.chrome.muted));
+            spans.push(Span::styled(name, ctx.theme.chrome.muted));
         }
         TaskState::Completed => {
             spans.push(Span::styled(format!("{ok_glyph} "), ctx.theme.tool.ok));
-            spans.push(Span::styled(task.name.clone(), ctx.theme.chrome.muted));
+            spans.push(Span::styled(name, ctx.theme.chrome.muted));
         }
         TaskState::Cancelled => {
             spans.push(Span::styled(
                 format!("{error_glyph} "),
                 ctx.theme.chrome.muted,
             ));
-            spans.push(Span::styled(task.name.clone(), ctx.theme.chrome.muted));
+            spans.push(Span::styled(name, ctx.theme.chrome.muted));
         }
         TaskState::Failed(_) => {
             spans.push(Span::styled(
                 format!("{error_glyph} "),
                 ctx.theme.tool.error,
             ));
-            spans.push(Span::styled(task.name.clone(), ctx.theme.tool.error));
+            spans.push(Span::styled(name, ctx.theme.tool.error));
         }
     }
 
@@ -1228,6 +1231,7 @@ fn build_task_row_spans(view: TaskRowView<'_>) -> Vec<Span<'static>> {
         match segment {
             TaskStripSegment::Model => {
                 if let Some(model) = task.model() {
+                    let model = crate::sanitize_body_line(model);
                     spans.push(Span::styled(format!(" ({model})"), ctx.theme.chrome.muted));
                 }
             }
@@ -1285,7 +1289,10 @@ fn build_activity_parts<'a>(app: &App, config: &'a TuiConfig) -> Option<Activity
     let label = match app.status() {
         AppStatus::Idle => return None,
         AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
-        AppStatus::RunningTool(name) => format!("Running {name}..."),
+        AppStatus::RunningTool(name) => {
+            let name = crate::sanitize_body_line(name);
+            format!("Running {name}...")
+        }
         AppStatus::Compacting {
             attempt,
             max_attempts,
@@ -1426,7 +1433,8 @@ fn render_pending_steering(
 
 fn format_pending_steering_row(msg: &SteeringMessage, ascii: bool) -> String {
     let prefix = if ascii { "> Queued: " } else { "↳ Queued: " };
-    let collapsed: String = msg.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clean_text = crate::sanitize_body_line(&msg.text);
+    let collapsed: String = clean_text.split_whitespace().collect::<Vec<_>>().join(" ");
     let attachment_tag = match msg.attachments.as_slice() {
         [] => None,
         [
@@ -1450,7 +1458,7 @@ fn format_pending_steering_row(msg: &SteeringMessage, ascii: bool) -> String {
 
 struct NoticeBarParts<'a> {
     prefix: String,
-    message: &'a str,
+    message: Cow<'a, str>,
     hint_text: Option<String>,
     extra_text: Option<String>,
     indicator_style: Style,
@@ -1479,12 +1487,12 @@ fn build_notice_bar_parts<'a>(
     let hint_text = primary
         .action_hint
         .as_deref()
-        .map(|hint| format!("{sep}{hint}"));
+        .map(|hint| format!("{sep}{}", crate::sanitize_body_line(hint)));
     let extra = app.notices().len().saturating_sub(1);
     let extra_text = (extra > 0).then(|| format!(" (+{extra})"));
     Some(NoticeBarParts {
         prefix: format!("{indicator} "),
-        message: &primary.message,
+        message: crate::sanitize_body_line(&primary.message),
         hint_text,
         extra_text,
         indicator_style,
@@ -1513,7 +1521,7 @@ fn render_notice_bar(
     let spans = if prefix_w + msg_w + hint_w + extra_w <= width {
         let mut spans = vec![
             Span::styled(parts.prefix.clone(), parts.indicator_style),
-            Span::styled(parts.message.to_owned(), parts.message_style),
+            Span::styled(parts.message.as_ref().to_owned(), parts.message_style),
         ];
         if let Some(hint) = &parts.hint_text {
             spans.push(Span::styled(hint.clone(), ctx.theme.chrome.muted));
@@ -1525,7 +1533,7 @@ fn render_notice_bar(
     } else if prefix_w + msg_w + extra_w <= width {
         let mut spans = vec![
             Span::styled(parts.prefix.clone(), parts.indicator_style),
-            Span::styled(parts.message.to_owned(), parts.message_style),
+            Span::styled(parts.message.as_ref().to_owned(), parts.message_style),
         ];
         if let Some(badge) = &parts.extra_text {
             spans.push(Span::styled(badge.clone(), ctx.theme.chrome.muted));
@@ -1536,7 +1544,7 @@ fn render_notice_bar(
         let mut spans = vec![
             Span::styled(parts.prefix.clone(), parts.indicator_style),
             Span::styled(
-                truncate_to_width(parts.message, msg_budget, ascii),
+                truncate_to_width(&parts.message, msg_budget, ascii),
                 parts.message_style,
             ),
         ];
@@ -1549,7 +1557,7 @@ fn render_notice_bar(
         vec![
             Span::styled(parts.prefix.clone(), parts.indicator_style),
             Span::styled(
-                truncate_to_width(parts.message, msg_budget, ascii),
+                truncate_to_width(&parts.message, msg_budget, ascii),
                 parts.message_style,
             ),
         ]

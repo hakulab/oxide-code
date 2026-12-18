@@ -483,3 +483,78 @@ fn task_preview_sanitizes_untrusted_metadata_fields() {
         "sanitized description:\n{frame}"
     );
 }
+
+#[test]
+fn resume_picker_and_fullscreen_notice_sanitize_untrusted_fields() {
+    let (mut app, store) = test_app_with_sessions([SessionSeed::new("s-dirty")
+        .title("Title\x1b[31m\tClean\x1b[0m")
+        .working_dir("/a/b/\x1b]0;https://example.com/x\x07proj\tdir")
+        .messages([
+            Message::user("epoch\x1b[32m\tuser\x1b[0m"),
+            Message::assistant("reply"),
+            Message::user("active"),
+            Message::assistant("active reply"),
+        ])]);
+    store
+        .lock()
+        .unwrap()
+        .record_compaction("s-dirty", 1, "sum\x1b]0;osc\x07\tpreview", "manual")
+        .unwrap();
+    app = app.with_cwd("/a/b/proj").with_session_id("s-dirty");
+
+    type_text(&mut app, "/resume");
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Tab));
+    let session_frame = render_to_string(&app, 160, 16);
+    assert!(
+        !session_frame.chars().any(|c| c.is_control() && c != '\n'),
+        "resume picker session view must not emit control chars:\n{session_frame}"
+    );
+    assert!(
+        session_frame.contains("Title    Clean"),
+        "sanitized session title expected in:\n{session_frame}"
+    );
+    assert!(
+        session_frame.contains("proj    dir"),
+        "sanitized working_dir expected in:\n{session_frame}"
+    );
+
+    app.handle_key(key(KeyCode::Right));
+    if let Some(FullscreenMode::Resume(state)) = app.fullscreen_mut()
+        && let Some(epochs) = state.cached_epochs.get_mut("s-dirty")
+        && let Some(epoch) = epochs.first_mut()
+    {
+        epoch.first_user_preview = Some("epoch\x1b[32m\tuser\x1b[0m".into());
+        epoch.summary_preview = Some("sum\x1b]0;osc\x07\tpreview".into());
+    }
+    app.handle_key(key(KeyCode::Right));
+    let epoch_frame = render_to_string(&app, 120, 16);
+    assert!(
+        !epoch_frame.chars().any(|c| c.is_control() && c != '\n'),
+        "resume picker epoch view must not emit control chars:\n{epoch_frame}"
+    );
+    assert!(
+        epoch_frame.contains("epoch    user"),
+        "sanitized epoch preview expected in:\n{epoch_frame}"
+    );
+    assert!(
+        epoch_frame.contains("Summary: sum    preview"),
+        "sanitized epoch summary header expected in:\n{epoch_frame}"
+    );
+
+    app.handle_key(key(KeyCode::Esc));
+    app.apply_plugin_task_event(crate::test_support::plugin_task_started(
+        "demo", "t-1", "build", "task", None,
+    ));
+    assert!(app.open_task_preview(0));
+    app.set_task_preview_notice("notice\x1b[31m\tmsg\x1b[0m\x07");
+    let notice_frame = render_to_string(&app, 100, 10);
+    assert!(
+        !notice_frame.chars().any(|c| c.is_control() && c != '\n'),
+        "fullscreen notice footer must not emit control chars:\n{notice_frame}"
+    );
+    assert!(
+        notice_frame.contains("notice    msg"),
+        "sanitized fullscreen notice expected in:\n{notice_frame}"
+    );
+}

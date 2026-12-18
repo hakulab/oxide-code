@@ -1913,6 +1913,11 @@ impl App {
         self.fullscreen.as_ref()
     }
 
+    #[cfg(test)]
+    pub(crate) const fn fullscreen_mut(&mut self) -> Option<&mut FullscreenMode> {
+        self.fullscreen.as_mut()
+    }
+
     pub const fn theme(&self) -> &Theme {
         &self.theme
     }

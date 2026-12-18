@@ -626,3 +626,101 @@ fn permission_overlay_sanitizes_session_rule_escape_sequences() {
         "sanitized session rule expected in:\n{screen}"
     );
 }
+
+#[test]
+fn completion_and_overlays_sanitize_untrusted_entries() {
+    let mut app = test_app();
+    app.set_active_trigger(Some(ActiveTrigger {
+        prefix: '/',
+        start_byte: 0,
+        end_byte: 1,
+        query: String::new(),
+        candidates: vec![candidate(
+            "cmd",
+            "/run\x1b[31m\tcmd\x1b[0m",
+            "desc\x1b]0;osc\x07\ttext",
+            "[cmd]",
+        )],
+        selected: 0,
+    }));
+    let completion = render_to_string(&app, 100, 14);
+    assert!(
+        !completion.chars().any(|c| c.is_control() && c != '\n'),
+        "completion popup must not emit control chars:\n{completion}"
+    );
+    assert!(
+        completion.contains("/run    cmd  desc    text"),
+        "sanitized completion row expected in:\n{completion}"
+    );
+
+    app.set_active_trigger(None);
+    app.open_overlay(Overlay::palette(
+        "Commands",
+        vec![crate::input::overlay::PaletteEntry {
+            name: "/pal\x1b[31m\tcmd\x1b[0m".into(),
+            description: "pal\x1b]0;pwn\x07\tdesc".into(),
+            shortcut: Some("Ctrl+P\x1b[32m".into()),
+            target: crate::input::overlay::PaletteTarget::SlashCommand("help".into()),
+        }],
+    ));
+    let palette = render_to_string(&app, 100, 14);
+    assert!(
+        !palette.chars().any(|c| c.is_control() && c != '\n'),
+        "palette overlay must not emit control chars:\n{palette}"
+    );
+    assert!(
+        palette.contains("/pal    cmd  pal    desc  [Ctrl+P]"),
+        "sanitized palette row expected in:\n{palette}"
+    );
+
+    app.open_overlay(Overlay::select(
+        concat!("Pick\x1b[31m", "\tTitle\x1b[0m"),
+        vec!["item\x1b[31m\tone\x1b[0m".into()],
+    ));
+    let select = render_to_string(&app, 80, 14);
+    assert!(
+        !select.chars().any(|c| c.is_control() && c != '\n'),
+        "select overlay must not emit control chars:\n{select}"
+    );
+    assert!(
+        select.contains("Pick    Title"),
+        "sanitized overlay title expected in:\n{select}"
+    );
+    assert!(
+        select.contains("item    one"),
+        "sanitized select row expected in:\n{select}"
+    );
+
+    let mut inspector = crate::input::inspector::InspectorState::new(
+        "Inspector",
+        "empty",
+        vec![crate::input::inspector::InspectorItem {
+            id: "row-1".into(),
+            depth: 0,
+            status: crate::input::inspector::InspectorStatus::Warn,
+            name: "plug\x1b[31m\tin\x1b[0m".into(),
+            tag: Some("v1\x1b]0;x\x07.0".into()),
+            summary: "sum\x1b[33m\tmary\x1b[0m".into(),
+            details: vec!["detail\x1bP+q\x1b\\\tline".into()],
+            actions: Vec::new(),
+        }],
+        Vec::new(),
+    );
+    assert!(inspector.toggle_expand_selected());
+    app.open_overlay(Overlay::inspector(inspector));
+    let inspector_screen = render_to_string(&app, 100, 14);
+    assert!(
+        !inspector_screen
+            .chars()
+            .any(|c| c.is_control() && c != '\n'),
+        "inspector overlay must not emit control chars:\n{inspector_screen}"
+    );
+    assert!(
+        inspector_screen.contains("plug    in v1.0  sum    mary"),
+        "sanitized inspector row expected in:\n{inspector_screen}"
+    );
+    assert!(
+        inspector_screen.contains("detail    line"),
+        "sanitized inspector detail expected in:\n{inspector_screen}"
+    );
+}

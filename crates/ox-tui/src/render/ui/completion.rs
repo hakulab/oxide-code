@@ -64,7 +64,7 @@ pub(super) fn render_completion_popup(
         },
         text_col_width: visible
             .iter()
-            .map(|candidate| candidate.insert_text.width())
+            .map(|candidate| crate::sanitize_body_line(&candidate.insert_text).width())
             .max()
             .unwrap_or(0),
         inner_width: usize::from(inner.width),
@@ -127,18 +127,16 @@ fn fit_completion_row(
         let tag_pad = " ".repeat(layout.tag_col_width.saturating_sub(tag.width()));
         spans.push(Span::styled(format!("{tag}{tag_pad} "), row_style));
     }
-    if candidate.description.is_empty() || layout.text_col_width + 2 >= remaining {
-        let fitted_text = truncate_to_width(&candidate.insert_text, remaining, layout.ascii);
+    let insert_text = crate::sanitize_body_line(&candidate.insert_text);
+    let description = crate::sanitize_body_line(&candidate.description);
+    if description.is_empty() || layout.text_col_width + 2 >= remaining {
+        let fitted_text = truncate_to_width(&insert_text, remaining, layout.ascii);
         spans.push(Span::styled(fitted_text, row_style));
     } else {
-        spans.push(Span::styled(candidate.insert_text.clone(), row_style));
-        let text_pad = " ".repeat(
-            layout
-                .text_col_width
-                .saturating_sub(candidate.insert_text.width()),
-        );
+        let text_pad = " ".repeat(layout.text_col_width.saturating_sub(insert_text.width()));
+        spans.push(Span::styled(insert_text.into_owned(), row_style));
         let desc_budget = remaining - layout.text_col_width - 2;
-        let fitted_desc = truncate_to_width(&candidate.description, desc_budget, layout.ascii);
+        let fitted_desc = truncate_to_width(&description, desc_budget, layout.ascii);
         spans.push(Span::styled(
             format!("{text_pad}  {fitted_desc}"),
             row_style,

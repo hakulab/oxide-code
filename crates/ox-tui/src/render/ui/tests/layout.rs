@@ -1629,3 +1629,95 @@ fn render_main_composer_scrolls_vertically_past_max_height_and_adjusts_cursor_an
         "attachment chip hit must be recorded once scrolled back into view"
     );
 }
+
+#[test]
+fn task_strip_and_chrome_sanitize_untrusted_single_line_fields() {
+    let mut cfg = TuiConfig::default();
+    cfg.layout
+        .slots
+        .insert(0, crate::style::config::LayoutSlot::Header);
+    let mut app = test_app()
+        .with_tui_config(cfg)
+        .with_cwd(concat!("/work/\x1b[31m", "proj\x1b[0m\tdir"));
+    app.apply_team_event(ox_core::subagent::TeamEvent::Spawned(
+        ox_core::subagent::TeammateSnapshot {
+            name: "worker\x1b]0;pwn\x07\t1".into(),
+            description: "run checks".into(),
+            profile: None,
+            model: concat!("test-\x1b[32m", "model\x1b[0m").into(),
+            lifecycle: ox_core::subagent::SpawnLifecycle::OneShot,
+            state: ox_core::subagent::TeammateState::Running,
+            turns: 1,
+            session_id: None,
+        },
+    ));
+    app.submit_user_message("go".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "t1".into(),
+        name: "bash\x1b[31m\ttool\x1b[0m".into(),
+        arguments: serde_json::json!({}),
+        summary: None,
+    });
+    app.notices_mut().upsert(
+        crate::notices::Notice::new(
+            "k1",
+            crate::notices::NoticeSeverity::Warn,
+            "warn\x1b[33m\tmsg\x1b[0m",
+        )
+        .with_action_hint("hint\x1b]0;x\x07-ok"),
+    );
+    let (tx, _rx) = ox_core::agent::steering_channel();
+    let attachment = attachment_from_bytes(
+        b"img",
+        "image/png",
+        Some("shot\x1b[31m\t1.png".into()),
+        1024,
+    )
+    .expect("encode attachment");
+    tx.send(
+        SteeringMessage::new("steer\x1b]0;title with spaces\x07\ttext", vec![attachment]),
+        SteeringMode::Queue,
+    )
+    .expect("queue steering");
+    app.set_active_steering(Some(tx));
+    app.attach_bytes(b"img", "image/png", Some("chip\x1b[31m\t1.png".into()));
+
+    let screen = render_to_string(&app, 120, 20);
+
+    assert!(
+        !screen.chars().any(|c| c.is_control() && c != '\n'),
+        "main chrome and task strip must not emit control chars:\n{screen}"
+    );
+    assert!(
+        screen.contains("/work/proj    dir"),
+        "sanitized header cwd expected in:\n{screen}"
+    );
+    assert!(
+        screen.contains("worker    1 (test-model)"),
+        "sanitized task row expected in:\n{screen}"
+    );
+    assert!(
+        screen.contains("Running bash    tool..."),
+        "sanitized activity label expected in:\n{screen}"
+    );
+    assert!(
+        screen.contains("▸  ⣾ bash    tool") && !screen.contains("[31m"),
+        "sanitized tool-call header expected without ANSI fragments in:\n{screen}"
+    );
+    assert!(
+        screen.contains("warn    msg"),
+        "sanitized notice message expected in:\n{screen}"
+    );
+    assert!(
+        screen.contains("hint-ok"),
+        "sanitized notice hint expected in:\n{screen}"
+    );
+    assert!(
+        screen.contains("Queued: steer text [image/png: shot    1.png]"),
+        "sanitized steering row expected in:\n{screen}"
+    );
+    assert!(
+        screen.contains("[image/png: chip    1.png]"),
+        "sanitized attachment chip expected in:\n{screen}"
+    );
+}

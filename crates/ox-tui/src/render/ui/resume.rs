@@ -449,10 +449,11 @@ fn build_session_title_line(
     let is_current = view.app.session_id() == Some(session.id.as_str());
     let is_fork = session.parent_session_id.is_some();
     let is_archived = session.archived_at.is_some();
-    let title = if session.title.trim().is_empty() {
+    let clean_title = crate::sanitize_body_line(&session.title);
+    let title = if clean_title.trim().is_empty() {
         "(untitled)"
     } else {
-        session.title.as_str()
+        clean_title.as_ref()
     };
 
     let marker = list_item_prefix(layout.is_selected, layout.gutter_width);
@@ -567,10 +568,12 @@ fn build_session_meta_line(
     } else {
         String::new()
     };
-    let short_dir = shorten_path(&summary.working_dir, ascii);
+    let model = crate::sanitize_body_line(&summary.model);
+    let working_dir = crate::sanitize_body_line(&summary.working_dir);
+    let short_dir = shorten_path(&working_dir, ascii);
     let meta = format!(
-        "{}{tree_meta}{age}{sep}{}{sep}{} {msg_word}{branches_part}{compactions_part}{sep}{short_dir}",
-        layout.meta_indent, summary.model, summary.message_count
+        "{}{tree_meta}{age}{sep}{model}{sep}{} {msg_word}{branches_part}{compactions_part}{sep}{short_dir}",
+        layout.meta_indent, summary.message_count
     );
     Line::from(Span::styled(
         truncate_to_width(&meta, layout.inner_width, ascii),
@@ -747,16 +750,17 @@ fn build_preview_header(
         ResumeRow::Session {
             summary, expanded, ..
         } => {
-            let title = if summary.title.trim().is_empty() {
+            let clean_title = crate::sanitize_body_line(&summary.title);
+            let title = if clean_title.trim().is_empty() {
                 "(untitled)"
             } else {
-                summary.title.as_str()
+                clean_title.as_ref()
             };
             let mut header = vec![
                 Line::from(vec![
                     Span::styled(title.to_owned(), view.render.theme.overlay.title),
                     Span::styled(
-                        format!("  ({})", summary.id),
+                        format!("  ({})", crate::sanitize_body_line(&summary.id)),
                         view.render.theme.chrome.muted,
                     ),
                 ]),
@@ -795,13 +799,13 @@ fn build_preview_header(
                     view.render.theme.overlay.title,
                 ),
                 Span::styled(
-                    format!("  ({})", session.id),
+                    format!("  ({})", crate::sanitize_body_line(&session.id)),
                     view.render.theme.chrome.muted,
                 ),
             ])];
             if let Some(summary) = &epoch.summary_preview {
                 header.push(Line::from(Span::styled(
-                    format!("Summary: {summary}"),
+                    format!("Summary: {}", crate::sanitize_body_line(summary)),
                     view.render.theme.chrome.muted,
                 )));
             }
@@ -948,6 +952,7 @@ fn render_resume_delete_prompt(
     inner: Rect,
     hits: &mut HitMap,
 ) {
+    let id = crate::sanitize_body_line(id);
     let prompt = format!("Delete session {id}? [y/N]");
     let rendered = truncate_to_width(
         &prompt,
