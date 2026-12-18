@@ -77,7 +77,7 @@ skills: ['rust']
 Inspect files carefully and summarize findings with exact paths.
 ```
 
-Markdown frontmatter accepts the same profile fields documented in [Configuration][profiles-config], plus an optional `name` key (defaulting to the filename stem when omitted). Unknown frontmatter keys (including nested YAML mappings or sequences from other tools) are ignored, while invalid values on known keys fail parsing. The trimmed Markdown body populates `system_prompt`.
+Markdown frontmatter accepts the same profile fields documented in [Configuration][profiles-config], plus an optional `name` key (defaulting to the filename stem when omitted). Unknown frontmatter keys are ignored, while invalid values on known keys fail parsing. The trimmed Markdown body populates `system_prompt`.
 
 ### Profile Discovery and Trust Gating
 

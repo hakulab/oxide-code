@@ -142,7 +142,7 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 | `status_separator` | `string`             | Separator placed between statusline and header segments                                                                        |
 | `attachment`       | `string`             | Icon prefix rendered before pending attachment chips                                                                           |
 | `search`           | `string`             | Search input icon shown in the command palette                                                                                 |
-| `copy`             | `string`             | Icon prefix rendered before the `copy` label on fenced code block headers (renders `copy` alone when empty)                    |
+| `copy`             | `string`             | Icon prefix rendered before the `copy` label on fenced code block headers                                                      |
 
 ### `[tui.hints]`
 
@@ -175,15 +175,15 @@ max_visible = 5
 | `segments`    | `string[]` | `["model", "elapsed", "summary"]` | Ordered metadata segments appended to each task row                                                        |
 | `max_visible` | `integer`  | `5`                               | Maximum task rows shown at once before scrolling with `↑ N more` / `↓ N more` overflow hints (minimum `1`) |
 
-| Segment   | Description                                                                                                      |
-| --------- | ---------------------------------------------------------------------------------------------------------------- |
-| `model`   | Resolved model display name for subagents and teammates (omitted for plugin tasks that have no model)            |
-| `elapsed` | Compact elapsed duration since task start (`14s`, `2m15s`), frozen when the task reaches a terminal state        |
-| `summary` | Live activity or latest non-empty output line filling the remaining row width (gracefully truncated when narrow) |
+| Segment   | Description                                                                                               |
+| --------- | --------------------------------------------------------------------------------------------------------- |
+| `model`   | Resolved model display name for subagents and teammates (omitted for plugin tasks that have no model)     |
+| `elapsed` | Compact elapsed duration since task start (`14s`, `2m15s`), frozen when the task reaches a terminal state |
+| `summary` | Live activity or latest non-empty output line filling the remaining row width                             |
 
 ### `[tui.recap]`
 
-Controls opt-in lazy on-return session recaps and optional model or profile overrides for `/recap` (mutually exclusive). Recaps run via `host/complete` and render a read-only card in the transcript without modifying conversation history or invalidating the provider prompt cache.
+Controls opt-in lazy on-return session recaps and optional mutually exclusive `model` or `profile` overrides for `/recap`. Recaps render a read-only card in the transcript without modifying conversation history or invalidating the provider prompt cache.
 
 ```toml title="config.toml"
 [tui.recap]
@@ -191,17 +191,15 @@ idle_secs = 900
 profile = "fast"
 ```
 
-| Field       | Type      | Default | Description                                                                                                                                                              |
-| ----------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `idle_secs` | `integer` | None    | Idle duration in seconds before lazy on-return recap triggers on `FocusGained`, first keystroke, or `/resume` of an old session (`0` disables; alias: `recap_idle_secs`) |
-| `model`     | `string`  | None    | Optional model key or wire model ID override for recap generation (cannot be combined with `profile`)                                                                    |
-| `profile`   | `string`  | None    | Optional agent profile override for recap generation (cannot be combined with `model`)                                                                                   |
+| Field       | Type      | Default | Description                                                                                                                                                             |
+| ----------- | --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `idle_secs` | `integer` | None    | Idle duration in seconds before lazy on-return recap triggers on `FocusGained`, first keystroke, or `/resume` of an old session (`0` disables, alias `recap_idle_secs`) |
+| `model`     | `string`  | None    | Optional model key or wire model ID override for recap generation                                                                                                       |
+| `profile`   | `string`  | None    | Optional agent profile override for recap generation                                                                                                                    |
 
 ## Mouse Interaction
 
-While mouse capture is enabled (see [`[tui.input.mouse]`][tui-input-mouse]), mouse scrolling and clicking work across the transcript, inline overlays, completion popups, and fullscreen modes. See [Mouse][keybindings-mouse] for the full interaction table.
-
-To select and copy text natively with your terminal emulator while mouse capture is active, hold `Shift` (or `Option` on macOS terminals) while dragging.
+While mouse capture is enabled (see [`[tui.input.mouse]`][tui-input-mouse]), mouse scrolling and clicking work across the transcript, inline overlays, completion popups, and fullscreen modes. See [Mouse][keybindings-mouse] for the full interaction table and native terminal text-selection bypass.
 
 ## Notices and Startup
 
@@ -225,12 +223,7 @@ Bare `/plugin` (or clicking a plugin notice) opens the live inspector for active
 
 ![Inline /doctor inspector overlay moving selection and expanding check diagnostics](../../assets/tui/inspector.webp)
 
-- `↑` / `↓` or `j` / `k`: move row selection
-- `Enter` / `Space` or `→` / `←`: expand or collapse full multi-line diagnostics
-- `r`: restart the selected plugin or sub-service in place (`/plugin`)
-- `R`: reload all plugins (`/plugin`) or rerun all diagnostic checks (`/doctor`)
-- `c`: copy the selected item's details
-- `Esc` / `q`: close the overlay
+See [Inspector Overlay][keybindings-inspector] for navigation, expand/collapse, restart, reload, and copy shortcuts.
 
 ## Related References
 
@@ -241,6 +234,7 @@ Bare `/plugin` (or clicking a plugin notice) opens the live inspector for active
 
 [Commands]: commands.md
 [Keybindings]: keybindings.md
+[keybindings-inspector]: keybindings.md#inspector-overlay-plugin-and-doctor
 [keybindings-mouse]: keybindings.md#mouse
 [preset-ascii]: ../../../crates/ox-tui/tui/ascii.toml
 [preset-default]: ../../../crates/ox-tui/tui/default.toml

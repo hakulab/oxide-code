@@ -142,10 +142,11 @@ flowchart TD
 
 ## Retention Pruning and Compaction
 
-`SessionStore` provides transactional retention pruning, orphan attachment garbage collection, and SQLite file compaction:
+Session retention, orphan blob cleanup, and database compaction preserve referential integrity inside SQLite (see [`ox sessions`][cli-sessions] for CLI flags and live-session exclusion):
 
-- **Transactional pruning (`ox sessions prune`)**: Evaluates `--archived-only`, `--keep-latest <n>`, and `--older-than <duration>` inside a single SQLite transaction, skipping any excluded or live running sessions discovered in the local peer registry. Deleting a pruned session cascades to its `messages` and `compactions` rows and sets `parent_session_id = NULL` on any surviving child forks. Passing `--dry-run` runs read-only and reports the exact sessions, messages, and orphaned blobs that would be removed.
-- **Orphan blob garbage collection**: After selecting pruned sessions, `ox` scans surviving `messages` for `blob_ref` attachments and deletes any unreferenced rows from `blobs` in the same transaction (also available standalone via `SessionStore::gc_orphan_blobs`).
-- **Compaction (`ox sessions vacuum`)**: Runs `VACUUM` followed by `PRAGMA wal_checkpoint(TRUNCATE)` to reclaim freed SQLite pages, truncate the `-wal` sidecar, and report before/after main database and WAL sizes. `ox doctor` reports database and WAL sizes and warns only when a `-wal` sidecar exceeds 64 MiB, suggesting lossless `ox sessions vacuum`.
+- **Transactional pruning**: Pruning evaluates filters inside a single SQLite transaction. Deleting a pruned session cascades to its `messages` and `compactions` rows and sets `parent_session_id = NULL` on any surviving child forks. Dry runs execute read-only and report matching sessions, messages, and orphaned blobs.
+- **Orphan blob garbage collection**: In the same transaction, `ox` scans surviving `messages` for `blob_ref` attachments and deletes unreferenced rows from `blobs`.
+- **SQLite compaction**: `ox sessions vacuum` runs `VACUUM` followed by `PRAGMA wal_checkpoint(TRUNCATE)` to reclaim freed pages and truncate the `-wal` sidecar. `ox doctor` reports database and WAL sizes and warns only when a `-wal` sidecar exceeds 64 MiB.
 
+[cli-sessions]: cli.md#ox-sessions
 [Mid-Stream Steering]: steering.md

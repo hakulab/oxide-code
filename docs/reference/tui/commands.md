@@ -9,33 +9,33 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 
 ## Slash Commands
 
-| Command                                  | Description                                                                                                                                             |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/archive`                               | Archive the current persisted session and start a fresh empty session                                                                                   |
-| `/btw <question>`                        | Ask an ephemeral read-only side question over the current conversation without modifying history                                                        |
-| `/clear`                                 | Clear transcript and conversation history                                                                                                               |
-| `/clear-screen [N]`                      | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history                                                 |
-| `/compact [focus]`                       | Compact older conversation history into a summary, optionally focusing on specific details (see [Compaction])                                           |
-| `/context`                               | Open an overlay showing the active context window token breakdown by source, compaction headroom, and session prompt-cache hit ratio                    |
-| `/copy [code [n]]`                       | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52[^osc52]                                                       |
-| `/diff [close \| refresh]`               | Toggle, refresh, or close the right-hand Git diff sidebar (working tree vs `Branch vs main`, auto-refreshes after `write`, `edit`, and `bash`)          |
-| `/doctor`                                | Run offline environment, configuration, and plugin diagnostics in a read-only inline inspector overlay (`R` to rerun, `c` to copy)                      |
-| `/effort [level]`                        | Select or set the session reasoning effort level (clamped to the active model's supported levels)                                                       |
-| `/export [path]`                         | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)[^export]                                      |
-| `/fork [turn]`                           | Fork the active session, optionally up to a zero-based user turn index                                                                                  |
-| `/help`                                  | Show available slash commands and keybindings                                                                                                           |
-| `/mode [auto \| plan \| manual \| yolo]` | Switch session mode directly or open the interactive mode selector showing active hooks and guard rules                                                 |
-| `/model [name]`                          | Switch the active model for the current session (or open the filterable model picker) without modifying `config.toml`                                   |
-| `/palette`                               | Open searchable command palette                                                                                                                         |
-| `/peers`                                 | List active in-process peers and other running `ox` sessions                                                                                            |
-| `/plugin [reload]`                       | Open the live inline plugin and child-service status overlay, or pass `reload` to restart and reload all configured plugins in the background           |
-| `/quit`                                  | Exit the TUI (aliases: `/exit`, `/q`)                                                                                                                   |
-| `/recap`                                 | Generate a read-only session recap card via `host/complete` without modifying conversation history or the prompt cache (see [`[tui.recap]`][tui-recap]) |
-| `/resume [id]`                           | Open fullscreen searchable session tree to browse, fold, preview sessions and epochs, resume, fork, rename, or delete, or switch directly to `id`       |
-| `/rewind [--no-prefill]`                 | Open fullscreen transcript rewind mode to browse, rewind, or fork from a previous user turn (prefills composer unless `--no-prefill`)                   |
-| `/side [topic \| list \| close]`         | Open or focus the concurrent read-only side-chat pane, fork a titled branch, reopen a child branch, or close the pane                                   |
-| `/theme [name]`                          | Live-preview and switch built-in or `$XDG_CONFIG_HOME/ox/themes/*.toml` themes for the current session without modifying `config.toml`                  |
-| `/unarchive`                             | Restore the current persisted session from archived to active                                                                                           |
+| Command                                  | Description                                                                                                                                       |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/archive`                               | Archive the current persisted session and start a fresh empty session                                                                             |
+| `/btw <question>`                        | Ask an ephemeral read-only side question over the current conversation without modifying history                                                  |
+| `/clear`                                 | Clear transcript and conversation history                                                                                                         |
+| `/clear-screen [N]`                      | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history                                           |
+| `/compact [focus]`                       | Compact older conversation history into a summary, optionally focusing on specific details (see [Compaction])                                     |
+| `/context`                               | Open an overlay showing the active context window token breakdown by source, compaction headroom, and session prompt-cache hit ratio              |
+| `/copy [code [n]]`                       | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52[^osc52]                                                 |
+| `/diff [close \| refresh]`               | Toggle, refresh, or close the right-hand Git diff sidebar (working tree vs `Branch vs main`, auto-refreshes after `write`, `edit`, and `bash`)    |
+| `/doctor`                                | Run offline environment, configuration, and plugin diagnostics in a read-only inline inspector overlay                                            |
+| `/effort [level]`                        | Select or set the session reasoning effort level (clamped to the active model's supported levels)                                                 |
+| `/export [path]`                         | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)[^export]                                |
+| `/fork [turn]`                           | Fork the active session, optionally up to a zero-based user turn index                                                                            |
+| `/help`                                  | Show available slash commands and keybindings                                                                                                     |
+| `/mode [auto \| plan \| manual \| yolo]` | Switch session mode directly or open the interactive mode selector showing active hooks and guard rules                                           |
+| `/model [name]`                          | Switch the active model for the current session (or open the filterable model picker) without modifying `config.toml`                             |
+| `/palette`                               | Open searchable command palette                                                                                                                   |
+| `/peers`                                 | List active in-process peers and other running `ox` sessions                                                                                      |
+| `/plugin [reload]`                       | Open the live inline plugin and child-service status overlay, or pass `reload` to restart and reload all configured plugins in the background     |
+| `/quit`                                  | Exit the TUI (aliases: `/exit`, `/q`)                                                                                                             |
+| `/recap`                                 | Generate a read-only session recap card without modifying history or invalidating the prompt cache (see [`[tui.recap]`][tui-recap])               |
+| `/resume [id]`                           | Open fullscreen searchable session tree to browse, fold, preview sessions and epochs, resume, fork, rename, or delete, or switch directly to `id` |
+| `/rewind [--no-prefill]`                 | Open fullscreen transcript rewind mode to browse, rewind, or fork from a previous user turn                                                       |
+| `/side [topic \| list \| close]`         | Open or focus the concurrent read-only side-chat pane, fork a titled branch, reopen a child branch, or close the pane                             |
+| `/theme [name]`                          | Live-preview and switch built-in or `$XDG_CONFIG_HOME/ox/themes/*.toml` themes for the current session without modifying `config.toml`            |
+| `/unarchive`                             | Restore the current persisted session from archived to active                                                                                     |
 
 ### Plugin Commands
 
@@ -61,7 +61,7 @@ Run `/mode` (or cycle with `Shift+Tab`) to switch between `auto`, `plan`, `manua
 
 ### Session Recap
 
-Run `/recap` to generate a read-only session recap card via `host/complete` without modifying conversation history or the prompt cache (see [`[tui.recap]`][tui-recap] for optional idle return recaps).
+Run `/recap` to generate a read-only session recap card without modifying history or invalidating the prompt cache (see [`[tui.recap]`][tui-recap] for optional idle return recaps).
 
 ![Inline /recap session recap card](../../assets/tui/recap-card.webp)
 
@@ -73,11 +73,7 @@ Run `/side [topic]` (or `Alt+S`) to open a read-only side-chat pane forked from 
 
 ### Session Picker
 
-Open the fullscreen searchable session picker with `/resume` to browse a collapsible history tree of saved sessions, nested forks and side chats, and archived pre-compaction epochs across the current folder or all projects:
-
-- **Fold branches**: Press `Left` / `Right` (or click a fold chevron) to expand or collapse branches and compacted epochs.
-- **Preview and fork epochs**: Inspect earlier epoch transcripts and press `Enter` or `Ctrl+F` (or double-click) to fork and continue from any archived epoch as a new active session.
-- **Search**: Filter by title, ID, model, or path while preserving dimmed ancestor chains for matching sessions.
+Open the fullscreen searchable session picker with `/resume` to browse a collapsible history tree of saved sessions, nested forks and side chats, and archived pre-compaction epochs across the current folder or all projects (see [Session Picker][keybindings-session-picker] for navigation, folding, fork, rename, archive, and delete shortcuts).
 
 ![Fullscreen searchable session picker with split transcript preview](../../assets/tui/resume-picker.webp)
 
@@ -111,6 +107,7 @@ See [Overlays and Completion] for completion popup navigation keys.
 
 [Compaction]: ../core/compaction.md
 [Keybindings]: keybindings.md
+[keybindings-session-picker]: keybindings.md#session-picker
 [Overlays and Completion]: keybindings.md#overlays-and-completion
 [ox-plugin-stats]: ../../../plugins/ox-plugin-stats/README.md
 [Rewind Mode]: keybindings.md#rewind-mode

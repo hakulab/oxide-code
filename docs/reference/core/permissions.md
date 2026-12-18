@@ -59,31 +59,16 @@ flowchart TD
 
 ## Auto-Mode Classifier Setup
 
-To approve routine workspace file edits (`edit` / `write`) deterministically with zero LLM latency, enable `[file_edits]` in `$XDG_CONFIG_HOME/ox/guard.toml` or a trusted `<workdir>/.ox/guard.toml` (or inline under `[guard.file_edits]` in `config.toml`):
+To approve routine workspace file edits (`edit` / `write`) deterministically with zero LLM latency, enable `[file_edits]` in `$XDG_CONFIG_HOME/ox/guard.toml`, a trusted `<workdir>/.ox/guard.toml`, or `[guard.file_edits]` in `config.toml`:
 
 ```toml title="guard.toml"
 [file_edits]
 enabled = true
-# Built-in defaults (from ox-plugin-guard default.toml):
-# session_modes = ["manual", "auto"]
-# allow_paths = ["$WORKSPACE"]
-# ask_paths = [
-#   "**/.git/hooks/**",
-#   "**/.ox/**",
-#   "~/.ssh/**",
-# ]
-# deny_paths = []
-# Extend defaults without replacing them:
-# allow_paths_append = ["~/shared-docs/**"]
-# ask_paths_append = ["$WORKSPACE/deploy/**"]
-# deny_paths_append = ["**/secrets/**"]
 ```
 
-`[file_edits]` applies tri-state precedence: `deny_paths` (hard `deny`, skipping `ask_paths`, `allow_paths`, and `[auto_classifier]`) → `ask_paths` (always `ask`, requiring explicit confirmation and failing closed in headless runs) → `allow_paths` (auto-`allow`) → fallback to custom `[[rules]]` and `[auto_classifier]`. Target paths are canonicalized across `..` segments and symlinks so escapes outside allowed roots cannot bypass checks, and `$WORKSPACE` / `$WORKSPACE/...` expand to the canonicalized session working directory in `allow_paths`, `ask_paths`, and `deny_paths`.
+`[file_edits]` evaluates `edit` and `write` with `deny_paths` → `ask_paths` → `allow_paths` precedence across built-in defaults, global config, and non-weakening project overlays, canonicalizing target paths across `..` and symlinks. See [ox-plugin-guard][ox-plugin-guard-file-edits] for defaults, `*_append` fields, and layering rules.
 
-Configuration composes across three layers: built-in `default.toml` (Layer 0) ← global `$XDG_CONFIG_HOME/ox/guard.toml` or `[guard]` in `config.toml` (Layer 1, which can replace or extend Layer 0 lists) ← trusted `<workdir>/.ox/guard.toml` (Layer 2, non-weakening on both `ask_paths` and `deny_paths`, so a project config can only extend and never weaken global protections). See [ox-plugin-guard README](../../../plugins/ox-plugin-guard/README.md#workspace-file-edit-policy-file_edits) for the full `[file_edits]` schema.
-
-To pair deterministic file edits with an LLM classifier for other mutating tools (such as `bash`), enable `[auto_classifier]` in `guard.toml` (or `[guard.auto_classifier]` in `config.toml`) and point it at a fast profile or small model:
+To pair deterministic file edits with an LLM classifier for other mutating tools (such as `bash`), enable `[auto_classifier]` in `guard.toml` (or `[guard.auto_classifier]` in `config.toml`) and point it at a fast profile or model:
 
 ```toml title="guard.toml"
 [auto_classifier]
@@ -91,15 +76,7 @@ enabled = true
 profile = "fast" # or model = "<fast-model-id>"
 ```
 
-Define the matching `fast` profile in `config.toml`:
-
-```toml title="config.toml"
-[profiles.fast]
-model = "haiku"
-reasoning_effort = "low"
-```
-
-Deterministic rule-based plugins and custom `PermissionRequest` command hooks also unlock `Auto` mode without an LLM classifier. See [ox-plugin-guard README](../../../plugins/ox-plugin-guard/README.md) for all `[file_edits]`, `[auto_classifier]`, and custom `PermissionRequest` options.
+See [ox-plugin-guard] for all `[file_edits]`, `[auto_classifier]`, and custom `PermissionRequest` options.
 
 ## Post-`PreToolUse` Ordering
 
@@ -135,4 +112,6 @@ When running `ox` alongside OS-level or container sandboxes, treat the host poli
 - **No self-escalation via plugins**: Tool calls initiated by plugins pass through the same unified gate, and spawned subagents inherit the parent session's interactive approval channel.
 
 [Hooks]: ../extensions/hooks.md
+[ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md
+[ox-plugin-guard-file-edits]: ../../../plugins/ox-plugin-guard/README.md#workspace-file-edit-policy-file_edits
 [Plugin Methods]: ../plugins/methods.md
