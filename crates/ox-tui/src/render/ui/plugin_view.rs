@@ -7,13 +7,21 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
-use super::{inset_x, render_divider, split_fullscreen_content};
-use crate::app::PluginViewState;
+use super::{inset_x, render_divider, render_fullscreen_notice_footer, split_fullscreen_content};
+use crate::app::{FullscreenNotice, PluginViewState};
 use crate::render::hit_map::{HitMap, HitTarget, PluginViewFooterAction};
 use crate::render::plugin_render::PLUGIN_VIEW_BODY_PAD_X;
 use crate::render::wrapping::truncate_to_width;
 use crate::style::config::TuiConfig;
 use crate::style::theme::{RenderCtx, Theme};
+
+#[derive(Clone, Copy)]
+pub(super) struct PluginViewRenderCtx<'a> {
+    pub(super) state: &'a PluginViewState,
+    pub(super) notice: Option<&'a FullscreenNotice>,
+    pub(super) render: RenderCtx<'a>,
+    pub(super) config: &'a TuiConfig,
+}
 
 #[derive(Clone, Copy)]
 struct ShellRenderCtx<'a> {
@@ -31,19 +39,17 @@ impl<'a> ShellRenderCtx<'a> {
 }
 
 pub(super) fn render_plugin_view(
-    state: &PluginViewState,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
+    view: PluginViewRenderCtx<'_>,
     frame: &mut Frame,
     content_area: Rect,
     footer_area: Rect,
     hits: &mut HitMap,
 ) {
-    let shell_ctx = ShellRenderCtx::new(ctx.theme, config);
+    let shell_ctx = ShellRenderCtx::new(view.render.theme, view.config);
     let (header_area, top_divider, body_area, bottom_divider) =
         split_fullscreen_content(content_area);
 
-    render_header(state, shell_ctx, frame, header_area, hits);
+    render_header(view.state, shell_ctx, frame, header_area, hits);
     if let Some(area) = top_divider {
         render_divider(
             frame,
@@ -53,7 +59,7 @@ pub(super) fn render_plugin_view(
             None,
         );
     }
-    let scroll_summary = render_body(state, shell_ctx, frame, body_area);
+    let scroll_summary = render_body(view.state, shell_ctx, frame, body_area);
     if let Some(area) = bottom_divider {
         render_divider(
             frame,
@@ -63,7 +69,7 @@ pub(super) fn render_plugin_view(
             None,
         );
     }
-    render_footer(state, shell_ctx, scroll_summary, frame, footer_area, hits);
+    render_footer(view, scroll_summary, frame, footer_area, hits);
 }
 
 #[derive(Clone, Copy)]
@@ -421,8 +427,7 @@ fn render_body(
 }
 
 fn render_footer(
-    state: &PluginViewState,
-    ctx: ShellRenderCtx<'_>,
+    view: PluginViewRenderCtx<'_>,
     scroll_summary: Option<ScrollSummary>,
     frame: &mut Frame,
     area: Rect,
@@ -452,53 +457,61 @@ fn render_footer(
         (inner, None)
     };
 
-    let prefix = format!("/{}", state.command_name);
-    let mut items: Vec<(HintItem<'_>, Option<HitTarget>)> = Vec::new();
-    let tab_hint = if !state.view.single_tab_shorthand && state.view.tabs.len() > 1 {
-        Some(format!("Tab/1-{} switch", state.view.tabs.len()))
+    if let Some(notice) = view.notice {
+        render_fullscreen_notice_footer(notice, view.render, view.config, frame, hint_area);
     } else {
-        None
-    };
+        let prefix = format!("/{}", view.state.command_name);
+        let mut items: Vec<(HintItem<'_>, Option<HitTarget>)> = Vec::new();
+        let tab_hint = if !view.state.view.single_tab_shorthand && view.state.view.tabs.len() > 1 {
+            Some(format!("Tab/1-{} switch", view.state.view.tabs.len()))
+        } else {
+            None
+        };
 
-    if let Some(ref hint) = tab_hint {
-        items.push((HintItem::new(hint.as_str(), 2), None));
-    }
-    if state.can_cycle_filters() {
+        if let Some(ref hint) = tab_hint {
+            items.push((HintItem::new(hint.as_str(), 2), None));
+        }
+        if view.state.can_cycle_filters() {
+            items.push((
+                HintItem::new("[/] filter", 1),
+                Some(HitTarget::PluginViewAction(
+                    PluginViewFooterAction::CycleFilter,
+                )),
+            ));
+        }
+        items.push((HintItem::new("j/k scroll", 3), None));
         items.push((
-            HintItem::new("[/] filter", 1),
-            Some(HitTarget::PluginViewAction(
-                PluginViewFooterAction::CycleFilter,
-            )),
+            HintItem::new("c copy", 4),
+            Some(HitTarget::PluginViewAction(PluginViewFooterAction::Copy)),
         ));
-    }
-    items.push((HintItem::new("j/k scroll", 3), None));
-    items.push((
-        HintItem::new("r refresh", 4),
-        Some(HitTarget::PluginViewAction(PluginViewFooterAction::Refresh)),
-    ));
-    items.push((
-        HintItem::new("q/Esc close", 0),
-        Some(HitTarget::PluginViewAction(PluginViewFooterAction::Close)),
-    ));
-    if let Some(custom_footer) = state.view.footer.as_deref() {
-        items.push((HintItem::new(custom_footer, 5), None));
-    }
+        items.push((
+            HintItem::new("r refresh", 5),
+            Some(HitTarget::PluginViewAction(PluginViewFooterAction::Refresh)),
+        ));
+        items.push((
+            HintItem::new("q/Esc close", 0),
+            Some(HitTarget::PluginViewAction(PluginViewFooterAction::Close)),
+        ));
+        if let Some(custom_footer) = view.state.view.footer.as_deref() {
+            items.push((HintItem::new(custom_footer, 6), None));
+        }
 
-    render_interactive_hint_bar(
-        Some((&prefix, ctx.theme.overlay.title)),
-        &items,
-        ctx.theme.chrome.muted,
-        ctx.ascii,
-        frame,
-        hint_area,
-        hits,
-    );
+        render_interactive_hint_bar(
+            Some((&prefix, view.render.theme.overlay.title)),
+            &items,
+            view.render.theme.chrome.muted,
+            view.config.glyphs.is_ascii(),
+            frame,
+            hint_area,
+            hits,
+        );
+    }
 
     if let Some((right_rect, text)) = scroll_area {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 text.to_owned(),
-                ctx.theme.chrome.muted,
+                view.render.theme.chrome.muted,
             ))),
             right_rect,
         );

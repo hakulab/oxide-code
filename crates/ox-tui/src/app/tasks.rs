@@ -684,7 +684,7 @@ impl App {
         _ = self.tasks.select_at(index);
         self.unfocus_task_strip();
         self.tasks.clear_preview_markdown_caches();
-        self.fullscreen = Some(FullscreenMode::TaskPreview(TaskPreviewState::new(
+        self.set_fullscreen(FullscreenMode::TaskPreview(TaskPreviewState::new(
             id,
             self.transcript.expanded || !is_subagent,
         )));
@@ -701,7 +701,7 @@ impl App {
 
     pub fn close_task_preview(&mut self) {
         if matches!(self.fullscreen, Some(FullscreenMode::TaskPreview(_))) {
-            self.fullscreen = None;
+            _ = self.take_fullscreen();
             self.last_click = None;
             self.tasks.clear_preview_markdown_caches();
         }

@@ -12,8 +12,8 @@ use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
 use super::transcript::render_preview_entries;
 use super::{
     DraftOverflow, InlineDraftFooter, WIDE_SPLIT_MIN_WIDTH, bordered_block, list_item_prefix,
-    render_divider, render_inline_draft_footer, search_icon_prefix, split_fullscreen_content,
-    visible_window,
+    render_divider, render_fullscreen_notice_footer, render_inline_draft_footer,
+    search_icon_prefix, split_fullscreen_content, visible_window,
 };
 use crate::app::{App, ResumeRow, ResumeState};
 use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
@@ -756,6 +756,11 @@ fn render_resume_footer(
             view.render.theme.overlay.selected,
         ));
         frame.render_widget(Paragraph::new(line), area);
+        return;
+    }
+
+    if let Some(notice) = view.app.fullscreen_notice() {
+        render_fullscreen_notice_footer(notice, view.render, view.config, frame, area);
         return;
     }
 

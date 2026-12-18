@@ -75,7 +75,7 @@ impl App {
         self.clear_overlay();
         self.last_click = None;
         self.composer.clear_trigger();
-        self.fullscreen = Some(FullscreenMode::Rewind(RewindState::new(
+        self.set_fullscreen(FullscreenMode::Rewind(RewindState::new(
             turn_count,
             prefill,
             self.transcript.expanded,
@@ -118,7 +118,7 @@ impl App {
     }
 
     pub(super) fn confirm_rewind(&mut self) -> Option<AppAction> {
-        let Some(FullscreenMode::Rewind(state)) = self.fullscreen.take() else {
+        let Some(FullscreenMode::Rewind(state)) = self.take_fullscreen() else {
             return None;
         };
         self.last_click = None;
@@ -128,7 +128,7 @@ impl App {
     }
 
     pub(super) fn fork_rewind(&mut self) -> Option<AppAction> {
-        let Some(FullscreenMode::Rewind(state)) = self.fullscreen.take() else {
+        let Some(FullscreenMode::Rewind(state)) = self.take_fullscreen() else {
             return None;
         };
         self.last_click = None;
@@ -148,7 +148,7 @@ impl App {
     }
 
     pub(super) fn cancel_rewind(&mut self) {
-        if let Some(FullscreenMode::Rewind(state)) = self.fullscreen.take() {
+        if let Some(FullscreenMode::Rewind(state)) = self.take_fullscreen() {
             self.last_click = None;
             self.transcript.expanded = state.saved_expanded;
         }

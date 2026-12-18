@@ -1394,7 +1394,7 @@ fn flush_plugin_view_resize_debounce(
 
 fn notice_expiry_deadline(app: &App) -> Option<(Instant, std::time::Instant)> {
     let now = std::time::Instant::now();
-    let next_notice = app.notices().next_expiry();
+    let next_notice = app.next_notice_expiry();
     let next_quit = app
         .quit_confirm_remaining(now)
         .map(|remaining| now + remaining);

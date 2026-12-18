@@ -27,6 +27,7 @@ pub(crate) enum RewindFooterAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PluginViewFooterAction {
     CycleFilter,
+    Copy,
     Refresh,
     Close,
 }

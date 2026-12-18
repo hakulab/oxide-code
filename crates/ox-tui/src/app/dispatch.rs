@@ -241,7 +241,7 @@ impl App {
                 match self.fullscreen.as_mut() {
                     Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
                     Some(FullscreenMode::Resume(_) | FullscreenMode::PluginView(_)) => {
-                        self.fullscreen = None;
+                        _ = self.take_fullscreen();
                         self.last_click = None;
                     }
                     Some(FullscreenMode::TaskPreview(state)) => {
@@ -347,6 +347,7 @@ impl App {
     }
 
     fn handle_fullscreen_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        self.clear_fullscreen_notice();
         match self.fullscreen {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_key(key),
             Some(FullscreenMode::Resume(_)) => self.handle_resume_key(key),

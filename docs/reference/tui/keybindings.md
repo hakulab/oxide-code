@@ -234,6 +234,27 @@ Incoming permission confirmation prompts close the preview automatically so appr
 | `k`        | Cancel the viewed active background task                                                              |
 | `Esc`, `q` | Close the fullscreen preview                                                                          |
 
+### Plugin View
+
+Opened by plugin slash commands that return a fullscreen view (such as `/stats`). Copying while a fullscreen view is active displays transient confirmation or error feedback directly in the view footer without modifying the inline transcript.
+
+| Key                      | Description                                                          |
+| ------------------------ | -------------------------------------------------------------------- |
+| `Tab`, `Right`, `l`      | Switch to the next tab                                               |
+| `Shift+Tab`, `Left`, `h` | Switch to the previous tab                                           |
+| `1`–`9`                  | Jump directly to a tab by number                                     |
+| `t`, `f`, `]`            | Cycle to the next filter preset on filterable tabs                   |
+| `[`                      | Cycle to the previous filter preset on filterable tabs               |
+| `Up`, `k`                | Scroll the view body up by 1 line                                    |
+| `Down`, `j`              | Scroll the view body down by 1 line                                  |
+| `PageUp`                 | Scroll the view body up by one page                                  |
+| `PageDown`               | Scroll the view body down by one page                                |
+| `Home`                   | Jump to the top of the view body                                     |
+| `End`                    | Jump to the bottom of the view body                                  |
+| `c`, `y`                 | Copy the active tab's plain-text / Markdown content to the clipboard |
+| `r`                      | Refresh the plugin view                                              |
+| `Esc`, `q`               | Close the plugin view                                                |
+
 ## Mouse
 
 When mouse capture is enabled (the default), scrolling, clicking controls (buttons, rows, and footer actions), and clicking outside popups or overlays to dismiss them work across interactive surfaces. Additional interactions:
