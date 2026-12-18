@@ -12,7 +12,7 @@ use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
 use crate::message::ContentBlock;
 use crate::permissions::{
     PermissionGateContext, PermissionRequest, SessionMode, evaluate_tool_permission,
-    format_permission_denied,
+    format_permission_denied, format_plan_mode_tool_disabled,
 };
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
 use crate::tools::{
@@ -324,8 +324,8 @@ fn plan_mode_blocked_output(ctx: &RunContext, name: &str) -> Option<ToolOutput> 
     if is_read_only {
         return None;
     }
-    Some(ToolOutput::error(format!(
-        "Tool `{name}` is disabled in Plan mode (read-only tools only). Call `{EXIT_PLAN_MODE_TOOL_NAME}` to request leaving Plan mode."
+    Some(ToolOutput::error(format_plan_mode_tool_disabled(
+        name, true,
     )))
 }
 

@@ -1,8 +1,17 @@
 //! Diagnostic report types, runner trait, and Markdown formatter for `/doctor`.
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use async_trait::async_trait;
+
+/// User-facing message emitted when `/doctor` diagnostics are unavailable in the active session.
+pub const DOCTOR_UNAVAILABLE_MESSAGE: &str = "Doctor diagnostics are unavailable in this session.";
+
+/// Formats a user-facing error message when a `/doctor` run fails.
+#[must_use]
+pub fn format_doctor_failed(err: impl fmt::Display) -> String {
+    format!("Doctor diagnostics failed: {err}")
+}
 
 /// Status of an individual `/doctor` diagnostic check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

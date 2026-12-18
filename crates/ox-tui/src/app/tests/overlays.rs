@@ -747,7 +747,7 @@ fn doctor_overlay_reruns_in_place_ignores_stale_results_and_surfaces_errors() {
         state.banner,
         Some((
             InspectorStatus::Error,
-            "Diagnostics failed: disk unreadable".into()
+            "Doctor diagnostics failed: disk unreadable".into()
         ))
     );
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);

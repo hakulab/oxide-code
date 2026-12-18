@@ -30,7 +30,10 @@ use ox_core::context::accumulate_messages_into_snapshot;
 use ox_core::hooks::PermissionDecision;
 use ox_core::mailbox::{AgentMailbox, PeerSessionHandle};
 use ox_core::message::{ContentBlock, Message};
-use ox_core::permissions::{PermissionDecisionScope, SessionMode, SessionPermissionCache};
+use ox_core::permissions::{
+    AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE, PermissionDecisionScope, SessionMode,
+    SessionPermissionCache,
+};
 use ox_core::plugin::{
     PluginClient, PluginCommandContext, PluginHint, PluginLifecycleEvent, PluginTaskEvent,
     SessionContextSnapshot,
@@ -366,7 +369,7 @@ impl App {
         let notice = Notice::new(
             SESSION_MODE_NOTICE_KEY,
             NoticeSeverity::Warn,
-            "Auto mode requires a permission classifier: enable [file_edits] or [auto_classifier] in guard.toml (ox-plugin-guard) or configure a PermissionRequest hook",
+            AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE,
         )
         .queued_for(SESSION_SWITCH_NOTICE_TTL);
         self.notices.upsert(notice);
@@ -2275,9 +2278,13 @@ fn format_mode_policy_details(policy: &ModePolicySummary) -> Vec<String> {
 }
 
 fn format_exit_plan_mode_prompt(request: &PendingPermissionRequest) -> String {
-    let mut message =
-        "The model is ready to exit Plan mode and switch to Auto mode (enabling mutating tools)."
-            .to_owned();
+    let mut message = request
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or("Exit Plan mode and enable mutating tools?")
+        .to_owned();
     if let Some(summary) = request
         .arguments
         .get("summary")

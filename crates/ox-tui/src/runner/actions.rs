@@ -12,6 +12,8 @@ use ox_core::agent::{
 };
 use ox_core::client::ReasoningEffort;
 use ox_core::compaction::CompactionError;
+use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
+use ox_core::doctor::DOCTOR_UNAVAILABLE_MESSAGE;
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::permissions::SessionMode;
@@ -383,7 +385,10 @@ fn open_persisted_side_chat(app: &mut App, session_id: &str) {
             .get_session(session_id)
             .map_err(|err| err.to_string())?
         else {
-            return Err(format!("session not found: {session_id}"));
+            return Err(SessionError::NotFound {
+                id: session_id.to_owned(),
+            }
+            .to_string());
         };
         let messages = guard
             .load_hydrated_active_messages(session_id)
@@ -1564,7 +1569,7 @@ pub(super) fn switch_agent_model(
     current_effort: Option<ReasoningEffort>,
 ) -> std::result::Result<ModelSwitchOutcome, String> {
     let Some(resolver) = resolver else {
-        return Err("model switching is unavailable without a model resolver".to_owned());
+        return Err(MODEL_SWITCHING_UNAVAILABLE_MESSAGE.to_owned());
     };
     let requested_effort = current_effort.or_else(|| resolver.configured_reasoning_effort(target));
     let switched = resolver
@@ -1836,10 +1841,8 @@ where
     H: RunnerHost<B>,
 {
     let Some(runner) = ctx.host.doctor_runner() else {
-        ctx.app.apply_doctor_result(
-            generation,
-            Err("Diagnostics are unavailable in this session.".to_owned()),
-        );
+        ctx.app
+            .apply_doctor_result(generation, Err(DOCTOR_UNAVAILABLE_MESSAGE.to_owned()));
         return;
     };
     let tx = ctx.background_tx.clone();

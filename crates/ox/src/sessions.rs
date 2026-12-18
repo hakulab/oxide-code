@@ -107,7 +107,7 @@ pub(crate) fn prepare_session(
             let session = store
                 .get_session(id)
                 .with_context(|| format!("failed to load session {id}"))?
-                .with_context(|| format!("session not found: {id}"))?;
+                .ok_or_else(|| SessionError::NotFound { id: id.clone() })?;
             resume_session(store, session.id, session.title, &mut stderr)
         }
         SessionMode::Continue => {
@@ -312,7 +312,7 @@ pub(crate) fn run_sessions_show(
         .get_session(id)
         .with_context(|| format!("failed to load session {id}"))?;
     if session.is_none() {
-        bail!("session not found: {id}");
+        return Err(SessionError::NotFound { id: id.clone() }.into());
     }
 
     let messages = if args.full {
@@ -429,7 +429,7 @@ pub(crate) fn run_sessions_archive(
             writeln!(stdout, "Archived session {id}")?;
             Ok(())
         }
-        Err(SessionError::NotFound { .. }) => bail!("session not found: {id}"),
+        Err(err @ SessionError::NotFound { .. }) => Err(err.into()),
         Err(err) => Err(err).with_context(|| format!("failed to archive session {id}")),
     }
 }
@@ -445,7 +445,7 @@ pub(crate) fn run_sessions_unarchive(
             writeln!(stdout, "Unarchived session {id}")?;
             Ok(())
         }
-        Err(SessionError::NotFound { .. }) => bail!("session not found: {id}"),
+        Err(err @ SessionError::NotFound { .. }) => Err(err.into()),
         Err(err) => Err(err).with_context(|| format!("failed to unarchive session {id}")),
     }
 }
@@ -460,7 +460,7 @@ pub(crate) fn run_sessions_delete(
         .delete_session(id)
         .with_context(|| format!("failed to delete session {id}"))?;
     if !deleted {
-        bail!("session not found: {id}");
+        return Err(SessionError::NotFound { id: id.to_owned() }.into());
     }
 
     writeln!(stdout, "Deleted session {id}")?;

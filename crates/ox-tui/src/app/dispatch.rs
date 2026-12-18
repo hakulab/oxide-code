@@ -6,6 +6,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
+use ox_core::client::format_reasoning_effort_unsupported;
+use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::ContentBlock;
 use ox_core::permissions::{PermissionDecisionScope, SessionMode};
@@ -1282,10 +1284,7 @@ impl App {
 
     fn open_model_picker(&mut self) {
         let Some(resolver) = self.model_resolver() else {
-            self.queue_model_warning(
-                MODEL_SWITCH_NOTICE_KEY,
-                "Model switching is unavailable in this session",
-            );
+            self.queue_model_warning(MODEL_SWITCH_NOTICE_KEY, MODEL_SWITCHING_UNAVAILABLE_MESSAGE);
             return;
         };
 
@@ -1384,7 +1383,7 @@ impl App {
             let model = self.model_display_name().to_owned();
             self.queue_model_warning(
                 EFFORT_SWITCH_NOTICE_KEY,
-                format!("Model {model} does not support reasoning effort"),
+                format_reasoning_effort_unsupported(&model),
             );
             return None;
         }

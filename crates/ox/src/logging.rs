@@ -15,6 +15,7 @@ use std::sync::{Arc, LazyLock, Mutex, TryLockError};
 use file_rotate::compression::Compression;
 use file_rotate::suffix::AppendCount;
 use file_rotate::{ContentLimit, FileRotate};
+use ox_core::diagnostics::format_internal_bug_hint;
 use ox_sys::{fs as ox_fs, xdg};
 use regex::Regex;
 use tracing_subscriber::EnvFilter;
@@ -35,8 +36,6 @@ const DEFAULT_LOG_FILTER: &str =
 const MAX_LOG_FILE_BYTES: usize = 5 * 1024 * 1024;
 /// Number of rotated log backups retained (`ox.log.1`..`ox.log.3`).
 const MAX_ROTATED_FILES: usize = 3;
-/// GitHub issues URL shown in internal-bug panic guidance.
-const ISSUES_URL: &str = "https://github.com/hakulab/oxide-code/issues";
 
 /// Execution mode used to select logging destinations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +99,7 @@ pub(crate) fn install_panic_hook() {
             tracing::error!(panic = %message, location = %location, "ox panicked");
         }
         previous(info);
-        let footer = format_panic_footer(log_path.as_deref());
+        let footer = format_internal_bug_hint(log_path.as_deref());
         let mut stderr = io::stderr().lock();
         _ = writeln!(stderr, "{footer}");
     }));
@@ -138,16 +137,6 @@ fn panic_location(location: Option<&Location<'_>>) -> String {
     location.map_or_else(
         || "unknown".to_owned(),
         |loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()),
-    )
-}
-
-fn format_panic_footer(log_path: Option<&Path>) -> String {
-    let target = log_path.map_or_else(
-        || Cow::Borrowed("ox.log"),
-        |path| Cow::Owned(path.display().to_string()),
-    );
-    format!(
-        "This looks like an internal ox bug. Check {target} and run /feedback (or open an issue at {ISSUES_URL}) to report it."
     )
 }
 
@@ -366,13 +355,12 @@ mod tests {
     use tracing_subscriber::fmt::MakeWriter as _;
 
     use super::{
-        DEFAULT_LOG_FILTER, ISSUES_URL, PanicHookGuard, ScrubbingLogSink, build_env_filter,
-        format_panic_footer, is_truthy_env, open_rotating_log, panic_location,
-        panic_payload_message, scrub_secrets,
+        DEFAULT_LOG_FILTER, PanicHookGuard, ScrubbingLogSink, build_env_filter, is_truthy_env,
+        open_rotating_log, panic_location, panic_payload_message, scrub_secrets,
     };
 
     #[test]
-    fn panic_helpers_format_payload_location_footer_and_guard_nested_entry() {
+    fn panic_helpers_format_payload_location_and_guard_nested_entry() {
         assert_eq!(panic_payload_message(&"static boom"), "static boom");
         assert_eq!(
             panic_payload_message(&String::from("owned boom")),
@@ -386,22 +374,6 @@ mod tests {
             format!("{}:{}:{}", caller.file(), caller.line(), caller.column())
         );
         assert_eq!(panic_location(None), "unknown");
-
-        let with_path = format_panic_footer(Some(Path::new("/tmp/state/ox/logs/ox.log")));
-        assert_eq!(
-            with_path,
-            format!(
-                "This looks like an internal ox bug. Check /tmp/state/ox/logs/ox.log and run /feedback (or open an issue at {ISSUES_URL}) to report it."
-            )
-        );
-
-        let without_path = format_panic_footer(None);
-        assert_eq!(
-            without_path,
-            format!(
-                "This looks like an internal ox bug. Check ox.log and run /feedback (or open an issue at {ISSUES_URL}) to report it."
-            )
-        );
 
         let outer = PanicHookGuard::try_enter();
         assert!(outer.is_some());

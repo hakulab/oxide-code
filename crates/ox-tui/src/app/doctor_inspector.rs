@@ -1,6 +1,7 @@
 //! `/doctor` diagnostic report projection into [`InspectorState`].
 
 use crossterm::event::KeyCode;
+use ox_core::doctor::format_doctor_failed;
 
 use super::{App, AppAction, OverlayKind};
 use crate::doctor::{DoctorCheckStatus, DoctorReport};
@@ -108,7 +109,7 @@ impl App {
                 "Running diagnostics...".to_owned(),
             ))
         } else if let Some(err) = self.doctor.error.as_deref() {
-            Some((InspectorStatus::Error, format!("Diagnostics failed: {err}")))
+            Some((InspectorStatus::Error, format_doctor_failed(err)))
         } else {
             self.doctor.report.as_ref().map(|report| {
                 let (pass, warn, fail) = report.counts();

@@ -1174,6 +1174,46 @@ fn shift_tab_and_mode_command_manage_session_mode_and_policy_picker() {
 }
 
 #[test]
+fn exit_plan_mode_prompt_honors_target_mode_reason_and_fallback() {
+    let cases = [
+        (
+            "manual target mode reason",
+            Some("Exit Plan mode and switch to Manual mode to enable mutating tools?"),
+            "Exit Plan mode and switch to Manual mode to enable mutating tools?\n\nPlan summary: Add diagnostics module",
+        ),
+        (
+            "auto target mode reason",
+            Some("Exit Plan mode and switch to Auto mode to enable mutating tools?"),
+            "Exit Plan mode and switch to Auto mode to enable mutating tools?\n\nPlan summary: Add diagnostics module",
+        ),
+        (
+            "missing reason falls back neutrally",
+            None,
+            "Exit Plan mode and enable mutating tools?\n\nPlan summary: Add diagnostics module",
+        ),
+    ];
+
+    for (label, reason, expected) in cases {
+        let mut app = test_app();
+        app.set_session_mode(SessionMode::Plan);
+        let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
+
+        app.enqueue_permission_request(PendingPermissionRequest::new(
+            EXIT_PLAN_MODE_TOOL_NAME,
+            serde_json::json!({ "summary": "Add diagnostics module" }),
+            reason.map(str::to_owned),
+            reply_tx,
+        ));
+
+        let Some(Overlay::Confirm { title, message, .. }) = app.overlay() else {
+            panic!("{label}: expected exit plan mode confirm overlay");
+        };
+        assert_eq!(title, "Exit Plan Mode", "{label}");
+        assert_eq!(message, expected, "{label}");
+    }
+}
+
+#[test]
 fn session_mode_switches_emit_session_only_notices() {
     let mut app = test_app();
 

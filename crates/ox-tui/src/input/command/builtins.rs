@@ -312,7 +312,7 @@ fn handle_doctor_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect
     if args.trim().is_empty() {
         CommandEffect::OpenDoctor
     } else {
-        CommandEffect::SystemMessage("usage: /doctor".into())
+        CommandEffect::SystemMessage(BUILTIN_DOCTOR.usage_error())
     }
 }
 
