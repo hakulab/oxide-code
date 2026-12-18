@@ -2,6 +2,7 @@
 
 mod branch;
 mod compaction;
+mod maintenance;
 mod schema;
 mod tree;
 
@@ -22,6 +23,7 @@ use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::sqlite::{self, now_millis};
 
 pub use self::branch::{ForkPoint, RewindTarget};
+pub use self::maintenance::{BlobGcReport, PrunePolicy, PruneReport, PrunedSession, VacuumReport};
 pub use self::schema::CURRENT_SCHEMA_VERSION;
 pub use self::tree::{SessionTreeNode, build_session_tree};
 pub use crate::sqlite::SqliteInspection;
@@ -86,6 +88,10 @@ pub enum SessionError {
         /// Lowercase hex SHA-256 digest of the missing blob.
         sha256: String,
     },
+    /// Prune policy specified no selection criteria (`older_than_ms`, `keep_latest`, or
+    /// `archived_only`).
+    #[error("prune policy requires at least one of older_than, keep_latest, or archived_only")]
+    EmptyPrunePolicy,
     /// Attachment payload contained invalid base64 data.
     #[error("invalid base64 attachment payload: {0}")]
     InvalidBase64(#[from] base64::DecodeError),
@@ -272,24 +278,23 @@ pub struct SessionEpoch {
 #[derive(Debug)]
 pub struct SessionStore {
     conn: Connection,
+    path: Option<PathBuf>,
 }
 
 impl SessionStore {
     /// Opens or creates a SQLite session store at `path`, creating missing parent directories,
     /// enabling WAL mode and foreign keys, and applying pending schema migrations.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SessionError> {
-        let conn = sqlite::open_sqlite(path.as_ref(), |path, source| SessionError::Io {
-            path,
-            source,
-        })?;
-        Self::initialize(conn)
+        let path = path.as_ref();
+        let conn = sqlite::open_sqlite(path, |path, source| SessionError::Io { path, source })?;
+        Self::initialize(conn, Some(path.to_path_buf()))
     }
 
     /// Opens an ephemeral in-memory SQLite session store with foreign keys enabled and schema
     /// migrations applied.
     pub fn open_in_memory() -> Result<Self, SessionError> {
         let conn = sqlite::open_in_memory()?;
-        Self::initialize(conn)
+        Self::initialize(conn, None)
     }
 
     /// Performs a read-only health inspection of a session database at `path` without creating
@@ -862,10 +867,10 @@ impl SessionStore {
         Ok(messages)
     }
 
-    fn initialize(mut conn: Connection) -> Result<Self, SessionError> {
+    fn initialize(mut conn: Connection, path: Option<PathBuf>) -> Result<Self, SessionError> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&mut conn)?;
-        Ok(Self { conn })
+        Ok(Self { conn, path })
     }
 }
 

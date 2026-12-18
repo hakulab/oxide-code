@@ -140,4 +140,12 @@ flowchart TD
   <archived-transcript session="<id>" seq="<start>..=<end>" command="ox sessions show <id> --full" />
   ```
 
+## Retention Pruning and Compaction
+
+`SessionStore` provides transactional retention pruning, orphan attachment garbage collection, and SQLite file compaction:
+
+- **Transactional pruning (`ox sessions prune`)**: Evaluates `--archived-only`, `--keep-latest <n>`, and `--older-than <duration>` inside a single SQLite transaction, skipping any excluded or live running sessions discovered in the local peer registry. Deleting a pruned session cascades to its `messages` and `compactions` rows and sets `parent_session_id = NULL` on any surviving child forks. Passing `--dry-run` runs read-only and reports the exact sessions, messages, and orphaned blobs that would be removed.
+- **Orphan blob garbage collection**: After selecting pruned sessions, `ox` scans surviving `messages` for `blob_ref` attachments and deletes any unreferenced rows from `blobs` in the same transaction (also available standalone via `SessionStore::gc_orphan_blobs`).
+- **Compaction (`ox sessions vacuum`)**: Runs `VACUUM` followed by `PRAGMA wal_checkpoint(TRUNCATE)` to reclaim freed SQLite pages, truncate the `-wal` sidecar, and report before/after main database and WAL sizes. `ox doctor` warns when `sessions.db` exceeds 256 MiB combined (database + WAL) and suggests pruning and vacuuming.
+
 [Mid-Stream Steering]: steering.md

@@ -30,7 +30,8 @@ use crate::plugin_test::{PluginTestArgs, run_plugin_test};
 use crate::runtime::{ProviderLookup, resolve_default_config_path, resolve_provider};
 use crate::sessions::{
     SessionMode, open_session_store, run_sessions_archive, run_sessions_delete, run_sessions_list,
-    run_sessions_live, run_sessions_show, run_sessions_unarchive,
+    run_sessions_live, run_sessions_prune, run_sessions_show, run_sessions_unarchive,
+    run_sessions_vacuum,
 };
 use crate::workspace::resolve_workspace_trust;
 
@@ -282,6 +283,23 @@ pub(crate) struct SessionShowArgs {
     pub(crate) grep: Option<String>,
 }
 
+/// Flags for `ox sessions prune`.
+#[derive(Debug, Default, Args)]
+pub(crate) struct SessionPruneArgs {
+    /// Delete sessions not updated within this duration (for example `30d`, `24h`, `90m`, `60s`).
+    #[arg(long, value_name = "DURATION")]
+    pub(crate) older_than: Option<String>,
+    /// Keep at least the N most recently updated sessions.
+    #[arg(long, value_name = "N")]
+    pub(crate) keep_latest: Option<usize>,
+    /// Restrict pruning to archived sessions only.
+    #[arg(long)]
+    pub(crate) archived_only: bool,
+    /// Report sessions and orphaned blobs that would be deleted without modifying the database.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+}
+
 #[derive(Debug, Subcommand)]
 enum SessionsCommand {
     /// List persisted sessions ordered by last update time.
@@ -316,6 +334,10 @@ enum SessionsCommand {
         /// Identifier of the session to delete.
         id: String,
     },
+    /// Prune persisted sessions and unreferenced attachment blobs by retention policy.
+    Prune(SessionPruneArgs),
+    /// Compact the session database with VACUUM and truncate its WAL sidecar.
+    Vacuum,
 }
 
 #[derive(Debug, Subcommand)]
@@ -431,6 +453,8 @@ async fn run_sessions_command(
         SessionsCommand::Archive { id } => run_sessions_archive(&store, &id, stdout),
         SessionsCommand::Unarchive { id } => run_sessions_unarchive(&store, &id, stdout),
         SessionsCommand::Delete { id } => run_sessions_delete(&store, &id, stdout),
+        SessionsCommand::Prune(args) => run_sessions_prune(&store, &args, stdout).await,
+        SessionsCommand::Vacuum => run_sessions_vacuum(&store, stdout),
     }
 }
 
@@ -795,5 +819,93 @@ mod tests {
                 ..
             }) if id == "s-1"
         ));
+    }
+
+    #[test]
+    fn cli_parses_sessions_prune_and_vacuum_flags() {
+        let prune_cli = Cli::try_parse_from([
+            "ox",
+            "sessions",
+            "prune",
+            "--older-than",
+            "30d",
+            "--keep-latest",
+            "5",
+            "--archived-only",
+            "--dry-run",
+        ])
+        .expect("parse prune");
+        assert!(matches!(
+            prune_cli.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::Prune(args),
+                ..
+            }) if args.older_than.as_deref() == Some("30d")
+                && args.keep_latest == Some(5)
+                && args.archived_only
+                && args.dry_run
+        ));
+
+        let vacuum_cli = Cli::try_parse_from(["ox", "sessions", "vacuum"]).expect("parse vacuum");
+        assert!(matches!(
+            vacuum_cli.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::Vacuum,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn run_sessions_command_dispatches_prune_and_vacuum() {
+        let dir = TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("sessions.db");
+        let store = SessionStore::open(&db_path).expect("open store");
+        store
+            .create_session("s-old", "Old archived", TEST_MODEL, "/work")
+            .expect("create s-old");
+        store
+            .create_session("s-active", "Active", TEST_MODEL, "/work")
+            .expect("create s-active");
+        store.archive_session("s-old").expect("archive s-old");
+        drop(store);
+
+        let mut stdout = Vec::new();
+        run_sessions_command(
+            SessionsCommand::Prune(super::SessionPruneArgs {
+                archived_only: true,
+                dry_run: true,
+                ..Default::default()
+            }),
+            Some(db_path.clone()),
+            &mut stdout,
+        )
+        .await
+        .expect("dry-run prune");
+        let dry_output = String::from_utf8(stdout).expect("utf8");
+        assert!(dry_output.contains("Dry run: would prune 1 session(s)"));
+        assert!(dry_output.contains("s-old"));
+
+        let mut stdout = Vec::new();
+        run_sessions_command(
+            SessionsCommand::Prune(super::SessionPruneArgs {
+                archived_only: true,
+                ..Default::default()
+            }),
+            Some(db_path.clone()),
+            &mut stdout,
+        )
+        .await
+        .expect("execute prune");
+        let prune_output = String::from_utf8(stdout).expect("utf8");
+        assert!(prune_output.contains("Pruned 1 session(s)"));
+
+        let mut stdout = Vec::new();
+        run_sessions_command(SessionsCommand::Vacuum, Some(db_path), &mut stdout)
+            .await
+            .expect("vacuum");
+        let vacuum_output = String::from_utf8(stdout).expect("utf8");
+        assert!(vacuum_output.contains("Vacuumed session database:"));
+        assert!(vacuum_output.contains("reclaimed"));
     }
 }

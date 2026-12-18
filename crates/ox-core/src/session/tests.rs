@@ -1704,3 +1704,268 @@ fn archive_filter_controls_session_listings_summaries_and_pages() {
         .expect("archived page");
     assert_eq!(ids(archived_page.sessions), vec!["s-archived"]);
 }
+
+#[test]
+fn prune_sessions_filters_by_age_keep_latest_archived_and_exclusions() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+
+    let empty_err = store
+        .prune_sessions_at(&PrunePolicy::default(), 10_000)
+        .expect_err("empty prune policy must fail");
+    assert!(matches!(empty_err, SessionError::EmptyPrunePolicy));
+
+    // Seed 5 sessions with explicit updated_at timestamps:
+    // s1 (5000, active), s2 (4000, archived), s3 (3000, active, live/excluded),
+    // s4 (2000, archived, parent of s1), s5 (1000, active).
+    for (id, updated_at) in [
+        ("s4", 2_000),
+        ("s1", 5_000),
+        ("s2", 4_000),
+        ("s3", 3_000),
+        ("s5", 1_000),
+    ] {
+        if id == "s1" {
+            store
+                .create_child_session("s1", "Child of s4", TEST_MODEL, "/work", "s4")
+                .expect("create child session");
+        } else {
+            store
+                .create_session(id, id, TEST_MODEL, "/work")
+                .expect("create session");
+        }
+        store
+            .append_message(id, &Message::user(format!("msg for {id}")))
+            .expect("append message");
+        store
+            .conn
+            .execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![updated_at, id],
+            )
+            .expect("set updated_at");
+    }
+    store.archive_session("s2").expect("archive s2");
+    store.archive_session("s4").expect("archive s4");
+
+    // 1. --archived-only + --older-than 2500 at now=6000 (cutoff=3500): only s4 matches.
+    let archived_dry = store
+        .prune_sessions_at(
+            &PrunePolicy {
+                older_than_ms: Some(2_500),
+                archived_only: true,
+                dry_run: true,
+                ..PrunePolicy::default()
+            },
+            6_000,
+        )
+        .expect("dry-run archived older-than");
+    assert!(archived_dry.dry_run);
+    assert_eq!(
+        archived_dry
+            .pruned_sessions
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["s4"]
+    );
+    assert_eq!(archived_dry.pruned_messages, 1);
+    assert!(store.get_session("s4").expect("get s4").is_some());
+
+    // 2. --keep-latest 2 + --older-than 2500 (cutoff=3500) + exclude s3:
+    // Top 2 kept: s1 (5000), s2 (4000).
+    // Remaining older than 3500: s3 (excluded -> skipped), s4 (pruned), s5 (pruned).
+    let mut excluded = std::collections::HashSet::new();
+    excluded.insert("s3".to_owned());
+    let policy = PrunePolicy {
+        older_than_ms: Some(2_500),
+        keep_latest: Some(2),
+        archived_only: false,
+        dry_run: true,
+        exclude_session_ids: excluded.clone(),
+    };
+    let dry_report = store
+        .prune_sessions_at(&policy, 6_000)
+        .expect("dry-run combined");
+    assert_eq!(
+        dry_report
+            .pruned_sessions
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["s5", "s4"]
+    );
+    assert_eq!(dry_report.pruned_messages, 2);
+    assert_eq!(dry_report.skipped_excluded, 1);
+
+    // Execute the exact same policy with dry_run = false.
+    let mut live_policy = policy;
+    live_policy.dry_run = false;
+    let report = store
+        .prune_sessions_at(&live_policy, 6_000)
+        .expect("execute prune");
+    assert!(!report.dry_run);
+    assert_eq!(report.pruned_sessions, dry_report.pruned_sessions);
+    assert_eq!(report.pruned_messages, 2);
+    assert_eq!(report.skipped_excluded, 1);
+
+    // Surviving sessions: s1, s2, s3; s1's parent_session_id cleared via ON DELETE SET NULL.
+    let remaining: Vec<String> = store
+        .list_sessions_filtered(SessionArchiveFilter::All)
+        .expect("list remaining")
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(remaining, vec!["s1", "s2", "s3"]);
+    let s1 = store.get_session("s1").expect("get s1").expect("s1 exists");
+    assert_eq!(s1.parent_session_id, None);
+}
+
+#[test]
+fn prune_and_gc_reclaim_orphan_blobs_while_preserving_shared_blobs() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s-old", "Old", TEST_MODEL, "/work")
+        .expect("create s-old");
+    store
+        .create_session("s-keep", "Keep", TEST_MODEL, "/work")
+        .expect("create s-keep");
+
+    let shared_bytes = b"shared attachment payload";
+    let unique_bytes = b"unique old attachment payload that should be reclaimed";
+    let shared_sha = sha256_hex(shared_bytes);
+    let unique_sha = sha256_hex(unique_bytes);
+
+    let shared_block = ContentBlock::Attachment {
+        media_type: "image/png".to_owned(),
+        filename: Some("shared.png".to_owned()),
+        source: AttachmentSource::Base64 {
+            data: BASE64_STANDARD.encode(shared_bytes),
+        },
+    };
+    let unique_block = ContentBlock::Attachment {
+        media_type: "image/png".to_owned(),
+        filename: Some("unique.png".to_owned()),
+        source: AttachmentSource::Base64 {
+            data: BASE64_STANDARD.encode(unique_bytes),
+        },
+    };
+
+    store
+        .append_message(
+            "s-old",
+            &Message {
+                role: Role::User,
+                content: vec![shared_block.clone(), unique_block],
+            },
+        )
+        .expect("append to s-old");
+    store
+        .append_message(
+            "s-keep",
+            &Message {
+                role: Role::User,
+                content: vec![shared_block],
+            },
+        )
+        .expect("append to s-keep");
+
+    store.archive_session("s-old").expect("archive s-old");
+
+    // Dry run predicts the unique blob will be orphaned while shared survives.
+    let dry = store
+        .prune_sessions(&PrunePolicy {
+            archived_only: true,
+            dry_run: true,
+            ..PrunePolicy::default()
+        })
+        .expect("dry-run prune");
+    assert_eq!(dry.pruned_sessions.len(), 1);
+    assert_eq!(dry.pruned_blobs, 1);
+    assert_eq!(dry.reclaimed_blob_bytes, unique_bytes.len() as u64);
+    assert!(store.get_blob(&unique_sha).expect("get unique").is_some());
+
+    // Real prune deletes s-old and unique blob, preserving shared blob for s-keep.
+    let report = store
+        .prune_sessions(&PrunePolicy {
+            archived_only: true,
+            ..PrunePolicy::default()
+        })
+        .expect("prune s-old");
+    assert_eq!(report.pruned_sessions.len(), 1);
+    assert_eq!(report.pruned_blobs, 1);
+    assert_eq!(report.reclaimed_blob_bytes, unique_bytes.len() as u64);
+    assert!(store.get_blob(&unique_sha).expect("get unique").is_none());
+    assert_eq!(
+        store.get_blob(&shared_sha).expect("get shared"),
+        Some(shared_bytes.to_vec())
+    );
+
+    // Deleting s-keep directly leaves shared_sha orphaned; standalone gc_orphan_blobs reclaims it.
+    assert!(store.delete_session("s-keep").expect("delete s-keep"));
+    assert!(
+        store
+            .get_blob(&shared_sha)
+            .expect("still present")
+            .is_some()
+    );
+    let gc = store.gc_orphan_blobs().expect("gc orphan blobs");
+    assert_eq!(gc.pruned_blobs, 1);
+    assert_eq!(gc.reclaimed_bytes, shared_bytes.len() as u64);
+    assert!(store.get_blob(&shared_sha).expect("gc removed").is_none());
+}
+
+#[test]
+fn vacuum_compacts_file_store_and_truncates_wal() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("sessions.db");
+    let store = SessionStore::open(&db_path).expect("open file store");
+
+    store
+        .create_session("s-keep", "Keep", TEST_MODEL, "/work")
+        .expect("create keep");
+    store
+        .append_message("s-keep", &Message::user("keep me"))
+        .expect("append keep");
+
+    store
+        .create_session("s-big", "Big", TEST_MODEL, "/work")
+        .expect("create big");
+    let big_payload = vec![b'x'; 256 * 1024];
+    store
+        .append_message(
+            "s-big",
+            &Message {
+                role: Role::User,
+                content: vec![ContentBlock::Attachment {
+                    media_type: "application/octet-stream".to_owned(),
+                    filename: Some("big.bin".to_owned()),
+                    source: AttachmentSource::Base64 {
+                        data: BASE64_STANDARD.encode(&big_payload),
+                    },
+                }],
+            },
+        )
+        .expect("append big blob");
+    store.archive_session("s-big").expect("archive big");
+
+    let prune = store
+        .prune_sessions(&PrunePolicy {
+            archived_only: true,
+            ..PrunePolicy::default()
+        })
+        .expect("prune big");
+    assert_eq!(prune.pruned_sessions.len(), 1);
+    assert_eq!(prune.pruned_blobs, 1);
+
+    let vacuum = store.vacuum().expect("vacuum store");
+    assert!(vacuum.before_total_bytes() > vacuum.after_total_bytes());
+    assert!(vacuum.reclaimed_bytes() > 0);
+    assert_eq!(vacuum.after_wal_bytes, 0);
+
+    // Surviving session remains intact after compaction.
+    let kept = store
+        .get_session("s-keep")
+        .expect("get keep")
+        .expect("keep exists");
+    assert_eq!(kept.title, "Keep");
+}
