@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use indoc::indoc;
 use ox_core::agent::AgentEvent;
 use ox_core::catalog::ModelPricing;
@@ -109,8 +111,8 @@ fn theme_input_formats_ansi_colors_and_modifiers() {
     );
 }
 
-#[test]
-fn run_statusline_command_passes_json_and_reads_stdout() {
+#[tokio::test]
+async fn run_statusline_command_passes_json_and_reads_stdout() {
     let input = StatusLineInput {
         cwd: "/tmp/repo".into(),
         model: ModelInput {
@@ -137,20 +139,39 @@ fn run_statusline_command_passes_json_and_reads_stdout() {
         config: json!({ "style": "pill" }),
     };
 
-    let out = run_statusline_command(&["cat".into()], &input).expect("run cat");
+    let out = run_statusline_command(&["cat".into()], &input, Duration::from_secs(5))
+        .await
+        .expect("run cat");
     let parsed: StatusLineInput = serde_json::from_str(&out).expect("parse echoed json");
     assert_eq!(parsed, input);
 }
 
-#[test]
-fn run_statusline_command_ignores_broken_pipe_and_reports_errors() {
+#[tokio::test]
+async fn run_statusline_command_ignores_broken_pipe_and_reports_errors() {
     let input = sample_input(format!("/tmp/{}", "a".repeat(128 * 1024)));
-    let out = run_statusline_command(&["sh".into(), "-c".into(), "printf 'ok'".into()], &input)
-        .expect("early exit should ignore broken pipe");
+    let out = run_statusline_command(
+        &["sh".into(), "-c".into(), "printf 'ok'".into()],
+        &input,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("early exit should ignore broken pipe");
     assert_eq!(out, "ok");
 
-    assert!(run_statusline_command(&[], &input).is_err());
-    assert!(run_statusline_command(&["sh".into(), "-c".into(), "exit 1".into()], &input).is_err());
+    assert!(
+        run_statusline_command(&[], &input, Duration::from_secs(5))
+            .await
+            .is_err()
+    );
+    assert!(
+        run_statusline_command(
+            &["sh".into(), "-c".into(), "exit 1".into()],
+            &input,
+            Duration::from_secs(5),
+        )
+        .await
+        .is_err()
+    );
 }
 
 #[test]

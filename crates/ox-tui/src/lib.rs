@@ -129,6 +129,17 @@ pub(crate) fn skip_ansi_escape(chars: &mut Peekable<Chars<'_>>) {
                 prev_esc = next == '\x1b';
             }
         }
+        // DCS / SOS / PM / APC string sequences: ESC P / X / ^ / _ terminated by ST (ESC '\')
+        Some('P' | 'X' | '^' | '_') => {
+            _ = chars.next();
+            let mut prev_esc = false;
+            for next in chars.by_ref() {
+                if prev_esc && next == '\\' {
+                    break;
+                }
+                prev_esc = next == '\x1b';
+            }
+        }
         // Character set designation: ESC ( / ) / * / + followed by one byte
         Some('(' | ')' | '*' | '+') => {
             _ = chars.next();
@@ -189,6 +200,35 @@ pub(crate) fn sanitize_body_line(line: &str) -> Cow<'_, str> {
             } else {
                 Cow::Owned(clean)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sanitize_body_line, strip_ansi_and_controls};
+
+    #[test]
+    fn strip_ansi_and_controls_consumes_dcs_sos_pm_apc_strings_until_st() {
+        let cases = [
+            ("dcs", "a\x1bP+q544e\x1b\\b", "ab"),
+            (
+                "sos",
+                concat!("a\x1bX", "ignored\x07still-ignored\x1b\\b"),
+                "ab",
+            ),
+            ("pm", "a\x1b^privacy payload\x1b\\b", "ab"),
+            ("apc", "a\x1b_Gi=1,a=d;payload\x1b\\b", "ab"),
+            (
+                "unterminated apc",
+                "before\x1b_unterminated payload",
+                "before",
+            ),
+        ];
+
+        for (label, input, expected) in cases {
+            assert_eq!(strip_ansi_and_controls(input), expected, "{label}");
+            assert_eq!(sanitize_body_line(input), expected, "{label}");
         }
     }
 }

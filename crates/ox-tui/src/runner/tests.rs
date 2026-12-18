@@ -19,9 +19,8 @@ use ratatui::backend::{Backend, TestBackend};
 use tokio::sync::mpsc;
 
 use super::{
-    CompactFuture, CompleteFuture, EditorOutcome, IdleCompactFuture, IdleCompactPrepared,
-    PluginReloadOutcome, PluginReloader, PreparedPlugins, RunnerHost, SinglePluginReloadOutcome,
-    SyncOutputBackend,
+    CompactPrepared, CompleteFuture, DetachedCompactFuture, EditorOutcome, PluginReloadOutcome,
+    PluginReloader, PreparedPlugins, RunnerHost, SinglePluginReloadOutcome, SyncOutputBackend,
 };
 use crate::app::App;
 use crate::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
@@ -114,9 +113,15 @@ type BoxedFork<'a> = Box<
     dyn FnMut(Option<&str>, ForkPoint, Option<&str>) -> anyhow::Result<Option<ForkedSession>> + 'a,
 >;
 type BoxedSwitch<'a> = Box<dyn FnMut(&str) -> anyhow::Result<Vec<Message>> + 'a>;
-type BoxedCompact<'a> = Box<dyn FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a> + 'a>;
-type BoxedIdleCompact<'a> =
-    Box<dyn FnMut(Vec<Message>, CancellationToken) -> Option<IdleCompactFuture> + 'a>;
+type BoxedStartCompact<'a> = Box<
+    dyn FnMut(
+            Vec<Message>,
+            ox_core::compaction::CompactionTrigger,
+            Option<String>,
+            CancellationToken,
+        ) -> Option<DetachedCompactFuture>
+        + 'a,
+>;
 type BoxedComplete<'a> =
     Box<dyn FnMut(HostCompleteParams, CancellationToken) -> Option<CompleteFuture> + 'a>;
 type BoxedApplyPlugins<'a> = Box<dyn FnMut(PreparedPlugins) -> PluginReloadOutcome + 'a>;
@@ -137,9 +142,8 @@ struct TestHost<'a, B: Backend> {
     open_editor: BoxedEditor<'a, B>,
     fork_session: BoxedFork<'a>,
     switch_session: BoxedSwitch<'a>,
-    on_compact: BoxedCompact<'a>,
     idle_compaction_config: Option<(Duration, u64)>,
-    start_idle_compact: BoxedIdleCompact<'a>,
+    start_compact: BoxedStartCompact<'a>,
     start_complete: BoxedComplete<'a>,
     plugin_reloader: Option<Arc<dyn PluginReloader>>,
     doctor_runner: Option<Arc<dyn DoctorRunner>>,
@@ -169,9 +173,8 @@ impl<B: Backend> Default for TestHost<'_, B> {
             open_editor: Box::new(|_, initial| Ok(EditorOutcome::Updated(initial.to_owned()))),
             fork_session: Box::new(|_, _, _| Ok(None)),
             switch_session: Box::new(|_| bail!("no session store configured")),
-            on_compact: Box::new(|_, _| Box::pin(async { Err(CompactionError::NothingToCompact) })),
             idle_compaction_config: None,
-            start_idle_compact: Box::new(|_, _| None),
+            start_compact: Box::new(|_, _, _, _| None),
             start_complete: Box::new(|_, _| None),
             plugin_reloader: None,
             doctor_runner: None,
@@ -250,29 +253,27 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         (self.switch_session)(session_id)
     }
 
-    fn on_compact(&mut self, focus: Option<String>, messages: Vec<Message>) -> CompactFuture<'_> {
-        (self.on_compact)(focus, messages)
-    }
-
     fn idle_compaction_config(&self) -> Option<(Duration, u64)> {
         self.idle_compaction_config
     }
 
-    fn start_idle_compact(
+    fn start_compact(
         &mut self,
         messages: Vec<Message>,
+        trigger: ox_core::compaction::CompactionTrigger,
+        focus: Option<String>,
         cancel: CancellationToken,
-    ) -> Option<IdleCompactFuture> {
-        (self.start_idle_compact)(messages, cancel)
+    ) -> Option<DetachedCompactFuture> {
+        (self.start_compact)(messages, trigger, focus, cancel)
     }
 
-    fn commit_idle_compact(
+    fn commit_compact(
         &mut self,
-        prepared: IdleCompactPrepared,
+        prepared: CompactPrepared,
         messages: &mut Vec<Message>,
     ) -> Result<CompactionOutcome, CompactionError> {
         match prepared {
-            IdleCompactPrepared::Mock {
+            CompactPrepared::Mock {
                 next_messages,
                 outcome,
                 ..
@@ -280,7 +281,7 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
                 *messages = next_messages;
                 Ok(outcome)
             }
-            IdleCompactPrepared::Agent(_) => Err(CompactionError::NothingToCompact),
+            CompactPrepared::Agent(_) => Err(CompactionError::NothingToCompact),
         }
     }
 

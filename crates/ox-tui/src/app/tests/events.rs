@@ -808,7 +808,21 @@ fn apply_agent_event_compaction_spinner_failure_and_warning() {
         &AppStatus::Compacting {
             attempt: 1,
             max_attempts: 3,
+            manual: false,
         }
+    );
+    assert!(
+        !app.is_manual_compacting(),
+        "mid-turn auto-compaction must not be treated as standalone manual compaction"
+    );
+    assert_eq!(
+        app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Esc)),
+        None,
+        "Esc during mid-turn auto-compaction must not interrupt the active agent turn"
+    );
+    assert!(
+        app.is_busy(),
+        "active turn must remain busy after Esc during mid-turn auto-compaction"
     );
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("test terminal");
     terminal
@@ -847,6 +861,25 @@ fn apply_agent_event_compaction_spinner_failure_and_warning() {
         app.entries().last(),
         Some(TranscriptEntry::System(msg)) if msg == "Post-compaction context usage remains high."
     ));
+}
+
+#[test]
+fn finish_plugin_load_preserves_pending_submit_during_manual_compaction() {
+    let mut app = test_app();
+    app.begin_plugin_load(crate::app::PluginLoadKind::Startup);
+    app.begin_manual_compaction();
+    app.queue_pending_submit("after both".into(), Vec::new());
+
+    assert!(
+        app.finish_plugin_load().is_none(),
+        "finish_plugin_load must not consume pending_submit while manual compaction is active"
+    );
+
+    let drained = app
+        .finish_manual_compaction()
+        .expect("finish_manual_compaction must yield preserved pending_submit");
+    assert_eq!(drained.text, "after both");
+    assert_eq!(drained.attachments.len(), 0);
 }
 
 #[test]

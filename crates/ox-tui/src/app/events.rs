@@ -54,6 +54,7 @@ impl App {
                 self.activity.set_busy(AppStatus::Compacting {
                     attempt,
                     max_attempts,
+                    manual: false,
                 });
             }
             Err(AgentEvent::Compacted {
@@ -163,10 +164,42 @@ impl App {
         self.sync_live_overlay();
     }
 
+    /// Returns whether a standalone manual `/compact` is currently running.
+    #[must_use]
+    pub const fn is_manual_compacting(&self) -> bool {
+        matches!(
+            self.activity.status(),
+            AppStatus::Compacting { manual: true, .. }
+        )
+    }
+
+    /// Marks the app busy while a manual `/compact` runs in the background.
+    pub fn begin_manual_compaction(&mut self) {
+        self.activity.set_busy(AppStatus::Compacting {
+            attempt: 1,
+            max_attempts: 1,
+            manual: true,
+        });
+    }
+
+    /// Returns to idle after a manual `/compact` completes or fails, yielding any queued submit
+    /// unless plugins are still loading.
+    pub(crate) fn finish_manual_compaction(&mut self) -> Option<super::PendingSubmit> {
+        self.activity.clear_busy();
+        self.evaluate_hints();
+        self.sync_live_overlay();
+        (!self.is_loading_plugins())
+            .then(|| self.pending_submit.take())
+            .flatten()
+    }
+
     /// Transitions to idle, denies pending permissions, cancels running tool calls, and appends
     /// an `"Interrupted."` notice.
     pub fn interrupt_active_turn(&mut self) {
         self.clear_pending_compact();
+        if self.is_manual_compacting() {
+            _ = self.cancel_pending_submit();
+        }
         self.restore_pending_steering();
         self.activity.clear_busy();
         self.cancel_pending_permissions();

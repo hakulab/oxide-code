@@ -292,3 +292,23 @@ async fn connect_transport_with_handles_daemon_spawn_stdio_fallback_and_missing_
     let direct_stdio = spawn_stdio_transport(&stdio_script);
     assert!(direct_stdio.is_some());
 }
+
+#[tokio::test(start_paused = true)]
+async fn hung_custom_statusline_command_times_out_and_clears_in_flight() {
+    let cmd = vec!["sh".into(), "-c".into(), "sleep 60".into()];
+    let app = test_app().with_statusline(StatusLineConfig::with_command(cmd));
+    let mut refresher = StatuslineRefresher::new();
+
+    refresher.poll_refresh(&app, 80);
+    assert!(refresher.in_flight);
+
+    let lines = refresher
+        .result_rx
+        .recv()
+        .await
+        .expect("hung statusline command must resolve on timeout");
+    assert_eq!(lines.len(), 0);
+
+    refresher.complete_in_flight();
+    assert!(!refresher.in_flight);
+}

@@ -2,15 +2,14 @@
 
 mod config;
 
-use std::io::{ErrorKind, Write as _};
-use std::os::unix::process::CommandExt as _;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 pub use ox_protocol::tui::{
     ContextInput, ModelInput, StatusLineInput, StatusLineOutput, ThemeInput,
 };
-use ox_sys::process::ProcessGroupGuard;
+use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -90,34 +89,38 @@ pub fn statusline_input_from_app(app: &App, width: u16) -> StatusLineInput {
 }
 
 /// Runs a one-shot statusline command with `input` serialized as JSON on stdin and returns trimmed
-/// stdout.
-pub fn run_statusline_command(command: &[String], input: &StatusLineInput) -> Result<String> {
+/// stdout, terminating its process group if `timeout` elapses.
+pub async fn run_statusline_command(
+    command: &[String],
+    input: &StatusLineInput,
+    timeout: Duration,
+) -> Result<String> {
     let Some((program, args)) = command.split_first() else {
         bail!("statusline command cannot be empty");
     };
 
     let payload = serde_json::to_vec(input).context("serialize statusline input")?;
-    let mut child = Command::new(program)
-        .args(args)
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
+        .stderr(Stdio::null());
+    let mut child = ProcessGroupChild::spawn(&mut cmd)
         .with_context(|| format!("spawn statusline command `{program}`"))?;
-    let mut pg_guard = ProcessGroupGuard::from_raw_pid(child.id());
 
-    if let Some(mut stdin) = child.stdin.take()
-        && let Err(err) = stdin.write_all(&payload)
-        && err.kind() != ErrorKind::BrokenPipe
+    let output = match child
+        .wait_with_output(Some(&payload), Some(timeout), None)
+        .await
+        .with_context(|| format!("wait for statusline command `{program}`"))?
     {
-        return Err(err).with_context(|| format!("write stdin to `{program}`"));
-    }
-
-    let output = child
-        .wait_with_output()
-        .with_context(|| format!("wait for statusline command `{program}`"))?;
-    pg_guard.disarm();
+        ProcessOutput::Completed(output) => output,
+        ProcessOutput::TimedOut => {
+            bail!("statusline command `{program}` timed out after {timeout:?}");
+        }
+        ProcessOutput::Cancelled => {
+            bail!("statusline command `{program}` was cancelled");
+        }
+    };
 
     if !output.status.success() {
         bail!(

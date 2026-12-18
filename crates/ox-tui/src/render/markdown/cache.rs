@@ -16,6 +16,7 @@ pub struct MarkdownCache {
     cached_tail_lines: Vec<Line<'static>>,
     cached_tail_anchors: Vec<CodeBlockCopyAnchor>,
     cached_tail_code_blocks: usize,
+    has_link_ref_def: bool,
     theme: Option<Theme>,
     base_style: Style,
     first_prefix: Option<(String, Style)>,
@@ -35,6 +36,7 @@ impl MarkdownCache {
             cached_tail_lines: Vec::new(),
             cached_tail_anchors: Vec::new(),
             cached_tail_code_blocks: 0,
+            has_link_ref_def: false,
             theme: None,
             base_style: Style::new(),
             first_prefix: None,
@@ -45,20 +47,25 @@ impl MarkdownCache {
     }
 
     pub fn clear(&mut self) {
-        self.cached_prefix.clear();
-        self.cached_lines.clear();
-        self.cached_anchors.clear();
-        self.cached_code_blocks = 0;
+        self.clear_prefix();
         self.cached_tail.clear();
         self.cached_tail_lines.clear();
         self.cached_tail_anchors.clear();
         self.cached_tail_code_blocks = 0;
+        self.has_link_ref_def = false;
         self.theme = None;
         self.base_style = Style::new();
         self.first_prefix = None;
         self.width = None;
         self.ascii = false;
         self.copy_label = None;
+    }
+
+    fn clear_prefix(&mut self) {
+        self.cached_prefix.clear();
+        self.cached_lines.clear();
+        self.cached_anchors.clear();
+        self.cached_code_blocks = 0;
     }
 
     /// Byte length of the cached closed-block prefix.
@@ -117,12 +124,24 @@ pub(crate) fn render_markdown_incremental_with_anchors(
         cache_reset = true;
     }
 
-    let remaining = &text[cache.cached_prefix.len()..];
+    let mut remaining = &text[cache.cached_prefix.len()..];
     if !cache_reset && remaining == cache.cached_tail {
         return assemble_rendered(cache);
     }
 
-    let newly_closed = complete_blocks_len(remaining);
+    if !cache.has_link_ref_def && remaining.contains("]:") {
+        cache.has_link_ref_def = true;
+        if !cache.cached_prefix.is_empty() {
+            cache.clear_prefix();
+            remaining = text;
+        }
+    }
+
+    let newly_closed = if cache.has_link_ref_def {
+        0
+    } else {
+        complete_blocks_len(remaining)
+    };
     if newly_closed > 0 {
         let block_opts = MarkdownOptions {
             first_prefix: cache
@@ -190,10 +209,11 @@ fn assemble_rendered(cache: &MarkdownCache) -> RenderedMarkdown {
 }
 
 /// Byte length of the longest closed-block prefix, stopping before blocks that a following line
-/// could still extend (fenced code blocks, multi-line Setext headings, GFM tables, loose lists,
-/// and indented code blocks).
+/// could still extend (fenced code blocks, `CommonMark` type 1-5 HTML blocks, multi-line Setext
+/// headings, GFM tables, loose lists, and indented code blocks).
 pub(super) fn complete_blocks_len(text: &str) -> usize {
     let mut fence: Option<(u8, usize)> = None;
+    let mut html_block: Option<HtmlBlockKind> = None;
     let mut in_list = false;
     let mut in_indented_code = false;
     let mut pending_blank_close: Option<usize> = None;
@@ -211,6 +231,14 @@ pub(super) fn complete_blocks_len(text: &str) -> usize {
         if let Some((fence_char, fence_len)) = fence {
             if is_fence_close(line, fence_char, fence_len) {
                 fence = None;
+            }
+            prev_ended_newline = has_newline;
+            continue;
+        }
+
+        if let Some(kind) = html_block {
+            if kind.is_closed_by(line) {
+                html_block = None;
             }
             prev_ended_newline = has_newline;
             continue;
@@ -245,6 +273,14 @@ pub(super) fn complete_blocks_len(text: &str) -> usize {
 
         if let Some(opening) = detect_fence_open(line) {
             fence = Some(opening);
+            prev_ended_newline = has_newline;
+            continue;
+        }
+
+        if let Some(kind) = detect_html_block_open(line) {
+            if !kind.is_closed_by(line) {
+                html_block = Some(kind);
+            }
             prev_ended_newline = has_newline;
             continue;
         }
@@ -318,4 +354,63 @@ fn strip_up_to_3_spaces(line: &str) -> Option<&str> {
         return None;
     }
     Some(&line[spaces..])
+}
+
+#[derive(Clone, Copy)]
+enum HtmlBlockKind {
+    RawTag,
+    Comment,
+    ProcessingInstruction,
+    Declaration,
+    Cdata,
+}
+
+impl HtmlBlockKind {
+    fn is_closed_by(self, line: &str) -> bool {
+        match self {
+            Self::RawTag => {
+                let lower = line.to_ascii_lowercase();
+                ["</pre>", "</script>", "</style>", "</textarea>"]
+                    .iter()
+                    .any(|closing| lower.contains(closing))
+            }
+            Self::Comment => line.contains("-->"),
+            Self::ProcessingInstruction => line.contains("?>"),
+            Self::Declaration => line.contains('>'),
+            Self::Cdata => line.contains("]]>"),
+        }
+    }
+}
+
+fn detect_html_block_open(line: &str) -> Option<HtmlBlockKind> {
+    let rest = strip_up_to_3_spaces(line)?;
+    if !rest.starts_with('<') {
+        return None;
+    }
+    if rest.starts_with("<!--") {
+        return Some(HtmlBlockKind::Comment);
+    }
+    if rest.starts_with("<?") {
+        return Some(HtmlBlockKind::ProcessingInstruction);
+    }
+    if rest.starts_with("<![CDATA[") {
+        return Some(HtmlBlockKind::Cdata);
+    }
+    let bytes = rest.as_bytes();
+    if bytes.get(1) == Some(&b'!') && bytes.get(2).is_some_and(u8::is_ascii_alphabetic) {
+        return Some(HtmlBlockKind::Declaration);
+    }
+    for tag in ["<pre", "<script", "<style", "<textarea"] {
+        if rest.len() >= tag.len()
+            && rest.is_char_boundary(tag.len())
+            && rest[..tag.len()].eq_ignore_ascii_case(tag)
+            && matches!(
+                rest.as_bytes().get(tag.len()),
+                None | Some(b' ' | b'\t' | b'>')
+            )
+        {
+            return Some(HtmlBlockKind::RawTag);
+        }
+    }
+    None
 }

@@ -523,7 +523,9 @@ impl App {
         self.plugin_load_kind = None;
         self.sync_plugin_loading_notice();
         self.sync_plugin_inspector();
-        self.pending_submit.take()
+        (!self.is_busy())
+            .then(|| self.pending_submit.take())
+            .flatten()
     }
 
     pub(crate) fn queue_pending_submit(&mut self, text: String, attachments: Vec<ContentBlock>) {

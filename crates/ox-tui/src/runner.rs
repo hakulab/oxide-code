@@ -59,7 +59,7 @@ use self::actions::{
     write_file_and_report,
 };
 use self::actions::{
-    apply_clipboard_paste_outcome, apply_idle_compact_outcome, apply_plugin_command_outcome,
+    apply_clipboard_paste_outcome, apply_compact_outcome, apply_plugin_command_outcome,
     apply_plugin_load_outcome, apply_recap_outcome, apply_service_restart_outcome,
     apply_single_plugin_task_outcome, cancel_active_recap, handle_app_action, rewind_agent_session,
     set_agent_reasoning_effort, spawn_diff_refresh, spawn_idle_compact, spawn_plugin_load,
@@ -197,9 +197,8 @@ pub trait PluginReloader: Send + Sync {
 }
 
 type CompactResult = std::result::Result<(Vec<Message>, CompactionOutcome), CompactionError>;
-type CompactFuture<'a> = Pin<Box<dyn Future<Output = CompactResult> + 'a>>;
 
-pub(super) enum IdleCompactPrepared {
+pub(super) enum CompactPrepared {
     Agent(PreparedCompaction),
     #[cfg(test)]
     Mock {
@@ -209,7 +208,7 @@ pub(super) enum IdleCompactPrepared {
     },
 }
 
-impl IdleCompactPrepared {
+impl CompactPrepared {
     pub(super) fn matches_history(&self, messages: &[Message]) -> bool {
         match self {
             Self::Agent(prepared) => prepared.matches_history(messages),
@@ -221,9 +220,9 @@ impl IdleCompactPrepared {
     }
 }
 
-type IdleCompactFuture = Pin<
+type DetachedCompactFuture = Pin<
     Box<
-        dyn Future<Output = Option<std::result::Result<IdleCompactPrepared, CompactionError>>>
+        dyn Future<Output = Option<std::result::Result<CompactPrepared, CompactionError>>>
             + Send
             + 'static,
     >,
@@ -287,23 +286,23 @@ trait RunnerHost<B: Backend> {
 
     fn switch_session(&mut self, session_id: &str) -> Result<Vec<Message>>;
 
-    fn on_compact(&mut self, focus: Option<String>, messages: Vec<Message>) -> CompactFuture<'_>;
-
     fn idle_compaction_config(&self) -> Option<(Duration, u64)> {
         None
     }
 
-    fn start_idle_compact(
+    fn start_compact(
         &mut self,
         _messages: Vec<Message>,
+        _trigger: CompactionTrigger,
+        _focus: Option<String>,
         _cancel: CancellationToken,
-    ) -> Option<IdleCompactFuture> {
+    ) -> Option<DetachedCompactFuture> {
         None
     }
 
-    fn commit_idle_compact(
+    fn commit_compact(
         &mut self,
-        _prepared: IdleCompactPrepared,
+        _prepared: CompactPrepared,
         _messages: &mut Vec<Message>,
     ) -> std::result::Result<CompactionOutcome, CompactionError> {
         Err(CompactionError::NothingToCompact)
@@ -480,17 +479,6 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         switch_agent_session(&mut self.agent, session_id)
     }
 
-    fn on_compact(&mut self, focus: Option<String>, messages: Vec<Message>) -> CompactFuture<'_> {
-        Box::pin(async move {
-            let mut messages = messages;
-            let outcome = self
-                .agent
-                .compact(&mut messages, CompactionTrigger::Manual, focus.as_deref())
-                .await?;
-            Ok((messages, outcome))
-        })
-    }
-
     fn idle_compaction_config(&self) -> Option<(Duration, u64)> {
         let compaction = &self.agent.config().compaction;
         compaction
@@ -498,31 +486,30 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
             .map(|timeout| (timeout, compaction.keep_recent_tokens))
     }
 
-    fn start_idle_compact(
+    fn start_compact(
         &mut self,
         messages: Vec<Message>,
+        trigger: CompactionTrigger,
+        focus: Option<String>,
         cancel: CancellationToken,
-    ) -> Option<IdleCompactFuture> {
+    ) -> Option<DetachedCompactFuture> {
         let fut = self
             .agent
-            .compact_detached(messages, CompactionTrigger::Auto, None, cancel);
+            .compact_detached(messages, trigger, focus, cancel);
         Some(Box::pin(async move {
-            fut.await
-                .map(|result| result.map(IdleCompactPrepared::Agent))
+            fut.await.map(|result| result.map(CompactPrepared::Agent))
         }))
     }
 
-    fn commit_idle_compact(
+    fn commit_compact(
         &mut self,
-        prepared: IdleCompactPrepared,
+        prepared: CompactPrepared,
         messages: &mut Vec<Message>,
     ) -> std::result::Result<CompactionOutcome, CompactionError> {
         match prepared {
-            IdleCompactPrepared::Agent(prepared) => {
-                self.agent.commit_compaction(prepared, messages)
-            }
+            CompactPrepared::Agent(prepared) => self.agent.commit_compaction(prepared, messages),
             #[cfg(test)]
-            IdleCompactPrepared::Mock {
+            CompactPrepared::Mock {
                 next_messages,
                 outcome,
                 ..
@@ -965,9 +952,10 @@ impl Drop for ActiveBackgroundOp {
     }
 }
 
-struct IdleCompactOutcome {
+struct CompactOutcome {
     generation: u64,
-    result: std::result::Result<IdleCompactPrepared, CompactionError>,
+    manual: bool,
+    result: std::result::Result<CompactPrepared, CompactionError>,
 }
 
 struct RecapOutcome {
@@ -986,7 +974,7 @@ enum BackgroundEvent {
     TaskCancelNotice(String),
     DiffRefresh(DiffRefreshOutcome),
     Doctor(DoctorRunOutcome),
-    IdleCompact(IdleCompactOutcome),
+    Compact(CompactOutcome),
     Recap(RecapOutcome),
 }
 
@@ -1021,11 +1009,25 @@ struct LoopContext<'ctx, B: Backend, H: RunnerHost<B>> {
     active_btw: &'ctx mut ActiveBtw,
     active_side: &'ctx mut ActiveSideTurn,
     active_plugin_load: &'ctx mut ActivePluginLoad,
+    active_manual_compact: &'ctx mut ActiveBackgroundOp,
     active_idle_compact: &'ctx mut ActiveBackgroundOp,
     active_recap: &'ctx mut ActiveBackgroundOp,
     host: &'ctx mut H,
     background_tx: &'ctx mpsc::UnboundedSender<BackgroundEvent>,
     shell_cancel: &'ctx CancelOnDrop,
+}
+
+impl<B: Backend, H: RunnerHost<B>> LoopContext<'_, B, H> {
+    pub(super) fn cancel_all_active(&mut self) {
+        self.active_turn.cancel_and_clear();
+        self.active_btw.cancel_and_clear();
+        self.active_side.cancel_and_clear();
+        self.active_plugin_load.abort_and_clear();
+        self.active_manual_compact.cancel_and_clear();
+        self.active_idle_compact.cancel_and_clear();
+        cancel_active_recap(self.app, self.active_recap);
+        self.shell_cancel.cancel();
+    }
 }
 
 struct LoopState {
@@ -1035,6 +1037,7 @@ struct LoopState {
     active_btw: ActiveBtw,
     active_side: ActiveSideTurn,
     active_plugin_load: ActivePluginLoad,
+    active_manual_compact: ActiveBackgroundOp,
     active_idle_compact: ActiveBackgroundOp,
     active_recap: ActiveBackgroundOp,
     shell_cancel: CancelOnDrop,
@@ -1093,6 +1096,7 @@ impl LoopState {
             active_btw: ActiveBtw::default(),
             active_side: ActiveSideTurn::default(),
             active_plugin_load,
+            active_manual_compact: ActiveBackgroundOp::default(),
             active_idle_compact: ActiveBackgroundOp::default(),
             active_recap: ActiveBackgroundOp::default(),
             shell_cancel: CancelOnDrop::new(),
@@ -1127,6 +1131,7 @@ impl LoopState {
             active_btw: &mut self.active_btw,
             active_side: &mut self.active_side,
             active_plugin_load: &mut self.active_plugin_load,
+            active_manual_compact: &mut self.active_manual_compact,
             active_idle_compact: &mut self.active_idle_compact,
             active_recap: &mut self.active_recap,
             host,
@@ -1235,7 +1240,7 @@ where
                 handle_optional_event(maybe_permission, &mut state.permission_rx, &mut state.redraw, |req| app.enqueue_permission_request(req));
             }
 
-            () = wait_for_mailbox_notify(state.mailbox_notify.as_deref()), if state.mailbox_notify.is_some() && state.active_turn.stream.is_none() && !app.is_loading_plugins() => {
+            () = wait_for_mailbox_notify(state.mailbox_notify.as_deref()), if state.mailbox_notify.is_some() && state.active_turn.stream.is_none() && !state.active_manual_compact.is_active() && !app.is_loading_plugins() => {
                 handle_mailbox_notify(app, &mut state.active_turn, &mut state.active_idle_compact, &mut host, &mut state.redraw);
             }
 
@@ -1371,16 +1376,7 @@ where
 {
     match maybe_signal {
         Some(SignalEvent::Terminate) => {
-            cancel_all_active(
-                app,
-                &mut state.active_turn,
-                &mut state.active_btw,
-                &mut state.active_side,
-                &mut state.active_plugin_load,
-                &mut state.active_idle_compact,
-                &mut state.active_recap,
-                &state.shell_cancel,
-            );
+            state.context(terminal, app, host).cancel_all_active();
             Ok(LoopControl::Break)
         }
         Some(SignalEvent::Continue) => {
@@ -1452,8 +1448,15 @@ fn handle_background_event<B: Backend, H: RunnerHost<B>>(
         BackgroundEvent::Doctor(outcome) => {
             app.apply_doctor_result(outcome.generation, outcome.result);
         }
-        BackgroundEvent::IdleCompact(outcome) => {
-            apply_idle_compact_outcome(outcome, app, &mut state.active_idle_compact, host);
+        BackgroundEvent::Compact(outcome) => {
+            apply_compact_outcome(
+                outcome,
+                app,
+                &mut state.active_turn,
+                &mut state.active_manual_compact,
+                &mut state.active_idle_compact,
+                host,
+            );
         }
         BackgroundEvent::Recap(outcome) => {
             apply_recap_outcome(outcome, app, &mut state.active_recap);
@@ -2001,35 +2004,15 @@ fn handle_side_event<B: Backend, H: RunnerHost<B>>(
     immediate
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "cancels each runner-owned background slot in one place on exit"
-)]
-fn cancel_all_active(
-    app: &mut App,
-    active_turn: &mut ActiveTurn,
-    active_btw: &mut ActiveBtw,
-    active_side: &mut ActiveSideTurn,
-    active_plugin_load: &mut ActivePluginLoad,
-    active_idle_compact: &mut ActiveBackgroundOp,
-    active_recap: &mut ActiveBackgroundOp,
-    shell_cancel: &CancelOnDrop,
-) {
-    active_turn.cancel_and_clear();
-    active_btw.cancel_and_clear();
-    active_side.cancel_and_clear();
-    active_plugin_load.abort_and_clear();
-    active_idle_compact.cancel_and_clear();
-    cancel_active_recap(app, active_recap);
-    shell_cancel.cancel();
-}
-
 fn idle_compaction_deadline<B: Backend, H: RunnerHost<B>>(
     app: &App,
     state: &LoopState,
     host: &H,
 ) -> Option<Instant> {
-    if state.active_turn.stream.is_some() || state.active_idle_compact.is_active() {
+    if state.active_turn.stream.is_some()
+        || state.active_manual_compact.is_active()
+        || state.active_idle_compact.is_active()
+    {
         return None;
     }
     let (timeout, keep_recent_tokens) = host.idle_compaction_config()?;

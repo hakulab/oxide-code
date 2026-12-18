@@ -84,21 +84,21 @@ pub const fn plugin_view_body_size(terminal_size: (u16, u16)) -> (u16, u16) {
     (body_w, body_h)
 }
 
-/// Parses a single ANSI-styled line, stripping any remaining escape or control sequences and
-/// falling back to sanitized plain text if ANSI parsing fails.
+/// Parses a single ANSI-styled line, stripping any remaining escape or control sequences,
+/// expanding tabs to four spaces, and falling back to sanitized plain text if ANSI parsing fails.
 pub fn parse_single_ansi_line(line: &str) -> Line<'static> {
     ansi_to_tui::IntoText::into_text(&line)
         .ok()
         .and_then(|text| text.lines.into_iter().next())
         .map_or_else(
-            || Line::raw(crate::strip_ansi_and_controls(line).into_owned()),
+            || Line::raw(crate::sanitize_body_line(line).into_owned()),
             sanitize_ansi_line,
         )
 }
 
 fn sanitize_ansi_line(mut line: Line<'static>) -> Line<'static> {
     for span in &mut line.spans {
-        if let Cow::Owned(clean) = crate::strip_ansi_and_controls(&span.content) {
+        if let Cow::Owned(clean) = crate::sanitize_body_line(&span.content) {
             span.content = Cow::Owned(clean);
         }
     }
@@ -196,19 +196,19 @@ mod tests {
 
         let injected = parse_single_ansi_line(concat!(
             "\x1b[32m",
-            "ok",
+            "ok\tcol",
             "\x1b[0m\x1b]52;c;ZGF0YQ==\x07\x07\u{009b}2J",
             "tail",
         ));
         let text: String = injected.spans.iter().map(|s| s.content.as_ref()).collect();
-        assert!(!text.chars().any(|c| c.is_control() && c != '\t'));
-        assert!(text.contains("ok"));
+        assert!(!text.chars().any(char::is_control));
+        assert!(text.contains("ok    col"));
 
         let fallback =
-            parse_single_ansi_line("pre\x1b[99999999999999999999999999m\x1b]0;pwn\x07end");
+            parse_single_ansi_line("pre\t\x1b[99999999999999999999999999m\x1b]0;pwn\x07end");
         let fallback_text: String = fallback.spans.iter().map(|s| s.content.as_ref()).collect();
-        assert!(!fallback_text.chars().any(|c| c.is_control() && c != '\t'));
-        assert!(fallback_text.contains("pre"));
+        assert!(!fallback_text.chars().any(char::is_control));
+        assert!(fallback_text.contains("pre    "));
         assert!(fallback_text.contains("end"));
     }
 }

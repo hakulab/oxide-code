@@ -623,16 +623,18 @@ fn collapsed_thinking_preview(
         return None;
     }
 
-    let first = first_raw.trim();
+    let first_clean = crate::sanitize_body_line(first_raw);
+    let first = first_clean.trim();
     let preview = if first.is_empty() {
         trimmed
             .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .map_or_else(
-                || "...".to_owned(),
-                |line| truncate_to_width(line, THINKING_PREVIEW_MAX_COLS, ascii),
-            )
+            .map(crate::sanitize_body_line)
+            .find_map(|line| {
+                let candidate = line.trim();
+                (!candidate.is_empty())
+                    .then(|| truncate_to_width(candidate, THINKING_PREVIEW_MAX_COLS, ascii))
+            })
+            .unwrap_or_else(|| "...".to_owned())
     } else {
         truncate_to_width(first, THINKING_PREVIEW_MAX_COLS, ascii)
     };
@@ -1069,8 +1071,12 @@ fn push_prefixed_text(
 ) {
     push_prefixed_wrapped_lines(
         out,
-        text.split('\n')
-            .map(|raw_line| Line::from(Span::styled(raw_line, body_style))),
+        text.split('\n').map(|raw_line| {
+            Line::from(Span::styled(
+                crate::sanitize_body_line(raw_line),
+                body_style,
+            ))
+        }),
         prefix,
         prefix_style,
         width,

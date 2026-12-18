@@ -11,7 +11,7 @@ use ox_core::agent::{
     SteeringSender, steering_channel,
 };
 use ox_core::client::ReasoningEffort;
-use ox_core::compaction::CompactionError;
+use ox_core::compaction::{CompactionError, CompactionTrigger};
 use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
@@ -28,12 +28,12 @@ use tokio::sync::mpsc;
 use super::recap::{RECAP_NOTICE_KEY, build_recap_params, current_unix_ms, is_session_older_than};
 use super::{
     ActiveBackgroundOp, ActiveBtw, ActivePluginLoad, ActiveSideTurn, ActiveTurn, BackgroundEvent,
-    ClipboardPasteOutcome, CompactResult, DiffRefreshOutcome, DoctorRunOutcome, EditorOutcome,
-    IdleCompactOutcome, LoopContext, LoopControl, ModelSwitchOutcome, PluginCommandOutcome,
+    ClipboardPasteOutcome, CompactOutcome, CompactResult, DiffRefreshOutcome, DoctorRunOutcome,
+    EditorOutcome, LoopContext, LoopControl, ModelSwitchOutcome, PluginCommandOutcome,
     PluginLoadOutcome, PluginReloadOutcome, PreparedPluginPayload, RecapOutcome, RunnerHost,
     ServiceRestartOutcome, ServiceRestartTaskOutcome, ShellCommandOutcome, SinglePluginPayload,
-    SinglePluginReloadOutcome, SinglePluginTaskOutcome, cancel_all_active,
-    prune_injected_peer_mail, reload_plugins_in_place,
+    SinglePluginReloadOutcome, SinglePluginTaskOutcome, prune_injected_peer_mail,
+    reload_plugins_in_place,
 };
 use crate::app::{
     App, AppAction, BUSY_COMMAND_NOTICE_KEY, CodeBlockId, EFFORT_SWITCH_NOTICE_KEY,
@@ -113,7 +113,13 @@ where
         }
         AppAction::Compact(focus) => {
             ctx.active_idle_compact.cancel_and_clear();
-            handle_compact(ctx, focus).await;
+            spawn_manual_compact(
+                ctx.app,
+                ctx.active_manual_compact,
+                ctx.host,
+                ctx.background_tx,
+                focus,
+            );
         }
         AppAction::RequestRecap { manual } => {
             spawn_recap(
@@ -143,7 +149,9 @@ where
         AppAction::SwitchModel(target) => handle_switch_model(ctx, &target),
         AppAction::SetReasoningEffort(requested) => handle_set_reasoning_effort(ctx, requested),
         AppAction::SetSessionMode(mode) => ctx.host.set_session_mode(mode),
-        AppAction::InterruptTurn => handle_interrupt_turn(ctx.app, ctx.active_turn),
+        AppAction::InterruptTurn => {
+            handle_interrupt_turn(ctx.app, ctx.active_turn, ctx.active_manual_compact);
+        }
         AppAction::Suspend => handle_suspend_action(ctx)?,
         AppAction::Quit => return Ok(handle_quit_action(ctx)),
     }
@@ -810,20 +818,24 @@ fn sync_peer_session_metadata(app: &mut App, session_id: &str, title: Option<Str
     }
 }
 
-async fn handle_compact<B, H>(ctx: &mut LoopContext<'_, B, H>, focus: Option<String>)
-where
-    B: Backend,
-    B::Error: Send + Sync + 'static,
-    H: RunnerHost<B>,
-{
-    let result = ctx
-        .host
-        .on_compact(focus, ctx.app.messages().to_vec())
-        .await;
-    let compacted = result.is_ok();
-    apply_compact_result(ctx.app, result);
-    if compacted {
-        ctx.host.sync_context_metadata(ctx.app);
+fn spawn_manual_compact<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    active_manual_compact: &mut ActiveBackgroundOp,
+    host: &mut H,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
+    focus: Option<String>,
+) {
+    if spawn_detached_compact(
+        app,
+        active_manual_compact,
+        host,
+        tx,
+        CompactionTrigger::Manual,
+        focus,
+    ) {
+        app.begin_manual_compaction();
+    } else {
+        apply_compact_result(app, Err(CompactionError::NothingToCompact));
     }
 }
 
@@ -856,28 +868,87 @@ pub(super) fn spawn_idle_compact<B: Backend, H: RunnerHost<B>>(
     tx: &mpsc::UnboundedSender<BackgroundEvent>,
 ) {
     app.mark_idle_compacted();
-    let (generation, cancel) = active_idle_compact.start();
-    let Some(fut) = host.start_idle_compact(app.messages().to_vec(), cancel) else {
-        active_idle_compact.cancel_and_clear();
-        return;
+    _ = spawn_detached_compact(
+        app,
+        active_idle_compact,
+        host,
+        tx,
+        CompactionTrigger::Auto,
+        None,
+    );
+}
+
+fn spawn_detached_compact<B: Backend, H: RunnerHost<B>>(
+    app: &App,
+    active_op: &mut ActiveBackgroundOp,
+    host: &mut H,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
+    trigger: CompactionTrigger,
+    focus: Option<String>,
+) -> bool {
+    let (generation, cancel) = active_op.start();
+    let Some(fut) = host.start_compact(app.messages().to_vec(), trigger, focus, cancel) else {
+        active_op.cancel_and_clear();
+        return false;
     };
+    let manual = matches!(trigger, CompactionTrigger::Manual);
     let tx = tx.clone();
     tokio::spawn(async move {
         if let Some(result) = fut.await {
-            _ = tx.send(BackgroundEvent::IdleCompact(IdleCompactOutcome {
+            _ = tx.send(BackgroundEvent::Compact(CompactOutcome {
                 generation,
+                manual,
                 result,
             }));
         }
     });
+    true
 }
 
-pub(super) fn apply_idle_compact_outcome<B: Backend, H: RunnerHost<B>>(
-    outcome: IdleCompactOutcome,
+pub(super) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
+    outcome: CompactOutcome,
     app: &mut App,
+    active_turn: &mut ActiveTurn,
+    active_manual_compact: &mut ActiveBackgroundOp,
     active_idle_compact: &mut ActiveBackgroundOp,
     host: &mut H,
 ) {
+    if outcome.manual {
+        if !active_manual_compact.take_if_matching(outcome.generation) {
+            return;
+        }
+        let pending_submit = match outcome.result {
+            Ok(prepared) => {
+                if prepared.matches_history(app.messages()) {
+                    let mut messages = app.messages().to_vec();
+                    let committed = host
+                        .commit_compact(prepared, &mut messages)
+                        .map(|compaction| (messages, compaction));
+                    let compacted = committed.is_ok();
+                    apply_compact_result(app, committed);
+                    let pending = app.finish_manual_compaction();
+                    if compacted {
+                        host.sync_context_metadata(app);
+                    }
+                    pending
+                } else {
+                    app.finish_manual_compaction()
+                }
+            }
+            Err(err) => {
+                apply_compact_result(app, Err(err));
+                app.finish_manual_compaction()
+            }
+        };
+        if let Some(pending) = pending_submit
+            && !app.is_busy()
+        {
+            let messages = app.submit_user_message(pending.text, pending.attachments);
+            start_agent_turn(app, messages, active_turn, host);
+        }
+        return;
+    }
+
     if !active_idle_compact.take_if_matching(outcome.generation) || app.is_busy() {
         return;
     }
@@ -887,15 +958,9 @@ pub(super) fn apply_idle_compact_outcome<B: Backend, H: RunnerHost<B>>(
                 return;
             }
             let mut messages = app.messages().to_vec();
-            match host.commit_idle_compact(prepared, &mut messages) {
+            match host.commit_compact(prepared, &mut messages) {
                 Ok(compaction) => {
-                    app.apply_agent_event(AgentEvent::Compacted {
-                        before_messages: compaction.before_messages,
-                        after_messages: compaction.after_messages,
-                        summary_chars: compaction.summary.chars().count(),
-                        trigger: compaction.trigger,
-                        messages,
-                    });
+                    apply_compact_result(app, Ok((messages, compaction)));
                     host.sync_context_metadata(app);
                 }
                 Err(err) => {
@@ -1941,9 +2006,14 @@ pub(super) fn set_agent_reasoning_effort(
     clamped
 }
 
-fn handle_interrupt_turn(app: &mut App, active_turn: &mut ActiveTurn) {
+fn handle_interrupt_turn(
+    app: &mut App,
+    active_turn: &mut ActiveTurn,
+    active_manual_compact: &mut ActiveBackgroundOp,
+) {
     prune_injected_peer_mail(app, active_turn);
     active_turn.cancel_and_clear();
+    active_manual_compact.cancel_and_clear();
     app.clear_restarting_plugins();
 }
 
@@ -1962,15 +2032,6 @@ where
 fn handle_quit_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
 ) -> LoopControl {
-    cancel_all_active(
-        ctx.app,
-        ctx.active_turn,
-        ctx.active_btw,
-        ctx.active_side,
-        ctx.active_plugin_load,
-        ctx.active_idle_compact,
-        ctx.active_recap,
-        ctx.shell_cancel,
-    );
+    ctx.cancel_all_active();
     LoopControl::Break
 }
