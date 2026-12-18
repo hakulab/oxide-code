@@ -1044,8 +1044,6 @@ fn render_markdown_sanitizes_escape_and_control_sequences() {
 
 #[test]
 fn render_markdown_incremental_matches_full_rendering_for_commonmark_edge_cases() {
-    let theme = Theme::default();
-    let opts = MarkdownOptions::new(&theme).width(Some(60));
     let cases = [
         (
             "multiline setext h1",
@@ -1134,7 +1132,78 @@ fn render_markdown_incremental_matches_full_rendering_for_commonmark_edge_cases(
         ),
     ];
 
-    for (name, doc) in cases {
+    assert_incremental_matches_full(&cases);
+}
+
+#[test]
+fn render_markdown_incremental_matches_full_rendering_for_reference_links_and_html_blocks() {
+    let cases = [
+        (
+            "reference links full and shortcut defined after use",
+            indoc! {"
+                See [the guide][guide] and [shortcut].
+
+                Another paragraph.
+
+                [guide]: https://example.com/guide
+                [shortcut]: https://example.com/shortcut
+            "},
+        ),
+        (
+            "reference link defined before use",
+            indoc! {"
+                [docs]: https://example.com/docs
+
+                Read [the docs][docs] for details.
+            "},
+        ),
+        (
+            "reference link with 4-space indented multiline label terminator",
+            indoc! {"
+                See [multi line][multi
+                line].
+
+                [multi
+                    line]: https://example.com/multi
+            "},
+        ),
+        (
+            "multiline HTML comment with internal blank lines",
+            indoc! {"
+                Before comment.
+
+                <!--
+                first part
+
+                second part
+                -->
+
+                After comment.
+            "},
+        ),
+        (
+            "multiline HTML raw tag block with internal blank lines",
+            indoc! {"
+                Intro.
+
+                <pre>
+                line one
+
+                line two
+                </pre>
+
+                Outro.
+            "},
+        ),
+    ];
+
+    assert_incremental_matches_full(&cases);
+}
+
+fn assert_incremental_matches_full(cases: &[(&str, &str)]) {
+    let theme = Theme::default();
+    let opts = MarkdownOptions::new(&theme).width(Some(60));
+    for &(name, doc) in cases {
         for step in [1usize, 3, 7] {
             let mut cache = MarkdownCache::new();
             let mut cursor = 0;

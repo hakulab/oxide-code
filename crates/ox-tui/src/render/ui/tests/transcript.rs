@@ -853,3 +853,74 @@ fn clear_and_rewind_clean_up_markdown_caches() {
         "clearing the transcript must clear markdown caches"
     );
 }
+
+#[test]
+fn transcript_and_composer_sanitize_escape_sequences_and_keep_tab_cursor_aligned() {
+    let mut app = test_app();
+    _ = app.submit_user_message(
+        "hello \x1b[31muser\x1b[0m\x1b]52;c;ZGF0YQ==\x07\tok".into(),
+        Vec::new(),
+    );
+    app.apply_agent_event(AgentEvent::ThinkingDelta(
+        "\x1b]0;pwn\x07first\tthought\nsecond\x1b[32m line\x1b[0m".into(),
+    ));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    app.push_system_message("sys \x1bP+q544e\x1b\\\x07note");
+
+    let collapsed = render_to_string(&app, 80, 14);
+    assert!(
+        !collapsed.chars().any(|c| c.is_control() && c != '\n'),
+        "rendered transcript must not contain control chars:\n{collapsed}"
+    );
+    assert!(
+        collapsed.contains("hello user    ok"),
+        "user entry:\n{collapsed}"
+    );
+    assert!(
+        collapsed.contains("first    thought (+1 line)"),
+        "collapsed thinking preview:\n{collapsed}"
+    );
+    assert!(collapsed.contains("sys note"), "system entry:\n{collapsed}");
+
+    app.set_expanded(true);
+    let expanded = render_to_string(&app, 80, 14);
+    assert!(
+        !expanded.chars().any(|c| c.is_control() && c != '\n'),
+        "expanded transcript must not contain control chars:\n{expanded}"
+    );
+    assert!(
+        expanded.contains("second line"),
+        "expanded thinking:\n{expanded}"
+    );
+
+    app.handle_paste("a\x1b[31m\tb".into());
+    assert_eq!(app.input(), "a\tb");
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 10)).expect("test terminal");
+    terminal
+        .draw(|frame| crate::render(&app, frame))
+        .expect("draw composer");
+    let composer_screen = crate::test_support::buffer_text(terminal.backend().buffer());
+    assert!(
+        !composer_screen.chars().any(|c| c.is_control() && c != '\n'),
+        "composer must not emit control chars:\n{composer_screen}"
+    );
+    assert!(
+        composer_screen.contains("a    b"),
+        "composer should expand tabs to four spaces:\n{composer_screen}"
+    );
+    let cursor = terminal.get_cursor_position().expect("cursor position");
+    let prompt_width = u16::try_from(unicode_width::UnicodeWidthStr::width(
+        app.tui_config().input.prompt.as_str(),
+    ))
+    .expect("prompt width");
+    assert_eq!(
+        cursor.x,
+        prompt_width + 6,
+        "cursor after `a\\tb` must align after `a    b`"
+    );
+}

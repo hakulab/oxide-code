@@ -1,5 +1,6 @@
 //! Bracketed paste normalization, long-paste folding chip storage, and pasted media path parsing.
 
+use std::borrow::Cow;
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -33,7 +34,7 @@ impl PasteStore {
         max_lines: usize,
         max_chars: usize,
     ) -> PasteResult {
-        let normalized = normalize_line_endings(text);
+        let normalized = normalize_pasted_text(text);
         let line_count = normalized.lines().count();
         let char_count = normalized.chars().count();
 
@@ -111,11 +112,15 @@ impl PasteStore {
     }
 }
 
-pub(crate) fn normalize_line_endings(text: String) -> String {
-    if !text.contains('\r') {
-        return text;
+pub(crate) fn normalize_pasted_text(text: String) -> String {
+    let clean = match crate::strip_ansi_and_controls_multiline(&text) {
+        Cow::Borrowed(_) => text,
+        Cow::Owned(clean) => clean,
+    };
+    if !clean.contains('\r') {
+        return clean;
     }
-    text.replace("\r\n", "\n").replace('\r', "\n")
+    clean.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// Returns paths only when every token resolves to an existing attachable media file (`image/*`,
@@ -427,11 +432,18 @@ mod tests {
     #[test]
     fn short_paste_is_inline_and_normalizes_line_endings() {
         let mut store = PasteStore::default();
-        let result = store.insert("line1\r\nline2\rline3".into(), 8, 500);
-        assert_eq!(result, PasteResult::Inline("line1\nline2\nline3".into()));
+        let result = store.insert(
+            "line1\x1b[31m\r\nline2\x1b]52;c;ZGF0YQ==\x07\rline3\x07\tindented".into(),
+            8,
+            500,
+        );
         assert_eq!(
-            store.expand_all("line1\nline2\nline3"),
-            "line1\nline2\nline3"
+            result,
+            PasteResult::Inline("line1\nline2\nline3\tindented".into())
+        );
+        assert_eq!(
+            store.expand_all("line1\nline2\nline3\tindented"),
+            "line1\nline2\nline3\tindented"
         );
     }
 

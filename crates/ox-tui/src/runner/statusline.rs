@@ -136,10 +136,17 @@ impl StatuslineRefresher {
 
         if let Some(cmd) = command {
             let tx = self.result_tx.clone();
-            tokio::task::spawn_blocking(move || {
-                let lines = run_statusline_command(&cmd, &input)
-                    .map(|raw| parse_ansi_lines(raw.lines()))
-                    .unwrap_or_default();
+            tokio::spawn(async move {
+                let lines = match run_statusline_command(&cmd, &input, RPC_RENDER_TIMEOUT).await {
+                    Ok(raw) => parse_ansi_lines(raw.lines()),
+                    Err(err) => {
+                        tracing::debug!(
+                            error = %format_args!("{err:#}"),
+                            "custom statusline command failed"
+                        );
+                        Vec::new()
+                    }
+                };
                 _ = tx.send(lines);
             });
             return;

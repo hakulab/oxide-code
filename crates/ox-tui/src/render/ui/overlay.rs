@@ -516,7 +516,8 @@ fn session_rule_line(
         ));
     }
     let rule_budget = max_width - prefix_width;
-    let truncated_rule = truncate_to_width(rule, rule_budget, ascii);
+    let clean_rule = crate::sanitize_body_line(rule);
+    let truncated_rule = truncate_to_width(&clean_rule, rule_budget, ascii);
     Line::from(vec![
         Span::styled(PREFIX, ctx.theme.chrome.muted),
         Span::styled(truncated_rule, ctx.theme.overlay.title),

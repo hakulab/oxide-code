@@ -1426,14 +1426,6 @@ impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
         Ok(Vec::new())
     }
 
-    fn on_compact(
-        &mut self,
-        _focus: Option<String>,
-        _messages: Vec<ox_core::message::Message>,
-    ) -> super::super::CompactFuture<'_> {
-        Box::pin(async { Err(ox_core::compaction::CompactionError::NothingToCompact) })
-    }
-
     fn switch_model(
         &mut self,
         target: &str,

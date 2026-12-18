@@ -69,7 +69,8 @@ impl App {
                 if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut()
                     && let Some(draft) = state.message_draft.as_mut()
                 {
-                    let flattened = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+                    let flattened =
+                        crate::input::paste::normalize_pasted_text(text).replace('\n', " ");
                     let cursor = draft.floor_char_boundary(state.message_cursor.min(draft.len()));
                     draft.insert_str(cursor, &flattened);
                     state.message_cursor = cursor + flattened.len();
@@ -696,6 +697,10 @@ impl App {
                 chords,
             } => {
                 self.clear_pending_quit();
+                if self.is_manual_compacting() {
+                    self.interrupt_active_turn();
+                    return ChordDispatch::Handled(Some(AppAction::InterruptTurn));
+                }
                 if self.cancel_pending_submit() || self.cancel_pending_compact() {
                     return ChordDispatch::Handled(None);
                 }
@@ -789,6 +794,10 @@ impl App {
                 Some(AppAction::Quit)
             }
             CommandId::DismissOverlay => {
+                if self.is_manual_compacting() {
+                    self.interrupt_active_turn();
+                    return Some(AppAction::InterruptTurn);
+                }
                 if !self.cancel_pending_submit()
                     && !self.cancel_pending_compact()
                     && !self.is_busy()
@@ -877,6 +886,12 @@ impl App {
             return self.handle_command_submit(triggers.command);
         }
 
+        if self.is_manual_compacting() {
+            let (text, attachments) = self.take_composer_submission();
+            self.queue_pending_submit(text, attachments);
+            return None;
+        }
+
         if self.is_busy() {
             return Some(self.handle_busy_submit());
         }
@@ -932,6 +947,7 @@ impl App {
 
     fn handle_steer_interrupt(&mut self) -> Option<AppAction> {
         if !self.is_busy()
+            || self.is_manual_compacting()
             || (self.composer.input.as_str().trim().is_empty()
                 && self.composer.pending_attachments.is_empty())
         {
@@ -1313,7 +1329,14 @@ impl App {
     }
 
     fn apply_compact_command(&mut self, focus: Option<String>) -> Option<AppAction> {
-        if self.is_busy() {
+        if self.is_manual_compacting() {
+            self.push_notice(
+                BUSY_COMMAND_NOTICE_KEY,
+                crate::notices::NoticeSeverity::Warn,
+                "Compaction is already in progress.",
+            );
+            None
+        } else if self.is_busy() {
             self.queue_pending_compact(focus);
             None
         } else {

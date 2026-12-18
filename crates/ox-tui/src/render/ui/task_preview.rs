@@ -1,5 +1,6 @@
 //! Fullscreen live output preview for background subagents, teammates, and plugin tasks.
 
+use std::borrow::Cow;
 use std::time::Instant;
 
 use ratatui::Frame;
@@ -105,7 +106,8 @@ fn render_header(
     };
 
     let sep = hint_separator(ascii);
-    let mut parts = vec![record.name.clone()];
+    let clean_name = crate::sanitize_body_line(&record.name).into_owned();
+    let mut parts = vec![clean_name.clone()];
     match &record.kind {
         TaskKind::Subagent {
             profile,
@@ -113,11 +115,15 @@ fn render_header(
             turns,
             ..
         } => {
-            if let Some(profile) = profile.as_deref().filter(|p| !p.is_empty()) {
-                parts.push(profile.to_owned());
+            if let Some(profile) = profile.as_deref() {
+                let clean_profile = crate::sanitize_body_line(profile);
+                if !clean_profile.is_empty() {
+                    parts.push(clean_profile.into_owned());
+                }
             }
-            if !model.is_empty() {
-                parts.push(model.clone());
+            let clean_model = crate::sanitize_body_line(model);
+            if !clean_model.is_empty() {
+                parts.push(clean_model.into_owned());
             }
             parts.push(format_state_label(&record.state, view.config));
             let turn_word = crate::pluralize(*turns, "turn", "turns");
@@ -127,8 +133,9 @@ fn render_header(
         TaskKind::PluginTask {
             kind, exit_code, ..
         } => {
-            if !kind.is_empty() && kind != &record.name {
-                parts.push(kind.clone());
+            let clean_kind = crate::sanitize_body_line(kind);
+            if !clean_kind.is_empty() && clean_kind != clean_name {
+                parts.push(clean_kind.into_owned());
             }
             parts.push(format_state_label(&record.state, view.config));
             if let Some(code) = exit_code {
@@ -176,10 +183,11 @@ fn render_body(
     }
     let ascii = view.ascii();
 
-    let transcript_area = if !record.description.is_empty() && area.height >= 3 {
+    let clean_desc = crate::sanitize_body_line(&record.description);
+    let transcript_area = if !clean_desc.is_empty() && area.height >= 3 {
         let [desc_area, rest] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-        let fitted = truncate_to_width(&record.description, usize::from(desc_area.width), ascii);
+        let fitted = truncate_to_width(&clean_desc, usize::from(desc_area.width), ascii);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fitted,
@@ -250,7 +258,9 @@ fn render_footer(
     let ascii = view.ascii();
 
     if let Some(draft) = &view.state.message_draft {
-        let recipient = record.map_or("agent", |r| r.name.as_str());
+        let recipient = record.map_or(Cow::Borrowed("agent"), |r| {
+            crate::sanitize_body_line(&r.name)
+        });
         let prefix = format!("Message {recipient}: ");
         render_inline_draft_footer(
             InlineDraftFooter {
@@ -269,9 +279,10 @@ fn render_footer(
     }
 
     if let Some(notice) = &view.state.notice {
+        let clean_notice = crate::sanitize_body_line(notice);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                truncate_to_width(notice, width, ascii),
+                truncate_to_width(&clean_notice, width, ascii),
                 view.render.theme.overlay.selected,
             ))),
             area,
@@ -350,14 +361,24 @@ fn render_footer(
 
 fn format_state_label(state: &TaskState, config: &TuiConfig) -> String {
     match state {
-        TaskState::Running(activity) if activity.is_empty() => "running".to_owned(),
-        TaskState::Running(activity) => format!("running ({activity})"),
+        TaskState::Running(activity) => {
+            let clean = crate::sanitize_body_line(activity);
+            if clean.is_empty() {
+                "running".to_owned()
+            } else {
+                format!("running ({clean})")
+            }
+        }
         TaskState::Waiting => "waiting".to_owned(),
         TaskState::Completed => format!("{} completed", config.glyphs.tool_ok),
         TaskState::Cancelled => "cancelled".to_owned(),
-        TaskState::Failed(err) if err.is_empty() => {
-            format!("{} failed", config.glyphs.tool_error)
+        TaskState::Failed(err) => {
+            let clean = crate::sanitize_body_line(err);
+            if clean.is_empty() {
+                format!("{} failed", config.glyphs.tool_error)
+            } else {
+                format!("{} failed: {clean}", config.glyphs.tool_error)
+            }
         }
-        TaskState::Failed(err) => format!("{} failed: {err}", config.glyphs.tool_error),
     }
 }

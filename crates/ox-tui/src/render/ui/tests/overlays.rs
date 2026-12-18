@@ -604,3 +604,25 @@ fn candidate(
         source_tag,
     }
 }
+
+#[test]
+fn permission_overlay_sanitizes_session_rule_escape_sequences() {
+    let mut app = test_app();
+    let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
+        "plugin\x1b[31m-tool\x1b[0m\tname",
+        serde_json::json!({}),
+        Some("Run tool".into()),
+        reply_tx,
+    ));
+
+    let screen = render_to_string(&app, 80, 14);
+    assert!(
+        !screen.chars().any(|c| c.is_control() && c != '\n'),
+        "permission overlay must not emit control chars:\n{screen}"
+    );
+    assert!(
+        screen.contains("Session rule: plugin-tool    name"),
+        "sanitized session rule expected in:\n{screen}"
+    );
+}

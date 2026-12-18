@@ -176,8 +176,8 @@ pub(super) fn render_inline_draft_footer(
     let cursor = footer
         .draft
         .floor_char_boundary(footer.cursor.min(footer.draft.len()));
-    let before = &footer.draft[..cursor];
-    let after = &footer.draft[cursor..];
+    let before = crate::sanitize_body_line(&footer.draft[..cursor]);
+    let after = crate::sanitize_body_line(&footer.draft[cursor..]);
     let draft_text = format!("{before}_{after}");
     let sep = hint_bar::hint_separator(ascii);
     let submit_verb = footer.submit_verb;
@@ -1289,6 +1289,7 @@ fn build_activity_parts<'a>(app: &App, config: &'a TuiConfig) -> Option<Activity
         AppStatus::Compacting {
             attempt,
             max_attempts,
+            ..
         } => {
             if *attempt <= 1 {
                 "Compacting context...".to_owned()

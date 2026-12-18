@@ -12,7 +12,7 @@ use super::events::{
 };
 use super::{App, AppAction, FocusTarget, NormalFocus, ScrollState, TranscriptEntry};
 use crate::input::keymap::CommandId;
-use crate::input::paste::normalize_line_endings;
+use crate::input::paste::normalize_pasted_text;
 use crate::input::plain_char;
 use crate::input::text_input::TextInput;
 use crate::render::markdown::MarkdownCache;
@@ -248,7 +248,7 @@ impl App {
 
     pub(super) fn handle_side_chat_paste(&mut self, text: String) {
         if let Some(side) = self.side_chat.as_mut() {
-            let normalized = normalize_line_endings(text);
+            let normalized = normalize_pasted_text(text);
             side.input.insert_str(&normalized);
         }
     }
@@ -604,7 +604,7 @@ mod tests {
     fn side_chat_paste_normalizes_crlf_and_cr_line_endings() {
         let mut app = test_app();
         app.open_side_chat(None, "Paste test".into(), Vec::new(), 0);
-        app.handle_paste("line1\r\nline2\rline3\nline4".into());
+        app.handle_paste("line1\x1b[31m\r\nline2\x1b]0;pwn\x07\rline3\x07\nline4".into());
         assert_eq!(
             app.side_chat().expect("side").input(),
             "line1\nline2\nline3\nline4"

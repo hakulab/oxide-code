@@ -2395,23 +2395,25 @@ async fn run_loop_dispatches_queued_compact_when_turn_finishes() {
                 .expect("turn started once");
             Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)))
         }),
-        on_compact: Box::new(move |focus, messages| {
+        start_compact: Box::new(move |messages, trigger, focus, _cancel| {
+            assert_eq!(trigger, ox_core::compaction::CompactionTrigger::Manual);
             *observed_focus_clone.lock().expect("lock focus") = Some(focus);
             let before = messages.len();
-            Box::pin(async move {
-                Ok((
-                    vec![Message::user(
+            Some(Box::pin(async move {
+                Some(Ok(super::super::CompactPrepared::Mock {
+                    original_messages: messages,
+                    next_messages: vec![Message::user(
                         "<compaction-summary>brief</compaction-summary>",
                     )],
-                    ox_core::compaction::CompactionOutcome {
+                    outcome: ox_core::compaction::CompactionOutcome {
                         summary: "brief".into(),
                         before_messages: before,
                         after_messages: 1,
                         compacted_prefix_len: before,
                         trigger: ox_core::compaction::CompactionTrigger::Manual,
                     },
-                ))
-            })
+                }))
+            }))
         }),
         ..TestHost::default()
     };
@@ -2458,6 +2460,10 @@ async fn run_loop_dispatches_queued_compact_when_turn_finishes() {
     driver.await.expect("driver");
 
     assert_eq!(app.pending_compact(), None);
+    assert!(
+        !app.is_busy(),
+        "manual compaction must clear busy state on completion"
+    );
     assert_eq!(
         *observed_focus.lock().expect("lock focus"),
         Some(Some("keep tests".to_owned()))
@@ -2466,6 +2472,200 @@ async fn run_loop_dispatches_queued_compact_when_turn_finishes() {
         entry,
         TranscriptEntry::System(msg) if msg.contains("Compacted context (manual)")
     )));
+}
+
+#[tokio::test]
+async fn run_loop_manual_compact_stays_responsive_and_cancels_on_ctrl_c_and_esc() {
+    for (label, cancel_key) in [("ctrl-c", ctrl('c')), ("esc", key(KeyCode::Esc))] {
+        let mut app = test_app().with_messages(vec![
+            Message::user("first question"),
+            Message::assistant("first answer"),
+        ]);
+        let original_messages = app.messages().to_vec();
+        let (frames_tx, mut frames_rx) = mpsc::unbounded_channel();
+        let backend = SnapshotBackend::new(100, 14, frames_tx);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+        let mut events = Box::pin(stream::poll_fn(move |cx| events_rx.poll_recv(cx)));
+        let mut signals = stream::pending::<SignalEvent>();
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let started_ref = Arc::clone(&started);
+        let was_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled_ref = Arc::clone(&was_cancelled);
+
+        let host = TestHost {
+            start_compact: Box::new(move |_messages, trigger, _focus, cancel| {
+                assert_eq!(trigger, ox_core::compaction::CompactionTrigger::Manual);
+                let started = Arc::clone(&started_ref);
+                let cancelled = Arc::clone(&cancelled_ref);
+                Some(Box::pin(async move {
+                    started.notify_one();
+                    cancel.cancelled().await;
+                    cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                    None
+                }))
+            }),
+            ..TestHost::default()
+        };
+
+        let driver = tokio::spawn(async move {
+            for ch in "/compact".chars() {
+                events_tx
+                    .send(Ok(Event::Key(key(ch))))
+                    .expect("send compact char");
+            }
+            events_tx
+                .send(Ok(Event::Key(key(KeyCode::Enter))))
+                .expect("send compact enter");
+
+            started.notified().await;
+            wait_for_frame(&mut frames_rx, "Compacting context...").await;
+
+            // Event loop must remain responsive to resize while compacting.
+            events_tx
+                .send(Ok(Event::Resize(90, 14)))
+                .expect("send resize while compacting");
+            events_tx
+                .send(Ok(Event::Key(cancel_key)))
+                .expect("send cancel key");
+
+            wait_for_frame(&mut frames_rx, "Interrupted.").await;
+            drop(events_tx);
+        });
+
+        tokio::time::timeout(
+            RUN_LOOP_TEST_TIMEOUT,
+            run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+        )
+        .await
+        .expect("run_loop exit")
+        .expect("run_loop ok");
+        driver.await.expect("driver");
+
+        assert!(
+            was_cancelled.load(std::sync::atomic::Ordering::SeqCst),
+            "{label}: cancelling manual compaction must trigger cancellation token"
+        );
+        assert!(
+            !app.is_busy(),
+            "{label}: cancelling manual compaction must clear busy state"
+        );
+        assert_eq!(
+            app.messages(),
+            original_messages.as_slice(),
+            "{label}: cancelled manual compaction must preserve message history"
+        );
+    }
+}
+
+#[tokio::test]
+async fn run_loop_manual_compact_queues_prompt_and_ignores_duplicate_compact() {
+    let mut app = test_app().with_messages(vec![
+        Message::user("first question"),
+        Message::assistant("first answer"),
+    ]);
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel();
+    let backend = SnapshotBackend::new(100, 14, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let (events_tx, mut events_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let mut events = Box::pin(stream::poll_fn(move |cx| events_rx.poll_recv(cx)));
+    let mut signals = stream::pending::<SignalEvent>();
+
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let release_rx = std::sync::Mutex::new(Some(release_rx));
+    let started_turns = Arc::new(std::sync::Mutex::new(Vec::<Message>::new()));
+    let started_turns_ref = Arc::clone(&started_turns);
+
+    let host = TestHost {
+        start_compact: Box::new(move |messages, trigger, _focus, _cancel| {
+            assert_eq!(trigger, ox_core::compaction::CompactionTrigger::Manual);
+            let rx = release_rx
+                .lock()
+                .expect("lock release_rx")
+                .take()
+                .expect("compact started once");
+            let before = messages.len();
+            Some(Box::pin(async move {
+                _ = rx.await;
+                Some(Ok(super::super::CompactPrepared::Mock {
+                    original_messages: messages,
+                    next_messages: vec![Message::user(
+                        "<compaction-summary>compacted</compaction-summary>",
+                    )],
+                    outcome: ox_core::compaction::CompactionOutcome {
+                        summary: "compacted".into(),
+                        before_messages: before,
+                        after_messages: 1,
+                        compacted_prefix_len: before,
+                        trigger: ox_core::compaction::CompactionTrigger::Manual,
+                    },
+                }))
+            }))
+        }),
+        start_turn: Box::new(move |messages, _steering, _cancel| {
+            if let Some(last_user) = messages.last().cloned() {
+                started_turns_ref
+                    .lock()
+                    .expect("lock started_turns")
+                    .push(last_user);
+            }
+            let mut next_messages = messages;
+            next_messages.push(Message::assistant("follow-up reply"));
+            Box::pin(stream::iter(vec![
+                AgentEvent::TextDelta("follow-up reply".into()),
+                AgentEvent::Done {
+                    reason: AgentStopReason::Completed(StopReason::EndTurn),
+                    turns: 1,
+                    messages: next_messages,
+                },
+            ]))
+        }),
+        ..TestHost::default()
+    };
+
+    let driver = tokio::spawn(async move {
+        send_line(&events_tx, "/compact");
+        wait_for_frame(&mut frames_rx, "Compacting context...").await;
+
+        // Duplicate /compact during manual compaction must warn instead of queueing pending_compact.
+        send_line(&events_tx, "/compact again");
+        wait_for_frame(&mut frames_rx, "Compaction is already in progress.").await;
+
+        // Submitting a prompt during manual compaction must queue it until compaction finishes.
+        send_line(&events_tx, "after compact");
+
+        _ = release_tx.send(());
+        wait_for_frame(&mut frames_rx, "follow-up reply").await;
+        drop(events_tx);
+    });
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+    )
+    .await
+    .expect("run_loop exit")
+    .expect("run_loop ok");
+    driver.await.expect("driver");
+
+    assert_eq!(app.pending_compact(), None);
+    assert!(!app.is_busy());
+    assert_eq!(
+        *started_turns.lock().expect("lock started_turns"),
+        vec![Message::user("after compact")]
+    );
+}
+
+fn send_line(events_tx: &mpsc::UnboundedSender<io::Result<Event>>, text: &str) {
+    for ch in text.chars() {
+        events_tx.send(Ok(Event::Key(key(ch)))).expect("send char");
+    }
+    events_tx
+        .send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("send enter");
 }
 
 async fn wait_for_frame(frames_rx: &mut mpsc::UnboundedReceiver<String>, needle: &str) {

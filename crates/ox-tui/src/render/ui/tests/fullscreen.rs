@@ -402,6 +402,19 @@ fn subagent_preview_renders_empty_states_notices_ascii_and_long_draft_tail() {
     assert!(notice_frame.contains("Sent message to running-empty"));
 
     app.handle_key(key(KeyCode::Char('m')));
+    app.handle_paste("tab\x1b[31m\tdraft".into());
+    let tab_draft_frame = render_to_string(&app, 80, 10);
+    assert!(
+        !tab_draft_frame.chars().any(|c| c.is_control() && c != '\n'),
+        "draft footer must not emit control chars:\n{tab_draft_frame}"
+    );
+    assert!(
+        tab_draft_frame.contains("tab    draft_"),
+        "draft footer must expand tabs to four spaces:\n{tab_draft_frame}"
+    );
+    app.handle_key(key(KeyCode::Esc));
+
+    app.handle_key(key(KeyCode::Char('m')));
     type_text(
         &mut app,
         "this is a very long follow-up message ending in TAIL_MARKER",
@@ -431,4 +444,42 @@ fn subagent_preview_renders_empty_states_notices_ascii_and_long_draft_tail() {
     app = app.with_tui_config(ascii_cfg);
     let ascii_frame = render_to_string(&app, 80, 10);
     assert!(ascii_frame.contains("<-/-> switch"));
+}
+
+#[test]
+fn task_preview_sanitizes_untrusted_metadata_fields() {
+    let mut app = test_app();
+    app.apply_plugin_task_event(crate::test_support::plugin_task_started(
+        "demo",
+        "t-1",
+        "build\x1b[31m-kind\x1b[0m",
+        "task\x1b]0;pwn\x07-name",
+        Some("desc\x1b[32m\tclean\x1b[0m\x07"),
+    ));
+    app.apply_plugin_task_event(ox_core::plugin::PluginTaskEvent::Finished {
+        plugin_name: "demo".into(),
+        params: ox_core::plugin::TaskFinishedParams {
+            task_id: "t-1".into(),
+            state: ox_core::plugin::TaskFinalState::Failed,
+            exit_code: Some(1),
+            summary: Some("step\x1bP+q\x1b\\-1".into()),
+        },
+    });
+
+    assert!(app.open_task_preview(0));
+    let frame = render_to_string(&app, 100, 10);
+    assert!(
+        !frame.chars().any(|c| c.is_control() && c != '\n'),
+        "task preview must not emit control chars:\n{frame}"
+    );
+    assert!(frame.contains("task-name"), "sanitized name:\n{frame}");
+    assert!(frame.contains("build-kind"), "sanitized kind:\n{frame}");
+    assert!(
+        frame.contains("failed: step-1"),
+        "sanitized state:\n{frame}"
+    );
+    assert!(
+        frame.contains("desc    clean"),
+        "sanitized description:\n{frame}"
+    );
 }

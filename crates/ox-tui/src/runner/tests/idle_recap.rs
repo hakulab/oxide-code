@@ -18,10 +18,10 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio::sync::{Notify, mpsc};
 
-use super::super::actions::{apply_idle_compact_outcome, apply_recap_outcome, spawn_recap};
+use super::super::actions::{apply_compact_outcome, apply_recap_outcome, spawn_recap};
 use super::super::recap::{RECAP_NOTICE_KEY, current_unix_ms, is_session_older_than};
 use super::super::{
-    ActiveBackgroundOp, BackgroundEvent, IdleCompactOutcome, IdleCompactPrepared, LoopState,
+    ActiveBackgroundOp, ActiveTurn, BackgroundEvent, CompactOutcome, CompactPrepared, LoopState,
     PluginCommandOutcome, RecapOutcome, handle_background_event, run_loop,
 };
 use super::TestHost;
@@ -77,7 +77,7 @@ async fn idle_auto_compaction_runs_once_per_window_and_respects_keep_recent() {
 
     let host = TestHost {
         idle_compaction_config: Some((Duration::from_mins(1), 0)),
-        start_idle_compact: Box::new(move |messages, _cancel| {
+        start_compact: Box::new(move |messages, _trigger, _focus, _cancel| {
             let calls = Arc::clone(&calls_ref);
             Some(Box::pin(async move {
                 calls.fetch_add(1, Ordering::SeqCst);
@@ -88,7 +88,7 @@ async fn idle_auto_compaction_runs_once_per_window_and_respects_keep_recent() {
                         .cloned()
                         .unwrap_or_else(|| Message::user("tail")),
                 ];
-                Some(Ok(IdleCompactPrepared::Mock {
+                Some(Ok(CompactPrepared::Mock {
                     original_messages: messages,
                     next_messages: kept,
                     outcome: mock_compaction_outcome(),
@@ -147,7 +147,7 @@ async fn idle_auto_compaction_runs_once_per_window_and_respects_keep_recent() {
     let mut signals = stream::pending();
     let host = TestHost {
         idle_compaction_config: Some((Duration::from_secs(30), 100_000)),
-        start_idle_compact: Box::new(move |_, _| {
+        start_compact: Box::new(move |_, _, _, _| {
             skipped_ref.fetch_add(1, Ordering::SeqCst);
             None
         }),
@@ -191,7 +191,7 @@ async fn idle_auto_compaction_cancels_immediately_on_user_input() {
     let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("test terminal");
     let host = TestHost {
         idle_compaction_config: Some((Duration::from_secs(30), 0)),
-        start_idle_compact: Box::new(move |_, cancel| {
+        start_compact: Box::new(move |_, _, _, cancel| {
             let started = Arc::clone(&started_ref);
             let cancelled = Arc::clone(&cancelled_ref);
             Some(Box::pin(async move {
@@ -252,11 +252,14 @@ fn stale_idle_compaction_outcome_is_discarded_when_history_diverges() {
     });
     let expected_messages = app.messages().to_vec();
 
+    let mut active_turn = ActiveTurn::default();
+    let mut manual_active = ActiveBackgroundOp::default();
     let mut host = TestHost::<TestBackend>::default();
-    apply_idle_compact_outcome(
-        IdleCompactOutcome {
+    apply_compact_outcome(
+        CompactOutcome {
             generation,
-            result: Ok(IdleCompactPrepared::Mock {
+            manual: false,
+            result: Ok(CompactPrepared::Mock {
                 original_messages: original,
                 next_messages: vec![Message::user(
                     "<compaction-summary>\nstale\n</compaction-summary>",
@@ -265,6 +268,8 @@ fn stale_idle_compaction_outcome_is_discarded_when_history_diverges() {
             }),
         },
         &mut app,
+        &mut active_turn,
+        &mut manual_active,
         &mut active,
         &mut host,
     );

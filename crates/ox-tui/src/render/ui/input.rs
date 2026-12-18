@@ -39,7 +39,8 @@ pub(super) fn count_prompted_visual_lines(
             } else {
                 prompt_pad.as_str()
             };
-            let prefixed = format!("{prefix}{line}");
+            let sanitized = crate::sanitize_body_line(line);
+            let prefixed = format!("{prefix}{sanitized}");
             wrap_raw_line_ranges(&prefixed, content_width).len()
         })
         .sum()
@@ -69,7 +70,10 @@ pub(super) fn build_prompted_input_lines(
             } else {
                 Span::raw(continuation_pad.to_owned())
             };
-            Line::from(vec![prefix, Span::styled(line.to_owned(), body_style)])
+            Line::from(vec![
+                prefix,
+                Span::styled(crate::sanitize_body_line(line).into_owned(), body_style),
+            ])
         })
         .collect()
 }
@@ -319,11 +323,16 @@ pub(super) fn compute_input_cursor(layout: &CursorLayout<'_>) -> (usize, usize) 
         } else {
             layout.continuation_pad
         };
-        let prefixed = format!("{line_prefix}{full_line}");
+        let sanitized = crate::sanitize_body_line(full_line);
+        let prefixed = format!("{line_prefix}{sanitized}");
         let ranges = wrap_raw_line_ranges(&prefixed, content_width);
         let line_byte_end = line_byte_start + full_line.len();
         if cursor <= line_byte_end {
-            let target = line_prefix.len() + (cursor - line_byte_start);
+            let raw_offset = full_line.floor_char_boundary(cursor - line_byte_start);
+            let sanitized_prefix_len = crate::sanitize_body_line(&full_line[..raw_offset])
+                .len()
+                .min(sanitized.len());
+            let target = prefixed.floor_char_boundary(line_prefix.len() + sanitized_prefix_len);
             if let Some((row_offset, &(start, _))) = ranges
                 .iter()
                 .enumerate()

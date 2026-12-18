@@ -109,6 +109,8 @@ pub enum AppStatus {
         /// One-based (`1..=max_attempts`).
         attempt: u32,
         max_attempts: u32,
+        /// `true` for standalone `/compact`, `false` for mid-turn auto-compaction.
+        manual: bool,
     },
 }
 
