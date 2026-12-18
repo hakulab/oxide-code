@@ -40,6 +40,26 @@ impl ProviderWire {
             Self::Anthropic => "anthropic",
         }
     }
+
+    /// Returns the fallback environment variable name checked when no static or command credential
+    /// is configured.
+    pub const fn fallback_env_var(self) -> &'static str {
+        match self {
+            Self::Google => "GEMINI_API_KEY",
+            Self::OpenAi => "OPENAI_API_KEY",
+            Self::Anthropic => "ANTHROPIC_API_KEY",
+        }
+    }
+
+    /// Returns lowercase HTTP header names that satisfy authentication when present in
+    /// `extra_headers` or `auth_command` JSON headers.
+    pub const fn auth_header_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Google => &["authorization", "x-goog-api-key"],
+            Self::OpenAi => &["authorization"],
+            Self::Anthropic => &["authorization", "x-api-key"],
+        }
+    }
 }
 
 /// Connection, authentication, and TLS settings for a single provider.

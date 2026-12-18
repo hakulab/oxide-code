@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 use clap::Args;
 use ox_core::client::validate_ca_cert_file;
 use ox_core::config::{
-    Config, ConfigError, LoadedConfig, PackageOrigin, VersionCompatibility,
+    Config, ConfigError, LoadedConfig, PackageOrigin, ProviderConfig, VersionCompatibility,
     default_bundled_package_dirs,
 };
 use ox_core::hooks::{HookConfig, validate_glob};
@@ -159,6 +159,7 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
         args.config.clone(),
         default_config_path.clone(),
         &bundled_packages,
+        |var| env::var(var).ok(),
     );
     checks.push(config_check);
 
@@ -289,24 +290,18 @@ fn check_config(
     config_path: Option<PathBuf>,
     default_config_path: Option<PathBuf>,
 ) -> (DiagnosticCheck, Option<LoadedConfig>) {
-    check_config_with_bundled(config_path, default_config_path, &[])
+    check_config_with_bundled(config_path, default_config_path, &[], |_| None)
 }
 
 fn check_config_with_bundled(
     config_path: Option<PathBuf>,
     default_config_path: Option<PathBuf>,
     bundled_packages: &[PathBuf],
+    env_lookup: impl Fn(&str) -> Option<String>,
 ) -> (DiagnosticCheck, Option<LoadedConfig>) {
+    let expected_default = default_config_path.clone();
     let Some(source) = resolve_config_source(config_path, default_config_path) else {
-        return (
-            DiagnosticCheck {
-                name: "config".to_owned(),
-                status: CheckStatus::Warn,
-                summary: "no configuration file found".to_owned(),
-                details: Vec::new(),
-            },
-            None,
-        );
+        return (missing_config_check(expected_default), None);
     };
 
     let is_dir_fallback = matches!(source, ConfigSource::Dir(_));
@@ -328,12 +323,13 @@ fn check_config_with_bundled(
     };
 
     if is_empty_dir_fallback(is_dir_fallback, &loaded) {
+        let expected_path = expected_default.unwrap_or_else(|| display_path.join("config.toml"));
         return (
             DiagnosticCheck {
                 name: "config".to_owned(),
                 status: CheckStatus::Warn,
                 summary: format!("no configuration file found in {}", display_path.display()),
-                details: Vec::new(),
+                details: vec![format!("expected path: {}", expected_path.display())],
             },
             None,
         );
@@ -363,22 +359,126 @@ fn check_config_with_bundled(
         );
     }
 
-    let summary = format!(
+    let warnings = collect_config_warnings(cfg, &env_lookup);
+    let base_summary = format!(
         "loaded {} source(s): {} provider(s), {} model(s), {} profile(s)",
         loaded.sources.len(),
         cfg.providers.len(),
         cfg.models.len(),
         cfg.profiles.len(),
     );
+    let (status, summary) = if warnings.is_empty() {
+        (CheckStatus::Pass, base_summary)
+    } else {
+        let warning_count = warnings.len();
+        details.extend(warnings);
+        (
+            CheckStatus::Warn,
+            format!("{base_summary} with {warning_count} warning(s)"),
+        )
+    };
     (
         DiagnosticCheck {
             name: "config".to_owned(),
-            status: CheckStatus::Pass,
+            status,
             summary,
             details,
         },
         Some(loaded),
     )
+}
+
+fn missing_config_check(expected_default: Option<PathBuf>) -> DiagnosticCheck {
+    let (summary, details) = match expected_default {
+        Some(path) => (
+            format!("no configuration file found at {}", path.display()),
+            Vec::new(),
+        ),
+        None => (
+            "no configuration file found".to_owned(),
+            vec![
+                "expected path: ~/.config/ox/config.toml (XDG_CONFIG_HOME / HOME unset)".to_owned(),
+            ],
+        ),
+    };
+    DiagnosticCheck {
+        name: "config".to_owned(),
+        status: CheckStatus::Warn,
+        summary,
+        details,
+    }
+}
+
+fn validate_config_references(cfg: &Config) -> Vec<String> {
+    let mut errors = Vec::new();
+    if let Some(default_model) = &cfg.default_model
+        && !cfg.models.contains_key(default_model)
+    {
+        errors.push(format!(
+            "default_model `{default_model}` is not defined in [models]"
+        ));
+    }
+    for (model_key, model_cfg) in &cfg.models {
+        if !cfg.providers.contains_key(&model_cfg.provider) {
+            errors.push(format!(
+                "model `{model_key}` references unknown provider `{}`",
+                model_cfg.provider
+            ));
+        }
+    }
+    errors
+}
+
+fn collect_config_warnings(
+    cfg: &Config,
+    env_lookup: &impl Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (provider_name, provider) in &cfg.providers {
+        if !provider_has_credential_source(provider, env_lookup) {
+            let env_var = provider.wire.fallback_env_var();
+            warnings.push(format!(
+                "provider `{provider_name}` has no credential source configured \
+                 (set `api_key`, `api_key_file`, `auth_command`, an auth header, \
+                 or `{env_var}`, or pass `--api-key`)"
+            ));
+        }
+    }
+    warnings
+}
+
+fn provider_has_credential_source(
+    provider: &ProviderConfig,
+    env_lookup: &impl Fn(&str) -> Option<String>,
+) -> bool {
+    if provider
+        .api_key
+        .as_deref()
+        .is_some_and(|key| !key.trim().is_empty())
+    {
+        return true;
+    }
+    if provider.api_key_file.is_some() {
+        return true;
+    }
+    if provider
+        .auth_command
+        .as_ref()
+        .is_some_and(|cmd| cmd.first().is_some_and(|prog| !prog.trim().is_empty()))
+    {
+        return true;
+    }
+    if provider.extra_headers.iter().any(|(name, value)| {
+        !value.trim().is_empty()
+            && provider
+                .wire
+                .auth_header_names()
+                .iter()
+                .any(|auth| name.eq_ignore_ascii_case(auth))
+    }) {
+        return true;
+    }
+    env_lookup(provider.wire.fallback_env_var()).is_some_and(|val| !val.trim().is_empty())
 }
 
 fn check_packages(
@@ -454,26 +554,6 @@ fn check_packages(
             details,
         }
     }
-}
-
-fn validate_config_references(cfg: &Config) -> Vec<String> {
-    let mut errors = Vec::new();
-    if let Some(default_model) = &cfg.default_model
-        && !cfg.models.contains_key(default_model)
-    {
-        errors.push(format!(
-            "default_model `{default_model}` is not defined in [models]"
-        ));
-    }
-    for (model_key, model_cfg) in &cfg.models {
-        if !cfg.providers.contains_key(&model_cfg.provider) {
-            errors.push(format!(
-                "model `{model_key}` references unknown provider `{}`",
-                model_cfg.provider
-            ));
-        }
-    }
-    errors
 }
 
 fn check_models_catalog(
@@ -911,10 +991,7 @@ fn default_stats_db_path() -> Option<PathBuf> {
     xdg::state_home().map(|dir| dir.join("ox").join("stats.db"))
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "unit-tested convenience wrapper")
-)]
+#[cfg(test)]
 fn storage_check_from_inspection(name: &str, inspection: &SqliteInspection) -> DiagnosticCheck {
     storage_check_from_inspection_with_wal_threshold(name, inspection, SQLITE_WAL_WARN_BYTES, None)
 }
@@ -1163,9 +1240,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        CheckStatus, DoctorArgs, check_config, check_hooks, check_models_catalog, check_packages,
-        check_prompts, collect_report, default_stats_db_path, redact_proxy_url,
-        resolve_stats_db_path, run_doctor, storage_check_from_inspection,
+        CheckStatus, DoctorArgs, check_config, check_config_with_bundled, check_hooks,
+        check_models_catalog, check_packages, check_prompts, check_tls_proxy, collect_report,
+        default_stats_db_path, redact_proxy_url, resolve_stats_db_path, run_doctor,
+        storage_check_from_inspection,
     };
     use crate::test_support::{DISABLE_OFFICIAL_PLUGINS_TOML, mock_plugin_script};
 
@@ -1549,7 +1627,7 @@ mod tests {
     }
 
     #[test]
-    fn check_config_classifies_valid_missing_unreadable_invalid_and_schema_errors() {
+    fn check_config_classifies_valid_unreadable_invalid_and_schema_errors() {
         let dir = TempDir::new().expect("tempdir");
 
         let valid_path = dir.path().join("valid.toml");
@@ -1560,6 +1638,7 @@ mod tests {
 
                 [providers.openai]
                 wire = "openai"
+                api_key = "test-key"
 
                 [models.fast]
                 provider = "openai"
@@ -1567,9 +1646,6 @@ mod tests {
             "#},
         )
         .expect("write valid config");
-
-        let empty_dir = dir.path().join("empty-config-dir");
-        std::fs::create_dir_all(&empty_dir).expect("create empty config dir");
 
         let invalid_toml_path = dir.path().join("invalid.toml");
         std::fs::write(&invalid_toml_path, "default_model = [unclosed")
@@ -1592,31 +1668,13 @@ mod tests {
             (
                 "valid",
                 Some(valid_path),
-                None,
                 CheckStatus::Pass,
                 "1 provider(s), 1 model(s)",
                 true,
             ),
             (
-                "missing config",
-                None,
-                None,
-                CheckStatus::Warn,
-                "no configuration file found",
-                false,
-            ),
-            (
-                "empty default dir",
-                None,
-                Some(empty_dir.join("config.toml")),
-                CheckStatus::Warn,
-                "no configuration file found in",
-                false,
-            ),
-            (
                 "unreadable explicit path",
                 Some(dir.path().join("does-not-exist.toml")),
-                None,
                 CheckStatus::Fail,
                 "failed to load config",
                 false,
@@ -1624,7 +1682,6 @@ mod tests {
             (
                 "invalid toml syntax",
                 Some(invalid_toml_path),
-                None,
                 CheckStatus::Fail,
                 "failed to load config",
                 false,
@@ -1632,17 +1689,14 @@ mod tests {
             (
                 "schema reference errors",
                 Some(bad_refs_path),
-                None,
                 CheckStatus::Fail,
                 "invalid model / provider references",
                 true,
             ),
         ];
 
-        for (label, explicit, default_path, expected_status, expected_summary, expect_loaded) in
-            cases
-        {
-            let (check, loaded) = check_config(explicit, default_path);
+        for (label, explicit, expected_status, expected_summary, expect_loaded) in cases {
+            let (check, loaded) = check_config(explicit, None);
             assert_eq!(check.status, expected_status, "case `{label}` status");
             assert!(
                 check.summary.contains(expected_summary),
@@ -1651,6 +1705,152 @@ mod tests {
             );
             assert_eq!(loaded.is_some(), expect_loaded, "case `{label}` loaded");
         }
+    }
+
+    #[test]
+    fn check_config_reports_expected_path_when_missing() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let (unresolved_check, unresolved_loaded) = check_config(None, None);
+        assert_eq!(unresolved_check.status, CheckStatus::Warn);
+        assert_eq!(unresolved_check.summary, "no configuration file found");
+        assert!(
+            unresolved_check
+                .details
+                .iter()
+                .any(|line| line.contains("expected path: ~/.config/ox/config.toml"))
+        );
+        assert!(unresolved_loaded.is_none());
+
+        let missing_default_path = dir.path().join("missing-dir").join("config.toml");
+        let (missing_check, missing_loaded) =
+            check_config(None, Some(missing_default_path.clone()));
+        assert_eq!(missing_check.status, CheckStatus::Warn);
+        assert_eq!(
+            missing_check.summary,
+            format!(
+                "no configuration file found at {}",
+                missing_default_path.display()
+            )
+        );
+        assert!(missing_loaded.is_none());
+
+        let empty_dir = dir.path().join("empty-config-dir");
+        std::fs::create_dir_all(&empty_dir).expect("create empty config dir");
+        let expected_empty_config = empty_dir.join("config.toml");
+        let (empty_check, empty_loaded) = check_config(None, Some(expected_empty_config.clone()));
+        assert_eq!(empty_check.status, CheckStatus::Warn);
+        assert_eq!(
+            empty_check.summary,
+            format!("no configuration file found in {}", empty_dir.display())
+        );
+        assert_eq!(
+            empty_check.details,
+            vec![format!(
+                "expected path: {}",
+                expected_empty_config.display()
+            )]
+        );
+        assert!(empty_loaded.is_none());
+    }
+
+    #[test]
+    fn check_config_warns_on_missing_provider_credentials_outside_tls_proxy() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let missing_credentials_path = dir.path().join("missing-credentials.toml");
+        std::fs::write(
+            &missing_credentials_path,
+            formatdoc! {r#"
+                default_model = "fast"
+
+                [providers.openai]
+                wire = "openai"
+                api_key = "   "
+
+                [providers.custom]
+                wire = "google"
+                extra_headers = {{ X-Custom = "value" }}
+
+                [models.fast]
+                provider = "openai"
+                model = "{TEST_MODEL}"
+            "#},
+        )
+        .expect("write missing credentials config");
+
+        let (warn_check, loaded) = check_config(Some(missing_credentials_path.clone()), None);
+        assert_eq!(warn_check.status, CheckStatus::Warn);
+        assert!(warn_check.summary.contains("2 warning(s)"));
+        assert!(warn_check.details.iter().any(|line| {
+            line.contains("provider `openai` has no credential source configured")
+                && line.contains("OPENAI_API_KEY")
+        }));
+        assert!(warn_check.details.iter().any(|line| {
+            line.contains("provider `custom` has no credential source configured")
+                && line.contains("GEMINI_API_KEY")
+        }));
+
+        let tls_check = check_tls_proxy(loaded.as_ref());
+        assert_eq!(tls_check.status, CheckStatus::Pass);
+
+        let (env_pass_check, _) =
+            check_config_with_bundled(Some(missing_credentials_path.clone()), None, &[], |var| {
+                match var {
+                    "OPENAI_API_KEY" | "GEMINI_API_KEY" => Some("env-token".to_owned()),
+                    _ => None,
+                }
+            });
+        assert_eq!(env_pass_check.status, CheckStatus::Pass);
+
+        let (blank_env_check, _) =
+            check_config_with_bundled(Some(missing_credentials_path), None, &[], |var| match var {
+                "OPENAI_API_KEY" => Some("   ".to_owned()),
+                "GEMINI_API_KEY" => Some("env-token".to_owned()),
+                _ => None,
+            });
+        assert_eq!(blank_env_check.status, CheckStatus::Warn);
+        assert!(blank_env_check.summary.contains("1 warning(s)"));
+
+        let key_file = dir.path().join("api.key");
+        std::fs::write(&key_file, "secret\n").expect("write key file");
+        let key_file_display = key_file.display();
+
+        let all_credentials_path = dir.path().join("all-credentials.toml");
+        std::fs::write(
+            &all_credentials_path,
+            formatdoc! {r#"
+                default_model = "fast"
+
+                [providers.openai_header]
+                wire = "openai"
+                extra_headers = {{ Authorization = "Bearer token" }}
+
+                [providers.anthropic_header]
+                wire = "anthropic"
+                extra_headers = {{ x-api-key = "key" }}
+
+                [providers.google_header]
+                wire = "google"
+                extra_headers = {{ x-goog-api-key = "key" }}
+
+                [providers.file_based]
+                wire = "openai"
+                api_key_file = "{key_file_display}"
+
+                [providers.cmd_based]
+                wire = "anthropic"
+                auth_command = ["echo", "token"]
+
+                [models.fast]
+                provider = "openai_header"
+                model = "{TEST_MODEL}"
+            "#},
+        )
+        .expect("write all credentials config");
+
+        let (pass_check, _) = check_config(Some(all_credentials_path), None);
+        assert_eq!(pass_check.status, CheckStatus::Pass);
     }
 
     #[test]

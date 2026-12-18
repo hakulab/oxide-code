@@ -200,11 +200,10 @@ Each table under `[providers.<name>]` defines connection, authentication, and TL
 
 Provider credentials are resolved in the following order, trimming surrounding whitespace:
 
-1. `api_key`
+1. `api_key` (or `--api-key` from the CLI when no non-empty `api_key`, `api_key_file`, or `auth_command` is set in config)
 2. `api_key_file`
 3. `auth_command`
-
-If none of these fields are set in the provider entry, `--api-key` from the CLI is used when supplied.
+4. Wire fallback environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`)
 
 #### `auth_command` JSON Payload, Caching, and Refresh
 
