@@ -7,7 +7,7 @@ sidebar:
 
 The core plugin wire protocol stays UI-agnostic, while the interactive TUI and other UI hosts support ANSI-rendered statuslines, ANSI-rendered fullscreen command views, and semantic `display` blocks on `tool/call` responses. See [Plugin Protocol] for the core stdio NDJSON-RPC 2.0 transport and [Plugin Methods] for capability method schemas.
 
-## Shared `RenderContext`
+## Shared Render Context
 
 Interactive hosts pass a `render` object inside `params.context` on [`command/invoke`][command-invoke] (omitted by headless hosts) so plugins can lay out ANSI output for the active viewport, glyph preset, and theme without coupling to a UI toolkit.
 
@@ -164,7 +164,7 @@ Before caching a `view` payload, the TUI strips embedded `\r` and `\n` character
 | Total size    | `524288` | Maximum cumulative UTF-8 bytes (`512 KiB`) across all lines in a view           |
 | Label length  | `120`    | Maximum Unicode scalar values for titles, subtitles, footers, tabs, and filters |
 
-## `ToolDisplay` Semantic Presentation Blocks
+## Semantic Tool Display Blocks
 
 A plugin's [`tool/call`][tool-call] response may include an optional `display` object carrying structured presentation metadata for UI hosts without altering the model-facing `content` string:
 

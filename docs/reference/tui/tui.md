@@ -36,7 +36,7 @@ density = "compact"
 | `ascii`   | Pure 7-bit ASCII prompt and glyphs for legacy or minimal terminals | [`ascii.toml`][preset-ascii]     |
 | `nerd`    | Nerd Font glyph set for patched terminal fonts                     | [`nerd.toml`][preset-nerd]       |
 
-Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[layout]`, `[input]`, `[chrome]`, `[glyphs]`, `[hints]`, and `[tasks]` directly. They also support an optional top-level `inherits` field accepting a built-in preset name or a relative / absolute path to another preset file with cycle detection.
+Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[layout]`, `[input]`, `[chrome]`, `[glyphs]`, `[hints]`, `[tasks]`, and `[recap]` directly. They also support an optional top-level `inherits` field accepting a built-in preset name or a relative / absolute path to another preset file with cycle detection.
 
 ## Configuration Schema
 
@@ -191,11 +191,11 @@ idle_secs = 900
 profile = "fast"
 ```
 
-| Field       | Type      | Default | Description                                                                                                                                                             |
-| ----------- | --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `idle_secs` | `integer` | None    | Idle duration in seconds before lazy on-return recap triggers on `FocusGained`, first keystroke, or `/resume` of an old session (`0` disables, alias `recap_idle_secs`) |
-| `model`     | `string`  | None    | Optional model key or wire model ID override for recap generation                                                                                                       |
-| `profile`   | `string`  | None    | Optional agent profile override for recap generation                                                                                                                    |
+| Field       | Type      | Default | Description                                                                                                                                                                        |
+| ----------- | --------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `idle_secs` | `integer` | None    | Idle duration in seconds before lazy on-return recap triggers on regaining terminal focus, first keystroke, or `/resume` of an old session (`0` disables, alias `recap_idle_secs`) |
+| `model`     | `string`  | None    | Optional model key or wire model ID override for recap generation                                                                                                                  |
+| `profile`   | `string`  | None    | Optional agent profile override for recap generation                                                                                                                               |
 
 ## Mouse Interaction
 

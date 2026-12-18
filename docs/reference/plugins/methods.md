@@ -453,6 +453,6 @@ Response:
 [Hooks]: ../extensions/hooks.md#stdin-payload
 [Plugin Callbacks]: callbacks.md
 [Plugin Protocol]: protocol.md
-[plugin-ui-render-context]: ui.md#shared-rendercontext
-[plugin-ui-tooldisplay]: ui.md#tooldisplay-semantic-presentation-blocks
+[plugin-ui-render-context]: ui.md#shared-render-context
+[plugin-ui-tooldisplay]: ui.md#semantic-tool-display-blocks
 [plugin-ui-views]: ui.md#fullscreen-plugin-view-shell
