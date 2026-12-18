@@ -119,8 +119,6 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
         updated_lf.replace_range(span.start..span.end, &span.new_text);
     }
 
-    let display = build_diff_display(&args.path, Some(&lf_body), &updated_lf);
-
     let mut updated = if eol == "\r\n" {
         updated_lf.replace('\n', "\r\n")
     } else {
@@ -129,6 +127,8 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     if has_bom {
         updated.insert(0, '\u{FEFF}');
     }
+
+    let display = build_diff_display(&args.path, Some(&raw_content), &updated);
 
     let write_path = tokio::fs::canonicalize(&resolved).await?;
     commit_tracked_write(ctx, &resolved, write_path, updated).await?;
@@ -222,7 +222,7 @@ mod tests {
             .await
             .expect("read");
 
-        execute(
+        let output = execute(
             &ctx,
             json!({
                 "path": "win.txt",
@@ -239,6 +239,15 @@ mod tests {
             fs::read_to_string(&file).expect("read"),
             "\u{FEFF}first\r\nsecond\r\nthird\r\n"
         );
+        assert!(matches!(
+            output.display.as_ref().and_then(|d| d.blocks.first()),
+            Some(crate::DisplayBlock::Diff {
+                old_text: Some(old),
+                new_text: Some(new),
+                ..
+            }) if old == "\u{FEFF}alpha \"one\"\r\nbeta\r\ngamma\r\n"
+                && new == "\u{FEFF}first\r\nsecond\r\nthird\r\n"
+        ));
     }
 
     #[tokio::test]

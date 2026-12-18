@@ -11,6 +11,13 @@ pub const MAX_DISPLAY_LINES: usize = 200;
 /// Maximum UTF-8 byte length retained in a single [`DisplayBlock`] after clamping.
 pub const MAX_DISPLAY_BYTES: usize = 16 * 1024;
 
+/// Maximum combined UTF-8 byte length of `old_text` and `new_text` retained on a
+/// [`DisplayBlock::Diff`].
+///
+/// When the combined payload exceeds this cap, both `old_text` and `new_text` are omitted rather
+/// than truncated so consumers never receive partial file snapshots.
+pub const MAX_DIFF_TEXT_BYTES: usize = 1024 * 1024;
+
 /// Maximum Unicode scalar values retained in single-line display summaries and previews.
 pub const MAX_SUMMARY_CHARS: usize = 120;
 
@@ -356,6 +363,21 @@ fn clamp_content(
     (content, truncated, omitted_lines)
 }
 
+fn bound_diff_texts(
+    old_text: Option<String>,
+    new_text: Option<String>,
+) -> (Option<String>, Option<String>) {
+    let total = old_text
+        .as_deref()
+        .map_or(0, str::len)
+        .saturating_add(new_text.as_deref().map_or(0, str::len));
+    if total > MAX_DIFF_TEXT_BYTES {
+        (None, None)
+    } else {
+        (old_text, new_text)
+    }
+}
+
 fn clamp_block(block: DisplayBlock) -> DisplayBlock {
     match block {
         DisplayBlock::Code {
@@ -392,6 +414,7 @@ fn clamp_block(block: DisplayBlock) -> DisplayBlock {
         } => {
             let (content, truncated, omitted_lines) =
                 clamp_content(&content, truncated, omitted_lines);
+            let (old_text, new_text) = bound_diff_texts(old_text, new_text);
             DisplayBlock::Diff {
                 path: path.as_deref().and_then(sanitize_single_line),
                 lang: lang.as_deref().and_then(sanitize_single_line),
@@ -463,9 +486,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_SUMMARY_CHARS,
-        ToolDisplay, extract_display_summary, lang_from_path, sanitize_single_line,
-        sanitize_single_line_checked, truncate_display_text,
+        DisplayBlock, DisplayField, MAX_DIFF_TEXT_BYTES, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES,
+        MAX_SUMMARY_CHARS, ToolDisplay, extract_display_summary, lang_from_path,
+        sanitize_single_line, sanitize_single_line_checked, truncate_display_text,
     };
 
     #[test]
@@ -941,6 +964,59 @@ mod tests {
                 omitted_lines: None,
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn tool_display_clamp_drops_both_diff_texts_when_combined_size_exceeds_cap() {
+        let half = MAX_DIFF_TEXT_BYTES / 2;
+        let at_limit = ToolDisplay::default()
+            .with_block(DisplayBlock::Diff {
+                path: Some("ok.rs".into()),
+                lang: Some("rs".into()),
+                start_line: Some(4),
+                additions: Some(1),
+                deletions: Some(1),
+                old_text: Some("a".repeat(half)),
+                new_text: Some("b".repeat(MAX_DIFF_TEXT_BYTES - half)),
+                content: "@@ -1,1 +1,1 @@\n-a\n+b".into(),
+                truncated: false,
+                omitted_lines: None,
+            })
+            .clamp();
+        assert!(matches!(
+            &at_limit.blocks[0],
+            DisplayBlock::Diff {
+                start_line: Some(4),
+                old_text: Some(old),
+                new_text: Some(new),
+                ..
+            } if old.len() == half && new.len() == MAX_DIFF_TEXT_BYTES - half
+        ));
+
+        let over_limit = ToolDisplay::default()
+            .with_block(DisplayBlock::Diff {
+                path: Some("big.rs".into()),
+                lang: Some("rs".into()),
+                start_line: Some(7),
+                additions: Some(1),
+                deletions: Some(1),
+                old_text: Some("a".repeat(half)),
+                new_text: Some("b".repeat(MAX_DIFF_TEXT_BYTES - half + 1)),
+                content: "@@ -1,1 +1,1 @@\n-a\n+b".into(),
+                truncated: false,
+                omitted_lines: None,
+            })
+            .clamp();
+        assert!(matches!(
+            &over_limit.blocks[0],
+            DisplayBlock::Diff {
+                start_line: Some(7),
+                old_text: None,
+                new_text: None,
+                content,
+                ..
+            } if content == "@@ -1,1 +1,1 @@\n-a\n+b"
         ));
     }
 }

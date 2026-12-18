@@ -351,11 +351,44 @@ mod tests {
         );
         assert_eq!(fallback.locations, Vec::<serde_json::Value>::new());
 
+        let diff_without_new_text = json!({
+            "blocks": [{
+                "type": "diff",
+                "path": "huge.rs",
+                "start_line": 4,
+                "content": "@@ -4,1 +4,1 @@\n-old\n+new"
+            }]
+        });
+        let omitted_text = build_tool_result_updates(
+            Some(&json!({ "path": "huge.rs" })),
+            "edited huge.rs",
+            false,
+            Some(diff_without_new_text),
+            workdir,
+        );
+        assert_eq!(
+            omitted_text.content,
+            vec![json!({
+                "type": "content",
+                "content": { "type": "text", "text": "edited huge.rs" },
+            })]
+        );
+
+        let errored_diff = json!({
+            "blocks": [{
+                "type": "diff",
+                "path": "fail.txt",
+                "start_line": 1,
+                "old_text": "before",
+                "new_text": "after",
+                "content": "@@ -1,1 +1,1 @@\n-before\n+after"
+            }]
+        });
         let errored = build_tool_result_updates(
             Some(&json!({ "path": "fail.txt", "content": "ignored" })),
             "permission denied",
             true,
-            None,
+            Some(errored_diff),
             workdir,
         );
         assert_eq!(

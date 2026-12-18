@@ -43,6 +43,12 @@ pub(crate) fn spec() -> ToolDefinition {
     }
 }
 
+enum PriorFile {
+    New,
+    Utf8(String),
+    NonUtf8,
+}
+
 /// Atomically writes a file after verifying that any existing target is tracked and unchanged,
 /// then records the new metadata stamp in `ctx.file_tracker`.
 pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
@@ -50,24 +56,37 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
 
     let resolved = resolve_non_empty_path(ctx, &args.path)?;
     let existed = tokio::fs::try_exists(&resolved).await?;
-    let (write_path, prior_content) = if existed {
+    let (write_path, prior_file) = if existed {
         ctx.file_tracker.check_unchanged(&resolved)?;
-        let prior = tokio::fs::read_to_string(&resolved).await?;
+        let prior = match tokio::fs::read_to_string(&resolved).await {
+            Ok(text) => PriorFile::Utf8(text),
+            Err(err) if err.kind() == std::io::ErrorKind::InvalidData => PriorFile::NonUtf8,
+            Err(err) => return Err(err.into()),
+        };
         let canonical = tokio::fs::canonicalize(&resolved).await?;
-        (canonical, Some(prior))
+        (canonical, prior)
     } else {
-        (resolved.clone(), None)
+        (resolved.clone(), PriorFile::New)
     };
 
     let content_len = args.content.len();
     let line_count = args.content.lines().count();
     let verb = if existed { "updated" } else { "created" };
     let line_word = if line_count == 1 { "line" } else { "lines" };
-    let (diff_block, _, _) = build_diff_block(&args.path, prior_content.as_deref(), &args.content);
-    let display = ToolDisplay::default()
+    let mut display = ToolDisplay::default()
         .with_summary(args.path.clone())
-        .with_preview(format!("{verb} {line_count} {line_word} ({content_len} B)"))
-        .with_block(diff_block);
+        .with_preview(format!("{verb} {line_count} {line_word} ({content_len} B)"));
+    match prior_file {
+        PriorFile::New => {
+            let (diff_block, _, _) = build_diff_block(&args.path, None, &args.content);
+            display = display.with_block(diff_block);
+        }
+        PriorFile::Utf8(prior) => {
+            let (diff_block, _, _) = build_diff_block(&args.path, Some(&prior), &args.content);
+            display = display.with_block(diff_block);
+        }
+        PriorFile::NonUtf8 => {}
+    }
 
     commit_tracked_write(ctx, &resolved, write_path, args.content).await?;
 
@@ -129,6 +148,31 @@ mod tests {
             }) if old == "hello" && new == "updated"
         ));
         assert_eq!(fs::read_to_string(&full_path).expect("read"), "updated");
+    }
+
+    #[tokio::test]
+    async fn write_overwrites_tracked_non_utf8_file_without_diff_block() {
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join("binary.dat");
+        fs::write(&file, [0xff, 0xfe, 0x00, 0x80]).expect("write invalid utf-8");
+
+        let ctx = ToolContext::new(dir.path());
+        ctx.file_tracker.record_read(&file).expect("record stamp");
+
+        let output = execute(
+            &ctx,
+            json!({ "path": "binary.dat", "content": "plain text" }),
+        )
+        .await
+        .expect("overwrite non-utf8 file");
+        assert_eq!(fs::read_to_string(&file).expect("read"), "plain text");
+        assert!(
+            output
+                .display
+                .as_ref()
+                .is_some_and(|display| display.blocks.is_empty()),
+            "non-UTF-8 overwrite must omit diff block instead of treating file as newly created"
+        );
     }
 
     #[tokio::test]
