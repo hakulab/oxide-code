@@ -1,0 +1,13 @@
+# Built-in default guard configuration for ox-plugin-guard (Layer 0).
+#
+# Uses the exact same schema as user `guard.toml`. Global configuration
+# (`$XDG_CONFIG_HOME/ox/guard.toml` or `[guard]` in `config.toml`) can replace
+# or extend these defaults, while trusted project (`<workdir>/.ox/guard.toml`)
+# config layers on top without weakening `ask_paths` or `deny_paths`.
+
+[file_edits]
+enabled = false
+session_modes = ["manual", "auto"]
+allow_paths = ["$WORKSPACE"]
+ask_paths = ["**/.git/hooks/**", "**/.ox/**", "~/.ssh/**"]
+deny_paths = []

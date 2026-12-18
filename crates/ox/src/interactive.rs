@@ -477,18 +477,15 @@ fn collect_guard_rule_summaries_from_plugins(
         let mut file_edits_enabled: Option<bool> = None;
         let mut auto_classifier_enabled: Option<bool> = None;
 
-        for path in extract_guard_config_paths(&plugin.command, workdir) {
-            if let Ok(raw) = std::fs::read_to_string(&path)
-                && let Ok(table) = raw.parse::<toml::Table>()
-                && let Ok(value) = serde_json::to_value(&table)
-            {
-                extract_guard_rules_from_json(
-                    &value,
-                    &mut explicit_rules,
-                    &mut file_edits_enabled,
-                    &mut auto_classifier_enabled,
-                );
-            }
+        let GuardConfigPaths { configs, overlays } =
+            extract_guard_config_paths(&plugin.command, workdir);
+        for path in configs {
+            extract_guard_rules_from_file(
+                &path,
+                &mut explicit_rules,
+                &mut file_edits_enabled,
+                &mut auto_classifier_enabled,
+            );
         }
         extract_guard_rules_from_json(
             &plugin.config,
@@ -496,6 +493,14 @@ fn collect_guard_rule_summaries_from_plugins(
             &mut file_edits_enabled,
             &mut auto_classifier_enabled,
         );
+        for path in overlays {
+            extract_guard_rules_from_file(
+                &path,
+                &mut explicit_rules,
+                &mut file_edits_enabled,
+                &mut auto_classifier_enabled,
+            );
+        }
 
         if file_edits_enabled == Some(true) {
             summaries.push("file-edits (PermissionRequest)".to_owned());
@@ -520,29 +525,65 @@ fn is_guard_plugin(plugin: &PluginConfig) -> bool {
         .is_some_and(|name| name == "ox-plugin-guard")
 }
 
-fn extract_guard_config_paths(command: &[String], workdir: &Path) -> Vec<PathBuf> {
+#[derive(Default)]
+struct GuardConfigPaths {
+    configs: Vec<PathBuf>,
+    overlays: Vec<PathBuf>,
+}
+
+fn extract_guard_config_paths(command: &[String], workdir: &Path) -> GuardConfigPaths {
     let Some(args) = command.get(1..) else {
-        return Vec::new();
+        return GuardConfigPaths::default();
     };
-    let mut paths = Vec::new();
+    let mut result = GuardConfigPaths::default();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        let raw = if arg == "--config" || arg == "-c" {
-            iter.next().map(String::as_str)
+        let (is_overlay, raw) = if arg == "--config" || arg == "-c" {
+            (false, iter.next().map(String::as_str))
+        } else if let Some(val) = arg
+            .strip_prefix("--config=")
+            .or_else(|| arg.strip_prefix("-c="))
+        {
+            (false, Some(val))
+        } else if arg == "--overlay" || arg == "-o" {
+            (true, iter.next().map(String::as_str))
+        } else if let Some(val) = arg
+            .strip_prefix("--overlay=")
+            .or_else(|| arg.strip_prefix("-o="))
+        {
+            (true, Some(val))
         } else {
-            arg.strip_prefix("--config=")
-                .or_else(|| arg.strip_prefix("-c="))
+            (false, None)
         };
         if let Some(raw_path) = raw {
             let path = PathBuf::from(raw_path);
-            if path.is_relative() {
-                paths.push(workdir.join(path));
+            let resolved = if path.is_relative() {
+                workdir.join(path)
             } else {
-                paths.push(path);
+                path
+            };
+            if is_overlay {
+                result.overlays.push(resolved);
+            } else {
+                result.configs.push(resolved);
             }
         }
     }
-    paths
+    result
+}
+
+fn extract_guard_rules_from_file(
+    path: &Path,
+    out: &mut Vec<String>,
+    file_edits_enabled: &mut Option<bool>,
+    auto_classifier_enabled: &mut Option<bool>,
+) {
+    if let Ok(raw) = std::fs::read_to_string(path)
+        && let Ok(table) = raw.parse::<toml::Table>()
+        && let Ok(value) = serde_json::to_value(&table)
+    {
+        extract_guard_rules_from_json(&value, out, file_edits_enabled, auto_classifier_enabled);
+    }
 }
 
 fn extract_guard_rules_from_json(
@@ -2908,19 +2949,38 @@ mod tests {
         )
         .expect("write project.toml");
 
+        let extra_overlay_cfg = dir.path().join("extra-overlay.toml");
+        std::fs::write(
+            &extra_overlay_cfg,
+            indoc! {r#"
+                [[rules]]
+                name = "overlay-stop"
+                event = "Stop"
+                prompt = "Check."
+            "#},
+        )
+        .expect("write extra-overlay.toml");
+
         let plugin = ox_core::plugin::PluginConfig {
             name: "guard".to_owned(),
             command: vec![
                 "ox-plugin-guard".to_owned(),
                 "--config".to_owned(),
                 global_cfg.to_string_lossy().into_owned(),
-                "-c".to_owned(),
+                "--overlay".to_owned(),
                 "project.toml".to_owned(),
+                "-o=extra-overlay.toml".to_owned(),
             ],
             enabled: Some(true),
             timeout_ms: Some(0),
             env: std::collections::BTreeMap::new(),
-            config: serde_json::json!({}),
+            config: serde_json::json!({
+                "rules": [{
+                    "name": "inline-check",
+                    "event": "PostToolUse",
+                    "prompt": "Check."
+                }]
+            }),
         };
 
         let summaries = super::collect_guard_rule_summaries_from_plugins(&[plugin], dir.path());
@@ -2929,7 +2989,9 @@ mod tests {
             vec![
                 "file-edits (PermissionRequest)",
                 "global-stop (Stop)",
+                "inline-check (PostToolUse)",
                 "project-bash (PreToolUse)",
+                "overlay-stop (Stop)",
                 "auto-classifier (PermissionRequest)",
             ]
         );

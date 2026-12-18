@@ -17,14 +17,19 @@ const MAX_SYMLINK_DEPTH: usize = 40;
 /// Deterministic decision returned by [`CompiledFileEdits::evaluate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileEditsDecision {
-    /// Target path matched an `allow_paths` entry and no `deny_paths` entry.
-    Allow {
-        /// Human-readable reason naming the matched rule.
+    /// Target path matched a `deny_paths` entry and is hard-denied.
+    Deny {
+        /// Human-readable reason naming the matched deny pattern.
         reason: String,
     },
-    /// Target path matched a `deny_paths` entry and requires explicit confirmation.
+    /// Target path matched an `ask_paths` entry and requires explicit confirmation.
     Ask {
-        /// Human-readable reason naming the matched deny pattern.
+        /// Human-readable reason naming the matched ask pattern.
+        reason: String,
+    },
+    /// Target path matched an `allow_paths` entry and no `deny_paths` or `ask_paths` entry.
+    Allow {
+        /// Human-readable reason naming the matched allow pattern.
         reason: String,
     },
 }
@@ -34,8 +39,9 @@ impl FileEditsDecision {
     #[must_use]
     pub fn into_hook_result(self) -> PluginHookResult {
         let (decision, reason) = match self {
-            Self::Allow { reason } => (PermissionDecision::Allow, reason),
+            Self::Deny { reason } => (PermissionDecision::Deny, reason),
             Self::Ask { reason } => (PermissionDecision::Ask, reason),
+            Self::Allow { reason } => (PermissionDecision::Allow, reason),
         };
         PluginHookResult {
             block: false,
@@ -55,6 +61,7 @@ impl FileEditsDecision {
 pub struct CompiledFileEdits {
     session_modes: Vec<SessionMode>,
     allow_paths: Vec<String>,
+    ask_paths: Vec<String>,
     deny_paths: Vec<String>,
 }
 
@@ -69,6 +76,11 @@ impl CompiledFileEdits {
             session_modes: config.effective_session_modes(),
             allow_paths: config
                 .effective_allow_paths()
+                .into_iter()
+                .map(|pattern| pattern.trim().to_owned())
+                .collect(),
+            ask_paths: config
+                .effective_ask_paths()
                 .into_iter()
                 .map(|pattern| pattern.trim().to_owned())
                 .collect(),
@@ -126,7 +138,7 @@ impl CompiledFileEdits {
         cwd: Option<&str>,
         tool_input: Option<&Value>,
         home: Option<&Path>,
-        deny_case_insensitive: bool,
+        protected_case_insensitive: bool,
     ) -> Option<FileEditsDecision> {
         let tool = tool_name?;
         if !FILE_EDIT_TOOLS.contains(&tool) {
@@ -152,10 +164,24 @@ impl CompiledFileEdits {
                 &target,
                 &canonical_cwd,
                 canonical_home.as_deref(),
-                deny_case_insensitive,
+                protected_case_insensitive,
+            ) {
+                return Some(FileEditsDecision::Deny {
+                    reason: format!("path matches [file_edits] deny_paths pattern `{pattern}`"),
+                });
+            }
+        }
+
+        for pattern in &self.ask_paths {
+            if pattern_matches(
+                pattern,
+                &target,
+                &canonical_cwd,
+                canonical_home.as_deref(),
+                protected_case_insensitive,
             ) {
                 return Some(FileEditsDecision::Ask {
-                    reason: format!("path matches [file_edits] deny_paths pattern `{pattern}`"),
+                    reason: format!("path matches [file_edits] ask_paths pattern `{pattern}`"),
                 });
             }
         }
@@ -544,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn deny_paths_take_precedence_over_workspace_and_wildcard_allow() {
+    fn precedence_is_deny_over_ask_over_allow() {
         let root = TempDir::new().expect("temp root");
         let workspace = root.path().join("workspace");
         let home = root.path().join("home");
@@ -555,17 +581,46 @@ mod tests {
         let policy = CompiledFileEdits::from_config(&FileEditsConfig {
             enabled: Some(true),
             allow_paths: Some(vec!["*".to_owned()]),
-            deny_paths_append: vec!["**/secrets/**".to_owned()],
+            ask_paths_append: vec!["$WORKSPACE/config/**".to_owned()],
+            deny_paths: Some(vec![
+                "**/secrets/**".to_owned(),
+                "$WORKSPACE/config/secrets/**".to_owned(),
+            ]),
             ..FileEditsConfig::default()
         })
         .expect("enabled policy");
         let cwd = workspace.to_string_lossy();
 
         for (label, path) in [
-            ("git hooks", ".git/hooks/pre-commit"),
-            ("project .ox", ".ox/guard.toml"),
-            ("ssh key via tilde", "~/.ssh/id_ed25519"),
-            ("appended deny pattern", "config/secrets/prod.env"),
+            ("deny overrides ask and allow", "config/secrets/prod.env"),
+            ("deny overrides wildcard allow", "deploy/secrets/key.pem"),
+        ] {
+            let decision = policy.evaluate_with_home(
+                Some("edit"),
+                Some(SessionMode::Auto),
+                Some(&cwd),
+                Some(&json!({ "path": path })),
+                Some(&home),
+            );
+            assert!(
+                matches!(decision, Some(FileEditsDecision::Deny { .. })),
+                "case `{label}` expected Deny, got {decision:?}"
+            );
+            let hook_result = decision.expect("decision").into_hook_result();
+            assert_eq!(
+                hook_result
+                    .hook_specific_output
+                    .and_then(|out| out.permission_decision),
+                Some(ox_protocol::plugin::PermissionDecision::Deny),
+                "case `{label}` expected PermissionDecision::Deny"
+            );
+        }
+
+        for (label, path) in [
+            ("default ask git hooks", ".git/hooks/pre-commit"),
+            ("default ask project .ox", ".ox/guard.toml"),
+            ("default ask ssh key via tilde", "~/.ssh/id_ed25519"),
+            ("appended ask pattern", "config/app.toml"),
         ] {
             let decision = policy.evaluate_with_home(
                 Some("edit"),
@@ -594,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn case_insensitive_deny_paths_blocks_mixed_case_protected_paths() {
+    fn case_insensitive_protected_paths_block_mixed_case_ask_and_deny() {
         let root = TempDir::new().expect("temp root");
         let workspace = root.path().join("workspace");
         let home = root.path().join("home");
@@ -614,7 +669,6 @@ mod tests {
             ("uppercase .OX", ".OX/guard.toml"),
             ("mixed-case .Git/Hooks", ".Git/Hooks/pre-commit"),
             ("uppercase ~/.SSH", "~/.SSH/authorized_keys"),
-            ("lowercase literal deny dir", "secrets/token.txt"),
         ] {
             let decision = policy.evaluate_inner(
                 Some("edit"),
@@ -629,6 +683,19 @@ mod tests {
                 "case `{label}` expected Ask, got {decision:?}"
             );
         }
+
+        let denied = policy.evaluate_inner(
+            Some("edit"),
+            Some(SessionMode::Auto),
+            Some(&cwd),
+            Some(&json!({ "path": "secrets/token.txt" })),
+            Some(&home),
+            true,
+        );
+        assert!(
+            matches!(denied, Some(FileEditsDecision::Deny { .. })),
+            "lowercase literal deny dir expected Deny, got {denied:?}"
+        );
     }
 
     #[test]
@@ -656,14 +723,14 @@ mod tests {
         );
         assert!(matches!(in_ws, Some(FileEditsDecision::Allow { .. })));
 
-        let ssh_denied = policy.evaluate_with_home(
+        let ssh_ask = policy.evaluate_with_home(
             Some("write"),
             Some(SessionMode::Auto),
             Some(&cwd),
             Some(&json!({ "path": "~/.ssh/id_ed25519" })),
             Some(&home),
         );
-        assert!(matches!(ssh_denied, Some(FileEditsDecision::Ask { .. })));
+        assert!(matches!(ssh_ask, Some(FileEditsDecision::Ask { .. })));
     }
 
     #[test]

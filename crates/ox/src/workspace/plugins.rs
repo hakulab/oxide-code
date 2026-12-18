@@ -199,7 +199,10 @@ fn resolve_effective_plugins_with_ctx(
                 if !active {
                     continue;
                 }
-                discovered.into_iter().collect()
+                discovered
+                    .into_iter()
+                    .map(|path| ("--config", path))
+                    .collect()
             }
 
             AutoEnablePolicy::WhenConfiguredLayered(filenames) => {
@@ -234,8 +237,8 @@ fn resolve_effective_plugins_with_ctx(
         };
 
         let mut command = vec![binary_path.to_string_lossy().into_owned()];
-        for config_path in discovered_configs {
-            command.push("--config".to_owned());
+        for (flag, config_path) in discovered_configs {
+            command.push(flag.to_owned());
             command.push(config_path.to_string_lossy().into_owned());
         }
 
@@ -320,19 +323,20 @@ fn discover_plugin_config(ctx: &PluginDiscoveryContext<'_>, filenames: &[&str]) 
 fn discover_layered_plugin_configs(
     ctx: &PluginDiscoveryContext<'_>,
     filenames: &[&str],
-) -> Vec<PathBuf> {
+) -> Vec<(&'static str, PathBuf)> {
     let xdg_dir = ctx.xdg_config_home.map(|home| home.join("ox"));
     let trusted_project_dir =
         (ctx.trust == TrustDecision::Allowed).then(|| ctx.workdir.join(".ox"));
 
     let mut found = Vec::new();
-    for dir in [xdg_dir, trusted_project_dir].into_iter().flatten() {
-        if let Some(candidate) = filenames
-            .iter()
-            .map(|filename| dir.join(filename))
-            .find(|path| path.is_file())
+    for (flag, dir) in [("--config", xdg_dir), ("--overlay", trusted_project_dir)] {
+        if let Some(dir) = dir
+            && let Some(candidate) = filenames
+                .iter()
+                .map(|filename| dir.join(filename))
+                .find(|path| path.is_file())
         {
-            found.push(candidate);
+            found.push((flag, candidate));
         }
     }
     found
@@ -1151,7 +1155,7 @@ mod tests {
             trusted_resolved[0].command,
             vec![
                 guard_bin_str.clone(),
-                "--config".to_owned(),
+                "--overlay".to_owned(),
                 project_guard.to_string_lossy().into_owned(),
             ]
         );
@@ -1180,7 +1184,7 @@ mod tests {
                 guard_bin_str.clone(),
                 "--config".to_owned(),
                 user_guard.to_string_lossy().into_owned(),
-                "--config".to_owned(),
+                "--overlay".to_owned(),
                 project_guard.to_string_lossy().into_owned(),
             ]
         );
