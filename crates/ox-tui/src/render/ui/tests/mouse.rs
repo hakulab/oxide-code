@@ -2,10 +2,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
+use ox_core::compaction::{SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG};
 use ox_core::message::Message;
 use ox_core::session::{ForkPoint, SessionStore};
+use ox_core::subagent::TeamEvent;
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use ratatui::buffer::Buffer;
 use serde_json::json;
@@ -1397,20 +1400,24 @@ fn clicking_code_block_copy_button_copies_raw_code_across_wraps_and_scroll() {
     let mut app = test_app();
     app.submit_user_message("show snippets".into(), Vec::new());
     app.apply_agent_event(AgentEvent::TextDelta(
-        concat!(
-            "This introductory paragraph is intentionally long enough to wrap across ",
-            "multiple visual lines before the first fenced code block appears.\n\n",
-            "```rust\n",
-            "let x = 1;\n",
-            "let y = 2;\n",
-            "```\n\n",
-            "Middle spacer line 1.\n\n",
-            "Middle spacer line 2.\n\n",
-            "Middle spacer line 3.\n\n",
-            "```\n",
-            "echo ok\n",
-            "```\n",
-        )
+        indoc! {"
+            This introductory paragraph is intentionally long enough to wrap across multiple visual lines before the first fenced code block appears.
+
+            ```rust
+            let x = 1;
+            let y = 2;
+            ```
+
+            Middle spacer line 1.
+
+            Middle spacer line 2.
+
+            Middle spacer line 3.
+
+            ```
+            echo ok
+            ```
+        "}
         .into(),
     ));
     app.apply_agent_event(AgentEvent::Done {
@@ -1459,4 +1466,103 @@ fn clicking_code_block_copy_button_copies_raw_code_across_wraps_and_scroll() {
     );
     let (_, narrow_row) = find_text(&narrow_buf, "╭─ rust");
     assert_eq!(app.handle_mouse(left_click(11, narrow_row)), None);
+}
+
+#[test]
+fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compaction_summary() {
+    // Side Chat pane (wide split with non-zero pane `area.x`).
+    let mut side_app = test_app().with_messages(vec![
+        Message::user("main hello"),
+        Message::assistant("main reply"),
+    ]);
+    side_app.open_side_chat(
+        Some("child-1".into()),
+        "Code audit".into(),
+        side_app.messages().to_vec(),
+        2,
+    );
+    side_app.apply_side_chat_event(AgentEvent::TextDelta(
+        indoc! {"
+            ```rust
+            side_fn();
+            ```
+        "}
+        .into(),
+    ));
+
+    let side_buf = render_buffer(&side_app, 120, 20);
+    let (side_col, side_row) = find_text(&side_buf, "⧉ copy");
+    assert!(
+        side_col > 60,
+        "side chat copy button should render in right split pane (col={side_col})"
+    );
+    assert_eq!(
+        side_app.handle_mouse(left_click(side_col, side_row)),
+        Some(AppAction::CopyToClipboard("side_fn();\n".into()))
+    );
+
+    // Fullscreen Task Preview.
+    let mut task_app = test_app();
+    task_app.apply_team_event(spawn_subagent_event(
+        "worker",
+        "check",
+        ox_core::subagent::TeammateState::Running,
+    ));
+    task_app.apply_team_event(TeamEvent::AgentEvent {
+        name: "worker".into(),
+        event: AgentEvent::TextDelta(
+            indoc! {"
+                ```rust
+                task_fn();
+                ```
+            "}
+            .into(),
+        ),
+    });
+    let strip_buf = render_buffer(&task_app, 80, 14);
+    let (chip_col, chip_row) = find_text(&strip_buf, "worker");
+    assert_eq!(task_app.handle_mouse(left_click(chip_col, chip_row)), None);
+    assert!(matches!(
+        task_app.fullscreen(),
+        Some(FullscreenMode::TaskPreview(_))
+    ));
+
+    let preview_buf = render_buffer(&task_app, 80, 14);
+    let (preview_col, preview_row) = find_text(&preview_buf, "⧉ copy");
+    assert_eq!(
+        task_app.handle_mouse(left_click(preview_col, preview_row)),
+        Some(AppAction::CopyToClipboard("task_fn();\n".into()))
+    );
+
+    // Expanded Compaction Summary: copy button wins painter's order over TranscriptToggleExpand.
+    let summary_md = indoc! {"
+        Earlier context summary:
+
+        ```rust
+        compacted();
+        ```
+    "};
+    let mut compact_app = test_app().with_messages(vec![Message::user(format!(
+        "{SUMMARY_OPEN_TAG}\n{summary_md}\n{SUMMARY_CLOSE_TAG}"
+    ))]);
+    compact_app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    assert!(compact_app.expanded());
+
+    let compact_buf = render_buffer(&compact_app, 80, 18);
+    let (copy_col, copy_row) = find_text(&compact_buf, "⧉ copy");
+    assert_eq!(
+        compact_app.handle_mouse(left_click(copy_col, copy_row)),
+        Some(AppAction::CopyToClipboard("compacted();\n".into()))
+    );
+    assert!(
+        compact_app.expanded(),
+        "clicking copy button inside expanded compaction summary must not collapse it"
+    );
+
+    let (header_col, header_row) = find_text(&compact_buf, "Compaction summary");
+    assert_eq!(
+        compact_app.handle_mouse(left_click(header_col, header_row)),
+        None
+    );
+    assert!(!compact_app.expanded());
 }

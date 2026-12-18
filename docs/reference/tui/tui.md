@@ -142,6 +142,7 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 | `status_separator` | `string`             | Separator placed between statusline and header segments                                                                        |
 | `attachment`       | `string`             | Icon prefix rendered before pending attachment chips                                                                           |
 | `search`           | `string`             | Search input icon shown in the command palette                                                                                 |
+| `copy`             | `string`             | Icon prefix rendered before the `copy` label on fenced code block headers (renders `copy` alone when empty)                    |
 
 ### `[tui.hints]`
 

@@ -90,6 +90,7 @@ fn glyph_frames_parsing_cycling_and_fallbacks() {
         resolve_tui_config(None, Some(&nerd_table), &toml::Table::new()).expect("resolve nerd");
     assert!(nerd.glyphs.is_nerd());
     assert!(!nerd.glyphs.is_ascii());
+    assert_eq!(nerd.glyphs.code_copy_label(), "\u{f0c5} copy");
     let expected_nerd = [
         "\u{ee06}", "\u{ee07}", "\u{ee08}", "\u{ee09}", "\u{ee0a}", "\u{ee0b}", "\u{ee06}",
     ];
@@ -104,10 +105,18 @@ fn glyph_frames_parsing_cycling_and_fallbacks() {
     assert!(ascii.glyphs.is_ascii());
     assert!(ascii.chrome.prefixes.is_ascii());
     assert!(!ascii.glyphs.is_nerd());
+    assert_eq!(ascii.glyphs.code_copy_label(), "copy");
     for (tick, expected) in ["|", "/", "-", "\\", "|"].into_iter().enumerate() {
         assert_eq!(ascii.glyphs.spinner_frame(tick), expected);
         assert_eq!(ascii.glyphs.tool_running_frame(tick), expected);
     }
+
+    let default_cfg = TuiConfig::default();
+    assert_eq!(default_cfg.glyphs.code_copy_label(), "⧉ copy");
+    let whitespace_copy = toml::from_str::<toml::Table>("[glyphs]\ncopy = \"   \"\n")
+        .expect("whitespace copy override should parse");
+    let trimmed = resolve_tui_config(None, None, &whitespace_copy).expect("resolve whitespace");
+    assert_eq!(trimmed.glyphs.code_copy_label(), "copy");
 }
 
 #[test]

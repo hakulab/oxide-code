@@ -115,22 +115,9 @@ impl HitMap {
         width: usize,
         target: HitTarget,
     ) {
-        if row_offset >= usize::from(area.height)
-            || col_offset >= usize::from(area.width)
-            || width == 0
-        {
-            return;
+        if let Some(rect) = clipped_row_span(area, row_offset, col_offset, width) {
+            self.push(rect, target);
         }
-        let rect = Rect::new(
-            area.x
-                .saturating_add(u16::try_from(col_offset).unwrap_or(u16::MAX)),
-            area.y
-                .saturating_add(u16::try_from(row_offset).unwrap_or(u16::MAX)),
-            u16::try_from(width).unwrap_or(u16::MAX),
-            1,
-        )
-        .intersection(area);
-        self.push(rect, target);
     }
 
     /// Records a 1-row clickable copy button for a fenced code block, storing its raw text.
@@ -142,24 +129,9 @@ impl HitMap {
         width: usize,
         code: String,
     ) {
-        if row_offset >= usize::from(area.height)
-            || col_offset >= usize::from(area.width)
-            || width == 0
-        {
+        let Some(rect) = clipped_row_span(area, row_offset, col_offset, width) else {
             return;
-        }
-        let rect = Rect::new(
-            area.x
-                .saturating_add(u16::try_from(col_offset).unwrap_or(u16::MAX)),
-            area.y
-                .saturating_add(u16::try_from(row_offset).unwrap_or(u16::MAX)),
-            u16::try_from(width).unwrap_or(u16::MAX),
-            1,
-        )
-        .intersection(area);
-        if rect.width == 0 || rect.height == 0 {
-            return;
-        }
+        };
         let idx = self.code_blocks.len();
         self.code_blocks.push(code);
         self.push(rect, HitTarget::CodeBlockCopy(idx));
@@ -184,6 +156,28 @@ impl HitMap {
             .find(|region| region.area.contains(pos) && predicate(&region.target))
             .map(|region| region.target)
     }
+}
+
+fn clipped_row_span(
+    area: Rect,
+    row_offset: usize,
+    col_offset: usize,
+    width: usize,
+) -> Option<Rect> {
+    if row_offset >= usize::from(area.height) || col_offset >= usize::from(area.width) || width == 0
+    {
+        return None;
+    }
+    let rect = Rect::new(
+        area.x
+            .saturating_add(u16::try_from(col_offset).unwrap_or(u16::MAX)),
+        area.y
+            .saturating_add(u16::try_from(row_offset).unwrap_or(u16::MAX)),
+        u16::try_from(width).unwrap_or(u16::MAX),
+        1,
+    )
+    .intersection(area);
+    (rect.width > 0 && rect.height > 0).then_some(rect)
 }
 
 #[cfg(test)]

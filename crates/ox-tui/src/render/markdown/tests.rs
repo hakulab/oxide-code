@@ -920,9 +920,20 @@ fn render_markdown_code_block_copy_affordance_aligns_and_omits_when_narrow() {
     );
     assert_eq!(line_text(&skipped.lines[0]), "╭─ rust");
     assert_eq!(skipped.copy_anchors, Vec::new());
+}
 
-    // Incremental cache preserves anchor line offsets and invalidates on label change.
-    let multi = indoc! {"
+#[test]
+fn render_markdown_incremental_copy_anchors_stream_and_invalidate_on_label_change() {
+    let theme = Theme::default();
+    let chunk1 = indoc! {"
+        Intro
+
+        ```rust
+        let a = 1;
+        ```
+
+    "};
+    let full = indoc! {"
         Intro
 
         ```rust
@@ -937,15 +948,31 @@ fn render_markdown_code_block_copy_affordance_aligns_and_omits_when_narrow() {
     let opts_unicode = MarkdownOptions::new(&theme)
         .width(Some(24))
         .copy_label(Some("⧉ copy"));
-    let first = render_markdown_incremental_with_anchors(&mut cache, multi, &opts_unicode);
-    assert_eq!(first, render_markdown_with_anchors(multi, &opts_unicode));
+    let streamed_first =
+        render_markdown_incremental_with_anchors(&mut cache, chunk1, &opts_unicode);
+    assert!(
+        cache.cached_len() > 0,
+        "first closed code block should commit into cached_prefix"
+    );
+    assert_eq!(
+        streamed_first,
+        render_markdown_with_anchors(chunk1, &opts_unicode)
+    );
 
-    let opts_ascii = MarkdownOptions::new(&theme)
+    let streamed_full = render_markdown_incremental_with_anchors(&mut cache, full, &opts_unicode);
+    assert_eq!(
+        streamed_full,
+        render_markdown_with_anchors(full, &opts_unicode)
+    );
+
+    let opts_alt_label = MarkdownOptions::new(&theme)
         .width(Some(24))
-        .ascii(true)
-        .copy_label(Some("copy"));
-    let second = render_markdown_incremental_with_anchors(&mut cache, multi, &opts_ascii);
-    assert_eq!(second, render_markdown_with_anchors(multi, &opts_ascii));
+        .copy_label(Some("cp"));
+    let relabeled = render_markdown_incremental_with_anchors(&mut cache, full, &opts_alt_label);
+    assert_eq!(
+        relabeled,
+        render_markdown_with_anchors(full, &opts_alt_label)
+    );
 }
 
 fn rendered_text(lines: &[Line<'_>]) -> String {
