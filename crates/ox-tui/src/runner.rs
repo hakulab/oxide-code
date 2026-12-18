@@ -29,6 +29,7 @@ use ox_core::agent::{
 };
 use ox_core::client::ReasoningEffort;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
+use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
 use ox_core::context::compute_agent_context_metadata;
 use ox_core::hooks::{HookEvent, HookInput, HookOutcome, HookRunner, PromptWaitKind};
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
@@ -314,7 +315,7 @@ trait RunnerHost<B: Backend> {
         _target: &str,
         _current_effort: Option<ReasoningEffort>,
     ) -> std::result::Result<ModelSwitchOutcome, String> {
-        Err("model switching is unavailable".to_owned())
+        Err(MODEL_SWITCHING_UNAVAILABLE_MESSAGE.to_owned())
     }
 
     fn set_reasoning_effort(

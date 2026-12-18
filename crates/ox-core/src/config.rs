@@ -24,6 +24,10 @@ pub use profile::{
 };
 pub use provider::{ModelConfig, ProviderConfig, ProviderWire, ResolvedCredential};
 
+/// User-facing message emitted when runtime model switching is unavailable in the active session.
+pub const MODEL_SWITCHING_UNAVAILABLE_MESSAGE: &str =
+    "Model switching is unavailable in this session";
+
 /// Errors produced while loading or resolving configuration.
 #[derive(Debug, Error)]
 pub enum ConfigError {

@@ -13,6 +13,7 @@ pub mod commands;
 pub mod compaction;
 pub mod config;
 pub mod context;
+pub mod diagnostics;
 pub mod doctor;
 pub mod frontmatter;
 pub mod hooks;

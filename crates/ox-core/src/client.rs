@@ -28,6 +28,12 @@ use crate::message::{AttachmentSource, Message, ToolSpec};
 
 pub use ox_protocol::plugin::ReasoningEffort;
 
+/// Formats a user-facing message when `model` does not support configurable reasoning effort.
+#[must_use]
+pub fn format_reasoning_effort_unsupported(model: &str) -> String {
+    format!("Model `{model}` does not support reasoning effort")
+}
+
 /// Errors produced while building a client or streaming a response.
 #[derive(Debug, Error)]
 pub enum ClientError {

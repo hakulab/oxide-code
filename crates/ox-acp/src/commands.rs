@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use ox_core::client::format_reasoning_effort_unsupported;
 use ox_core::commands::{HeadlessCommandCatalog, collect_plugin_commands};
 use ox_core::context::SessionContextSnapshot;
 use ox_core::message::{ContentBlock, Message};
@@ -137,7 +138,7 @@ pub(crate) fn format_effort_status(session: &AcpSession) -> String {
         session.active_model_key(),
     ) else {
         let model = &session.agent().config().model;
-        return format!("Reasoning effort is not supported for `{model}`.");
+        return format_reasoning_effort_unsupported(model);
     };
     let current = thought.current_value();
     let available = thought

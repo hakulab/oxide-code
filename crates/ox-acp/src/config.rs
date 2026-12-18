@@ -5,8 +5,9 @@ use std::sync::OnceLock;
 
 use ox_core::agent::Agent;
 use ox_core::catalog::ModelCatalog;
-use ox_core::client::ReasoningEffort;
-use ox_core::permissions::SessionMode;
+use ox_core::client::{ReasoningEffort, format_reasoning_effort_unsupported};
+use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
+use ox_core::permissions::{AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE, SessionMode};
 use ox_core::subagent::{ConfigModelResolver, ModelResolver as _, SpawnError};
 use ox_jsonrpc::RpcError;
 use serde::Serialize;
@@ -131,7 +132,7 @@ pub(crate) fn apply_session_mode(
     let mode = SessionMode::from_str(raw_mode).map_err(RpcError::invalid_params)?;
     if mode == SessionMode::Auto && !agent.hooks().has_permission_classifier() {
         return Err(RpcError::invalid_params(
-            "mode `auto` requires an active permission classifier or PermissionRequest hook",
+            AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE,
         ));
     }
     let previous = agent.session_mode();
@@ -316,7 +317,7 @@ fn apply_model_option(
 
     let Some(resolver) = session.model_resolver_arc() else {
         return Err(RpcError::invalid_params(
-            "model switching is unavailable without a model resolver",
+            MODEL_SWITCHING_UNAVAILABLE_MESSAGE,
         ));
     };
 
@@ -370,9 +371,9 @@ fn apply_thought_level_option(
         session.active_model_key(),
     );
     if supported.is_empty() {
-        return Err(RpcError::invalid_params(format!(
-            "model `{model}` does not support reasoning effort"
-        )));
+        return Err(RpcError::invalid_params(
+            format_reasoning_effort_unsupported(&model),
+        ));
     }
 
     let trimmed = raw_value.trim();

@@ -4274,7 +4274,7 @@ async fn immediate_slash_commands_report_status_and_validation_errors() -> Resul
             "effort unsupported status",
             "/effort",
             &[][..],
-            "Reasoning effort is not supported for `test-model-alt`.",
+            "Model `test-model-alt` does not support reasoning effort",
         ),
     ];
 

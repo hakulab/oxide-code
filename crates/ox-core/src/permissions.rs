@@ -14,6 +14,11 @@ pub use ox_protocol::plugin::SessionMode;
 
 use crate::agent::PermissionHandler;
 use crate::hooks::{HookInput, HookRunner, PermissionDecision};
+use crate::tools::EXIT_PLAN_MODE_TOOL_NAME;
+
+/// User-facing guidance emitted when [`SessionMode::Auto`] is requested without an active
+/// permission classifier.
+pub const AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE: &str = "Auto mode requires a permission classifier: enable [file_edits] or [auto_classifier] in guard.toml (ox-plugin-guard) or configure a PermissionRequest hook";
 
 /// Runtime inputs for [`evaluate_tool_permission`] and [`evaluate_permission_request`].
 pub struct PermissionGateContext<'a> {
@@ -138,6 +143,17 @@ pub fn format_permission_denied(decision: PermissionDecision, reason: Option<&st
         (false, None) => "Permission denied".to_owned(),
         (true, Some(r)) => format!("Permission denied: approval required ({r})"),
         (true, None) => "Permission denied: approval required".to_owned(),
+    }
+}
+
+/// Formats a consistent error message when a mutating tool is blocked in [`SessionMode::Plan`].
+#[must_use]
+pub fn format_plan_mode_tool_disabled(tool_name: &str, suggest_exit: bool) -> String {
+    let base = format!("Tool `{tool_name}` is disabled in Plan mode (read-only tools only).");
+    if suggest_exit {
+        format!("{base} Call `{EXIT_PLAN_MODE_TOOL_NAME}` to request leaving Plan mode.")
+    } else {
+        base
     }
 }
 

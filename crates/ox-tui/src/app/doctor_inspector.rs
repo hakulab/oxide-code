@@ -1,11 +1,19 @@
 //! `/doctor` diagnostic report projection into [`InspectorState`].
 
 use crossterm::event::KeyCode;
+use ox_core::doctor::{DOCTOR_UNAVAILABLE_MESSAGE, format_doctor_failed};
 
 use super::{App, AppAction, OverlayKind};
 use crate::doctor::{DoctorCheckStatus, DoctorReport};
 use crate::input::inspector::{InspectorAction, InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::Overlay;
+
+/// Failure state recorded for the latest `/doctor` run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DoctorError {
+    Unavailable,
+    Failed(String),
+}
 
 /// Cached state for the in-TUI `/doctor` inspector overlay.
 #[derive(Debug, Default)]
@@ -13,7 +21,7 @@ pub(super) struct DoctorInspectorState {
     pub(super) running: bool,
     pub(super) generation: u64,
     pub(super) report: Option<DoctorReport>,
-    pub(super) error: Option<String>,
+    pub(super) error: Option<DoctorError>,
 }
 
 impl App {
@@ -47,9 +55,19 @@ impl App {
                 self.doctor.error = None;
             }
             Err(err) => {
-                self.doctor.error = Some(err);
+                self.doctor.error = Some(DoctorError::Failed(err));
             }
         }
+        self.sync_doctor_inspector();
+    }
+
+    /// Marks the active `/doctor` run as unavailable when no diagnostic runner is configured.
+    pub fn apply_doctor_unavailable(&mut self, generation: u64) {
+        if generation != self.doctor.generation {
+            return;
+        }
+        self.doctor.running = false;
+        self.doctor.error = Some(DoctorError::Unavailable);
         self.sync_doctor_inspector();
     }
 
@@ -107,8 +125,12 @@ impl App {
                 InspectorStatus::Pending,
                 "Running diagnostics...".to_owned(),
             ))
-        } else if let Some(err) = self.doctor.error.as_deref() {
-            Some((InspectorStatus::Error, format!("Diagnostics failed: {err}")))
+        } else if let Some(err) = &self.doctor.error {
+            let label = match err {
+                DoctorError::Unavailable => DOCTOR_UNAVAILABLE_MESSAGE.to_owned(),
+                DoctorError::Failed(reason) => format_doctor_failed(reason),
+            };
+            Some((InspectorStatus::Error, label))
         } else {
             self.doctor.report.as_ref().map(|report| {
                 let (pass, warn, fail) = report.counts();

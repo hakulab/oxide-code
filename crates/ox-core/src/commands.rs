@@ -58,6 +58,15 @@ impl BuiltinCommandMeta {
             execution: self.execution,
         }
     }
+
+    /// Formats a standard `usage: /<name>[ <usage>]` error message for invalid arguments.
+    #[must_use]
+    pub fn usage_error(self) -> String {
+        match self.usage {
+            Some(usage) => format!("usage: /{} {usage}", self.name),
+            None => format!("usage: /{}", self.name),
+        }
+    }
 }
 
 /// Built-in `/compact` command metadata.
@@ -427,7 +436,7 @@ pub fn parse_headless_command(
             if args.is_empty() {
                 Ok(HeadlessCommandAction::Doctor)
             } else {
-                Err("usage: /doctor".to_owned())
+                Err(BUILTIN_DOCTOR.usage_error())
             }
         }
 

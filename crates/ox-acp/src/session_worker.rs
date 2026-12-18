@@ -20,7 +20,9 @@ use ox_core::compaction::{CompactionError, CompactionTrigger};
 use ox_core::context::{
     SessionContextSnapshot, build_session_context_snapshot, format_context_breakdown_markdown,
 };
-use ox_core::doctor::format_doctor_report_markdown;
+use ox_core::doctor::{
+    DOCTOR_UNAVAILABLE_MESSAGE, format_doctor_failed, format_doctor_report_markdown,
+};
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
 use ox_core::permissions::SessionMode;
@@ -910,12 +912,12 @@ impl SessionWorker {
             HeadlessCommandAction::Doctor => {
                 let Some(runner) = self.session.doctor_runner().cloned() else {
                     return self
-                        .finish_command_reply(id, "Doctor diagnostics are unavailable.")
+                        .finish_command_reply(id, DOCTOR_UNAVAILABLE_MESSAGE)
                         .await;
                 };
                 let reply = match runner.run().await {
                     Ok(report) => format_doctor_report_markdown(&report),
-                    Err(err) => format!("Doctor diagnostics failed: {err}"),
+                    Err(err) => format_doctor_failed(err),
                 };
                 self.finish_command_reply(id, &reply).await
             }
@@ -2397,7 +2399,7 @@ mod tests {
         );
         assert_eq!(
             lines[0]["params"]["update"]["content"]["text"],
-            json!("Doctor diagnostics are unavailable.")
+            json!("Doctor diagnostics are unavailable in this session.")
         );
         assert_eq!(
             (&lines[1]["id"], &lines[1]["result"]["stopReason"]),

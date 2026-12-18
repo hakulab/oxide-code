@@ -11,7 +11,7 @@ use ox_core::hooks::{HookRunner, PermissionDecision};
 use ox_core::mailbox::{AgentMailbox, MailboxError, PeerSessionRecord, ROOT_PEER_ID};
 use ox_core::permissions::{
     PermissionGateContext, PermissionRequest, SessionMode, evaluate_permission_request,
-    evaluate_tool_permission, format_permission_denied,
+    evaluate_tool_permission, format_permission_denied, format_plan_mode_tool_disabled,
 };
 use ox_core::plugin::{
     HOST_METHOD_LOG, HostAskPermissionParams, HostAskPermissionResult, HostCallback,
@@ -572,10 +572,7 @@ impl WorkspaceHostCallback {
         let read_only = resolve_invoke_tool_read_only(&invoke.name, resolved.tools.as_deref());
 
         if resolved.session_mode == SessionMode::Plan && read_only != Some(true) {
-            return invoke_tool_error_json(format!(
-                "Tool `{}` is disabled in Plan mode (read-only tools only).",
-                invoke.name
-            ));
+            return invoke_tool_error_json(format_plan_mode_tool_disabled(&invoke.name, false));
         }
 
         let gate_ctx = PermissionGateContext {
