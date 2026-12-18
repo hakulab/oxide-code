@@ -342,7 +342,7 @@ where
                     .writer
                     .send_error(
                         id,
-                        crate::internal_error(format!("failed to create agent: {err}")),
+                        RpcError::internal_error(format!("failed to create agent: {err}")),
                     )
                     .await?;
                 return Ok(());
@@ -557,7 +557,7 @@ where
                     .writer
                     .send_error(
                         id,
-                        crate::internal_error(format!("failed to create agent: {err}")),
+                        RpcError::internal_error(format!("failed to create agent: {err}")),
                     )
                     .await?;
                 return Ok(());
@@ -662,7 +662,7 @@ where
                     .writer
                     .send_error(
                         id,
-                        crate::internal_error(format!("failed to create agent: {err}")),
+                        RpcError::internal_error(format!("failed to create agent: {err}")),
                     )
                     .await?;
                 return Ok(());

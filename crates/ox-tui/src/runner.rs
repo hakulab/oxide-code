@@ -4,6 +4,8 @@ mod actions;
 mod statusline;
 mod terminal;
 
+pub use terminal::restore_terminal_on_panic;
+
 use std::any::Any;
 use std::collections::HashSet;
 use std::fmt;

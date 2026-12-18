@@ -374,7 +374,7 @@ impl SessionWorker {
                 } else if saw_assistant_output {
                     self.persist_submitted_user_message(user_message);
                 }
-                let status = self.send_error(id, crate::internal_error(message)).await;
+                let status = self.send_error(id, RpcError::internal_error(message)).await;
                 status == WriteStatus::Closed
             }
 
