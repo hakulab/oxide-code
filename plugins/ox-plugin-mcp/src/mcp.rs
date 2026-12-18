@@ -47,6 +47,7 @@ const MAX_AUTH_STDERR_BYTES: usize = 256;
 const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
 const MAX_STDERR_TAIL_LINES: usize = 10;
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 type StderrTail = Arc<StdMutex<VecDeque<String>>>;
 
@@ -416,9 +417,10 @@ impl McpClient {
         Ok(convert_get_prompt_result(result))
     }
 
-    /// Shuts down the underlying transport cleanly.
+    /// Shuts down the underlying transport cleanly within a bounded shutdown timeout.
     pub(crate) async fn shutdown(self) {
-        _ = with_timeout(self.timeout, "shutdown", self.service.cancel()).await;
+        let timeout = SHUTDOWN_TIMEOUT.min(self.timeout);
+        _ = with_timeout(timeout, "shutdown", self.service.cancel()).await;
     }
 
     /// Shuts down a shared [`Arc<McpClient>`], cancelling immediately if other clones exist.

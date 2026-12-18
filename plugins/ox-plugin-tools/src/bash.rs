@@ -258,20 +258,20 @@ impl ReaderTask {
     }
 }
 
-struct AbortReadersGuard {
+pub(crate) struct AbortReadersGuard {
     stdout_abort: Option<AbortHandle>,
     stderr_abort: Option<AbortHandle>,
 }
 
 impl AbortReadersGuard {
-    fn new(stdout_abort: AbortHandle, stderr_abort: AbortHandle) -> Self {
+    pub(crate) fn new(stdout_abort: AbortHandle, stderr_abort: AbortHandle) -> Self {
         Self {
             stdout_abort: Some(stdout_abort),
             stderr_abort: Some(stderr_abort),
         }
     }
 
-    fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         self.stdout_abort = None;
         self.stderr_abort = None;
     }
