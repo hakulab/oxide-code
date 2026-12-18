@@ -113,8 +113,11 @@ fn glyph_frames_parsing_cycling_and_fallbacks() {
 
     let default_cfg = TuiConfig::default();
     assert_eq!(default_cfg.glyphs.code_copy_label(), "⧉ copy");
-    let whitespace_copy = toml::from_str::<toml::Table>("[glyphs]\ncopy = \"   \"\n")
-        .expect("whitespace copy override should parse");
+    let whitespace_copy: toml::Table = toml::from_str(indoc! {r#"
+        [glyphs]
+        copy = "   "
+    "#})
+    .expect("whitespace copy override should parse");
     let trimmed = resolve_tui_config(None, None, &whitespace_copy).expect("resolve whitespace");
     assert_eq!(trimmed.glyphs.code_copy_label(), "copy");
 }
