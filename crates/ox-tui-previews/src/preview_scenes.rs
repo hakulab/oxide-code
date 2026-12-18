@@ -113,6 +113,7 @@ pub fn render_static_previews() -> StaticPreviews {
             "tui/permission-confirm.svg",
             build_permission_confirm_svg(&mut statusline),
         ),
+        ("tui/recap-card.svg", build_recap_card_svg(&mut statusline)),
         (
             "tui/resume-picker.svg",
             build_resume_picker_svg(&mut statusline),
@@ -482,6 +483,31 @@ fn build_permission_confirm_svg(statusline: &mut StatuslineHelper) -> String {
         PREVIEW_COLS,
         20,
         "ox - permission confirm",
+        mocha_canvas(),
+    )
+}
+
+fn build_recap_card_svg(statusline: &mut StatuslineHelper) -> String {
+    let mut app = base_app(mocha_theme(), false);
+    apply_completed_turn(
+        &mut app,
+        "Add timeout guards to plugin RPC calls and cover the retry path with unit tests.",
+        "Wrapped `transport.request` with `tokio::time::timeout` and added `PluginError::Timeout`.",
+        CONTEXT_TOKENS_26_PCT,
+    );
+    app.push_recap_card(indoc! {"
+        - **Goal**: Guard plugin RPC calls against hung child processes and test retry behavior.
+        - **Progress**: Wrapped `transport.request` with `tokio::time::timeout` in `src/rpc.rs`.
+        - **Decisions**: Surface timed-out calls as `PluginError::Timeout` so retries stay explicit.
+        - **Next**: Add `timeout_retries_once` in `src/rpc/tests.rs` and run `cargo test -p ox-plugin`."
+    });
+
+    render_app_svg(
+        &mut app,
+        statusline,
+        PREVIEW_COLS,
+        15,
+        "ox - /recap",
         mocha_canvas(),
     )
 }

@@ -59,6 +59,12 @@ Run `/mode` (or cycle with `Shift+Tab`) to switch between `auto`, `plan`, `manua
 
 ![Inline /mode picker showing session modes, active hooks, and guard rules](../../assets/tui/mode-picker.webp)
 
+### Session Recap
+
+Run `/recap` to generate a read-only session recap card via `host/complete` without modifying conversation history or the prompt cache (see [`[tui.recap]`][tui-recap] for optional idle return recaps).
+
+![Inline /recap session recap card](../../assets/tui/recap-card.webp)
+
 ### Side Chat
 
 Run `/side [topic]` (or `Alt+S`) to open a read-only side-chat pane forked from the active conversation without modifying main session history.
