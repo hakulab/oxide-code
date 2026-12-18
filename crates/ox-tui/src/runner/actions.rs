@@ -13,7 +13,6 @@ use ox_core::agent::{
 use ox_core::client::ReasoningEffort;
 use ox_core::compaction::CompactionError;
 use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
-use ox_core::doctor::DOCTOR_UNAVAILABLE_MESSAGE;
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::permissions::SessionMode;
@@ -1841,8 +1840,7 @@ where
     H: RunnerHost<B>,
 {
     let Some(runner) = ctx.host.doctor_runner() else {
-        ctx.app
-            .apply_doctor_result(generation, Err(DOCTOR_UNAVAILABLE_MESSAGE.to_owned()));
+        ctx.app.apply_doctor_unavailable(generation);
         return;
     };
     let tx = ctx.background_tx.clone();

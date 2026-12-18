@@ -755,6 +755,37 @@ fn doctor_overlay_reruns_in_place_ignores_stale_results_and_surfaces_errors() {
 }
 
 #[test]
+fn doctor_overlay_renders_unavailable_banner_verbatim() {
+    let mut app = test_app();
+    type_text(&mut app, "/doctor");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::RunDoctor { generation: 1 })
+    );
+
+    app.apply_doctor_unavailable(99);
+    let Some(Overlay::Inspector(state)) = app.overlay() else {
+        panic!("expected doctor inspector overlay");
+    };
+    assert_eq!(
+        state.banner,
+        Some((InspectorStatus::Pending, "Running diagnostics...".into()))
+    );
+
+    app.apply_doctor_unavailable(1);
+    let Some(Overlay::Inspector(state)) = app.overlay() else {
+        panic!("expected doctor inspector overlay");
+    };
+    assert_eq!(
+        state.banner,
+        Some((
+            InspectorStatus::Error,
+            "Doctor diagnostics are unavailable in this session.".into()
+        ))
+    );
+}
+
+#[test]
 fn context_overlay_refreshes_live_on_turn_usage() {
     let mut app = test_app().with_context_window(100_000);
     for ch in "/context".chars() {
