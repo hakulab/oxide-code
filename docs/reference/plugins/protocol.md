@@ -82,11 +82,11 @@ Request:
         "host/invoke_tool",
         "host/list_peers",
         "host/log",
-        "host/send_message",
-      ],
+        "host/send_message"
+      ]
     },
-    "config": { "mode": "strict" }, // defaults to {}
-  },
+    "config": { "mode": "strict" } // defaults to {}
+  }
 }
 ```
 
@@ -108,7 +108,7 @@ Response:
       "dynamic_prompt_sections": false,
       "background_tasks": false,
       "service_restart": false,
-      "permission_classifier": false,
+      "permission_classifier": false
     },
     "tools": [
       {
@@ -118,30 +118,30 @@ Response:
         // Optional
         "deferred": false, // defaults to false
         "read_only": false, // defaults to false
-        "display_arg": "path",
-      },
+        "display_arg": "path"
+      }
     ],
     "commands": [
       {
         "name": "example",
         "description": "Run example command",
         // Optional
-        "default_keybinding": "ctrl+e",
-      },
+        "default_keybinding": "ctrl+e"
+      }
     ],
     "hooks": [
       {
         "event": "PreToolUse",
         // Optional
         "matchers": ["bash"], // empty or ["*"] matches all
-        "on_error": "allow", // "allow" (default) or "block"
-      },
+        "on_error": "allow" // "allow" (default) or "block"
+      }
     ],
     "prompt_sections": [
       {
         "name": "example_guidelines",
-        "content": "Follow example plugin conventions.",
-      },
+        "content": "Follow example plugin conventions."
+      }
     ],
     "attachment_converters": ["application/pdf", "video/*"],
     "hints": [
@@ -149,8 +149,8 @@ Response:
         "id": "example_tip",
         "text": "Run /example for quick actions",
         // Optional
-        "priority": 10, // defaults to 0
-      },
+        "priority": 10 // defaults to 0
+      }
     ],
     "compaction": true, // defaults to false
     "services": [
@@ -158,16 +158,16 @@ Response:
         "name": "remote",
         "state": "ready", // "ready", "degraded", or "failed"
         // Optional
-        "summary": "3 tools",
+        "summary": "3 tools"
       },
       {
         "name": "offline",
         "state": "failed",
         // Optional
-        "error": "connection refused",
-      },
-    ],
-  },
+        "error": "connection refused"
+      }
+    ]
+  }
 }
 ```
 
