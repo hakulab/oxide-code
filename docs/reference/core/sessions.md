@@ -25,7 +25,7 @@ When opening the session database, `ox` enables `PRAGMA journal_mode = WAL`, `PR
 | `updated_at`        | `INTEGER` | Last modification timestamp in milliseconds                        |
 | `archived_at`       | `INTEGER` | Archival timestamp in Unix epoch milliseconds (`NULL` when active) |
 
-Indexes `idx_sessions_updated_at ON sessions (updated_at DESC, id ASC)`, `idx_sessions_parent_id ON sessions (parent_session_id, updated_at DESC, id ASC)`, and `idx_sessions_archived_updated_at ON sessions (archived_at, updated_at DESC, id ASC)` back session listing, active/archived filtering, and child-session lookups.
+Indexes on `sessions` back recency-ordered session listing, active / archived filtering, and child-session lookups.
 
 ### `messages`
 
@@ -61,11 +61,11 @@ Indexes `idx_sessions_updated_at ON sessions (updated_at DESC, id ASC)`, `idx_se
 | `trigger`    | `TEXT`       | Compaction trigger (`"auto"` or `"manual"`)                  |
 | `created_at` | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds               |
 
-An index `idx_compactions_session_seq ON compactions (session_id, up_to_seq DESC, id DESC)` backs loading the latest compaction record and listing session epochs.
+An index on `compactions` backs loading the latest compaction record and listing session epochs in sequence order.
 
 ## Sequence Ordering Invariants
 
-- Every appended message runs in a single `IMMEDIATE` SQLite transaction that updates `sessions.updated_at`, clears `sessions.archived_at` if the session was archived, computes `COALESCE(MAX(seq), -1) + 1`, and inserts the row.
+- Every appended message runs in a single atomic SQLite transaction that updates `sessions.updated_at`, clears `sessions.archived_at` if the session was archived, assigns the next sequential `seq` starting from `0`, and inserts the row.
 - Loading messages returns rows ordered by `seq ASC`.
 - After a rewind deletes rows with `seq > target_seq`, the next appended message receives `target_seq + 1`, keeping `seq` contiguous from `0` for the surviving branch.
 
@@ -73,7 +73,7 @@ An index `idx_compactions_session_seq ON compactions (session_id, up_to_seq DESC
 
 A message counts as a user turn only when its `role` is `"user"` and its `content` contains at least one non-tool-result block. Tool-result feedback messages are therefore excluded when numbering user turns for `/rewind` and `/fork`.
 
-- Rewinding runs in a single `IMMEDIATE` SQLite transaction that bumps `sessions.updated_at`, validates the session and target, deletes later message rows, and prunes any superseded compaction records. Rewind targets can address:
+- Rewinding runs in a single atomic SQLite transaction that bumps `sessions.updated_at`, validates the session and target, deletes later message rows, and prunes any superseded compaction records. Rewind targets can address:
 
   - **A message row ID**: Keeps the specified message and deletes later rows.
   - **After a zero-based user turn**: Keeps the indexed user turn and deletes later rows.
@@ -85,7 +85,7 @@ A message counts as a user turn only when its `role` is `"user"` and its `conten
 
 Forking creates a new independent session from an existing parent session without modifying the parent or duplicating content-addressed attachment blobs.
 
-- Forking runs in a single `IMMEDIATE` SQLite transaction that copies the parent's `title`, `model`, and `working_dir`, records `parent_session_id` and `forked_from_seq`, and copies messages up to the selected fork point:
+- Forking runs in a single atomic SQLite transaction that copies the parent's `title`, `model`, and `working_dir`, records `parent_session_id` and `forked_from_seq`, and copies messages up to the selected fork point:
 
   - **Session head**: Copies all messages in the parent session.
   - **Sequence number**: Copies messages through an inclusive sequence number `up_to_seq`.
@@ -132,7 +132,7 @@ flowchart TD
 
 - Inspecting an epoch loads raw messages in the inclusive sequence range `start_seq..=end_seq` ordered by `seq ASC`, as used by `ox sessions show <id> --full`.
 
-- Session summaries track each session's persisted compaction count. Both TUI `/resume` and CLI `ox sessions list` arrange sessions into a pre-order parent-child forest sorted by subtree recency (`subtree_updated_at DESC, id ASC`), promoting orphans and guarding against cycles.
+- Session summaries track each session's persisted compaction count. Both TUI `/resume` and CLI `ox sessions list` arrange sessions into a pre-order parent-child forest sorted by subtree recency with ties broken by `id`, promoting orphans and guarding against cycles.
 
 - When compaction persists a summary for a session, `ox` appends an `<archived-transcript>` pointer inside `<compaction-summary>`:
 

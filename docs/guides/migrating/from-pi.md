@@ -25,16 +25,16 @@ This guide covers switching from [Pi] or [Oh-My-Pi] to `oxide-code` (`ox`). Both
 
 ### Stable SQLite, Responsive TUI & Language-Agnostic Plugins
 
-`ox` ships a native Rust binary with transactional SQLite (`BEGIN IMMEDIATE`, WAL, 5s busy timeout) and out-of-process [plugin protocol][Plugin Protocol] v1 plugins in any language (see [Performance], [Sessions]). This avoids:
+`ox` ships a native Rust binary with transactional SQLite (WAL) and out-of-process [plugin protocol][Plugin Protocol] v1 plugins in any language (see [Performance], [Sessions]). This avoids:
 
-- In-process TypeScript / JavaScript extension lock-in (no Rust, Go, Python, or other languages)
+- In-process TypeScript / JavaScript extension lock-in
 - [Prompt loss under SQLite WAL contention][oh-my-pi-13926] and [`/resume` hangs][oh-my-pi-8486]
 - [TUI freezes][oh-my-pi-2805] ([stall regressions][oh-my-pi-12664]), [typing / scroll stutter][oh-my-pi-12423], and [thought-stream stalls][oh-my-pi-3629]
 - [Broken upstream Pi extensions][oh-my-pi-8058], [broken `legacy-pi-coding-agent-shim` / `linkedom` CJS loads][oh-my-pi-5658], and [ESM resolution failures][oh-my-pi-6173]
 
 ### Official Plugins & Declarative `package_roots`
 
-[Official plugins][Official Plugins] run as standalone executables outside the core. Bundle configs, skills, profiles, themes, and plugins in read-only `package_roots` directories (model catalog sync[^model-catalog] and Pi / OMP extension bridge[^pi-bridge] planned per [Architectural Principles]).
+[Official plugins][Official Plugins] run as standalone executables outside the core. Bundle configs, skills, profiles, themes, and plugins in read-only `package_roots` directories. Model catalog sync[^model-catalog] and a Pi / OMP extension bridge[^pi-bridge] are planned per [Architectural Principles].
 
 ## File and Concept Mapping
 
