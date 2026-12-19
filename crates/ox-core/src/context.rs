@@ -209,6 +209,14 @@ pub fn accumulate_messages_into_snapshot(
     snapshot.deferred_tools_loaded = loaded_deferred.len() as u64;
 }
 
+/// Returns the effective context-window usage in tokens for `snapshot`, preferring
+/// [`SessionContextSnapshot::latest_context_tokens`] when reported and falling back to the summed
+/// prompt, tool-schema, compaction-summary, and conversation estimates.
+#[must_use]
+pub fn effective_context_tokens(snapshot: &SessionContextSnapshot) -> u64 {
+    ContextBreakdown::from_snapshot(snapshot).used
+}
+
 struct ContextBreakdown {
     instructions: u64,
     skills: u64,

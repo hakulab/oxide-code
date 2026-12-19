@@ -4,6 +4,9 @@ use indoc::indoc;
 use ox_core::agent::AgentEvent;
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
+use ox_core::compaction::CompactionTrigger;
+use ox_core::context::effective_context_tokens;
+use ox_core::message::Message;
 use ox_core::subagent::TeammateState;
 use ox_core::test_support::TEST_MODEL;
 use ox_protocol::tui::GlyphsInput;
@@ -320,4 +323,41 @@ fn statusline_input_from_app_populates_telemetry_fields() {
     assert_eq!(updated.output_tokens_per_sec, Some(100.0));
     assert_eq!(updated.active_tasks, Some(1));
     assert_eq!(updated.reasoning_effort.as_deref(), Some("xhigh"));
+}
+
+#[test]
+fn statusline_input_falls_back_to_estimated_tokens_after_compaction_on_non_empty_history() {
+    let mut app = test_app().with_context_window(200_000);
+
+    assert_eq!(
+        app.statusline_input(80).context.used_tokens,
+        0,
+        "empty fresh session should stay at 0 tokens"
+    );
+
+    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: 42_000,
+        ..Usage::default()
+    }));
+    app.apply_agent_event(AgentEvent::Compacted {
+        before_messages: 10,
+        after_messages: 2,
+        summary_chars: 120,
+        trigger: CompactionTrigger::Manual,
+        messages: vec![
+            Message::user(indoc! {"
+                <compaction-summary>
+                Carried over goal and active tasks.
+                </compaction-summary>"
+            }),
+            Message::user("Continue implementing the fix."),
+        ],
+    });
+
+    assert_eq!(app.latest_context_tokens(), 0);
+    let snapshot = app.session_context_snapshot();
+    assert!(snapshot.compaction_summary_tokens > 0);
+    let expected = effective_context_tokens(&snapshot);
+    assert!(expected > 0);
+    assert_eq!(app.statusline_input(80).context.used_tokens, expected);
 }

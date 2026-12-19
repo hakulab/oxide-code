@@ -18,9 +18,11 @@ use crate::compaction::{
     CompactionError, CompactionTrigger, SUMMARY_OPEN_TAG, extract_prior_summary,
     parse_compaction_summary,
 };
+use crate::context::compute_agent_context_metadata;
 use crate::hooks::{HookEvent, HookRunner};
 use crate::message::Message;
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
+use crate::prompt::PromptTokenBreakdown;
 use crate::session::{ForkPoint, RewindTarget, SessionStore};
 use crate::skills::SkillRegistry;
 use crate::test_support::{
@@ -50,7 +52,7 @@ async fn manual_compact_persists_refreshes_system_and_dispatches_to_plugin() {
         .build()
         .with_session(Arc::clone(&store), "session-compact")
         .with_plugins(plugins)
-        .with_system_refresher(Arc::new(|| Some("refreshed system".into())));
+        .with_system_refresher(Arc::new(|| (Some("refreshed system".into()), None)));
 
     let outcome = agent
         .compact(
@@ -172,7 +174,9 @@ async fn detached_compact_and_commit_compaction_persists_epoch_and_updates_messa
         .build()
         .with_session(Arc::clone(&store), "session-detached")
         .with_plugins(plugins)
-        .with_system_refresher(Arc::new(|| Some("refreshed detached system".into())));
+        .with_system_refresher(Arc::new(|| {
+            (Some("refreshed detached system".into()), None)
+        }));
 
     let prepared = agent
         .compact_detached(
@@ -299,7 +303,7 @@ async fn auto_compact_respects_threshold_and_enabled_flag() {
             .build()
             .with_plugins(plugins);
         if refresh_system {
-            agent = agent.with_system_refresher(Arc::new(|| Some("fresh-sys".into())));
+            agent = agent.with_system_refresher(Arc::new(|| (Some("fresh-sys".into()), None)));
         }
 
         let events: Vec<AgentEvent> = agent
@@ -516,7 +520,7 @@ async fn auto_compact_re_injects_pinned_skills_and_deduplicates_against_always_a
         .build()
         .with_skills(skills)
         .with_plugins(plugins)
-        .with_system_refresher(Arc::new(|| Some("fresh-sys".to_owned())));
+        .with_system_refresher(Arc::new(|| (Some("fresh-sys".to_owned()), None)));
 
     let events: Vec<AgentEvent> = agent
         .run(
@@ -891,7 +895,7 @@ async fn session_start_context_persists_across_auto_compaction_without_duplicati
         .build()
         .with_hooks(hooks)
         .with_plugins(compactor_plugin("## Goal\nCompacted summary").await)
-        .with_system_refresher(Arc::new(|| Some("REFRESHED_BASE_SYSTEM".into())));
+        .with_system_refresher(Arc::new(|| (Some("REFRESHED_BASE_SYSTEM".into()), None)));
 
     let events: Vec<AgentEvent> = agent
         .run(
@@ -1254,4 +1258,51 @@ async fn auto_compaction_skips_when_effective_threshold_is_zero() {
     guard.record_compacted();
     assert!(!guard.observe_turn_usage(5_000, 0));
     assert!(guard.can_attempt());
+}
+
+#[tokio::test]
+async fn compaction_preserves_refreshed_prompt_token_breakdown() {
+    let dir = tempdir().expect("create tempdir");
+    let mut history = vec![
+        Message::user("first"),
+        Message::assistant("reply"),
+        Message::user("second"),
+    ];
+    let plugins = compactor_plugin("## Goal\nCompacted summary").await;
+
+    let initial_breakdown = PromptTokenBreakdown {
+        instructions_tokens: 100,
+        skills_tokens: 40,
+        mcp_index_tokens: 20,
+        total_tokens: 160,
+    };
+    let refreshed_breakdown = PromptTokenBreakdown {
+        instructions_tokens: 120,
+        skills_tokens: 55,
+        mcp_index_tokens: 35,
+        total_tokens: 210,
+    };
+
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.system = Some("initial system".into());
+    cfg.system_breakdown = Some(initial_breakdown);
+    cfg.compaction.keep_recent_tokens = 0;
+
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .config(cfg)
+        .build()
+        .with_plugins(plugins)
+        .with_system_refresher(Arc::new(move || {
+            (Some("refreshed system".into()), Some(refreshed_breakdown))
+        }));
+
+    _ = agent
+        .compact(&mut history, CompactionTrigger::Manual, None)
+        .await
+        .expect("manual compact");
+
+    assert_eq!(agent.config.system.as_deref(), Some("refreshed system"));
+    assert_eq!(agent.config.system_breakdown, Some(refreshed_breakdown));
+    let metadata = compute_agent_context_metadata(&agent);
+    assert_eq!(metadata.prompt_breakdown, refreshed_breakdown);
 }

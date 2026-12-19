@@ -11,7 +11,7 @@ use ox_core::agent::{
     SteeringSender, steering_channel,
 };
 use ox_core::client::ReasoningEffort;
-use ox_core::compaction::{CompactionError, CompactionTrigger};
+use ox_core::compaction::{CompactionError, CompactionTrigger, format_nothing_to_compact};
 use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
@@ -835,11 +835,15 @@ fn spawn_manual_compact<B: Backend, H: RunnerHost<B>>(
     ) {
         app.begin_manual_compaction();
     } else {
-        apply_compact_result(app, Err(CompactionError::NothingToCompact));
+        apply_compact_result(
+            app,
+            Err(CompactionError::NothingToCompact),
+            host.compaction_keep_recent_tokens(),
+        );
     }
 }
 
-pub(super) fn apply_compact_result(app: &mut App, result: CompactResult) {
+pub(super) fn apply_compact_result(app: &mut App, result: CompactResult, keep_recent_tokens: u64) {
     match result {
         Ok((messages, outcome)) => {
             app.apply_agent_event(AgentEvent::Compacted {
@@ -852,7 +856,7 @@ pub(super) fn apply_compact_result(app: &mut App, result: CompactResult) {
         }
 
         Err(CompactionError::NothingToCompact) => {
-            app.push_system_message("Nothing to compact yet.");
+            app.push_system_message(format_nothing_to_compact(keep_recent_tokens));
         }
 
         Err(err) => {
@@ -925,7 +929,7 @@ pub(super) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                         .commit_compact(prepared, &mut messages)
                         .map(|compaction| (messages, compaction));
                     let compacted = committed.is_ok();
-                    apply_compact_result(app, committed);
+                    apply_compact_result(app, committed, host.compaction_keep_recent_tokens());
                     let pending = app.finish_manual_compaction();
                     if compacted {
                         host.sync_context_metadata(app);
@@ -936,7 +940,7 @@ pub(super) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                 }
             }
             Err(err) => {
-                apply_compact_result(app, Err(err));
+                apply_compact_result(app, Err(err), host.compaction_keep_recent_tokens());
                 app.finish_manual_compaction()
             }
         };
@@ -960,7 +964,11 @@ pub(super) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
             let mut messages = app.messages().to_vec();
             match host.commit_compact(prepared, &mut messages) {
                 Ok(compaction) => {
-                    apply_compact_result(app, Ok((messages, compaction)));
+                    apply_compact_result(
+                        app,
+                        Ok((messages, compaction)),
+                        host.compaction_keep_recent_tokens(),
+                    );
                     host.sync_context_metadata(app);
                 }
                 Err(err) => {

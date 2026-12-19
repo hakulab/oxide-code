@@ -290,6 +290,10 @@ trait RunnerHost<B: Backend> {
         None
     }
 
+    fn compaction_keep_recent_tokens(&self) -> u64 {
+        0
+    }
+
     fn start_compact(
         &mut self,
         _messages: Vec<Message>,
@@ -484,6 +488,10 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         compaction
             .effective_idle_timeout()
             .map(|timeout| (timeout, compaction.keep_recent_tokens))
+    }
+
+    fn compaction_keep_recent_tokens(&self) -> u64 {
+        self.agent.config().compaction.keep_recent_tokens
     }
 
     fn start_compact(

@@ -106,8 +106,8 @@ impl Agent {
     }
 
     /// Compacts `messages` in place, persisting a non-destructive compaction record when a
-    /// [`SessionStore`] is attached and refreshing [`AgentConfig::system`] when a
-    /// [`SystemPromptRefresher`] is configured.
+    /// [`SessionStore`] is attached and refreshing [`AgentConfig::system`] and
+    /// [`AgentConfig::system_breakdown`] when a [`SystemPromptRefresher`] is configured.
     pub async fn compact(
         &mut self,
         messages: &mut Vec<Message>,
@@ -193,9 +193,8 @@ impl Agent {
         Ok(outcome)
     }
 
-    /// Rebuilds [`AgentConfig::system`] via the configured [`SystemPromptRefresher`] (when set)
-    /// and clears any cached [`AgentConfig::system_breakdown`] so metadata callers re-estimate
-    /// from the refreshed prompt.
+    /// Rebuilds [`AgentConfig::system`] and [`AgentConfig::system_breakdown`] via the configured
+    /// [`SystemPromptRefresher`] (when set).
     pub fn refresh_system_prompt(&mut self) {
         _ = refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
     }
@@ -412,8 +411,9 @@ fn refresh_system_prompt(
     config: &mut AgentConfig,
 ) -> bool {
     if let Some(refresher) = refresher {
-        config.system = refresher();
-        config.system_breakdown = None;
+        let (system, breakdown) = refresher();
+        config.system = system;
+        config.system_breakdown = breakdown;
         true
     } else {
         false

@@ -71,7 +71,7 @@ fn apply_compact_result_replaces_messages_and_resets_context_tokens() {
         trigger: CompactionTrigger::Manual,
         compacted_prefix_len: 2,
     };
-    apply_compact_result(&mut app, Ok((compacted_messages.clone(), outcome)));
+    apply_compact_result(&mut app, Ok((compacted_messages.clone(), outcome)), 0);
     assert_eq!(app.messages(), compacted_messages.as_slice());
     assert_eq!(app.latest_context_tokens(), 0);
     assert_eq!(
@@ -86,20 +86,28 @@ fn apply_compact_result_replaces_messages_and_resets_context_tokens() {
 fn apply_compact_result_reports_errors() {
     let cases = [
         (
-            "nothing to compact",
+            "nothing to compact without retention window",
             CompactionError::NothingToCompact,
+            0,
             "Nothing to compact yet.",
+        ),
+        (
+            "nothing to compact with retention window",
+            CompactionError::NothingToCompact,
+            20_000,
+            "Nothing to compact yet (conversation is within the 20000-token retention window).",
         ),
         (
             "empty summary",
             CompactionError::EmptySummary,
+            0,
             "compaction failed:",
         ),
     ];
 
-    for (name, err, expected_substr) in cases {
+    for (name, err, keep_recent_tokens, expected_substr) in cases {
         let mut app = App::new("test-model");
-        apply_compact_result(&mut app, Err(err));
+        apply_compact_result(&mut app, Err(err), keep_recent_tokens);
         assert!(
             matches!(
                 app.entries().last(),

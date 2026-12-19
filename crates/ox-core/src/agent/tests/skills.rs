@@ -132,7 +132,7 @@ async fn auto_compaction_keeps_always_skills_preloaded_and_resets_on_demand_matc
         .build()
         .with_skills(skills)
         .with_plugins(plugins)
-        .with_system_refresher(Arc::new(|| Some("refreshed-sys".into())));
+        .with_system_refresher(Arc::new(|| (Some("refreshed-sys".into()), None)));
 
     let events: Vec<AgentEvent> = agent
         .run(

@@ -266,8 +266,9 @@ pub trait PermissionHandler: Send + Sync {
     async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision;
 }
 
-/// Callback invoked after compaction to rebuild the base system prompt.
-pub type SystemPromptRefresher = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+/// Callback invoked after compaction to rebuild the base system prompt and its token breakdown.
+pub type SystemPromptRefresher =
+    Arc<dyn Fn() -> (Option<String>, Option<PromptTokenBreakdown>) + Send + Sync>;
 
 /// Shared runtime dependencies cloned once per [`Agent`] run.
 #[derive(Clone)]
@@ -370,7 +371,8 @@ impl Agent {
         self
     }
 
-    /// Attaches a callback invoked after compaction to refresh [`AgentConfig::system`].
+    /// Attaches a callback invoked after compaction to refresh [`AgentConfig::system`] and
+    /// [`AgentConfig::system_breakdown`].
     #[must_use]
     pub fn with_system_refresher(mut self, refresher: SystemPromptRefresher) -> Self {
         self.runtime.system_refresher = Some(refresher);

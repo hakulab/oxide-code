@@ -163,7 +163,9 @@ async fn compaction_epoch_refreshes_system_and_stabilizes_new_epoch() {
         .config(cfg)
         .build()
         .with_plugins(plugins)
-        .with_system_refresher(Arc::new(|| Some("epoch-2 refreshed system prompt".into())));
+        .with_system_refresher(Arc::new(|| {
+            (Some("epoch-2 refreshed system prompt".into()), None)
+        }));
 
     let events: Vec<AgentEvent> = agent
         .run(

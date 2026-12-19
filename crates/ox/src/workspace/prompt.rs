@@ -78,12 +78,8 @@ pub(super) fn build_system_prompt_and_refresher(
     SystemPromptRefresher,
 ) {
     let (system, breakdown) = build_system_prompt_with_breakdown(&inputs);
-    let refresher = Arc::new(move || build_system_prompt(&inputs));
+    let refresher = Arc::new(move || build_system_prompt_with_breakdown(&inputs));
     (system, breakdown, refresher)
-}
-
-fn build_system_prompt(inputs: &SystemPromptInputs) -> Option<String> {
-    build_system_prompt_with_breakdown(inputs).0
 }
 
 fn build_system_prompt_with_breakdown(
@@ -185,7 +181,10 @@ mod tests {
     use ox_core::trust::TrustDecision;
     use tempfile::TempDir;
 
-    use super::{SystemPromptInputs, assemble_skill_roots, build_system_prompt, discover_skills};
+    use super::{
+        SystemPromptInputs, assemble_skill_roots, build_system_prompt_and_refresher,
+        build_system_prompt_with_breakdown, discover_skills,
+    };
 
     #[test]
     fn discover_skills_respects_multi_root_precedence_and_trust_gating() {
@@ -321,17 +320,25 @@ mod tests {
 
         let trusted_skills = discover_skills(dir.path(), TrustDecision::Allowed, None, &[]);
         assert!(trusted_skills.get("demo").is_some());
-        let trusted_prompt = build_system_prompt(&SystemPromptInputs {
-            workdir: dir.path().to_path_buf(),
-            trust: TrustDecision::Allowed,
-            model: Some(TEST_MODEL.to_owned()),
-            instruction_files: Vec::new(),
-            explicit_system: Some("Base instructions".to_owned()),
-            skills: trusted_skills,
-            plugin_sections: Vec::new(),
-            prompt_dirs: Vec::new(),
-        })
-        .expect("non-empty prompt");
+        let (trusted_prompt, trusted_breakdown, refresher) =
+            build_system_prompt_and_refresher(SystemPromptInputs {
+                workdir: dir.path().to_path_buf(),
+                trust: TrustDecision::Allowed,
+                model: Some(TEST_MODEL.to_owned()),
+                instruction_files: Vec::new(),
+                explicit_system: Some("Base instructions".to_owned()),
+                skills: trusted_skills,
+                plugin_sections: Vec::new(),
+                prompt_dirs: Vec::new(),
+            });
+        let trusted_prompt = trusted_prompt.expect("non-empty prompt");
+        let trusted_breakdown = trusted_breakdown.expect("non-empty breakdown");
+        assert!(trusted_breakdown.instructions_tokens > 0);
+        assert!(trusted_breakdown.skills_tokens > 0);
+        assert_eq!(
+            refresher(),
+            (Some(trusted_prompt.clone()), Some(trusted_breakdown))
+        );
         assert!(trusted_prompt.contains(&format!(
             "Overridden base for {TEST_MODEL} in {}",
             dir.path().display()
@@ -341,7 +348,7 @@ mod tests {
 
         let untrusted_skills = discover_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
         assert!(untrusted_skills.get("demo").is_none());
-        let untrusted_prompt = build_system_prompt(&SystemPromptInputs {
+        let untrusted_prompt = build_system_prompt_with_breakdown(&SystemPromptInputs {
             workdir: dir.path().to_path_buf(),
             trust: TrustDecision::Untrusted,
             model: Some(TEST_MODEL.to_owned()),
@@ -351,6 +358,7 @@ mod tests {
             plugin_sections: Vec::new(),
             prompt_dirs: Vec::new(),
         })
+        .0
         .expect("non-empty prompt");
         assert!(untrusted_prompt.contains("Base instructions"));
         assert!(!untrusted_prompt.contains("Overridden base"));
@@ -359,7 +367,7 @@ mod tests {
     #[test]
     fn build_system_prompt_returns_none_when_all_sections_are_empty() {
         let dir = TempDir::new().expect("create temp workspace");
-        let empty = build_system_prompt(&SystemPromptInputs {
+        let empty = build_system_prompt_with_breakdown(&SystemPromptInputs {
             workdir: dir.path().to_path_buf(),
             trust: TrustDecision::Allowed,
             model: Some(TEST_MODEL.to_owned()),
@@ -369,7 +377,7 @@ mod tests {
             plugin_sections: Vec::new(),
             prompt_dirs: Vec::new(),
         });
-        assert_eq!(empty, None);
+        assert_eq!(empty, (None, None));
     }
 
     #[test]
@@ -420,7 +428,9 @@ mod tests {
             prompt_dirs: Vec::new(),
         };
 
-        let prompt = build_system_prompt(&base_inputs()).expect("non-empty prompt");
+        let prompt = build_system_prompt_with_breakdown(&base_inputs())
+            .0
+            .expect("non-empty prompt");
         assert_eq!(
             prompt,
             indoc! {r#"
@@ -442,7 +452,9 @@ mod tests {
         )
         .expect("write custom.md");
 
-        let overridden = build_system_prompt(&base_inputs()).expect("custom prompt");
+        let overridden = build_system_prompt_with_breakdown(&base_inputs())
+            .0
+            .expect("custom prompt");
         assert_eq!(overridden, format!("Custom section for {TEST_MODEL}."));
     }
 
@@ -492,7 +504,9 @@ mod tests {
             instruction_files.clone(),
             TrustDecision::Allowed,
         );
-        let trusted = build_system_prompt(&trusted_inputs).expect("trusted prompt");
+        let trusted = build_system_prompt_with_breakdown(&trusted_inputs)
+            .0
+            .expect("trusted prompt");
         assert_eq!(
             trusted,
             indoc! {"
@@ -516,17 +530,20 @@ mod tests {
             }
         );
         assert_eq!(
-            build_system_prompt(&trusted_inputs).as_deref(),
+            build_system_prompt_with_breakdown(&trusted_inputs)
+                .0
+                .as_deref(),
             Some(trusted.as_str()),
             "repeated calls must produce byte-identical output"
         );
 
-        let untrusted = build_system_prompt(&test_prompt_inputs(
+        let untrusted = build_system_prompt_with_breakdown(&test_prompt_inputs(
             &workdir,
             prompt_dirs,
             instruction_files,
             TrustDecision::Untrusted,
         ))
+        .0
         .expect("untrusted prompt");
         assert_eq!(
             untrusted,
