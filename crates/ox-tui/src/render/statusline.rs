@@ -6,6 +6,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use ox_core::context::effective_context_tokens;
 pub use ox_protocol::tui::{
     ContextInput, ModelInput, StatusLineInput, StatusLineOutput, ThemeInput,
 };
@@ -65,6 +66,14 @@ pub fn statusline_input_from_app(app: &App, width: u16) -> StatusLineInput {
     let reasoning_effort = app.reasoning_effort().map(|effort| effort.to_string());
     let config = serde_json::to_value(&app.statusline().options).unwrap_or(Value::Null);
 
+    let used_tokens = if app.latest_context_tokens() > 0 {
+        app.latest_context_tokens()
+    } else if !app.messages().is_empty() {
+        effective_context_tokens(&app.session_context_snapshot())
+    } else {
+        0
+    };
+
     StatusLineInput {
         cwd,
         model: ModelInput {
@@ -73,7 +82,7 @@ pub fn statusline_input_from_app(app: &App, width: u16) -> StatusLineInput {
         },
         reasoning_effort,
         context: ContextInput {
-            used_tokens: app.latest_context_tokens(),
+            used_tokens,
             window_size: app.context_window(),
         },
         cost_usd: app.session_cost_usd(),

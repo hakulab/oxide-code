@@ -573,6 +573,7 @@ fn resume_and_manual_compact_project_compaction_summary_card_identically() {
                 compacted_prefix_len: 4,
             },
         )),
+        0,
     );
 
     assert_eq!(compacted_app.messages(), active_messages.as_slice());

@@ -86,6 +86,19 @@ pub enum CompactionError {
     Session(#[from] SessionError),
 }
 
+/// Formats a user-facing message for [`CompactionError::NothingToCompact`], mentioning the
+/// configured `keep_recent_tokens` retention window when non-zero.
+#[must_use]
+pub fn format_nothing_to_compact(keep_recent_tokens: u64) -> String {
+    if keep_recent_tokens == 0 {
+        "Nothing to compact yet.".to_owned()
+    } else {
+        format!(
+            "Nothing to compact yet (conversation is within the {keep_recent_tokens}-token retention window)."
+        )
+    }
+}
+
 /// Result of a successful compaction run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactionOutcome {

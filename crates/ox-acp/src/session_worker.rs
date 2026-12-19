@@ -16,7 +16,7 @@ use ox_core::client::{StopReason, Usage};
 use ox_core::commands::{
     CommandExecution, HeadlessCommandAction, HeadlessCommandCatalog, parse_headless_command,
 };
-use ox_core::compaction::{CompactionError, CompactionTrigger};
+use ox_core::compaction::{CompactionError, CompactionTrigger, format_nothing_to_compact};
 use ox_core::context::{
     SessionContextSnapshot, build_session_context_snapshot, format_context_breakdown_markdown,
 };
@@ -1464,6 +1464,13 @@ impl SessionWorker {
                 self.finish_command_reply(id, &msg).await == WriteStatus::Closed
             }
 
+            Err(CompactionError::NothingToCompact) => {
+                let keep_recent_tokens =
+                    self.session.agent().config().compaction.keep_recent_tokens;
+                let msg = format_nothing_to_compact(keep_recent_tokens);
+                self.finish_command_reply(id, &msg).await == WriteStatus::Closed
+            }
+
             Err(err) => {
                 let msg = format!("Compaction failed: {err}");
                 self.finish_command_reply(id, &msg).await == WriteStatus::Closed
@@ -1672,6 +1679,7 @@ impl SessionWorker {
                 ..
             } => {
                 self.latest_context_tokens = 0;
+                self.session.agent_mut().refresh_system_prompt();
                 self.write_compacted(before_messages, after_messages, summary_chars, trigger)
                     .await
             }
@@ -2369,7 +2377,7 @@ fn map_stop_reason(reason: &AgentStopReason) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashSet, VecDeque};
+    use std::collections::{HashMap, HashSet, VecDeque};
     use std::sync::{Arc, Mutex};
 
     use futures_util::stream;
@@ -2379,6 +2387,7 @@ mod tests {
     };
     use ox_core::client::{StopReason, Usage};
     use ox_core::commands::HeadlessCommandCatalog;
+    use ox_core::compaction::{CompactionError, CompactionTrigger};
     use ox_core::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
     use ox_core::hooks::PermissionDecision;
     use ox_core::message::{AttachmentSource, Message};
@@ -2386,6 +2395,7 @@ mod tests {
         HOST_METHOD_ASK_PERMISSION, HostCallback, NoopHostCallback, PluginClient, PluginCommand,
         PluginManager, PluginManifest, RpcError as PluginRpcError,
     };
+    use ox_core::prompt::PromptTokenBreakdown;
     use ox_core::session::SessionStore;
     use ox_core::test_support::{AgentTestBuilder, ScriptedPlugin, TEST_MODEL};
     use ox_core::tools::ToolRegistry;
@@ -2900,6 +2910,92 @@ mod tests {
             .expect("thought text");
         assert!(text.contains("3 attempt(s)"));
         assert!(text.contains("upstream timeout"));
+    }
+
+    #[tokio::test]
+    async fn finish_compact_reports_retention_window_on_nothing_to_compact() {
+        let dir = TempDir::new().expect("tempdir");
+        let (mut worker, _cmd_tx, mut out_rx, _, _) =
+            make_worker(dir.path(), "s-1", Vec::new(), None, false);
+        let keep_recent_tokens = worker
+            .session
+            .agent()
+            .config()
+            .compaction
+            .keep_recent_tokens;
+
+        let closed = worker
+            .finish_compact(Some(json!(7)), Some(Err(CompactionError::NothingToCompact)))
+            .await;
+
+        assert!(!closed);
+        let lines = drain_outbound(&mut out_rx);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0]["params"]["update"]["content"]["text"],
+            json!(format!(
+                "Nothing to compact yet (conversation is within the {keep_recent_tokens}-token retention window)."
+            ))
+        );
+        assert_eq!(
+            (&lines[1]["id"], &lines[1]["result"]["stopReason"]),
+            (&json!(7), &json!("end_turn"))
+        );
+    }
+
+    #[tokio::test]
+    async fn handle_agent_event_compacted_refreshes_system_prompt_and_breakdown() {
+        let dir = TempDir::new().expect("tempdir");
+        let (mut worker, _cmd_tx, mut out_rx, _, _) =
+            make_worker(dir.path(), "s-1", Vec::new(), None, true);
+        let refreshed_breakdown = PromptTokenBreakdown {
+            instructions_tokens: 90,
+            skills_tokens: 30,
+            mcp_index_tokens: 15,
+            total_tokens: 135,
+        };
+        worker.session.agent_mut().set_system_prompt(
+            Some("initial system".into()),
+            Some(PromptTokenBreakdown {
+                instructions_tokens: 50,
+                skills_tokens: 10,
+                mcp_index_tokens: 5,
+                total_tokens: 65,
+            }),
+            Some(Arc::new(move || {
+                (Some("refreshed system".into()), Some(refreshed_breakdown))
+            })),
+        );
+        worker.latest_context_tokens = 12_000;
+
+        let tools = ToolRegistry::new();
+        let mut tool_calls = HashMap::new();
+        let status = worker
+            .write_agent_update(
+                &tools,
+                &mut tool_calls,
+                AgentEvent::Compacted {
+                    before_messages: 8,
+                    after_messages: 2,
+                    summary_chars: 120,
+                    trigger: CompactionTrigger::Auto,
+                    messages: Vec::new(),
+                },
+            )
+            .await;
+
+        assert_eq!(status, WriteStatus::Written);
+        assert_eq!(worker.latest_context_tokens, 0);
+        assert_eq!(
+            worker.session.agent().config().system.as_deref(),
+            Some("refreshed system")
+        );
+        assert_eq!(
+            worker.session.agent().config().system_breakdown,
+            Some(refreshed_breakdown)
+        );
+        let lines = drain_outbound(&mut out_rx);
+        assert_eq!(lines.len(), 1);
     }
 
     struct PermissionBridgingCallback {
