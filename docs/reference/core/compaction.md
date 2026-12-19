@@ -29,7 +29,7 @@ flowchart TD
   NextTurn -->|"Yes (auto)"| Breaker
 ```
 
-1. Trigger automatically when context usage crosses the threshold with `[compaction].enabled = true` and the high-water breaker clear, or manually via `/compact`.
+1. Trigger automatically when context usage crosses the threshold (when `[compaction].enabled = true` and the high-water breaker is clear), or manually via `/compact`.
 2. Run `PreCompact` hooks to gather optional guidance.
 3. Walk backward to find a safe user-turn cut point.
 4. Rebuild active on-demand skills (`<active-skills>`) and recent subagent outputs (`<subagent-outputs>`), and unwrap any prior `<compaction-summary>` envelope into plain `previous_summary` prose.
@@ -63,7 +63,7 @@ To prevent tight compaction loops when context remains near the limit, `ox` enfo
 
 ### Idle
 
-Set `[compaction].idle_timeout_secs` in `config.toml` to run automatic compaction during idle periods in the interactive TUI. This setting is opt-in and works best above your provider's prompt-cache TTL. Once idle time since the last user input or turn completion exceeds `idle_timeout_secs` and history exceeds `keep_recent_tokens`, `ox` runs compaction at most once per idle window and cancels immediately if you start typing or submit input.
+Set `[compaction].idle_timeout_secs` in `config.toml` (opt-in, recommended above your provider's prompt-cache TTL) to run automatic compaction during idle periods in the interactive TUI. Once idle time since the last user input or turn completion exceeds `idle_timeout_secs` and history exceeds `keep_recent_tokens`, `ox` runs compaction at most once per idle window and cancels immediately if you start typing or submit input.
 
 ### Manual
 
@@ -106,7 +106,7 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 
 - The compacted message prefix (omitting any leading prior `<compaction-summary>` envelope) and the unwrapped prior summary prose in `previous_summary`.
 - The workspace `cwd` and trust status (`trusted`).
-- Configured prompt overrides (`[compaction].prompt_file`, `[compaction].prompt`, and `[compaction].compact_prompt_append`).
+- Configured prompt overrides (see [Configuration]).
 - Optional user focus and `PreCompact` hook guidance.
 
 Compaction plugins return plain summary prose in `summary`, and the host wraps and unwraps the `<compaction-summary>` envelope around it before persisting or feeding `previous_summary` into subsequent compactions.
