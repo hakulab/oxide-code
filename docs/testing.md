@@ -36,7 +36,7 @@ OX_LIVE_CONFIG=/path/to/config.toml cargo test -p ox-core --test live -- --ignor
 OX_LIVE_CONFIG=/path/to/config.toml cargo test -p ox --test live_cli -- --ignored --nocapture
 ```
 
-- `OX_LIVE_CONFIG` (required): path to the TOML configuration file defining providers and models. `crates/ox/tests/live_cli.rs` extracts only `default_model`, `providers`, and `models` into an isolated temporary config so host MCP servers, hooks, and custom plugins do not interfere.
+- `OX_LIVE_CONFIG` (required): path to the TOML configuration file defining providers and models.
 - `OX_LIVE_MODEL` (optional): model alias to test, overriding `default_model` in the config file.
 
 ## Shared Test and Tooling Code

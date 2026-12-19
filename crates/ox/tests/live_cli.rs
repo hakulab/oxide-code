@@ -7,9 +7,7 @@
 mod common;
 
 use std::fs;
-#[cfg(unix)]
 use std::io::Write as _;
-#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -113,20 +111,15 @@ fn write_sanitized_live_config(source_path: &Path, dest_dir: &Path) -> PathBuf {
     let encoded = toml::to_string(&sanitized).expect("serialize sanitized live config");
     let dest_path = dest_dir.join("live-config.toml");
 
-    #[cfg(unix)]
-    {
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(&dest_path)
-            .expect("create sanitized live config");
-        file.write_all(encoded.as_bytes())
-            .expect("write sanitized live config");
-    }
-    #[cfg(not(unix))]
-    fs::write(&dest_path, encoded).expect("write sanitized live config");
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(&dest_path)
+        .expect("create sanitized live config");
+    file.write_all(encoded.as_bytes())
+        .expect("write sanitized live config");
 
     dest_path
 }
@@ -196,15 +189,12 @@ fn sanitize_live_config_keeps_providers_and_models_and_strips_extensions() {
     let sanitized_path = write_sanitized_live_config(&source_config, dest_dir.path());
     assert_eq!(sanitized_path, dest_dir.path().join("live-config.toml"));
 
-    #[cfg(unix)]
-    {
-        let mode = fs::metadata(&sanitized_path)
-            .expect("stat sanitized config")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600);
-    }
+    let mode = fs::metadata(&sanitized_path)
+        .expect("stat sanitized config")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
 
     let reloaded = Config::load_from_file(&sanitized_path)
         .expect("reload sanitized config")
