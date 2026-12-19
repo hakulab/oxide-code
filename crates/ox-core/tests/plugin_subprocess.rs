@@ -165,6 +165,64 @@ async fn dropping_plugin_client_kills_grandchildren() {
     assert_process_exits(grandchild, "dropping PluginClient should kill grandchild").await;
 }
 
+#[tokio::test]
+async fn spawn_honors_startup_timeout_ms_override_and_unbounded_init() {
+    // Slow initialize succeeds within startup_timeout_ms even when timeout_ms is shorter.
+    let within_budget = PluginConfig {
+        name: "slow-init-ok".to_owned(),
+        command: slow_init_command(),
+        enabled: Some(true),
+        timeout_ms: Some(100),
+        startup_timeout_ms: Some(2_000),
+        env: BTreeMap::new(),
+        config: Value::Null,
+    };
+    let client = PluginClient::spawn(&within_budget, Arc::new(NoopHostCallback))
+        .await
+        .expect("initialize should succeed within startup_timeout_ms");
+    client.shutdown().await.expect("shutdown");
+
+    // Slow initialize times out when exceeding startup_timeout_ms even if timeout_ms is longer.
+    let exceeds_budget = PluginConfig {
+        name: "slow-init-timeout".to_owned(),
+        command: slow_init_command(),
+        enabled: Some(true),
+        timeout_ms: Some(5_000),
+        startup_timeout_ms: Some(50),
+        env: BTreeMap::new(),
+        config: Value::Null,
+    };
+    let err = PluginClient::spawn(&exceeds_budget, Arc::new(NoopHostCallback))
+        .await
+        .expect_err("initialize should time out when exceeding startup_timeout_ms");
+    assert!(
+        matches!(err, PluginError::Timeout(50)),
+        "expected Timeout(50), got {err:?}"
+    );
+
+    // startup_timeout_ms = 0 disables the host-side initialize timeout while keeping shutdown bounded.
+    let unbounded_init = PluginConfig {
+        name: "slow-init-unbounded".to_owned(),
+        command: slow_init_command(),
+        enabled: Some(true),
+        timeout_ms: Some(100),
+        startup_timeout_ms: Some(0),
+        env: BTreeMap::from([("HANG_SHUTDOWN".to_owned(), "1".to_owned())]),
+        config: Value::Null,
+    };
+    let client = PluginClient::spawn(&unbounded_init, Arc::new(NoopHostCallback))
+        .await
+        .expect("startup_timeout_ms = 0 should allow slow initialize");
+    let shutdown_err = client
+        .shutdown()
+        .await
+        .expect_err("shutdown should remain bounded by timeout_ms");
+    assert!(
+        matches!(shutdown_err, PluginError::Timeout(100)),
+        "expected Timeout(100) on shutdown, got {shutdown_err:?}"
+    );
+}
+
 fn fixture_command(mode: &str) -> Vec<String> {
     vec![
         "sh".to_owned(),
@@ -172,5 +230,14 @@ fn fixture_command(mode: &str) -> Vec<String> {
             .to_string_lossy()
             .into_owned(),
         mode.to_owned(),
+    ]
+}
+
+fn slow_init_command() -> Vec<String> {
+    vec![
+        "sh".to_owned(),
+        fixture_script("slow_init_plugin.sh")
+            .to_string_lossy()
+            .into_owned(),
     ]
 }

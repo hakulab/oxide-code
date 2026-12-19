@@ -188,12 +188,7 @@ fn resolve_effective_plugins_with_ctx(
             continue;
         }
         if let Some(mut entry) = user_entry.take_if(|entry| !entry.command.is_empty()) {
-            if entry.timeout_ms.is_none() {
-                entry.timeout_ms = spec.default_timeout_ms;
-                if entry.startup_timeout_ms.is_none() {
-                    entry.startup_timeout_ms = spec.default_startup_timeout_ms;
-                }
-            }
+            apply_official_timeout_defaults(&mut entry, spec);
             effective.push(entry);
             continue;
         }
@@ -256,12 +251,7 @@ fn resolve_effective_plugins_with_ctx(
         let resolved = match user_entry {
             Some(mut entry) => {
                 entry.command = command;
-                if entry.timeout_ms.is_none() {
-                    entry.timeout_ms = spec.default_timeout_ms;
-                    if entry.startup_timeout_ms.is_none() {
-                        entry.startup_timeout_ms = spec.default_startup_timeout_ms;
-                    }
-                }
+                apply_official_timeout_defaults(&mut entry, spec);
                 entry
             }
 
@@ -285,6 +275,15 @@ fn resolve_effective_plugins_with_ctx(
     }
 
     effective
+}
+
+fn apply_official_timeout_defaults(entry: &mut PluginConfig, spec: &OfficialPluginSpec) {
+    if entry.startup_timeout_ms.is_none() && matches!(entry.timeout_ms, None | Some(0)) {
+        entry.startup_timeout_ms = spec.default_startup_timeout_ms;
+    }
+    if entry.timeout_ms.is_none() {
+        entry.timeout_ms = spec.default_timeout_ms;
+    }
 }
 
 pub(crate) fn fold_configured_plugins(configured: &[PluginConfig]) -> Vec<PluginConfig> {
@@ -1281,6 +1280,15 @@ mod tests {
         let resolved = super::resolve_effective_plugins_with_ctx(&explicit_timeout, &ctx);
         assert_eq!(by_name(&resolved, "mcp").timeout_ms, Some(45_000));
         assert_eq!(by_name(&resolved, "mcp").startup_timeout_ms, None);
+
+        // Explicit [[plugins]].timeout_ms = 0 on mcp preserves startup_timeout_ms = Some(0).
+        let explicit_unbounded_timeout = vec![PluginConfig {
+            timeout_ms: Some(0),
+            ..plugin_entry("mcp")
+        }];
+        let resolved = super::resolve_effective_plugins_with_ctx(&explicit_unbounded_timeout, &ctx);
+        assert_eq!(by_name(&resolved, "mcp").timeout_ms, Some(0));
+        assert_eq!(by_name(&resolved, "mcp").startup_timeout_ms, Some(0));
 
         // Explicit [[plugins]].startup_timeout_ms is preserved alongside default timeout_ms = 0.
         let explicit_startup = vec![PluginConfig {

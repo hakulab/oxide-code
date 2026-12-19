@@ -763,7 +763,7 @@ pub struct PluginConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     /// Optional `initialize` handshake timeout in milliseconds (defaults to [`Self::timeout_ms`]
-    /// when positive, otherwise [`DEFAULT_PLUGIN_TIMEOUT_MS`]; `0` disables the host-side
+    /// when positive or [`DEFAULT_PLUGIN_TIMEOUT_MS`] otherwise, or `0` to disable the host-side
     /// `initialize` timeout for plugins that enforce their own startup budgets).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_timeout_ms: Option<u64>,
