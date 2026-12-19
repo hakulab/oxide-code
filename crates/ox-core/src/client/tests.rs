@@ -10,15 +10,15 @@ use indoc::indoc;
 use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 use sse_stream::Error as SseError;
 use tempfile::tempdir;
-use wiremock::matchers::{header, method};
+use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, Request as WiremockRequest, Respond, ResponseTemplate};
 
 use super::auth::{read_counter, resolve_with_env_fallback};
 use super::{
-    ClientError, MAX_RETRY_DELAY, MAX_SSE_LINE_BYTES, Request, ResponseEvent, SseParser,
-    StopReason, build_http_client, build_wire, collect_sse_chunks, format_http_error,
-    map_sse_error, normalize_media_type, parse_retry_after, retry_delay, send_with_retry,
-    sse_event_stream_from_bytes,
+    ClientError, MAX_ERROR_BODY_BYTES, MAX_RETRY_DELAY, MAX_SSE_EVENT_BYTES, MAX_SSE_LINE_BYTES,
+    Request, ResponseEvent, SseParser, StopReason, build_http_client, build_wire,
+    collect_sse_chunks, format_http_error, map_sse_error, normalize_media_type, parse_retry_after,
+    retry_delay, send_with_retry, sse_event_stream_from_bytes,
 };
 use crate::config::{ProviderConfig, ProviderWire};
 use crate::message::Message;
@@ -156,21 +156,47 @@ fn build_http_client_errors_on_invalid_extra_headers() {
 }
 
 #[tokio::test]
+async fn build_http_client_follows_same_origin_redirects() {
+    let server = MockServer::start().await;
+    Mock::given(path("/start"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", "/end"))
+        .mount(&server)
+        .await;
+    Mock::given(path("/end"))
+        .and(method("POST"))
+        .and(header("x-api-key", "test-key"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let http = build_http_client(&ProviderConfig {
+        no_proxy: true,
+        ..test_provider_config(ProviderWire::Anthropic)
+    })
+    .unwrap();
+
+    let response = http
+        .post(format!("{}/start", server.uri()))
+        .header("x-api-key", "test-key")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 200);
+}
+
+#[tokio::test]
 async fn resolve_with_env_fallback_uses_config_and_returns_none_when_unset() {
     let mut cfg = test_provider_config(ProviderWire::Google);
     cfg.api_key = Some("config-secret".into());
-    let (resolved, from_auth_command) =
-        resolve_with_env_fallback(&cfg, "OX_NONEXISTENT_TEST_CREDENTIAL_VAR")
-            .await
-            .unwrap()
-            .expect("config api_key should resolve");
+    let (resolved, from_auth_command) = resolve_with_env_fallback(&cfg, || Some("env-key".into()))
+        .await
+        .unwrap()
+        .expect("config api_key should resolve");
     assert_eq!(resolved.token.as_deref(), Some("config-secret"));
     assert!(!from_auth_command);
 
     cfg.api_key = None;
-    let missing = resolve_with_env_fallback(&cfg, "OX_NONEXISTENT_TEST_CREDENTIAL_VAR")
-        .await
-        .unwrap();
+    let missing = resolve_with_env_fallback(&cfg, || None).await.unwrap();
     assert_eq!(missing, None);
 }
 
@@ -292,6 +318,46 @@ async fn sse_event_stream_reports_invalid_utf8_and_line_overflow() {
         if expect_eof_after {
             assert!(s.next().await.is_none(), "{name}: expected stream to end");
         }
+    }
+}
+
+#[tokio::test]
+async fn sse_event_stream_resets_the_byte_limit_between_events() {
+    let payload = "a".repeat(MAX_SSE_EVENT_BYTES / 4 + 1);
+    let event = format!("data: {payload}\r\ndata: {payload}\r\n\r\n").into_bytes();
+
+    let events = collect_sse_chunks(vec![event.clone(), event], RecordingParser::default()).await;
+
+    let expected = format!("{payload}\n{payload}");
+    assert!(matches!(
+        events.as_slice(),
+        [
+            Ok(ResponseEvent::TextDelta(first)),
+            Ok(ResponseEvent::TextDelta(second)),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ] if first == &expected && second == &expected
+    ));
+}
+
+#[tokio::test]
+async fn sse_event_stream_limits_multiline_events_across_chunks() {
+    let payload = "a".repeat(MAX_SSE_EVENT_BYTES / 3 + 1);
+    for end in ["", "\r"] {
+        let line = format!("data: {payload}{end}").into_bytes();
+        let chunks = [
+            line.clone(),
+            b"\n".to_vec(),
+            line.clone(),
+            b"\n".to_vec(),
+            line,
+        ];
+
+        let events = collect_sse_chunks(chunks.into(), RecordingParser::default()).await;
+
+        assert!(
+            matches!(events.as_slice(), [Err(ClientError::StreamParse(msg))] if msg.contains("SSE event exceeded")),
+            "expected event overflow with {end:?} before LF"
+        );
     }
 }
 
@@ -433,6 +499,28 @@ async fn send_with_retry_status_matrix() {
 }
 
 #[tokio::test]
+async fn send_with_retry_truncates_oversized_http_error_body() {
+    let server = MockServer::start().await;
+    let prefix = "x".repeat(MAX_ERROR_BODY_BYTES);
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_string(format!("{prefix}overflow")))
+        .mount(&server)
+        .await;
+    let cfg = ProviderConfig {
+        no_proxy: true,
+        ..test_provider_config(ProviderWire::Google)
+    };
+    let http = build_http_client(&cfg).unwrap();
+
+    let result = send_with_retry(&cfg, || http.post(server.uri())).await;
+
+    assert!(matches!(
+        result,
+        Err(ClientError::HttpStatus { status: 400, body }) if body == format!("{prefix}...[truncated]")
+    ));
+}
+
+#[tokio::test]
 async fn send_with_retry_triggers_timeout_cleanly() {
     let server = MockServer::start().await;
     let calls = Arc::new(AtomicUsize::new(0));
@@ -559,6 +647,43 @@ fn auth_counter_config(
         no_proxy: true,
         max_retries: Some(0),
         ..test_provider_config(fixture.wire)
+    }
+}
+
+#[tokio::test]
+async fn cross_origin_redirects_stop_before_forwarding_authenticated_requests() {
+    for fixture in WIRE_FIXTURES {
+        for status in [307u16, 308] {
+            let origin = MockServer::start().await;
+            let target = MockServer::start().await;
+            let key = WireFixture::format_token("test-key", fixture.key_bearer);
+            Mock::given(method("POST"))
+                .and(header(fixture.key_auth_header, key))
+                .respond_with(ResponseTemplate::new(status).insert_header("location", target.uri()))
+                .expect(1)
+                .mount(&origin)
+                .await;
+            let wire = build_wire(ProviderConfig {
+                base_url: Some(fixture.base_url(&origin.uri())),
+                api_key: Some("test-key".into()),
+                no_proxy: true,
+                ..test_provider_config(fixture.wire)
+            })
+            .unwrap();
+
+            let result = wire.stream(sample_request()).await;
+
+            assert!(
+                target.received_requests().await.unwrap().is_empty(),
+                "{:?} forwarded a request after HTTP {status}",
+                fixture.wire
+            );
+            assert!(
+                matches!(result, Err(ClientError::HttpStatus { status: code, .. }) if code == status),
+                "{:?} should report HTTP {status}",
+                fixture.wire
+            );
+        }
     }
 }
 

@@ -207,6 +207,13 @@ pub const DEFAULT_RETRY_BASE_DELAY_MS: u64 = 1_000;
 /// Maximum byte length of a single SSE line before failing with [`ClientError::StreamParse`].
 const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
 
+/// Maximum aggregate byte length of a single SSE event across lines before failing with
+/// [`ClientError::StreamParse`].
+const MAX_SSE_EVENT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum number of bytes retained from an HTTP error response body before UTF-8 decoding.
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
 /// Default TCP / TLS connection timeout applied by [`build_http_client`].
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -250,9 +257,11 @@ fn load_ca_cert_bundle(path: &Path) -> Result<Vec<reqwest::Certificate>, ClientE
 }
 
 /// Builds a [`reqwest::Client`] honoring `timeout_ms`, `extra_ca_certs`, `no_proxy`, and
-/// `extra_headers`.
+/// `extra_headers`, and restricting redirects to the same origin.
 pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, ClientError> {
-    let mut builder = reqwest::Client::builder().connect_timeout(DEFAULT_CONNECT_TIMEOUT);
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
+        .redirect(same_origin_redirect_policy());
 
     if let Some(timeout_ms) = config.timeout_ms {
         let timeout = Duration::from_millis(timeout_ms);
@@ -287,6 +296,20 @@ pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, Cli
     }
 
     Ok(builder.build()?)
+}
+
+fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt
+            .previous()
+            .last()
+            .is_some_and(|prev| prev.origin() == attempt.url().origin())
+        {
+            reqwest::redirect::Policy::default().redirect(attempt)
+        } else {
+            attempt.stop()
+        }
+    })
 }
 
 /// Parses `name` into an HTTP [`HeaderName`], mapping errors to [`ClientError::InvalidHeader`].
@@ -446,7 +469,7 @@ where
     E: Into<ClientError> + Send + 'static,
     P: SseParser,
 {
-    let guarded = guard_sse_line_length(byte_stream);
+    let guarded = guard_sse_limits(byte_stream);
     let sse_stream = Box::pin(SseByteStream::new(guarded));
     let state = (sse_stream, parser, VecDeque::new(), false);
 
@@ -489,7 +512,47 @@ where
     Box::pin(event_stream)
 }
 
-fn guard_sse_line_length<S, B, E>(
+#[derive(Default)]
+struct SseSizeGuard {
+    line_len: usize,
+    event_len: usize,
+    last_was_cr: bool,
+}
+
+impl SseSizeGuard {
+    fn check(&mut self, bytes: &[u8]) -> Result<(), ClientError> {
+        for &b in bytes {
+            if self.last_was_cr && b == b'\n' {
+                self.last_was_cr = false;
+                continue;
+            }
+            self.last_was_cr = b == b'\r';
+            if matches!(b, b'\r' | b'\n') {
+                if self.line_len == 0 {
+                    self.event_len = 0;
+                }
+                self.line_len = 0;
+                continue;
+            }
+
+            self.line_len += 1;
+            if self.line_len > MAX_SSE_LINE_BYTES {
+                return Err(ClientError::StreamParse(format!(
+                    "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
+                )));
+            }
+            self.event_len += 1;
+            if self.event_len > MAX_SSE_EVENT_BYTES {
+                return Err(ClientError::StreamParse(format!(
+                    "SSE event exceeded {MAX_SSE_EVENT_BYTES} byte limit"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn guard_sse_limits<S, B, E>(
     byte_stream: S,
 ) -> impl Stream<Item = Result<Cursor<B>, ClientError>> + Send + 'static
 where
@@ -498,39 +561,23 @@ where
     E: Into<ClientError> + Send + 'static,
 {
     stream::unfold(
-        (Box::pin(byte_stream), 0usize, false),
-        |(mut stream, mut line_len, done)| async move {
+        (Box::pin(byte_stream), SseSizeGuard::default(), false),
+        |(mut stream, mut guard, done)| async move {
             if done {
                 return None;
             }
             match stream.next().await {
                 Some(Ok(chunk)) => {
-                    if let Err(err) = check_sse_line_limit(chunk.as_ref(), &mut line_len) {
-                        return Some((Err(err), (stream, line_len, true)));
+                    if let Err(err) = guard.check(chunk.as_ref()) {
+                        return Some((Err(err), (stream, guard, true)));
                     }
-                    Some((Ok(Cursor::new(chunk)), (stream, line_len, false)))
+                    Some((Ok(Cursor::new(chunk)), (stream, guard, false)))
                 }
-                Some(Err(err)) => Some((Err(err.into()), (stream, line_len, true))),
+                Some(Err(err)) => Some((Err(err.into()), (stream, guard, true))),
                 None => None,
             }
         },
     )
-}
-
-fn check_sse_line_limit(bytes: &[u8], line_len: &mut usize) -> Result<(), ClientError> {
-    for &b in bytes {
-        if b == b'\n' || b == b'\r' {
-            *line_len = 0;
-        } else {
-            *line_len += 1;
-            if *line_len > MAX_SSE_LINE_BYTES {
-                return Err(ClientError::StreamParse(format!(
-                    "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
-                )));
-            }
-        }
-    }
-    Ok(())
 }
 
 fn map_sse_error(err: sse_stream::Error) -> ClientError {
@@ -557,8 +604,8 @@ pub(crate) async fn collect_sse_chunks<P: SseParser>(
         .await
 }
 
-/// Sends an HTTP request built by `build_request`, retrying transient HTTP statuses (`429`, `500`,
-/// `502`, `503`, `504`) and connection / timeout errors with exponential backoff.
+/// Sends an HTTP request built by `build_request`, retrying transient HTTP statuses and
+/// connection or timeout errors with exponential backoff.
 pub(crate) async fn send_with_retry<F>(
     config: &ProviderConfig,
     mut build_request: F,
@@ -592,7 +639,7 @@ where
                     continue;
                 }
 
-                let body = response.text().await.unwrap_or_default();
+                let body = read_bounded_error_body(response).await;
                 return Err(ClientError::HttpStatus {
                     status: status.as_u16(),
                     body,
@@ -615,6 +662,26 @@ where
 /// Returns `true` if `status` is a transient HTTP error that should be retried.
 fn is_retryable_status(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504 | 529)
+}
+
+async fn read_bounded_error_body(mut response: reqwest::Response) -> String {
+    let content_length = response.content_length();
+    let mut buf = Vec::new();
+    let mut truncated = false;
+    while let Ok(Some(chunk)) = response.chunk().await {
+        let remaining = MAX_ERROR_BODY_BYTES - buf.len();
+        buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if buf.len() == MAX_ERROR_BODY_BYTES {
+            truncated = chunk.len() > remaining
+                || content_length.is_some_and(|len| len > MAX_ERROR_BODY_BYTES as u64);
+            break;
+        }
+    }
+    let mut text = String::from_utf8_lossy(&buf).into_owned();
+    if truncated {
+        text.push_str("...[truncated]");
+    }
+    text
 }
 
 /// Returns `true` if `err` is a transient transport error (connection or timeout).

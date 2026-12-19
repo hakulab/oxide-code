@@ -4,7 +4,6 @@ use std::collections::VecDeque;
 
 use async_trait::async_trait;
 use futures_util::Stream;
-use reqwest::header::AUTHORIZATION;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -60,10 +59,7 @@ impl Wire for OpenAiWire {
             &self.config,
             &self.credentials,
             WireAuthSpec {
-                existing_auth_headers: ProviderWire::OpenAi.auth_header_names(),
-                env_var: ProviderWire::OpenAi.fallback_env_var(),
-                token_header: AUTHORIZATION.as_str(),
-                bearer: true,
+                wire: ProviderWire::OpenAi,
                 default_headers: &[],
             },
             &url,

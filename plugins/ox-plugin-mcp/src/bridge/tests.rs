@@ -667,6 +667,21 @@ async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
 }
 
 #[tokio::test]
+async fn serve_rejects_ambiguous_server_names_in_deserialized_config() {
+    let config = serde_json::from_value(json!({
+        "servers": {"docs_": {"url": "https://example.com/mcp"}}
+    }))
+    .expect("deserialize config");
+
+    let err = serve(tokio::io::empty(), tokio::io::sink(), config, None)
+        .await
+        .expect_err("ambiguous server name should fail");
+
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(err.to_string().contains("docs_"));
+}
+
+#[tokio::test]
 async fn serve_reports_parse_error_unknown_method_and_invalid_tool_name() {
     let input = indoc! {r#"
         not valid json

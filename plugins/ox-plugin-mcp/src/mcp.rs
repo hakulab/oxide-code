@@ -513,7 +513,9 @@ async fn resolve_http_headers(
 
 async fn build_http_client(config: &HttpServerConfig) -> Result<reqwest::Client, McpError> {
     // Only set connect_timeout so long-lived Streamable HTTP SSE streams are not aborted.
-    let mut builder = reqwest::Client::builder().connect_timeout(config.startup_timeout());
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(config.startup_timeout())
+        .redirect(same_origin_redirect_policy());
 
     let mut extra_certs = Vec::new();
     for cert_path in &config.extra_ca_certs {
@@ -548,6 +550,21 @@ async fn build_http_client(config: &HttpServerConfig) -> Result<reqwest::Client,
     }
 
     Ok(builder.build()?)
+}
+
+// A custom client bypasses rmcp's redirect policy. Only 307 and 308 preserve the JSON-RPC POST.
+fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let same_origin = attempt
+            .previous()
+            .last()
+            .is_some_and(|prev| prev.origin() == attempt.url().origin());
+        if same_origin && matches!(attempt.status().as_u16(), 307 | 308) {
+            reqwest::redirect::Policy::default().redirect(attempt)
+        } else {
+            attempt.stop()
+        }
+    })
 }
 
 async fn read_secret_file(key: &str, path: &Path) -> Result<String, McpError> {
@@ -751,12 +768,19 @@ pub(crate) fn format_stderr_suffix(tail: Option<&str>) -> String {
 }
 
 fn convert_call_tool_result(result: CallToolResult) -> ToolCallResult {
-    let parts: Vec<String> = result
-        .content
-        .into_iter()
-        .map(content_block_into_text)
-        .collect();
-    let content = parts.join("\n");
+    let content = if result.content.is_empty() {
+        result
+            .structured_content
+            .map(|value| value.to_string())
+            .unwrap_or_default()
+    } else {
+        result
+            .content
+            .into_iter()
+            .map(content_block_into_text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     let is_error = result.is_error.unwrap_or(false);
     let display = build_mcp_display(&content, is_error).and_then(|d| serde_json::to_value(d).ok());
     ToolCallResult {
@@ -864,7 +888,8 @@ mod tests {
     use serde_json::json;
     use tempfile::NamedTempFile;
     use tokio::io::AsyncWriteExt as _;
-    use wiremock::MockServer;
+    use wiremock::matchers::{header, method};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
     use crate::config::{CommandSpec, HttpServerConfig, StdioServerConfig};
@@ -1033,6 +1058,28 @@ mod tests {
             .expect("call tool");
         assert_eq!(result.content, "pong");
         client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn http_client_stops_cross_origin_handshake_redirects() {
+        let origin = MockServer::start().await;
+        let target = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(header("x-api-key", "test-key"))
+            .respond_with(ResponseTemplate::new(307).insert_header("location", target.uri()))
+            .expect(1)
+            .mount(&origin)
+            .await;
+        let config = McpServerConfig::Http(HttpServerConfig {
+            headers: BTreeMap::from([("x-api-key".to_owned(), "test-key".to_owned())]),
+            no_proxy: true,
+            ..test_http_config(origin.uri())
+        });
+
+        let result = McpClient::connect("http-test", &config, None).await;
+
+        assert!(matches!(result, Err(McpError::Initialize { .. })));
+        assert!(target.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1455,6 +1502,32 @@ mod tests {
             })
             .ok()
         );
+    }
+
+    #[test]
+    fn convert_call_tool_result_uses_structured_content_as_fallback() {
+        let detail = json!({"status": "failed", "count": 3});
+        let structured_only: CallToolResult = serde_json::from_value(json!({
+            "content": [],
+            "structuredContent": detail,
+            "isError": true
+        }))
+        .expect("parse structured-only result");
+        let with_text: CallToolResult = serde_json::from_value(json!({
+            "content": [{"type": "text", "text": "summary"}],
+            "structuredContent": {"status": "ok"}
+        }))
+        .expect("parse result with both content and structuredContent");
+
+        let mapped = convert_call_tool_result(structured_only);
+        let mapped_with_text = convert_call_tool_result(with_text);
+
+        assert_eq!(
+            serde_json::from_str::<Value>(&mapped.content).unwrap(),
+            detail
+        );
+        assert!(mapped.is_error);
+        assert_eq!(mapped_with_text.content, "summary");
     }
 
     #[test]

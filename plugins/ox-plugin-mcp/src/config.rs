@@ -362,13 +362,15 @@ impl McpConfig {
 
 fn validate_server(name: &str, server: &McpServerConfig) -> Result<(), ConfigError> {
     if name.is_empty()
+        || name.starts_with('_')
+        || name.ends_with('_')
         || name.contains(TOOL_NAME_SEPARATOR)
         || name.contains(COMMAND_NAME_SEPARATOR)
     {
         return Err(ConfigError::InvalidServer {
             name: name.to_owned(),
             reason: format!(
-                "server name must be non-empty and must not contain `{TOOL_NAME_SEPARATOR}` or `{COMMAND_NAME_SEPARATOR}`"
+                "server name must be non-empty, must not start or end with `_`, and must not contain `{TOOL_NAME_SEPARATOR}` or `{COMMAND_NAME_SEPARATOR}`"
             ),
         });
     }
@@ -790,6 +792,9 @@ mod tests {
 
         assert_invalid_servers(&[
             ("", McpServerConfig::Stdio(base_stdio.clone())),
+            ("_docs", McpServerConfig::Stdio(base_stdio.clone())),
+            ("docs_", McpServerConfig::Stdio(base_stdio.clone())),
+            ("_", McpServerConfig::Stdio(base_stdio.clone())),
             ("bad__name", McpServerConfig::Stdio(base_stdio.clone())),
             ("bad:name", McpServerConfig::Stdio(base_stdio.clone())),
             (

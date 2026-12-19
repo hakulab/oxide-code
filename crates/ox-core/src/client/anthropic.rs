@@ -69,10 +69,7 @@ impl Wire for AnthropicWire {
             &self.config,
             &self.credentials,
             WireAuthSpec {
-                existing_auth_headers: ProviderWire::Anthropic.auth_header_names(),
-                env_var: ProviderWire::Anthropic.fallback_env_var(),
-                token_header: "x-api-key",
-                bearer: false,
+                wire: ProviderWire::Anthropic,
                 default_headers: &[("anthropic-version", DEFAULT_ANTHROPIC_VERSION)],
             },
             &url,

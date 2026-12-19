@@ -182,6 +182,8 @@ env = { RUST_LOG = "info" }
 
 Each table under `[providers.<name>]` defines connection, authentication, and TLS settings for a named provider.
 
+`ox` follows provider redirects only when the scheme, host, and port stay the same. It truncates oversized HTTP error bodies and rejects oversized SSE events, including events split across multiple `data:` lines.
+
 | Field                 | Type                  | Default  | Description                                                                |
 | --------------------- | --------------------- | -------- | -------------------------------------------------------------------------- |
 | `wire`                | `string`              | Required | Wire protocol: `"google"`, `"openai"`, or `"anthropic"`                    |
@@ -204,6 +206,8 @@ Provider credentials are resolved in the following order, trimming surrounding w
 2. `api_key_file`
 3. `auth_command`
 4. Wire fallback environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`)
+
+If the key file is blank or `auth_command` exits successfully with blank output, `ox` tries the next source. The Google wire sends tokens from `auth_command` as `Authorization: Bearer <token>` and API keys as `x-goog-api-key`.
 
 #### `auth_command` JSON Payload, Caching, and Refresh
 

@@ -59,6 +59,9 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    config
+        .validate()
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
     let bridge = Arc::new(Mutex::new(McpBridge::new(config)));
     let socket_server = match listen_path {
         Some(path) => Some(UnixSocketServer::start(&path, Arc::clone(&bridge), ready)?),
