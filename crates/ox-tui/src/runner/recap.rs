@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use indoc::indoc;
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_protocol::plugin::HostCompleteParams;
+use ox_protocol::plugin::{HostCompleteParams, ReasoningEffort};
 
 use crate::style::config::TuiRecapConfig;
 
@@ -13,7 +13,7 @@ pub(super) const RECAP_NOTICE_KEY: &str = "recap.loading";
 const MAX_RECAP_MESSAGES: usize = 24;
 const MAX_RECAP_PROMPT_CHARS: usize = 16_000;
 const MAX_RECAP_BLOCK_CHARS: usize = 1_500;
-const RECAP_MAX_TOKENS: u32 = 512;
+const RECAP_MAX_TOKENS: u32 = 2_048;
 
 const RECAP_SYSTEM_PROMPT: &str = indoc! {"
     You are generating a brief, read-only session recap for a developer returning to an active \
@@ -36,7 +36,7 @@ pub(super) fn build_recap_params(
         system: Some(RECAP_SYSTEM_PROMPT.to_owned()),
         profile: config.profile.clone(),
         model: config.model.clone(),
-        reasoning_effort: None,
+        reasoning_effort: Some(ReasoningEffort::Off),
         max_tokens: Some(RECAP_MAX_TOKENS),
         session_id: session_id.map(ToOwned::to_owned),
     }
@@ -141,7 +141,17 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use indoc::indoc;
+    use ox_core::agent::run_host_complete;
+    use ox_core::catalog::ModelCatalog;
+    use ox_core::client::Wire;
     use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
+    use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
+    use ox_core::test_support::{ScriptedWire, text_turn};
+    use ox_protocol::plugin::ReasoningEffort;
     use serde_json::json;
 
     use super::{MAX_RECAP_BLOCK_CHARS, MAX_RECAP_PROMPT_CHARS, build_recap_params};
@@ -222,6 +232,8 @@ mod tests {
         let params = build_recap_params(&messages, Some("session-1"), &TuiRecapConfig::default());
 
         assert_eq!(params.session_id.as_deref(), Some("session-1"));
+        assert_eq!(params.reasoning_effort, Some(ReasoningEffort::Off));
+        assert_eq!(params.max_tokens, Some(2_048));
         assert!(!params.prompt.contains("private chain of thought"));
         assert!(!params.prompt.contains("opaque-redacted-payload"));
         assert!(!params.prompt.contains("hidden thought"));
@@ -265,5 +277,60 @@ mod tests {
             params.prompt.chars().count() <= MAX_RECAP_PROMPT_CHARS + 100,
             "prompt length should stay bounded by MAX_RECAP_PROMPT_CHARS"
         );
+    }
+
+    #[tokio::test]
+    async fn recap_params_clamp_reasoning_off_to_low_and_preserve_token_budget() {
+        let params = build_recap_params(
+            &[Message::user("Continue debugging the recap flow.")],
+            Some("session-1"),
+            &TuiRecapConfig::default(),
+        );
+        assert_eq!(params.reasoning_effort, Some(ReasoningEffort::Off));
+        assert_eq!(params.max_tokens, Some(2_048));
+
+        let wire = Arc::new(ScriptedWire::new(vec![text_turn("- Recap summary")]));
+        let wire_dyn: Arc<dyn Wire> = wire.clone();
+        let catalog = ModelCatalog::from_toml(indoc! {r#"
+            [[models]]
+            id = "reasoning-only-model"
+            name = "Reasoning Only"
+            provider_wire = "google"
+            context_window = 200000
+            max_output_tokens = 32768
+            supports_reasoning = true
+            supported_efforts = ["low", "medium", "high"]
+        "#})
+        .expect("valid test catalog");
+        let default_target = ResolvedModelTarget {
+            wire: Arc::clone(&wire_dyn),
+            model: "reasoning-only-model".to_owned(),
+            provider: Some("google".to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: Some(200_000),
+            max_output_tokens: Some(32_768),
+            reasoning_effort: Some(ReasoningEffort::High),
+            catalog_model: None,
+        };
+        let resolver = ConfigModelResolver::new(
+            Arc::clone(&wire_dyn),
+            Some("google".to_owned()),
+            default_target,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            catalog,
+        );
+
+        let result = run_host_complete(wire_dyn, "reasoning-only-model", &params, Some(&resolver))
+            .await
+            .expect("recap completion should succeed");
+        assert_eq!(result.content, "- Recap summary");
+
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].reasoning_effort, Some(ReasoningEffort::Low));
+        assert_eq!(requests[0].max_output_tokens, Some(2_048));
     }
 }
