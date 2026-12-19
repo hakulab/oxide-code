@@ -16,7 +16,6 @@ use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{TeamEvent, TeamHandle};
-#[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
@@ -216,26 +215,18 @@ async fn drain_active_oneshot_agents(
 }
 
 async fn wait_for_shutdown_signal() {
-    #[cfg(unix)]
-    {
-        let mut sigterm = signal(SignalKind::terminate()).ok();
-        let ctrl_c = tokio::signal::ctrl_c();
-        tokio::select! {
-            _ = ctrl_c => {}
-            () = async {
-                match sigterm.as_mut() {
-                    Some(stream) => {
-                        _ = stream.recv().await;
-                    }
-                    None => std::future::pending::<()>().await,
+    let mut sigterm = signal(SignalKind::terminate()).ok();
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::select! {
+        _ = ctrl_c => {}
+        () = async {
+            match sigterm.as_mut() {
+                Some(stream) => {
+                    _ = stream.recv().await;
                 }
-            } => {}
-        }
-    }
-
-    #[cfg(not(unix))]
-    {
-        _ = tokio::signal::ctrl_c().await;
+                None => std::future::pending::<()>().await,
+            }
+        } => {}
     }
 }
 

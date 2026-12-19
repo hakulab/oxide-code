@@ -1,7 +1,6 @@
 //! Shared helpers for `ox` CLI integration tests.
 
 use std::fmt::Write as _;
-#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -57,7 +56,6 @@ pub fn prepare_xdg_sandbox(root: &Path) -> [(&'static str, PathBuf); 6] {
         std::fs::create_dir_all(dir).expect("create sandbox dir");
     }
 
-    #[cfg(unix)]
     std::fs::set_permissions(&xdg_runtime, std::fs::Permissions::from_mode(0o700))
         .expect("set xdg_runtime permissions");
 

@@ -772,7 +772,6 @@ mod tests {
             "},
         )
         .unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&symlink_target, profiles_dir.join("linked.md")).unwrap();
 
         let discovered = discover_profiles_in_dir(&profiles_dir);
@@ -784,7 +783,6 @@ mod tests {
         assert_eq!(discovered["toml-only"].model.as_deref(), Some("only"));
         assert!(!discovered.contains_key("hidden"));
         assert!(!discovered.contains_key("broken"));
-        #[cfg(unix)]
         assert_eq!(
             discovered["linked"].description.as_deref(),
             Some("Via symlink")
