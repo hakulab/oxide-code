@@ -62,7 +62,7 @@ api_key_file = "/path/to/gemini.key"
 
 [models.gemini]
 provider = "google"
-model = "gemini-4-hydrogen"
+model = "gemini-helium"
 ```
 
 ### Anthropic
