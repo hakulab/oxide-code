@@ -18,6 +18,7 @@ async fn spawn_tool_call_and_shutdown() {
         command: fixture_command("echo"),
         enabled: None,
         timeout_ms: Some(5_000),
+        startup_timeout_ms: None,
         env,
         config: Value::Null,
     };
@@ -47,6 +48,7 @@ async fn spawn_crash_and_timeout_cleanup() {
         command: fixture_command("crash"),
         enabled: None,
         timeout_ms: Some(5_000),
+        startup_timeout_ms: None,
         env: BTreeMap::new(),
         config: Value::Null,
     };
@@ -69,6 +71,7 @@ async fn spawn_crash_and_timeout_cleanup() {
         command: fixture_command("hang"),
         enabled: None,
         timeout_ms: Some(1_000),
+        startup_timeout_ms: None,
         env: BTreeMap::new(),
         config: Value::Null,
     };
@@ -103,6 +106,7 @@ async fn subprocess_timeout_sends_cancel_and_keeps_transport_usable() {
         command: fixture_command("cancel"),
         enabled: None,
         timeout_ms: Some(1_000),
+        startup_timeout_ms: None,
         env,
         config: Value::Null,
     };
@@ -147,6 +151,7 @@ async fn dropping_plugin_client_kills_grandchildren() {
         command: fixture_command("grandchild"),
         enabled: None,
         timeout_ms: Some(5_000),
+        startup_timeout_ms: None,
         env,
         config: Value::Null,
     };

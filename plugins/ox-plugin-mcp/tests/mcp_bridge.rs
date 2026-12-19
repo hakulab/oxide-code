@@ -82,6 +82,7 @@ async fn mcp_bridge_http_initialize_list_call_shutdown() {
         ],
         enabled: None,
         timeout_ms: Some(10_000),
+        startup_timeout_ms: None,
         env: BTreeMap::new(),
         config: Value::Null,
     };
@@ -206,6 +207,7 @@ async fn mcp_bridge_list_commands_and_invoke_command_roundtrip() {
         ],
         enabled: None,
         timeout_ms: Some(10_000),
+        startup_timeout_ms: None,
         env: BTreeMap::new(),
         config: Value::Null,
     };

@@ -3143,6 +3143,7 @@ mod tests {
             ],
             enabled: Some(true),
             timeout_ms: Some(0),
+            startup_timeout_ms: None,
             env: std::collections::BTreeMap::new(),
             config: serde_json::json!({
                 "rules": [{
@@ -3226,6 +3227,7 @@ mod tests {
                 ],
                 enabled: Some(true),
                 timeout_ms: Some(0),
+                startup_timeout_ms: None,
                 env: std::collections::BTreeMap::new(),
                 config: serde_json::Value::Null,
             };

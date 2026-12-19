@@ -2101,6 +2101,7 @@ mod tests {
             command: Vec::new(),
             enabled: None,
             timeout_ms: None,
+            startup_timeout_ms: None,
             env: BTreeMap::new(),
             config,
         };

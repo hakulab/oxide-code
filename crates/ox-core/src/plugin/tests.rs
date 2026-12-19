@@ -849,6 +849,7 @@ async fn spawn_rejects_invalid_command() {
             command,
             enabled: None,
             timeout_ms: None,
+            startup_timeout_ms: None,
             env: BTreeMap::new(),
             config: Value::Null,
         };
@@ -2419,6 +2420,7 @@ async fn reload_refreshes_negotiated_protocol_capabilities() {
         env: std::collections::BTreeMap::new(),
         enabled: Some(true),
         timeout_ms: Some(5_000),
+        startup_timeout_ms: None,
     };
 
     let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
@@ -2434,4 +2436,81 @@ async fn reload_refreshes_negotiated_protocol_capabilities() {
     assert!(reloaded.capabilities.service_restart);
 
     client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn spawn_honors_startup_timeout_ms_override_and_unbounded_init() {
+    let slow_init_script = indoc! {r#"
+        while IFS= read -r line; do
+            case "$line" in
+                *'"method":"initialize"'*)
+                    sleep 0.25
+                    printf '{"jsonrpc":"2.0","id":1,"result":{"protocol_version":1,"name":"slow-init","version":"0.1.0"}}\n'
+                    ;;
+                *'"method":"shutdown"'*)
+                    if [ "${HANG_SHUTDOWN:-0}" = "1" ]; then
+                        sleep 5
+                    else
+                        printf '{"jsonrpc":"2.0","id":2,"result":{}}\n'
+                        exit 0
+                    fi
+                    ;;
+            esac
+        done
+    "#};
+
+    // Slow initialize succeeds within startup_timeout_ms even when timeout_ms is shorter.
+    let within_budget = PluginConfig {
+        name: "slow-init-ok".into(),
+        command: vec!["sh".into(), "-c".into(), slow_init_script.into()],
+        enabled: Some(true),
+        timeout_ms: Some(100),
+        startup_timeout_ms: Some(2_000),
+        env: BTreeMap::new(),
+        config: Value::Null,
+    };
+    let client = PluginClient::spawn(&within_budget, Arc::new(NoopHostCallback))
+        .await
+        .expect("initialize should succeed within startup_timeout_ms");
+    client.shutdown().await.expect("shutdown");
+
+    // Slow initialize times out when exceeding startup_timeout_ms even if timeout_ms is longer.
+    let exceeds_budget = PluginConfig {
+        name: "slow-init-timeout".into(),
+        command: vec!["sh".into(), "-c".into(), slow_init_script.into()],
+        enabled: Some(true),
+        timeout_ms: Some(5_000),
+        startup_timeout_ms: Some(50),
+        env: BTreeMap::new(),
+        config: Value::Null,
+    };
+    let err = PluginClient::spawn(&exceeds_budget, Arc::new(NoopHostCallback))
+        .await
+        .expect_err("initialize should time out when exceeding startup_timeout_ms");
+    assert!(
+        matches!(err, PluginError::Timeout(50)),
+        "expected Timeout(50), got {err:?}"
+    );
+
+    // startup_timeout_ms = 0 disables the host-side initialize timeout while keeping shutdown bounded.
+    let unbounded_init = PluginConfig {
+        name: "slow-init-unbounded".into(),
+        command: vec!["sh".into(), "-c".into(), slow_init_script.into()],
+        enabled: Some(true),
+        timeout_ms: Some(100),
+        startup_timeout_ms: Some(0),
+        env: BTreeMap::from([("HANG_SHUTDOWN".into(), "1".into())]),
+        config: Value::Null,
+    };
+    let client = PluginClient::spawn(&unbounded_init, Arc::new(NoopHostCallback))
+        .await
+        .expect("startup_timeout_ms = 0 should allow slow initialize");
+    let shutdown_err = client
+        .shutdown()
+        .await
+        .expect_err("shutdown should remain bounded by timeout_ms");
+    assert!(
+        matches!(shutdown_err, PluginError::Timeout(100)),
+        "expected Timeout(100) on shutdown, got {shutdown_err:?}"
+    );
 }

@@ -46,6 +46,7 @@ struct OfficialPluginSpec {
     binary: &'static str,
     policy: AutoEnablePolicy,
     default_timeout_ms: Option<u64>,
+    default_startup_timeout_ms: Option<u64>,
 }
 
 const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
@@ -54,36 +55,42 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
         binary: "ox-plugin-compaction",
         policy: AutoEnablePolicy::Always,
         default_timeout_ms: Some(0),
+        default_startup_timeout_ms: None,
     },
     OfficialPluginSpec {
         name: "memory",
         binary: "ox-plugin-memory",
         policy: AutoEnablePolicy::Always,
         default_timeout_ms: None,
+        default_startup_timeout_ms: None,
     },
     OfficialPluginSpec {
         name: "stats",
         binary: "ox-plugin-stats",
         policy: AutoEnablePolicy::Always,
         default_timeout_ms: None,
+        default_startup_timeout_ms: None,
     },
     OfficialPluginSpec {
         name: "tools",
         binary: "ox-plugin-tools",
         policy: AutoEnablePolicy::Always,
         default_timeout_ms: Some(0),
+        default_startup_timeout_ms: None,
     },
     OfficialPluginSpec {
         name: "guard",
         binary: "ox-plugin-guard",
         policy: AutoEnablePolicy::WhenConfiguredLayered(&["guard.toml"]),
         default_timeout_ms: Some(0),
+        default_startup_timeout_ms: None,
     },
     OfficialPluginSpec {
         name: "mcp",
         binary: "ox-plugin-mcp",
         policy: AutoEnablePolicy::WhenConfigured(&["mcp.toml", "mcp.json"]),
         default_timeout_ms: Some(0),
+        default_startup_timeout_ms: Some(0),
     },
 ];
 
@@ -139,6 +146,7 @@ fn inline_plugin_table_to_config(name: &str, table: &toml::Table) -> Result<Plug
         command: Vec::new(),
         enabled,
         timeout_ms: None,
+        startup_timeout_ms: None,
         env: BTreeMap::new(),
         config,
     })
@@ -182,6 +190,9 @@ fn resolve_effective_plugins_with_ctx(
         if let Some(mut entry) = user_entry.take_if(|entry| !entry.command.is_empty()) {
             if entry.timeout_ms.is_none() {
                 entry.timeout_ms = spec.default_timeout_ms;
+                if entry.startup_timeout_ms.is_none() {
+                    entry.startup_timeout_ms = spec.default_startup_timeout_ms;
+                }
             }
             effective.push(entry);
             continue;
@@ -247,6 +258,9 @@ fn resolve_effective_plugins_with_ctx(
                 entry.command = command;
                 if entry.timeout_ms.is_none() {
                     entry.timeout_ms = spec.default_timeout_ms;
+                    if entry.startup_timeout_ms.is_none() {
+                        entry.startup_timeout_ms = spec.default_startup_timeout_ms;
+                    }
                 }
                 entry
             }
@@ -256,6 +270,7 @@ fn resolve_effective_plugins_with_ctx(
                 command,
                 enabled: None,
                 timeout_ms: spec.default_timeout_ms,
+                startup_timeout_ms: spec.default_startup_timeout_ms,
                 env: BTreeMap::new(),
                 config: Value::Null,
             },
@@ -284,6 +299,9 @@ pub(crate) fn fold_configured_plugins(configured: &[PluginConfig]) -> Vec<Plugin
             }
             if cfg.timeout_ms.is_some() {
                 existing.timeout_ms = cfg.timeout_ms;
+            }
+            if cfg.startup_timeout_ms.is_some() {
+                existing.startup_timeout_ms = cfg.startup_timeout_ms;
             }
             existing
                 .env
@@ -1214,6 +1232,88 @@ mod tests {
         assert_eq!(inline_resolved[0].timeout_ms, Some(0));
     }
 
+    #[test]
+    fn resolve_effective_plugins_applies_and_folds_startup_timeout_defaults() {
+        fn by_name<'a>(entries: &'a [PluginConfig], name: &str) -> &'a PluginConfig {
+            entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap_or_else(|| panic!("missing plugin `{name}`"))
+        }
+
+        let workdir = TempDir::new().expect("workdir");
+        let exe_dir = TempDir::new().expect("exe dir");
+        _ = write_executable(exe_dir.path(), "ox-plugin-compaction");
+        _ = write_executable(exe_dir.path(), "ox-plugin-tools");
+        _ = write_executable(exe_dir.path(), "ox-plugin-guard");
+        _ = write_executable(exe_dir.path(), "ox-plugin-mcp");
+
+        let project_ox = workdir.path().join(".ox");
+        std::fs::create_dir_all(&project_ox).expect("create .ox");
+        std::fs::write(project_ox.join("guard.toml"), "rules = []\n").expect("write guard.toml");
+        std::fs::write(project_ox.join("mcp.toml"), "[servers]\n").expect("write mcp.toml");
+
+        let ctx = super::PluginDiscoveryContext {
+            workdir: workdir.path(),
+            trust: TrustDecision::Allowed,
+            exe_dir: Some(exe_dir.path()),
+            path_env: None,
+            xdg_config_home: None,
+        };
+
+        let defaults = super::resolve_effective_plugins_with_ctx(&[], &ctx);
+        assert_eq!(by_name(&defaults, "mcp").timeout_ms, Some(0));
+        assert_eq!(by_name(&defaults, "mcp").startup_timeout_ms, Some(0));
+        for other in ["compaction", "tools", "guard"] {
+            assert_eq!(by_name(&defaults, other).timeout_ms, Some(0), "{other}");
+            assert_eq!(
+                by_name(&defaults, other).startup_timeout_ms,
+                None,
+                "{other}"
+            );
+        }
+
+        // Explicit [[plugins]].timeout_ms on mcp leaves startup_timeout_ms unset so it inherits.
+        let explicit_timeout = vec![PluginConfig {
+            timeout_ms: Some(45_000),
+            ..plugin_entry("mcp")
+        }];
+        let resolved = super::resolve_effective_plugins_with_ctx(&explicit_timeout, &ctx);
+        assert_eq!(by_name(&resolved, "mcp").timeout_ms, Some(45_000));
+        assert_eq!(by_name(&resolved, "mcp").startup_timeout_ms, None);
+
+        // Explicit [[plugins]].startup_timeout_ms is preserved alongside default timeout_ms = 0.
+        let explicit_startup = vec![PluginConfig {
+            startup_timeout_ms: Some(90_000),
+            ..plugin_entry("mcp")
+        }];
+        let resolved = super::resolve_effective_plugins_with_ctx(&explicit_startup, &ctx);
+        assert_eq!(by_name(&resolved, "mcp").timeout_ms, Some(0));
+        assert_eq!(by_name(&resolved, "mcp").startup_timeout_ms, Some(90_000));
+
+        // Duplicate entries fold startup_timeout_ms with later non-None values winning.
+        let folded_entries = vec![
+            PluginConfig {
+                startup_timeout_ms: Some(60_000),
+                ..plugin_entry("mcp")
+            },
+            PluginConfig {
+                env: BTreeMap::from([("A".to_owned(), "1".to_owned())]),
+                ..plugin_entry("mcp")
+            },
+            PluginConfig {
+                startup_timeout_ms: Some(120_000),
+                ..plugin_entry("mcp")
+            },
+        ];
+        let resolved = super::resolve_effective_plugins_with_ctx(&folded_entries, &ctx);
+        assert_eq!(by_name(&resolved, "mcp").startup_timeout_ms, Some(120_000));
+        assert_eq!(
+            by_name(&resolved, "mcp").env.get("A").map(String::as_str),
+            Some("1")
+        );
+    }
+
     #[tokio::test]
     async fn spawn_plugins_skips_disabled_entries_even_with_empty_command() {
         let dir = TempDir::new().expect("create temp dir");
@@ -1638,6 +1738,7 @@ mod tests {
             command: Vec::new(),
             enabled: None,
             timeout_ms: None,
+            startup_timeout_ms: None,
             env: BTreeMap::new(),
             config: Value::Null,
         }

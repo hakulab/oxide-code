@@ -197,6 +197,7 @@ fn resolve_target_plugin(args: &PluginTestArgs) -> Result<PluginConfig> {
             command,
             enabled: Some(true),
             timeout_ms: Some(args.timeout_ms),
+            startup_timeout_ms: None,
             env: BTreeMap::new(),
             config: plugin_config_override.unwrap_or(Value::Null),
         });
@@ -236,6 +237,7 @@ fn resolve_target_plugin(args: &PluginTestArgs) -> Result<PluginConfig> {
         command: vec![binary.to_string_lossy().into_owned()],
         enabled: Some(true),
         timeout_ms: Some(args.timeout_ms),
+        startup_timeout_ms: None,
         env: BTreeMap::new(),
         config: plugin_config_override.unwrap_or(Value::Null),
     })
