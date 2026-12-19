@@ -29,7 +29,7 @@ flowchart TD
   NextTurn -->|"Yes (auto)"| Breaker
 ```
 
-1. Trigger automatically when context usage crosses the threshold (when `[compaction].enabled = true` and the high-water breaker is clear), or manually via `/compact`.
+1. Trigger automatically when context usage crosses the threshold with `[compaction].enabled = true` and the high-water breaker clear, or manually via `/compact`.
 2. Run `PreCompact` hooks to gather optional guidance.
 3. Walk backward to find a safe user-turn cut point.
 4. Rebuild active on-demand skills (`<active-skills>`) and recent subagent outputs (`<subagent-outputs>`), and unwrap any prior `<compaction-summary>` envelope into plain `previous_summary` prose.
@@ -54,7 +54,7 @@ Setting `threshold_tokens = 0` disables the absolute token ceiling so only the p
 
 When `[compaction].enabled = false`, automatic compaction is disabled while manual `/compact` remains available.
 
-During automatic compaction, `ox` retries transient plugin failures up to `[compaction].max_attempts` times with cancellable capped exponential backoff (see [`crates/ox-core/src/agent/compaction.rs`][agent-compaction-src]) while reporting progress in the TUI activity spinner.
+During automatic compaction, `ox` retries transient plugin failures up to `[compaction].max_attempts` times with cancellable capped exponential backoff while reporting progress in the TUI activity spinner.
 
 To prevent tight compaction loops when context remains near the limit, `ox` enforces a per-run high-water circuit breaker:
 
@@ -63,7 +63,7 @@ To prevent tight compaction loops when context remains near the limit, `ox` enfo
 
 ### Idle
 
-Set `[compaction].idle_timeout_secs` in `config.toml` (opt-in, recommended above your provider's prompt-cache TTL) to run automatic compaction during idle periods in the interactive TUI. Once idle time since the last user input or turn completion exceeds `idle_timeout_secs` and history exceeds `keep_recent_tokens`, `ox` runs compaction at most once per idle window and cancels immediately if you start typing or submit input.
+Set `[compaction].idle_timeout_secs` in `config.toml` to run automatic compaction during idle periods in the interactive TUI. This setting is opt-in and works best above your provider's prompt-cache TTL. Once idle time since the last user input or turn completion exceeds `idle_timeout_secs` and history exceeds `keep_recent_tokens`, `ox` runs compaction at most once per idle window and cancels immediately if you start typing or submit input.
 
 ### Manual
 
@@ -73,15 +73,15 @@ Run `/compact [focus]` in the TUI at any time (see [Commands]). Optional `focus`
 
 Before summarizing, `ox` walks backward through the conversation to find a split index `(to_summarize, to_keep)`:
 
-- Each message is estimated using a CJK-aware character heuristic plus a fixed token allowance per attachment (see [`crates/ox-core/src/compaction.rs`][compaction-src] for the exact weights and constants).
+- Each message is estimated using a CJK-aware character heuristic plus a fixed token allowance per attachment.
 - `ox` accumulates at least `keep_recent_tokens` of recent messages to keep verbatim.
-- The cut always snaps to a human user-turn boundary (`index > 0`), so tool calls and their results are never split across the compaction boundary.
+- The cut always snaps to a human user-turn boundary, so tool calls and their results are never split across the compaction boundary.
 
 If the entire conversation fits within `keep_recent_tokens` or no earlier user-turn boundary exists, compaction stops without modifying history.
 
 ## Deterministic Preservation
 
-`ox` owns the `<compaction-summary>` XML sentinel envelope and reconstructs critical session state deterministically alongside the model-generated summary (see [`crates/ox-core/src/compaction.rs`][compaction-src] for character budgets, minimum allocation thresholds, and retention limits):
+`ox` owns the `<compaction-summary>` XML sentinel envelope and reconstructs critical session state deterministically alongside the model-generated summary:
 
 - **System prompt**: Refreshed from disk on compaction and sent outside the compacted message history, keeping system prompt sections, `AGENTS.md`, `always` skills, pinned profile skills, and `SessionStart` hook context current without duplicating startup context inside conversation messages.
 
@@ -125,15 +125,13 @@ Additional customization hooks into the same pipeline:
 
 Compaction appends a boundary record to the SQLite `compactions` table while leaving all original rows in `messages` intact.
 
-In the TUI, compaction clears pre-compaction turns from the active viewport and renders the summary as a collapsible `Compaction summary` card (also used after `/resume`, `--session`, `--continue`, and `/rewind`). Each card starts collapsed with a single-line preview and archival lookup hint, and expands or collapses with `Ctrl+O` or a mouse click.
+In the TUI, compaction clears pre-compaction turns from the active viewport and renders the summary as a collapsible `Compaction summary` card. The same card appears when restoring compacted history via `/resume`, `--session`, `--continue`, or `/rewind`. Each card starts collapsed with a single-line preview and archival lookup hint, and expands or collapses with `Ctrl+O` or a mouse click.
 
 ![Collapsible compaction summary card expanding via Ctrl+O](../../assets/tui/compaction-card.webp)
 
 Session resume loads the latest compaction summary followed by messages after that boundary, and `/rewind` and `/fork` continue to operate cleanly across compaction boundaries. See [Sessions] for the SQLite schema and rewind semantics.
 
-[agent-compaction-src]: ../../../crates/ox-core/src/agent/compaction.rs
 [Commands]: ../tui/commands.md
-[compaction-src]: ../../../crates/ox-core/src/compaction.rs
 [Configuration]: configuration.md#compaction
 [Hooks]: ../extensions/hooks.md
 [ox-plugin-compaction]: ../../../plugins/ox-plugin-compaction/README.md

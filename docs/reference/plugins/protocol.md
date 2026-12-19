@@ -191,7 +191,7 @@ During `initialize`, the host resolves a shared protocol version from the plugin
 
 1. If `protocol_version` is present, the host accepts it when supported by the host (`[1]`) and rejects startup otherwise.
 2. Otherwise, if `supported_protocol_versions` is non-empty, the host selects the highest version present in both lists and rejects startup if the sets are disjoint.
-3. Otherwise, the manifest is treated as a legacy v1 plugin (`[1]`) and accepted whenever the host supports v1.
+3. Otherwise, the manifest is treated as a legacy v1 plugin and accepted whenever the host supports v1.
 
 On version mismatch, `ox` terminates the child process and reports an incompatible-protocol error. Optional `capabilities` flags all default to `false` when omitted:
 
@@ -238,7 +238,7 @@ For subprocess-backed plugins, `ox` monitors transport health and automatically 
 - If all 3 restart attempts fail, the plugin is marked unavailable and subsequent requests fast-fail, directing users to run `/plugin reload`.
 - Custom stream-backed clients and plugins explicitly closed via `shutdown` never auto-restart.
 - In interactive TUI sessions, restart attempts appear in the notice bar (`Restarting plugin <name> (attempt N/3)...`), and exhaustion appends a transcript notice and a persistent unavailable pill.
-- Run `/plugin` to open the live plugin and child-service status overlay, or `/plugin reload` to restart and reload all configured plugins immediately in the background (rewiring tools, hooks, prompt sections, attachments, and slash commands and clearing unavailable indicators on recovery).
+- Run `/plugin` to open the live plugin and child-service status overlay, or `/plugin reload` to restart and reload all configured plugins in the background, rewiring declared capabilities and clearing unavailable indicators on recovery.
 
 ## Capability Requests
 
@@ -299,17 +299,11 @@ Plugins should abort any in-flight work associated with `id` when practical. A p
 
 ## Wire Compatibility and Schema Diff Gate
 
-Within protocol v1, all wire DTOs in `ox-protocol` follow strict additive-evolution rules:
+Within protocol v1, wire messages follow strict additive-evolution rules:
 
-- Unknown fields are ignored during deserialization (`deny_unknown_fields` is prohibited on wire DTOs).
-- Additive changes (new optional fields with defaults, new enum or tagged-union variants, and widening a field to nullable) are permitted within v1.
-- Breaking changes (removing a DTO, property, enum value, or discriminator, making an optional property required, narrowing a property type, or introducing `additionalProperties: false`) are rejected by the golden schema test in `ox-protocol` (`crates/ox-protocol/schemas/v1/wire-schema.json`).
-
-Run `cargo test -p ox-protocol` to check compatibility against the committed v1 golden schema. After an additive wire DTO change, refresh the golden file with:
-
-```bash
-UPDATE_WIRE_SCHEMA=1 cargo test -p ox-protocol
-```
+- **Unknown fields**: Ignored during deserialization.
+- **Additive changes**: Permitted within v1, including new optional fields with defaults, new enum or tagged-union variants, and widening a field to nullable.
+- **Breaking changes**: Rejected by the protocol v1 schema compatibility gate, including removing a message type, property, enum value, or discriminator, making an optional property required, narrowing a property type, or introducing `additionalProperties: false`.
 
 ## Conformance Test Harness (`ox plugin test`)
 
@@ -322,11 +316,11 @@ ox plugin test <TARGET> [--config <PATH>] [--timeout-ms <MS>] \
 
 Target resolution checks, in order:
 
-1. Direct invocation when trailing `-- <ARGS>...` are passed or `<TARGET>` contains `/` (or is an absolute path).
+1. Direct invocation when trailing `-- <ARGS>...` are passed, `<TARGET>` contains `/`, or `<TARGET>` is an absolute path.
 2. A matching `[[plugins]]` entry in `--config` (or the default `config.toml`), falling back to the official plugin binary when `command` is omitted.
 3. Official plugin names and executables on `PATH` or adjacent to `ox`.
 
-The harness stubs `host/*` callbacks offline (no network or LLM calls) and checks `initialize`, declared capabilities, malformed-request handling, `$/cancelRequest` tolerance, and `shutdown` in order. It exits `0` when all checks pass and non-zero otherwise. Pass `--json` for a structured JSON report.
+The harness stubs `host/*` callbacks offline and checks `initialize`, declared capabilities, malformed-request handling, `$/cancelRequest` tolerance, and `shutdown` in order. It exits `0` when all checks pass and non-zero otherwise. Pass `--json` for a structured JSON report.
 
 [attachment-convert]: methods.md#attachmentconvert
 [command-invoke]: methods.md#commandinvoke
