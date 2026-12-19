@@ -301,9 +301,9 @@ Plugins should abort any in-flight work associated with `id` when practical. A p
 
 Within protocol v1, wire messages follow strict additive-evolution rules:
 
-- Unknown fields are ignored during deserialization.
-- Additive changes (new optional fields with defaults, new enum or tagged-union variants, and widening a field to nullable) are permitted within v1.
-- Breaking changes (removing a message type, property, enum value, or discriminator, making an optional property required, narrowing a property type, or introducing `additionalProperties: false`) are rejected by the protocol v1 schema compatibility gate.
+- **Unknown fields**: Ignored during deserialization.
+- **Additive changes**: Permitted within v1, including new optional fields with defaults, new enum or tagged-union variants, and widening a field to nullable.
+- **Breaking changes**: Rejected by the protocol v1 schema compatibility gate, including removing a message type, property, enum value, or discriminator, making an optional property required, narrowing a property type, or introducing `additionalProperties: false`.
 
 ## Conformance Test Harness (`ox plugin test`)
 
