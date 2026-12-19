@@ -7,10 +7,16 @@
 mod common;
 
 use std::fs;
+#[cfg(unix)]
+use std::io::Write as _;
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
+use ox_core::config::Config;
+use ox_core::test_support::{TEST_MODEL, TEST_PROVIDER};
 use tempfile::TempDir;
 
 use crate::common::isolated_ox_cmd;
@@ -96,10 +102,40 @@ fn load_live_cli_target() -> LiveCliTarget {
     LiveCliTarget { config_path, model }
 }
 
+fn write_sanitized_live_config(source_path: &Path, dest_dir: &Path) -> PathBuf {
+    let loaded = Config::load_from_file(source_path).expect("load OX_LIVE_CONFIG");
+    let sanitized = Config {
+        default_model: loaded.config.default_model,
+        providers: loaded.config.providers,
+        models: loaded.config.models,
+        ..Config::default()
+    };
+    let encoded = toml::to_string(&sanitized).expect("serialize sanitized live config");
+    let dest_path = dest_dir.join("live-config.toml");
+
+    #[cfg(unix)]
+    {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&dest_path)
+            .expect("create sanitized live config");
+        file.write_all(encoded.as_bytes())
+            .expect("write sanitized live config");
+    }
+    #[cfg(not(unix))]
+    fs::write(&dest_path, encoded).expect("write sanitized live config");
+
+    dest_path
+}
+
 fn run_ox(target: &LiveCliTarget, workdir: &Path, extra_args: &[&str], prompt: &str) -> Output {
     let sandbox = TempDir::new().expect("create sandbox dir");
+    let config_path = write_sanitized_live_config(&target.config_path, sandbox.path());
     let mut cmd = isolated_ox_cmd(sandbox.path());
-    cmd.arg("run").arg("--config").arg(&target.config_path);
+    cmd.arg("run").arg("--config").arg(&config_path);
     if let Some(model) = &target.model {
         cmd.arg("--model").arg(model);
     }
@@ -111,4 +147,93 @@ fn run_ox(target: &LiveCliTarget, workdir: &Path, extra_args: &[&str], prompt: &
         .arg(prompt)
         .output()
         .expect("run ox binary")
+}
+
+#[test]
+fn sanitize_live_config_keeps_providers_and_models_and_strips_extensions() {
+    let source_dir = TempDir::new().expect("create source config dir");
+    let pkg_dir = source_dir.path().join("pkg");
+    fs::create_dir_all(&pkg_dir).expect("create dummy package root");
+
+    let source_config = source_dir.path().join("config.toml");
+    let pkg_dir_str = pkg_dir.display();
+    fs::write(
+        &source_config,
+        formatdoc! {r#"
+            default_model = "primary"
+            package_roots = ["{pkg_dir_str}"]
+
+            [providers.{TEST_PROVIDER}]
+            wire = "openai"
+            base_url = "https://example.invalid/v1"
+            api_key = "test-inline-key"
+
+            [providers.{TEST_PROVIDER}.extra_headers]
+            x-custom-auth = "test-header-value"
+
+            [models.primary]
+            provider = "{TEST_PROVIDER}"
+            model = "{TEST_MODEL}"
+
+            [mcp.servers.example]
+            command = "echo"
+
+            [guard]
+            enabled = true
+
+            [[plugins]]
+            name = "custom-plugin"
+            command = ["echo", "plugin"]
+
+            [[hooks]]
+            event = "PreToolUse"
+            command = ["echo", "hook"]
+        "#},
+    )
+    .expect("write source config");
+
+    let dest_dir = TempDir::new().expect("create destination dir");
+    let sanitized_path = write_sanitized_live_config(&source_config, dest_dir.path());
+    assert_eq!(sanitized_path, dest_dir.path().join("live-config.toml"));
+
+    #[cfg(unix)]
+    {
+        let mode = fs::metadata(&sanitized_path)
+            .expect("stat sanitized config")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let reloaded = Config::load_from_file(&sanitized_path)
+        .expect("reload sanitized config")
+        .config;
+    assert_eq!(reloaded.default_model.as_deref(), Some("primary"));
+
+    let provider = reloaded
+        .providers
+        .get(TEST_PROVIDER)
+        .expect("provider preserved");
+    assert_eq!(provider.api_key.as_deref(), Some("test-inline-key"));
+    assert_eq!(
+        provider
+            .extra_headers
+            .get("x-custom-auth")
+            .map(String::as_str),
+        Some("test-header-value")
+    );
+
+    let model = reloaded.models.get("primary").expect("model preserved");
+    assert_eq!(model.provider, TEST_PROVIDER);
+    assert_eq!(model.model, TEST_MODEL);
+
+    assert!(reloaded.mcp.is_empty(), "mcp should be stripped");
+    assert!(reloaded.guard.is_empty(), "guard should be stripped");
+    assert!(reloaded.plugins.is_empty(), "plugins should be stripped");
+    assert!(reloaded.hooks.is_empty(), "hooks should be stripped");
+    assert!(
+        reloaded.package_roots.is_empty(),
+        "package_roots should be stripped"
+    );
 }
