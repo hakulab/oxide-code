@@ -11,7 +11,7 @@ This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on
 
 ### Rewind, Branching & Steering
 
-`ox` separates `/rewind`, `/fork`, `/side`, and `/btw` on SQLite and keeps mid-stream steering in normal history (see [Commands], [Sessions]). `/rewind` rewinds SQLite transcript history non-destructively today, while pre-edit workspace file rollback is planned[^snapshots]. This avoids:
+`ox` persists `/rewind`, `/fork`, and `/side` in SQLite, keeps mid-stream steering in normal history, and runs `/btw` as an ephemeral side-question fork without writing to the session database (see [Commands], [Sessions]). In `/rewind`, pressing `Enter` deletes the selected turn and later rows from the current branch, while pressing `f` in the picker forks a new branch that preserves the original session history. Compaction epochs remain non-destructive, and pre-edit workspace file rollback is planned[^snapshots]. This avoids:
 
 - [Un-rewindable][codex-60063] or [un-branchable][codex-38865] mid-turn `steer` messages, and [hidden steered messages in desktop replay / fork][codex-19975]
 - [Mid-run steering derailing the primary task][codex-11062]
@@ -41,17 +41,17 @@ This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on
 
 Each Codex CLI surface projects onto `ox`'s orthogonal core primitives or out-of-process plugins (see [Architectural Principles]).
 
-| Codex CLI                          | `oxide-code` (`ox`)                                                                         | Notes                                                                                               |
-| ---------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `~/.codex/config.toml`             | `$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml` ([Configuration], [Models])           | Read-only TOML, with trust approvals stored in `$XDG_STATE_HOME/ox/trusted.toml`                    |
-| `AGENTS.md` / `AGENTS.override.md` | Layered `AGENTS.md` + `.ox/prompts/*.md` ([System Prompt Sections])                         | Package, user, and trusted workspace layers merge deterministically                                 |
-| Skills (`SKILL.md`)                | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Supports `activation`: `always` / `on-demand` plus `on-files` and `on-tools` matchers               |
-| Custom prompts                     | `SKILL.md` with `user-invocable: true` ([Skills])                                           | Invoked via `/<name>` in the TUI                                                                    |
-| `[profiles.<name>]`                | `[profiles.<name>]` or `profiles/<name>.md` ([Subagents])                                   | Shared by `ox --profile` and `invoke_subagent`                                                      |
-| Hooks                              | `[[hooks]]` ([Command Hooks]) + [`ox-plugin-guard`][Guard Plugin]                           | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                            |
-| MCP servers                        | `mcp.toml` / `mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                                   | Deferred tool schemas enabled by default (`defer_tools = true`)                                     |
-| Plugins / UI                       | `[[plugins]]` ([Plugin Protocol]), [Plugin UI], [`ox-plugin-statusline`][Statusline Plugin] | Out-of-process NDJSON-RPC 2.0 plugins, custom ANSI SGR views, and planned desktop GUI[^desktop-gui] |
-| Sessions and `codex exec`          | `/rewind`, `/fork`, `/side`, `/btw` ([Sessions], [Commands]) and `ox run -p` ([CLI])        | Non-destructive SQLite epochs (file snapshots[^snapshots]) and headless runs with `--profile`       |
+| Codex CLI                          | `oxide-code` (`ox`)                                                                         | Notes                                                                                                                                                       |
+| ---------------------------------- | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `~/.codex/config.toml`             | `$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml` ([Configuration], [Models])           | Read-only TOML, with trust approvals stored in `$XDG_STATE_HOME/ox/trusted.toml`                                                                            |
+| `AGENTS.md` / `AGENTS.override.md` | Layered `AGENTS.md` + `.ox/prompts/*.md` ([System Prompt Sections])                         | Package, user, and trusted workspace layers merge deterministically                                                                                         |
+| Skills (`SKILL.md`)                | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Supports `activation`: `always` / `on-demand` plus `on-files` and `on-tools` matchers                                                                       |
+| Custom prompts                     | `SKILL.md` with `user-invocable: true` ([Skills])                                           | Invoked via `/<name>` in the TUI                                                                                                                            |
+| `[profiles.<name>]`                | `[profiles.<name>]` or `profiles/<name>.md` ([Subagents])                                   | Shared by `ox --profile` and `invoke_subagent`                                                                                                              |
+| Hooks                              | `[[hooks]]` ([Command Hooks]) + [`ox-plugin-guard`][Guard Plugin]                           | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                                                                                    |
+| MCP servers                        | `mcp.toml` / `mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                                   | Deferred tool schemas enabled by default (`defer_tools = true`)                                                                                             |
+| Plugins / UI                       | `[[plugins]]` ([Plugin Protocol]), [Plugin UI], [`ox-plugin-statusline`][Statusline Plugin] | Out-of-process NDJSON-RPC 2.0 plugins, custom ANSI SGR views, and planned desktop GUI[^desktop-gui]                                                         |
+| Sessions and `codex exec`          | `/rewind`, `/fork`, `/side`, `/btw` ([Sessions], [Commands]) and `ox run -p` ([CLI])        | In-place `/rewind` (`f` forks non-destructively), non-destructive compaction epochs, planned file snapshots[^snapshots], and headless runs with `--profile` |
 
 ## Migrate with an Agent Skill
 
@@ -63,7 +63,7 @@ Codex plugins are declarative bundles without a general out-of-process RPC proto
 
 - **Full RPC capabilities**: One standalone executable can register tools, dynamic slash commands, lifecycle hooks, prompt sections, attachment converters, compaction handlers, and fullscreen ANSI SGR views.
 - **Re-entrant host callbacks**: Plugins invoke `host/complete`, `host/invoke_tool`, `host/ask_permission`, and `host/log` directly without spawning cold nested CLI subprocesses for LLM evaluation or tool reuse.
-- **Predictable lifecycle**: The host forwards opaque `[[plugins]].config` and `env` maps in `initialize`, enforces host-side `timeout_ms`, and sends `$/cancelRequest` and `shutdown` cleanly (see [Building Plugins]).
+- **Predictable lifecycle**: The host forwards opaque `[[plugins]].config` in `initialize`, passes `[[plugins]].env` in the child process environment, enforces host-side `timeout_ms`, and sends `$/cancelRequest` and `shutdown` cleanly (see [Building Plugins]).
 
 [^desktop-gui]: Planned ACP-backed desktop GUI frontend reusing the `ox` core, tracked in [#1174][Issue 1174].
 

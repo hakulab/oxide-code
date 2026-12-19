@@ -80,10 +80,23 @@ Before inspecting or translating any configuration, read the current schemas and
 6. **Import sessions idempotently (if requested)**:
 
    - Run `ox sessions list` first if `${XDG_DATA_HOME:-~/.local/share}/ox/sessions.db` does not exist so `ox` initializes the database.
+
    - Verify `PRAGMA user_version` matches `CURRENT_SCHEMA_VERSION` in `crates/ox-core/src/session/schema.rs`.
+
    - Map source messages to `ContentBlock` JSON per `crates/ox-core/src/message.rs`.
+
    - Assign deterministic `sessions.id` values using the harness prefix (`<harness>-<source-id>` or `<harness>-<short-sha256>`).
-   - Upsert inside `BEGIN IMMEDIATE` transactions using `INSERT ... ON CONFLICT(id) DO UPDATE`, updating `sessions` and replacing `messages` only when source `updated_at` or message count grew. Never use `INSERT OR REPLACE`, because deleting and re-inserting the row triggers `ON DELETE SET NULL` on forked children's `parent_session_id` and `ON DELETE CASCADE` on `compactions` under `PRAGMA foreign_keys = ON`.
+
+   - Before modifying an existing `sessions.id`, run `ox sessions live --json` and confirm no active `ox` session is open on that target session ID. Because `ox sessions live` does not cover every client (such as ACP), also confirm with the user that all `ox` clients (TUI, headless, and ACP) using the target session are closed.
+
+   - Import inside `BEGIN IMMEDIATE` transactions. Never use `INSERT OR REPLACE`, because deleting and re-inserting the `sessions` row triggers `ON DELETE SET NULL` on forked children's `parent_session_id` and `ON DELETE CASCADE` on `compactions` under `PRAGMA foreign_keys = ON`. Never delete or overwrite existing `messages` rows in place, because doing so erases local `ox` turns and invalidates `compactions.up_to_seq` boundaries read by `load_active_messages` in `crates/ox-core/src/session.rs`.
+
+   - On re-import of an existing `sessions.id`, compare stored `messages` (`ORDER BY seq ASC`) against the mapped source messages before writing:
+
+     - If every stored message matches the corresponding prefix of the source transcript (`role` and `content`) and the source has additional trailing messages, check whether the stored `sessions.updated_at` is newer than expected or the session may have been rewound locally, and ask for user confirmation before appending in that case. When appending, insert only the new suffix starting at the next `seq`, bump `sessions.updated_at`, fill only missing `sessions` metadata fields, and preserve existing local `title`, `working_dir`, and `archived_at` values.
+     - If the source transcript is identical to or a prefix of the stored messages, skip the session without modifying `messages`.
+     - If any prefix message differs (for example after continuing or rewinding the session locally in `ox`), leave the existing session untouched, derive a stable alternate ID from the source session ID, the divergence `seq`, and a short digest of the first differing source message (such as `<harness>-<source-id>-div-<seq>-<digest>`), and apply the same prefix check to that alternate session so subsequent source growth appends cleanly without creating duplicate sessions or colliding on repeated divergences at the same `seq`.
+
    - Enforce `0o700` permissions on the data directory and `0o600` on `sessions.db`.
 
 7. **Verify** and report the final summary to the user:
