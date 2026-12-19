@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
@@ -20,7 +20,7 @@ use super::super::{
     MAX_TASK_PREVIEW_ENTRIES, TaskId, TaskKind, TaskState, ToolCallStatus, TranscriptEntry,
     format_elapsed_compact,
 };
-use super::{ctrl, key, test_app, type_text};
+use super::{ctrl, key, super_key, test_app, type_text};
 use crate::notices::NoticeSeverity;
 use crate::test_support::plugin_task_started;
 
@@ -423,6 +423,10 @@ fn task_strip_keyboard_focus_navigation_dismiss_and_cancel() {
     assert!(app.is_task_strip_focused());
     assert_eq!(app.input(), "line1\nline2");
 
+    for modifier in [KeyModifiers::SUPER, KeyModifiers::META, KeyModifiers::HYPER] {
+        let event = KeyEvent::new(KeyCode::Char('k'), modifier);
+        assert_eq!(app.handle_key(event), None, "{event:?}");
+    }
     assert_eq!(
         app.handle_key(key(KeyCode::Char('k'))),
         Some(AppAction::CancelTask(TaskId::Subagent("worker-1".into())))
@@ -504,6 +508,7 @@ fn task_preview_open_switch_scroll_expand_kill_message_and_permission_auto_exit(
     app.handle_key(ctrl('o'));
     assert!(expect_task_preview(&app).expanded);
 
+    assert_eq!(app.handle_key(super_key('k')), None);
     assert_eq!(
         app.handle_key(key(KeyCode::Char('k'))),
         Some(AppAction::CancelTask(TaskId::Subagent("worker-1".into())))
@@ -518,6 +523,8 @@ fn task_preview_open_switch_scroll_expand_kill_message_and_permission_auto_exit(
     type_text(&mut app, "check ");
     app.handle_paste("line1\r\nline2\nline3!".into());
     app.handle_key(key(KeyCode::Backspace));
+    assert_eq!(app.handle_key(super_key(KeyCode::Esc)), None);
+    assert_eq!(app.handle_key(super_key(KeyCode::Enter)), None);
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::SendSubagentMessage {

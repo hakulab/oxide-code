@@ -792,35 +792,36 @@ impl App {
             self.unfocus_task_strip();
             return None;
         }
-        let no_ctrl_alt = !key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        if !matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) {
+            return None;
+        }
+
         match key.code {
-            KeyCode::Up if no_ctrl_alt => {
+            KeyCode::Up => {
                 if !self.tasks.select_prev() {
                     self.unfocus_task_strip();
                 }
                 None
             }
-            KeyCode::Down if no_ctrl_alt => {
+            KeyCode::Down => {
                 self.tasks.select_next();
                 None
             }
-            KeyCode::Enter if no_ctrl_alt => {
+            KeyCode::Enter => {
                 _ = self.open_task_preview_selected();
                 None
             }
-            KeyCode::Esc if no_ctrl_alt => {
+            KeyCode::Esc => {
                 self.unfocus_task_strip();
                 None
             }
-            KeyCode::Char('x') if no_ctrl_alt => {
+            KeyCode::Char('x') => {
                 if self.tasks.dismiss_selected() && self.tasks.records().is_empty() {
                     self.unfocus_task_strip();
                 }
                 None
             }
-            KeyCode::Char('k') if no_ctrl_alt => self.tasks.selected().and_then(|record| {
+            KeyCode::Char('k') => self.tasks.selected().and_then(|record| {
                 record
                     .is_active()
                     .then(|| AppAction::CancelTask(record.id.clone()))
@@ -854,60 +855,61 @@ impl App {
             return None;
         }
 
-        let no_ctrl_alt = !key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        if !matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) {
+            return None;
+        }
+
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') if no_ctrl_alt => {
+            KeyCode::Esc | KeyCode::Char('q') => {
                 self.close_task_preview();
                 None
             }
-            KeyCode::Left if no_ctrl_alt => {
+            KeyCode::Left => {
                 self.switch_task_preview(-1);
                 None
             }
-            KeyCode::Right if no_ctrl_alt => {
+            KeyCode::Right => {
                 self.switch_task_preview(1);
                 None
             }
-            KeyCode::Up if no_ctrl_alt => {
+            KeyCode::Up => {
                 if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_ref() {
                     state.scroll_by(1, true);
                 }
                 None
             }
-            KeyCode::Down if no_ctrl_alt => {
+            KeyCode::Down => {
                 if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_ref() {
                     state.scroll_by(1, false);
                 }
                 None
             }
-            KeyCode::PageUp if no_ctrl_alt => {
+            KeyCode::PageUp => {
                 if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_ref() {
                     state.scroll_by(state.page_scroll_step(), true);
                 }
                 None
             }
-            KeyCode::PageDown if no_ctrl_alt => {
+            KeyCode::PageDown => {
                 if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_ref() {
                     state.scroll_by(state.page_scroll_step(), false);
                 }
                 None
             }
-            KeyCode::Home if no_ctrl_alt => {
+            KeyCode::Home => {
                 if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_ref() {
                     state.scroll.set_offset(u16::MAX);
                 }
                 None
             }
-            KeyCode::End if no_ctrl_alt => {
+            KeyCode::End => {
                 if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_ref() {
                     state.scroll.reset();
                 }
                 None
             }
-            KeyCode::Char('k') if no_ctrl_alt => self.cancel_previewed_task(),
-            KeyCode::Char('m') if no_ctrl_alt => {
+            KeyCode::Char('k') => self.cancel_previewed_task(),
+            KeyCode::Char('m') => {
                 self.start_task_preview_message();
                 None
             }
@@ -947,14 +949,12 @@ impl App {
             return None;
         };
         match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => {
+            (KeyCode::Esc, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
                 state.message_draft = None;
                 state.message_cursor = 0;
                 None
             }
-            (KeyCode::Enter, mods)
-                if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
+            (KeyCode::Enter, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
                 let draft = state.message_draft.take().unwrap_or_default();
                 state.message_cursor = 0;
                 let body = draft.trim().to_owned();

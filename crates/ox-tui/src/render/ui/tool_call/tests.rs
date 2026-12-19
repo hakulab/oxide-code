@@ -9,9 +9,10 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::{
     DiffStats, HeaderBadge, HeaderParts, ToolCallCtx, ToolCallView, build_header_line, digit_width,
-    expand_tabs, format_duration, render_tool_call, strip_ansi_and_controls, summarize_args,
+    format_duration, render_tool_call, strip_ansi_and_controls, summarize_args,
 };
 use crate::app::ToolCallStatus;
+use crate::expand_tabs;
 use crate::style::config::{TuiGlyphsConfig, load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::{RenderCtx, Theme};
 use crate::test_support::line_text;
@@ -805,6 +806,81 @@ fn diff_block_parses_hunks_highlights_per_hunk_and_separates_multiple_hunks() {
             && s.style.fg == theme.code.number.fg
             && s.style.bg == theme.diff.removed.bg
     }));
+}
+
+#[test]
+fn diff_block_sanitizes_ansi_escapes_in_fallback_and_plain_hunks() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 80,
+            theme: &theme,
+            expanded: true,
+        },
+        glyphs: &glyphs,
+        running_glyph: "*",
+        inner_width: 80,
+        ascii: true,
+    };
+    let display = [
+        indoc! {"
+            -old \x1b]52;c;cHduZWQ=\x07text
+            +new\x1b[31m red\x1b[0m\tvalue
+        "},
+        indoc! {"
+            @@ -1,2 +1,2 @@
+             context \x1b]52;c;cHduZWQ=\x07text
+            -old\x1b[31m red\x1b[0m\tvalue
+            +new \x1b[2J\x08text
+            \\ No newline\x1b]52;c;cHduZWQ=\x1b\\ at end of file
+        "},
+    ]
+    .into_iter()
+    .fold(ToolDisplay::default(), |display, content| {
+        display.with_block(DisplayBlock::Diff {
+            path: None,
+            lang: None,
+            start_line: None,
+            additions: None,
+            deletions: None,
+            old_text: None,
+            new_text: None,
+            content: content.into(),
+            truncated: false,
+            omitted_lines: None,
+        })
+    });
+    let status = ToolCallStatus::Ok("patched".into());
+    let mut out = Vec::new();
+
+    render_tool_call(
+        &mut out,
+        ToolCallView {
+            name: "edit",
+            arguments: "",
+            summary: Some("src/lib.rs"),
+            status: &status,
+            display: Some(&display),
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+
+    let texts: Vec<String> = out.iter().map(line_text).collect();
+    assert_eq!(
+        &texts[1..],
+        [
+            "   | -old text",
+            "   | +new red    value",
+            "   | ",
+            "   | 1   context text",
+            "   | 2 - old red    value",
+            "   | 2 + new text",
+            r"   |     \ No newline at end of file",
+        ]
+    );
 }
 
 #[test]

@@ -9,8 +9,7 @@ use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    DiffStats, GutterCtx, digit_width, expand_tabs, push_gutter_line, push_truncated_notice,
-    sanitize_body_line,
+    DiffStats, GutterCtx, digit_width, push_gutter_line, push_truncated_notice, sanitize_body_line,
 };
 use crate::render::highlight::HighlightState;
 use crate::render::markdown::{MarkdownOptions, render_markdown};
@@ -235,8 +234,7 @@ fn render_code_block(
                 format!("{line_no:>num_w$} {sep}"),
                 gutter_ctx.theme.chrome.muted,
             );
-            let expanded = expand_tabs(raw_line);
-            let code_spans = highlighter.highlight_line(&expanded, gutter_ctx.theme);
+            let code_spans = highlighter.highlight_line(raw_line, gutter_ctx.theme);
             if fits_gutter_and_num {
                 let options = WrapOptions::new(gutter_ctx.width)
                     .initial_indent(vec![gutter_ctx.gutter.clone(), num_prefix])
@@ -251,8 +249,7 @@ fn render_code_block(
         }
     } else {
         for raw_line in raw_lines {
-            let expanded = expand_tabs(raw_line);
-            let code_spans = highlighter.highlight_line(&expanded, gutter_ctx.theme);
+            let code_spans = highlighter.highlight_line(raw_line, gutter_ctx.theme);
             push_gutter_line(out, Line::from(code_spans), gutter_ctx);
         }
     }
@@ -291,11 +288,11 @@ fn render_diff_block(
     let hunks = parse_unified_hunks(block.content);
     if hunks.is_empty() {
         for line in block.content.lines() {
-            let expanded = expand_tabs(line);
-            let style = diff_fallback_line_style(&expanded, theme);
+            let clean = sanitize_body_line(line);
+            let style = diff_fallback_line_style(&clean, theme);
             push_gutter_line(
                 out,
-                Line::from(Span::styled(expanded.into_owned(), style)),
+                Line::from(Span::styled(clean.into_owned(), style)),
                 gutter_ctx,
             );
         }
@@ -425,31 +422,38 @@ fn render_diff_hunks(
             clean_lang.map_or_else(HighlightState::default, HighlightState::for_lang);
 
         for diff_line in &hunk.lines {
-            let expanded = expand_tabs(diff_line.text);
             let (line_no, sign, gutter_style, code_spans) = match diff_line.kind {
                 DiffLineKind::Added => (
                     diff_line.new_no,
                     '+',
                     theme.diff.added.add_modifier(Modifier::DIM),
-                    highlight_diff_line(&mut highlighter, &expanded, theme.diff.added, theme),
+                    highlight_diff_line(&mut highlighter, diff_line.text, theme.diff.added, theme),
                 ),
                 DiffLineKind::Removed => (
                     diff_line.old_no,
                     '-',
                     theme.diff.removed.add_modifier(Modifier::DIM),
-                    highlight_diff_line(&mut highlighter, &expanded, theme.diff.removed, theme),
+                    highlight_diff_line(
+                        &mut highlighter,
+                        diff_line.text,
+                        theme.diff.removed,
+                        theme,
+                    ),
                 ),
                 DiffLineKind::Context => (
                     diff_line.new_no,
                     ' ',
                     theme.chrome.muted,
-                    highlight_context_line(&mut highlighter, &expanded, theme),
+                    highlight_context_line(&mut highlighter, diff_line.text, theme),
                 ),
                 DiffLineKind::Meta => (
                     None,
                     ' ',
                     theme.chrome.muted,
-                    vec![Span::styled(expanded.into_owned(), theme.chrome.muted)],
+                    vec![Span::styled(
+                        sanitize_body_line(diff_line.text).into_owned(),
+                        theme.chrome.muted,
+                    )],
                 ),
             };
 
@@ -478,7 +482,10 @@ fn highlight_diff_line(
     theme: &Theme,
 ) -> Vec<Span<'static>> {
     if !highlighter.is_active() {
-        return vec![Span::styled(text.to_owned(), diff_style)];
+        return vec![Span::styled(
+            sanitize_body_line(text).into_owned(),
+            diff_style,
+        )];
     }
     let mut spans = highlighter.highlight_line(text, theme);
     if let Some(bg) = diff_style.bg {
@@ -501,7 +508,10 @@ fn highlight_context_line(
     theme: &Theme,
 ) -> Vec<Span<'static>> {
     if !highlighter.is_active() {
-        return vec![Span::styled(text.to_owned(), theme.tool.body)];
+        return vec![Span::styled(
+            sanitize_body_line(text).into_owned(),
+            theme.tool.body,
+        )];
     }
     highlighter.highlight_line(text, theme)
 }
