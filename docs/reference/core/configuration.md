@@ -147,7 +147,7 @@ reasoning_effort = "medium"
 
 [models.gemini-fast]
 provider = "google"
-model = "gemini-4-hydrogen"
+model = "gemini-helium"
 
 [profiles]
 default = "gemini"

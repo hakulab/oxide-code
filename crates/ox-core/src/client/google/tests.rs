@@ -25,9 +25,7 @@ async fn streams_reasoning_text_tool_call_and_usage() {
     "#};
 
     Mock::given(method("POST"))
-        .and(path(
-            "/v1beta/models/gemini-4-hydrogen:streamGenerateContent",
-        ))
+        .and(path("/v1beta/models/gemini-helium:streamGenerateContent"))
         .and(query_param("alt", "sse"))
         .and(header("x-goog-api-key", "test-key"))
         .respond_with(
@@ -47,7 +45,7 @@ async fn streams_reasoning_text_tool_call_and_usage() {
     .unwrap();
 
     let req = Request {
-        model: "gemini-4-hydrogen".into(),
+        model: "gemini-helium".into(),
         system: Some("You are concise.".into()),
         messages: vec![Message::user("Hi")],
         tools: vec![ToolSpec {
@@ -556,7 +554,7 @@ async fn standalone_thought_signature_without_text_emits_reasoning_delta() {
 #[test]
 fn tool_result_resolves_originating_tool_name() {
     let req = Request {
-        model: "gemini-4-hydrogen".into(),
+        model: "gemini-helium".into(),
         system: None,
         messages: vec![
             Message::user("Read Cargo.toml"),
@@ -710,7 +708,7 @@ fn maps_reasoning_effort_levels() {
 
     for (effort, expected_thinking) in cases {
         let req = Request {
-            model: "gemini-4-hydrogen".into(),
+            model: "gemini-helium".into(),
             system: None,
             messages: vec![Message::user("ping")],
             tools: Vec::new(),

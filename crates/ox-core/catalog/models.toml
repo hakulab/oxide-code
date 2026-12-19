@@ -19,8 +19,8 @@ supported_efforts = ["low", "medium", "high", "xhigh"]
 input_modalities = ["text", "image", "pdf"]
 
 [[models]]
-id = "gemini-4-hydrogen"
-name = "Gemini 4 Hydrogen"
+id = "gemini-helium"
+name = "Gemini Helium"
 provider_wire = "google"
 context_window = 1048576
 max_output_tokens = 65536

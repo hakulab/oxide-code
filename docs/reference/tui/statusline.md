@@ -37,9 +37,9 @@ The TUI sends the same enriched JSON payload to `ox-plugin-statusline` `render` 
 {
   "cwd": "/path/to/repo",
   "model": {
-    "id": "gemini-4-hydrogen",
+    "id": "gemini-helium",
     // Optional (omitted when empty)
-    "display_name": "Gemini 4 Hydrogen",
+    "display_name": "Gemini Helium",
   },
   "context": {
     "used_tokens": 12000,

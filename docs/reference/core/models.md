@@ -115,7 +115,7 @@ default_model = "gemini-4-neon"
 [profiles]
 flagship = "gemini-4-carbon"
 standard = "gemini-4-neon"
-mini = "gemini-4-hydrogen"
+mini = "gemini-helium"
 ```
 
 CLI `--profile <name>` and `invoke_subagent` look up profiles by key and fail strictly when a requested profile is missing. See [Configuration][profiles-config] for the canonical profile field table and standalone `profiles/` file schema.
