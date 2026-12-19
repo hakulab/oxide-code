@@ -37,7 +37,7 @@ UPDATE_WIRE_SCHEMA=1 cargo test -p ox-protocol
 
 ## Opt-in Live Smoke Tests
 
-Run the `live` target in `ox-core` for provider wire contracts, usage, and prompt caching, or `live_cli` in `ox` for end-to-end `ox run` text and tool-call roundtrips, using any valid local `ox` TOML configuration file:
+Run the `live` target in `ox-core` for provider wire contracts, usage, and prompt caching, or `live_cli` in `ox` for end-to-end `ox run` text and tool-call roundtrips, using any valid local `ox` TOML configuration file (never committed to the repository):
 
 ```bash
 OX_LIVE_CONFIG=/path/to/config.toml cargo test -p ox-core --test live -- --ignored --nocapture

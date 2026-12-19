@@ -317,11 +317,11 @@ ox plugin test <TARGET> [--config <PATH>] [--timeout-ms <MS>] \
 
 Target resolution checks, in order:
 
-1. Direct invocation when trailing `-- <ARGS>...` are passed, `<TARGET>` contains `/`, or `<TARGET>` is an absolute path.
+1. Direct invocation when trailing `-- <ARGS>...` are passed or `<TARGET>` contains `/`.
 2. A matching `[[plugins]]` entry in `--config` (or the default `config.toml`), falling back to the official plugin binary when `command` is omitted.
 3. Official plugin names and executables on `PATH` or adjacent to `ox`.
 
-The harness stubs `host/*` callbacks offline and checks `initialize`, declared capabilities, malformed-request handling, `$/cancelRequest` tolerance, and `shutdown` in order. It exits `0` when all checks pass and non-zero otherwise. Pass `--json` for a structured JSON report.
+The harness stubs `host/*` callbacks offline (no network or LLM calls) and checks `initialize`, declared capabilities, malformed-request handling, `$/cancelRequest` tolerance, and `shutdown` in order. It exits `0` when all checks pass and non-zero otherwise. Pass `--json` for a structured JSON report.
 
 [attachment-convert]: methods.md#attachmentconvert
 [command-invoke]: methods.md#commandinvoke
