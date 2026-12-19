@@ -2905,7 +2905,6 @@ async fn session_list_paginates_filters_cwd_and_rejects_malformed_cursor() -> Re
     let canonical_a = std::fs::canonicalize(&dir_a)?;
     let canonical_b = std::fs::canonicalize(&dir_b)?;
     let link_a = dir.path().join("link-a");
-    #[cfg(unix)]
     std::os::unix::fs::symlink(&dir_a, &link_a)?;
 
     let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
@@ -2979,12 +2978,8 @@ async fn session_list_paginates_filters_cwd_and_rejects_malformed_cursor() -> Re
         "empty title should be omitted"
     );
 
-    #[cfg(unix)]
-    let filter_path = link_a;
-    #[cfg(not(unix))]
-    let filter_path = dir_a;
     harness
-        .send_rpc(3, "session/list", Some(json!({ "cwd": filter_path })))
+        .send_rpc(3, "session/list", Some(json!({ "cwd": link_a })))
         .await?;
     let filtered = harness.read().await?;
     assert_eq!(filtered["id"], 3);
@@ -3007,7 +3002,6 @@ async fn session_list_paginates_filters_cwd_and_rejects_malformed_cursor() -> Re
     harness.finish().await
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn session_list_matches_symlink_and_canonical_cwd_across_new_fork_and_legacy_rows()
 -> Result<()> {
