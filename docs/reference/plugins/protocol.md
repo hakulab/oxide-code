@@ -47,14 +47,15 @@ env = { EXAMPLE_MODE = "strict" }
 config = { mode = "strict", retries = 3 }
 ```
 
-| Field        | Type                  | Default  | Description                                                                                                                                  |
-| ------------ | --------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`       | `string`              | Required | Human-readable plugin name                                                                                                                   |
-| `command`    | `string[]`            | `[]`     | Executable and arguments to spawn (required for enabled non-official plugins, optional for overrides)                                        |
-| `enabled`    | `boolean`             | `true`   | Whether the plugin is active (`false` disables the plugin, including auto-enabled official plugins)                                          |
-| `timeout_ms` | `integer`             | `30000`  | Per-request timeout in milliseconds (`0` disables per-RPC timeouts for long-running calls while keeping `initialize` and `shutdown` bounded) |
-| `env`        | `map<string, string>` | None     | Extra environment variables for the child process                                                                                            |
-| `config`     | `any`                 | `{}`     | Opaque plugin configuration forwarded in `initialize`                                                                                        |
+| Field                | Type                  | Default                               | Description                                                                                                                                  |
+| -------------------- | --------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`               | `string`              | Required                              | Human-readable plugin name                                                                                                                   |
+| `command`            | `string[]`            | `[]`                                  | Executable and arguments to spawn (required for enabled non-official plugins, optional for overrides)                                        |
+| `enabled`            | `boolean`             | `true`                                | Whether the plugin is active (`false` disables the plugin, including auto-enabled official plugins)                                          |
+| `timeout_ms`         | `integer`             | `30000`                               | Per-request timeout in milliseconds (`0` disables per-RPC timeouts for long-running calls while keeping `initialize` and `shutdown` bounded) |
+| `startup_timeout_ms` | `integer`             | `timeout_ms` (if positive) or `30000` | `initialize` handshake timeout in milliseconds (`0` disables the host-side `initialize` timeout for plugins that enforce their own budgets)  |
+| `env`                | `map<string, string>` | None                                  | Extra environment variables for the child process                                                                                            |
+| `config`             | `any`                 | `{}`                                  | Opaque plugin configuration forwarded in `initialize`                                                                                        |
 
 ## Lifecycle Requests
 

@@ -46,7 +46,7 @@ Config-gated plugins check trusted `<workdir>/.ox/` and `$XDG_CONFIG_HOME/ox/` f
 | `mcp`        | `ox-plugin-mcp`        | Core | Enabled when `mcp.toml` / `mcp.json`, `[mcp]`, or inline `[[plugins]]` config is present |
 | `statusline` | `ox-plugin-statusline` | TUI  | Launched by the TUI unless `[statusline].enabled = false` or `command` is set            |
 
-When auto-enabled, `compaction`, `tools`, `guard`, and `mcp` default to `timeout_ms = 0` so long-running completions, shell commands, and MCP requests are not cut off by the 30-second RPC default. Missing official plugin binaries are skipped silently. Non-official binaries are never auto-discovered.
+When auto-enabled, `compaction`, `tools`, `guard`, and `mcp` default to `timeout_ms = 0` so long-running completions, shell commands, and MCP requests are not cut off by the 30-second RPC default. `mcp` also defaults to `startup_timeout_ms = 0` so `ox-plugin-mcp`'s own per-server `startup_timeout_ms` governs server startup and error isolation. Missing official plugin binaries are skipped silently. Non-official binaries are never auto-discovered.
 
 To opt out of a core official plugin, set `enabled = false` under `[[plugins]]` (no `command` needed):
 

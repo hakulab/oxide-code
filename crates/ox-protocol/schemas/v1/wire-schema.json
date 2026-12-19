@@ -2286,6 +2286,12 @@
         "description": "Human-readable plugin name.",
         "type": "string"
       },
+      "startup_timeout_ms": {
+        "description": "Optional `initialize` handshake timeout in milliseconds (defaults to [`Self::timeout_ms`]\nwhen positive or [`DEFAULT_PLUGIN_TIMEOUT_MS`] otherwise, or `0` to disable the host-side\n`initialize` timeout for plugins that enforce their own startup budgets).",
+        "format": "uint64",
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
       "timeout_ms": {
         "description": "Optional per-request timeout in milliseconds (defaults to [`DEFAULT_PLUGIN_TIMEOUT_MS`],\nor `0` to disable per-RPC timeouts while keeping `initialize` and `shutdown` bounded).",
         "format": "uint64",

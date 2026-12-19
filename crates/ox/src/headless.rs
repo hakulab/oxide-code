@@ -768,6 +768,7 @@ mod tests {
             command: mock_plugin_command("echo_shutdown", &[&shutdown_marker]),
             enabled: None,
             timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
             env: BTreeMap::new(),
             config: serde_json::Value::Null,
         }];
@@ -806,6 +807,7 @@ mod tests {
             command: mock_plugin_command("ext_hook_log", &[&mutated_seen, &host_log_ack]),
             enabled: None,
             timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
             env: BTreeMap::new(),
             config: serde_json::Value::Null,
         }];

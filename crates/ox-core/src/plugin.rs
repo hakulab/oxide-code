@@ -219,6 +219,7 @@ impl PluginTaskEvent {
 struct PluginInitOptions {
     plugin_config: Value,
     timeout: Option<Duration>,
+    startup_timeout: Option<Duration>,
 }
 
 struct SpawnSource {
@@ -287,6 +288,7 @@ impl PluginClient {
             PluginInitOptions {
                 plugin_config: config.config.clone(),
                 timeout: config.timeout(),
+                startup_timeout: config.startup_timeout(),
             },
         )
         .await
@@ -304,13 +306,15 @@ impl PluginClient {
         R: AsyncRead + Send + 'static,
         W: AsyncWrite + Send + 'static,
     {
+        let timeout = timeout.into();
         let transport = PluginTransport::from_io(reader, writer, callback);
         Self::from_transport(
             transport,
             None,
             PluginInitOptions {
                 plugin_config,
-                timeout: timeout.into(),
+                timeout,
+                startup_timeout: Some(lifecycle_timeout(timeout)),
             },
         )
         .await
@@ -930,6 +934,7 @@ impl PluginClient {
         let options = PluginInitOptions {
             plugin_config: source.config.config.clone(),
             timeout: self.timeout,
+            startup_timeout: source.config.startup_timeout(),
         };
         match initialize_transport(&transport, &options, cancel).await {
             Ok((manifest, negotiated)) => Ok((transport, manifest, negotiated)),
@@ -1063,7 +1068,7 @@ async fn initialize_transport(
             id: 1,
             method: "initialize",
             params: init_params,
-            timeout: Some(lifecycle_timeout(options.timeout)),
+            timeout: options.startup_timeout,
             cancel,
         })
         .await

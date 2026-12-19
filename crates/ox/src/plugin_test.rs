@@ -197,6 +197,7 @@ fn resolve_target_plugin(args: &PluginTestArgs) -> Result<PluginConfig> {
             command,
             enabled: Some(true),
             timeout_ms: Some(args.timeout_ms),
+            startup_timeout_ms: None,
             env: BTreeMap::new(),
             config: plugin_config_override.unwrap_or(Value::Null),
         });
@@ -216,6 +217,7 @@ fn resolve_target_plugin(args: &PluginTestArgs) -> Result<PluginConfig> {
             cfg.command = vec![binary.to_string_lossy().into_owned()];
         }
         cfg.timeout_ms = Some(args.timeout_ms);
+        cfg.startup_timeout_ms = None;
         if let Some(override_val) = plugin_config_override {
             cfg.config = override_val;
         }
@@ -236,6 +238,7 @@ fn resolve_target_plugin(args: &PluginTestArgs) -> Result<PluginConfig> {
         command: vec![binary.to_string_lossy().into_owned()],
         enabled: Some(true),
         timeout_ms: Some(args.timeout_ms),
+        startup_timeout_ms: None,
         env: BTreeMap::new(),
         config: plugin_config_override.unwrap_or(Value::Null),
     })
@@ -1069,6 +1072,7 @@ mod tests {
             [[plugins]]
             name = "demo-cfg"
             command = ["bash", "{script_str}", "conforming"]
+            startup_timeout_ms = 0
             env = {{ BASE_KEY = "one" }}
             config = {{ mode = "initial" }}
 
@@ -1093,6 +1097,7 @@ mod tests {
             vec!["bash", script_str.as_ref(), "conforming"]
         );
         assert_eq!(resolved.timeout_ms, Some(4_000));
+        assert_eq!(resolved.startup_timeout_ms, None);
         assert_eq!(
             resolved.env.get("BASE_KEY").map(String::as_str),
             Some("one")

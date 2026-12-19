@@ -816,6 +816,7 @@ mod tests {
             ],
             enabled: None,
             timeout_ms: Some(2_000),
+            startup_timeout_ms: None,
             env: BTreeMap::new(),
             config: Value::Null,
         };
@@ -878,6 +879,7 @@ mod tests {
             ],
             enabled: None,
             timeout_ms: Some(2_000),
+            startup_timeout_ms: None,
             env: BTreeMap::new(),
             config: Value::Null,
         };
@@ -926,6 +928,7 @@ mod tests {
                 ],
                 enabled: None,
                 timeout_ms: Some(2_000),
+                startup_timeout_ms: None,
                 env,
                 config: Value::Null,
             };

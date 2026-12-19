@@ -762,6 +762,11 @@ pub struct PluginConfig {
     /// or `0` to disable per-RPC timeouts while keeping `initialize` and `shutdown` bounded).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    /// Optional `initialize` handshake timeout in milliseconds (defaults to [`Self::timeout_ms`]
+    /// when positive or [`DEFAULT_PLUGIN_TIMEOUT_MS`] otherwise, or `0` to disable the host-side
+    /// `initialize` timeout for plugins that enforce their own startup budgets).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_timeout_ms: Option<u64>,
     /// Additional environment variables passed to the plugin process.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
@@ -783,6 +788,19 @@ impl PluginConfig {
             Some(0) => None,
             Some(ms) => Some(Duration::from_millis(ms)),
             None => Some(Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS)),
+        }
+    }
+
+    /// Returns the effective `initialize` handshake timeout for this plugin, or `None` when
+    /// [`Self::startup_timeout_ms`] is `Some(0)` (delegating startup deadlines to the plugin).
+    pub fn startup_timeout(&self) -> Option<Duration> {
+        match self.startup_timeout_ms {
+            Some(0) => None,
+            Some(ms) => Some(Duration::from_millis(ms)),
+            None => Some(
+                self.timeout()
+                    .unwrap_or_else(|| Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS)),
+            ),
         }
     }
 }
@@ -2254,6 +2272,7 @@ mod tests {
             command: Vec::new(),
             enabled: None,
             timeout_ms: None,
+            startup_timeout_ms: None,
             env: BTreeMap::new(),
             config: Value::Null,
         };
@@ -2278,6 +2297,66 @@ mod tests {
         };
         assert!(custom.is_enabled());
         assert_eq!(custom.timeout(), Some(Duration::from_millis(2_500)));
+    }
+
+    #[test]
+    fn plugin_config_startup_timeout_resolution() {
+        let base = PluginConfig {
+            name: "demo".into(),
+            command: Vec::new(),
+            enabled: None,
+            timeout_ms: None,
+            startup_timeout_ms: None,
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
+        let cases = [
+            (
+                "both unset defaults to DEFAULT_PLUGIN_TIMEOUT_MS",
+                None,
+                None,
+                Some(Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS)),
+            ),
+            (
+                "unbounded rpc timeout falls back to DEFAULT_PLUGIN_TIMEOUT_MS",
+                Some(0),
+                None,
+                Some(Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS)),
+            ),
+            (
+                "positive rpc timeout inherited when startup_timeout_ms unset",
+                Some(45_000),
+                None,
+                Some(Duration::from_secs(45)),
+            ),
+            (
+                "startup_timeout_ms=0 disables host startup timeout",
+                Some(0),
+                Some(0),
+                None,
+            ),
+            (
+                "explicit startup_timeout_ms overrides default",
+                None,
+                Some(60_000),
+                Some(Duration::from_secs(60)),
+            ),
+            (
+                "explicit startup_timeout_ms overrides rpc timeout_ms",
+                Some(10_000),
+                Some(60_000),
+                Some(Duration::from_secs(60)),
+            ),
+        ];
+
+        for (label, timeout_ms, startup_timeout_ms, expected) in cases {
+            let cfg = PluginConfig {
+                timeout_ms,
+                startup_timeout_ms,
+                ..base.clone()
+            };
+            assert_eq!(cfg.startup_timeout(), expected, "{label}");
+        }
     }
 
     #[test]

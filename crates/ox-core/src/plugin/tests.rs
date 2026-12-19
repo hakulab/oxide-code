@@ -849,6 +849,7 @@ async fn spawn_rejects_invalid_command() {
             command,
             enabled: None,
             timeout_ms: None,
+            startup_timeout_ms: None,
             env: BTreeMap::new(),
             config: Value::Null,
         };
@@ -2419,6 +2420,7 @@ async fn reload_refreshes_negotiated_protocol_capabilities() {
         env: std::collections::BTreeMap::new(),
         enabled: Some(true),
         timeout_ms: Some(5_000),
+        startup_timeout_ms: None,
     };
 
     let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))

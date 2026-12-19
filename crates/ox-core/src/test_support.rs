@@ -672,6 +672,7 @@ impl RestartPluginFixture {
             command,
             enabled: None,
             timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
             env: BTreeMap::new(),
             config: Value::Null,
         }
