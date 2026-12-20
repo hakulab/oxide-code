@@ -52,11 +52,11 @@ min(
 
 Setting `threshold_tokens = 0` disables the absolute token ceiling so only the percentage and reserve limits apply.
 
-When `[compaction].enabled = false`, automatic compaction is disabled while manual `/compact` remains available.
+`[compaction].enabled`, `[compaction].max_attempts`, and the high-water circuit breaker apply specifically to threshold-triggered automatic compaction. When `[compaction].enabled = false`, threshold-triggered automatic compaction is disabled while manual `/compact` remains available.
 
-During automatic compaction, `[compaction].max_attempts` limits the total number of attempts, including the first. The TUI activity spinner shows progress. You can cancel while `ox` waits between retries using capped exponential backoff.
+During threshold-triggered automatic compaction, `[compaction].max_attempts` limits the total number of attempts, including the first. The TUI activity spinner shows progress, and you can cancel while `ox` waits between retries using capped exponential backoff.
 
-The high-water circuit breaker pauses threshold-triggered compaction across turns when attempts fail or usage remains high. It resets when usage drops below the threshold, manual or idle compaction succeeds, or you clear the transcript, rewind, or switch sessions.
+The high-water circuit breaker pauses threshold-triggered automatic compaction across turns when attempts fail or usage remains high. It resets when usage drops below the threshold, manual or idle compaction succeeds, or you clear the transcript, rewind, or switch sessions.
 
 - If all attempts fail, `ox` reports the error in the TUI transcript or on `stderr` in `ox run`.
 - If the next turn after automatic compaction still reports usage at or above the threshold, `ox` warns that the fixed prompt or tool overhead may be too large or the threshold too low.

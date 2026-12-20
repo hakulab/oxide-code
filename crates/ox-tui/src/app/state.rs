@@ -308,7 +308,10 @@ impl TranscriptState {
         if !self.has_leading_compaction_summary {
             return;
         }
-        let [ContentBlock::Text { text }] = self.messages[0].content.as_mut_slice() else {
+        let Some(first) = self.messages.first_mut() else {
+            return;
+        };
+        let [ContentBlock::Text { text }] = first.content.as_mut_slice() else {
             return;
         };
         *text = rewrite_archive_pointer_session(text, parent_id, new_id);

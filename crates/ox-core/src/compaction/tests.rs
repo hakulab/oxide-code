@@ -1167,6 +1167,61 @@ fn rewrite_archive_pointer_session_preserves_prose_mentions_before_real_pointer(
 }
 
 #[test]
+fn rewrite_archive_pointer_session_only_rewrites_trailing_exact_session_attr() {
+    let with_embedded_example = indoc! {r#"
+        <compaction-summary>
+        ## Progress
+        Example pointer from docs:
+        <archived-transcript session="parent-1" seq="0..=1" command="ox sessions show parent-1 --full" />
+        More summary prose follows.
+        </compaction-summary>"#
+    };
+    let with_trailing = attach_archive_pointer(with_embedded_example, "parent-1", 0, 9);
+    let rewritten = rewrite_archive_pointer_session(&with_trailing, "parent-1", "fork-2");
+    assert_eq!(
+        rewritten,
+        attach_archive_pointer(with_embedded_example, "fork-2", 0, 9),
+        "only the trailing host-generated pointer should be rewritten"
+    );
+
+    assert_eq!(
+        rewrite_archive_pointer_session(with_embedded_example, "parent-1", "fork-2"),
+        with_embedded_example,
+        "an embedded example pointer followed by prose must not be rewritten"
+    );
+
+    let data_session_only = indoc! {r#"
+        <compaction-summary>
+        ## Progress
+        <archived-transcript data-session="parent-1" seq="0..=5" />
+        </compaction-summary>"#
+    };
+    assert_eq!(
+        rewrite_archive_pointer_session(data_session_only, "parent-1", "fork-2"),
+        data_session_only,
+        "data-session must not match session attribute"
+    );
+
+    let data_session_and_exact = indoc! {r#"
+        <compaction-summary>
+        ## Progress
+        <archived-transcript data-session="parent-1" session="parent-1" command="ox sessions show parent-1 --full" />
+        </compaction-summary>"#
+    };
+    let expected_exact = indoc! {r#"
+        <compaction-summary>
+        ## Progress
+        <archived-transcript data-session="parent-1" session="fork-2" command="ox sessions show fork-2 --full" />
+        </compaction-summary>"#
+    };
+    assert_eq!(
+        rewrite_archive_pointer_session(data_session_and_exact, "parent-1", "fork-2"),
+        expected_exact,
+        "only the exact session and command attributes should be rewritten"
+    );
+}
+
+#[test]
 fn parse_compaction_summary_preserves_embedded_closing_tag_and_envelope_metadata() {
     let wrapped = indoc! {r#"
         <compaction-summary>

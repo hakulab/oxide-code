@@ -1424,3 +1424,122 @@ async fn resetting_context_ignores_usage_from_an_in_flight_run() {
     assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
     assert_eq!(wire.recorded_requests()[1].messages, history);
 }
+
+#[tokio::test]
+async fn auto_compaction_persistence_failure_preserves_history_and_emits_compaction_failed() {
+    let dir = tempdir().expect("create tempdir");
+    let store = SessionSeed::new("s-persist-fail")
+        .title("Persist fail")
+        .messages([Message::user("first"), Message::assistant("first reply")])
+        .into_shared_store();
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn_with_usage("second reply", 8_500, 50),
+        text_turn("third reply"),
+    ]));
+    let agent = AgentTestBuilder::new(dir.path())
+        .config(auto_compact_config(true, 80))
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .build()
+        .with_session(Arc::clone(&store), "s-persist-fail")
+        .with_plugins(compactor_plugin("## Summary\nShould not install.").await);
+
+    let history = vec![
+        Message::user("first"),
+        Message::assistant("first reply"),
+        Message::user("second"),
+    ];
+    let first_events: Vec<_> = agent.run(history, RunOptions::default()).collect().await;
+    let Some(AgentEvent::Done {
+        messages: mut after_first,
+        ..
+    }) = first_events.last().cloned()
+    else {
+        panic!("first run did not finish: {first_events:?}");
+    };
+
+    // Delete the backing session so persisting the next auto-compaction fails.
+    store
+        .lock()
+        .expect("lock store")
+        .delete_session("s-persist-fail")
+        .expect("delete session");
+
+    after_first.push(Message::user("third"));
+    let expected_request = after_first.clone();
+    let second_events: Vec<_> = agent
+        .run(after_first, RunOptions::default())
+        .collect()
+        .await;
+
+    assert!(
+        second_events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::CompactionFailed { attempts: 1, .. })),
+        "expected CompactionFailed event, got: {second_events:?}"
+    );
+    assert!(
+        !second_events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Compacted { .. })),
+        "persistence failure must not emit Compacted: {second_events:?}"
+    );
+    assert_eq!(wire.recorded_requests()[1].messages, expected_request);
+    let Some(AgentEvent::Done { messages, .. }) = second_events.last() else {
+        panic!("second run did not finish: {second_events:?}");
+    };
+    let mut expected_done = expected_request;
+    expected_done.push(Message::assistant("third reply"));
+    assert_eq!(messages, &expected_done);
+}
+
+#[tokio::test]
+async fn missing_compactor_plugin_skips_auto_compaction_without_tripping_breaker() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn_with_usage("high usage", 8_500, 50),
+        text_turn_with_usage("still high without compactor", 8_500, 50),
+        text_turn("after compactor loaded"),
+    ]));
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .config(auto_compact_config(true, 80))
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .build();
+
+    let mut history = vec![Message::user("turn 1")];
+    let first_events: Vec<_> = agent.run(history, RunOptions::default()).collect().await;
+    let Some(AgentEvent::Done { messages, .. }) = first_events.last().cloned() else {
+        panic!("turn 1 did not finish: {first_events:?}");
+    };
+    history = messages;
+
+    history.push(Message::user("turn 2"));
+    let second_events: Vec<_> = agent.run(history, RunOptions::default()).collect().await;
+    assert!(
+        !second_events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Compacted { .. })),
+        "turn 2 must skip auto-compaction without a compactor plugin"
+    );
+    let Some(AgentEvent::Done { messages, .. }) = second_events.last().cloned() else {
+        panic!("turn 2 did not finish: {second_events:?}");
+    };
+    history = messages;
+
+    agent.set_plugins(Some(
+        compactor_plugin("## Summary\nCompacted after plugin load.").await,
+    ));
+    history.push(Message::user("turn 3"));
+    let third_events: Vec<_> = agent.run(history, RunOptions::default()).collect().await;
+
+    assert!(
+        third_events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Compacted {
+                trigger: CompactionTrigger::Auto,
+                ..
+            }
+        )),
+        "auto-compaction should run once a compactor plugin becomes available: {third_events:?}"
+    );
+    assert!(extract_prior_summary(&wire.recorded_requests()[2].messages).is_some());
+}

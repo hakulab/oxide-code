@@ -38,6 +38,7 @@ struct TranscriptCtx<'a> {
     surface: CodeBlockSurface,
     copied_block: Option<CodeBlockId>,
     now: Instant,
+    show_expand_hint: bool,
 }
 
 struct RawEntrySpan {
@@ -118,6 +119,7 @@ pub(super) fn render_entries(
             surface: view.surface,
             copied_block: view.copied_block,
             now: view.now,
+            show_expand_hint: true,
         },
     };
     let mut caches = view.markdown_caches.borrow_mut();
@@ -263,6 +265,7 @@ pub(super) fn render_preview_entries(
         surface: CodeBlockSurface::Transcript,
         copied_block: None,
         now: Instant::now(),
+        show_expand_hint: false,
     };
     let mut caches = Vec::new();
     build_transcript_lines(entries, 0, 0, None, ctx, &mut caches).lines
@@ -293,6 +296,7 @@ fn prepare_transcript_frame<'a>(
             surface: CodeBlockSurface::Transcript,
             copied_block: None,
             now: app.task_clock_now(),
+            show_expand_hint: true,
         },
     }
 }
@@ -955,19 +959,25 @@ fn render_compaction_summary_entry(
             );
         }
     } else {
-        let hint = match archived_session_id {
-            Some(session_id) => {
+        let hint = match (archived_session_id, ctx.show_expand_hint) {
+            (Some(session_id), true) => {
                 let archive = format_archive_pointer_hint(session_id, archived_seq_range);
                 let sep = glyphs.status_separator.trim();
-                format!("{archive} {sep} Ctrl+O or click to expand")
+                Some(format!("{archive} {sep} Ctrl+O or click to expand"))
             }
-            None => "Ctrl+O or click to expand".to_owned(),
+            (Some(session_id), false) => {
+                Some(format_archive_pointer_hint(session_id, archived_seq_range))
+            }
+            (None, true) => Some("Ctrl+O or click to expand".to_owned()),
+            (None, false) => None,
         };
-        super::tool_call::push_gutter_line(
-            out,
-            Line::from(Span::styled(hint, theme.chrome.muted)),
-            &gutter_ctx,
-        );
+        if let Some(hint) = hint {
+            super::tool_call::push_gutter_line(
+                out,
+                Line::from(Span::styled(hint, theme.chrome.muted)),
+                &gutter_ctx,
+            );
+        }
     }
 }
 
@@ -1212,6 +1222,7 @@ mod tests {
                         surface: crate::app::CodeBlockSurface::Transcript,
                         copied_block: None,
                         now: Instant::now(),
+                        show_expand_hint: true,
                     },
                 };
                 finish_transcript_render(

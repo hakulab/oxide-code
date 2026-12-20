@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{anyhow, bail};
 use crossterm::event::{Event, KeyCode};
@@ -102,6 +103,8 @@ async fn run_loop_rewinds_a_failed_prompt_locally_then_rewinds_the_persisted_tur
     }
     let mut events = stream::poll_fn(move |cx| rx.poll_recv(cx));
     let mut signals = stream::pending();
+    let reset_count = Arc::new(AtomicUsize::new(0));
+    let reset_count_hook = Arc::clone(&reset_count);
     let host = TestHost::<TestBackend> {
         start_turn: Box::new(move |_, _, _| {
             let sender = tx_after_error.take().expect("event sender");
@@ -120,6 +123,9 @@ async fn run_loop_rewinds_a_failed_prompt_locally_then_rewinds_the_persisted_tur
             }))
         }),
         on_rewind: Box::new(|turn_index| rewind_agent_session(&mut agent, turn_index)),
+        on_reset_context_fill: Box::new(move || {
+            reset_count_hook.fetch_add(1, Ordering::Relaxed);
+        }),
         ..TestHost::default()
     };
 
@@ -130,6 +136,12 @@ async fn run_loop_rewinds_a_failed_prompt_locally_then_rewinds_the_persisted_tur
     .await
     .expect("run_loop should complete before timeout")
     .expect("run_loop should rewind unpersisted prompt");
+
+    assert_eq!(
+        reset_count.load(Ordering::Relaxed),
+        1,
+        "local-only rewind must reset host context fill"
+    );
 
     assert_eq!(app.messages(), saved.as_slice());
     assert_eq!(app.input(), "second");

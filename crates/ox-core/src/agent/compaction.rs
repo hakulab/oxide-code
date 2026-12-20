@@ -239,9 +239,6 @@ impl LoopState {
             .is_none()
         {
             tracing::warn!("automatic compaction skipped: no compaction plugin available");
-            crate::lock_unpoisoned(&self.ctx.runtime.auto_compaction_state)
-                .guard
-                .trip_high_water();
             return;
         }
 
@@ -271,7 +268,7 @@ impl LoopState {
 
             match result {
                 Ok((next_messages, outcome)) => {
-                    self.apply_auto_compaction(next_messages, outcome);
+                    self.apply_auto_compaction(next_messages, outcome, attempt);
                     return;
                 }
 
@@ -314,6 +311,7 @@ impl LoopState {
         &mut self,
         mut next_messages: Vec<Message>,
         mut outcome: CompactionOutcome,
+        attempt: u32,
     ) {
         if let Some((store, session_id)) = &self.ctx.runtime.session {
             match persist_compaction(
@@ -326,7 +324,15 @@ impl LoopState {
             ) {
                 Ok(()) => self.persisted_prefix_len = next_messages.len(),
                 Err(err) => {
+                    crate::lock_unpoisoned(&self.ctx.runtime.auto_compaction_state)
+                        .guard
+                        .trip_high_water();
                     tracing::warn!(error = %err, "failed to persist auto-compaction record");
+                    _ = self.ctx.tx.send(AgentEvent::CompactionFailed {
+                        error: err.to_string(),
+                        attempts: attempt,
+                    });
+                    return;
                 }
             }
         }

@@ -889,8 +889,9 @@ pub(crate) fn attach_archive_pointer(
     }
 }
 
-/// Rewrites `<archived-transcript ... />` pointers targeting `from_session_id` to point at
-/// `to_session_id`, preserving sequence ranges and surrounding summary text.
+/// Rewrites the trailing host-generated `<archived-transcript ... />` pointer targeting
+/// `from_session_id` to point at `to_session_id`, preserving sequence ranges and surrounding
+/// summary text.
 pub fn rewrite_archive_pointer_session(
     summary: &str,
     from_session_id: &str,
@@ -900,39 +901,52 @@ pub fn rewrite_archive_pointer_session(
         return summary.to_owned();
     }
 
-    let escaped_from = escape_xml_attr(from_session_id);
-    let escaped_to = escape_xml_attr(to_session_id);
-    let mut out = String::with_capacity(summary.len());
-    let mut cursor = 0;
-
-    for range in archive_pointer_ranges(summary) {
-        out.push_str(&summary[cursor..range.start]);
-        cursor = range.end;
-        let tag = &summary[range];
-
-        if extract_xml_attr(tag, "session").as_deref() == Some(from_session_id) {
-            if let Some((start_seq, end_seq)) =
-                extract_xml_attr(tag, "seq").and_then(|raw| parse_seq_range(&raw))
-            {
-                out.push_str(&format_archive_pointer(to_session_id, start_seq, end_seq));
-            } else {
-                let rewritten = tag
-                    .replace(
-                        &format!(r#"session="{escaped_from}""#),
-                        &format!(r#"session="{escaped_to}""#),
-                    )
-                    .replace(
-                        &format!("ox sessions show {escaped_from} --full"),
-                        &format!("ox sessions show {escaped_to} --full"),
-                    );
-                out.push_str(&rewritten);
-            }
-        } else {
-            out.push_str(tag);
-        }
+    let Some(range) = archive_pointer_ranges(summary).last() else {
+        return summary.to_owned();
+    };
+    let trailing = summary[range.end..].trim();
+    if !trailing.is_empty() && trailing != SUMMARY_CLOSE_TAG {
+        return summary.to_owned();
     }
 
-    out.push_str(&summary[cursor..]);
+    let tag = &summary[range.clone()];
+    let Some(session_range) = find_xml_attr_value_range(tag, "session") else {
+        return summary.to_owned();
+    };
+    if unescape_xml_attr(&tag[session_range.clone()]) != from_session_id {
+        return summary.to_owned();
+    }
+
+    let rewritten = if let Some((start_seq, end_seq)) =
+        extract_xml_attr(tag, "seq").and_then(|raw| parse_seq_range(&raw))
+    {
+        format_archive_pointer(to_session_id, start_seq, end_seq)
+    } else {
+        let escaped_from = escape_xml_attr(from_session_id);
+        let escaped_to = escape_xml_attr(to_session_id);
+        let mut updated = String::with_capacity(tag.len());
+        updated.push_str(&tag[..session_range.start]);
+        updated.push_str(&escaped_to);
+        updated.push_str(&tag[session_range.end..]);
+        if let Some(command_range) = find_xml_attr_value_range(&updated, "command") {
+            let expected = format!("ox sessions show {escaped_from} --full");
+            if updated[command_range.clone()] == expected {
+                let mut with_command = String::with_capacity(updated.len());
+                with_command.push_str(&updated[..command_range.start]);
+                with_command.push_str("ox sessions show ");
+                with_command.push_str(&escaped_to);
+                with_command.push_str(" --full");
+                with_command.push_str(&updated[command_range.end..]);
+                updated = with_command;
+            }
+        }
+        updated
+    };
+
+    let mut out = String::with_capacity(summary.len());
+    out.push_str(&summary[..range.start]);
+    out.push_str(&rewritten);
+    out.push_str(&summary[range.end..]);
     out
 }
 
@@ -978,11 +992,25 @@ fn extract_archived_transcript_pointer(text: &str) -> Option<ArchivedTranscriptP
     })
 }
 
-fn extract_xml_attr(tag: &str, name: &str) -> Option<String> {
+fn find_xml_attr_value_range(tag: &str, name: &str) -> Option<Range<usize>> {
     let marker = format!(r#"{name}=""#);
-    let start = tag.find(&marker)? + marker.len();
-    let end = tag[start..].find('"')? + start;
-    let value = &tag[start..end];
+    let mut search_from = 0;
+    while let Some(offset) = tag[search_from..].find(&marker) {
+        let pos = search_from + offset;
+        let boundary_ok = pos > 0 && tag.as_bytes()[pos - 1].is_ascii_whitespace();
+        let value_start = pos + marker.len();
+        if boundary_ok {
+            let value_end = tag[value_start..].find('"')? + value_start;
+            return Some(value_start..value_end);
+        }
+        search_from = value_start;
+    }
+    None
+}
+
+fn extract_xml_attr(tag: &str, name: &str) -> Option<String> {
+    let range = find_xml_attr_value_range(tag, name)?;
+    let value = &tag[range];
     if value.is_empty() {
         None
     } else {

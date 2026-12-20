@@ -306,7 +306,9 @@ fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
     }
     ctx.active_idle_compact.cancel_and_clear();
     cancel_active_recap(ctx.app, ctx.active_recap);
-    _ = ctx.app.apply_rewind(turn_index, prefill);
+    if ctx.app.apply_rewind(turn_index, prefill).is_some() {
+        ctx.host.reset_context_fill();
+    }
     ctx.turn_persistence.clamp_to(ctx.app.messages().len());
 }
 
