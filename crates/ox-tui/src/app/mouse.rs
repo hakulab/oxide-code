@@ -406,13 +406,14 @@ impl App {
                             active.overlay.move_selection(if up { -1 } else { 1 });
                             selection_moved = true;
                         }
-                        Overlay::Info { .. } | Overlay::Inspector(_) => {
+                        Overlay::Info { .. }
+                        | Overlay::Inspector(_)
+                        | Overlay::Confirm { .. }
+                        | Overlay::Permission { .. } => {
                             let step = self.tui_config.input.mouse.scroll_lines;
                             active.overlay.scroll_info(step, up);
                         }
-                        Overlay::Confirm { .. }
-                        | Overlay::Permission { .. }
-                        | Overlay::Input { .. } => {}
+                        Overlay::Input { .. } => {}
                     }
                 }
                 if selection_moved {

@@ -182,6 +182,22 @@ fn format_shell_output_truncates_on_utf8_char_boundary() {
     assert!(formatted.ends_with("\n... [output truncated at 64 KiB]"));
 }
 
+#[tokio::test]
+async fn run_local_shell_command_bounds_large_output_and_preserves_prefix() {
+    let (output, exit_code) = run_local_shell_command(
+        "printf 'PREFIX:'; head -c 262144 /dev/zero | tr '\\0' 'a'",
+        None,
+    )
+    .await;
+
+    assert_eq!(exit_code, Some(0));
+    assert!(output.starts_with("PREFIX:aaaa"));
+    let suffix = "\n... [output truncated at 64 KiB]";
+    assert!(output.ends_with(suffix));
+    let body = output.strip_suffix(suffix).expect("truncation suffix");
+    assert_eq!(body.len(), MAX_SHELL_OUTPUT_BYTES);
+}
+
 #[test]
 fn handle_agent_event_tracks_tool_batch_and_populates_context_snapshot() {
     let mut app = App::new(TEST_MODEL)

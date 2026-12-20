@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers, MouseEvent, MouseEventKind};
 use futures_util::StreamExt as _;
 use insta::assert_snapshot;
 use ox_core::agent::{Agent, AgentConfig, AgentEvent, RunOptions};
@@ -720,5 +720,64 @@ fn completion_and_overlays_sanitize_untrusted_entries() {
     assert!(
         inspector_screen.contains("detail    line"),
         "sanitized inspector detail expected in:\n{inspector_screen}"
+    );
+}
+
+#[test]
+fn permission_overlay_scrolls_long_arguments_with_fixed_controls() {
+    let mut app = test_app();
+    let long_lines = (1..=18)
+        .map(|i| format!("arg_line_{i:02}: value_{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.open_overlay(Overlay::permission(
+        "Permission Required",
+        format!("Allow tool `bash` to run?\n\n{long_lines}"),
+        true,
+        Some("bash: cargo test".into()),
+    ));
+
+    let initial = render_to_string(&app, 90, 20);
+    assert!(initial.contains("arg_line_01: value_01"));
+    assert!(
+        !initial.contains("arg_line_18: value_18"),
+        "long arguments should overflow the initial viewport:\n{initial}"
+    );
+    assert!(
+        initial.contains("↑/↓ scroll") && initial.contains("↓ 1-"),
+        "overflowing approval modal should show scroll indicator:\n{initial}"
+    );
+    assert!(initial.contains("Session rule: bash: cargo test"));
+    assert!(initial.contains("[y] Allow once"));
+    assert!(initial.contains("[d] Deny in this session"));
+
+    for _ in 0..4 {
+        _ = app.handle_key(key(KeyCode::PageDown));
+    }
+    let scrolled_end = render_to_string(&app, 90, 20);
+    assert!(
+        scrolled_end.contains("arg_line_18: value_18"),
+        "scrolling down should reveal the tail of the approval arguments:\n{scrolled_end}"
+    );
+    assert!(
+        scrolled_end.contains("↑ "),
+        "scroll indicator at bottom should show upward arrow:\n{scrolled_end}"
+    );
+    assert!(
+        scrolled_end.contains("Session rule: bash: cargo test")
+            && scrolled_end.contains("[y] Allow once"),
+        "decision controls must remain fixed at the bottom while scrolled:\n{scrolled_end}"
+    );
+
+    _ = app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 10,
+        row: 10,
+        modifiers: KeyModifiers::NONE,
+    });
+    let after_wheel_up = render_to_string(&app, 90, 20);
+    assert!(
+        after_wheel_up.contains("↑↓ "),
+        "mouse wheel up from bottom should scroll into middle range:\n{after_wheel_up}"
     );
 }

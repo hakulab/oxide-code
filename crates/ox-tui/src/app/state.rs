@@ -477,7 +477,8 @@ impl ComposerState {
 
     pub(super) fn clear_all(&mut self) {
         self.input.clear();
-        self.paste_store.clear();
+        self.paste_store
+            .retain_referenced(|placeholder| self.input.references_substring(placeholder));
         self.pending_attachments.clear();
         self.reset_history_browsing();
         self.clear_trigger();

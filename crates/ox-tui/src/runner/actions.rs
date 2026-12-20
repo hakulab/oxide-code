@@ -21,7 +21,7 @@ use ox_core::plugin::{
 };
 use ox_core::session::{ForkPoint, RewindTarget, SessionError, generate_session_id};
 use ox_core::subagent::{ConfigModelResolver, ModelResolver as _};
-use ox_sys::process::{ProcessGroupChild, ProcessOutput};
+use ox_sys::process::{BoundedProcessOutput, ProcessGroupChild};
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
@@ -1364,17 +1364,37 @@ pub(super) async fn run_local_shell_command_with_cancel(
         Ok(child) => child,
         Err(err) => return (format!("failed to execute shell command: {err}"), None),
     };
-    match child.wait_with_output(None, None, Some(&cancel)).await {
-        Ok(ProcessOutput::Completed(output)) => (
-            format_shell_output(&output.stdout, &output.stderr),
+    // Retain 4 extra bytes past the 64 KiB cap so a trailing multi-byte UTF-8 sequence is not
+    // split before `floor_char_boundary` trims the combined output.
+    match child
+        .wait_with_bounded_output(None, None, Some(&cancel), MAX_SHELL_OUTPUT_BYTES + 4)
+        .await
+    {
+        Ok(BoundedProcessOutput::Completed(output)) => (
+            format_shell_output_with_truncation(
+                &output.stdout,
+                &output.stderr,
+                output.stdout_truncated || output.stderr_truncated,
+            ),
             output.status.code(),
         ),
-        Ok(ProcessOutput::Cancelled | ProcessOutput::TimedOut) => ("[cancelled]".to_owned(), None),
+        Ok(BoundedProcessOutput::Cancelled | BoundedProcessOutput::TimedOut) => {
+            ("[cancelled]".to_owned(), None)
+        }
         Err(err) => (format!("failed to execute shell command: {err}"), None),
     }
 }
 
+#[cfg(test)]
 pub(super) fn format_shell_output(stdout: &[u8], stderr: &[u8]) -> String {
+    format_shell_output_with_truncation(stdout, stderr, false)
+}
+
+fn format_shell_output_with_truncation(
+    stdout: &[u8],
+    stderr: &[u8],
+    stream_truncated: bool,
+) -> String {
     let mut combined = Vec::with_capacity(stdout.len() + stderr.len());
     combined.extend_from_slice(stdout);
     if !stderr.is_empty() {
@@ -1384,8 +1404,8 @@ pub(super) fn format_shell_output(stdout: &[u8], stderr: &[u8]) -> String {
         combined.extend_from_slice(stderr);
     }
     let decoded = String::from_utf8_lossy(&combined);
-    let truncated = decoded.len() > MAX_SHELL_OUTPUT_BYTES;
-    let slice = if truncated {
+    let truncated = stream_truncated || decoded.len() > MAX_SHELL_OUTPUT_BYTES;
+    let slice = if decoded.len() > MAX_SHELL_OUTPUT_BYTES {
         &decoded[..decoded.floor_char_boundary(MAX_SHELL_OUTPUT_BYTES)]
     } else {
         decoded.as_ref()
@@ -1624,6 +1644,12 @@ pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
                 view,
                 outcome.args,
                 outcome.viewport,
+                expected_generation,
+            );
+        } else {
+            app.clear_plugin_view_resize_request(
+                &outcome.plugin,
+                &outcome.command,
                 expected_generation,
             );
         }

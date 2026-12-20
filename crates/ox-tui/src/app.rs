@@ -2377,12 +2377,20 @@ fn format_exit_plan_mode_prompt(request: &PendingPermissionRequest) -> String {
 
 fn format_permission_prompt(request: &PendingPermissionRequest) -> String {
     let mut message = format!("Allow tool `{}` to run?", request.tool_name);
-    if let Some(reason) = request.reason.as_deref().filter(|r| !r.trim().is_empty()) {
-        message.push_str("\n\n");
-        message.push_str(reason.trim());
-    }
+    let has_reason =
+        if let Some(reason) = request.reason.as_deref().filter(|r| !r.trim().is_empty()) {
+            message.push_str("\n\n");
+            message.push_str(reason.trim());
+            true
+        } else {
+            false
+        };
     if !request.arguments.is_null() && request.arguments != serde_json::json!({}) {
-        message.push_str("\n\n`");
+        if has_reason {
+            message.push_str("  \n`");
+        } else {
+            message.push_str("\n\n`");
+        }
         message.push_str(&request.arguments.to_string());
         message.push('`');
     }

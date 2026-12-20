@@ -1491,7 +1491,11 @@ fn handle_background_event<B: Backend, H: RunnerHost<B>>(
             {
                 state.active_idle_compact.cancel_and_clear();
             }
+            let applied_view = outcome.result.is_ok() && outcome.parsed_view.is_some();
             apply_plugin_command_outcome(*outcome, app, &mut state.active_turn, host);
+            if applied_view && state.plugin_view_resize_deadline.is_none() {
+                flush_plugin_view_resize_debounce(app, state.terminal_size, &state.background_tx);
+            }
         }
         BackgroundEvent::PluginLoad(outcome) => {
             state.active_plugin_load.clear();

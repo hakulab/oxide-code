@@ -1166,6 +1166,7 @@ fn shift_tab_and_mode_command_manage_session_mode_and_policy_picker() {
             confirm_label,
             cancel_label,
             selected: false,
+            ..
         }) if title == "Exit Plan Mode"
             && message.contains("Implement SessionMode")
             && confirm_label == "[y] Exit Plan"

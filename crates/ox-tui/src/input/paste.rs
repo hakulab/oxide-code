@@ -106,6 +106,14 @@ impl PasteStore {
         None
     }
 
+    pub(crate) fn retain_referenced(&mut self, mut is_referenced: impl FnMut(&str) -> bool) {
+        self.chunks
+            .retain(|chunk| is_referenced(&chunk.placeholder));
+        if self.chunks.is_empty() {
+            self.next_id = 0;
+        }
+    }
+
     pub(crate) fn clear(&mut self) {
         self.chunks.clear();
         self.next_id = 0;

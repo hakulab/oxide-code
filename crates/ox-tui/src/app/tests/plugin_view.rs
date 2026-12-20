@@ -148,6 +148,61 @@ fn resize_refresh_preserves_tab_and_clamped_scroll_and_drops_stale_generations()
 }
 
 #[test]
+fn resize_round_trip_a_to_b_to_a_drops_delayed_b_response_and_refreshes_a() {
+    let mut app = App::new(TEST_MODEL);
+    let viewport_a = (104, 25);
+    let viewport_b = (80, 20);
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("week"), 3),
+        "week".into(),
+        viewport_a,
+    );
+
+    let (_, _, _, gen_b) = app
+        .begin_plugin_view_resize(viewport_b)
+        .expect("resize A -> B should schedule a refresh");
+    assert_eq!(plugin_state(&app).requested_viewport, Some(viewport_b));
+    assert!(
+        app.begin_plugin_view_resize(viewport_b).is_none(),
+        "duplicate resize to in-flight viewport B should be deduplicated"
+    );
+
+    let (_, _, _, gen_a) = app
+        .begin_plugin_view_resize(viewport_a)
+        .expect("resize B -> A before B settles must schedule a follow-up refresh");
+    assert!(gen_a > gen_b);
+    assert_eq!(plugin_state(&app).requested_viewport, Some(viewport_a));
+
+    assert!(
+        !app.apply_plugin_view_resize(
+            "ox-stats",
+            "stats",
+            sample_view(Some("today"), 3),
+            "today".into(),
+            viewport_b,
+            gen_b,
+        ),
+        "delayed response for B must be rejected after resizing back to A"
+    );
+    assert_eq!(plugin_state(&app).rendered_viewport, viewport_a);
+    assert_eq!(plugin_state(&app).requested_viewport, Some(viewport_a));
+
+    assert!(app.apply_plugin_view_resize(
+        "ox-stats",
+        "stats",
+        sample_view(Some("week"), 3),
+        "week".into(),
+        viewport_a,
+        gen_a,
+    ));
+    assert_eq!(plugin_state(&app).rendered_viewport, viewport_a);
+    assert_eq!(plugin_state(&app).requested_viewport, None);
+    assert!(app.begin_plugin_view_resize(viewport_a).is_none());
+}
+
+#[test]
 fn tab_navigation_keys_cycle_wrap_jump_and_reset_scroll() {
     let mut app = App::new(TEST_MODEL);
     app.open_plugin_view(
