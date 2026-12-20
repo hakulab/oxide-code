@@ -16,7 +16,7 @@ use wiremock::{Mock, MockServer, Request};
 
 use crate::common::{
     anthropic_text_sse, anthropic_tool_call_sse, ensure_tools_plugin_built, isolated_ox_cmd,
-    sse_response, write_mock_config,
+    run_blocking_output, sse_response, write_mock_config,
 };
 
 #[tokio::test]
@@ -64,7 +64,9 @@ async fn run_text_and_tool_roundtrip() {
         .mount(harness.server())
         .await;
 
-    let output = harness.run_ok("write and read hello.txt", &["--no-session"]);
+    let output = harness
+        .run_ok("write and read hello.txt", &["--no-session"])
+        .await;
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("done reading hello.txt"), "stdout={stdout}");
     assert_eq!(calls.load(Ordering::SeqCst), 3);
@@ -89,15 +91,13 @@ async fn run_with_attachments() {
         .mount(harness.server())
         .await;
 
-    let output = harness
-        .run_cmd("inspect these files")
-        .arg("--no-session")
+    let mut cmd = harness.run_cmd("inspect these files");
+    cmd.arg("--no-session")
         .arg("-a")
         .arg(&pdf_path)
         .arg("--attach")
-        .arg(&png_path)
-        .output()
-        .expect("run ox with attachments");
+        .arg(&png_path);
+    let output = run_blocking_output(cmd, "run ox with attachments").await;
 
     assert!(
         output.status.success(),
@@ -164,16 +164,24 @@ async fn run_session_lifecycle() {
         .mount(harness.server())
         .await;
 
-    harness.run_ok("first turn", &["--session-db", db_arg]);
-    harness.run_ok("second turn", &["--continue", "--session-db", db_arg]);
-    harness.run_ok("third turn", &["--fork", "--session-db", db_arg]);
+    harness
+        .run_ok("first turn", &["--session-db", db_arg])
+        .await;
+    harness
+        .run_ok("second turn", &["--continue", "--session-db", db_arg])
+        .await;
+    harness
+        .run_ok("third turn", &["--fork", "--session-db", db_arg])
+        .await;
 
-    let session_ids = harness.list_session_ids(&db_path);
+    let session_ids = harness.list_session_ids(&db_path).await;
     assert_eq!(session_ids.len(), 2, "expected 2 sessions after fork");
 
-    harness.sessions_ok(&db_path, &["delete", &session_ids[0]]);
+    harness
+        .sessions_ok(&db_path, &["delete", &session_ids[0]])
+        .await;
 
-    let remaining = harness.list_session_ids(&db_path);
+    let remaining = harness.list_session_ids(&db_path).await;
     assert_eq!(remaining.len(), 1, "expected 1 remaining session");
 }
 
@@ -189,7 +197,9 @@ async fn run_no_session_does_not_create_session_db() {
         .mount(harness.server())
         .await;
 
-    harness.run_ok("hello", &["--no-session", "--session-db", db_arg]);
+    harness
+        .run_ok("hello", &["--no-session", "--session-db", db_arg])
+        .await;
     assert!(
         !db_path.exists(),
         "--no-session must not create session DB at {}",
@@ -243,7 +253,9 @@ async fn run_with_hooks() {
         .mount(harness.server())
         .await;
 
-    harness.run_ok("try writing", &["--no-session", "--trust"]);
+    harness
+        .run_ok("try writing", &["--no-session", "--trust"])
+        .await;
     assert!(marker.exists(), "expected PreToolUse hook to execute");
     assert!(
         !harness.path().join("forbidden.txt").exists(),
@@ -294,7 +306,7 @@ async fn run_without_trust_ignores_project_local_ox_overrides() {
         .mount(harness.server())
         .await;
 
-    harness.run_ok("hello", &["--no-session"]);
+    harness.run_ok("hello", &["--no-session"]).await;
 
     let received = harness
         .server()
@@ -370,12 +382,10 @@ impl CliHarness {
         cmd
     }
 
-    fn run_ok(&self, prompt: &str, extra_args: &[&str]) -> Output {
-        let output = self
-            .run_cmd(prompt)
-            .args(extra_args)
-            .output()
-            .expect("run ox");
+    async fn run_ok(&self, prompt: &str, extra_args: &[&str]) -> Output {
+        let mut cmd = self.run_cmd(prompt);
+        cmd.args(extra_args);
+        let output = run_blocking_output(cmd, "run ox").await;
         assert!(
             output.status.success(),
             "ox run failed: stderr={}",
@@ -384,14 +394,13 @@ impl CliHarness {
         output
     }
 
-    fn sessions_ok(&self, db_path: &Path, args: &[&str]) -> Output {
-        let output = isolated_ox_cmd(self.sandbox.path())
-            .arg("sessions")
+    async fn sessions_ok(&self, db_path: &Path, args: &[&str]) -> Output {
+        let mut cmd = isolated_ox_cmd(self.sandbox.path());
+        cmd.arg("sessions")
             .args(args)
             .arg("--session-db")
-            .arg(db_path)
-            .output()
-            .expect("run ox sessions");
+            .arg(db_path);
+        let output = run_blocking_output(cmd, "run ox sessions").await;
         assert!(
             output.status.success(),
             "ox sessions {args:?} failed: stderr={}",
@@ -400,8 +409,8 @@ impl CliHarness {
         output
     }
 
-    fn list_session_ids(&self, db_path: &Path) -> Vec<String> {
-        let output = self.sessions_ok(db_path, &["list"]);
+    async fn list_session_ids(&self, db_path: &Path) -> Vec<String> {
+        let output = self.sessions_ok(db_path, &["list"]).await;
         String::from_utf8_lossy(&output.stdout)
             .lines()
             .filter_map(|line| line.split_whitespace().next())

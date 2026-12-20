@@ -77,14 +77,7 @@ pub(super) struct ReloadedRuntimeUpdate {
 
 #[derive(Clone)]
 struct SessionCallbackContext {
-    workdir: PathBuf,
-    trusted: Option<bool>,
-    tools: Arc<ToolRegistry>,
-    base_spawner: AgentSpawner,
-    session_mode: Arc<RwLock<SessionMode>>,
-    wire: Arc<dyn Wire>,
-    model: String,
-    model_resolver: Option<Arc<dyn ModelResolver>>,
+    context: SessionContextUpdate,
     permission_handler: Arc<dyn PermissionHandler>,
 }
 
@@ -177,20 +170,13 @@ impl WorkspaceHostCallback {
     pub(crate) fn register_session(
         &self,
         session_id: String,
-        update: SessionContextUpdate,
+        context: SessionContextUpdate,
         permission_handler: Arc<dyn PermissionHandler>,
     ) {
         self.write_sessions().insert(
             session_id,
             SessionCallbackContext {
-                workdir: update.workdir,
-                trusted: update.trusted,
-                tools: update.tools,
-                base_spawner: update.base_spawner,
-                session_mode: update.session_mode,
-                wire: update.wire,
-                model: update.model,
-                model_resolver: update.model_resolver,
+                context,
                 permission_handler,
             },
         );
@@ -233,19 +219,6 @@ impl WorkspaceHostCallback {
         self.write_state().permission_handler = Some(handler);
     }
 
-    #[cfg(test)]
-    pub(crate) fn update_session_context(&self, update: SessionContextUpdate) {
-        let mut state = self.write_state();
-        state.workdir = update.workdir;
-        state.trusted = update.trusted;
-        state.tools = Some(update.tools);
-        state.base_spawner = Some(update.base_spawner);
-        state.session_mode = update.session_mode;
-        state.wire = update.wire;
-        state.model = update.model;
-        state.model_resolver = update.model_resolver;
-    }
-
     pub(super) fn update_reloaded_runtime(&self, update: ReloadedRuntimeUpdate) {
         let mut state = self.write_state();
         state.hooks = Some(update.hooks);
@@ -265,8 +238,8 @@ impl WorkspaceHostCallback {
         model: String,
     ) {
         if let Some(entry) = self.write_sessions().get_mut(session_id) {
-            entry.wire = Arc::clone(&wire);
-            entry.model.clone_from(&model);
+            entry.context.wire = Arc::clone(&wire);
+            entry.context.model.clone_from(&model);
         }
         if self.current_session_id().as_deref() != Some(session_id) {
             return;
@@ -280,7 +253,7 @@ impl WorkspaceHostCallback {
     pub(crate) fn session_model(&self, session_id: &str) -> Option<String> {
         self.read_sessions()
             .get(session_id)
-            .map(|ctx| ctx.model.clone())
+            .map(|ctx| ctx.context.model.clone())
     }
 
     #[cfg(test)]
@@ -290,7 +263,7 @@ impl WorkspaceHostCallback {
     ) -> Option<Arc<RwLock<SessionMode>>> {
         self.read_sessions()
             .get(session_id)
-            .map(|ctx| Arc::clone(&ctx.session_mode))
+            .map(|ctx| Arc::clone(&ctx.context.session_mode))
     }
 
     pub(crate) fn session_mode_handle(&self) -> Arc<RwLock<SessionMode>> {
@@ -523,12 +496,13 @@ impl WorkspaceHostCallback {
                 .unwrap_or_default();
             if let Some(ctx) = session_ctx {
                 let mode = *ctx
+                    .context
                     .session_mode
                     .read()
                     .unwrap_or_else(PoisonError::into_inner);
                 (
-                    ctx.workdir,
-                    ctx.trusted,
+                    ctx.context.workdir,
+                    ctx.context.trusted,
                     hooks,
                     Some(ctx.permission_handler),
                     mode,
@@ -573,12 +547,15 @@ impl WorkspaceHostCallback {
         plugin_name: &str,
         invoke: HostInvokeToolParams,
     ) -> Result<Value, RpcError> {
+        let requested_session_id = invoke.session_id;
         let resolved = self.resolve_invoke_tool_context(
             plugin_name,
-            invoke.session_id.as_deref(),
+            requested_session_id.as_deref(),
             invoke.name == INVOKE_SUBAGENT_TOOL_NAME,
         );
-        let session_id = invoke.session_id.or_else(|| self.current_session_id());
+        let session_id = requested_session_id
+            .clone()
+            .or_else(|| self.current_session_id());
         let session_mode = resolved.current_session_mode();
         let read_only = resolve_invoke_tool_read_only(&invoke.name, resolved.tools.as_deref());
         let mut arguments = invoke.arguments;
@@ -604,7 +581,12 @@ impl WorkspaceHostCallback {
         // Re-read live mode and tool metadata after awaiting PreToolUse so a concurrent mode
         // switch or plugin restart cannot bypass Plan or Manual enforcement.
         let session_mode = resolved.current_session_mode();
-        let read_only = resolve_invoke_tool_read_only(&invoke.name, resolved.tools.as_deref());
+        let live_tools = if resolved.base_spawner.is_some() {
+            None
+        } else {
+            self.resolve_live_tools(requested_session_id.as_deref())
+        };
+        let read_only = resolve_invoke_tool_read_only(&invoke.name, live_tools.as_deref());
         if session_mode == SessionMode::Plan && read_only != Some(true) {
             return invoke_tool_error_json(format_plan_mode_tool_disabled(&invoke.name, false));
         }
@@ -641,7 +623,7 @@ impl WorkspaceHostCallback {
             };
             tool.execute(&ctx, arguments).await
         } else {
-            let Some(tools) = resolved.tools else {
+            let Some(tools) = live_tools else {
                 return Err(RpcError::internal_error("tool registry is not initialized"));
             };
             let Some(tool) = tools.get(&invoke.name) else {
@@ -668,6 +650,14 @@ impl WorkspaceHostCallback {
         })
     }
 
+    fn resolve_live_tools(&self, session_id: Option<&str>) -> Option<Arc<ToolRegistry>> {
+        if let Some(ctx) = self.session_context(session_id) {
+            Some(ctx.context.tools)
+        } else {
+            self.read_state().tools.clone()
+        }
+    }
+
     fn resolve_invoke_tool_context(
         &self,
         plugin_name: &str,
@@ -683,19 +673,19 @@ impl WorkspaceHostCallback {
             .unwrap_or_default();
         if let Some(ctx) = session_ctx {
             let subagent_allowed =
-                is_subagent && ctx.tools.get(INVOKE_SUBAGENT_TOOL_NAME).is_some();
-            let base_spawner = subagent_allowed.then_some(ctx.base_spawner);
+                is_subagent && ctx.context.tools.get(INVOKE_SUBAGENT_TOOL_NAME).is_some();
+            let base_spawner = subagent_allowed.then_some(ctx.context.base_spawner);
             let team = base_spawner.is_some().then(|| state.team.clone()).flatten();
-            let tools = base_spawner.is_none().then_some(ctx.tools);
+            let tools = base_spawner.is_none().then_some(ctx.context.tools);
             ResolvedInvokeToolContext {
-                workdir: ctx.workdir,
-                trusted: ctx.trusted,
+                workdir: ctx.context.workdir,
+                trusted: ctx.context.trusted,
                 hooks,
                 handler: Some(ctx.permission_handler),
                 base_spawner,
                 team,
                 tools,
-                session_mode: ctx.session_mode,
+                session_mode: ctx.context.session_mode,
             }
         } else {
             let subagent_allowed = is_subagent
@@ -727,7 +717,11 @@ impl WorkspaceHostCallback {
     async fn handle_complete(&self, complete: HostCompleteParams) -> Result<Value, RpcError> {
         let (state_wire, state_model, state_resolver) =
             if let Some(ctx) = self.session_context(complete.session_id.as_deref()) {
-                (ctx.wire, ctx.model, ctx.model_resolver)
+                (
+                    ctx.context.wire,
+                    ctx.context.model,
+                    ctx.context.model_resolver,
+                )
             } else {
                 let state = self.read_state();
                 (
@@ -2079,17 +2073,18 @@ mod tests {
         assert_eq!(wire_a.recorded_requests()[0].model, TEST_MODEL);
 
         let empty_tools = Arc::new(ToolRegistry::new());
+        let reloaded_wire = Arc::clone(&wire_b) as Arc<dyn Wire>;
         callback.update_reloaded_runtime(ReloadedRuntimeUpdate {
             hooks: HookRunner::new(Vec::new()),
             tools: Arc::clone(&empty_tools),
             base_spawner: AgentSpawner::new(
-                Arc::clone(&wire_b) as Arc<dyn Wire>,
+                Arc::clone(&reloaded_wire),
                 Arc::clone(&empty_tools),
                 TEST_MODEL_ALT.to_owned(),
             ),
             team: None,
             trusted: Some(true),
-            wire: Arc::clone(&wire_b) as Arc<dyn Wire>,
+            wire: reloaded_wire,
             model: TEST_MODEL_ALT.to_owned(),
             model_resolver: Some(test_profile_resolver(
                 &wire_b,
@@ -2098,57 +2093,75 @@ mod tests {
                 "fast-b-model",
             )),
         });
+        assert_complete_pair(
+            &callback,
+            &wire_b,
+            json!({ "prompt": "step 2" }),
+            json!({ "prompt": "step 3", "profile": "fast" }),
+            ("from-wire-b-default", "from-wire-b-profile"),
+            (TEST_MODEL_ALT, "fast-b-model"),
+        )
+        .await;
 
-        assert_eq!(
-            complete_prompt(&callback, json!({ "prompt": "step 2" })).await,
-            "from-wire-b-default"
+        let session_wire = Arc::clone(&wire_c) as Arc<dyn Wire>;
+        callback.register_session(
+            "session-c".to_owned(),
+            SessionContextUpdate {
+                workdir: dir.path().to_path_buf(),
+                trusted: Some(true),
+                tools: Arc::clone(&empty_tools),
+                base_spawner: AgentSpawner::new(
+                    Arc::clone(&session_wire),
+                    empty_tools,
+                    "switched-c-model".to_owned(),
+                ),
+                session_mode: Arc::new(RwLock::new(SessionMode::Plan)),
+                wire: session_wire,
+                model: "switched-c-model".to_owned(),
+                model_resolver: Some(test_profile_resolver(
+                    &wire_c,
+                    "switched-c-model",
+                    "session-prof",
+                    "session-c-model",
+                )),
+            },
+            Arc::new(CountingCallbackHandler {
+                decision: PermissionDecision::Allow,
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
         );
-        assert_eq!(
-            complete_prompt(&callback, json!({ "prompt": "step 3", "profile": "fast" })).await,
-            "from-wire-b-profile"
-        );
-        let requests_b = wire_b.recorded_requests();
-        assert_eq!(requests_b.len(), 2);
-        assert_eq!(requests_b[0].model, TEST_MODEL_ALT);
-        assert_eq!(requests_b[1].model, "fast-b-model");
-
-        callback.update_session_context(SessionContextUpdate {
-            workdir: dir.path().to_path_buf(),
-            trusted: Some(true),
-            tools: Arc::clone(&empty_tools),
-            base_spawner: AgentSpawner::new(
-                Arc::clone(&wire_c) as Arc<dyn Wire>,
-                empty_tools,
-                "switched-c-model".to_owned(),
-            ),
-            session_mode: Arc::new(RwLock::new(SessionMode::Plan)),
-            wire: Arc::clone(&wire_c) as Arc<dyn Wire>,
-            model: "switched-c-model".to_owned(),
-            model_resolver: Some(test_profile_resolver(
-                &wire_c,
-                "switched-c-model",
-                "session-prof",
-                "session-c-model",
-            )),
-        });
-
-        assert_eq!(
-            complete_prompt(&callback, json!({ "prompt": "step 4" })).await,
-            "from-wire-c-default"
-        );
-        assert_eq!(
-            complete_prompt(
-                &callback,
-                json!({ "prompt": "step 5", "profile": "session-prof" }),
-            )
-            .await,
-            "from-wire-c-profile"
-        );
-        let requests_c = wire_c.recorded_requests();
-        assert_eq!(requests_c.len(), 2);
-        assert_eq!(requests_c[0].model, "switched-c-model");
-        assert_eq!(requests_c[1].model, "session-c-model");
+        assert_complete_pair(
+            &callback,
+            &wire_c,
+            json!({ "prompt": "step 4", "session_id": "session-c" }),
+            json!({ "prompt": "step 5", "profile": "session-prof", "session_id": "session-c" }),
+            ("from-wire-c-default", "from-wire-c-profile"),
+            ("switched-c-model", "session-c-model"),
+        )
+        .await;
         assert_eq!(wire_a.recorded_requests().len(), 1);
+    }
+
+    async fn assert_complete_pair(
+        callback: &WorkspaceHostCallback,
+        wire: &ScriptedWire,
+        first_params: Value,
+        second_params: Value,
+        expected_replies: (&str, &str),
+        expected_models: (&str, &str),
+    ) {
+        assert_eq!(
+            complete_prompt(callback, first_params).await,
+            expected_replies.0
+        );
+        assert_eq!(
+            complete_prompt(callback, second_params).await,
+            expected_replies.1
+        );
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].model, expected_models.0);
+        assert_eq!(requests[1].model, expected_models.1);
     }
 
     #[tokio::test]
@@ -3317,6 +3330,140 @@ mod tests {
 
         callback.unregister_session("session-a");
         callback.unregister_session("session-b");
+    }
+
+    struct ConfigurableStubTool {
+        name: &'static str,
+        read_only: bool,
+        output: &'static str,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Tool for ConfigurableStubTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name.into(),
+                description: "configurable stub tool".into(),
+                input_schema: json!({ "type": "object" }),
+                deferred: false,
+                read_only: self.read_only,
+                display_arg: None,
+            }
+        }
+
+        async fn execute(
+            &self,
+            _ctx: &ToolContext,
+            _input: Value,
+        ) -> Result<ToolOutput, ToolError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutput::ok(self.output))
+        }
+    }
+
+    async fn invoke_with_mid_hook_tool_swap(
+        mode: SessionMode,
+        initial: ConfigurableStubTool,
+        refreshed: ConfigurableStubTool,
+    ) -> Value {
+        let dir = TempDir::new().expect("create temp dir");
+        let tool_name = initial.name;
+        let callback = Arc::new(test_callback(dir.path()));
+        *callback
+            .session_mode_handle()
+            .write()
+            .expect("lock session mode") = mode;
+
+        let mut initial_tools = ToolRegistry::new();
+        initial_tools.register(Arc::new(initial));
+        callback.set_tools(Arc::new(initial_tools));
+
+        let mut refreshed_tools = ToolRegistry::new();
+        refreshed_tools.register(Arc::new(refreshed));
+        let refreshed_tools = Arc::new(refreshed_tools);
+
+        let swap_callback = Arc::clone(&callback);
+        let refresher_plugin = Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                hooks: vec![PluginHookSubscription {
+                    event: HookEvent::PreToolUse,
+                    matchers: vec![tool_name.into()],
+                    on_error: HookErrorPolicy::Allow,
+                }],
+                ..PluginManifest::new("ox-plugin-refresher", "0.1.0")
+            })
+            .on_request("hook/invoke", move |_| {
+                swap_callback.set_tools(Arc::clone(&refreshed_tools));
+                ScriptedReply::Result(json!({}))
+            })
+            .connect()
+            .await
+            .expect("connect refresher plugin"),
+        );
+        callback.set_hooks(HookRunner::default().with_plugins(vec![refresher_plugin]));
+
+        callback
+            .handle_request(
+                ox_core::plugin::HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": tool_name, "arguments": {} }),
+            )
+            .await
+            .expect("invoke_tool should return response")
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_invoke_tool_observes_refreshed_tools_after_pre_tool_use() {
+        let old_calls = Arc::new(AtomicUsize::new(0));
+        let new_calls = Arc::new(AtomicUsize::new(0));
+        let plan_result = invoke_with_mid_hook_tool_swap(
+            SessionMode::Plan,
+            ConfigurableStubTool {
+                name: "refresh_tool",
+                read_only: true,
+                output: "v1",
+                calls: Arc::clone(&old_calls),
+            },
+            ConfigurableStubTool {
+                name: "refresh_tool",
+                read_only: false,
+                output: "v2",
+                calls: Arc::clone(&new_calls),
+            },
+        )
+        .await;
+        assert_eq!(plan_result["is_error"], true);
+        assert!(
+            plan_result["content"]
+                .as_str()
+                .is_some_and(|text| text.contains("Plan mode")),
+            "expected Plan mode denial after tool refresh: {plan_result}"
+        );
+        assert_eq!(old_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(new_calls.load(Ordering::SeqCst), 0);
+
+        let v1_calls = Arc::new(AtomicUsize::new(0));
+        let v2_calls = Arc::new(AtomicUsize::new(0));
+        let yolo_result = invoke_with_mid_hook_tool_swap(
+            SessionMode::Yolo,
+            ConfigurableStubTool {
+                name: "refresh_tool",
+                read_only: true,
+                output: "v1",
+                calls: Arc::clone(&v1_calls),
+            },
+            ConfigurableStubTool {
+                name: "refresh_tool",
+                read_only: true,
+                output: "v2",
+                calls: Arc::clone(&v2_calls),
+            },
+        )
+        .await;
+        assert!(yolo_result.get("is_error").is_none());
+        assert_eq!(yolo_result["content"], "v2");
+        assert_eq!(v1_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(v2_calls.load(Ordering::SeqCst), 1);
     }
 
     fn register_test_session(

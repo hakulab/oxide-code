@@ -54,10 +54,15 @@ pub(crate) async fn run_mcp_call(
     socket: &Path,
     tool: &str,
     arguments: Option<&str>,
-    stdin: impl Read,
+    stdin: impl Read + Send + 'static,
     mut stdout: impl Write,
 ) -> Result<()> {
-    let args = parse_tool_arguments(arguments, stdin)?;
+    let args = match arguments {
+        Some(raw) if raw != "-" => parse_tool_arguments(Some(raw), std::io::empty())?,
+        _ => tokio::task::spawn_blocking(move || parse_tool_arguments(None, stdin))
+            .await
+            .context("MCP argument reader task failed")??,
+    };
     let result = call_mcp(
         socket,
         "tool/call",

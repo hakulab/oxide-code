@@ -1,0 +1,1826 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+
+use futures_util::stream;
+use ox_core::agent::{
+    AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, PermissionHandler as _,
+    PermissionRequest, SteeringMessage, SteeringMode, steering_channel,
+};
+use ox_core::client::{StopReason, Usage};
+use ox_core::commands::HeadlessCommandCatalog;
+use ox_core::compaction::{CompactionError, CompactionTrigger};
+use ox_core::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
+use ox_core::hooks::PermissionDecision;
+use ox_core::message::{AttachmentSource, Message};
+use ox_core::plugin::{
+    HOST_METHOD_ASK_PERMISSION, HostCallback, NoopHostCallback, PluginClient, PluginCommand,
+    PluginManager, PluginManifest, RpcError as PluginRpcError,
+};
+use ox_core::prompt::PromptTokenBreakdown;
+use ox_core::session::SessionStore;
+use ox_core::test_support::{
+    AgentTestBuilder, ScriptedPlugin, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER,
+};
+use ox_core::tools::ToolRegistry;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::sync::{Notify, mpsc};
+
+use super::{
+    ActiveTurnState, ClientSessionCapabilities, CompletedPromptTurn, InFlightCommandRegistry,
+    PendingPermissionRegistry, PromptOutcome, QueuedPrompt, SessionCommand, SessionWorker,
+    WorkerControl, encode_user_attachment_content,
+};
+use crate::AcpSession;
+use crate::permissions::permission_channel;
+use crate::writer::{OutboundWriter, WriteStatus};
+
+fn drain_outbound(rx: &mut mpsc::Receiver<String>) -> Vec<Value> {
+    let mut out = Vec::new();
+    while let Ok(line) = rx.try_recv() {
+        out.push(serde_json::from_str(&line).expect("valid json-rpc line"));
+    }
+    out
+}
+
+fn make_worker(
+    workdir: &std::path::Path,
+    session_id: &str,
+    messages: Vec<Message>,
+    session_store: Option<Arc<Mutex<SessionStore>>>,
+    compaction_cap: bool,
+) -> (
+    SessionWorker,
+    mpsc::UnboundedSender<SessionCommand>,
+    mpsc::Receiver<String>,
+    Arc<PendingPermissionRegistry>,
+    Arc<crate::permissions::AcpPermissionHandler>,
+) {
+    let (outbound, out_rx, _closed) = OutboundWriter::channel();
+    let (perm_handler, permission_rx) = permission_channel();
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let permissions = Arc::new(PendingPermissionRegistry::new());
+    let agent = AgentTestBuilder::new(workdir).build();
+    let worker = SessionWorker {
+        session_id: session_id.to_owned(),
+        session: AcpSession::new(agent),
+        messages,
+        permission_rx,
+        cumulative_usage: Usage::default(),
+        cumulative_cost_usd: None,
+        latest_context_tokens: 0,
+        needs_title_update: true,
+        command_catalog: HeadlessCommandCatalog::default(),
+        prompt_queue: VecDeque::new(),
+        cmd_tx: cmd_tx.downgrade(),
+        cmd_rx,
+        session_cancel: CancellationToken::new(),
+        in_flight_commands: Arc::new(InFlightCommandRegistry::default()),
+        writer: outbound,
+        permissions: Arc::clone(&permissions),
+        session_store,
+        _session_lease: None,
+        client_session_caps: ClientSessionCapabilities {
+            compaction: compaction_cap,
+            notices: false,
+        },
+    };
+    (worker, cmd_tx, out_rx, permissions, perm_handler)
+}
+
+#[tokio::test]
+async fn finish_prompt_turn_and_persist_helpers_handle_store_errors() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    let (mut worker, _cmd_tx, mut out_rx, _, _) =
+        make_worker(dir.path(), "s-missing", Vec::new(), Some(store), false);
+
+    let exit = worker
+        .finish_prompt_turn(
+            Some(json!(1)),
+            0,
+            0,
+            Message::user("hello"),
+            CompletedPromptTurn {
+                stop_reason: "end_turn",
+                final_messages: Some(vec![Message::user("hello"), Message::assistant("hi")]),
+                turn_usage: None,
+                compacted: false,
+                saw_steering_injected: false,
+                prompt_rejected: false,
+                control: WorkerControl::Continue,
+            },
+        )
+        .await;
+    assert!(!exit);
+
+    let lines = drain_outbound(&mut out_rx);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["id"], json!(1));
+    assert_eq!(lines[0]["error"]["code"], json!(-32603));
+    assert!(
+        lines[0]["error"]["message"]
+            .as_str()
+            .expect("error message")
+            .contains("failed to persist turn messages")
+    );
+
+    let exit = worker
+        .finish_prompt_turn(
+            Some(json!(2)),
+            0,
+            0,
+            Message::user("cancelled prompt"),
+            CompletedPromptTurn {
+                stop_reason: "cancelled",
+                final_messages: Some(vec![Message::user("cancelled prompt")]),
+                turn_usage: None,
+                compacted: false,
+                saw_steering_injected: false,
+                prompt_rejected: false,
+                control: WorkerControl::Continue,
+            },
+        )
+        .await;
+    assert!(!exit);
+    let lines = drain_outbound(&mut out_rx);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["result"]["stopReason"], json!("cancelled"));
+
+    worker.persist_submitted_user_message(Message::user("fallback user"));
+    assert_eq!(
+        worker.messages.last(),
+        Some(&Message::user("fallback user"))
+    );
+}
+
+#[tokio::test]
+async fn finish_worker_control_close_fires_session_end_only_when_agent_did_not() {
+    let dir = TempDir::new().expect("tempdir");
+    let marker = dir.path().join("close_hook.log");
+    let make_hooks = || {
+        ox_core::hooks::HookRunner::new(vec![ox_core::hooks::HookConfig {
+            event: ox_core::hooks::HookEvent::SessionEnd,
+            matchers: Vec::new(),
+            command: vec![
+                "sh".to_owned(),
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/session_end.sh").to_owned(),
+                marker.display().to_string(),
+            ],
+            timeout_ms: Some(5_000),
+            on_error: ox_core::hooks::HookErrorPolicy::default(),
+        }])
+    };
+
+    let (mut worker, _cmd_tx, mut out_rx, _, _) =
+        make_worker(dir.path(), "s-early-cancel", Vec::new(), None, false);
+    worker.session = AcpSession::new(
+        AgentTestBuilder::new(dir.path())
+            .build()
+            .with_hooks(make_hooks()),
+    );
+    let before = worker.session.agent().session_end_hook_count();
+
+    let exit = worker
+        .finish_worker_control(before, WorkerControl::Close(Some(json!(10))))
+        .await;
+    assert!(exit);
+    assert_eq!(
+        std::fs::read_to_string(&marker).expect("read marker"),
+        "ended\n",
+        "WorkerControl::Close must fire SessionEnd when Agent::run exited before running hooks"
+    );
+    let lines = drain_outbound(&mut out_rx);
+    assert_eq!(lines[0]["id"], json!(10));
+
+    let (mut worker2, _cmd_tx2, _, _, _) =
+        make_worker(dir.path(), "s-already-fired", Vec::new(), None, false);
+    worker2.session = AcpSession::new(
+        AgentTestBuilder::new(dir.path())
+            .build()
+            .with_hooks(make_hooks()),
+    );
+    let before2 = worker2.session.agent().session_end_hook_count();
+    worker2.session.agent().run_session_end_hooks().await;
+
+    let exit2 = worker2
+        .finish_worker_control(before2, WorkerControl::Close(Some(json!(11))))
+        .await;
+    assert!(exit2);
+    assert_eq!(
+        std::fs::read_to_string(&marker).expect("read marker"),
+        "ended\nended\n",
+        "WorkerControl::Close must not double-fire SessionEnd when Agent::run already ran it"
+    );
+}
+
+#[test]
+fn replay_attachment_percent_encodes_resource_uri() {
+    let cases = [
+        (
+            Some("dir/my report 100% #1?v=2.pdf"),
+            "file:///dir/my%20report%20100%25%20%231%3Fv%3D2.pdf",
+        ),
+        (Some(""), "file:///attachment"),
+        (Some("///"), "file:///attachment"),
+    ];
+
+    for (filename, expected_uri) in cases {
+        let content = encode_user_attachment_content(
+            "application/pdf",
+            filename,
+            &AttachmentSource::Base64 {
+                data: "AAAA".to_owned(),
+            },
+        )
+        .expect("encoded attachment");
+        assert_eq!(content["resource"]["uri"], json!(expected_uri));
+    }
+}
+
+#[test]
+fn reload_session_messages_replaces_cached_messages_from_store() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    {
+        let guard = store.lock().expect("lock store");
+        guard
+            .create_session("s-1", "Test", TEST_MODEL, "/tmp")
+            .expect("create session");
+        guard
+            .append_message("s-1", &Message::user("persisted-1"))
+            .expect("append msg 1");
+        guard
+            .append_message("s-1", &Message::assistant("persisted-2"))
+            .expect("append msg 2");
+    }
+
+    let (mut worker, _cmd_tx, _, _, _) = make_worker(
+        dir.path(),
+        "s-1",
+        vec![Message::user("stale")],
+        Some(store),
+        false,
+    );
+
+    worker.reload_session_messages(Message::user("fallback"));
+
+    assert_eq!(
+        worker.messages,
+        vec![
+            Message::user("persisted-1"),
+            Message::assistant("persisted-2")
+        ]
+    );
+}
+
+#[test]
+fn reload_session_messages_preserves_user_message_for_ephemeral_and_store_errors() {
+    let dir = TempDir::new().expect("tempdir");
+
+    let (mut ephemeral, _cmd_tx, _, _, _) = make_worker(
+        dir.path(),
+        "s-ephemeral",
+        vec![Message::user("earlier")],
+        None,
+        false,
+    );
+    ephemeral.reload_session_messages(Message::user("prompt after compaction"));
+    assert_eq!(
+        ephemeral.messages,
+        vec![
+            Message::user("earlier"),
+            Message::user("prompt after compaction")
+        ]
+    );
+    assert!(!ephemeral.needs_title_update);
+
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(dir.path().join("sessions.db")).expect("open store"),
+    ));
+    {
+        let guard = store.lock().expect("lock store");
+        guard
+            .create_session("s-corrupt", "Corrupt", TEST_MODEL, "/tmp")
+            .expect("create session");
+        let dangling = Message {
+            role: ox_core::message::Role::User,
+            content: vec![ox_core::message::ContentBlock::Attachment {
+                media_type: "text/plain".to_owned(),
+                filename: None,
+                source: ox_core::message::AttachmentSource::BlobRef {
+                    sha256: "missing-blob-hash".to_owned(),
+                    size_bytes: 1,
+                },
+            }],
+        };
+        guard
+            .append_message("s-corrupt", &dangling)
+            .expect("append dangling attachment message");
+    }
+    let (mut backed, _cmd_tx2, _, _, _) =
+        make_worker(dir.path(), "s-corrupt", Vec::new(), Some(store), false);
+    backed.reload_session_messages(Message::user("preserved on error"));
+    assert_eq!(backed.messages, vec![Message::user("preserved on error")]);
+}
+
+#[tokio::test]
+async fn drive_prompt_stream_denies_only_own_pending_permissions_on_stream_termination() {
+    let dir = TempDir::new().expect("tempdir");
+    let cases: [(&str, Option<AgentEvent>); 3] = [
+        (
+            "done event",
+            Some(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                messages: Vec::new(),
+            }),
+        ),
+        ("error event", Some(AgentEvent::Error("boom".into()))),
+        ("unexpected stream end", None),
+    ];
+
+    for (label, terminal_event) in cases {
+        let (mut worker, _cmd_tx, mut out_rx, permissions, perm_handler) =
+            make_worker(dir.path(), "s-1", Vec::new(), None, false);
+
+        let (other_handler, mut other_rx) = permission_channel();
+        let other_check = tokio::spawn(async move {
+            other_handler
+                .check(&PermissionRequest {
+                    tool_call_id: Some("other-call"),
+                    tool_name: "bash",
+                    arguments: &json!({ "command": "pwd" }),
+                    summary: Some("pwd"),
+                    read_only: Some(false),
+                    reason: None,
+                })
+                .await
+        });
+        let other_pending = other_rx.recv().await.expect("other pending");
+        let other_req_id = permissions.register(other_pending, super::CACHEABLE_PERMISSION_OPTIONS);
+
+        let check_task = tokio::spawn(async move {
+            perm_handler
+                .check(&PermissionRequest {
+                    tool_call_id: Some("call-1"),
+                    tool_name: "bash",
+                    arguments: &json!({ "command": "ls" }),
+                    summary: Some("ls"),
+                    read_only: Some(false),
+                    reason: Some("needs approval"),
+                })
+                .await
+        });
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        let emitter = tokio::spawn(async move {
+            let line = out_rx.recv().await.expect("permission request line");
+            let msg: Value = serde_json::from_str(&line).expect("valid json-rpc line");
+            assert_eq!(
+                msg.get("method"),
+                Some(&json!("session/request_permission"))
+            );
+            if let Some(ev) = terminal_event {
+                _ = tx.send(ev);
+            }
+        });
+
+        let agent_stream: AgentEventStream = Box::pin(stream::unfold(rx, |mut rx| async move {
+            let item = rx.recv().await?;
+            Some((item, rx))
+        }));
+        let (steering_tx, _steering_rx) = steering_channel();
+        let outcome = worker
+            .drive_prompt_stream(
+                Some(&json!(1)),
+                &ToolRegistry::new(),
+                agent_stream,
+                CancellationToken::new(),
+                steering_tx,
+            )
+            .await;
+
+        emitter.await.expect("join emitter");
+        let decision = check_task.await.expect("permission check should resolve");
+        assert_eq!(decision, PermissionDecision::Deny, "case `{label}`");
+        match label {
+            "error event" => assert!(matches!(outcome, PromptOutcome::Error { .. })),
+            _ => assert!(matches!(outcome, PromptOutcome::Done(_))),
+        }
+
+        let still_pending = permissions
+            .take(&other_req_id)
+            .expect("other session's permission must remain registered");
+        still_pending.respond(PermissionDecision::Allow);
+        assert_eq!(
+            other_check.await.expect("other check"),
+            PermissionDecision::Allow
+        );
+    }
+}
+
+#[tokio::test]
+async fn handle_in_flight_command_steer_rejects_unavailable_prompt() {
+    let dir = TempDir::new().expect("tempdir");
+    let cases = [
+        (
+            "closed steering channel",
+            true,
+            "no longer accepting steering",
+        ),
+        ("no active prompt", false, "has no active prompt to steer"),
+    ];
+
+    for (index, (label, closed_sender, expected_fragment)) in cases.into_iter().enumerate() {
+        let (mut worker, _cmd_tx, mut out_rx, _, _) =
+            make_worker(dir.path(), "s-steer", Vec::new(), None, false);
+        let req_id = json!(index + 1);
+        let cmd = SessionCommand::Steer {
+            id: Some(req_id.clone()),
+            message: SteeringMessage::new("redirect", Vec::new()),
+            mode: SteeringMode::Queue,
+        };
+
+        let closed_tx = closed_sender.then(|| {
+            let (tx, rx) = steering_channel();
+            drop(rx);
+            tx
+        });
+        let control = worker
+            .handle_in_flight_command(cmd, None, closed_tx.as_ref())
+            .await;
+
+        assert!(control.is_none(), "case `{label}`");
+        let lines = drain_outbound(&mut out_rx);
+        assert_eq!(lines.len(), 1, "case `{label}`");
+        assert_eq!(lines[0]["id"], req_id, "case `{label}`");
+        assert_eq!(lines[0]["error"]["code"], json!(-32600), "case `{label}`");
+        let message = lines[0]["error"]["message"]
+            .as_str()
+            .expect("error message");
+        assert!(
+            message.contains("s-steer") && message.contains(expected_fragment),
+            "case `{label}`: unexpected error message `{message}`"
+        );
+    }
+}
+
+#[tokio::test]
+async fn execute_doctor_command_idle_reports_unavailable_without_runner() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, mut out_rx, _, _) =
+        make_worker(dir.path(), "s-doctor", Vec::new(), None, false);
+
+    let should_exit = worker.execute_doctor_command_idle(Some(json!(1))).await;
+
+    assert!(!should_exit);
+    let lines = drain_outbound(&mut out_rx);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        lines[0]["params"]["update"]["sessionUpdate"],
+        json!("agent_message_chunk")
+    );
+    assert_eq!(
+        lines[0]["params"]["update"]["content"]["text"],
+        json!("Doctor diagnostics are unavailable in this session.")
+    );
+    assert_eq!(
+        (&lines[1]["id"], &lines[1]["result"]["stopReason"]),
+        (&json!(1), &json!("end_turn"))
+    );
+}
+
+#[tokio::test]
+async fn write_compaction_failed_respects_client_compaction_capability() {
+    let dir = TempDir::new().expect("tempdir");
+
+    let (mut cap_worker, _cmd_tx, mut cap_rx, _, _) =
+        make_worker(dir.path(), "s-1", Vec::new(), None, true);
+    let status = cap_worker
+        .write_compaction_failed("upstream timeout", 3)
+        .await;
+    assert_eq!(status, WriteStatus::Written);
+    let cap_lines = drain_outbound(&mut cap_rx);
+    assert_eq!(cap_lines.len(), 1);
+    assert_eq!(
+        cap_lines[0]["params"]["update"],
+        json!({
+            "sessionUpdate": "compaction_update",
+            "status": "failed",
+            "error": "upstream timeout",
+            "attempts": 3,
+        })
+    );
+
+    let (mut fallback_worker, _cmd_tx2, mut fallback_rx, _, _) =
+        make_worker(dir.path(), "s-1", Vec::new(), None, false);
+    let status = fallback_worker
+        .write_compaction_failed("upstream timeout", 3)
+        .await;
+    assert_eq!(status, WriteStatus::Written);
+    let fallback_lines = drain_outbound(&mut fallback_rx);
+    assert_eq!(fallback_lines.len(), 1);
+    assert_eq!(
+        fallback_lines[0]["params"]["update"]["sessionUpdate"],
+        json!("agent_thought_chunk")
+    );
+    let text = fallback_lines[0]["params"]["update"]["content"]["text"]
+        .as_str()
+        .expect("thought text");
+    assert!(text.contains("3 attempt(s)"));
+    assert!(text.contains("upstream timeout"));
+}
+
+#[tokio::test]
+async fn finish_compact_reports_retention_window_on_nothing_to_compact() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, mut out_rx, _, _) =
+        make_worker(dir.path(), "s-1", Vec::new(), None, false);
+    let keep_recent_tokens = worker
+        .session
+        .agent()
+        .config()
+        .compaction
+        .keep_recent_tokens;
+
+    let closed = worker
+        .finish_compact(Some(json!(7)), Some(Err(CompactionError::NothingToCompact)))
+        .await;
+
+    assert!(!closed);
+    let lines = drain_outbound(&mut out_rx);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        lines[0]["params"]["update"]["content"]["text"],
+        json!(format!(
+            "Nothing to compact yet (conversation is within the {keep_recent_tokens}-token retention window)."
+        ))
+    );
+    assert_eq!(
+        (&lines[1]["id"], &lines[1]["result"]["stopReason"]),
+        (&json!(7), &json!("end_turn"))
+    );
+}
+
+#[tokio::test]
+async fn handle_agent_event_compacted_refreshes_system_prompt_and_breakdown() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, mut out_rx, _, _) =
+        make_worker(dir.path(), "s-1", Vec::new(), None, true);
+    let refreshed_breakdown = PromptTokenBreakdown {
+        instructions_tokens: 90,
+        skills_tokens: 30,
+        mcp_index_tokens: 15,
+        total_tokens: 135,
+    };
+    worker.session.agent_mut().set_system_prompt(
+        Some("initial system".into()),
+        Some(PromptTokenBreakdown {
+            instructions_tokens: 50,
+            skills_tokens: 10,
+            mcp_index_tokens: 5,
+            total_tokens: 65,
+        }),
+        Some(Arc::new(move |_| {
+            (Some("refreshed system".into()), Some(refreshed_breakdown))
+        })),
+    );
+    worker.latest_context_tokens = 12_000;
+
+    let tools = ToolRegistry::new();
+    let mut tool_calls = HashMap::new();
+    let status = worker
+        .write_agent_update(
+            &tools,
+            &mut tool_calls,
+            AgentEvent::Compacted {
+                before_messages: 8,
+                after_messages: 2,
+                summary_chars: 120,
+                trigger: CompactionTrigger::Auto,
+                messages: Vec::new(),
+            },
+        )
+        .await;
+
+    assert_eq!(status, WriteStatus::Written);
+    assert_eq!(worker.latest_context_tokens, 0);
+    assert_eq!(
+        worker.session.agent().config().system.as_deref(),
+        Some("refreshed system")
+    );
+    assert_eq!(
+        worker.session.agent().config().system_breakdown,
+        Some(refreshed_breakdown)
+    );
+    let lines = drain_outbound(&mut out_rx);
+    assert_eq!(lines.len(), 1);
+}
+
+struct PermissionBridgingCallback {
+    handler: Arc<crate::permissions::AcpPermissionHandler>,
+}
+
+#[async_trait::async_trait]
+impl HostCallback for PermissionBridgingCallback {
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, PluginRpcError> {
+        assert_eq!(method, HOST_METHOD_ASK_PERMISSION);
+        let tool_name = params["tool_name"].as_str().unwrap_or("bash");
+        let decision = self
+            .handler
+            .check(&PermissionRequest {
+                tool_call_id: None,
+                tool_name,
+                arguments: &params["arguments"],
+                summary: None,
+                read_only: Some(false),
+                reason: params["reason"].as_str(),
+            })
+            .await;
+        let decision_str = match decision {
+            PermissionDecision::Allow => "allow",
+            PermissionDecision::Deny => "deny",
+            PermissionDecision::Ask => "ask",
+        };
+        Ok(json!({ "decision": decision_str }))
+    }
+}
+
+struct GatedDoctorRunner {
+    started: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+#[async_trait::async_trait]
+impl DoctorRunner for GatedDoctorRunner {
+    async fn run(&self) -> Result<DoctorReport, String> {
+        self.started.notify_one();
+        self.release.notified().await;
+        Ok(DoctorReport {
+            checks: vec![DoctorCheck {
+                name: "environment".to_owned(),
+                status: DoctorCheckStatus::Pass,
+                summary: "all good".to_owned(),
+                details: Vec::new(),
+            }],
+        })
+    }
+}
+
+async fn connect_permission_plugin(
+    perm_handler: Arc<crate::permissions::AcpPermissionHandler>,
+) -> (Arc<PluginClient>, PluginManifest) {
+    let mut manifest = PluginManifest::new("perm", "0.1.0");
+    manifest.commands.push(PluginCommand {
+        name: "run".to_owned(),
+        description: "Run guarded command".to_owned(),
+        default_keybinding: None,
+        arguments: Vec::new(),
+    });
+    let callback: Arc<dyn HostCallback> = Arc::new(PermissionBridgingCallback {
+        handler: perm_handler,
+    });
+    let manifest_init = manifest.clone();
+    let client = Arc::new(
+        ScriptedPlugin::from_peer(Value::Null, None, callback, move |mut peer| async move {
+            while let Some(msg) = peer.read_message().await {
+                let Some(method) = msg.get("method").and_then(Value::as_str) else {
+                    continue;
+                };
+                let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                match method {
+                    "initialize" => {
+                        peer.respond_ok(
+                            &id,
+                            serde_json::to_value(&manifest_init).expect("serialize manifest"),
+                        )
+                        .await;
+                    }
+                    "command/invoke" => {
+                        let host_resp = peer
+                            .call_host(
+                                "perm-check-1",
+                                HOST_METHOD_ASK_PERMISSION,
+                                json!({
+                                    "tool_name": "bash",
+                                    "arguments": { "command": "echo hi" },
+                                    "reason": "plugin needs approval",
+                                }),
+                            )
+                            .await;
+                        let decision = host_resp["result"]["decision"].as_str().unwrap_or("deny");
+                        peer.respond_ok(
+                            &id,
+                            json!({
+                                "mode": "markdown",
+                                "content": format!("decision={decision}"),
+                            }),
+                        )
+                        .await;
+                    }
+                    "shutdown" => {
+                        peer.respond_ok(&id, json!({})).await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("connect scripted plugin"),
+    );
+    (client, manifest)
+}
+
+fn unbounded_agent_stream() -> (mpsc::UnboundedSender<AgentEvent>, AgentEventStream) {
+    let (stream_tx, stream_rx) = mpsc::unbounded_channel();
+    let agent_stream: AgentEventStream = Box::pin(stream::unfold(stream_rx, |mut rx| async move {
+        let item = rx.recv().await?;
+        Some((item, rx))
+    }));
+    (stream_tx, agent_stream)
+}
+
+async fn setup_gated_doctor_and_plugin(
+    workdir: &std::path::Path,
+    worker: &mut SessionWorker,
+) -> (
+    Arc<PluginClient>,
+    Arc<Notify>,
+    Arc<Notify>,
+    Arc<Notify>,
+    Arc<Notify>,
+) {
+    let doctor_started = Arc::new(Notify::new());
+    let doctor_release = Arc::new(Notify::new());
+    let doctor_runner: Arc<dyn DoctorRunner> = Arc::new(GatedDoctorRunner {
+        started: Arc::clone(&doctor_started),
+        release: Arc::clone(&doctor_release),
+    });
+    let plugin_started = Arc::new(Notify::new());
+    let plugin_release = Arc::new(Notify::new());
+    let (client, manifest) = connect_gated_plugin(
+        "markdown",
+        "plugin-finished",
+        Arc::clone(&plugin_started),
+        Arc::clone(&plugin_release),
+    )
+    .await;
+    let mut agent = AgentTestBuilder::new(workdir).build();
+    agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+        Arc::clone(&client),
+    ]))));
+    worker.session = AcpSession::new(agent).with_doctor_runner(doctor_runner);
+    worker.command_catalog =
+        HeadlessCommandCatalog::build(true, None, &[("slow".to_owned(), manifest.commands)]);
+    (
+        client,
+        doctor_started,
+        doctor_release,
+        plugin_started,
+        plugin_release,
+    )
+}
+
+#[tokio::test]
+async fn idle_plugin_command_services_permission_callbacks_without_deadlock() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, cmd_tx, mut out_rx, permissions, perm_handler) =
+        make_worker(dir.path(), "s-perm-cmd", Vec::new(), None, false);
+
+    let (client, manifest) = connect_permission_plugin(Arc::clone(&perm_handler)).await;
+
+    let mut agent = AgentTestBuilder::new(dir.path()).build();
+    agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+        Arc::clone(&client),
+    ]))));
+    worker.session = AcpSession::new(agent);
+    worker.command_catalog =
+        HeadlessCommandCatalog::build(false, None, &[("perm".to_owned(), manifest.commands)]);
+
+    let worker_task = tokio::spawn(worker.run());
+    cmd_tx
+        .send(SessionCommand::Prompt(QueuedPrompt {
+            id: Some(json!(1)),
+            user_message: Message::user("/perm:run"),
+        }))
+        .expect("send plugin command");
+
+    let perm_line = tokio::time::timeout(std::time::Duration::from_secs(2), out_rx.recv())
+        .await
+        .expect("must emit permission request without deadlocking")
+        .expect("permission request frame");
+    let perm_msg: Value = serde_json::from_str(&perm_line).expect("valid json");
+    assert_eq!(perm_msg["method"], json!("session/request_permission"));
+    let req_id = perm_msg["id"].as_str().expect("perm request id");
+    permissions
+        .take(req_id)
+        .expect("pending permission registered")
+        .respond(PermissionDecision::Allow);
+
+    let mut saw_chunk = false;
+    let mut saw_done = false;
+    for _ in 0..2 {
+        let line = tokio::time::timeout(std::time::Duration::from_secs(2), out_rx.recv())
+            .await
+            .expect("command reply should arrive")
+            .expect("reply frame");
+        let msg: Value = serde_json::from_str(&line).expect("valid json");
+        if msg["params"]["update"]["sessionUpdate"] == json!("agent_message_chunk") {
+            assert_eq!(
+                msg["params"]["update"]["content"]["text"],
+                json!("decision=allow")
+            );
+            saw_chunk = true;
+        } else if msg["id"] == json!(1) {
+            assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
+            saw_done = true;
+        }
+    }
+    assert!(saw_chunk && saw_done);
+
+    _ = cmd_tx.send(SessionCommand::Shutdown);
+    worker_task.await.expect("join worker");
+    _ = client.shutdown().await;
+}
+
+async fn recv_json(rx: &mut mpsc::Receiver<String>, context: &str) -> Value {
+    let line = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+        .await
+        .expect(context)
+        .expect("outbound frame");
+    serde_json::from_str(&line).expect("valid json")
+}
+
+#[tokio::test]
+async fn in_flight_doctor_and_plugin_commands_do_not_block_active_prompt_stream() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, cmd_tx, mut out_rx, _, _) =
+        make_worker(dir.path(), "s-inflight", Vec::new(), None, false);
+
+    let (client, doctor_started, doctor_release, plugin_started, plugin_release) =
+        setup_gated_doctor_and_plugin(dir.path(), &mut worker).await;
+
+    let (stream_tx, agent_stream) = unbounded_agent_stream();
+    let (steering_tx, mut steering_rx) = steering_channel();
+
+    let cancel = CancellationToken::new();
+    let cancel_for_drive = cancel.clone();
+    let drive_task = tokio::spawn(async move {
+        worker
+            .drive_prompt_stream(
+                Some(&json!(1)),
+                &ToolRegistry::new(),
+                agent_stream,
+                cancel_for_drive,
+                steering_tx,
+            )
+            .await
+    });
+
+    cmd_tx
+        .send(SessionCommand::Prompt(QueuedPrompt {
+            id: Some(json!(10)),
+            user_message: Message::user("/doctor"),
+        }))
+        .expect("send /doctor");
+    cmd_tx
+        .send(SessionCommand::Prompt(QueuedPrompt {
+            id: Some(json!(11)),
+            user_message: Message::user("/slow:wait"),
+        }))
+        .expect("send /slow:wait");
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        doctor_started.notified().await;
+        plugin_started.notified().await;
+    })
+    .await
+    .expect("both in-flight commands should start concurrently");
+
+    stream_tx
+        .send(AgentEvent::TextDelta("still streaming".to_owned()))
+        .expect("send text delta");
+    cmd_tx
+        .send(SessionCommand::Steer {
+            id: Some(json!(12)),
+            message: SteeringMessage::new("redirect", Vec::new()),
+            mode: SteeringMode::Queue,
+        })
+        .expect("send steering");
+
+    let mut saw_stream_delta = false;
+    let mut saw_steer_ok = false;
+    for _ in 0..2 {
+        let msg = recv_json(
+            &mut out_rx,
+            "active prompt stream and steering must not stall",
+        )
+        .await;
+        if msg["params"]["update"]["content"]["text"] == json!("still streaming") {
+            saw_stream_delta = true;
+        } else if msg["id"] == json!(12) {
+            assert_eq!(msg["result"], json!({}));
+            saw_steer_ok = true;
+        }
+    }
+    assert!(saw_stream_delta && saw_steer_ok);
+    assert!(steering_rx.try_recv().is_some());
+
+    tokio::spawn(async move {
+        cancel.cancelled().await;
+        drop(stream_tx);
+    });
+    cmd_tx
+        .send(SessionCommand::CancelSession {
+            id: Some(json!(13)),
+        })
+        .expect("send cancel");
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), drive_task)
+        .await
+        .expect("cancel must not wait for in-flight /doctor or plugin commands")
+        .expect("join drive_task");
+    assert!(matches!(
+        outcome,
+        PromptOutcome::Done(CompletedPromptTurn {
+            stop_reason: "cancelled",
+            ..
+        })
+    ));
+
+    doctor_release.notify_one();
+    plugin_release.notify_one();
+
+    let mut seen_ids = std::collections::HashSet::new();
+    while seen_ids.len() < 3 {
+        let msg = recv_json(&mut out_rx, "released command replies should arrive").await;
+        if let Some(id) = msg.get("id").and_then(Value::as_u64) {
+            seen_ids.insert(id);
+        }
+    }
+    assert!(seen_ids.contains(&10), "missing /doctor reply");
+    assert!(seen_ids.contains(&11), "missing /slow:wait reply");
+    assert!(seen_ids.contains(&13), "missing cancel reply");
+
+    _ = client.shutdown().await;
+}
+
+async fn connect_gated_plugin(
+    mode: &'static str,
+    content: &'static str,
+    started: Arc<Notify>,
+    release: Arc<Notify>,
+) -> (Arc<PluginClient>, PluginManifest) {
+    let mut manifest = PluginManifest::new("slow", "0.1.0");
+    manifest.commands.push(PluginCommand {
+        name: "wait".to_owned(),
+        description: "Wait until released".to_owned(),
+        default_keybinding: None,
+        arguments: Vec::new(),
+    });
+    let manifest_init = manifest.clone();
+    let client = Arc::new(
+        ScriptedPlugin::from_peer(
+            Value::Null,
+            None,
+            Arc::new(NoopHostCallback),
+            move |mut peer| async move {
+                while let Some(msg) = peer.read_message().await {
+                    let Some(method) = msg.get("method").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                    match method {
+                        "initialize" => {
+                            peer.respond_ok(
+                                &id,
+                                serde_json::to_value(&manifest_init).expect("serialize manifest"),
+                            )
+                            .await;
+                        }
+                        "command/invoke" => {
+                            started.notify_one();
+                            release.notified().await;
+                            peer.respond_ok(
+                                &id,
+                                json!({
+                                    "mode": mode,
+                                    "content": content,
+                                }),
+                            )
+                            .await;
+                        }
+                        "shutdown" => {
+                            peer.respond_ok(&id, json!({})).await;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            },
+        )
+        .await
+        .expect("connect gated plugin"),
+    );
+    (client, manifest)
+}
+
+#[tokio::test]
+async fn cancel_request_cancels_targeted_in_flight_doctor_and_plugin_tasks() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, cmd_tx, mut out_rx, _, _) =
+        make_worker(dir.path(), "s-cancel-req", Vec::new(), None, false);
+
+    let (client, doctor_started, _doctor_release, plugin_started, plugin_release) =
+        setup_gated_doctor_and_plugin(dir.path(), &mut worker).await;
+
+    let (stream_tx, agent_stream) = unbounded_agent_stream();
+    let (steering_tx, _steering_rx) = steering_channel();
+
+    let drive_task = tokio::spawn(async move {
+        worker
+            .drive_prompt_stream(
+                Some(&json!(1)),
+                &ToolRegistry::new(),
+                agent_stream,
+                CancellationToken::new(),
+                steering_tx,
+            )
+            .await
+    });
+
+    cmd_tx
+        .send(SessionCommand::Prompt(QueuedPrompt {
+            id: Some(json!(10)),
+            user_message: Message::user("/doctor"),
+        }))
+        .expect("send /doctor");
+    cmd_tx
+        .send(SessionCommand::Prompt(QueuedPrompt {
+            id: Some(json!(11)),
+            user_message: Message::user("/slow:wait"),
+        }))
+        .expect("send /slow:wait");
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        doctor_started.notified().await;
+        plugin_started.notified().await;
+    })
+    .await
+    .expect("both in-flight commands should start");
+
+    cmd_tx
+        .send(SessionCommand::CancelRequest {
+            target_id: json!(10),
+        })
+        .expect("cancel /doctor");
+    let doctor_resp = recv_json(
+        &mut out_rx,
+        "cancelled /doctor must resolve without releasing runner",
+    )
+    .await;
+    assert_eq!(doctor_resp["id"], json!(10));
+    assert_eq!(doctor_resp["result"]["stopReason"], json!("cancelled"));
+
+    plugin_release.notify_one();
+    let mut saw_plugin_done = false;
+    while !saw_plugin_done {
+        let msg = recv_json(&mut out_rx, "non-cancelled plugin command must finish").await;
+        if msg["id"] == json!(11) {
+            assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
+            saw_plugin_done = true;
+        }
+    }
+
+    _ = stream_tx.send(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), drive_task)
+        .await
+        .expect("active prompt stream must finish cleanly")
+        .expect("join drive_task");
+    assert!(matches!(
+        outcome,
+        PromptOutcome::Done(CompletedPromptTurn {
+            stop_reason: "end_turn",
+            ..
+        })
+    ));
+
+    _ = client.shutdown().await;
+}
+
+#[tokio::test]
+async fn close_and_shutdown_cancel_in_flight_spawned_commands() {
+    for is_close in [true, false] {
+        let dir = TempDir::new().expect("tempdir");
+        let (mut worker, cmd_tx, mut out_rx, _, _) =
+            make_worker(dir.path(), "s-close-spawned", Vec::new(), None, false);
+
+        let (client, doctor_started, _doctor_release, plugin_started, plugin_release) =
+            setup_gated_doctor_and_plugin(dir.path(), &mut worker).await;
+
+        assert_eq!(
+            worker.spawn_doctor_command_in_flight(Some(json!(10))).await,
+            WriteStatus::Written
+        );
+        assert_eq!(
+            worker
+                .spawn_plugin_command_in_flight(
+                    QueuedPrompt {
+                        id: Some(json!(11)),
+                        user_message: Message::user("/slow:wait"),
+                    },
+                    "slow".to_owned(),
+                    "wait".to_owned(),
+                    String::new(),
+                )
+                .await,
+            WriteStatus::Written
+        );
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            doctor_started.notified().await;
+            plugin_started.notified().await;
+        })
+        .await
+        .expect("both spawned tasks should start");
+
+        let worker_task = tokio::spawn(worker.run());
+        if is_close {
+            cmd_tx
+                .send(SessionCommand::Close {
+                    id: Some(json!(20)),
+                })
+                .expect("send close");
+        } else {
+            cmd_tx
+                .send(SessionCommand::Shutdown)
+                .expect("send shutdown");
+        }
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), worker_task)
+            .await
+            .expect("worker must exit without waiting for gated tasks")
+            .expect("join worker");
+
+        let expected_count = if is_close { 3 } else { 2 };
+        let mut results = std::collections::HashMap::new();
+        while results.len() < expected_count {
+            let msg = recv_json(&mut out_rx, "cancelled replies should arrive").await;
+            if let Some(id) = msg.get("id").and_then(Value::as_u64) {
+                results.insert(id, msg["result"].clone());
+            }
+        }
+        assert_eq!(
+            results.get(&10),
+            Some(&json!({ "stopReason": "cancelled" }))
+        );
+        assert_eq!(
+            results.get(&11),
+            Some(&json!({ "stopReason": "cancelled" }))
+        );
+        if is_close {
+            assert_eq!(results.get(&20), Some(&json!({})));
+        }
+
+        plugin_release.notify_one();
+        _ = client.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn in_flight_prompt_mode_plugin_sends_cancelled_when_worker_channel_closes() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, cmd_tx, mut out_rx, _, _) =
+        make_worker(dir.path(), "s-prompt-fallback", Vec::new(), None, false);
+
+    let plugin_started = Arc::new(Notify::new());
+    let plugin_release = Arc::new(Notify::new());
+    let (client, manifest) = connect_gated_plugin(
+        "prompt",
+        "expanded prompt",
+        Arc::clone(&plugin_started),
+        Arc::clone(&plugin_release),
+    )
+    .await;
+
+    let mut agent = AgentTestBuilder::new(dir.path()).build();
+    agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+        Arc::clone(&client),
+    ]))));
+    worker.session = AcpSession::new(agent);
+    worker.command_catalog =
+        HeadlessCommandCatalog::build(false, None, &[("slow".to_owned(), manifest.commands)]);
+
+    assert_eq!(
+        worker
+            .spawn_plugin_command_in_flight(
+                QueuedPrompt {
+                    id: Some(json!(30)),
+                    user_message: Message::user("/slow:wait"),
+                },
+                "slow".to_owned(),
+                "wait".to_owned(),
+                String::new(),
+            )
+            .await,
+        WriteStatus::Written
+    );
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), plugin_started.notified())
+        .await
+        .expect("plugin command should start");
+
+    drop(cmd_tx);
+    plugin_release.notify_one();
+
+    let msg = recv_json(
+        &mut out_rx,
+        "prompt-mode fallback must emit cancelled response",
+    )
+    .await;
+    assert_eq!(msg["id"], json!(30));
+    assert_eq!(msg["result"]["stopReason"], json!("cancelled"));
+
+    _ = client.shutdown().await;
+}
+
+#[tokio::test]
+async fn session_cancel_cancels_spawned_commands_and_prevents_prompt_enqueue() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, cmd_tx, mut out_rx, _, _) =
+        make_worker(dir.path(), "s-cancel-all", Vec::new(), None, false);
+
+    let plugin_started = Arc::new(Notify::new());
+    let plugin_release = Arc::new(Notify::new());
+    let (client, manifest) = connect_gated_plugin(
+        "prompt",
+        "must-not-enqueue",
+        Arc::clone(&plugin_started),
+        Arc::clone(&plugin_release),
+    )
+    .await;
+
+    let doctor_started = Arc::new(Notify::new());
+    let doctor_release = Arc::new(Notify::new());
+    let doctor_runner: Arc<dyn DoctorRunner> = Arc::new(GatedDoctorRunner {
+        started: Arc::clone(&doctor_started),
+        release: Arc::clone(&doctor_release),
+    });
+
+    let mut agent = AgentTestBuilder::new(dir.path()).build();
+    agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+        Arc::clone(&client),
+    ]))));
+    worker.session = AcpSession::new(agent).with_doctor_runner(doctor_runner);
+    worker.command_catalog =
+        HeadlessCommandCatalog::build(true, None, &[("slow".to_owned(), manifest.commands)]);
+
+    assert_eq!(
+        worker.spawn_doctor_command_in_flight(Some(json!(10))).await,
+        WriteStatus::Written
+    );
+    assert_eq!(
+        worker
+            .spawn_plugin_command_in_flight(
+                QueuedPrompt {
+                    id: Some(json!(11)),
+                    user_message: Message::user("/slow:wait"),
+                },
+                "slow".to_owned(),
+                "wait".to_owned(),
+                String::new(),
+            )
+            .await,
+        WriteStatus::Written
+    );
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        doctor_started.notified().await;
+        plugin_started.notified().await;
+    })
+    .await
+    .expect("both spawned tasks should start");
+
+    let worker_task = tokio::spawn(worker.run());
+    cmd_tx
+        .send(SessionCommand::CancelSession {
+            id: Some(json!(12)),
+        })
+        .expect("send session cancel");
+
+    let mut results = std::collections::HashMap::new();
+    while results.len() < 3 {
+        let msg = recv_json(&mut out_rx, "cancel replies should arrive").await;
+        if let Some(id) = msg.get("id").and_then(Value::as_u64) {
+            results.insert(id, msg["result"].clone());
+        }
+    }
+    assert_eq!(
+        results.get(&10),
+        Some(&json!({ "stopReason": "cancelled" }))
+    );
+    assert_eq!(
+        results.get(&11),
+        Some(&json!({ "stopReason": "cancelled" }))
+    );
+    assert_eq!(results.get(&12), Some(&json!({})));
+
+    let raced_cancel = CancellationToken::new();
+    raced_cancel.cancel();
+    cmd_tx
+        .send(SessionCommand::EnqueuePrompt {
+            queued: QueuedPrompt {
+                id: Some(json!(13)),
+                user_message: Message::user("must-not-run"),
+            },
+            cancel: raced_cancel,
+        })
+        .expect("send raced EnqueuePrompt");
+    let raced_resp = recv_json(&mut out_rx, "raced EnqueuePrompt must reply cancelled").await;
+    assert_eq!(raced_resp["id"], json!(13));
+    assert_eq!(raced_resp["result"]["stopReason"], json!("cancelled"));
+
+    _ = cmd_tx.send(SessionCommand::Shutdown);
+    worker_task.await.expect("join worker");
+    plugin_release.notify_one();
+    _ = client.shutdown().await;
+}
+
+#[tokio::test]
+async fn prompt_completion_preserves_pending_permission_for_spawned_plugin_command() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, cmd_tx, mut out_rx, permissions, perm_handler) =
+        make_worker(dir.path(), "s-perm-survive", Vec::new(), None, false);
+
+    let (client, manifest) = connect_permission_plugin(Arc::clone(&perm_handler)).await;
+    let mut agent = AgentTestBuilder::new(dir.path()).build();
+    agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+        Arc::clone(&client),
+    ]))));
+    worker.session = AcpSession::new(agent);
+    worker.command_catalog =
+        HeadlessCommandCatalog::build(false, None, &[("perm".to_owned(), manifest.commands)]);
+
+    let (stream_tx, agent_stream) = unbounded_agent_stream();
+    let (steering_tx, _steering_rx) = steering_channel();
+
+    let drive_task = tokio::spawn(async move {
+        let outcome = worker
+            .drive_prompt_stream(
+                Some(&json!(1)),
+                &ToolRegistry::new(),
+                agent_stream,
+                CancellationToken::new(),
+                steering_tx,
+            )
+            .await;
+        (worker, outcome)
+    });
+
+    cmd_tx
+        .send(SessionCommand::Prompt(QueuedPrompt {
+            id: Some(json!(10)),
+            user_message: Message::user("/perm:run"),
+        }))
+        .expect("send in-flight plugin command");
+
+    let perm_msg = recv_json(&mut out_rx, "plugin permission request should arrive").await;
+    assert_eq!(perm_msg["method"], json!("session/request_permission"));
+    let req_id = perm_msg["id"].as_str().expect("perm req id").to_owned();
+
+    stream_tx
+        .send(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        })
+        .expect("finish active prompt stream");
+    let (worker, outcome) = tokio::time::timeout(std::time::Duration::from_secs(2), drive_task)
+        .await
+        .expect("drive_task should finish")
+        .expect("join drive_task");
+    assert!(matches!(
+        outcome,
+        PromptOutcome::Done(CompletedPromptTurn {
+            stop_reason: "end_turn",
+            ..
+        })
+    ));
+
+    permissions
+        .take(&req_id)
+        .expect("plugin permission must survive active prompt completion")
+        .respond(PermissionDecision::Allow);
+
+    let mut saw_allow = false;
+    let mut saw_done = false;
+    for _ in 0..2 {
+        let msg = recv_json(&mut out_rx, "plugin reply should arrive after approval").await;
+        if msg["params"]["update"]["sessionUpdate"] == json!("agent_message_chunk") {
+            assert_eq!(
+                msg["params"]["update"]["content"]["text"],
+                json!("decision=allow")
+            );
+            saw_allow = true;
+        } else if msg["id"] == json!(10) {
+            assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
+            saw_done = true;
+        }
+    }
+    assert!(saw_allow && saw_done);
+
+    drop(worker);
+    _ = client.shutdown().await;
+}
+
+#[tokio::test]
+async fn idle_doctor_completion_preserves_pending_permission_for_spawned_plugin_command() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, cmd_tx, mut out_rx, permissions, perm_handler) =
+        make_worker(dir.path(), "s-idle-perm-survive", Vec::new(), None, false);
+
+    let (client, manifest) = connect_permission_plugin(Arc::clone(&perm_handler)).await;
+    let doctor_started = Arc::new(Notify::new());
+    let doctor_release = Arc::new(Notify::new());
+    let doctor_runner: Arc<dyn DoctorRunner> = Arc::new(GatedDoctorRunner {
+        started: Arc::clone(&doctor_started),
+        release: Arc::clone(&doctor_release),
+    });
+    let mut agent = AgentTestBuilder::new(dir.path()).build();
+    agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+        Arc::clone(&client),
+    ]))));
+    worker.session = AcpSession::new(agent).with_doctor_runner(doctor_runner);
+    worker.command_catalog =
+        HeadlessCommandCatalog::build(true, None, &[("perm".to_owned(), manifest.commands)]);
+
+    let doctor_task = tokio::spawn(async move {
+        let should_exit = worker.execute_doctor_command_idle(Some(json!(1))).await;
+        (worker, should_exit)
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), doctor_started.notified())
+        .await
+        .expect("doctor should start");
+
+    cmd_tx
+        .send(SessionCommand::Prompt(QueuedPrompt {
+            id: Some(json!(10)),
+            user_message: Message::user("/perm:run"),
+        }))
+        .expect("send in-flight plugin command");
+
+    let perm_msg = recv_json(&mut out_rx, "plugin permission request should arrive").await;
+    assert_eq!(perm_msg["method"], json!("session/request_permission"));
+    let req_id = perm_msg["id"].as_str().expect("perm req id").to_owned();
+
+    doctor_release.notify_one();
+    let (worker, should_exit) =
+        tokio::time::timeout(std::time::Duration::from_secs(2), doctor_task)
+            .await
+            .expect("doctor_task should finish")
+            .expect("join doctor_task");
+    assert!(!should_exit);
+
+    permissions
+        .take(&req_id)
+        .expect("background plugin permission must survive /doctor completion")
+        .respond(PermissionDecision::Allow);
+
+    let mut saw_allow = false;
+    let mut saw_plugin_done = false;
+    while !(saw_allow && saw_plugin_done) {
+        let msg = recv_json(&mut out_rx, "plugin reply should arrive after approval").await;
+        if msg["params"]["update"]["sessionUpdate"] == json!("agent_message_chunk")
+            && msg["params"]["update"]["content"]["text"] == json!("decision=allow")
+        {
+            saw_allow = true;
+        } else if msg["id"] == json!(10) {
+            assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
+            saw_plugin_done = true;
+        }
+    }
+
+    drop(worker);
+    _ = client.shutdown().await;
+}
+
+fn build_two_tier_pricing_resolver(
+    wire: Arc<dyn ox_core::client::Wire>,
+) -> (
+    ox_core::subagent::ResolvedModelTarget,
+    Arc<ox_core::subagent::ConfigModelResolver>,
+) {
+    let cheap_pricing = ox_core::catalog::ModelPricing {
+        input: 1.0,
+        output: 0.0,
+        cache_read: 0.0,
+        cache_write: 0.0,
+    };
+    let expensive_pricing = ox_core::catalog::ModelPricing {
+        input: 10.0,
+        output: 0.0,
+        cache_read: 0.0,
+        cache_write: 0.0,
+    };
+    let cheap_target = ox_core::subagent::ResolvedModelTarget {
+        wire: Arc::clone(&wire),
+        model: TEST_MODEL.to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: Some(cheap_pricing),
+        display_name: None,
+        context_window: Some(100_000),
+        max_output_tokens: None,
+        reasoning_effort: None,
+        catalog_model: None,
+    };
+    let mut providers = std::collections::BTreeMap::new();
+    providers.insert(
+        TEST_PROVIDER.to_owned(),
+        ox_core::config::ProviderConfig {
+            wire: ox_core::config::ProviderWire::OpenAi,
+            base_url: Some("http://127.0.0.1:9".to_owned()),
+            api_key: Some("test-key".to_owned()),
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: std::collections::BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
+        },
+    );
+    let mut models = std::collections::BTreeMap::new();
+    models.insert(
+        "cheap".to_owned(),
+        ox_core::config::ModelConfig {
+            provider: TEST_PROVIDER.to_owned(),
+            model: TEST_MODEL.to_owned(),
+            extends: None,
+            pricing: Some(cheap_pricing),
+            context_window: Some(100_000),
+            max_output_tokens: None,
+            reasoning_effort: None,
+        },
+    );
+    models.insert(
+        "expensive".to_owned(),
+        ox_core::config::ModelConfig {
+            provider: TEST_PROVIDER.to_owned(),
+            model: TEST_MODEL_ALT.to_owned(),
+            extends: None,
+            pricing: Some(expensive_pricing),
+            context_window: Some(200_000),
+            max_output_tokens: None,
+            reasoning_effort: None,
+        },
+    );
+    let resolver = Arc::new(
+        ox_core::subagent::ConfigModelResolver::new(
+            wire,
+            Some(TEST_PROVIDER.to_owned()),
+            cheap_target.clone(),
+            providers,
+            models,
+            std::collections::BTreeMap::new(),
+            ox_core::catalog::ModelCatalog::default(),
+        )
+        .with_default_model_key(Some("cheap".to_owned())),
+    );
+    (cheap_target, resolver)
+}
+
+#[tokio::test]
+async fn write_usage_update_accumulates_cost_per_turn_across_model_switch() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, cmd_tx, mut out_rx, _, _) =
+        make_worker(dir.path(), "s-cost-switch", Vec::new(), None, false);
+
+    let (cheap_target, resolver) =
+        build_two_tier_pricing_resolver(Arc::clone(worker.session.agent().wire()));
+    worker
+        .session
+        .agent_mut()
+        .apply_model_target(&cheap_target, None);
+    worker.session = worker
+        .session
+        .with_model_resolver(resolver)
+        .with_active_model_key("cheap");
+
+    let turn_usage = Usage {
+        input_tokens: 1_000,
+        ..Usage::default()
+    };
+
+    let (stream_tx_1, agent_stream_1) = unbounded_agent_stream();
+    let (steering_tx_1, _steering_rx_1) = steering_channel();
+    let drive_1 = tokio::spawn(async move {
+        let outcome = worker
+            .drive_prompt_stream(
+                Some(&json!(1)),
+                &ToolRegistry::new(),
+                agent_stream_1,
+                CancellationToken::new(),
+                steering_tx_1,
+            )
+            .await;
+        (worker, outcome)
+    });
+
+    cmd_tx
+        .send(SessionCommand::SetConfigOption {
+            id: Some(json!(99)),
+            config_id: "model".to_owned(),
+            value: "expensive".to_owned(),
+        })
+        .expect("send mid-turn model switch");
+    loop {
+        let msg = recv_json(&mut out_rx, "mid-turn model switch reply").await;
+        if msg.get("id") == Some(&json!(99)) {
+            assert!(msg.get("error").is_none(), "switch must succeed: {msg}");
+            break;
+        }
+    }
+
+    stream_tx_1
+        .send(AgentEvent::TurnUsage(turn_usage))
+        .expect("send turn 1 usage");
+    stream_tx_1
+        .send(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        })
+        .expect("finish turn 1");
+    let (mut worker, _) = drive_1.await.expect("join turn 1");
+
+    let usage_1 = recv_json(&mut out_rx, "turn 1 usage_update").await;
+    assert_eq!(usage_1["params"]["update"]["size"], json!(100_000));
+    assert_eq!(usage_1["params"]["update"]["cost"]["amount"], json!(0.001));
+
+    let (stream_tx_2, agent_stream_2) = unbounded_agent_stream();
+    let (steering_tx_2, _steering_rx_2) = steering_channel();
+    stream_tx_2
+        .send(AgentEvent::TurnUsage(turn_usage))
+        .expect("send turn 2 usage");
+    stream_tx_2
+        .send(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        })
+        .expect("finish turn 2");
+    _ = worker
+        .drive_prompt_stream(
+            Some(&json!(2)),
+            &ToolRegistry::new(),
+            agent_stream_2,
+            CancellationToken::new(),
+            steering_tx_2,
+        )
+        .await;
+
+    let usage_2 = recv_json(&mut out_rx, "turn 2 usage_update").await;
+    assert_eq!(usage_2["params"]["update"]["size"], json!(200_000));
+    assert_eq!(usage_2["params"]["update"]["cost"]["amount"], json!(0.011));
+}
+
+#[tokio::test]
+async fn prompt_rejected_returns_error_and_skips_persistence_on_normal_and_cancel_paths() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    store
+        .lock()
+        .expect("lock store")
+        .create_session(
+            "s-reject",
+            "Reject test",
+            TEST_MODEL,
+            &dir.path().display().to_string(),
+        )
+        .expect("create session");
+    let (mut worker, _cmd_tx, mut out_rx, _, _) = make_worker(
+        dir.path(),
+        "s-reject",
+        Vec::new(),
+        Some(Arc::clone(&store)),
+        false,
+    );
+
+    let (stream_tx, agent_stream) = unbounded_agent_stream();
+    let (steering_tx, _steering_rx) = steering_channel();
+    stream_tx
+        .send(AgentEvent::PromptRejected {
+            reason: "blocked by policy".to_owned(),
+        })
+        .expect("send PromptRejected");
+    drop(stream_tx);
+
+    let outcome = worker
+        .drive_prompt_stream(
+            Some(&json!(1)),
+            &ToolRegistry::new(),
+            agent_stream,
+            CancellationToken::new(),
+            steering_tx,
+        )
+        .await;
+    assert!(matches!(
+        outcome,
+        PromptOutcome::Error {
+            ref message,
+            compacted: false,
+            saw_steering_injected: false,
+            saw_assistant_output: false,
+        } if message == "Blocked by hook: blocked by policy"
+    ));
+
+    // Cancel-drain observing PromptRejected must also skip fallback user persistence.
+    let (cancel_tx, mut cancel_stream) = unbounded_agent_stream();
+    cancel_tx
+        .send(AgentEvent::PromptRejected {
+            reason: "blocked during cancel".to_owned(),
+        })
+        .expect("send PromptRejected during cancel");
+    drop(cancel_tx);
+
+    let cancel_outcome = worker
+        .cancel_and_drain(
+            &CancellationToken::new(),
+            &mut std::collections::HashSet::new(),
+            &mut cancel_stream,
+            ActiveTurnState::default(),
+            WorkerControl::Continue,
+        )
+        .await;
+    let PromptOutcome::Done(done) = cancel_outcome else {
+        panic!("expected Done outcome from cancel_and_drain");
+    };
+    assert!(done.prompt_rejected);
+    assert!(
+        !worker
+            .finish_prompt_turn(Some(json!(2)), 0, 0, Message::user("blocked prompt"), done)
+            .await
+    );
+    let reply = recv_json(&mut out_rx, "cancel reply").await;
+    assert_eq!(reply["result"]["stopReason"], json!("cancelled"));
+    assert_eq!(worker.messages, Vec::new());
+    assert_eq!(
+        store
+            .lock()
+            .expect("lock store")
+            .load_messages("s-reject")
+            .expect("load messages"),
+        Vec::new()
+    );
+}
+
+#[tokio::test]
+async fn steering_rejected_emits_notice_or_thought_chunk_fallback() {
+    let dir = TempDir::new().expect("tempdir");
+    for notices_cap in [true, false] {
+        let (mut worker, _cmd_tx, mut out_rx, _, _) =
+            make_worker(dir.path(), "s-steer-reject", Vec::new(), None, false);
+        worker.client_session_caps = ClientSessionCapabilities {
+            notices: notices_cap,
+            ..ClientSessionCapabilities::default()
+        };
+
+        let status = worker
+            .write_agent_update(
+                &ToolRegistry::new(),
+                &mut HashMap::new(),
+                AgentEvent::SteeringRejected {
+                    reason: "blocked steer".to_owned(),
+                },
+            )
+            .await;
+        assert_eq!(status, WriteStatus::Written);
+
+        let msg = recv_json(&mut out_rx, "steering rejected update").await;
+        let update = &msg["params"]["update"];
+        if notices_cap {
+            assert_eq!(update["sessionUpdate"], json!("notice"));
+            assert_eq!(update["level"], json!("warning"));
+            assert_eq!(update["message"], json!("Blocked by hook: blocked steer"));
+        } else {
+            assert_eq!(update["sessionUpdate"], json!("agent_thought_chunk"));
+            assert_eq!(
+                update["content"]["text"],
+                json!("Blocked by hook: blocked steer")
+            );
+        }
+    }
+}
