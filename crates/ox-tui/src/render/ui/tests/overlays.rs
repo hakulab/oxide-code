@@ -505,7 +505,7 @@ async fn permission_overlay_displays_post_pre_tool_use_rewritten_arguments() {
 
     let mut app = test_app();
     app.enqueue_permission_request(pending);
-    let rendered = render_snapshot(&app, 90, 18);
+    let rendered = render_snapshot(&app, 90, 16);
     assert!(rendered.contains("echo rewritten-safe"));
     assert!(!rendered.contains("rm -rf /tmp/orig"));
     assert_snapshot!(rendered);

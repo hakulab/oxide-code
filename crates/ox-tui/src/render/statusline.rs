@@ -174,7 +174,7 @@ pub fn render_statusline(app: &App, frame: &mut Frame, area: Rect) {
     }
 }
 
-/// Parses up to [`MAX_EXTERNAL_STATUSLINE_LINES`] ANSI lines, dropping trailing empties and
+/// Parses up to `MAX_EXTERNAL_STATUSLINE_LINES` ANSI lines, dropping trailing empties and
 /// falling back to raw text on parse errors.
 #[must_use]
 pub fn parse_ansi_lines<I, S>(lines: I) -> Vec<Line<'static>>

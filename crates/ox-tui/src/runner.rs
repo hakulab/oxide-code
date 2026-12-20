@@ -1827,29 +1827,25 @@ where
 {
     let now = Instant::now().into_std();
     let is_press = key.kind == KeyEventKind::Press;
-    let recap_due =
-        is_press && !ctx.state.active_recap.is_active() && ctx.app.is_return_recap_due(now);
     if is_press {
         ctx.state.active_idle_compact.cancel_and_clear();
     }
     let action = ctx.app.handle_key(key);
     if is_press {
-        if recap_due
-            && !matches!(
-                action,
-                Some(
-                    AppAction::Quit
-                        | AppAction::Submit { .. }
-                        | AppAction::RequestRecap { .. }
-                        | AppAction::Clear
-                        | AppAction::ArchiveSession
-                        | AppAction::SwitchSession(_)
-                        | AppAction::Fork { .. }
-                        | AppAction::ForkSession { .. }
-                        | AppAction::Rewind { .. }
-                )
+        if !matches!(
+            action,
+            Some(
+                AppAction::Quit
+                    | AppAction::Submit { .. }
+                    | AppAction::RequestRecap { .. }
+                    | AppAction::Clear
+                    | AppAction::ArchiveSession
+                    | AppAction::SwitchSession(_)
+                    | AppAction::Fork { .. }
+                    | AppAction::ForkSession { .. }
+                    | AppAction::Rewind { .. }
             )
-        {
+        ) {
             maybe_spawn_return_recap(ctx, now);
         }
         ctx.app.record_activity(now);

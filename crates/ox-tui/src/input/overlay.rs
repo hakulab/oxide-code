@@ -542,17 +542,22 @@ fn handle_select_key(list: &mut FilterableList<String>, key: KeyEvent) -> Option
     })
 }
 
+fn prompt_page_step(scroll: &TopScrollState) -> u16 {
+    let height = scroll.viewport_height();
+    if height > 0 {
+        height
+    } else {
+        scroll.page_scroll_step()
+    }
+}
+
 fn handle_top_scroll_key(
     scroll: &TopScrollState,
     key: KeyEvent,
     require_scrollable_arrows: bool,
+    page_step: u16,
 ) -> bool {
     let allow_arrows = !require_scrollable_arrows || scroll.is_scrollable();
-    let page_step = if require_scrollable_arrows && scroll.viewport_height() > 0 {
-        scroll.viewport_height()
-    } else {
-        scroll.page_scroll_step()
-    };
     match (key.code, key.modifiers) {
         (KeyCode::Up, KeyModifiers::NONE) if allow_arrows => {
             scroll.scroll_by(1, true);
@@ -587,7 +592,7 @@ fn handle_confirm_key(
     if key.modifiers.intersects(forbidden) {
         return None;
     }
-    if handle_top_scroll_key(scroll, key, true) {
+    if handle_top_scroll_key(scroll, key, true, prompt_page_step(scroll)) {
         return None;
     }
 
@@ -631,7 +636,7 @@ fn handle_permission_key(
     if key.modifiers.intersects(forbidden) {
         return None;
     }
-    if handle_top_scroll_key(scroll, key, true) {
+    if handle_top_scroll_key(scroll, key, true, prompt_page_step(scroll)) {
         return None;
     }
 
@@ -730,7 +735,7 @@ fn handle_palette_key(
 }
 
 fn handle_info_key(body: &str, scroll: &TopScrollState, key: KeyEvent) -> Option<OverlayOutcome> {
-    if handle_top_scroll_key(scroll, key, false) {
+    if handle_top_scroll_key(scroll, key, false, scroll.page_scroll_step()) {
         return None;
     }
     match (key.code, key.modifiers) {
@@ -1336,6 +1341,14 @@ mod tests {
         assert!(matches!(&overlay, Overlay::Info { scroll, .. } if scroll.offset() == 0));
 
         assert_eq!(overlay.handle_key(key(KeyCode::Up)), None);
+        assert!(matches!(&overlay, Overlay::Info { scroll, .. } if scroll.offset() == 0));
+
+        if let Overlay::Info { scroll, .. } = &overlay {
+            _ = scroll.record_viewport(8, 20);
+        }
+        assert_eq!(overlay.handle_key(key(KeyCode::PageDown)), None);
+        assert!(matches!(&overlay, Overlay::Info { scroll, .. } if scroll.offset() == 6));
+        assert_eq!(overlay.handle_key(key(KeyCode::PageUp)), None);
         assert!(matches!(&overlay, Overlay::Info { scroll, .. } if scroll.offset() == 0));
 
         assert_eq!(

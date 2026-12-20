@@ -15,7 +15,7 @@ crossterm.workspace = true
 indoc.workspace = true
 ox-core.workspace = true
 ox-plugin-stats.workspace = true
-ox-plugin-statusline = { path = "../../plugins/ox-plugin-statusline" }
+ox-plugin-statusline.workspace = true
 ox-protocol.workspace = true
 ox-tui.workspace = true
 ox-tui-svg.workspace = true

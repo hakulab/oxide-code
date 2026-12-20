@@ -23,7 +23,6 @@ use crate::preview_scenes::{
     CONTEXT_TOKENS_26_PCT, PREVIEW_COLS, apply_completed_turn, base_app, mocha_canvas, mocha_theme,
     render_app_svg, sha256_hex,
 };
-use crate::statusline_helper::StatuslineHelper;
 use crate::{
     SHOWCASE_MODEL_ANTHROPIC, SHOWCASE_MODEL_GOOGLE, SHOWCASE_MODEL_OPENAI, showcase_model,
 };
@@ -97,19 +96,17 @@ impl AnimatedPreviews {
     }
 }
 
-pub(crate) struct FrameRecorder<'a> {
+pub(crate) struct FrameRecorder {
     cols: u16,
     rows: u16,
     title: String,
     canvas: CanvasPalette,
     frames: Vec<(String, String)>,
     manifest: String,
-    statusline: &'a mut StatuslineHelper,
 }
 
-impl<'a> FrameRecorder<'a> {
+impl FrameRecorder {
     pub(crate) fn new(
-        statusline: &'a mut StatuslineHelper,
         cols: u16,
         rows: u16,
         title: impl Into<String>,
@@ -122,21 +119,13 @@ impl<'a> FrameRecorder<'a> {
             canvas,
             frames: Vec::new(),
             manifest: String::new(),
-            statusline,
         }
     }
 
     pub(crate) fn capture(&mut self, app: &mut App, duration_ms: u32) {
         let index = self.frames.len() + 1;
         let filename = format!("frame_{index:03}.svg");
-        let svg = render_app_svg(
-            app,
-            self.statusline,
-            self.cols,
-            self.rows,
-            &self.title,
-            self.canvas,
-        );
+        let svg = render_app_svg(app, self.cols, self.rows, &self.title, self.canvas);
         writeln!(self.manifest, "{filename} {duration_ms}").expect("manifest write must succeed");
         self.frames.push((filename, svg));
     }
@@ -175,7 +164,7 @@ impl<'a> FrameRecorder<'a> {
     }
 }
 
-type AnimatedSceneBuilder = (&'static str, fn(&mut StatuslineHelper) -> AnimatedPreview);
+type AnimatedSceneBuilder = (&'static str, fn() -> AnimatedPreview);
 
 const ANIMATED_SCENES: &[AnimatedSceneBuilder] = &[
     ("demo/ox-demo", demo_frames::render_demo_preview),
@@ -195,8 +184,7 @@ pub fn animated_preview_stems() -> Vec<&'static str> {
 #[must_use]
 pub fn render_animated_preview(rel_stem: &str) -> Option<AnimatedPreview> {
     let &(stem, builder) = ANIMATED_SCENES.iter().find(|(stem, _)| *stem == rel_stem)?;
-    let mut statusline = StatuslineHelper::spawn();
-    let preview = builder(&mut statusline);
+    let preview = builder();
     assert_eq!(
         preview.rel_stem, stem,
         "animated preview builder rel_stem must match registry entry"
@@ -206,11 +194,10 @@ pub fn render_animated_preview(rel_stem: &str) -> Option<AnimatedPreview> {
 
 #[must_use]
 pub fn render_animated_previews() -> AnimatedPreviews {
-    let mut statusline = StatuslineHelper::spawn();
     let mut previews: Vec<AnimatedPreview> = ANIMATED_SCENES
         .iter()
         .map(|&(stem, builder)| {
-            let preview = builder(&mut statusline);
+            let preview = builder();
             assert_eq!(
                 preview.rel_stem, stem,
                 "animated preview builder rel_stem must match registry entry"
@@ -222,14 +209,9 @@ pub fn render_animated_previews() -> AnimatedPreviews {
     AnimatedPreviews { previews }
 }
 
-fn build_compaction_card_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview {
-    let mut recorder = FrameRecorder::new(
-        statusline,
-        PREVIEW_COLS,
-        20,
-        "ox - compaction summary",
-        mocha_canvas(),
-    );
+fn build_compaction_card_preview() -> AnimatedPreview {
+    let mut recorder =
+        FrameRecorder::new(PREVIEW_COLS, 20, "ox - compaction summary", mocha_canvas());
     let summary_msg = Message::user(indoc! {r#"
         <compaction-summary>
         Hardened plugin RPC timeouts and added session permission rules.
@@ -270,14 +252,8 @@ fn build_compaction_card_preview(statusline: &mut StatuslineHelper) -> AnimatedP
     recorder.finish("tui/compaction-card", FEATURE_ANIMATED_ZOOM)
 }
 
-fn build_notice_bar_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview {
-    let mut recorder = FrameRecorder::new(
-        statusline,
-        PREVIEW_COLS,
-        12,
-        "ox - notice bar",
-        mocha_canvas(),
-    );
+fn build_notice_bar_preview() -> AnimatedPreview {
+    let mut recorder = FrameRecorder::new(PREVIEW_COLS, 12, "ox - notice bar", mocha_canvas());
     let mut app = base_app(mocha_theme(), false);
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: CONTEXT_TOKENS_26_PCT,
@@ -363,14 +339,9 @@ fn build_notice_bar_preview(statusline: &mut StatuslineHelper) -> AnimatedPrevie
     recorder.finish("tui/notice-bar", FEATURE_ANIMATED_ZOOM)
 }
 
-fn build_inspector_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview {
-    let mut recorder = FrameRecorder::new(
-        statusline,
-        PREVIEW_COLS,
-        22,
-        "ox - /doctor inspector",
-        mocha_canvas(),
-    );
+fn build_inspector_preview() -> AnimatedPreview {
+    let mut recorder =
+        FrameRecorder::new(PREVIEW_COLS, 22, "ox - /doctor inspector", mocha_canvas());
     let mut app = base_app(mocha_theme(), false);
     apply_completed_turn(
         &mut app,
@@ -442,14 +413,9 @@ fn build_inspector_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview
     recorder.finish("tui/inspector", FEATURE_ANIMATED_ZOOM)
 }
 
-fn build_task_strip_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview {
-    let mut recorder = FrameRecorder::new(
-        statusline,
-        PREVIEW_COLS,
-        18,
-        "ox - background tasks",
-        mocha_canvas(),
-    );
+fn build_task_strip_preview() -> AnimatedPreview {
+    let mut recorder =
+        FrameRecorder::new(PREVIEW_COLS, 18, "ox - background tasks", mocha_canvas());
     let mut app = base_app(mocha_theme(), false);
     let mut tui_config = app.tui_config().clone();
     tui_config.tasks.max_visible = 3;

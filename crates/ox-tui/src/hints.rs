@@ -106,7 +106,7 @@ pub(crate) fn sanitize_single_line_text(raw: &str) -> Option<String> {
 }
 
 /// Strips ANSI escape sequences and control characters, collapses whitespace, and caps length to
-/// [`PLUGIN_HINT_MAX_CHARS`]. Returns `None` if no printable text remains.
+/// `PLUGIN_HINT_MAX_CHARS`. Returns `None` if no printable text remains.
 #[must_use]
 pub fn sanitize_plugin_hint_text(raw: &str) -> Option<String> {
     sanitize_single_line_text(raw).map(|text| text.chars().take(PLUGIN_HINT_MAX_CHARS).collect())

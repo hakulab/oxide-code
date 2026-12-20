@@ -148,33 +148,6 @@ where
     Ok(LoopControl::Continue)
 }
 
-fn handle_compact_action<B: Backend, H: RunnerHost<B>>(
-    ctx: &mut LoopContext<'_, B, H>,
-    focus: Option<String>,
-) {
-    ctx.state.active_idle_compact.cancel_and_clear();
-    spawn_manual_compact(
-        ctx.app,
-        &mut ctx.state.active_manual_compact,
-        ctx.host,
-        &ctx.state.background_tx,
-        focus,
-    );
-}
-
-fn handle_recap_action<B: Backend, H: RunnerHost<B>>(
-    ctx: &mut LoopContext<'_, B, H>,
-    manual: bool,
-) {
-    spawn_recap(
-        ctx.app,
-        &mut ctx.state.active_recap,
-        ctx.host,
-        &ctx.state.background_tx,
-        manual,
-    );
-}
-
 fn handle_submit_action<B, H>(
     ctx: &mut LoopContext<'_, B, H>,
     text: String,
@@ -1063,6 +1036,20 @@ fn sync_peer_session_metadata(app: &mut App, session_id: &str, title: Option<Str
     }
 }
 
+fn handle_compact_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    focus: Option<String>,
+) {
+    ctx.state.active_idle_compact.cancel_and_clear();
+    spawn_manual_compact(
+        ctx.app,
+        &mut ctx.state.active_manual_compact,
+        ctx.host,
+        &ctx.state.background_tx,
+        focus,
+    );
+}
+
 fn spawn_manual_compact<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     active_manual_compact: &mut ActiveBackgroundOp,
@@ -1232,6 +1219,19 @@ pub(super) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
             tracing::warn!(error = %err, "idle auto-compaction failed");
         }
     }
+}
+
+fn handle_recap_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    manual: bool,
+) {
+    spawn_recap(
+        ctx.app,
+        &mut ctx.state.active_recap,
+        ctx.host,
+        &ctx.state.background_tx,
+        manual,
+    );
 }
 
 pub(super) fn spawn_recap<B: Backend, H: RunnerHost<B>>(

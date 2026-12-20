@@ -44,13 +44,21 @@ pub(super) fn overlay_height(
             ..
         } => {
             let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-            let message_rows =
-                confirm_message_lines(message, None, content_width, ctx, ascii).len();
             let button_rows = u16::try_from(
                 confirm_button_rows(confirm_label, cancel_label, content_width).len(),
             )
             .unwrap_or(1);
             let fixed_rows = 3_u16.saturating_add(button_rows);
+            let max_body = prompt_max_body_rows(fixed_rows, viewport_height);
+            let message_rows = confirm_message_lines(
+                message,
+                None,
+                content_width,
+                usize::from(max_body),
+                ctx,
+                ascii,
+            )
+            .len();
             prompt_overlay_height(message_rows, fixed_rows, viewport_height)
         }
 
@@ -62,14 +70,21 @@ pub(super) fn overlay_height(
             ..
         } => {
             let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-            let message_rows =
-                confirm_message_lines(message, arguments.as_deref(), content_width, ctx, ascii)
-                    .len();
             let rule_rows: u16 = if session_rule.is_some() { 2 } else { 0 };
             let button_rows =
                 u16::try_from(permission_button_rows(*allow_session, content_width).len())
                     .unwrap_or(1);
             let fixed_rows = rule_rows.saturating_add(3).saturating_add(button_rows);
+            let max_body = prompt_max_body_rows(fixed_rows, viewport_height);
+            let message_rows = confirm_message_lines(
+                message,
+                arguments.as_deref(),
+                content_width,
+                usize::from(max_body),
+                ctx,
+                ascii,
+            )
+            .len();
             prompt_overlay_height(message_rows, fixed_rows, viewport_height)
         }
 
@@ -95,11 +110,15 @@ pub(super) fn overlay_height(
     }
 }
 
-fn prompt_overlay_height(message_lines: usize, fixed_rows: u16, viewport_height: u16) -> u16 {
-    let max_body = viewport_height
+fn prompt_max_body_rows(fixed_rows: u16, viewport_height: u16) -> u16 {
+    viewport_height
         .saturating_sub(6)
         .saturating_sub(fixed_rows)
-        .max(MIN_CONFIRM_BODY_LINES);
+        .max(MIN_CONFIRM_BODY_LINES)
+}
+
+fn prompt_overlay_height(message_lines: usize, fixed_rows: u16, viewport_height: u16) -> u16 {
+    let max_body = prompt_max_body_rows(fixed_rows, viewport_height);
     let body_rows = u16::try_from(message_lines)
         .unwrap_or(max_body)
         .clamp(1, max_body);
@@ -479,11 +498,17 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
     let inner = block.inner(area);
 
     let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-    let message_lines =
-        confirm_message_lines(view.message, view.arguments, content_width, ctx, ascii);
     let rule_rows = if view.session_rule.is_some() { 2 } else { 0 };
     let footer_rows = rule_rows + 1 + view.button_rows.len();
     let visible_body_rows = usize::from(inner.height).saturating_sub(footer_rows);
+    let message_lines = confirm_message_lines(
+        view.message,
+        view.arguments,
+        content_width,
+        visible_body_rows,
+        ctx,
+        ascii,
+    );
     let total_body_rows = message_lines.len();
     let max_scroll = total_body_rows.saturating_sub(visible_body_rows);
     let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
@@ -589,6 +614,7 @@ fn confirm_message_lines(
     message: &str,
     arguments: Option<&str>,
     content_width: u16,
+    max_body_rows: usize,
     ctx: RenderCtx<'_>,
     ascii: bool,
 ) -> Vec<Line<'static>> {
@@ -608,7 +634,11 @@ fn confirm_message_lines(
             ))],
             usize::from(content_width),
         );
-        if !wrapped.is_empty() && !wrapped.last().is_some_and(|l| l.spans.is_empty()) {
+        let needs_separator =
+            !wrapped.is_empty() && !wrapped.last().is_some_and(|l| l.spans.is_empty());
+        let fits_with_separator = wrapped.len() + 1 + arg_lines.len() <= max_body_rows;
+        let already_overflows = wrapped.len() + arg_lines.len() > max_body_rows;
+        if needs_separator && (fits_with_separator || already_overflows) {
             wrapped.push(Line::default());
         }
         wrapped.extend(arg_lines);

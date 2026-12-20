@@ -1,118 +1,14 @@
-//! Hyperlink extraction and autolink detection.
+//! Autolink detection for bare URLs and `owner/repo#123` references.
 
-#[cfg(test)]
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use ratatui::style::Style;
 use ratatui::text::Span;
 
-#[cfg(test)]
-use super::parser_options;
 use crate::style::theme::Theme;
-
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Hyperlink {
-    pub label: String,
-    pub url: String,
-}
-
-/// Extracts Markdown links, bare URLs, and `owner/repo#123` references, skipping code blocks and
-/// inline code.
-#[cfg(test)]
-pub fn extract_links(text: &str) -> Vec<Hyperlink> {
-    let mut links = Vec::new();
-    let mut in_code_block = false;
-    let mut active_link: Option<(String, String)> = None;
-
-    for event in Parser::new_ext(text, parser_options()) {
-        match event {
-            Event::Start(Tag::CodeBlock(_)) => in_code_block = true,
-
-            Event::End(TagEnd::CodeBlock) => in_code_block = false,
-
-            Event::Code(code) if !in_code_block => {
-                if let Some((label, _)) = active_link.as_mut() {
-                    label.push_str(&code);
-                }
-            }
-
-            Event::Start(Tag::Link { dest_url, .. }) if !in_code_block => {
-                active_link = Some((String::new(), dest_url.into_string()));
-            }
-
-            Event::End(TagEnd::Link) => {
-                if let Some((label, url)) = active_link.take()
-                    && !label.is_empty()
-                    && !url.is_empty()
-                {
-                    links.push(Hyperlink { label, url });
-                }
-            }
-
-            Event::Text(content) if !in_code_block => {
-                if let Some((label, _)) = active_link.as_mut() {
-                    label.push_str(&content);
-                } else {
-                    extract_autolinks(&content, &mut links);
-                }
-            }
-
-            Event::SoftBreak | Event::HardBreak if !in_code_block => {
-                if let Some((label, _)) = active_link.as_mut() {
-                    label.push(' ');
-                }
-            }
-
-            _ => {}
-        }
-    }
-
-    links
-}
-
-#[cfg(test)]
-enum AutolinkKind<'a> {
-    BareUrl,
-    IssueRef {
-        owner: &'a str,
-        repo: &'a str,
-        number: &'a str,
-    },
-}
 
 struct AutolinkMatch<'a> {
     start: usize,
     end: usize,
     label: &'a str,
-    #[cfg(test)]
-    kind: AutolinkKind<'a>,
-}
-
-#[cfg(test)]
-impl AutolinkMatch<'_> {
-    fn into_url(self) -> String {
-        match self.kind {
-            AutolinkKind::BareUrl => self.label.to_owned(),
-            AutolinkKind::IssueRef {
-                owner,
-                repo,
-                number,
-            } => format!("https://github.com/{owner}/{repo}/issues/{number}"),
-        }
-    }
-}
-
-#[cfg(test)]
-fn extract_autolinks(text: &str, out: &mut Vec<Hyperlink>) {
-    let mut rest = text;
-    while let Some(m) = next_autolink(rest) {
-        let end = m.end;
-        out.push(Hyperlink {
-            label: m.label.to_owned(),
-            url: m.into_url(),
-        });
-        rest = &rest[end..];
-    }
 }
 
 pub(super) fn push_autolinked_spans(
@@ -178,8 +74,6 @@ fn find_next_bare_url(s: &str) -> Option<AutolinkMatch<'_>> {
             start,
             end: start + trimmed.len(),
             label: trimmed,
-            #[cfg(test)]
-            kind: AutolinkKind::BareUrl,
         });
     }
     None
@@ -231,8 +125,6 @@ fn find_next_issue_ref(s: &str) -> Option<AutolinkMatch<'_>> {
 
         let owner = &s[owner_start..slash];
         let repo = &s[repo_start..hash];
-        #[cfg(test)]
-        let number = &s[hash + 1..end];
         if owner.starts_with('.') || owner.ends_with('.') || repo.starts_with('.') {
             continue;
         }
@@ -241,12 +133,6 @@ fn find_next_issue_ref(s: &str) -> Option<AutolinkMatch<'_>> {
             start: owner_start,
             end,
             label: &s[owner_start..end],
-            #[cfg(test)]
-            kind: AutolinkKind::IssueRef {
-                owner,
-                repo,
-                number,
-            },
         });
     }
     None
@@ -259,69 +145,64 @@ const fn is_repo_ident_byte(b: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
+    use ratatui::style::{Modifier, Style};
 
-    use super::{Hyperlink, extract_links};
+    use super::push_autolinked_spans;
+    use crate::render::markdown::{MarkdownOptions, render_markdown};
+    use crate::style::theme::Theme;
+
+    fn linked_labels(spans: &[ratatui::text::Span<'_>], theme: &Theme) -> Vec<String> {
+        spans
+            .iter()
+            .filter(|s| {
+                s.style.fg == theme.markdown.link.fg
+                    && s.style.add_modifier.contains(Modifier::UNDERLINED)
+            })
+            .map(|s| s.content.to_string())
+            .collect()
+    }
 
     #[test]
-    fn extract_links_handles_http_file_punctuation_and_rejects_malformed_inputs() {
-        let md = indoc! {"
-            Visit http://example.com/a, (file:///tmp/notes.md), and [ok](https://example.com/ok).
-            Ignore https:// and http://. and [empty]() and [bad](a b).
+    fn push_autolinked_spans_handles_http_file_punctuation_and_rejects_malformed_inputs() {
+        let theme = Theme::default();
+        let text = indoc! {"
+            Visit http://example.com/a, (file:///tmp/notes.md).
+            Ignore https:// and http://.
             Use https:// prefix, e.g. https://example.com/after-bare-scheme.
             Reject foo/bar#123abc foo/#123 /bar#123 bad!owner/repo#123 .owner/repo#123 owner/.repo#123.
             Accept (owner/repo#42) at boundary.
         "};
 
-        let extracted = extract_links(md);
+        let mut spans = Vec::new();
+        push_autolinked_spans(text, Style::default(), &theme, &mut spans);
+
         assert_eq!(
-            extracted,
+            linked_labels(&spans, &theme),
             vec![
-                Hyperlink {
-                    label: "http://example.com/a".into(),
-                    url: "http://example.com/a".into(),
-                },
-                Hyperlink {
-                    label: "file:///tmp/notes.md".into(),
-                    url: "file:///tmp/notes.md".into(),
-                },
-                Hyperlink {
-                    label: "ok".into(),
-                    url: "https://example.com/ok".into(),
-                },
-                Hyperlink {
-                    label: "https://example.com/after-bare-scheme".into(),
-                    url: "https://example.com/after-bare-scheme".into(),
-                },
-                Hyperlink {
-                    label: "owner/repo#42".into(),
-                    url: "https://github.com/owner/repo/issues/42".into(),
-                },
+                "http://example.com/a",
+                "file:///tmp/notes.md",
+                "https://example.com/after-bare-scheme",
+                "owner/repo#42",
             ]
         );
     }
 
     #[test]
-    fn extract_links_finds_links_inside_bold_spans() {
-        let extracted = extract_links("See **[docs](https://example.com)** for details.");
-        assert_eq!(
-            extracted,
-            vec![Hyperlink {
-                label: "docs".into(),
-                url: "https://example.com".into(),
-            }]
+    fn render_markdown_styles_links_inside_bold_and_skips_inline_code() {
+        let theme = Theme::default();
+        let bold = render_markdown(
+            "See **[docs](https://example.com)** for details.",
+            &MarkdownOptions::new(&theme),
         );
-    }
+        assert_eq!(linked_labels(&bold[0].spans, &theme), vec!["docs"]);
 
-    #[test]
-    fn extract_links_preserves_inline_code_labels() {
-        let extracted =
-            extract_links("Run [`cargo test`](https://example.com/test) and `ignored`.");
+        let inline_code = render_markdown(
+            "Skip `https://ignored.example` and link https://example.com/ok.",
+            &MarkdownOptions::new(&theme),
+        );
         assert_eq!(
-            extracted,
-            vec![Hyperlink {
-                label: "cargo test".into(),
-                url: "https://example.com/test".into(),
-            }]
+            linked_labels(&inline_code[0].spans, &theme),
+            vec!["https://example.com/ok"]
         );
     }
 }

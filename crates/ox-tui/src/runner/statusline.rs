@@ -161,17 +161,8 @@ impl StatuslineRefresher {
             input,
             reply_tx: self.result_tx.clone(),
         };
-        if worker_tx.send(req).is_err() {
+        if let Err(mpsc::error::SendError(retry_req)) = worker_tx.send(req) {
             let fresh = spawn_plugin_worker();
-            let retry_req = PluginWorkerRequest {
-                input: self
-                    .last_sent
-                    .as_ref()
-                    .expect("last_sent was just stored")
-                    .1
-                    .clone(),
-                reply_tx: self.result_tx.clone(),
-            };
             _ = fresh.send(retry_req);
             self.worker_tx = Some(fresh);
         }

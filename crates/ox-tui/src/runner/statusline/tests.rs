@@ -312,3 +312,61 @@ async fn hung_custom_statusline_command_times_out_and_clears_in_flight() {
     refresher.complete_in_flight();
     assert!(!refresher.in_flight);
 }
+
+#[tokio::test]
+async fn command_change_refreshes_immediately_and_bypasses_resize_debounce() {
+    let mut app = test_app().with_statusline(StatusLineConfig::with_command(vec![
+        "printf".into(),
+        "cmd-a".into(),
+    ]));
+    let mut refresher = StatuslineRefresher::new();
+
+    refresher.poll_refresh(&app, 80);
+    assert!(refresher.in_flight);
+    let lines_a = refresher.result_rx.recv().await.expect("cmd-a output");
+    assert_eq!(lines_a.len(), 1);
+    assert_eq!(line_text(&lines_a[0]), "cmd-a");
+    refresher.complete_in_flight();
+
+    // Identical input + identical command is deduplicated.
+    refresher.poll_refresh(&app, 80);
+    assert!(!refresher.in_flight);
+
+    // Changing command with identical StatusLineInput dispatches immediately.
+    app = app.with_statusline(StatusLineConfig::with_command(vec![
+        "printf".into(),
+        "cmd-b".into(),
+    ]));
+    refresher.poll_refresh(&app, 80);
+    assert!(refresher.in_flight);
+    assert!(refresher.debounce_deadline().is_none());
+    let lines_b = refresher.result_rx.recv().await.expect("cmd-b output");
+    assert_eq!(lines_b.len(), 1);
+    assert_eq!(line_text(&lines_b[0]), "cmd-b");
+    refresher.complete_in_flight();
+
+    // Changing command AND width simultaneously must dispatch immediately, not debounce.
+    app = app.with_statusline(StatusLineConfig::with_command(vec![
+        "printf".into(),
+        "cmd-c".into(),
+    ]));
+    refresher.poll_refresh(&app, 100);
+    assert!(refresher.in_flight);
+    assert!(refresher.debounce_deadline().is_none());
+    let lines_c = refresher.result_rx.recv().await.expect("cmd-c output");
+    assert_eq!(lines_c.len(), 1);
+    assert_eq!(line_text(&lines_c[0]), "cmd-c");
+    refresher.complete_in_flight();
+
+    // Clearing custom command back to None with identical input dispatches to the plugin worker.
+    let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
+    refresher.worker_tx = Some(worker_tx);
+    app = app.with_statusline(StatusLineConfig::default());
+    refresher.poll_refresh(&app, 100);
+    assert!(refresher.in_flight);
+    assert!(refresher.debounce_deadline().is_none());
+    let req = worker_rx
+        .try_recv()
+        .expect("clearing command must dispatch to plugin worker");
+    assert_eq!(req.input.width, 100);
+}

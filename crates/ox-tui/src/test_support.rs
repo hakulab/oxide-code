@@ -171,6 +171,32 @@ pub(crate) fn buffer_snapshot(buf: &Buffer) -> String {
         .join("\n")
 }
 
+pub(crate) fn find_rendered_text(app: &App, width: u16, height: u16, needle: &str) -> (u16, u16) {
+    let mut scratch = Terminal::new(TestBackend::new(width, height)).expect("scratch terminal");
+    scratch
+        .draw(|frame| crate::render::ui::render(app, frame))
+        .expect("draw scratch frame");
+    find_text(scratch.backend().buffer(), needle)
+}
+
+pub(crate) fn find_text(buf: &Buffer, needle: &str) -> (u16, u16) {
+    try_find_text(buf, needle).unwrap_or_else(|| {
+        panic!(
+            "text {needle:?} not found in rendered buffer:\n{}",
+            buffer_text(buf)
+        )
+    })
+}
+
+pub(crate) fn try_find_text(buf: &Buffer, needle: &str) -> Option<(u16, u16)> {
+    for y in 0..buf.area.height {
+        if let Some(x) = try_find_text_in_row(buf, y, needle) {
+            return Some((x, y));
+        }
+    }
+    None
+}
+
 pub(crate) fn try_find_text_in_row(buf: &Buffer, row: u16, needle: &str) -> Option<u16> {
     let mut text = String::new();
     let mut col_starts = Vec::with_capacity(usize::from(buf.area.width));
@@ -184,30 +210,4 @@ pub(crate) fn try_find_text_in_row(buf: &Buffer, row: u16, needle: &str) -> Opti
         .rev()
         .find(|&&(start, _)| start <= byte_idx)
         .map(|&(_, x)| x)
-}
-
-pub(crate) fn try_find_text(buf: &Buffer, needle: &str) -> Option<(u16, u16)> {
-    for y in 0..buf.area.height {
-        if let Some(x) = try_find_text_in_row(buf, y, needle) {
-            return Some((x, y));
-        }
-    }
-    None
-}
-
-pub(crate) fn find_text(buf: &Buffer, needle: &str) -> (u16, u16) {
-    try_find_text(buf, needle).unwrap_or_else(|| {
-        panic!(
-            "text {needle:?} not found in rendered buffer:\n{}",
-            buffer_text(buf)
-        )
-    })
-}
-
-pub(crate) fn find_rendered_text(app: &App, width: u16, height: u16, needle: &str) -> (u16, u16) {
-    let mut scratch = Terminal::new(TestBackend::new(width, height)).expect("scratch terminal");
-    scratch
-        .draw(|frame| crate::render::ui::render(app, frame))
-        .expect("draw scratch frame");
-    find_text(scratch.backend().buffer(), needle)
 }
