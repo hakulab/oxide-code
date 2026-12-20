@@ -1198,6 +1198,78 @@ async fn user_steering_allowed_by_user_prompt_submit_hook_applies_injected_conte
     );
 }
 
+#[tokio::test]
+async fn rejected_user_steering_at_pre_completion_and_interrupt_skips_extra_turn() {
+    for mode in [SteeringMode::Queue, SteeringMode::Interrupt] {
+        let dir = tempdir().expect("create tempdir");
+        let store = SessionSeed::new("session-1")
+            .title("Rejected steering mode")
+            .into_shared_store();
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn("Initial answer.")]));
+        let hooks = user_prompt_submit_hook_runner("prompt-guard", |input| {
+            if input.prompt.as_deref() == Some("blocked follow-up") {
+                json!({ "block": true, "reason": "blocked follow-up" })
+            } else {
+                json!({})
+            }
+        })
+        .await;
+
+        let agent = AgentTestBuilder::new(dir.path())
+            .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+            .build()
+            .with_hooks(hooks)
+            .with_session(Arc::clone(&store), "session-1");
+
+        let (tx, rx) = steering_channel();
+        tx.send("blocked follow-up", mode)
+            .expect("queue rejected steering");
+
+        let events: Vec<AgentEvent> = agent
+            .run(
+                vec![Message::user("Initial prompt")],
+                RunOptions::default().with_steering(rx),
+            )
+            .collect()
+            .await;
+
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                AgentEvent::SteeringRejected { reason } if reason == "blocked follow-up"
+            )),
+            "mode {mode:?} must emit SteeringRejected"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::SteeringInjected { .. })),
+            "mode {mode:?} must not inject blocked steering"
+        );
+        assert_eq!(wire.recorded_requests().len(), 1, "mode {mode:?}");
+        assert!(
+            matches!(
+                events.last(),
+                Some(AgentEvent::Done {
+                    reason: AgentStopReason::Completed(StopReason::EndTurn),
+                    turns: 1,
+                    ..
+                })
+            ),
+            "mode {mode:?} must complete cleanly without extra turns"
+        );
+        assert!(
+            store
+                .lock()
+                .expect("lock store")
+                .load_messages("session-1")
+                .expect("load persisted messages")
+                .is_empty(),
+            "mode {mode:?} must not persist blocked steering"
+        );
+    }
+}
+
 async fn user_prompt_submit_hook_runner(
     name: &str,
     handler: impl Fn(HookInput) -> Value + Send + Sync + 'static,

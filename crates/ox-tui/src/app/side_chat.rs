@@ -120,6 +120,10 @@ impl SideChatState {
                     .rposition(|entry| matches!(entry, TranscriptEntry::User(_)))
                 {
                     self.entries.remove(pos);
+                    let mut caches = self.markdown_caches.borrow_mut();
+                    if pos < caches.len() {
+                        caches.remove(pos);
+                    }
                 }
                 self.entries.push(TranscriptEntry::System(format!(
                     "Blocked by hook: {reason}"

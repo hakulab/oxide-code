@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio_util::sync::CancellationToken;
 
-use super::hooks::{UserPromptHookOutcome, message_text, run_user_prompt_submit_hook};
+use super::hooks::{UserPromptHookOutcome, run_user_prompt_submit_hook};
 use super::{AgentEvent, RunContext};
 use crate::message::{ContentBlock, Message};
 
@@ -229,6 +229,7 @@ pub fn steering_channel() -> (SteeringSender, SteeringReceiver) {
 pub(super) async fn inject_steering(
     ctx: &RunContext,
     steering: &mut Option<SteeringReceiver>,
+    external_cancel: Option<&CancellationToken>,
     messages: &mut Vec<Message>,
     persisted_prefix_len: &mut usize,
 ) -> Result<usize, ()> {
@@ -242,10 +243,11 @@ pub(super) async fn inject_steering(
         let origin = steering_msg.origin;
         let mut message = steering_msg.to_message();
         if origin == SteeringOrigin::User {
-            let prompt = message_text(&message).unwrap_or_default();
-            if let UserPromptHookOutcome::Block { reason } =
-                run_user_prompt_submit_hook(ctx, &mut message, prompt).await
-            {
+            let outcome = run_user_prompt_submit_hook(ctx, &mut message).await;
+            if external_cancel.is_some_and(CancellationToken::is_cancelled) || ctx.tx.is_closed() {
+                return Err(());
+            }
+            if let UserPromptHookOutcome::Block { reason } = outcome {
                 if ctx
                     .tx
                     .send(AgentEvent::SteeringRejected { reason })

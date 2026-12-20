@@ -290,29 +290,38 @@ impl TranscriptState {
     }
 
     pub(super) fn discard_last_user_prompt(&mut self) {
-        if !self
-            .messages
-            .last()
-            .is_some_and(|msg| msg.role == Role::User)
-        {
-            return;
-        }
-        self.messages.pop();
-        if let Some(pos) = self
+        let Some(entry_pos) = self
             .entries
             .iter()
             .rposition(|entry| matches!(entry, TranscriptEntry::User(_)))
-        {
-            self.entries.remove(pos);
-            if pos < self.visible_start {
-                self.visible_start -= 1;
-                self.hidden_turns = self.hidden_turns.saturating_sub(1);
-            } else {
-                let cache_idx = pos - self.visible_start;
-                let mut caches = self.markdown_caches.borrow_mut();
-                if cache_idx < caches.len() {
-                    caches.remove(cache_idx);
-                }
+        else {
+            return;
+        };
+        let trailing_injected_shells = self.entries[entry_pos + 1..]
+            .iter()
+            .filter(|entry| matches!(entry, TranscriptEntry::Shell { injected: true, .. }))
+            .count();
+        let Some(msg_pos) = self
+            .messages
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, msg)| msg.role == Role::User)
+            .nth(trailing_injected_shells)
+            .map(|(idx, _)| idx)
+        else {
+            return;
+        };
+        self.messages.remove(msg_pos);
+        self.entries.remove(entry_pos);
+        if entry_pos < self.visible_start {
+            self.visible_start -= 1;
+            self.hidden_turns = self.hidden_turns.saturating_sub(1);
+        } else {
+            let cache_idx = entry_pos - self.visible_start;
+            let mut caches = self.markdown_caches.borrow_mut();
+            if cache_idx < caches.len() {
+                caches.remove(cache_idx);
             }
         }
     }

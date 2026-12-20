@@ -1164,3 +1164,68 @@ fn report_task_cancel_error_surfaces_in_notice_center_or_task_preview() {
         Some("cancel failed")
     );
 }
+
+#[test]
+fn prompt_rejected_discards_user_prompt_even_after_interleaved_shell_injection() {
+    let mut app = test_app();
+    _ = app.submit_user_message("blocked prompt".into(), Vec::new());
+    app.record_shell_result("echo hi".into(), "hi".into(), Some(0), true);
+
+    app.apply_agent_event(AgentEvent::PromptRejected {
+        reason: "policy violation".into(),
+    });
+
+    assert_eq!(app.status(), &AppStatus::Idle);
+    assert_eq!(app.messages(), &[Message::user("$ echo hi\n(exit 0)\nhi")]);
+    assert_eq!(
+        app.entries(),
+        &[
+            TranscriptEntry::Shell {
+                command: "echo hi".into(),
+                output: "hi".into(),
+                exit_code: Some(0),
+                injected: true,
+            },
+            TranscriptEntry::System("Blocked by hook: policy violation".into()),
+        ]
+    );
+}
+
+#[test]
+fn side_chat_prompt_rejected_removes_user_entry_and_cache_and_steering_rejected_keeps_streaming() {
+    let mut side = crate::app::SideChatState::new(None, "Side".into(), Vec::new(), 0, false);
+    side.entries.push(TranscriptEntry::User("blocked".into()));
+    side.markdown_caches()
+        .borrow_mut()
+        .resize_with(side.entries.len(), Default::default);
+    side.streaming = true;
+
+    side.apply_agent_event(AgentEvent::SteeringRejected {
+        reason: "steer blocked".into(),
+    });
+    assert!(side.streaming);
+    assert_eq!(
+        side.entries.last(),
+        Some(&TranscriptEntry::System(
+            "Blocked by hook: steer blocked".into()
+        ))
+    );
+
+    side.apply_agent_event(AgentEvent::PromptRejected {
+        reason: "prompt blocked".into(),
+    });
+    assert!(!side.streaming);
+    assert!(
+        !side
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, TranscriptEntry::User(_)))
+    );
+    assert_eq!(side.markdown_caches().borrow().len(), 1);
+    assert_eq!(
+        side.entries.last(),
+        Some(&TranscriptEntry::System(
+            "Blocked by hook: prompt blocked".into()
+        ))
+    );
+}

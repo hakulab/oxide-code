@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use super::{AgentConfig, AgentEvent, AgentRuntime, RunContext, append_system_context};
-use crate::hooks::{HookInput, HookOutcome, HookUsage};
+use crate::hooks::{HookEvent, HookInput, HookOutcome, HookUsage};
 use crate::message::{ContentBlock, Message, Role};
 
 pub(super) struct TurnEndTelemetry<'a> {
@@ -56,10 +56,12 @@ pub(super) async fn run_session_start_hooks(
         session_start_context = Some(msg);
     }
 
-    if let Some(user_msg) = messages.iter_mut().rev().find(|m| m.role == Role::User)
-        && let Some(prompt) = message_text(user_msg)
+    if let Some(user_msg) = messages
+        .iter_mut()
+        .rev()
+        .find(|m| crate::session::is_user_turn(m))
         && let UserPromptHookOutcome::Block { reason } =
-            run_user_prompt_submit_hook(ctx, user_msg, prompt).await
+            run_user_prompt_submit_hook(ctx, user_msg).await
     {
         run_session_end_hook(ctx).await;
         _ = ctx.tx.send(AgentEvent::PromptRejected { reason });
@@ -78,12 +80,12 @@ pub(super) async fn run_session_start_hooks(
 pub(super) async fn run_user_prompt_submit_hook(
     ctx: &RunContext,
     user_msg: &mut Message,
-    prompt: String,
 ) -> UserPromptHookOutcome {
-    if ctx.runtime.hooks.is_empty() {
+    if !ctx.runtime.hooks.has_hooks_for(HookEvent::UserPromptSubmit) {
         return UserPromptHookOutcome::Allow;
     }
 
+    let prompt = message_text(user_msg).unwrap_or_default();
     match ctx
         .runtime
         .hooks

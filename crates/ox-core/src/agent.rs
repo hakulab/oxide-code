@@ -823,6 +823,7 @@ impl LoopState {
             if inject_steering(
                 &self.ctx,
                 &mut self.steering,
+                self.external_cancel.as_ref(),
                 &mut self.messages,
                 &mut self.persisted_prefix_len,
             )
@@ -967,6 +968,7 @@ impl LoopState {
             match inject_steering(
                 &self.ctx,
                 &mut self.steering,
+                self.external_cancel.as_ref(),
                 &mut self.messages,
                 &mut self.persisted_prefix_len,
             )
@@ -1039,6 +1041,7 @@ impl LoopState {
             && inject_steering(
                 &self.ctx,
                 &mut self.steering,
+                self.external_cancel.as_ref(),
                 &mut self.messages,
                 &mut self.persisted_prefix_len,
             )
