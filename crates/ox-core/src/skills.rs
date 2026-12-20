@@ -372,10 +372,11 @@ impl SkillRegistry {
         let skill = self
             .get(name)
             .ok_or_else(|| SkillError::NotFound(name.to_owned()))?;
-        let content = std::fs::read_to_string(&skill.path).map_err(|source| SkillError::Io {
-            path: skill.path.clone(),
-            source,
-        })?;
+        let content =
+            crate::read_regular_to_string(&skill.path).map_err(|source| SkillError::Io {
+                path: skill.path.clone(),
+                source,
+            })?;
         let (_, body) = parse_skill_content(&skill.path, &content)?;
         Ok(body)
     }
@@ -547,7 +548,7 @@ fn collect_skill_files_in_root(root: &Path, diagnostics: &mut Vec<SkillError>) -
         let skill_file = entry_path.join(SKILL_FILENAME);
         match std::fs::symlink_metadata(&skill_file) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || meta.is_file() {
+                if !meta.is_dir() {
                     skill_files.push(skill_file);
                 }
             }
@@ -573,8 +574,19 @@ fn collect_skill_files_in_root(root: &Path, diagnostics: &mut Vec<SkillError>) -
     skill_files
 }
 
+const KNOWN_FRONTMATTER_KEYS: &[&str] = &[
+    "name",
+    "description",
+    "activation",
+    "user-invocable",
+    "on-files",
+    "on-tools",
+];
+
+const LIST_FRONTMATTER_KEYS: &[&str] = &["on-files", "on-tools"];
+
 fn parse_skill_file(path: &Path) -> Result<Skill, SkillError> {
-    let content = std::fs::read_to_string(path).map_err(|source| SkillError::Io {
+    let content = crate::read_regular_to_string(path).map_err(|source| SkillError::Io {
         path: path.to_path_buf(),
         source,
     })?;
@@ -583,16 +595,32 @@ fn parse_skill_file(path: &Path) -> Result<Skill, SkillError> {
 }
 
 fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), SkillError> {
-    let parsed = frontmatter::parse(content).map_err(|err| match err {
-        FrontmatterError::Missing => SkillError::MissingFrontmatter {
-            path: path.to_path_buf(),
-        },
+    let (parsed, unknown_keys) = frontmatter::parse_for_keys(content, KNOWN_FRONTMATTER_KEYS)
+        .map_err(|err| match err {
+            FrontmatterError::Missing => SkillError::MissingFrontmatter {
+                path: path.to_path_buf(),
+            },
 
-        FrontmatterError::Malformed(reason) => SkillError::MalformedFrontmatter {
+            FrontmatterError::Malformed(reason) => SkillError::MalformedFrontmatter {
+                path: path.to_path_buf(),
+                reason,
+            },
+        })?;
+
+    for key in &unknown_keys {
+        tracing::debug!(
+            path = %path.display(),
+            key = %key,
+            "ignoring unknown skill frontmatter key"
+        );
+    }
+
+    if let Some(key) = parsed.first_unexpected_list_key(LIST_FRONTMATTER_KEYS) {
+        return Err(SkillError::MalformedFrontmatter {
             path: path.to_path_buf(),
-            reason,
-        },
-    })?;
+            reason: format!("frontmatter key `{key}` must be a scalar value"),
+        });
+    }
 
     let name = parsed
         .get("name")
@@ -609,7 +637,7 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         })?
         .to_owned();
 
-    let activation = match parsed.get("activation") {
+    let activation = match parsed.fields.get("activation").map(String::as_str) {
         None | Some("on-demand") => SkillActivation::OnDemand,
         Some("always") => SkillActivation::Always,
         Some(other) => {
@@ -620,7 +648,7 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         }
     };
 
-    let user_invocable = match parsed.get("user-invocable") {
+    let user_invocable = match parsed.fields.get("user-invocable").map(String::as_str) {
         None => activation == SkillActivation::OnDemand,
         Some("true") => true,
         Some("false") => false,

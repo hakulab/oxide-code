@@ -749,11 +749,61 @@ fn load_reports_missing_and_malformed_files() {
     assert!(matches!(err, ConfigError::ReadFile { .. }));
     assert!(err.to_string().contains(&missing.display().to_string()));
 
+    let secret = "sk-synthetic-loader-secret-45678";
     let bad = dir.path().join("bad.toml");
-    fs::write(&bad, "default_model = [unclosed").unwrap();
+    fs::write(
+        &bad,
+        formatdoc! {r#"
+            [providers.demo]
+            wire = "openai"
+            api_key = "{secret}" [unclosed
+        "#},
+    )
+    .unwrap();
     let err = Config::load_from_file(&bad).unwrap_err();
+    let rendered = err.to_string();
     assert!(matches!(err, ConfigError::ParseFile { .. }));
-    assert!(err.to_string().contains(&bad.display().to_string()));
+    assert!(rendered.contains(&bad.display().to_string()));
+    assert!(rendered.contains("line 3, column "));
+    assert!(
+        !rendered.contains(secret),
+        "ConfigError::ParseFile leaked inline credential: {rendered}"
+    );
+    assert!(
+        !format!("{err:?}").contains(secret),
+        "ConfigError::ParseFile Debug leaked inline credential"
+    );
+
+    let schema_secret = "sk-synthetic-layered-schema-sentinel-77777";
+    let schema_dir = tempfile::tempdir().unwrap();
+    let schema_cfg = schema_dir.path().join("config.toml");
+    fs::write(
+        &schema_cfg,
+        formatdoc! {r#"
+            [providers.good]
+            wire = "openai"
+            api_key = "valid-key"
+
+            [providers.broken]
+            wire = "openai"
+            auth_command = "helper --token {schema_secret}"
+        "#},
+    )
+    .unwrap();
+    let schema_err = Config::load_from_file(&schema_cfg).unwrap_err();
+    let schema_rendered = schema_err.to_string();
+    assert!(matches!(schema_err, ConfigError::Toml(_)));
+    assert!(
+        schema_rendered.contains("in `providers.broken.auth_command`")
+            && schema_rendered.contains("string \"<redacted>\"")
+            && schema_rendered.contains("expected a sequence"),
+        "expected key path and redacted schema error: {schema_rendered}"
+    );
+    assert!(
+        !schema_rendered.contains(schema_secret)
+            && !format!("{schema_err:?}").contains(schema_secret),
+        "layered TOML schema error leaked credential: {schema_rendered}"
+    );
 }
 
 #[test]

@@ -1,5 +1,7 @@
 //! Wire-neutral core types, configuration, and streaming LLM clients for `oxide-code`.
 
+use std::io::{self, Read as _};
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use tokio_util::sync::CancellationToken;
@@ -71,4 +73,20 @@ pub(crate) async fn cancelled_or_pending(cancel: Option<&CancellationToken>) {
         Some(token) => token.cancelled().await,
         None => std::future::pending().await,
     }
+}
+
+/// Opens `path` non-blockingly, verifies it is a regular file, and reads its UTF-8 contents.
+///
+/// Rejects non-regular files such as FIFOs, directories, or device nodes with
+/// [`io::ErrorKind::InvalidInput`] without blocking on `open`.
+pub(crate) fn read_regular_to_string(path: &Path) -> io::Result<String> {
+    let Some(mut file) = ox_sys::fs::open_regular_nonblocking(path)? else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    };
+    let mut content = String::new();
+    file.read_to_string(&mut content)?;
+    Ok(content)
 }

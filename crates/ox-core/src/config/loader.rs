@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use ox_sys::xdg;
 use serde::{Deserialize, Serialize};
 
-use super::{AgentProfile, Config, ConfigError, deep_merge_table, parse_profile_file};
+use super::{
+    AgentProfile, Config, ConfigError, deep_merge_table, format_toml_parse_error,
+    parse_profile_file,
+};
 use crate::prompt::AGENTS_FILENAME;
 
 /// Manifest filename searched inside each package root directory.
@@ -347,7 +350,9 @@ pub(super) fn load_bundled_only(bundled_packages: &[PathBuf]) -> Result<LoadedCo
         &mut discovered_packages,
     )?;
 
-    let final_cfg: Config = toml::Value::Table(final_table).try_into()?;
+    let final_cfg: Config = toml::Value::Table(final_table)
+        .try_into()
+        .map_err(|err| ConfigError::Toml(format_toml_parse_error(None, &err)))?;
 
     Ok(LoadedConfig {
         config: final_cfg,
@@ -449,7 +454,9 @@ fn load_layered_root(
     all_themes.extend(user_themes);
     all_tui_presets.extend(user_tui_presets);
 
-    let final_cfg: Config = toml::Value::Table(final_table).try_into()?;
+    let final_cfg: Config = toml::Value::Table(final_table)
+        .try_into()
+        .map_err(|err| ConfigError::Toml(format_toml_parse_error(None, &err)))?;
     let skills_dir = existing_dir(root_dir.join("skills"));
     let prompts_dir = existing_dir(root_dir.join("prompts"));
     let instructions_file = existing_file(root_dir.join(AGENTS_FILENAME));
@@ -794,9 +801,9 @@ fn read_toml_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Conf
         path: path.to_path_buf(),
         source,
     })?;
-    toml::from_str(&raw).map_err(|source| ConfigError::ParseFile {
+    toml::from_str(&raw).map_err(|err| ConfigError::ParseFile {
         path: path.to_path_buf(),
-        source,
+        message: format_toml_parse_error(Some(&raw), &err),
     })
 }
 

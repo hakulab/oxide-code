@@ -349,6 +349,57 @@ fn load_instructions_reports_dangling_symlink_and_fault_isolated_overrides_conti
 }
 
 #[test]
+fn load_instructions_and_overrides_skip_fifo_without_blocking() {
+    let dir = TempDir::new().unwrap();
+    let fifo = dir.path().join("AGENTS.md");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "mkfifo failed");
+    let good = dir.path().join("good-agents.md");
+    fs::write(&good, "Valid instructions.\n").unwrap();
+
+    let overrides_dir = dir.path().join("prompts");
+    fs::create_dir(&overrides_dir).unwrap();
+    let fifo_override = overrides_dir.join("base.md");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo_override)
+        .status()
+        .expect("run mkfifo for override");
+    assert!(status.success(), "mkfifo failed for override");
+    fs::write(overrides_dir.join("skills.md"), "Valid override.\n").unwrap();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let fifo_for_thread = fifo.clone();
+    let good_for_thread = good.clone();
+    let overrides_for_thread = overrides_dir.clone();
+    std::thread::spawn(move || {
+        let loaded = load_instructions(&[fifo_for_thread, good_for_thread]);
+        let mut builder = SystemPromptBuilder::new();
+        let override_result =
+            builder.apply_overrides_from_dir_fault_isolated(&overrides_for_thread, &[]);
+        _ = tx.send((loaded, override_result, builder.render()));
+    });
+
+    let (loaded, override_result, rendered) = rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("FIFO reads must not block");
+
+    assert_eq!(loaded.content.as_deref(), Some("Valid instructions."));
+    assert_eq!(loaded.loaded_paths, vec![good]);
+    assert_eq!(loaded.errors.len(), 1);
+    assert!(matches!(
+        &loaded.errors[0],
+        PromptError::ReadFile { path, source }
+            if path == &fifo && source.kind() == std::io::ErrorKind::InvalidInput
+    ));
+    assert_eq!(override_result.applied, 1);
+    assert!(override_result.errors.is_empty());
+    assert_eq!(rendered, "Valid override.");
+}
+
+#[test]
 fn token_breakdown_classifies_sections_and_skips_blank_entries() {
     let builder = SystemPromptBuilder::new()
         .with_section("base", "abcd1234")

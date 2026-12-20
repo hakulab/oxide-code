@@ -777,6 +777,10 @@ async fn check_plugins(plugins: &[PluginConfig]) -> (Vec<DiagnosticCheck>, usize
             continue;
         }
 
+        let command_detail = format!(
+            "command: {}",
+            format_plugin_command_for_diagnostics(&cfg.command)
+        );
         match PluginClient::spawn(cfg, callback.clone()).await {
             Ok(client) => {
                 let manifest = client.manifest();
@@ -793,7 +797,7 @@ async fn check_plugins(plugins: &[PluginConfig]) -> (Vec<DiagnosticCheck>, usize
                     summary: format!(
                         "{manifest_name} v{version} ({tool_count} tool(s), {hook_count} hook(s))"
                     ),
-                    details: vec![format!("command: {}", cfg.command.join(" "))],
+                    details: vec![command_detail],
                 });
             }
             Err(err) => {
@@ -801,16 +805,24 @@ async fn check_plugins(plugins: &[PluginConfig]) -> (Vec<DiagnosticCheck>, usize
                     name: check_name,
                     status: CheckStatus::Fail,
                     summary: "failed to start or initialize plugin".to_owned(),
-                    details: vec![
-                        format!("command: {}", cfg.command.join(" ")),
-                        err.to_string(),
-                    ],
+                    details: vec![command_detail, err.to_string()],
                 });
             }
         }
     }
 
     (checks, total_plugin_hooks)
+}
+
+fn format_plugin_command_for_diagnostics(command: &[String]) -> String {
+    let Some((program, args)) = command.split_first() else {
+        return String::new();
+    };
+    if args.is_empty() {
+        program.clone()
+    } else {
+        format!("{program} ({} arg(s) redacted)", args.len())
+    }
 }
 
 fn check_hooks(
@@ -1240,10 +1252,11 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        CheckStatus, DoctorArgs, check_config, check_config_with_bundled, check_hooks,
-        check_models_catalog, check_packages, check_prompts, check_tls_proxy, collect_report,
-        default_stats_db_path, redact_proxy_url, resolve_stats_db_path, run_doctor,
-        storage_check_from_inspection,
+        CheckStatus, DoctorArgs, DoctorReport, DoctorSummary, check_config,
+        check_config_with_bundled, check_hooks, check_models_catalog, check_packages,
+        check_plugins, check_prompts, check_tls_proxy, collect_report, default_stats_db_path,
+        redact_proxy_url, resolve_stats_db_path, run_doctor, storage_check_from_inspection,
+        write_report,
     };
     use crate::test_support::{DISABLE_OFFICIAL_PLUGINS_TOML, mock_plugin_script};
 
@@ -1495,6 +1508,111 @@ mod tests {
         .await
         .expect_err("doctor should fail on broken plugin and malformed models.toml");
         assert!(err.to_string().contains("failure(s)"));
+    }
+
+    #[test]
+    fn check_config_and_write_report_redact_toml_credentials_in_text_and_json() {
+        let dir = TempDir::new().expect("tempdir");
+        let syntax_secret = "sk-synthetic-doctor-toml-secret-12345";
+        let schema_secret = "sk-synthetic-doctor-schema-secret-54321";
+
+        let cases = [
+            (
+                "syntax error",
+                syntax_secret,
+                formatdoc! {r#"
+                    [providers.openai]
+                    wire = "openai"
+                    api_key = "{syntax_secret}" trailing_syntax_error
+                "#},
+                "line 3, column ",
+            ),
+            (
+                "schema error",
+                schema_secret,
+                formatdoc! {r#"
+                    [providers.openai]
+                    wire = "openai"
+                    auth_command = "helper --token {schema_secret}"
+                "#},
+                "in `providers.openai.auth_command`",
+            ),
+        ];
+
+        for (label, secret, contents, expected_context) in cases {
+            let config_path = dir.path().join(format!("{}.toml", label.replace(' ', "-")));
+            std::fs::write(&config_path, contents).expect("write malformed config");
+
+            let (check, loaded) = check_config(Some(config_path), None);
+            assert!(loaded.is_none(), "case `{label}` must fail to load");
+            assert_eq!(check.status, CheckStatus::Fail, "case `{label}`");
+
+            let report = DoctorReport {
+                checks: vec![check],
+                summary: DoctorSummary {
+                    fail: 1,
+                    ..DoctorSummary::default()
+                },
+            };
+
+            for json in [false, true] {
+                let mut out = Vec::new();
+                write_report(&report, json, &mut out).expect("write doctor report");
+                let rendered = String::from_utf8(out).expect("utf-8 doctor output");
+                assert!(
+                    rendered.contains(expected_context),
+                    "expected `{expected_context}` for case `{label}` (json={json}): {rendered}"
+                );
+                assert!(
+                    !rendered.contains(secret),
+                    "doctor report leaked credential for case `{label}` (json={json}): {rendered}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn check_plugins_and_write_report_redact_command_arguments() {
+        let secret_arg = "sk-synthetic-plugin-arg-secret-67890";
+        let plugin = PluginConfig {
+            name: "secret-args".to_owned(),
+            command: vec![
+                "false".to_owned(),
+                "--api-key".to_owned(),
+                secret_arg.to_owned(),
+            ],
+            enabled: None,
+            timeout_ms: None,
+            startup_timeout_ms: None,
+            env: BTreeMap::new(),
+            config: serde_json::Value::Null,
+        };
+
+        let (checks, _) = check_plugins(&[plugin]).await;
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].status, CheckStatus::Fail);
+
+        let report = DoctorReport {
+            checks,
+            summary: DoctorSummary {
+                fail: 1,
+                ..DoctorSummary::default()
+            },
+        };
+
+        for json in [false, true] {
+            let mut out = Vec::new();
+            write_report(&report, json, &mut out).expect("write doctor report");
+            let rendered = String::from_utf8(out).expect("utf-8 doctor output");
+            assert!(
+                rendered.contains("command: false (2 arg(s) redacted)"),
+                "expected redacted plugin command line (json={json}): {rendered}"
+            );
+            assert!(
+                !rendered.contains("--api-key") && !rendered.contains(secret_arg),
+                "doctor output leaked plugin command arguments (json={json}): {rendered}"
+            );
+        }
     }
 
     #[tokio::test]

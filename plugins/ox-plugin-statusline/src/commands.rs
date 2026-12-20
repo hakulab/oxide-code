@@ -5,7 +5,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ox_sys::process::{ProcessGroupChild, ProcessOutput};
+use ox_sys::process::ProcessGroupChild;
+use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio::task::JoinSet;
@@ -16,6 +17,9 @@ pub const DEFAULT_COMMAND_CACHE_TTL: Duration = Duration::from_secs(2);
 
 /// Default per-command execution timeout.
 pub const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Maximum number of stdout bytes retained from a statusline command.
+const MAX_COMMAND_STDOUT_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone)]
 struct CachedOutput {
@@ -197,20 +201,44 @@ async fn run_command(cwd: &str, cmd: &[String], cmd_timeout: Duration) -> Option
     }
 
     let mut child = ProcessGroupChild::spawn(&mut command).ok()?;
-    let ProcessOutput::Completed(output) = child
-        .wait_with_output(None, Some(cmd_timeout), None)
-        .await
-        .ok()?
-    else {
+    let stdout = child.take_stdout()?;
+
+    let outcome = tokio::select! {
+        biased;
+        () = tokio::time::sleep(cmd_timeout) => None,
+        result = async {
+            let bytes = read_bounded_first_line(stdout, MAX_COMMAND_STDOUT_BYTES).await.ok()?;
+            let status = child.wait().await.ok()?;
+            Some((status, bytes))
+        } => result,
+    };
+
+    let Some((status, bytes)) = outcome else {
+        child.terminate().await;
         return None;
     };
-    if !output.status.success() {
+    if !status.success() {
         return None;
     }
 
-    let text = String::from_utf8_lossy(&output.stdout);
-    let trimmed = text.trim_end_matches(['\r', '\n']);
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    let text = String::from_utf8_lossy(&bytes);
+    let first_line = text.lines().next().unwrap_or_default();
+    (!first_line.is_empty()).then(|| first_line.to_owned())
+}
+
+async fn read_bounded_first_line<R: AsyncRead + Unpin>(
+    reader: R,
+    max_bytes: usize,
+) -> std::io::Result<Vec<u8>> {
+    let mut limited = reader.take(max_bytes as u64);
+    let mut line = Vec::new();
+    let mut buffered = BufReader::new(&mut limited);
+    _ = buffered.read_until(b'\n', &mut line).await?;
+    drop(buffered);
+
+    let mut remaining = limited.into_inner();
+    _ = tokio::io::copy(&mut remaining, &mut tokio::io::sink()).await?;
+    Ok(line)
 }
 
 #[cfg(test)]
@@ -285,6 +313,38 @@ mod tests {
         assert!(!out.contains_key(&slow));
         assert!(!out.contains_key(&fail));
         assert_eq!(out.get(&ok).map(String::as_str), Some("good"));
+    }
+
+    #[tokio::test]
+    async fn cache_bounds_retained_stdout_and_drains_large_output_cleanly() {
+        let dir = tempdir().expect("tempdir");
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let cache =
+            CommandCache::with_ttl_and_timeout(Duration::from_secs(2), Duration::from_secs(5));
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/large_output.sh");
+
+        let multiline = vec![
+            "sh".to_owned(),
+            fixture.to_string_lossy().into_owned(),
+            "multiline".to_owned(),
+        ];
+        let out = cache.resolve_commands(&cwd, &[multiline.as_slice()]).await;
+        assert_eq!(out.get(&multiline).map(String::as_str), Some("first-line"));
+
+        let single_long_line = vec![
+            "sh".to_owned(),
+            fixture.to_string_lossy().into_owned(),
+            "single-line".to_owned(),
+        ];
+        let out = cache
+            .resolve_commands(&cwd, &[single_long_line.as_slice()])
+            .await;
+        let retained = out
+            .get(&single_long_line)
+            .expect("single long line command should succeed");
+        assert_eq!(retained.len(), super::MAX_COMMAND_STDOUT_BYTES);
+        assert!(retained.starts_with("START-"));
+        assert!(!retained.contains("-TAIL"));
     }
 
     fn counter_command(counter_file: &Path, prefix: &str) -> Vec<String> {
