@@ -195,12 +195,21 @@ pub enum AppAction {
     },
     AskSideQuestion(String),
     CancelSideQuestion,
-    /// Zero-based user turn index to rewind before.
-    Rewind(usize),
+    Rewind {
+        /// Zero-based user turn index to rewind before.
+        turn_index: usize,
+        /// When `true`, prefill the composer with the rewound turn's prompt.
+        prefill: bool,
+    },
     OpenEditor,
+    Clear,
     ClearScreen,
-    /// Optional zero-based user turn index to fork up to.
-    Fork(Option<usize>),
+    Fork {
+        /// Optional zero-based user turn index to fork up to, or `None` for the session head.
+        turn_index: Option<usize>,
+        /// Optional composer text to prefill after switching to the forked session.
+        prefill: Option<String>,
+    },
     OpenSideChat {
         topic: Option<String>,
         /// Existing child session to load, or `None` to fork from main.

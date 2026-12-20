@@ -32,11 +32,11 @@ use super::{
     EditorOutcome, LoopContext, LoopControl, ModelSwitchOutcome, PluginCommandOutcome,
     PluginLoadOutcome, PluginReloadOutcome, PreparedPluginPayload, RecapOutcome, RunnerHost,
     ServiceRestartOutcome, ServiceRestartTaskOutcome, ShellCommandOutcome, SinglePluginPayload,
-    SinglePluginReloadOutcome, SinglePluginTaskOutcome, prune_injected_peer_mail,
-    reload_plugins_in_place,
+    SinglePluginReloadOutcome, SinglePluginTaskOutcome, TurnPersistence, prune_injected_peer_mail,
+    reconcile_persisted_history_after_incomplete_turn, reload_plugins_in_place,
 };
 use crate::app::{
-    App, AppAction, BUSY_COMMAND_NOTICE_KEY, CodeBlockId, EFFORT_SWITCH_NOTICE_KEY,
+    App, AppAction, BUSY_COMMAND_NOTICE_KEY, CodeBlockId, EFFORT_SWITCH_NOTICE_KEY, FullscreenMode,
     MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY, PluginLoadKind, SESSION_ARCHIVE_NOTICE_KEY, TaskId,
     with_session_store,
 };
@@ -49,6 +49,10 @@ use crate::transcript::text_line_and_byte_counts;
 pub(super) const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
 const CLIPBOARD_NOTICE_TTL: Duration = Duration::from_secs(4);
 const CLIPBOARD_COPY_NOTICE_KEY: &str = "clipboard.copy";
+const SESSION_CLEAR_NOTICE_KEY: &str = "session.clear";
+const SESSION_FORK_NOTICE_KEY: &str = "session.fork";
+const SESSION_RESUME_NOTICE_KEY: &str = "session.resume";
+const SESSION_REWIND_NOTICE_KEY: &str = "session.rewind";
 
 pub(super) async fn handle_app_action<B, H>(
     action: AppAction,
@@ -66,18 +70,17 @@ where
             start_btw_question(ctx.app, &question, ctx.active_btw, ctx.host);
         }
         AppAction::CancelSideQuestion => ctx.active_btw.cancel_and_clear(),
-        AppAction::Rewind(turn_index) => {
-            ctx.active_idle_compact.cancel_and_clear();
-            cancel_active_recap(ctx.app, ctx.active_recap);
-            handle_rewind_action(ctx, turn_index);
-        }
+        AppAction::Rewind {
+            turn_index,
+            prefill,
+        } => handle_rewind_action(ctx, turn_index, prefill),
         AppAction::OpenEditor => handle_open_editor(ctx)?,
+        AppAction::Clear => handle_clear_action(ctx),
         AppAction::ClearScreen => ctx.terminal.clear()?,
-        AppAction::Fork(turn) => {
-            ctx.active_idle_compact.cancel_and_clear();
-            cancel_active_recap(ctx.app, ctx.active_recap);
-            handle_fork_action(ctx, turn);
-        }
+        AppAction::Fork {
+            turn_index,
+            prefill,
+        } => handle_fork_action(ctx, turn_index, prefill),
         AppAction::OpenSideChat { topic, session_id } => handle_open_side_chat(
             ctx.app,
             topic.as_deref(),
@@ -106,11 +109,7 @@ where
             session_id,
             at,
             title,
-        } => {
-            ctx.active_idle_compact.cancel_and_clear();
-            cancel_active_recap(ctx.app, ctx.active_recap);
-            handle_fork_session(ctx.app, &session_id, at, title.as_deref(), ctx.host);
-        }
+        } => handle_fork_session_action(ctx, &session_id, at, title.as_deref()),
         AppAction::Compact(focus) => {
             ctx.active_idle_compact.cancel_and_clear();
             spawn_manual_compact(
@@ -150,7 +149,12 @@ where
         AppAction::SetReasoningEffort(requested) => handle_set_reasoning_effort(ctx, requested),
         AppAction::SetSessionMode(mode) => ctx.host.set_session_mode(mode),
         AppAction::InterruptTurn => {
-            handle_interrupt_turn(ctx.app, ctx.active_turn, ctx.active_manual_compact);
+            handle_interrupt_turn(
+                ctx.app,
+                ctx.turn_persistence,
+                ctx.active_turn,
+                ctx.active_manual_compact,
+            );
         }
         AppAction::Suspend => handle_suspend_action(ctx)?,
         AppAction::Quit => return Ok(handle_quit_action(ctx)),
@@ -218,9 +222,24 @@ fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
     active_turn.steering = Some(tx);
     active_turn.cancel = Some(cancel.clone());
     active_turn.peer_steering_injected = 0;
+    active_turn.compacted = false;
     active_turn.active_tool_calls.clear();
     active_turn.reset_model_turn();
     active_turn.stream = Some(host.start_turn(messages, rx, cancel));
+}
+
+pub(super) fn persist_agent_turn_messages(
+    agent: &Agent,
+    messages: &[Message],
+    persisted_prefix_len: usize,
+    compacted: bool,
+) -> Result<(), String> {
+    let Some((store, session_id)) = agent.session() else {
+        return Ok(());
+    };
+    with_session_store(store, |s| {
+        s.append_turn_messages(session_id, messages, persisted_prefix_len, compacted)
+    })
 }
 
 fn handle_steer_action<B: Backend, H: RunnerHost<B>>(
@@ -265,23 +284,74 @@ fn start_btw_question<B: Backend, H: RunnerHost<B>>(
 fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     turn_index: usize,
+    prefill: bool,
 ) {
-    if let Err(err) = ctx.host.on_rewind(turn_index) {
-        ctx.app
-            .push_system_message(format!("failed to rewind session: {err}"));
+    if !guard_no_active_turn(ctx, "rewind") {
+        return;
     }
+    let needs_store_rewind = match (
+        ctx.app.rewind_turn_message_index(turn_index),
+        effective_persisted_prefix_len(ctx.app, *ctx.turn_persistence),
+    ) {
+        (Some(msg_idx), Some(persisted_len)) => msg_idx < persisted_len,
+        _ => true,
+    };
+    if needs_store_rewind && let Err(err) = ctx.host.on_rewind(turn_index) {
+        ctx.app.push_notice(
+            SESSION_REWIND_NOTICE_KEY,
+            NoticeSeverity::Error,
+            format!("Failed to rewind session: {err}"),
+        );
+        return;
+    }
+    ctx.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, ctx.active_recap);
+    _ = ctx.app.apply_rewind(turn_index, prefill);
+    ctx.turn_persistence.clamp_to(ctx.app.messages().len());
+}
+
+fn effective_persisted_prefix_len(app: &App, turn_persistence: TurnPersistence) -> Option<usize> {
+    let base = turn_persistence.prefix_len();
+    if !turn_persistence.has_unsaved_turn() {
+        return Some(base);
+    }
+    let (Some(store), Some(session_id)) = (app.session_store(), app.session_id()) else {
+        return Some(base);
+    };
+    with_session_store(store, |s| {
+        Ok::<_, SessionError>(s.load_active_messages(session_id)?.len())
+    })
+    .ok()
+    .map(|store_len| base.max(store_len))
+}
+
+fn guard_no_active_turn<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    action_label: &str,
+) -> bool {
+    let reason = if ctx.active_turn.stream.is_some() || ctx.app.is_busy() {
+        "the agent is busy"
+    } else if ctx.app.pending_submit().is_some() {
+        "a prompt is queued"
+    } else {
+        return true;
+    };
+    ctx.app.push_notice(
+        BUSY_COMMAND_NOTICE_KEY,
+        NoticeSeverity::Warn,
+        format!("Cannot {action_label} while {reason}."),
+    );
+    false
 }
 
 pub(super) fn rewind_agent_session(agent: &Agent, turn_index: usize) -> Result<(), String> {
     let Some((store, session_id)) = agent.session() else {
         return Ok(());
     };
-    store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .rewind(session_id, RewindTarget::BeforeActiveUserTurn(turn_index))
-        .map(|_| ())
-        .map_err(|err| err.to_string())
+    with_session_store(store, |s| {
+        s.rewind(session_id, RewindTarget::BeforeActiveUserTurn(turn_index))
+            .map(|_| ())
+    })
 }
 
 fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) -> Result<()> {
@@ -297,18 +367,117 @@ fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B,
     Ok(())
 }
 
+fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
+    if !guard_no_active_turn(ctx, "clear transcript") {
+        return;
+    }
+    if !retry_unsaved_turn_before_transition(ctx, SESSION_CLEAR_NOTICE_KEY, "clearing") {
+        return;
+    }
+    let new_id = match start_fresh_session(ctx) {
+        Ok(id) => id,
+        Err(err) => {
+            ctx.app.push_notice(
+                SESSION_CLEAR_NOTICE_KEY,
+                NoticeSeverity::Error,
+                format!("Failed to clear session: {err}"),
+            );
+            return;
+        }
+    };
+    ctx.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, ctx.active_recap);
+    ctx.turn_persistence.reset(0);
+    ctx.app.clear_transcript();
+    if let Some(new_id) = new_id {
+        ctx.app.clear_permission_cache();
+        sync_peer_session_metadata(ctx.app, &new_id, None);
+        ctx.app.set_session_id(new_id);
+        let prefix = ctx.app.command_prefix();
+        ctx.app.push_notice(
+            SESSION_CLEAR_NOTICE_KEY,
+            NoticeSeverity::Info,
+            format!("Started a new session. Use {prefix}resume to reopen the previous session."),
+        );
+    }
+}
+
+fn retry_unsaved_turn_before_transition<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    notice_key: &'static str,
+    action_gerund: &str,
+) -> bool {
+    let Some(compacted) = ctx.turn_persistence.unsaved_compacted() else {
+        return true;
+    };
+    if ctx.app.messages().len() <= ctx.turn_persistence.prefix_len() {
+        return true;
+    }
+    match ctx.host.persist_turn_messages(
+        ctx.app.messages(),
+        ctx.turn_persistence.prefix_len(),
+        compacted,
+    ) {
+        Ok(()) => {
+            ctx.turn_persistence.reset(ctx.app.messages().len());
+            true
+        }
+        Err(err) => {
+            ctx.app.push_notice(
+                notice_key,
+                NoticeSeverity::Error,
+                format!("Failed to persist session before {action_gerund}: {err}"),
+            );
+            false
+        }
+    }
+}
+
+fn start_fresh_session<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+) -> std::result::Result<Option<String>, String> {
+    let Some(store) = ctx.app.session_store().cloned() else {
+        return Ok(None);
+    };
+    let new_id = generate_session_id();
+    let model = ctx.app.model().to_owned();
+    let working_dir = ctx.app.cwd().unwrap_or(".").to_owned();
+    with_session_store(&store, |s| {
+        s.create_session(&new_id, "Untitled", &model, &working_dir)
+    })?;
+    if let Err(err) = ctx.host.switch_session(&new_id) {
+        _ = with_session_store(&store, |s| s.delete_session(&new_id));
+        return Err(err.to_string());
+    }
+    Ok(Some(new_id))
+}
+
 fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
-    turn: Option<usize>,
+    turn_index: Option<usize>,
+    prefill: Option<String>,
 ) {
-    fork_and_switch_session(
+    if !guard_no_active_turn(ctx, "fork session") {
+        return;
+    }
+    if !retry_unsaved_turn_before_transition(ctx, SESSION_FORK_NOTICE_KEY, "forking") {
+        return;
+    }
+    ctx.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, ctx.active_recap);
+    if let Some(len) = fork_and_switch_session(
         ctx.app,
         None,
-        turn.map_or(ForkPoint::Head, ForkPoint::ActiveUserTurn),
+        turn_index.map_or(ForkPoint::Head, ForkPoint::ActiveUserTurn),
         None,
-        turn.is_some(),
+        turn_index.is_some(),
         ctx.host,
-    );
+    ) {
+        ctx.turn_persistence.reset(len);
+        if let Some(text) = prefill {
+            ctx.app.set_input(text);
+        }
+    }
 }
 
 fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
@@ -577,6 +746,12 @@ async fn handle_list_peers(app: &mut App) {
 }
 
 fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
+    if !guard_no_active_turn(ctx, "archive session") {
+        return;
+    }
+    if !retry_unsaved_turn_before_transition(ctx, SESSION_ARCHIVE_NOTICE_KEY, "archiving") {
+        return;
+    }
     ctx.active_idle_compact.cancel_and_clear();
     cancel_active_recap(ctx.app, ctx.active_recap);
 
@@ -592,15 +767,7 @@ fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCon
         return;
     };
 
-    let new_id = generate_session_id();
-    let model = ctx.app.model().to_owned();
-    let working_dir = ctx.app.cwd().unwrap_or(".").to_owned();
-    let archive_and_create = with_session_store(&store, |s| {
-        s.archive_session(&session_id)?;
-        s.create_session(&new_id, "Untitled", &model, &working_dir)?;
-        Ok::<(), SessionError>(())
-    });
-    if let Err(err) = archive_and_create {
+    if let Err(err) = with_session_store(&store, |s| s.archive_session(&session_id)) {
         ctx.app.push_notice(
             SESSION_ARCHIVE_NOTICE_KEY,
             NoticeSeverity::Error,
@@ -609,21 +776,25 @@ fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCon
         return;
     }
 
-    if let Err(err) = ctx.host.switch_session(&new_id) {
-        _ = with_session_store(&store, |s| s.delete_session(&new_id));
-        ctx.app.push_notice(
-            SESSION_ARCHIVE_NOTICE_KEY,
-            NoticeSeverity::Error,
-            format!("Archived session, but failed to start a new session: {err}"),
-        );
-        return;
-    }
+    let new_id = match start_fresh_session(ctx) {
+        Ok(Some(new_id)) => new_id,
+        Ok(None) => return,
+        Err(err) => {
+            ctx.app.push_notice(
+                SESSION_ARCHIVE_NOTICE_KEY,
+                NoticeSeverity::Error,
+                format!("Archived session, but failed to start a new session: {err}"),
+            );
+            return;
+        }
+    };
 
     ctx.app.clear_pending_compact();
     ctx.app.clear_permission_cache();
     ctx.app.reset_usage_context();
     ctx.app.set_session_id(new_id.clone());
     ctx.app.replace_transcript_from_messages(Vec::new());
+    ctx.turn_persistence.reset(0);
     sync_peer_session_metadata(ctx.app, &new_id, None);
     ctx.app.push_notice(
         SESSION_ARCHIVE_NOTICE_KEY,
@@ -636,12 +807,33 @@ fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     session_id: &str,
 ) {
+    if !guard_no_active_turn(ctx, "resume session") {
+        return;
+    }
+    if ctx
+        .app
+        .side_chat()
+        .and_then(|side| side.session_id.as_deref())
+        == Some(session_id)
+    {
+        let prefix = ctx.app.command_prefix();
+        ctx.app.push_notice(
+            SESSION_RESUME_NOTICE_KEY,
+            NoticeSeverity::Warn,
+            format!("Close the side chat with {prefix}side close before resuming this session."),
+        );
+        return;
+    }
+    if !retry_unsaved_turn_before_transition(ctx, SESSION_RESUME_NOTICE_KEY, "resuming") {
+        return;
+    }
     ctx.active_idle_compact.cancel_and_clear();
     cancel_active_recap(ctx.app, ctx.active_recap);
     let resumed_updated_at = session_updated_at(ctx.app, session_id);
     if !handle_switch_session(ctx.app, session_id, &mut |sid| ctx.host.switch_session(sid)) {
         return;
     }
+    ctx.turn_persistence.reset(ctx.app.messages().len());
     ctx.app
         .record_activity(tokio::time::Instant::now().into_std());
     if let (Some(threshold), Some(updated_at)) = (
@@ -722,14 +914,33 @@ pub(super) fn switch_agent_session(agent: &mut Agent, session_id: &str) -> Resul
     Ok(active_messages)
 }
 
+fn handle_fork_session_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    session_id: &str,
+    at: ForkPoint,
+    title: Option<&str>,
+) {
+    if !guard_no_active_turn(ctx, "fork session") {
+        return;
+    }
+    if !retry_unsaved_turn_before_transition(ctx, SESSION_FORK_NOTICE_KEY, "forking") {
+        return;
+    }
+    ctx.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, ctx.active_recap);
+    if let Some(len) = handle_fork_session(ctx.app, session_id, at, title, ctx.host) {
+        ctx.turn_persistence.reset(len);
+    }
+}
+
 pub(super) fn handle_fork_session<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     source_id: &str,
     at: ForkPoint,
     title: Option<&str>,
     host: &mut H,
-) {
-    fork_and_switch_session(app, Some(source_id), at, title, true, host);
+) -> Option<usize> {
+    fork_and_switch_session(app, Some(source_id), at, title, true, host)
 }
 
 fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
@@ -739,13 +950,14 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
     title: Option<&str>,
     replace_messages: bool,
     host: &mut H,
-) {
+) -> Option<usize> {
     match host.fork_session(source_id, at, title) {
         Ok(Some(forked)) => {
             let new_id = forked.record.id;
             let new_title = (!forked.record.title.trim().is_empty()).then_some(forked.record.title);
             match host.switch_session(&new_id) {
                 Ok(messages) => {
+                    let persisted_len = messages.len();
                     app.clear_pending_compact();
                     app.clear_permission_cache();
                     app.set_session_id(&new_id);
@@ -764,12 +976,14 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
                         (None, _, _) => format!("Forked session -> {new_id}"),
                     };
                     app.push_system_message(notice);
+                    Some(persisted_len)
                 }
 
                 Err(err) => {
                     app.push_system_message(format!(
                         "forked session {new_id}, but failed to switch: {err}"
                     ));
+                    None
                 }
             }
         }
@@ -782,6 +996,7 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
                 None => "Session persistence is disabled, cannot fork.".to_owned(),
             };
             app.push_system_message(notice);
+            None
         }
 
         Err(err) => {
@@ -790,6 +1005,7 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
                 None => format!("fork failed: {err}"),
             };
             app.push_system_message(notice);
+            None
         }
     }
 }
@@ -912,6 +1128,7 @@ fn spawn_detached_compact<B: Backend, H: RunnerHost<B>>(
 pub(super) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
     outcome: CompactOutcome,
     app: &mut App,
+    turn_persistence: &mut TurnPersistence,
     active_turn: &mut ActiveTurn,
     active_manual_compact: &mut ActiveBackgroundOp,
     active_idle_compact: &mut ActiveBackgroundOp,
@@ -932,6 +1149,7 @@ pub(super) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                     apply_compact_result(app, committed, host.compaction_keep_recent_tokens());
                     let pending = app.finish_manual_compaction();
                     if compacted {
+                        turn_persistence.reset(app.messages().len());
                         host.sync_context_metadata(app);
                     }
                     pending
@@ -953,7 +1171,10 @@ pub(super) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
         return;
     }
 
-    if !active_idle_compact.take_if_matching(outcome.generation) || app.is_busy() {
+    if !active_idle_compact.take_if_matching(outcome.generation)
+        || app.is_busy()
+        || matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_)))
+    {
         return;
     }
     match outcome.result {
@@ -969,6 +1190,7 @@ pub(super) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                         Ok((messages, compaction)),
                         host.compaction_keep_recent_tokens(),
                     );
+                    turn_persistence.reset(app.messages().len());
                     host.sync_context_metadata(app);
                 }
                 Err(err) => {
@@ -2016,6 +2238,7 @@ pub(super) fn set_agent_reasoning_effort(
 
 fn handle_interrupt_turn(
     app: &mut App,
+    turn_persistence: &mut TurnPersistence,
     active_turn: &mut ActiveTurn,
     active_manual_compact: &mut ActiveBackgroundOp,
 ) {
@@ -2023,6 +2246,7 @@ fn handle_interrupt_turn(
     active_turn.cancel_and_clear();
     active_manual_compact.cancel_and_clear();
     app.clear_restarting_plugins();
+    reconcile_persisted_history_after_incomplete_turn(app, turn_persistence);
 }
 
 fn handle_suspend_action<B, H>(ctx: &mut LoopContext<'_, B, H>) -> Result<()>

@@ -22,7 +22,8 @@ use super::super::actions::{apply_compact_outcome, apply_recap_outcome, spawn_re
 use super::super::recap::{RECAP_NOTICE_KEY, current_unix_ms, is_session_older_than};
 use super::super::{
     ActiveBackgroundOp, ActiveTurn, BackgroundEvent, CompactOutcome, CompactPrepared, LoopState,
-    PluginCommandOutcome, RecapOutcome, handle_background_event, run_loop,
+    PluginCommandOutcome, RecapOutcome, TurnPersistence, handle_background_event,
+    idle_compaction_deadline, run_loop,
 };
 use super::TestHost;
 use crate::app::TranscriptEntry;
@@ -236,6 +237,40 @@ async fn idle_auto_compaction_cancels_immediately_on_user_input() {
 }
 
 #[test]
+fn rewind_picker_defers_idle_compaction_and_discards_in_flight_results() {
+    let mut app = test_app().with_messages(sample_history());
+    let mut host = TestHost::<TestBackend> {
+        idle_compaction_config: Some((Duration::from_mins(1), 0)),
+        ..TestHost::default()
+    };
+    let mut state = LoopState::new((80, 16), &mut app, &host);
+    assert!(idle_compaction_deadline(&app, &state, &host).is_some());
+    let (generation, _) = state.active_idle_compact.start();
+    app.set_input("/rewind".into());
+    app.handle_key(key(KeyCode::Enter));
+
+    handle_background_event(
+        BackgroundEvent::Compact(CompactOutcome {
+            generation,
+            manual: false,
+            result: Ok(CompactPrepared::Mock {
+                original_messages: sample_history(),
+                next_messages: vec![Message::user("summary")],
+                outcome: mock_compaction_outcome(),
+            }),
+        }),
+        &mut app,
+        &mut state,
+        &mut host,
+    );
+
+    assert_eq!(app.messages(), sample_history());
+    assert!(idle_compaction_deadline(&app, &state, &host).is_none());
+    app.handle_key(key(KeyCode::Esc));
+    assert!(idle_compaction_deadline(&app, &state, &host).is_some());
+}
+
+#[test]
 fn stale_idle_compaction_outcome_is_discarded_when_history_diverges() {
     let original = sample_history();
     let mut app = test_app().with_messages(original.clone());
@@ -254,6 +289,7 @@ fn stale_idle_compaction_outcome_is_discarded_when_history_diverges() {
 
     let mut active_turn = ActiveTurn::default();
     let mut manual_active = ActiveBackgroundOp::default();
+    let mut turn_persistence = TurnPersistence::default();
     let mut host = TestHost::<TestBackend>::default();
     apply_compact_outcome(
         CompactOutcome {
@@ -268,6 +304,7 @@ fn stale_idle_compaction_outcome_is_discarded_when_history_diverges() {
             }),
         },
         &mut app,
+        &mut turn_persistence,
         &mut active_turn,
         &mut manual_active,
         &mut active,

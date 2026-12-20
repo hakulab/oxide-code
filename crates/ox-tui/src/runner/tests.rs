@@ -104,6 +104,7 @@ type BoxedSideTurn<'a> = Box<
         ) -> Result<ox_core::subagent::SpawnRun, String>
         + 'a,
 >;
+type BoxedPersistTurn<'a> = Box<dyn FnMut(&[Message], usize, bool) -> Result<(), String> + 'a>;
 type BoxedPersistSide<'a> =
     Box<dyn FnMut(Option<&str>, &[Message], usize, bool) -> Result<(), String> + 'a>;
 type BoxedRewind<'a> = Box<dyn FnMut(usize) -> Result<(), String> + 'a>;
@@ -137,6 +138,7 @@ struct TestHost<'a, B: Backend> {
     start_turn: BoxedStartTurn<'a>,
     start_ephemeral_fork: BoxedEphemeralFork<'a>,
     start_side_turn: BoxedSideTurn<'a>,
+    persist_turn_messages: BoxedPersistTurn<'a>,
     persist_side_messages: BoxedPersistSide<'a>,
     on_rewind: BoxedRewind<'a>,
     open_editor: BoxedEditor<'a, B>,
@@ -168,6 +170,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
                     model: ox_core::test_support::TEST_MODEL.to_owned(),
                 })
             }),
+            persist_turn_messages: Box::new(|_, _, _| Ok(())),
             persist_side_messages: Box::new(|_, _, _, _| Ok(())),
             on_rewind: Box::new(|_| Ok(())),
             open_editor: Box::new(|_, initial| Ok(EditorOutcome::Updated(initial.to_owned()))),
@@ -216,6 +219,15 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         cancel: CancellationToken,
     ) -> Result<ox_core::subagent::SpawnRun, String> {
         (self.start_side_turn)(history, prompt, session_id, cancel)
+    }
+
+    fn persist_turn_messages(
+        &mut self,
+        messages: &[Message],
+        persisted_prefix_len: usize,
+        compacted: bool,
+    ) -> Result<(), String> {
+        (self.persist_turn_messages)(messages, persisted_prefix_len, compacted)
     }
 
     fn persist_side_messages(

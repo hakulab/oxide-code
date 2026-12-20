@@ -13,7 +13,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `/archive`                               | Archive the current persisted session and start a fresh empty session                                                                             |
 | `/btw <question>`                        | Ask an ephemeral read-only side question over the current conversation without modifying history                                                  |
-| `/clear`                                 | Clear transcript and conversation history                                                                                                         |
+| `/clear`                                 | Clear the transcript and start a new conversation, keeping the previous saved session available through `/resume`                                 |
 | `/clear-screen [N]`                      | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history                                           |
 | `/compact [focus]`                       | Compact older conversation history into a summary, optionally focusing on specific details (see [Compaction])                                     |
 | `/context`                               | Open an overlay showing the active context window token breakdown by source, compaction headroom, and session prompt-cache hit ratio              |

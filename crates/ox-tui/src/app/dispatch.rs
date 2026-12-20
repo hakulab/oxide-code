@@ -1079,10 +1079,10 @@ impl App {
                 None
             }
 
-            CommandEffect::ClearTranscript => {
-                self.clear_transcript();
-                None
-            }
+            CommandEffect::ClearTranscript => self.guard_idle(
+                "Cannot clear transcript while the agent is busy.",
+                AppAction::Clear,
+            ),
 
             CommandEffect::ClearScreen(keep_turns) => {
                 self.clear_screen(keep_turns);
@@ -1096,15 +1096,7 @@ impl App {
 
             CommandEffect::ListPeers => Some(AppAction::ListPeers),
 
-            CommandEffect::OpenResume(Some(session_id)) => self.guard_idle(
-                "Cannot resume session while the agent is busy.",
-                AppAction::SwitchSession(session_id),
-            ),
-
-            CommandEffect::OpenResume(None) => {
-                self.open_resume_from_store();
-                None
-            }
+            CommandEffect::OpenResume(session_id) => self.apply_resume_command(session_id),
 
             CommandEffect::OpenRewind { prefill } => {
                 self.open_rewind_picker(prefill);
@@ -1136,9 +1128,12 @@ impl App {
 
             CommandEffect::AskSideQuestion(question) => Some(AppAction::AskSideQuestion(question)),
 
-            CommandEffect::Fork(turn) => self.guard_idle(
-                "Cannot fork while the agent is busy.",
-                AppAction::Fork(turn),
+            CommandEffect::Fork(turn_index) => self.guard_idle(
+                "Cannot fork session while the agent is busy.",
+                AppAction::Fork {
+                    turn_index,
+                    prefill: None,
+                },
             ),
 
             CommandEffect::SideChat(cmd) => self.apply_side_chat_command(cmd),
@@ -1259,19 +1254,23 @@ impl App {
         }
     }
 
-    fn clear_transcript(&mut self) {
-        if self.is_busy() {
-            self.push_notice(
-                BUSY_COMMAND_NOTICE_KEY,
-                NoticeSeverity::Warn,
-                "Cannot clear transcript while the agent is busy.",
-            );
-            return;
-        }
+    pub(crate) fn clear_transcript(&mut self) {
         self.clear_pending_compact();
         self.transcript.clear();
         self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
         self.usage.reset_context();
+    }
+
+    fn apply_resume_command(&mut self, session_id: Option<String>) -> Option<AppAction> {
+        if let Some(id) = session_id {
+            self.guard_idle(
+                "Cannot resume session while the agent is busy.",
+                AppAction::SwitchSession(id),
+            )
+        } else {
+            self.open_resume_from_store();
+            None
+        }
     }
 
     fn apply_side_chat_command(&mut self, cmd: SideChatCmd) -> Option<AppAction> {

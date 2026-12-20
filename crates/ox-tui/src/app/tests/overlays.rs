@@ -44,7 +44,8 @@ fn handle_key_routes_slash_commands_and_overlays() {
     ));
 
     type_text(&mut app, "/clear");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(AppAction::Clear));
+    app.clear_transcript();
     assert_eq!(app.entries(), []);
     assert_eq!(app.messages(), []);
 

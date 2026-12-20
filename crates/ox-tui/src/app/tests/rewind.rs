@@ -2,6 +2,7 @@ use crossterm::event::KeyCode;
 use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::StopReason;
+use ox_core::compaction::CompactionTrigger;
 use ox_core::message::Message;
 
 use super::super::{App, AppAction, FullscreenMode, TranscriptEntry};
@@ -108,22 +109,59 @@ fn rewind_picker_esc_dismisses_without_modifying_history() {
 }
 
 #[test]
-fn rewind_picker_confirm_truncates_and_prefills_composer() {
+fn compaction_during_a_peer_turn_closes_the_rewind_picker() {
+    let mut app = app_with_three_turns();
+    type_text(&mut app, "/rewind");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    app.submit_user_message("peer message".into(), Vec::new());
+    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))));
+
+    let summary = "<compaction-summary>Earlier turns</compaction-summary>";
+    let mut messages = vec![Message::user(summary), Message::user("peer message")];
+    app.apply_agent_event(AgentEvent::Compacted {
+        before_messages: app.messages().len(),
+        after_messages: messages.len(),
+        summary_chars: summary.len(),
+        trigger: CompactionTrigger::Auto,
+        messages: messages.clone(),
+    });
+    messages.push(Message::assistant("reply"));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: messages.clone(),
+    });
+
+    assert!(app.fullscreen().is_none());
+    assert_eq!(app.messages(), messages);
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+}
+
+#[test]
+fn rewind_picker_confirm_defers_mutation_until_apply_rewind() {
     let mut app = app_with_two_completed_turns();
 
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::Rewind(1))
+        Some(AppAction::Rewind {
+            turn_index: 1,
+            prefill: true,
+        })
     );
     assert!(app.fullscreen().is_none());
+    // UI state must stay untouched until the runner confirms persistence and calls apply_rewind.
+    assert_eq!(app.messages().len(), 4);
+    assert_eq!(app.input(), "");
+
+    app.apply_rewind(1, true);
     assert_eq!(app.messages().len(), 2);
     assert_eq!(app.input(), LONG_SECOND_PROMPT);
 }
 
 #[test]
-fn rewind_picker_no_prefill_truncates_without_overwriting_composer() {
+fn rewind_picker_no_prefill_emits_action_and_truncates_without_overwriting_composer() {
     let mut app = test_app();
     app.submit_user_message("first turn".into(), Vec::new());
     app.apply_agent_event(AgentEvent::TextDelta("reply 1".into()));
@@ -137,9 +175,16 @@ fn rewind_picker_no_prefill_truncates_without_overwriting_composer() {
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::Rewind(0))
+        Some(AppAction::Rewind {
+            turn_index: 0,
+            prefill: false,
+        })
     );
     assert!(app.fullscreen().is_none());
+    assert_eq!(app.messages().len(), 2);
+    assert_eq!(app.input(), "");
+
+    app.apply_rewind(0, false);
     assert_eq!(app.messages(), []);
     assert_eq!(app.input(), "");
 }
@@ -191,15 +236,21 @@ fn fullscreen_rewind_ctrl_o_toggles_expand_and_esc_restores_saved_state() {
 }
 
 #[test]
-fn fullscreen_rewind_f_forks_selected_turn_and_prefills_composer() {
+fn fullscreen_rewind_f_forks_selected_turn_and_defers_composer_prefill() {
     let mut app = app_with_three_turns();
 
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
-    assert_eq!(app.handle_key(key('f')), Some(AppAction::Fork(Some(1))));
+    assert_eq!(
+        app.handle_key(key('f')),
+        Some(AppAction::Fork {
+            turn_index: Some(1),
+            prefill: Some("second turn".into()),
+        })
+    );
     assert!(app.fullscreen().is_none());
-    assert_eq!(app.input(), "second turn");
+    assert_eq!(app.input(), "");
 }
 
 #[test]
@@ -400,8 +451,12 @@ fn steering_injected_followed_by_error_keeps_messages_and_rewind_in_sync() {
     }
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::Rewind(1))
+        Some(AppAction::Rewind {
+            turn_index: 1,
+            prefill: true,
+        })
     );
+    app.apply_rewind(1, true);
     assert_eq!(app.input(), "steered turn");
     assert_eq!(app.messages(), &[Message::user("initial turn")]);
 }

@@ -797,7 +797,8 @@ fn compacted_event_and_clear_transcript_reset_latest_context_tokens() {
     assert_eq!(app.latest_context_tokens(), 4_000);
 
     app.set_input("/clear".into());
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(AppAction::Clear));
+    app.clear_transcript();
     assert_eq!(app.latest_context_tokens(), 0);
 }
 
@@ -968,8 +969,12 @@ fn replace_transcript_from_messages_projects_compaction_summary_across_reset_pat
 
     assert_eq!(
         rewind_app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::Rewind(1))
+        Some(AppAction::Rewind {
+            turn_index: 1,
+            prefill: true,
+        })
     );
+    rewind_app.apply_rewind(1, true);
     assert_eq!(rewind_app.input(), quoted_summary);
     assert_eq!(rewind_app.messages(), compacted_messages.as_slice());
     assert_eq!(&rewind_app.entries()[..3], expected_entries.as_slice());

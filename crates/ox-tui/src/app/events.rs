@@ -10,7 +10,7 @@ use ox_core::session::is_user_turn;
 use ox_core::sqlite::now_millis;
 use ox_protocol::display::ToolDisplay;
 
-use super::{App, AppStatus, ToolCallStatus, TranscriptEntry};
+use super::{App, AppStatus, FullscreenMode, ToolCallStatus, TranscriptEntry};
 use crate::hints::HintContext;
 
 pub(super) enum StreamEntryUpdate {
@@ -241,9 +241,29 @@ impl App {
         }
     }
 
+    /// Replaces the model conversation history without rebuilding visible transcript entries.
+    pub(crate) fn replace_messages(&mut self, messages: Vec<Message>) {
+        self.transcript.messages = messages;
+    }
+
+    /// Returns the message index of zero-based rewindable user turn `turn_index`.
+    #[must_use]
+    pub(crate) fn rewind_turn_message_index(&self, turn_index: usize) -> Option<usize> {
+        self.transcript
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|&(idx, message)| is_rewindable_user_turn(idx, message))
+            .nth(turn_index)
+            .map(|(idx, _)| idx)
+    }
+
     /// Clears the active transcript and projects `messages` into transcript entries,
     /// rendering a leading `<compaction-summary>` message as a collapsible summary card.
     pub fn replace_transcript_from_messages(&mut self, messages: Vec<Message>) {
+        if matches!(self.fullscreen, Some(FullscreenMode::Rewind(_))) {
+            self.cancel_rewind();
+        }
         self.transcript.replace_transcript_from_messages(messages);
         self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
     }

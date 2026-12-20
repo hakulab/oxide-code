@@ -37,7 +37,7 @@ begin (/help for commands).
 │ ──────────────────────────────────── │
 │ >  /archive       Archive the curre… │
 │    /btw           Ask an ephemeral … │
-│    /clear         Clear transcript … │
+│    /clear         Clear the transcr… │
 │    /clear-screen  Redraw screen and… │
 │    /compact       Compact conversat… │
 │    /context       Show current cont… │
@@ -59,7 +59,7 @@ Type a prompt below and press Enter to begin
 │ ────────────────────────────────────────────── │
 │ >  /archive       Archive the current session… │
 │    /btw           Ask an ephemeral read-only … │
-│    /clear         Clear transcript and conver… │
+│    /clear         Clear the transcript and st… │
 │    /clear-screen  Redraw screen and hide earl… │
 │    /compact       Compact conversation histor… │
 │    /context       Show current context window… │
@@ -81,7 +81,7 @@ commands).
 │ ──────────────────────────────────────────────────────── │
 │ >  /archive       Archive the current session and start… │
 │    /btw           Ask an ephemeral read-only side quest… │
-│    /clear         Clear transcript and conversation his… │
+│    /clear         Clear the transcript and start a new … │
 │    /clear-screen  Redraw screen and hide earlier turns … │
 │    /compact       Compact conversation history ([focus]) │
 │    /context       Show current context window token bre… │
@@ -103,7 +103,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 │ ──────────────────────────────────────────────────────────────────────────── │
 │ >  /archive       Archive the current session and start a new session        │
 │    /btw           Ask an ephemeral read-only side question without changing… │
-│    /clear         Clear transcript and conversation history                  │
+│    /clear         Clear the transcript and start a new session               │
 │    /clear-screen  Redraw screen and hide earlier turns (keeps history)       │
 │    /compact       Compact conversation history ([focus])                     │
 │    /context       Show current context window token breakdown                │
@@ -125,7 +125,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 │ ──────────────────────────────────────────────────────────────────────────────────────────────── │
 │ >  /archive       Archive the current session and start a new session                            │
 │    /btw           Ask an ephemeral read-only side question without changing history              │
-│    /clear         Clear transcript and conversation history                                      │
+│    /clear         Clear the transcript and start a new session                                   │
 │    /clear-screen  Redraw screen and hide earlier turns (keeps history)                           │
 │    /compact       Compact conversation history ([focus])                                         │
 │    /context       Show current context window token breakdown                                    │

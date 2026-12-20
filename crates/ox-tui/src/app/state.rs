@@ -251,7 +251,6 @@ pub(super) struct TranscriptState {
     pub(super) scroll: ScrollState,
     pub(super) expanded: bool,
     pub(super) markdown_caches: RefCell<Vec<MarkdownCache>>,
-    cleared_since_check: bool,
 }
 
 impl Default for TranscriptState {
@@ -265,7 +264,6 @@ impl Default for TranscriptState {
             scroll: ScrollState::new(),
             expanded: false,
             markdown_caches: RefCell::new(Vec::new()),
-            cleared_since_check: false,
         }
     }
 }
@@ -370,11 +368,6 @@ impl TranscriptState {
         self.messages.clear();
         self.scroll.reset();
         self.markdown_caches.borrow_mut().clear();
-        self.cleared_since_check = true;
-    }
-
-    pub(super) const fn take_cleared(&mut self) -> bool {
-        std::mem::replace(&mut self.cleared_since_check, false)
     }
 
     pub(super) fn rewind_before_turn(&mut self, turn_index: usize) -> Option<String> {

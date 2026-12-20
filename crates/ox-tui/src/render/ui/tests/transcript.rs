@@ -10,6 +10,7 @@ use super::{
     ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
     type_text,
 };
+use crate::app::AppAction;
 use crate::render::hit_map::HitTarget;
 use crate::style::config::{
     Density, GlyphFrames, MessagePrefix, TuiConfig, load_builtin_tui_preset, resolve_tui_config,
@@ -822,36 +823,31 @@ fn render_recap_card_is_read_only_and_does_not_mutate_history() {
 }
 
 #[test]
-fn clear_and_rewind_clean_up_markdown_caches() {
-    let mut app = test_app();
-    for i in 0..2 {
-        _ = app.submit_user_message(format!("turn {i}"), Vec::new());
-        app.apply_agent_event(AgentEvent::TextDelta(format!(
-            "Closed paragraph {i}\n\nTail {i}"
-        )));
-        app.apply_agent_event(AgentEvent::Done {
-            reason: AgentStopReason::Completed(StopReason::EndTurn),
-            turns: 1,
-            messages: Vec::new(),
-        });
-    }
+fn render_shows_only_retained_turns_after_rewind_and_clear() {
+    let mut app = test_app().with_messages(vec![
+        Message::user("first prompt"),
+        Message::assistant("**First reply**"),
+        Message::user("second prompt"),
+        Message::assistant("**Second reply**"),
+    ]);
+    let before = render_to_string(&app, 80, 20);
+    assert!(before.contains("First reply") && before.contains("Second reply"));
 
-    _ = render_to_string(&app, 80, 20);
-    assert_eq!(app.markdown_caches().borrow().len(), app.entries().len());
-
-    app.apply_rewind(1, false);
-    assert_eq!(
-        app.markdown_caches().borrow().len(),
-        app.entries().len(),
-        "rewind_before_turn must truncate stale markdown caches"
-    );
+    assert_eq!(app.apply_rewind(1, false).as_deref(), Some("second prompt"));
+    let rewound = render_to_string(&app, 80, 20);
+    assert!(rewound.contains("First reply"));
+    assert!(!rewound.contains("second prompt") && !rewound.contains("Second reply"));
 
     app.set_input("/clear".to_owned());
-    _ = app.handle_key(key(KeyCode::Enter));
-    assert!(
-        app.markdown_caches().borrow().is_empty(),
-        "clearing the transcript must clear markdown caches"
-    );
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(AppAction::Clear));
+    app.clear_transcript();
+    let cleared = render_to_string(&app, 80, 20);
+    assert!(!cleared.contains("first prompt") && !cleared.contains("First reply"));
+
+    app.submit_user_message("new prompt".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::TextDelta("**Fresh reply**".into()));
+    let fresh = render_to_string(&app, 80, 20);
+    assert!(fresh.contains("Fresh reply") && !fresh.contains("First reply"));
 }
 
 #[test]
