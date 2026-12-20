@@ -61,11 +61,89 @@ pub(crate) struct ClientSessionCapabilities {
     pub(crate) notices: bool,
 }
 
+/// Static descriptor for one ACP permission prompt option.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PermissionOption {
+    pub(crate) id: &'static str,
+    name: &'static str,
+    kind: &'static str,
+}
+
+const EXIT_PLAN_MODE_OPTIONS: &[PermissionOption] = &[
+    PermissionOption {
+        id: "allow_once",
+        name: "Exit plan mode",
+        kind: "allow_once",
+    },
+    PermissionOption {
+        id: "reject_once",
+        name: "Stay in plan mode",
+        kind: "reject_once",
+    },
+];
+
+const CACHEABLE_PERMISSION_OPTIONS: &[PermissionOption] = &[
+    PermissionOption {
+        id: "allow_once",
+        name: "Allow once",
+        kind: "allow_once",
+    },
+    PermissionOption {
+        id: "allow_always",
+        name: "Allow in this session",
+        kind: "allow_always",
+    },
+    PermissionOption {
+        id: "reject_once",
+        name: "Deny",
+        kind: "reject_once",
+    },
+    PermissionOption {
+        id: "reject_always",
+        name: "Deny in this session",
+        kind: "reject_always",
+    },
+];
+
+const UNCACHEABLE_PERMISSION_OPTIONS: &[PermissionOption] = &[
+    PermissionOption {
+        id: "allow_once",
+        name: "Allow once",
+        kind: "allow_once",
+    },
+    PermissionOption {
+        id: "reject_once",
+        name: "Deny",
+        kind: "reject_once",
+    },
+];
+
+/// Registered pending permission paired with the exact options offered to the client.
+#[derive(Debug)]
+pub(crate) struct RegisteredPermission {
+    pending: PendingAcpPermission,
+    offered_options: &'static [PermissionOption],
+}
+
+impl RegisteredPermission {
+    pub(crate) fn offers_option(&self, option_id: &str) -> bool {
+        self.offered_options.iter().any(|opt| opt.id == option_id)
+    }
+
+    pub(crate) fn record_session_decision(&self, decision: PermissionDecision) {
+        self.pending.record_session_decision(decision);
+    }
+
+    pub(crate) fn respond(self, decision: PermissionDecision) {
+        self.pending.respond(decision);
+    }
+}
+
 /// Shared registry mapping `ox-perm-*` JSON-RPC request IDs to pending permission checks.
 #[derive(Debug)]
 pub(crate) struct PendingPermissionRegistry {
     next_id: AtomicU64,
-    pending: Mutex<HashMap<String, PendingAcpPermission>>,
+    pending: Mutex<HashMap<String, RegisteredPermission>>,
 }
 
 impl PendingPermissionRegistry {
@@ -77,14 +155,24 @@ impl PendingPermissionRegistry {
     }
 
     /// Removes and returns the pending permission registered under `id`, if present.
-    pub(crate) fn take(&self, id: &str) -> Option<PendingAcpPermission> {
+    pub(crate) fn take(&self, id: &str) -> Option<RegisteredPermission> {
         lock_unpoisoned(&self.pending).remove(id)
     }
 
-    fn register(&self, pending: PendingAcpPermission) -> String {
+    pub(crate) fn register(
+        &self,
+        pending: PendingAcpPermission,
+        offered_options: &'static [PermissionOption],
+    ) -> String {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req_id = format!("ox-perm-{id}");
-        lock_unpoisoned(&self.pending).insert(req_id.clone(), pending);
+        lock_unpoisoned(&self.pending).insert(
+            req_id.clone(),
+            RegisteredPermission {
+                pending,
+                offered_options,
+            },
+        );
         req_id
     }
 }
@@ -182,6 +270,7 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         messages: init.messages,
         permission_rx: init.permission_rx,
         cumulative_usage: Usage::default(),
+        cumulative_cost_usd: None,
         latest_context_tokens: 0,
         needs_title_update: init.needs_title_update,
         command_catalog: init.command_catalog,
@@ -227,6 +316,7 @@ struct SessionWorker {
     messages: Vec<Message>,
     permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
     cumulative_usage: Usage,
+    cumulative_cost_usd: Option<f64>,
     latest_context_tokens: u64,
     needs_title_update: bool,
     command_catalog: HeadlessCommandCatalog,
@@ -1105,7 +1195,6 @@ impl SessionWorker {
         F: std::future::Future<Output = T>,
     {
         let session_end_count_before = self.session.agent().session_end_hook_count();
-        let mut active_perm_ids: HashSet<String> = HashSet::new();
         let output_closed = self.writer.closed_token();
         tokio::pin!(future);
 
@@ -1118,7 +1207,6 @@ impl SessionWorker {
                 }
 
                 output = &mut future => {
-                    deny_active_permissions(&self.permissions, &mut active_perm_ids);
                     return IdleFutureOutcome::Completed(output);
                 }
 
@@ -1126,7 +1214,7 @@ impl SessionWorker {
                     match self.send_permission_request(pending).await {
                         PermissionSendStatus::Closed => break WorkerControl::OutputClosed,
                         PermissionSendStatus::Written(Some(req_id)) => {
-                            active_perm_ids.insert(req_id);
+                            self.session_perm_ids.insert(req_id);
                         }
                         PermissionSendStatus::Written(None) => {}
                     }
@@ -1143,7 +1231,6 @@ impl SessionWorker {
             }
         };
 
-        deny_active_permissions(&self.permissions, &mut active_perm_ids);
         if let Some(cancel) = cancel {
             cancel.cancel();
         }
@@ -1519,8 +1606,9 @@ impl SessionWorker {
         let title = format_tool_title(&pending.tool_name, pending.summary.as_deref());
         let kind = classify_tool_kind(&pending.tool_name, pending.read_only);
         let locations = extract_tool_locations(&pending.arguments, workdir);
-        let options =
-            build_permission_options(&pending.tool_name, pending.cache_target.is_cacheable());
+        let offered_options =
+            permission_options_for(&pending.tool_name, pending.cache_target.is_cacheable());
+        let options = build_permission_options(offered_options);
         let explicit_tool_call_id = pending.tool_call_id.clone();
         let arguments = pending.arguments.clone();
         let reason = pending
@@ -1530,7 +1618,7 @@ impl SessionWorker {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
 
-        let req_id = self.permissions.register(pending);
+        let req_id = self.permissions.register(pending, offered_options);
         let tool_call_id = explicit_tool_call_id.unwrap_or_else(|| req_id.clone());
 
         let mut tool_call = json!({
@@ -1584,12 +1672,16 @@ impl SessionWorker {
         self.cumulative_usage += usage;
         self.latest_context_tokens = usage.context_fill();
         let config = self.session.agent().config();
-        let update = build_usage_update(
-            usage,
-            self.cumulative_usage,
-            config.context_window,
-            config.pricing,
-        );
+        if let Some(turn_cost) = config
+            .pricing
+            .and_then(|rates| rates.estimate_cost_usd(&usage))
+        {
+            let total = ((self.cumulative_cost_usd.unwrap_or(0.0) + turn_cost) * 1_000_000.0)
+                .round()
+                / 1_000_000.0;
+            self.cumulative_cost_usd = Some(total);
+        }
+        let update = build_usage_update(usage, config.context_window, self.cumulative_cost_usd);
         self.send_session_update(update).await
     }
 
@@ -2346,25 +2438,32 @@ fn derive_prompt_title(message: &Message) -> Option<String> {
     }
 }
 
-fn build_permission_options(tool_name: &str, cacheable: bool) -> Value {
+pub(crate) fn permission_options_for(
+    tool_name: &str,
+    cacheable: bool,
+) -> &'static [PermissionOption] {
     if tool_name == EXIT_PLAN_MODE_TOOL_NAME {
-        json!([
-            { "optionId": "allow_once", "name": "Exit plan mode", "kind": "allow_once" },
-            { "optionId": "reject_once", "name": "Stay in plan mode", "kind": "reject_once" },
-        ])
+        EXIT_PLAN_MODE_OPTIONS
     } else if cacheable {
-        json!([
-            { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
-            { "optionId": "allow_always", "name": "Allow in this session", "kind": "allow_always" },
-            { "optionId": "reject_once", "name": "Deny", "kind": "reject_once" },
-            { "optionId": "reject_always", "name": "Deny in this session", "kind": "reject_always" },
-        ])
+        CACHEABLE_PERMISSION_OPTIONS
     } else {
-        json!([
-            { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
-            { "optionId": "reject_once", "name": "Deny", "kind": "reject_once" },
-        ])
+        UNCACHEABLE_PERMISSION_OPTIONS
     }
+}
+
+fn build_permission_options(options: &[PermissionOption]) -> Value {
+    Value::Array(
+        options
+            .iter()
+            .map(|opt| {
+                json!({
+                    "optionId": opt.id,
+                    "name": opt.name,
+                    "kind": opt.kind,
+                })
+            })
+            .collect(),
+    )
 }
 
 fn map_stop_reason(reason: &AgentStopReason) -> &'static str {
@@ -2444,6 +2543,7 @@ mod tests {
             messages,
             permission_rx,
             cumulative_usage: Usage::default(),
+            cumulative_cost_usd: None,
             latest_context_tokens: 0,
             needs_title_update: true,
             command_catalog: HeadlessCommandCatalog::default(),
@@ -2737,7 +2837,8 @@ mod tests {
                     .await
             });
             let other_pending = other_rx.recv().await.expect("other pending");
-            let other_req_id = permissions.register(other_pending);
+            let other_req_id =
+                permissions.register(other_pending, super::CACHEABLE_PERMISSION_OPTIONS);
 
             let check_task = tokio::spawn(async move {
                 perm_handler
@@ -3823,5 +3924,152 @@ mod tests {
 
         drop(worker);
         _ = client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn idle_doctor_completion_preserves_pending_permission_for_spawned_plugin_command() {
+        let dir = TempDir::new().expect("tempdir");
+        let (mut worker, cmd_tx, mut out_rx, permissions, perm_handler) =
+            make_worker(dir.path(), "s-idle-perm-survive", Vec::new(), None, false);
+
+        let (client, manifest) = connect_permission_plugin(Arc::clone(&perm_handler)).await;
+        let doctor_started = Arc::new(Notify::new());
+        let doctor_release = Arc::new(Notify::new());
+        let doctor_runner: Arc<dyn DoctorRunner> = Arc::new(GatedDoctorRunner {
+            started: Arc::clone(&doctor_started),
+            release: Arc::clone(&doctor_release),
+        });
+        let mut agent = AgentTestBuilder::new(dir.path()).build();
+        agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+            Arc::clone(&client),
+        ]))));
+        worker.session = AcpSession::new(agent).with_doctor_runner(doctor_runner);
+        worker.command_catalog =
+            HeadlessCommandCatalog::build(true, None, &[("perm".to_owned(), manifest.commands)]);
+
+        let doctor_task = tokio::spawn(async move {
+            let should_exit = worker.execute_doctor_command_idle(Some(json!(1))).await;
+            (worker, should_exit)
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), doctor_started.notified())
+            .await
+            .expect("doctor should start");
+
+        cmd_tx
+            .send(SessionCommand::Prompt(QueuedPrompt {
+                id: Some(json!(10)),
+                user_message: Message::user("/perm:run"),
+            }))
+            .expect("send in-flight plugin command");
+
+        let perm_msg = recv_json(&mut out_rx, "plugin permission request should arrive").await;
+        assert_eq!(perm_msg["method"], json!("session/request_permission"));
+        let req_id = perm_msg["id"].as_str().expect("perm req id").to_owned();
+
+        doctor_release.notify_one();
+        let (worker, should_exit) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), doctor_task)
+                .await
+                .expect("doctor_task should finish")
+                .expect("join doctor_task");
+        assert!(!should_exit);
+
+        permissions
+            .take(&req_id)
+            .expect("background plugin permission must survive /doctor completion")
+            .respond(PermissionDecision::Allow);
+
+        let mut saw_allow = false;
+        let mut saw_plugin_done = false;
+        while !(saw_allow && saw_plugin_done) {
+            let msg = recv_json(&mut out_rx, "plugin reply should arrive after approval").await;
+            if msg["params"]["update"]["sessionUpdate"] == json!("agent_message_chunk")
+                && msg["params"]["update"]["content"]["text"] == json!("decision=allow")
+            {
+                saw_allow = true;
+            } else if msg["id"] == json!(10) {
+                assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
+                saw_plugin_done = true;
+            }
+        }
+
+        drop(worker);
+        _ = client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn write_usage_update_accumulates_cost_per_turn_across_model_switch() {
+        let dir = TempDir::new().expect("tempdir");
+        let (mut worker, _cmd_tx, mut out_rx, _, _) =
+            make_worker(dir.path(), "s-cost-switch", Vec::new(), None, false);
+
+        let wire = Arc::clone(worker.session.agent().wire());
+        let cheap_target = ox_core::subagent::ResolvedModelTarget {
+            wire: Arc::clone(&wire),
+            model: "cheap-model".to_owned(),
+            provider: Some("test".to_owned()),
+            pricing: Some(ox_core::catalog::ModelPricing {
+                input: 1.0,
+                output: 0.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+            }),
+            display_name: None,
+            context_window: Some(100_000),
+            max_output_tokens: None,
+            reasoning_effort: None,
+            catalog_model: None,
+        };
+        worker
+            .session
+            .agent_mut()
+            .apply_model_target(&cheap_target, None);
+
+        let turn_usage = Usage {
+            input_tokens: 1_000,
+            ..Usage::default()
+        };
+        assert_eq!(
+            worker.write_usage_update(turn_usage).await,
+            WriteStatus::Written
+        );
+
+        let expensive_target = ox_core::subagent::ResolvedModelTarget {
+            wire,
+            model: "expensive-model".to_owned(),
+            provider: Some("test".to_owned()),
+            pricing: Some(ox_core::catalog::ModelPricing {
+                input: 10.0,
+                output: 0.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+            }),
+            display_name: None,
+            context_window: Some(200_000),
+            max_output_tokens: None,
+            reasoning_effort: None,
+            catalog_model: None,
+        };
+        worker
+            .session
+            .agent_mut()
+            .apply_model_target(&expensive_target, None);
+
+        assert_eq!(
+            worker.write_usage_update(turn_usage).await,
+            WriteStatus::Written
+        );
+
+        let updates = drain_outbound(&mut out_rx);
+        assert_eq!(updates.len(), 2);
+        assert_eq!(
+            updates[0]["params"]["update"]["cost"]["amount"],
+            json!(0.001)
+        );
+        assert_eq!(
+            updates[1]["params"]["update"]["cost"]["amount"],
+            json!(0.011)
+        );
     }
 }

@@ -8,15 +8,19 @@ use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
 use ox_acp::{AcpServerConfig, AcpSession, AcpSessionRequest};
 use ox_core::agent::{Agent, PermissionHandler, steering_channel};
+use ox_core::attachments::AttachmentResolver;
+use ox_core::catalog::{CatalogModel, ModelCatalog, ModelPricing};
 use ox_core::client::ReasoningEffort;
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::plugin::{
-    PluginClient, PluginConfig, PluginHint, PluginLifecycleEvent, PluginTaskEvent,
+    PluginClient, PluginConfig, PluginHint, PluginLifecycleEvent, PluginManager, PluginTaskEvent,
 };
 use ox_core::prompt::PromptSection;
 use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
-use ox_core::subagent::{ConfigModelResolver, ModelResolver, TeamEvent, TeamHandle};
+use ox_core::subagent::{
+    ConfigModelResolver, ModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle,
+};
 use ox_core::trust::TrustDecision;
 use ox_tui::{
     App, DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner, HintStore, Keymap,
@@ -128,9 +132,10 @@ impl AcpSessionFactory {
             None => self.ws.runtime.subagent.catalog.clone(),
         };
         let reasoning_effort = self.resolve_session_reasoning_effort(&catalog);
-        let config_model_resolver = self.ws.runtime.build_config_model_resolver_with_profiles(
-            Arc::clone(&self.ws.wire),
+        let session_model = self.resolve_session_model_metadata(&catalog);
+        let config_model_resolver = self.build_session_model_resolver(
             reasoning_effort,
+            &session_model,
             profiles.clone(),
             catalog,
         );
@@ -143,6 +148,9 @@ impl AcpSessionFactory {
             .ws
             .runtime
             .agent_config(self.explicit_system.clone(), self.max_turns);
+        agent_cfg.pricing = session_model.pricing;
+        agent_cfg.context_window = session_model.context_window;
+        agent_cfg.max_output_tokens = session_model.max_output_tokens;
         agent_cfg.reasoning_effort = reasoning_effort;
         agent_cfg.session_mode = default_mode;
         let prompt_sections =
@@ -178,7 +186,7 @@ impl AcpSessionFactory {
             model: self.ws.runtime.model.wire_model.clone(),
             model_resolver: Some(model_resolver),
         };
-        let agent = self
+        let mut agent = self
             .ws
             .build_agent(BuildAgentInputs {
                 workdir,
@@ -189,9 +197,11 @@ impl AcpSessionFactory {
                 plugins: &self.plugins,
                 prompt_sections,
             })
-            .with_shared_session_id(self.plugins.host_callback.session_id_handle())
             .with_session_mode_handle(session_mode)
             .with_permission_handler(Arc::clone(&permission_handler));
+        agent.set_attachment_resolver(
+            self.build_session_attachment_resolver(session_model.catalog_model),
+        );
         Ok(self.wrap_acp_session(
             agent,
             config_model_resolver,
@@ -202,10 +212,97 @@ impl AcpSessionFactory {
         ))
     }
 
-    fn resolve_session_reasoning_effort(
+    fn resolve_session_model_metadata(&self, catalog: &ModelCatalog) -> SessionModelMetadata {
+        let model_cfg = self
+            .ws
+            .runtime
+            .model
+            .config_key
+            .as_deref()
+            .and_then(|key| self.ws.runtime.subagent.models.get(key));
+        let catalog_entry = match model_cfg {
+            Some(cfg) => catalog.resolve_for_config(cfg),
+            None => catalog.get(&self.ws.runtime.model.wire_model),
+        };
+        if let Some(entry) = catalog_entry {
+            return SessionModelMetadata {
+                display_name: Some(entry.display_name().to_owned()),
+                pricing: model_cfg.and_then(|cfg| cfg.pricing).or(entry.pricing),
+                context_window: model_cfg
+                    .and_then(|cfg| cfg.context_window.map(u64::from))
+                    .or(Some(u64::from(entry.context_window))),
+                max_output_tokens: model_cfg
+                    .and_then(|cfg| cfg.max_output_tokens)
+                    .or(Some(entry.max_output_tokens)),
+                catalog_model: Some(entry.clone()),
+            };
+        }
+        if self.ws.runtime.model.catalog_model.is_some() {
+            return SessionModelMetadata {
+                display_name: None,
+                pricing: model_cfg.and_then(|cfg| cfg.pricing),
+                context_window: model_cfg.and_then(|cfg| cfg.context_window.map(u64::from)),
+                max_output_tokens: model_cfg.and_then(|cfg| cfg.max_output_tokens),
+                catalog_model: None,
+            };
+        }
+        SessionModelMetadata {
+            display_name: self.ws.runtime.model.display_name.clone(),
+            pricing: self.ws.runtime.model.pricing,
+            context_window: self.ws.runtime.model.context_window,
+            max_output_tokens: self.ws.runtime.model.max_output_tokens,
+            catalog_model: None,
+        }
+    }
+
+    fn build_session_model_resolver(
         &self,
-        catalog: &ox_core::catalog::ModelCatalog,
-    ) -> Option<ReasoningEffort> {
+        reasoning_effort: Option<ReasoningEffort>,
+        session_model: &SessionModelMetadata,
+        profiles: BTreeMap<String, ox_core::config::AgentProfile>,
+        catalog: ModelCatalog,
+    ) -> Arc<ConfigModelResolver> {
+        let default_target = ResolvedModelTarget {
+            wire: Arc::clone(&self.ws.wire),
+            model: self.ws.runtime.model.wire_model.clone(),
+            provider: Some(self.ws.runtime.model.provider.wire.as_str().to_owned()),
+            pricing: session_model.pricing,
+            display_name: session_model.display_name.clone(),
+            context_window: session_model.context_window,
+            max_output_tokens: session_model.max_output_tokens,
+            reasoning_effort,
+            catalog_model: session_model.catalog_model.clone(),
+        };
+        Arc::new(
+            ConfigModelResolver::new(
+                Arc::clone(&self.ws.wire),
+                self.ws.runtime.subagent.active_provider.clone(),
+                default_target,
+                self.ws.runtime.subagent.providers.clone(),
+                self.ws.runtime.subagent.models.clone(),
+                profiles,
+                catalog,
+            )
+            .with_default_model_key(self.ws.runtime.model.config_key.clone()),
+        )
+    }
+
+    fn build_session_attachment_resolver(
+        &self,
+        catalog_model: Option<CatalogModel>,
+    ) -> Option<Arc<AttachmentResolver>> {
+        let model = catalog_model?;
+        let mut resolver =
+            AttachmentResolver::new(self.ws.runtime.extensions.attachments.clone(), model);
+        if !self.plugins.clients.is_empty() {
+            resolver = resolver.with_plugins(Arc::new(PluginManager::from_clients(
+                self.plugins.clients.clone(),
+            )));
+        }
+        Some(Arc::new(resolver))
+    }
+
+    fn resolve_session_reasoning_effort(&self, catalog: &ModelCatalog) -> Option<ReasoningEffort> {
         let active_model_id = self
             .ws
             .runtime
@@ -270,6 +367,14 @@ impl AcpSessionFactory {
         }
         session
     }
+}
+
+struct SessionModelMetadata {
+    display_name: Option<String>,
+    pricing: Option<ModelPricing>,
+    context_window: Option<u64>,
+    max_output_tokens: Option<u32>,
+    catalog_model: Option<CatalogModel>,
 }
 
 struct AcpSessionUnregisterGuard {
@@ -3458,5 +3563,241 @@ mod tests {
         assert_eq!(recorded[0].model, TEST_MODEL_ALT);
         assert_eq!(recorded[1].model, TEST_MODEL_ALT);
         assert_eq!(wire_a.recorded_requests().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn acp_concurrent_sessions_preserve_distinct_session_ids() {
+        let dir = TempDir::new().expect("tempdir");
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let host_callback = Arc::new(WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&wire),
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        ));
+        let factory = AcpSessionFactory {
+            ws: WorkspaceRuntime {
+                workdir: dir.path().to_path_buf(),
+                trust: TrustDecision::Untrusted,
+                runtime: test_resolved_runtime(),
+                wire: Arc::clone(&wire),
+            },
+            plugins: WorkspacePlugins {
+                host_callback: Arc::clone(&host_callback),
+                hook_runner: HookRunner::new(Vec::new()),
+                clients: Vec::new(),
+                prompt_sections: Vec::new(),
+                attachment_resolver: None,
+            },
+            session_store: None,
+            session_db: None,
+            explicit_config: None,
+            explicit_system: None,
+            cli_reasoning_effort: None,
+            max_turns: None,
+            trust_flag: false,
+        };
+
+        let session_a = factory
+            .create_session(ox_acp::AcpSessionRequest {
+                session_id: "session-a".to_owned(),
+                cwd: None,
+                permission_handler: Arc::new(AllowAllPermissionHandler),
+            })
+            .await
+            .expect("create session-a");
+        let session_b = factory
+            .create_session(ox_acp::AcpSessionRequest {
+                session_id: "session-b".to_owned(),
+                cwd: None,
+                permission_handler: Arc::new(AllowAllPermissionHandler),
+            })
+            .await
+            .expect("create session-b");
+
+        assert_eq!(
+            *host_callback
+                .session_id_handle()
+                .read()
+                .expect("read shared session_id handle"),
+            None,
+            "concurrent ACP sessions must not clobber host_callback.session_id"
+        );
+        assert_eq!(
+            host_callback.session_model("session-a").as_deref(),
+            Some(TEST_MODEL)
+        );
+        assert_eq!(
+            host_callback.session_model("session-b").as_deref(),
+            Some(TEST_MODEL)
+        );
+
+        host_callback.set_model_for_session(
+            "session-a",
+            Arc::clone(&wire),
+            TEST_MODEL_ALT.to_owned(),
+        );
+        assert_eq!(
+            host_callback.session_model("session-a").as_deref(),
+            Some(TEST_MODEL_ALT)
+        );
+        assert_eq!(
+            host_callback.session_model("session-b").as_deref(),
+            Some(TEST_MODEL)
+        );
+
+        drop(session_a);
+        assert_eq!(host_callback.session_model("session-a"), None);
+        assert_eq!(
+            host_callback.session_model("session-b").as_deref(),
+            Some(TEST_MODEL)
+        );
+        drop(session_b);
+    }
+
+    fn text_only_startup_catalog_model() -> ox_core::catalog::CatalogModel {
+        ox_core::catalog::CatalogModel {
+            id: TEST_MODEL.to_owned(),
+            name: None,
+            wire: ox_core::config::ProviderWire::OpenAi,
+            context_window: 64_000,
+            max_output_tokens: 4_096,
+            supports_reasoning: false,
+            supported_efforts: Vec::new(),
+            input_modalities: vec![ox_core::catalog::InputModality::Text],
+            max_attachment_bytes: None,
+            pricing: Some(ox_core::catalog::ModelPricing {
+                input: 1.0,
+                output: 2.0,
+                cache_read: 0.1,
+                cache_write: 0.5,
+            }),
+        }
+    }
+
+    fn build_startup_catalog_factory(startup_dir: &Path, wire: Arc<dyn Wire>) -> AcpSessionFactory {
+        let host_callback = Arc::new(WorkspaceHostCallback::new(
+            startup_dir.to_path_buf(),
+            Arc::clone(&wire),
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        ));
+        let startup_model = text_only_startup_catalog_model();
+        let mut runtime = test_resolved_runtime();
+        runtime.model.context_window = Some(64_000);
+        runtime.model.max_output_tokens = Some(4_096);
+        runtime.model.pricing = startup_model.pricing;
+        runtime.model.catalog_model = Some(startup_model.clone());
+        let startup_resolver = Arc::new(ox_core::attachments::AttachmentResolver::new(
+            runtime.extensions.attachments.clone(),
+            startup_model,
+        ));
+        AcpSessionFactory {
+            ws: WorkspaceRuntime {
+                workdir: startup_dir.to_path_buf(),
+                trust: TrustDecision::Allowed,
+                runtime,
+                wire,
+            },
+            plugins: WorkspacePlugins {
+                host_callback,
+                hook_runner: HookRunner::new(Vec::new()),
+                clients: Vec::new(),
+                prompt_sections: Vec::new(),
+                attachment_resolver: Some(startup_resolver),
+            },
+            session_store: None,
+            session_db: None,
+            explicit_config: None,
+            explicit_system: None,
+            cli_reasoning_effort: None,
+            max_turns: None,
+            trust_flag: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn acp_trusted_session_in_other_project_uses_project_catalog_metadata() {
+        let startup_dir = TempDir::new().expect("startup tempdir");
+        let project_dir = TempDir::new().expect("project tempdir");
+        let project_ox = project_dir.path().join(".ox");
+        std::fs::create_dir_all(&project_ox).expect("create project .ox");
+        std::fs::write(
+            project_ox.join("models.toml"),
+            formatdoc! {r#"
+                [[models]]
+                id = "{TEST_MODEL}"
+                provider_wire = "openai"
+                context_window = 256000
+                max_output_tokens = 16384
+                input_modalities = ["text", "image", "pdf"]
+                max_attachment_bytes = 2097152
+                pricing = {{ input = 4.0, output = 12.0, cache_read = 0.4, cache_write = 5.0 }}
+            "#},
+        )
+        .expect("write project models.toml");
+
+        let wire = Arc::new(ScriptedWire::from_turns([
+            ox_core::test_support::text_turn_with_usage("ok", 1_000, 0),
+        ]));
+        let factory =
+            build_startup_catalog_factory(startup_dir.path(), Arc::clone(&wire) as Arc<dyn Wire>);
+
+        let mut client = AcpTestClient::spawn(factory);
+        let session_id = client.new_session(1, project_dir.path()).await;
+        ox_jsonrpc::write_message(
+            &mut client.tx,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/prompt",
+                "params": {
+                    "sessionId": session_id,
+                    "prompt": [
+                        { "type": "text", "text": "describe image" },
+                        { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" },
+                    ],
+                },
+            }),
+        )
+        .await
+        .expect("send prompt with image");
+
+        let mut usage_update = None;
+        while let Some(line) = ox_jsonrpc::read_line(&mut client.rx).await.expect("read") {
+            let msg: serde_json::Value = serde_json::from_str(&line).expect("json");
+            if msg["params"]["update"]["sessionUpdate"] == "usage_update" {
+                usage_update = Some(msg["params"]["update"].clone());
+            }
+            if msg.get("id") == Some(&serde_json::json!(2)) {
+                assert_eq!(msg["result"]["stopReason"], "end_turn");
+                break;
+            }
+        }
+
+        let usage = usage_update.expect("usage_update notification");
+        assert_eq!(usage["size"], serde_json::json!(256_000));
+        assert_eq!(usage["cost"]["amount"], serde_json::json!(0.004));
+
+        let recorded = wire.recorded_requests();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].max_output_tokens, Some(16_384));
+        let has_image = recorded[0].messages.iter().any(|msg| {
+            msg.content.iter().any(|block| {
+                matches!(
+                    block,
+                    ox_core::message::ContentBlock::Attachment { media_type, .. }
+                        if media_type == "image/png"
+                )
+            })
+        });
+        assert!(
+            has_image,
+            "project catalog image modality should pass through"
+        );
+
+        client.finish().await;
     }
 }

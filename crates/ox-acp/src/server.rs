@@ -69,7 +69,7 @@ where
         plugin_lifecycle_rx: config.plugin_lifecycle_rx,
         factory,
         sessions: HashMap::new(),
-        closing_tasks: Vec::new(),
+        closing_tasks: HashMap::new(),
         permissions: Arc::new(PendingPermissionRegistry::new()),
         client_session_caps: ClientSessionCapabilities::default(),
     };
@@ -93,7 +93,7 @@ struct Server<R, F> {
     plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
     factory: F,
     sessions: HashMap<String, SessionHandle>,
-    closing_tasks: Vec<JoinHandle<()>>,
+    closing_tasks: HashMap<String, Vec<JoinHandle<()>>>,
     permissions: Arc<PendingPermissionRegistry>,
     client_session_caps: ClientSessionCapabilities,
 }
@@ -158,7 +158,9 @@ where
             _ = handle.cmd_tx.send(SessionCommand::Shutdown);
             handles.push(handle.join);
         }
-        handles.append(&mut self.closing_tasks);
+        for (_, mut closing) in self.closing_tasks.drain() {
+            handles.append(&mut closing);
+        }
         _ = join_all(handles).await;
 
         if let Some(id) = shutdown_id {
@@ -252,7 +254,9 @@ where
                 if let Some(id_str) = resp.id.as_str()
                     && let Some(pending) = self.permissions.take(id_str)
                 {
-                    let (decision, scope) = parse_permission_decision(&resp);
+                    let (decision, scope) = parse_permission_decision(&resp, |option_id| {
+                        pending.offers_option(option_id)
+                    });
                     if scope == PermissionDecisionScope::Session {
                         pending.record_session_decision(decision);
                     }
@@ -542,6 +546,7 @@ where
             _ = old.cmd_tx.send(SessionCommand::Shutdown);
             _ = old.join.await;
         }
+        self.await_closing_session(&parsed.session_id).await;
 
         let (record, messages) = match load_persisted_session(&store, &parsed.session_id) {
             Ok(loaded) => loaded,
@@ -645,6 +650,8 @@ where
             return Ok(());
         }
 
+        self.await_closing_session(&parsed.session_id).await;
+
         let (forked, messages) = match fork_persisted_session(&store, &parsed.session_id) {
             Ok(loaded) => loaded,
             Err(err) => {
@@ -686,16 +693,7 @@ where
         };
 
         if cwd_override {
-            let workdir = canonical_workdir(session.agent().workdir());
-            if workdir != forked.working_dir
-                && let Err(err) = lock_unpoisoned(&store).update_working_dir(&forked.id, &workdir)
-            {
-                tracing::warn!(
-                    session_id = %forked.id,
-                    error = %err,
-                    "failed to update working_dir for forked ACP session"
-                );
-            }
+            update_forked_working_dir(&store, &forked, session.agent().workdir());
         }
 
         session
@@ -771,7 +769,7 @@ where
                     .await?;
             }
         }
-        self.retire_task(handle.join);
+        self.retire_task(parsed.session_id, handle.join);
         Ok(())
     }
 
@@ -1003,7 +1001,7 @@ where
     ) {
         if let Some(old) = self.sessions.remove(&session_id) {
             _ = old.cmd_tx.send(SessionCommand::Shutdown);
-            self.retire_task(old.join);
+            self.retire_task(session_id.clone(), old.join);
         }
         let handle = spawn_session_worker(SessionWorkerInit {
             session_id: session_id.clone(),
@@ -1020,9 +1018,18 @@ where
         self.sessions.insert(session_id, handle);
     }
 
-    fn retire_task(&mut self, join: JoinHandle<()>) {
-        self.closing_tasks.retain(|handle| !handle.is_finished());
-        self.closing_tasks.push(join);
+    fn retire_task(&mut self, session_id: String, join: JoinHandle<()>) {
+        self.closing_tasks.retain(|_, handles| {
+            handles.retain(|handle| !handle.is_finished());
+            !handles.is_empty()
+        });
+        self.closing_tasks.entry(session_id).or_default().push(join);
+    }
+
+    async fn await_closing_session(&mut self, session_id: &str) {
+        if let Some(handles) = self.closing_tasks.remove(session_id) {
+            _ = join_all(handles).await;
+        }
     }
 
     async fn replay_session_history(
@@ -1260,6 +1267,19 @@ fn load_persisted_session(
     }
 }
 
+fn update_forked_working_dir(store: &Mutex<SessionStore>, forked: &SessionRecord, dir: &Path) {
+    let workdir = canonical_workdir(dir);
+    if workdir != forked.working_dir
+        && let Err(err) = lock_unpoisoned(store).update_working_dir(&forked.id, &workdir)
+    {
+        tracing::warn!(
+            session_id = %forked.id,
+            error = %err,
+            "failed to update working_dir for forked ACP session"
+        );
+    }
+}
+
 fn fork_persisted_session(
     store: &Mutex<SessionStore>,
     source_id: &str,
@@ -1293,6 +1313,7 @@ fn fork_persisted_session(
 
 fn parse_permission_decision(
     response: &RpcResponse,
+    is_offered: impl FnOnce(&str) -> bool,
 ) -> (PermissionDecision, PermissionDecisionScope) {
     if response.error.is_some() {
         return (PermissionDecision::Deny, PermissionDecisionScope::Once);
@@ -1306,14 +1327,16 @@ fn parse_permission_decision(
         return (PermissionDecision::Deny, PermissionDecisionScope::Once);
     };
     let outcome = outcome_obj.get("outcome").and_then(Value::as_str);
-    let option_id = outcome_obj.get("optionId").and_then(Value::as_str);
-    if outcome != Some("selected") {
+    let Some(option_id) = outcome_obj.get("optionId").and_then(Value::as_str) else {
+        return (PermissionDecision::Deny, PermissionDecisionScope::Once);
+    };
+    if outcome != Some("selected") || !is_offered(option_id) {
         return (PermissionDecision::Deny, PermissionDecisionScope::Once);
     }
     match option_id {
-        Some("allow_once") => (PermissionDecision::Allow, PermissionDecisionScope::Once),
-        Some("allow_always") => (PermissionDecision::Allow, PermissionDecisionScope::Session),
-        Some("reject_always") => (PermissionDecision::Deny, PermissionDecisionScope::Session),
+        "allow_once" => (PermissionDecision::Allow, PermissionDecisionScope::Once),
+        "allow_always" => (PermissionDecision::Allow, PermissionDecisionScope::Session),
+        "reject_always" => (PermissionDecision::Deny, PermissionDecisionScope::Session),
         _ => (PermissionDecision::Deny, PermissionDecisionScope::Once),
     }
 }
@@ -1415,17 +1438,25 @@ struct SessionCancelParams {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use anyhow::anyhow;
-    use ox_core::hooks::PermissionDecision;
+    use ox_core::agent::{PermissionHandler as _, PermissionRequest};
+    use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
     use ox_core::permissions::PermissionDecisionScope;
+    use ox_core::session::SessionStore;
+    use ox_core::test_support::{AgentTestBuilder, TEST_MODEL};
     use ox_jsonrpc::{LineReader, Response as RpcResponse, RpcError};
     use serde_json::{Value, json};
+    use tempfile::TempDir;
     use tokio::sync::mpsc;
 
     use super::{DispatchOutcome, Server, parse_permission_decision};
-    use crate::session_worker::{ClientSessionCapabilities, PendingPermissionRegistry};
+    use crate::permissions::permission_channel;
+    use crate::session_worker::{
+        ClientSessionCapabilities, PendingPermissionRegistry, permission_options_for,
+    };
     use crate::writer::OutboundWriter;
     use crate::{AcpSession, AcpSessionRequest};
 
@@ -1449,7 +1480,7 @@ mod tests {
             plugin_lifecycle_rx: None,
             factory: dummy_factory as DummyFactory,
             sessions: HashMap::new(),
-            closing_tasks: Vec::new(),
+            closing_tasks: HashMap::new(),
             permissions: Arc::new(PendingPermissionRegistry::new()),
             client_session_caps: ClientSessionCapabilities::default(),
         };
@@ -1540,7 +1571,7 @@ mod tests {
                 std::future::ready(Err(anyhow!("root cause").context("outer context")))
             },
             sessions: HashMap::new(),
-            closing_tasks: Vec::new(),
+            closing_tasks: HashMap::new(),
             permissions: Arc::new(PendingPermissionRegistry::new()),
             client_session_caps: ClientSessionCapabilities::default(),
         };
@@ -1595,10 +1626,216 @@ mod tests {
 
         for (label, response) in cases {
             assert_eq!(
-                parse_permission_decision(&response),
+                parse_permission_decision(&response, |_| true),
                 (PermissionDecision::Deny, PermissionDecisionScope::Once),
                 "case `{label}`"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn handle_permission_response_rejects_unoffered_option_ids() {
+        let (server, _out_rx) = test_server();
+        let (handler, mut perm_rx) = permission_channel();
+
+        let unoffered_task = tokio::spawn({
+            let handler = Arc::clone(&handler);
+            async move {
+                handler
+                    .check(&PermissionRequest::new("exit_plan_mode", &json!({})))
+                    .await
+            }
+        });
+        let pending = perm_rx.recv().await.expect("pending exit_plan_mode");
+        let offered =
+            permission_options_for(&pending.tool_name, pending.cache_target.is_cacheable());
+        let req_id = server.permissions.register(pending, offered);
+
+        let reply = json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": { "outcome": { "outcome": "selected", "optionId": "allow_always" } },
+        })
+        .to_string();
+        server.handle_permission_response(&reply);
+
+        assert_eq!(
+            unoffered_task.await.expect("join unoffered task"),
+            PermissionDecision::Deny,
+            "unoffered allow_always must fail closed"
+        );
+
+        let allowed_once_task = tokio::spawn({
+            let handler = Arc::clone(&handler);
+            async move {
+                handler
+                    .check(&PermissionRequest::new("exit_plan_mode", &json!({})))
+                    .await
+            }
+        });
+        let pending = perm_rx.recv().await.expect("pending exit_plan_mode once");
+        let offered =
+            permission_options_for(&pending.tool_name, pending.cache_target.is_cacheable());
+        let req_id = server.permissions.register(pending, offered);
+
+        let reply = json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": { "outcome": { "outcome": "selected", "optionId": "allow_once" } },
+        })
+        .to_string();
+        server.handle_permission_response(&reply);
+
+        assert_eq!(
+            allowed_once_task.await.expect("join allow_once task"),
+            PermissionDecision::Allow,
+            "offered allow_once must succeed"
+        );
+
+        let cacheable_task = tokio::spawn({
+            let handler = Arc::clone(&handler);
+            async move {
+                handler
+                    .check(&PermissionRequest::new(
+                        "bash",
+                        &json!({ "command": "echo hi" }),
+                    ))
+                    .await
+            }
+        });
+        let pending = perm_rx.recv().await.expect("pending bash");
+        assert!(pending.cache_target.is_cacheable());
+        let offered =
+            permission_options_for(&pending.tool_name, pending.cache_target.is_cacheable());
+        let req_id = server.permissions.register(pending, offered);
+
+        let reply = json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": { "outcome": { "outcome": "selected", "optionId": "allow_always" } },
+        })
+        .to_string();
+        server.handle_permission_response(&reply);
+
+        assert_eq!(
+            cacheable_task.await.expect("join cacheable task"),
+            PermissionDecision::Allow,
+            "offered allow_always on cacheable request must succeed"
+        );
+    }
+
+    struct ActiveCallbackGuard {
+        active: Arc<AtomicBool>,
+    }
+
+    impl Drop for ActiveCallbackGuard {
+        fn drop(&mut self) {
+            self.active.store(false, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn pipelined_close_and_resume_awaits_previous_worker_teardown() {
+        let dir = TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("sessions.db");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open(&db_path).expect("open session store"),
+        ));
+        store
+            .lock()
+            .expect("lock store")
+            .create_session(
+                "s-race",
+                "Race session",
+                TEST_MODEL,
+                &dir.path().display().to_string(),
+            )
+            .expect("create persisted session");
+
+        let active = Arc::new(AtomicBool::new(false));
+        let overlapped = Arc::new(AtomicBool::new(false));
+        let creations = Arc::new(AtomicUsize::new(0));
+        let workdir = dir.path().to_path_buf();
+
+        let (outbound, mut out_rx, output_closed) = OutboundWriter::channel();
+        let mut server = Server {
+            reader: LineReader::new(tokio::io::empty()),
+            writer: outbound,
+            output_closed,
+            attachment_max_bytes: 1024,
+            session_store: Some(Arc::clone(&store)),
+            plugin_lifecycle_rx: None,
+            factory: {
+                let active = Arc::clone(&active);
+                let overlapped = Arc::clone(&overlapped);
+                let creations = Arc::clone(&creations);
+                move |_req: AcpSessionRequest| {
+                    if active.swap(true, Ordering::SeqCst) {
+                        overlapped.store(true, Ordering::SeqCst);
+                    }
+                    let mut agent = AgentTestBuilder::new(&workdir).build();
+                    if creations.fetch_add(1, Ordering::SeqCst) == 0 {
+                        agent = agent.with_hooks(HookRunner::new(vec![HookConfig {
+                            event: HookEvent::SessionEnd,
+                            matchers: Vec::new(),
+                            command: vec!["sleep".into(), "0.1".into()],
+                            timeout_ms: Some(5_000),
+                            on_error: HookErrorPolicy::default(),
+                        }]));
+                    }
+                    let guard = ActiveCallbackGuard {
+                        active: Arc::clone(&active),
+                    };
+                    let session = AcpSession::new(agent).with_on_model_change(move |_| {
+                        let _keep = &guard;
+                    });
+                    std::future::ready(Ok(session))
+                }
+            },
+            sessions: HashMap::new(),
+            closing_tasks: HashMap::new(),
+            permissions: Arc::new(PendingPermissionRegistry::new()),
+            client_session_caps: ClientSessionCapabilities::default(),
+        };
+
+        let request = |id: u64, method: &str| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": method,
+                "params": { "sessionId": "s-race" },
+            })
+            .to_string()
+        };
+
+        _ = server
+            .handle_line(&request(1, "session/resume"))
+            .await
+            .expect("resume 1");
+        assert!(active.load(Ordering::SeqCst));
+
+        _ = server
+            .handle_line(&request(2, "session/close"))
+            .await
+            .expect("close 1");
+        _ = server
+            .handle_line(&request(3, "session/resume"))
+            .await
+            .expect("resume 2");
+
+        assert!(
+            !overlapped.load(Ordering::SeqCst),
+            "reopened session must wait for previous worker teardown before factory runs"
+        );
+        assert!(
+            active.load(Ordering::SeqCst),
+            "reopened session registration must remain active after previous worker closes"
+        );
+
+        let lines = drain_outbound(&mut out_rx);
+        assert!(lines.iter().any(|msg| msg["id"] == json!(2)));
+        assert!(lines.iter().any(|msg| msg["id"] == json!(3)));
+
+        server.shutdown_all(None).await.expect("shutdown server");
     }
 }
