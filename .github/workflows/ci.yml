@@ -47,7 +47,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: hakulab/devkit/.github/workflows/nix.yml@v8
+    uses: hakulab/devkit/.github/workflows/nix.yml@v9
 
   rust:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true') }}
@@ -55,7 +55,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: hakulab/devkit/.github/workflows/rust.yml@v8
+    uses: hakulab/devkit/.github/workflows/rust.yml@v9
 
   result:
     name: CI Result
@@ -68,4 +68,4 @@ jobs:
 
     steps:
       - name: Check results
-        uses: hakulab/devkit/.github/actions/ci-result@v8
+        uses: hakulab/devkit/.github/actions/ci-result@v9
