@@ -27,12 +27,12 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+#[cfg(test)]
+use self::registry::CACHEABLE_PERMISSION_OPTIONS;
 pub(crate) use self::registry::PendingPermissionRegistry;
-use self::registry::deny_active_permissions;
 #[cfg(test)]
 pub(crate) use self::registry::permission_options_for;
-#[cfg(test)]
-use self::registry::{CACHEABLE_PERMISSION_OPTIONS, InFlightCommandRegistry};
+use self::registry::{InFlightCommandRegistry, deny_active_permissions};
 use self::wire::PermissionSendStatus;
 pub(crate) use self::wire::{
     InFlightToolCall, ToolCallStartInput, encode_user_attachment_content,
@@ -156,7 +156,7 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         cmd_tx: cmd_tx.downgrade(),
         cmd_rx,
         session_cancel: CancellationToken::new(),
-        in_flight_commands: Arc::new(self::registry::InFlightCommandRegistry::default()),
+        in_flight_commands: Arc::new(InFlightCommandRegistry::default()),
         writer: init.writer,
         permissions: init.permissions,
         session_store: init.session_store,
@@ -181,7 +181,7 @@ struct SessionWorker {
     cmd_tx: mpsc::WeakUnboundedSender<SessionCommand>,
     cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
     session_cancel: CancellationToken,
-    in_flight_commands: Arc<self::registry::InFlightCommandRegistry>,
+    in_flight_commands: Arc<InFlightCommandRegistry>,
     writer: OutboundWriter,
     permissions: Arc<PendingPermissionRegistry>,
     session_store: Option<Arc<Mutex<SessionStore>>>,

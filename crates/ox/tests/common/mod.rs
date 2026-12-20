@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::Once;
 
 use indoc::formatdoc;
@@ -25,6 +25,13 @@ pub fn isolated_ox_cmd(root: &Path) -> Command {
     let mut cmd = Command::new(ox_bin());
     isolate_xdg_env(&mut cmd, root);
     cmd
+}
+
+/// Executes a blocking [`Command`] on Tokio's blocking thread pool and returns its [`Output`].
+pub async fn run_blocking_output(mut cmd: Command, context: &'static str) -> Output {
+    tokio::task::spawn_blocking(move || cmd.output().expect(context))
+        .await
+        .expect("join blocking command")
 }
 
 /// Isolates `HOME`, XDG directories, `PATH` (stripping host-installed `ox-plugin-*` binaries),

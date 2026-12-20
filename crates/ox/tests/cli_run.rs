@@ -16,7 +16,7 @@ use wiremock::{Mock, MockServer, Request};
 
 use crate::common::{
     anthropic_text_sse, anthropic_tool_call_sse, ensure_tools_plugin_built, isolated_ox_cmd,
-    sse_response, write_mock_config,
+    run_blocking_output, sse_response, write_mock_config,
 };
 
 #[tokio::test]
@@ -418,10 +418,4 @@ impl CliHarness {
             .map(str::to_owned)
             .collect()
     }
-}
-
-async fn run_blocking_output(mut cmd: Command, context: &'static str) -> Output {
-    tokio::task::spawn_blocking(move || cmd.output().expect(context))
-        .await
-        .expect("join blocking command")
 }

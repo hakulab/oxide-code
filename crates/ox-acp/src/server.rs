@@ -1768,16 +1768,6 @@ mod tests {
         );
     }
 
-    struct ActiveCallbackGuard {
-        active: Arc<AtomicBool>,
-    }
-
-    impl Drop for ActiveCallbackGuard {
-        fn drop(&mut self) {
-            self.active.store(false, Ordering::SeqCst);
-        }
-    }
-
     #[tokio::test]
     async fn pipelined_close_and_resume_awaits_previous_worker_teardown() {
         let dir = TempDir::new().expect("tempdir");
@@ -1799,6 +1789,7 @@ mod tests {
         let active = Arc::new(AtomicBool::new(false));
         let overlapped = Arc::new(AtomicBool::new(false));
         let creations = Arc::new(AtomicUsize::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
         let workdir = dir.path().to_path_buf();
 
         let (outbound, mut out_rx, output_closed) = OutboundWriter::channel();
@@ -1813,25 +1804,20 @@ mod tests {
                 let active = Arc::clone(&active);
                 let overlapped = Arc::clone(&overlapped);
                 let creations = Arc::clone(&creations);
+                let drops = Arc::clone(&drops);
                 move |_req: AcpSessionRequest| {
                     if active.swap(true, Ordering::SeqCst) {
                         overlapped.store(true, Ordering::SeqCst);
                     }
                     let mut agent = AgentTestBuilder::new(&workdir).build();
                     if creations.fetch_add(1, Ordering::SeqCst) == 0 {
-                        agent = agent.with_hooks(HookRunner::new(vec![HookConfig {
-                            event: HookEvent::SessionEnd,
-                            matchers: Vec::new(),
-                            command: vec!["sleep".into(), "0.1".into()],
-                            timeout_ms: Some(5_000),
-                            on_error: HookErrorPolicy::default(),
-                        }]));
+                        agent = agent.with_hooks(slow_session_end_hook());
                     }
-                    let guard = ActiveCallbackGuard {
-                        active: Arc::clone(&active),
-                    };
-                    let session = AcpSession::new(agent).with_on_model_change(move |_| {
-                        let _keep = &guard;
+                    let drop_active = Arc::clone(&active);
+                    let drop_count = Arc::clone(&drops);
+                    let session = AcpSession::new(agent).with_on_drop(move || {
+                        drop_active.store(false, Ordering::SeqCst);
+                        drop_count.fetch_add(1, Ordering::SeqCst);
                     });
                     std::future::ready(Ok(session))
                 }
@@ -1843,13 +1829,7 @@ mod tests {
         };
 
         let request = |id: u64, method: &str| {
-            json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "method": method,
-                "params": { "sessionId": "s-race" },
-            })
-            .to_string()
+            json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": { "sessionId": "s-race" } }).to_string()
         };
 
         _ = server
@@ -1857,7 +1837,6 @@ mod tests {
             .await
             .expect("resume 1");
         assert!(active.load(Ordering::SeqCst));
-
         _ = server
             .handle_line(&request(2, "session/close"))
             .await
@@ -1869,11 +1848,16 @@ mod tests {
 
         assert!(
             !overlapped.load(Ordering::SeqCst),
-            "reopened session must wait for previous worker teardown before factory runs"
+            "reopened session must wait for previous worker teardown"
         );
         assert!(
             active.load(Ordering::SeqCst),
-            "reopened session registration must remain active after previous worker closes"
+            "reopened session registration must remain active"
+        );
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            1,
+            "with_on_drop must fire on session/close"
         );
 
         let lines = drain_outbound(&mut out_rx);
@@ -1881,5 +1865,24 @@ mod tests {
         assert!(lines.iter().any(|msg| msg["id"] == json!(3)));
 
         server.shutdown_all(None).await.expect("shutdown server");
+        assert!(
+            !active.load(Ordering::SeqCst),
+            "with_on_drop must clear active state on shutdown"
+        );
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            2,
+            "with_on_drop must fire on server shutdown"
+        );
+    }
+
+    fn slow_session_end_hook() -> HookRunner {
+        HookRunner::new(vec![HookConfig {
+            event: HookEvent::SessionEnd,
+            matchers: Vec::new(),
+            command: vec!["sleep".into(), "0.1".into()],
+            timeout_ms: Some(5_000),
+            on_error: HookErrorPolicy::default(),
+        }])
     }
 }

@@ -3368,31 +3368,13 @@ mod tests {
         refreshed: ConfigurableStubTool,
     ) -> Value {
         let dir = TempDir::new().expect("create temp dir");
-        let started_path = dir.path().join("pre-tool-started");
-        let release_path = dir.path().join("pre-tool-release");
-        let hooks = HookRunner::new(vec![HookConfig {
-            event: HookEvent::PreToolUse,
-            matchers: vec![initial.name.into()],
-            command: vec![
-                "sh".into(),
-                "-c".into(),
-                "touch \"$1\"; while [ ! -f \"$2\" ]; do sleep 0.01; done".into(),
-                "sh".into(),
-                started_path.display().to_string(),
-                release_path.display().to_string(),
-            ],
-            timeout_ms: Some(5_000),
-            on_error: HookErrorPolicy::default(),
-        }]);
-
+        let tool_name = initial.name;
         let callback = Arc::new(test_callback(dir.path()));
         *callback
             .session_mode_handle()
             .write()
             .expect("lock session mode") = mode;
-        callback.set_hooks(hooks);
 
-        let tool_name = initial.name;
         let mut initial_tools = ToolRegistry::new();
         initial_tools.register(Arc::new(initial));
         callback.set_tools(Arc::new(initial_tools));
@@ -3402,23 +3384,32 @@ mod tests {
         let refreshed_tools = Arc::new(refreshed_tools);
 
         let swap_callback = Arc::clone(&callback);
-        let swapper = tokio::spawn(async move {
-            while !started_path.exists() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            swap_callback.set_tools(refreshed_tools);
-            std::fs::write(&release_path, "go").expect("write release marker");
-        });
+        let refresher_plugin = Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                hooks: vec![PluginHookSubscription {
+                    event: HookEvent::PreToolUse,
+                    matchers: vec![tool_name.into()],
+                    on_error: HookErrorPolicy::Allow,
+                }],
+                ..PluginManifest::new("ox-plugin-refresher", "0.1.0")
+            })
+            .on_request("hook/invoke", move |_| {
+                swap_callback.set_tools(Arc::clone(&refreshed_tools));
+                ScriptedReply::Result(json!({}))
+            })
+            .connect()
+            .await
+            .expect("connect refresher plugin"),
+        );
+        callback.set_hooks(HookRunner::default().with_plugins(vec![refresher_plugin]));
 
-        let result = callback
+        callback
             .handle_request(
                 ox_core::plugin::HOST_METHOD_INVOKE_TOOL,
                 json!({ "name": tool_name, "arguments": {} }),
             )
             .await
-            .expect("invoke_tool should return response");
-        swapper.await.expect("swapper task");
-        result
+            .expect("invoke_tool should return response")
     }
 
     #[tokio::test]

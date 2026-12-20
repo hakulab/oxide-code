@@ -368,7 +368,7 @@ impl SessionWorker {
         }
     }
 
-    pub(super) async fn execute_plugin_command_idle(
+    async fn execute_plugin_command_idle(
         &mut self,
         mut queued: QueuedPrompt,
         plugin_name: &str,

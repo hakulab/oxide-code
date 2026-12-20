@@ -254,7 +254,7 @@ impl SessionWorker {
         }
     }
 
-    pub(super) async fn write_steering_injected(
+    async fn write_steering_injected(
         &mut self,
         message: &Message,
         mode: SteeringMode,
@@ -276,7 +276,7 @@ impl SessionWorker {
         .await
     }
 
-    pub(super) async fn write_warning_notice(
+    async fn write_warning_notice(
         &mut self,
         notice_message: &str,
         fallback_text: &str,
@@ -299,16 +299,12 @@ impl SessionWorker {
         }
     }
 
-    pub(super) async fn write_steering_rejected(&mut self, reason: &str) -> WriteStatus {
+    async fn write_steering_rejected(&mut self, reason: &str) -> WriteStatus {
         let message = format!("Blocked by hook: {reason}");
         self.write_warning_notice(&message, &message).await
     }
 
-    pub(super) async fn write_compacting(
-        &mut self,
-        attempt: u32,
-        max_attempts: u32,
-    ) -> WriteStatus {
+    async fn write_compacting(&mut self, attempt: u32, max_attempts: u32) -> WriteStatus {
         if self.client_session_caps.compaction {
             self.send_session_update(json!({
                 "sessionUpdate": "compaction_update",
@@ -382,7 +378,7 @@ impl SessionWorker {
         }
     }
 
-    pub(super) async fn write_compaction_warning(&mut self, warning: &str) -> WriteStatus {
+    async fn write_compaction_warning(&mut self, warning: &str) -> WriteStatus {
         self.write_warning_notice(warning, &format!("[compaction] {warning}"))
             .await
     }

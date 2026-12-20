@@ -559,6 +559,8 @@ async fn acp_set_config_option_updates_host_callback_live_model_and_mode_handles
     assert_eq!(recorded[2].model, TEST_MODEL);
 
     client.finish().await;
+    assert!(host_callback.session_model(&session_a).is_none());
+    assert!(host_callback.session_model(&session_b).is_none());
 }
 
 fn assert_acp_session_callback_state(

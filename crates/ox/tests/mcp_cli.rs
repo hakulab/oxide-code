@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
-use crate::common::{build_sibling_plugin, isolated_ox_cmd, ox_bin};
+use crate::common::{build_sibling_plugin, isolated_ox_cmd, ox_bin, run_blocking_output};
 
 const SOCKET_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -130,9 +130,7 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     // `ox mcp list --socket <sock>`
     let mut list_cmd = isolated_ox_cmd(sandbox.path());
     list_cmd.args(["mcp", "list", "--socket", sock.to_str().expect("utf8")]);
-    let list_out = tokio::task::spawn_blocking(move || list_cmd.output().expect("run ox mcp list"))
-        .await
-        .expect("join ox mcp list");
+    let list_out = run_blocking_output(list_cmd, "run ox mcp list").await;
     assert!(
         list_out.status.success(),
         "ox mcp list failed: {}",
@@ -146,11 +144,7 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     list_json_cmd
         .args(["mcp", "list", "--json"])
         .env("OX_MCP_SOCK", &sock);
-    let list_json_out = tokio::task::spawn_blocking(move || {
-        list_json_cmd.output().expect("run ox mcp list --json")
-    })
-    .await
-    .expect("join ox mcp list --json");
+    let list_json_out = run_blocking_output(list_json_cmd, "run ox mcp list --json").await;
     assert!(list_json_out.status.success());
     let tools: Value = serde_json::from_slice(&list_json_out.stdout).expect("json array");
     assert_eq!(tools.as_array().map(Vec::len), Some(2));
@@ -190,10 +184,7 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     fail_cmd
         .args(["mcp", "call", "demo__fail", "{}"])
         .env("OX_MCP_SOCK", &sock);
-    let fail_out =
-        tokio::task::spawn_blocking(move || fail_cmd.output().expect("run ox mcp call fail"))
-            .await
-            .expect("join ox mcp call fail");
+    let fail_out = run_blocking_output(fail_cmd, "run ox mcp call fail").await;
     assert!(!fail_out.status.success());
     assert!(String::from_utf8_lossy(&fail_out.stderr).contains("boom from mcp"));
 

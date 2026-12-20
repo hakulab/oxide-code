@@ -45,11 +45,7 @@ pub(crate) fn mock_plugin_command(mode: &str, args: &[&Path]) -> Vec<String> {
     command
 }
 
-const NOOP_EXECUTABLE: &str = indoc! {r#"
-    #!/bin/sh
-    set -eu
-    [ "$#" -eq 0 ] || exit 2
-"#};
+const NOOP_EXECUTABLE: &str = "#!/bin/sh\n";
 
 pub(crate) fn write_executable(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(name);

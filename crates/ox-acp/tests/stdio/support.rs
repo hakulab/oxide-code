@@ -541,9 +541,9 @@ pub(super) fn session_end_marker_hooks(marker: &std::path::Path) -> HookRunner {
 }
 
 pub(super) struct TestHarness {
-    pub(super) client_tx: Option<DuplexStream>,
-    pub(super) client_rx: BufReader<DuplexStream>,
-    pub(super) server_task: JoinHandle<Result<()>>,
+    client_tx: Option<DuplexStream>,
+    client_rx: BufReader<DuplexStream>,
+    server_task: JoinHandle<Result<()>>,
 }
 
 impl TestHarness {
@@ -773,8 +773,8 @@ impl TestHarness {
     }
 }
 
-pub(super) struct CountingReader {
-    pub(super) inner: DuplexStream,
+struct CountingReader {
+    inner: DuplexStream,
     bytes_read: watch::Sender<usize>,
     total: usize,
 }
@@ -1044,7 +1044,7 @@ impl ox_core::tools::Tool for BlockingTool {
     }
 }
 
-pub(super) struct DropNotifier(Option<tokio::sync::oneshot::Sender<()>>);
+struct DropNotifier(Option<tokio::sync::oneshot::Sender<()>>);
 
 impl Drop for DropNotifier {
     fn drop(&mut self) {
