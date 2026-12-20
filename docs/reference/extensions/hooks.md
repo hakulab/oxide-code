@@ -14,11 +14,13 @@ Declare hooks in `config.toml` as `[[hooks]]` entries:
 ```toml title="config.toml"
 [[hooks]]
 event = "PreToolUse"
-matchers = ["write", "edit", "mcp__*"]
+matchers = ["write", "edit", "github__*"]
 command = ["/usr/local/bin/guard-mcp.sh"]
 timeout_ms = 5000
 on_error = "block"
 ```
+
+MCP tools use the qualified name `<server>__<tool>`, so `github__*` matches all tools from the `github` server.
 
 | Field        | Type                  | Default   | Description                                                                                                     |
 | ------------ | --------------------- | --------- | --------------------------------------------------------------------------------------------------------------- |
@@ -103,7 +105,7 @@ Optional and event-specific fields are omitted when absent:
 - **`trigger`** and **`custom_instructions`**: Compaction trigger (`"manual"` or `"auto"`) and optional focus instructions on `PreCompact`.
 - **`turn`**: 1-based turn counter on `TurnEnd`.
 - **`model`** and **`provider`**: Active wire model identifier and optional provider name on `TurnEnd`.
-- **`usage`**: Token usage and optional cost summary (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `cost_usd`) on completed `TurnEnd` events.
+- **`usage`**: Token counts and optional estimated cost on `TurnEnd` for completed turns with provider-reported usage (see the [hook payload schema]).
 - **`duration_ms`**: Elapsed wall-clock duration in milliseconds on `TurnEnd` and `PostToolUse`.
 - **`ttft_ms`**: Elapsed time to first streamed text or reasoning token in milliseconds on `TurnEnd`.
 - **`is_error`**: Whether the model turn ended in an error on `TurnEnd`.
@@ -163,6 +165,7 @@ command = "/usr/local/bin/notify-permission.sh"
 [^prompt-wait]: `PromptWait` fires only in the interactive TUI and executes asynchronously without blocking input or delaying exit, so it sits outside the core `ox` agent loop diagram below.
 
 [Configuration]: ../core/configuration.md#top-level-fields
+[hook payload schema]: ../../../crates/ox-protocol/src/plugin.rs
 [Lifecycle Events]: #lifecycle-events
 [Logging]: ../core/cli.md#logging
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md

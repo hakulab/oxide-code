@@ -9,6 +9,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'crates/*/Cargo.toml'
+      - 'plugins/*/Cargo.toml'
       - 'crates/*/benches/**'
       - '.github/workflows/benchmarks.yml'
 

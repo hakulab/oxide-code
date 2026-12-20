@@ -70,6 +70,8 @@ Merge behavior depends on value kind:
 
 `package_roots` lists directories that bundle reusable declarative configuration and resources using the same layout as `$XDG_CONFIG_HOME/ox/` above, plus an optional `package.toml` manifest.
 
+If you list a bundled package in `package_roots`, even through a symlink, `ox` loads it only at its first explicit position, giving it precedence over automatically discovered packages.
+
 ### Bundled Resource Packages
 
 `ox` auto-discovers native resource packages containing `package.toml` at lowest precedence (`workspace > user config > explicit package_roots > bundled packages`), deduplicated by canonical path. Search locations load from lowest to highest precedence:
@@ -79,7 +81,7 @@ Merge behavior depends on value kind:
 3. `<dir>/ox/packages/*` for each entry in `$XDG_DATA_DIRS`: wrapped Nix packages, where earlier `XDG_DATA_DIRS` entries take precedence
 4. `$XDG_DATA_HOME/ox/packages/*`: Home Manager and user data installs
 
-Bundled packages load even without a user `config.toml`, and `ox doctor` reports all discovered packages along with any `min_ox_version` compatibility warnings.
+Bundled packages load even without a user `config.toml`, and `ox doctor` reports all discovered packages.
 
 ### `package.toml` Manifest
 
@@ -96,16 +98,18 @@ min_ox_version = "0.2.0-rc.1"
 
 All fields are optional, and unknown keys are ignored for forward compatibility:
 
-| Field            | Type       | Default        | Description                                                           |
-| ---------------- | ---------- | -------------- | --------------------------------------------------------------------- |
-| `name`           | `string`   | directory name | Human-readable package name                                           |
-| `version`        | `string`   | None           | Semantic version of the package                                       |
-| `description`    | `string`   | None           | Short summary of the package                                          |
-| `license`        | `string`   | None           | SPDX license identifier                                               |
-| `authors`        | `string[]` | `[]`           | Package authors                                                       |
-| `homepage`       | `string`   | None           | Package homepage URL                                                  |
-| `repository`     | `string`   | None           | Source repository URL                                                 |
-| `min_ox_version` | `string`   | None           | Minimum required `ox` semantic version. Warns in logs and `ox doctor` |
+| Field            | Type       | Default        | Description                                           |
+| ---------------- | ---------- | -------------- | ----------------------------------------------------- |
+| `name`           | `string`   | directory name | Human-readable package name                           |
+| `version`        | `string`   | None           | Semantic version of the package                       |
+| `description`    | `string`   | None           | Short summary of the package                          |
+| `license`        | `string`   | None           | SPDX license identifier                               |
+| `authors`        | `string[]` | `[]`           | Package authors                                       |
+| `homepage`       | `string`   | None           | Package homepage URL                                  |
+| `repository`     | `string`   | None           | Source repository URL                                 |
+| `min_ox_version` | `string`   | None           | Minimum `ox` semantic version required by the package |
+
+If the running version of `ox` is older than `min_ox_version` or the declared version is invalid, `ox` logs a warning and continues loading the package. `ox doctor` reports the same warning.
 
 Package roots follow these rules:
 
@@ -155,7 +159,7 @@ fast = "gemini-fast"
 
 [[hooks]]
 event = "PreToolUse"
-matchers = ["mcp__*"]
+matchers = ["github__*"]
 command = ["/path/to/check-mcp-tool.sh"]
 timeout_ms = 5000
 on_error = "block"
@@ -171,7 +175,7 @@ env = { RUST_LOG = "info" }
 
 | Field             | Type      | Default | Description                                                                                                                         |
 | ----------------- | --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `default_model`   | `string`  | None    | Key in `[models.<name>]` used when `--model` is not passed on the CLI                                                               |
+| `default_model`   | `string`  | None    | Key in `[models]` used when neither `--model` nor the selected profile specifies a model                                            |
 | `max_stop_blocks` | `integer` | `3`     | Maximum `Stop` hook blocks allowed in a single agent run (`0` disables blocking `Stop` hooks)                                       |
 | `theme`           | `string`  | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file (see [Themes]) |
 | `package_roots`   | `path[]`  | `[]`    | Declarative package root directories loaded in list order before user configuration                                                 |
@@ -248,18 +252,22 @@ pricing = { input = 1.25, output = 5.0 }
 
 An optional table mapping user-defined profile names to either a model string shorthand (`fast = "gemini-fast"`) or a full `[profiles.<name>]` table. Profiles can also be defined as standalone `profiles/<name>.toml` or Markdown `profiles/<name>.md` files in package roots, the user configuration root, and trusted project `<workdir>/.ox/profiles/` directories.
 
-| Field              | Type              | Default | Description                                                                                   |
-| ------------------ | ----------------- | ------- | --------------------------------------------------------------------------------------------- |
-| `description`      | `string`          | None    | Short summary advertised in `invoke_subagent` when set                                        |
-| `model`            | `string`          | None    | Key in `[models.<name>]` or raw wire model ID (inherits `default_model` or parent when unset) |
-| `reasoning_effort` | `string`          | None    | Default reasoning effort (same values as [`[models.<name>]`][models-section])                 |
-| `tools`            | `string[]` or CSV | None    | Optional tool allowlist (TOML array, YAML sequence, or CSV in Markdown frontmatter)           |
-| `read_only`        | `boolean`         | `false` | Keep only tools declaring `read_only: true` (aligned with MCP `annotations.readOnlyHint`)     |
-| `max_turns`        | `integer` (`≥ 1`) | None    | Optional maximum model turn cap                                                               |
-| `system_prompt`    | `string`          | None    | Optional system prompt (populated from the trimmed Markdown body in `profiles/<name>.md`)     |
-| `skills`           | `string[]` or CSV | `[]`    | Skill names pinned at session start from the skill registry                                   |
+| Field              | Type              | Default | Description                                                                                |
+| ------------------ | ----------------- | ------- | ------------------------------------------------------------------------------------------ |
+| `description`      | `string`          | None    | Short summary advertised in `invoke_subagent` when set                                     |
+| `model`            | `string`          | None    | Model key or ID (defaults to `default_model` on the CLI or the parent model for subagents) |
+| `reasoning_effort` | `string`          | None    | Default reasoning effort (same values as [`[models.<name>]`][models-section])              |
+| `tools`            | `string[]` or CSV | None    | Tool allowlist (TOML array, YAML sequence, or CSV in Markdown frontmatter)                 |
+| `read_only`        | `boolean`         | `false` | Keep only tools declaring `read_only: true`, with an exception for teammate messaging      |
+| `max_turns`        | `integer` (`≥ 1`) | None    | Optional maximum model turn cap                                                            |
+| `system_prompt`    | `string`          | None    | Optional system prompt (populated from the trimmed Markdown body in `profiles/<name>.md`)  |
+| `skills`           | `string[]` or CSV | `[]`    | Skill names pinned at session start from the skill registry                                |
 
-Both top-level CLI (`--profile <name>`) and `invoke_subagent` resolve profiles strictly and report available profile names when a requested profile is missing. See [Models] and [Subagents] for catalog, profile discovery, and delegation details.
+With configuration loaded, the CLI requires a `[models]` key. Without configuration, it uses the profile's model as a raw ID on the `google` wire. In either case, `--model` overrides the profile. Subagents also accept raw model IDs on the session's wire.
+
+[Persistent teammates][teammate-tools] keep `send_message` and `list_peers` even if `tools` omits them. They can send messages even when `read_only` is true.
+
+Both `--profile` and `invoke_subagent` report available profile names when a requested profile is missing. See [Models] and [Subagents] for catalog, profile discovery, and delegation details.
 
 ## Agent Behavior
 
@@ -359,5 +367,6 @@ Optional table mapping kebab-case TUI action names to one or more key chord or k
 [Statusline]: ../tui/statusline.md
 [Subagents]: ../extensions/subagents.md
 [System Prompt]: system-prompt.md
+[teammate-tools]: ../extensions/subagents.md#depth-enforcement-and-tool-filtering
 [Themes]: ../tui/themes.md
 [TUI]: ../tui/tui.md

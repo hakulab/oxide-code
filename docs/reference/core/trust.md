@@ -22,7 +22,7 @@ When a workspace is untrusted, `ox` skips these project-local resources and uses
 
 ## Trusting and Revoking a Workspace
 
-- **First-launch interactive prompt**: When `ox chat` opens an untrusted repository on an interactive terminal, it prompts once (`[y/N]`) before loading project-local resources and saves an approved root to `$XDG_STATE_HOME/ox/trusted.toml`.
+- **Interactive prompt**: When `ox chat` opens an untrusted repository on an interactive terminal, it asks for approval (`[y/N]`) before loading project-local resources. It saves approved roots to `$XDG_STATE_HOME/ox/trusted.toml` and asks again on the next launch if you decline.
 - **Non-interactive fail-closed default**: Non-interactive commands (`ox run`, `ox acp`, `ox doctor`) and non-TTY sessions never prompt and treat untrusted workspaces as untrusted unless `--trust` is passed for that run or the root is already listed in `trusted.toml`.
 - **Revoking trust**: Remove the repository's path from `trusted_roots` in `$XDG_STATE_HOME/ox/trusted.toml`.
 
@@ -51,7 +51,7 @@ trusted_roots = [
 - **Atomic writes**: Updates create missing parent directories, write the serialized TOML to a sibling temporary file, and atomically rename it into place.
 - **Extension gating**: Project-local loaders check trust status before reading workspace files and skip them whenever a workspace is untrusted.
 - **CLI override**: Passing `--trust` to `ox chat`, `ox acp`, `ox run`, or `ox doctor` trusts the current workspace for that invocation without modifying `trusted.toml`. See [CLI].
-- **Tool execution permissions**: Workspace trust gates project-local configuration discovery, while per-call tool authorization is handled separately by the stateless unified permission gate (see [Permissions]).
+- **Tool execution permissions**: Workspace trust gates project-local configuration discovery, while the unified permission gate handles per-call tool authorization separately (see [Permissions]).
 
 [CLI]: cli.md
 [Configuration]: configuration.md#profiles

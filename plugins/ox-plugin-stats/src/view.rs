@@ -1,4 +1,4 @@
-//! Autonomous 4-tab ANSI fullscreen view renderer for `/stats`.
+//! Renders the tabbed fullscreen ANSI view for `/stats`.
 
 mod context;
 mod heatmap;
@@ -43,7 +43,7 @@ pub struct StatsView {
     pub tabs: Vec<ViewTab>,
 }
 
-/// Builds the 4-tab ANSI [`StatsView`] (`Overview`, `Models`, `Tools`, `Context`) for `render_ctx`.
+/// Builds a [`StatsView`] using the viewport width, glyphs, and theme from `render_ctx`.
 pub fn build_stats_view(
     range: StatsRange,
     report: &StatsReport,

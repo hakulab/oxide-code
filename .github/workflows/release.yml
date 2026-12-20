@@ -20,9 +20,13 @@ on:
     inputs:
       notes:
         description: >-
-          Tag whose release notes to republish from this ref's CHANGELOG.md, building
-          nothing (leave empty to build and check every target)
+          Tag whose release notes to republish from this ref's CHANGELOG.md
+          (skips builds and ignores the publish option)
         type: string
+      publish:
+        description: Publish the selected tag after checks pass (leave unchecked to verify only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,8 +44,8 @@ defaults:
 
 jobs:
   tagged-ci:
-    name: Check Tagged Commit CI
-    if: github.ref_type == 'tag' && !inputs.notes
+    name: Check Release
+    if: ${{ !inputs.notes }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -49,7 +53,33 @@ jobs:
       contents: read
 
     steps:
+      - name: Require a tag for publication
+        if: inputs.publish && github.ref_type != 'tag'
+        run: |
+          echo "::error::Select a tag to publish a release or uncheck publish to verify only."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check the package version
+        run: |
+          version=$(yq -e '.workspace.package.version' Cargo.toml)
+          if [[ "$GITHUB_REF_TYPE" == tag && "v$version" != "$GITHUB_REF_NAME" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the workspace version $version"
+            exit 1
+          fi
+
+          package_version=$(yq -e '.version' packages/default/package.toml)
+          if [[ "$package_version" != "$version" ]]; then
+            echo "::error file=packages/default/package.toml::Package version $package_version does not match the workspace version $version"
+            exit 1
+          fi
+
       - name: Wait for CI on the tagged commit
+        if: github.ref_type == 'tag'
         uses: hakulab/devkit/.github/actions/tagged-ci@v9
 
   build:
@@ -129,7 +159,7 @@ jobs:
 
   nix:
     name: Pin Nix packages
-    if: github.ref_type == 'tag' && !inputs.notes
+    if: github.event_name == 'push' || inputs.publish
     needs: tagged-ci
     permissions:
       contents: read
@@ -138,7 +168,6 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    if: github.ref_type == 'tag' && !inputs.notes
     needs: [tagged-ci, build, nix]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -178,7 +207,6 @@ jobs:
 
   homebrew:
     name: Notify Homebrew Tap
-    if: github.ref_type == 'tag' && !inputs.notes
     needs: publish
     uses: hakulab/devkit/.github/workflows/homebrew.yml@v9
     with:

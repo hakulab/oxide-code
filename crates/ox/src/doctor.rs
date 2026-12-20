@@ -1247,11 +1247,6 @@ mod tests {
     };
     use crate::test_support::{DISABLE_OFFICIAL_PLUGINS_TOML, mock_plugin_script};
 
-    const NOOP_HOOK_SCRIPT: &str = indoc! {"
-        #!/bin/sh
-        exit 0
-    "};
-
     #[tokio::test]
     async fn run_doctor_reports_checks_and_json_without_creating_missing_session_db() {
         let dir = TempDir::new().expect("tempdir");
@@ -1442,7 +1437,7 @@ mod tests {
 
                 [[plugins]]
                 name = "broken"
-                command = ["sh", "-c", "exit 1"]
+                command = ["false"]
 
                 {DISABLE_OFFICIAL_PLUGINS_TOML}
             "#},
@@ -1992,20 +1987,19 @@ mod tests {
         let scripts_dir = workdir.join("scripts");
         std::fs::create_dir_all(&scripts_dir).expect("create scripts dir");
 
-        let bin = dir.path().join("my-hook");
-        std::fs::write(&bin, NOOP_HOOK_SCRIPT).expect("write bin");
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-
-        let rel_hook = scripts_dir.join("local-hook.sh");
-        std::fs::write(&rel_hook, NOOP_HOOK_SCRIPT).expect("write rel hook");
-        std::fs::set_permissions(&rel_hook, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod rel hook");
+        for hook in [
+            dir.path().join("my-hook"),
+            scripts_dir.join("local-hook.sh"),
+        ] {
+            std::fs::write(&hook, "").expect("create hook");
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
 
         let valid = check_hooks(
             &[
                 HookConfig {
                     event: HookEvent::PreToolUse,
-                    matchers: vec!["bash".into(), "mcp__*".into()],
+                    matchers: vec!["bash".into(), "github__*".into()],
                     command: vec!["my-hook".into()],
                     timeout_ms: None,
                     on_error: HookErrorPolicy::Allow,

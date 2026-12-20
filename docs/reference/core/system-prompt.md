@@ -5,7 +5,9 @@ sidebar:
   order: 4
 ---
 
-`ox` assembles system prompts from an ordered list of named sections. You can customize individual sections through `AGENTS.md` layering, plugin prompt sections, or Markdown override files under `.ox/prompts/` without replacing the entire prompt.
+In agent sessions, `ox` assembles the system prompt from ordered sections. You can customize individual sections with `AGENTS.md` files, plugin contributions, or Markdown overrides under `.ox/prompts/`.
+
+`ox complete` skips these layers and sends only `--system` or, if omitted, the active [profile]'s `system_prompt`.
 
 ## Named Sections
 
@@ -13,7 +15,7 @@ sidebar:
 
 | Section         | Purpose                                                              |
 | --------------- | -------------------------------------------------------------------- |
-| `instructions`  | Layered `AGENTS.md` files and explicit CLI `--system` text           |
+| `instructions`  | Layered `AGENTS.md` files and CLI or profile instructions            |
 | `skills`        | Always-active skill bodies and on-demand skill index                 |
 | Plugin sections | Static `prompt_sections` from a plugin manifest or `prompt/sections` |
 
@@ -21,14 +23,15 @@ Updating a section by name replaces it in place while preserving section order, 
 
 ## `AGENTS.md` Instruction Loading
 
-The `instructions` section is assembled before directory overrides run by concatenating `AGENTS.md` files from lowest to highest precedence, followed by `--system` when provided, joined with `\n\n`:
+Before applying directory overrides, `ox` builds the `instructions` section by joining these sources with a blank line (`\n\n`), from lowest to highest precedence:
 
-1. `<package_root>/AGENTS.md` for each configured package root in list order (see [Package Roots]).
-2. `<config_root>/AGENTS.md` in the user configuration directory.
-3. `<workdir>/AGENTS.md` in the active workspace (requires workspace trust, see [Project Trust]).
-4. Explicit `--system` text passed on the CLI.
+1. `AGENTS.md` in bundled packages not listed in [`package_roots`][Package Roots]
+2. `<package_root>/AGENTS.md` for each explicit root in list order
+3. `<config_root>/AGENTS.md` in the user configuration directory
+4. `<workdir>/AGENTS.md` in the active workspace (requires workspace trust, see [Project Trust])
+5. CLI `--system` text or, when omitted, the active [profile]'s `system_prompt`
 
-Missing and whitespace-only files are skipped. Files resolving to the same canonical path are included once (first-seen wins), and unreadable or non-UTF-8 files log a warning without blocking sibling files.
+`ox` skips missing and whitespace-only files and includes each canonical path only once, at its first occurrence in this order. It warns about unreadable or non-UTF-8 files and continues loading the rest.
 
 ## Declarative Directory Overrides
 
@@ -42,9 +45,10 @@ Place `<section-name>.md` files in a `prompts/` directory to replace, extend, ad
 
 Prompt override directories apply from lowest to highest precedence, deduplicated by canonical path so no directory is applied twice:
 
-1. `<package_root>/prompts/` for each configured package root in list order (see [Package Roots]).
-2. `<config_root>/prompts/` in the user configuration directory.
-3. `<workdir>/.ox/prompts/` in the active workspace (requires workspace trust, see [Project Trust]).
+1. `prompts/` in bundled packages not listed in [`package_roots`][Package Roots]
+2. `<package_root>/prompts/` for each explicit root in list order
+3. `<config_root>/prompts/` in the user configuration directory
+4. `<workdir>/.ox/prompts/` in the active workspace (requires workspace trust, see [Project Trust])
 
 Directory loading follows these rules:
 
@@ -70,4 +74,5 @@ Declarative prompt overrides and custom compaction prompts expand `{{...}}` plac
 | `{{model}}`   | Active model identifier when available                                       |
 
 [Package Roots]: configuration.md#package-roots
+[profile]: configuration.md#profiles
 [Project Trust]: trust.md

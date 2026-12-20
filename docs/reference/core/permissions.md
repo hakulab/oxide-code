@@ -9,20 +9,20 @@ Every tool call in `oxide-code`, whether issued by the main agent, a spawned sub
 
 ## Session Modes
 
-Execution and approval posture is controlled by a single session mode, switched only by direct human input (`Shift+Tab` or `/mode [auto|plan|manual|yolo]`):
+The session mode controls tool access and approval. Only you can change it (`Shift+Tab` or `/mode [auto|plan|manual|yolo]`).
 
-| Mode     | Tool access                           | Approval behavior                                                                                                                                      |
-| -------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Manual` | All registered tools                  | Safe default without a classifier. Allows read-only tools and prompts before mutating tools unless a hook explicitly allows or denies                  |
-| `Auto`   | All registered tools                  | Unlocked (and default) when any permission classifier is active. Delegates mutating approvals to `PermissionRequest` hooks and falls back to prompting |
-| `Plan`   | Read-only tools plus `exit_plan_mode` | Injects planning guidance and requires interactive confirmation to leave Plan mode                                                                     |
-| `YOLO`   | All registered tools                  | Bypasses `PermissionRequest` checks while still running `PreToolUse` safety hooks, with a high-contrast warning badge and TUI notice                   |
+| Mode     | Tool access                            | Approval behavior                                                                                                                    |
+| -------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `Manual` | All registered tools                   | Allows read-only calls and prompts before mutating calls unless a hook decides otherwise                                             |
+| `Auto`   | All registered tools                   | Delegates approval to `PermissionRequest` hooks and prompts for unresolved mutating calls (default with an active classifier)        |
+| `Plan`   | Read-only tools and teammate messaging | Injects planning guidance and requires confirmation when the root agent calls `exit_plan_mode`                                       |
+| `YOLO`   | All registered tools                   | Bypasses `PermissionRequest` checks while still running `PreToolUse` safety hooks, with a high-contrast warning badge and TUI notice |
 
-`ox` is mechanism-agnostic about how a permission classifier decides. Any active permission classifier plugin (such as `ox-plugin-guard` with `[file_edits]` or `[auto_classifier]`, or deterministic rule-based plugins) or custom `PermissionRequest` command hook unlocks `Auto` mode.
+An active permission classifier plugin (such as `ox-plugin-guard` with `[file_edits]` or `[auto_classifier]`) or a `PermissionRequest` hook unlocks `Auto` mode.
 
 When no permission classifier plugin or `PermissionRequest` hook is active, `ox` defaults to `Manual`, hides `Auto` from `/mode` and `Shift+Tab` (cycling `Manual → Plan → YOLO → Manual`), and shows a setup hint if you run `/mode auto`.
 
-Mode transitions are human-only: no tool can change the session mode directly. In `Plan` mode, the model can only call `exit_plan_mode`, which bypasses `PermissionRequest` hooks and requires interactive confirmation (failing closed in headless runs) to leave `Plan` for `Auto` (when a classifier is active) or `Manual`.
+In `Plan` mode, agents can use read-only tools and teammates can still send messages. Only the root agent can call `exit_plan_mode` to request a mode change. The request bypasses `PermissionRequest` hooks and requires interactive confirmation (failing closed in headless runs). Approval switches the session to `Auto` (when a classifier is active) or `Manual` otherwise.
 
 ## Evaluation Precedence
 

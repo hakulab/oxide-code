@@ -19,13 +19,15 @@ brew install hakulab/tap/oxide-code
 
 ### Prebuilt Release Binaries
 
+Choose a tag on [GitHub Releases]. Replace `<tag>` with the full tag (including the leading `v`) and `<target>` with `aarch64-apple-darwin` (macOS Apple Silicon) or `x86_64-unknown-linux-gnu` (Linux x86_64).
+
 ```bash
 curl -fsSL \
-  https://github.com/hakulab/oxide-code/releases/latest/download/oxide-code-<target>.tar.gz \
+  "https://github.com/hakulab/oxide-code/releases/download/<tag>/oxide-code-<target>.tar.gz" \
   | tar -xz
 ```
 
-Replace `<target>` with `aarch64-apple-darwin` (macOS Apple Silicon) or `x86_64-unknown-linux-gnu` (Linux x86_64). Each archive on [GitHub Releases] bundles `ox` and the official `ox-plugin-*` binaries, with `.sha256` checksums and build attestations.
+Install `ox` in a directory on `PATH` and keep the bundled `ox-plugin-*` binaries and `packages/` directory alongside it. The release includes a `.sha256` checksum and a build attestation for each archive.
 
 ### Nix
 
@@ -118,9 +120,11 @@ ox run -p "Summarize the workspace layout"
 ox complete -p "Explain Rust lifetimes in three sentences"
 ```
 
-Bundled official plugins auto-enable when installed alongside `ox` or on `PATH` (see [Official Plugins]). Interactive launches prompt once to trust project-local `.ox/` configuration and record your decision in `$XDG_STATE_HOME/ox/trusted.toml` (see [Project Trust]).
+`ox` looks for official plugins beside its executable and on `PATH`. See [Official Plugins] for activation requirements.
 
-When no configuration file is found, `ox` requires `--model <id>` and defaults to the `google` wire.
+When you open an untrusted workspace interactively, `ox` asks whether to load project-local resources. It saves approvals in `$XDG_STATE_HOME/ox/trusted.toml` and asks again on the next interactive launch if you decline (see [Project Trust]).
+
+Without configuration, `ox` uses the `google` wire. Pass `--model <id>` or use `--profile` to select a discovered profile that specifies a model.
 
 ## Next Steps
 

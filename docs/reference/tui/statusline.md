@@ -43,7 +43,7 @@ The TUI sends the same enriched JSON payload to `ox-plugin-statusline` `render` 
   },
   "context": {
     "used_tokens": 12000,
-    "window_size": 1048576, // null when unknown
+    "window_size": 1048576, // omitted when unknown
   },
   // "idle", "thinking", "streaming", "compacting", or "tool:<name>"
   "status": "idle",

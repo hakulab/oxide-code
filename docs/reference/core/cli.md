@@ -13,17 +13,19 @@ This page documents the shipped `ox` subcommands, flags, and session storage.
 
 Model-backed commands (`acp`, `chat`, `complete`, and `run`) accept these flags:
 
-| Flag                       | Description                                                                    |
-| -------------------------- | ------------------------------------------------------------------------------ |
-| `--api-key <key>`          | Override the API key when no credential is set in config                       |
-| `--base-url <url>`         | Override the provider base URL                                                 |
-| `-c`, `--config <path>`    | Path to a TOML configuration file (also read from `OX_CONFIG`)                 |
-| `-m`, `--model <name>`     | Model key in the config file, or a wire model ID when no config file is loaded |
-| `--profile <name>`         | Named agent profile from config or `profiles/` (fails fast when missing)       |
-| `--reasoning-effort <lvl>` | Requested [reasoning effort]                                                   |
-| `-s`, `--system <text>`    | Optional system instruction                                                    |
+| Flag                       | Description                                                              |
+| -------------------------- | ------------------------------------------------------------------------ |
+| `--api-key <key>`          | Override the API key when no credential is set in config                 |
+| `--base-url <url>`         | Override the provider base URL                                           |
+| `-c`, `--config <path>`    | Path to a TOML configuration file (also read from `OX_CONFIG`)           |
+| `-m`, `--model <name>`     | Model key in `[models]`, or a wire model ID without configuration        |
+| `--profile <name>`         | Named agent profile from config or `profiles/` (fails fast when missing) |
+| `--reasoning-effort <lvl>` | Requested [reasoning effort]                                             |
+| `-s`, `--system <text>`    | Optional system instruction                                              |
 
-When `--config` and `OX_CONFIG` are unset, `ox` loads `$XDG_CONFIG_HOME/ox/config.toml`. If no configuration file is found, `ox` requires `--model <id>` and defaults to the `google` wire. An explicit `--config` or `OX_CONFIG` path that does not exist returns an error.
+When `--config` and `OX_CONFIG` are unset, `ox` looks for `$XDG_CONFIG_HOME/ox/config.toml`. An explicit `--config` or `OX_CONFIG` path that does not exist returns an error.
+
+With configuration loaded, `ox` looks up a `[models]` key from `--model`, the selected profile, or `default_model`, in that order. Without configuration, `ox` uses the `google` wire and requires a model ID from `--model` or the selected profile.
 
 ### Workspace Flags
 

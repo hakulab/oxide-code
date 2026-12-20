@@ -2493,7 +2493,7 @@
         "description": "Lifecycle event that triggers this hook."
       },
       "matchers": {
-        "description": "Optional matcher filters (exact names or `globset` globs, such as `[\"write\", \"edit\", \"mcp__*\"]`).\nMatches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`].\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
+        "description": "Optional exact names or `globset` patterns, such as `[\"write\", \"edit\", \"github__*\"]`.\nMatches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`].\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
         "items": {
           "type": "string"
         },
@@ -2690,7 +2690,7 @@
             "description": "Lifecycle event that triggers this hook."
           },
           "matchers": {
-            "description": "Optional matcher filters (exact names or `globset` globs, such as `[\"write\", \"edit\", \"mcp__*\"]`).\nMatches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`].\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
+            "description": "Optional exact names or `globset` patterns, such as `[\"write\", \"edit\", \"github__*\"]`.\nMatches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`].\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
             "items": {
               "type": "string"
             },
@@ -3744,7 +3744,7 @@
             "description": "Lifecycle event that triggers this hook."
           },
           "matchers": {
-            "description": "Optional matcher filters (exact names or `globset` globs, such as `[\"write\", \"edit\", \"mcp__*\"]`).\nMatches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`].\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
+            "description": "Optional exact names or `globset` patterns, such as `[\"write\", \"edit\", \"github__*\"]`.\nMatches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`].\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
             "items": {
               "type": "string"
             },

@@ -1,6 +1,6 @@
 [package]
 name = "ox-plugin-tools"
-description = "Core filesystem, search, and shell tools (read, write, edit, glob, grep, bash) plugin for oxide-code"
+description = "Core filesystem, search, and shell tools plugin for oxide-code"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true

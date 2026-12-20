@@ -1,8 +1,8 @@
 //! Out-of-process `/stats` plugin for `oxide-code`.
 //!
-//! Records turn and tool telemetry via `TurnEnd` and `PostToolUse` hooks into
-//! `$XDG_STATE_HOME/ox/stats.db` and serves `/stats` over NDJSON-RPC 2.0, returning a 4-tab
-//! ANSI-rendered view (`Overview`, `Models`, `Tools`, `Context`) and a Markdown table fallback.
+//! Records turn and tool telemetry from `TurnEnd` and `PostToolUse` hooks in
+//! `$XDG_STATE_HOME/ox/stats.db` by default. Serves `/stats` over NDJSON-RPC 2.0,
+//! returning a tabbed ANSI view with a Markdown table fallback.
 
 pub mod db;
 pub mod report;
