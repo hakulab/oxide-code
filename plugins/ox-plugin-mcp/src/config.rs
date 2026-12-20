@@ -576,10 +576,12 @@ mod tests {
         config
             .add_http_cli("remote=http://127.0.0.1:8080/mcp")
             .expect("add http");
-        assert_eq!(config.servers.len(), 3);
+        let keys: Vec<&str> = config.servers.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["_docs", "local", "remote"]);
 
         assert!(config.add_stdio_cli("missing_equals").is_err());
-        assert_eq!(config.servers.len(), 3);
+        let keys_after: Vec<&str> = config.servers.keys().map(String::as_str).collect();
+        assert_eq!(keys_after, vec!["_docs", "local", "remote"]);
     }
 
     #[test]

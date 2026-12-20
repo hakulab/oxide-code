@@ -256,25 +256,13 @@ fn load_ca_cert_bundle(path: &Path) -> Result<Vec<reqwest::Certificate>, ClientE
     Ok(certs)
 }
 
-/// Builds a [`reqwest::Client`] honoring `timeout_ms`, `extra_ca_certs`, `no_proxy`, and
-/// `extra_headers`, and restricting redirects to same-origin 307 / 308 responses.
-pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, ClientError> {
-    build_http_client_inner(config, true)
-}
-
-/// Builds a [`reqwest::Client`] for a [`Wire`] implementation, validating `extra_headers` eagerly
-/// without attaching them as `default_headers` so per-request auth resolution can suppress
-/// lower-priority static auth headers.
-pub(crate) fn build_wire_http_client(
-    config: &ProviderConfig,
-) -> Result<reqwest::Client, ClientError> {
-    build_http_client_inner(config, false)
-}
-
-fn build_http_client_inner(
-    config: &ProviderConfig,
-    attach_extra_headers: bool,
-) -> Result<reqwest::Client, ClientError> {
+/// Builds a [`reqwest::Client`] honoring `timeout_ms`, `extra_ca_certs`, and `no_proxy`,
+/// validating `extra_headers` eagerly, and restricting redirects to same-origin 307 / 308
+/// responses.
+///
+/// Request headers (including `extra_headers`) are merged per request in [`auth`] so higher-priority
+/// credentials can suppress conflicting static auth headers.
+pub(crate) fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, ClientError> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
         .redirect(same_origin_redirect_policy());
@@ -301,23 +289,16 @@ fn build_http_client_inner(
         builder = builder.tls_certs_only(extra_certs);
     }
 
-    if !config.extra_headers.is_empty() {
-        let mut headers = HeaderMap::new();
-        for (name, value) in &config.extra_headers {
-            let name_header = header_name(name)?;
-            let value_header = header_value(name, value)?;
-            headers.insert(name_header, value_header);
-        }
-        if attach_extra_headers {
-            builder = builder.default_headers(headers);
-        }
+    for (name, value) in &config.extra_headers {
+        _ = header_name(name)?;
+        _ = header_value(name, value)?;
     }
 
     Ok(builder.build()?)
 }
 
-// Reqwest only strips `Authorization` and `Cookie` cross-origin, which would leak `x-api-key` and
-// `x-goog-api-key`, and only 307 / 308 preserve the provider POST method and body.
+// Reqwest retains custom API-key headers across origins, and only 307 / 308 preserve the provider
+// POST method and body.
 fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         let same_origin = attempt

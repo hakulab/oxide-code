@@ -160,13 +160,15 @@ fn build_http_client_errors_on_invalid_extra_headers() {
 }
 
 #[tokio::test]
-async fn build_http_client_follows_same_origin_307_and_stops_on_302() {
+async fn build_http_client_follows_same_origin_307_and_308_and_stops_on_302() {
     let server = MockServer::start().await;
     let payload = json!({ "ping": true });
-    Mock::given(path("/start-307"))
-        .respond_with(ResponseTemplate::new(307).insert_header("location", "/end"))
-        .mount(&server)
-        .await;
+    for status in [307u16, 308] {
+        Mock::given(path(format!("/start-{status}")))
+            .respond_with(ResponseTemplate::new(status).insert_header("location", "/end"))
+            .mount(&server)
+            .await;
+    }
     Mock::given(path("/start-302"))
         .respond_with(ResponseTemplate::new(302).insert_header("location", "/end"))
         .mount(&server)
@@ -176,7 +178,7 @@ async fn build_http_client_follows_same_origin_307_and_stops_on_302() {
         .and(header("x-api-key", "test-key"))
         .and(body_json(&payload))
         .respond_with(ResponseTemplate::new(200))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     let http = build_http_client(&ProviderConfig {
@@ -185,13 +187,16 @@ async fn build_http_client_follows_same_origin_307_and_stops_on_302() {
     })
     .unwrap();
 
-    let followed = http
-        .post(format!("{}/start-307", server.uri()))
-        .header("x-api-key", "test-key")
-        .json(&payload)
-        .send()
-        .await
-        .unwrap();
+    for status in [307u16, 308] {
+        let followed = http
+            .post(format!("{}/start-{status}", server.uri()))
+            .header("x-api-key", "test-key")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(followed.status(), 200, "HTTP {status} should be followed");
+    }
     let stopped = http
         .post(format!("{}/start-302", server.uri()))
         .header("x-api-key", "test-key")
@@ -200,7 +205,6 @@ async fn build_http_client_follows_same_origin_307_and_stops_on_302() {
         .await
         .unwrap();
 
-    assert_eq!(followed.status(), 200);
     assert_eq!(stopped.status(), 302);
 }
 
@@ -571,7 +575,7 @@ async fn send_with_retry_handles_chunked_error_body_boundary() {
             }
             raw.push_str("0\r\n\r\n");
             socket.write_all(raw.as_bytes()).await.unwrap();
-            socket.shutdown().await.unwrap();
+            _ = socket.shutdown().await;
         });
 
         let cfg = ProviderConfig {

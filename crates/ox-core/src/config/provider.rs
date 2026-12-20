@@ -76,6 +76,7 @@ pub struct ProviderConfig {
     /// redacted in [`fmt::Debug`]).
     pub auth_command: Option<Vec<String>>,
     /// Additional HTTP headers sent with every request (values redacted in [`fmt::Debug`]).
+    /// Higher-priority credentials suppress conflicting static authentication headers.
     #[serde(default)]
     pub extra_headers: BTreeMap<String, String>,
     /// PEM CA certificate files. When non-empty, TLS verifies directly against these roots via

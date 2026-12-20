@@ -17,7 +17,7 @@ pub(crate) const EARLY_REFRESH_WINDOW: Duration = Duration::from_secs(60);
 /// Resolved per-request headers and provenance metadata.
 #[derive(Clone)]
 pub(crate) struct ResolvedRequestAuth {
-    /// Per-request HTTP headers to attach, overriding matching `config.extra_headers`.
+    /// Merged per-request HTTP headers to attach.
     pub headers: HeaderMap,
     /// Whether the active credential came from `auth_command`.
     pub from_auth_command: bool,
@@ -524,8 +524,12 @@ mod tests {
 
     #[tokio::test]
     async fn empty_google_auth_command_uses_environment_api_key_header() {
+        let mut extra_headers = BTreeMap::new();
+        extra_headers.insert("Authorization".into(), "Bearer stale-extra".into());
+        extra_headers.insert("X-Custom".into(), "keep-me".into());
         let cfg = ProviderConfig {
             auth_command: Some(vec!["true".into()]),
+            extra_headers,
             ..test_provider_config(ProviderWire::Google)
         };
         let mut cache = CredentialCache::new();
@@ -535,6 +539,7 @@ mod tests {
 
         assert!(!resolved.from_auth_command);
         assert_eq!(resolved.headers["x-goog-api-key"], "env-key");
+        assert_eq!(resolved.headers["x-custom"], "keep-me");
         assert!(!resolved.headers.contains_key(AUTHORIZATION));
     }
 

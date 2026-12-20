@@ -1061,14 +1061,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_client_follows_same_origin_307_and_stops_on_302_and_cross_origin() {
+    async fn http_client_follows_same_origin_307_and_308_and_stops_on_302_and_cross_origin() {
         let same_origin = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/start-307"))
-            .and(header("x-api-key", "test-key"))
-            .respond_with(ResponseTemplate::new(307).insert_header("location", "/end"))
-            .mount(&same_origin)
-            .await;
+        for status in [307u16, 308] {
+            Mock::given(method("POST"))
+                .and(path(format!("/start-{status}")))
+                .and(header("x-api-key", "test-key"))
+                .respond_with(ResponseTemplate::new(status).insert_header("location", "/end"))
+                .mount(&same_origin)
+                .await;
+        }
         Mock::given(method("POST"))
             .and(path("/start-302"))
             .and(header("x-api-key", "test-key"))
@@ -1089,20 +1091,22 @@ mod tests {
             .mount(&same_origin)
             .await;
 
-        let config_307 = McpServerConfig::Http(HttpServerConfig {
-            headers: BTreeMap::from([("x-api-key".to_owned(), "test-key".to_owned())]),
-            no_proxy: true,
-            ..test_http_config(format!("{}/start-307", same_origin.uri()))
-        });
-        let client = McpClient::connect("http-test", &config_307, None)
-            .await
-            .expect("same-origin 307 should succeed");
-        let reply = client
-            .call_tool("ping", json!({}))
-            .await
-            .expect("call tool after 307 redirect");
-        assert_eq!(reply.content, "pong");
-        client.shutdown().await;
+        for status in [307u16, 308] {
+            let config = McpServerConfig::Http(HttpServerConfig {
+                headers: BTreeMap::from([("x-api-key".to_owned(), "test-key".to_owned())]),
+                no_proxy: true,
+                ..test_http_config(format!("{}/start-{status}", same_origin.uri()))
+            });
+            let client = McpClient::connect("http-test", &config, None)
+                .await
+                .unwrap_or_else(|err| panic!("same-origin {status} should succeed: {err:?}"));
+            let reply = client
+                .call_tool("ping", json!({}))
+                .await
+                .unwrap_or_else(|err| panic!("call tool after {status} redirect: {err:?}"));
+            assert_eq!(reply.content, "pong");
+            client.shutdown().await;
+        }
 
         let config_302 = McpServerConfig::Http(HttpServerConfig {
             headers: BTreeMap::from([("x-api-key".to_owned(), "test-key".to_owned())]),
