@@ -396,22 +396,22 @@ fn type_input(
 fn keystroke_delay_ms(index: usize, prev: Option<char>, ch: char) -> u32 {
     // Deterministic rhythm offsets avoid metronomic keystroke pacing while keeping frames
     // reproducible.
-    const RHYTHM_MS: [i32; 12] = [-11, 7, -5, 14, -8, 4, 12, -13, 6, -4, 10, -7];
+    const RHYTHM_MS: [i32; 12] = [-6, 4, -3, 7, -4, 2, 6, -7, 3, -2, 5, -4];
 
     let base: i32 = match ch {
-        ' ' => 102,
-        '/' | '@' => 128,
-        '.' | '-' | '_' => 88,
-        _ if ch.is_ascii_uppercase() => 84,
-        _ => 66,
+        ' ' => 52,
+        '/' | '@' => 64,
+        '.' | '-' | '_' => 44,
+        _ if ch.is_ascii_uppercase() => 42,
+        _ => 34,
     };
     let word_onset = if matches!(prev, Some(' ' | '/' | '@')) {
-        14
+        8
     } else {
         0
     };
     let jitter = RHYTHM_MS[index % RHYTHM_MS.len()];
-    u32::try_from((base + word_onset + jitter).max(48)).expect("clamped delay is positive")
+    u32::try_from((base + word_onset + jitter).max(22)).expect("clamped delay is positive")
 }
 
 fn file_trigger_candidates() -> Vec<TriggerCandidate> {
