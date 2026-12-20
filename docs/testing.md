@@ -17,12 +17,15 @@ Run Layers 1 and 2 together across all workspace crates:
 cargo test --all-targets
 ```
 
+Target observable behavior, public contracts, and regression risks in unit and integration tests. Skip artificial coverage-padding tests that exercise unreachable private internals or derived `serde` boilerplate.
+
 ## Snapshot Testing (`insta`)
 
 Formatted text, tool output contracts, terminal frames, and SVG outputs use [`insta`][insta] snapshots:
 
 - **Running and updating**: `cargo test` checks snapshots in place and fails on drift. Review intentional updates interactively with `cargo insta review`, or overwrite in bulk with `INSTA_UPDATE=always cargo test`.
 - **One snapshot per test**: Use inline `@"..."` snapshots for concise or single-line outputs, and one default-named `.snap` file per test for multi-line TUI frames, SVG documents, and `ox-plugin-tools` contracts. Join width, case, or style matrices with `=== <label> ===` headers.
+- **Width matrices and suite layout**: Sample representative width breakpoints (such as narrow, medium, and wide) for width matrices, and split large snapshot or unit test suites by topic.
 - **Explicit assertions**: Keep behavioral, state-machine, cursor, hit-map, and style / color assertions explicit in test code.
 - **Determinism**: Pin terminal dimensions, use neutral synthetic paths, and avoid wall-clock timestamps or host environment variables in snapshotted output.
 - **Synthetic model names**: Use `TEST_MODEL`, `TEST_MODEL_ALT`, and `TEST_PROVIDER` from `ox_core::test_support` (or `"test-model"` in standalone plugins). An integration guardrail test blocks hardcoded real provider model prefixes outside allowlisted model-aware files.
@@ -55,7 +58,7 @@ Organize shared test helpers into these layers:
 2. **Crate-local test helpers**: place shared unit-test fixtures under `#[cfg(test)] pub(crate) mod test_support` and helpers shared across `tests/*.rs` under `tests/common/mod.rs`.
 3. **Internal cross-target crates**: extract an internal workspace crate (`publish = false`) when a generator binary and integration tests share implementation code.
 
-Keep shell test fixtures in `tests/fixtures/*.sh`. Pass paths and other dynamic inputs as arguments and use named flags for optional behavior. For multiline text fixtures in Rust, use `indoc!` or `formatdoc!` with named captures for interpolation and raw strings (`r"..."`, `r#"..."#`) to avoid escaping. Never build them from `\n`-chained literals or `concat!(...)` fragments.
+Keep multi-line, control-flow, reused, or protocol shell fixtures in `tests/fixtures/*.sh`, while trivial one- or two-line literal commands may stay inline. Pass paths and other dynamic inputs as arguments and use named flags for optional behavior. For multiline text fixtures in Rust, use `indoc!` or `formatdoc!` with named captures for interpolation and raw strings (`r"..."`, `r#"..."#`) to avoid escaping. Never build them from `\n`-chained literals or `concat!(...)` fragments.
 
 ## Benchmarks
 

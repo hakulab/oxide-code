@@ -13,11 +13,7 @@ pub(crate) struct CompactionPluginConfig {
     pub(crate) max_tokens: Option<u32>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-pub(crate) struct InitializeParams {
-    #[serde(default)]
-    pub(crate) config: CompactionPluginConfig,
-}
+pub(crate) type InitializeParams = ox_protocol::plugin::InitializeParams<CompactionPluginConfig>;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -1,32 +1,51 @@
 //! Standalone `ox-plugin-statusline` binary for `oxide-code`.
 
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use indoc::indoc;
+use clap::Parser;
+use clap::builder::{OsStringValueParser, TypedValueParser as _};
 use ox_plugin_statusline::protocol::StatusLineInput;
 use ox_plugin_statusline::render::StatuslineEngine;
 use ox_plugin_statusline::server::{DEFAULT_IDLE_TIMEOUT, serve_socket, serve_stdio};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
-const USAGE: &str = indoc! {"
-    Usage: ox-plugin-statusline [OPTIONS]
+#[derive(Debug, Parser)]
+#[command(
+    name = "ox-plugin-statusline",
+    version,
+    about = "Bundled statusline renderer plugin for oxide-code"
+)]
+struct Cli {
+    /// Render one `StatusLineInput` JSON object from stdin and exit.
+    #[arg(long, conflicts_with = "socket")]
+    once: bool,
+    /// Serve JSON-RPC requests over a Unix domain socket.
+    #[arg(
+        long,
+        value_name = "PATH",
+        allow_hyphen_values = true,
+        value_parser = OsStringValueParser::new().try_map(parse_non_empty_path)
+    )]
+    socket: Option<PathBuf>,
+    /// Exit socket server after inactivity in seconds with zero connected clients (requires --socket).
+    #[arg(long, value_name = "SECONDS", requires = "socket")]
+    idle_timeout: Option<u64>,
+}
 
-    Options:
-          --once                    Render one StatusLineInput JSON object from stdin and exit
-          --socket <PATH>           Serve JSON-RPC requests over a Unix domain socket
-          --idle-timeout <SECONDS>  Exit socket server after inactivity (requires --socket)
-      -h, --help                    Print help
-      -V, --version                 Print version
-"};
+fn parse_non_empty_path(raw: OsString) -> Result<PathBuf, String> {
+    if raw.is_empty() {
+        return Err("path must not be empty".to_owned());
+    }
+    Ok(PathBuf::from(raw))
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {
-    Help,
-    Version,
     Once,
     Socket {
         path: PathBuf,
@@ -35,10 +54,27 @@ enum Mode {
     Stdio,
 }
 
+impl From<Cli> for Mode {
+    fn from(cli: Cli) -> Self {
+        if cli.once {
+            Self::Once
+        } else if let Some(path) = cli.socket {
+            Self::Socket {
+                path,
+                idle_timeout: cli
+                    .idle_timeout
+                    .map_or(DEFAULT_IDLE_TIMEOUT, Duration::from_secs),
+            }
+        } else {
+            Self::Stdio
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     execute(
-        std::env::args().skip(1),
+        std::env::args_os().skip(1),
         tokio::io::stdin(),
         tokio::io::stdout(),
         &mut io::stderr(),
@@ -46,21 +82,25 @@ async fn main() -> ExitCode {
     .await
 }
 
-async fn execute<R, W, E>(
-    args: impl IntoIterator<Item = String>,
-    stdin: R,
-    stdout: W,
-    stderr: &mut E,
-) -> ExitCode
+async fn execute<R, W, E, I, T>(args: I, stdin: R, mut stdout: W, stderr: &mut E) -> ExitCode
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
     E: Write,
+    I: IntoIterator<Item = T>,
+    T: Into<OsString>,
 {
     let mode = match parse_args(args) {
         Ok(mode) => mode,
-        Err(msg) => {
-            _ = writeln!(stderr, "ox-plugin-statusline: {msg}");
+        Err(err) if err.exit_code() == 0 => {
+            if let Err(io_err) = write_stdout(&mut stdout, err.to_string().as_bytes()).await {
+                _ = writeln!(stderr, "ox-plugin-statusline: {io_err}");
+                return ExitCode::FAILURE;
+            }
+            return ExitCode::SUCCESS;
+        }
+        Err(err) => {
+            _ = write!(stderr, "{err}");
             return ExitCode::FAILURE;
         }
     };
@@ -79,13 +119,6 @@ where
     W: AsyncWrite + Unpin,
 {
     match mode {
-        Mode::Help => write_stdout(&mut stdout, USAGE.as_bytes()).await,
-
-        Mode::Version => {
-            let line = format!("ox-plugin-statusline {}\n", env!("CARGO_PKG_VERSION"));
-            write_stdout(&mut stdout, line.as_bytes()).await
-        }
-
         Mode::Once => {
             let mut raw = String::new();
             stdin
@@ -127,76 +160,16 @@ async fn write_stdout<W: AsyncWrite + Unpin>(stdout: &mut W, bytes: &[u8]) -> Re
         .map_err(|err| format!("failed to write stdout: {err}"))
 }
 
-fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
-    let mut iter = args.into_iter();
-    let mut help = false;
-    let mut version = false;
-    let mut once = false;
-    let mut socket: Option<PathBuf> = None;
-    let mut idle_timeout = DEFAULT_IDLE_TIMEOUT;
-    let mut saw_idle_timeout = false;
-
-    while let Some(arg) = iter.next() {
-        let (flag, inline_value) = match arg.split_once('=') {
-            Some((flag, value)) => (flag, Some(value)),
-            None => (arg.as_str(), None),
-        };
-
-        match flag {
-            "--help" | "-h" if inline_value.is_none() => help = true,
-            "--version" | "-V" if inline_value.is_none() => version = true,
-            "--once" if inline_value.is_none() => once = true,
-            "--socket" => {
-                let value = match inline_value {
-                    Some(v) => v.to_owned(),
-                    None => iter
-                        .next()
-                        .ok_or_else(|| "--socket requires a path argument".to_owned())?,
-                };
-                if value.is_empty() {
-                    return Err("--socket requires a path argument".to_owned());
-                }
-                socket = Some(PathBuf::from(value));
-            }
-            "--idle-timeout" => {
-                let value = match inline_value {
-                    Some(v) => v.to_owned(),
-                    None => iter
-                        .next()
-                        .ok_or_else(|| "--idle-timeout requires a seconds argument".to_owned())?,
-                };
-                if value.is_empty() {
-                    return Err("--idle-timeout requires a seconds argument".to_owned());
-                }
-                let secs: u64 = value
-                    .parse()
-                    .map_err(|_| format!("invalid --idle-timeout value `{value}`"))?;
-                idle_timeout = Duration::from_secs(secs);
-                saw_idle_timeout = true;
-            }
-            _ => return Err(format!("unknown argument `{arg}`")),
-        }
-    }
-
-    if help {
-        return Ok(Mode::Help);
-    }
-    if version {
-        return Ok(Mode::Version);
-    }
-    if once && socket.is_some() {
-        return Err("--once and --socket cannot be used together".to_owned());
-    }
-    if saw_idle_timeout && socket.is_none() {
-        return Err("--idle-timeout requires --socket".to_owned());
-    }
-    if once {
-        return Ok(Mode::Once);
-    }
-    if let Some(path) = socket {
-        return Ok(Mode::Socket { path, idle_timeout });
-    }
-    Ok(Mode::Stdio)
+fn parse_args<I, T>(args: I) -> Result<Mode, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString>,
+{
+    Cli::try_parse_from(
+        std::iter::once(OsString::from("ox-plugin-statusline"))
+            .chain(args.into_iter().map(Into::into)),
+    )
+    .map(Mode::from)
 }
 
 #[cfg(test)]
@@ -342,8 +315,42 @@ mod tests {
         assert!(
             String::from_utf8(arg_err)
                 .expect("utf-8 stderr")
-                .contains("unknown argument `--unknown`")
+                .contains("--unknown")
         );
+
+        let mut version_out = Vec::new();
+        let mut version_err = Vec::new();
+        let version_code = execute(
+            ["--version".to_owned()],
+            tokio::io::empty(),
+            &mut version_out,
+            &mut version_err,
+        )
+        .await;
+        assert_eq!(version_code, ExitCode::SUCCESS);
+        assert!(
+            String::from_utf8(version_out)
+                .expect("utf-8 stdout")
+                .starts_with("ox-plugin-statusline ")
+        );
+        assert_eq!(String::from_utf8_lossy(&version_err), "");
+
+        let mut help_out = Vec::new();
+        let mut help_err = Vec::new();
+        let help_code = execute(
+            ["--help".to_owned()],
+            tokio::io::empty(),
+            &mut help_out,
+            &mut help_err,
+        )
+        .await;
+        assert_eq!(help_code, ExitCode::SUCCESS);
+        assert!(
+            String::from_utf8(help_out)
+                .expect("utf-8 stdout")
+                .contains("Usage: ox-plugin-statusline")
+        );
+        assert_eq!(String::from_utf8_lossy(&help_err), "");
     }
 
     #[tokio::test]
@@ -375,7 +382,13 @@ mod tests {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
 
-        let code = execute([], request.as_slice(), &mut stdout, &mut stderr).await;
+        let code = execute(
+            std::iter::empty::<&str>(),
+            request.as_slice(),
+            &mut stdout,
+            &mut stderr,
+        )
+        .await;
 
         assert_eq!(code, ExitCode::SUCCESS);
         let response = String::from_utf8(stdout).expect("utf-8 stdout");
@@ -386,10 +399,6 @@ mod tests {
     #[test]
     fn parse_args_handles_all_cli_modes_and_rejects_invalid_inputs() {
         let valid_cases: &[(&[&str], Mode)] = &[
-            (&["--help"], Mode::Help),
-            (&["-h"], Mode::Help),
-            (&["--version"], Mode::Version),
-            (&["-V"], Mode::Version),
             (&["--once"], Mode::Once),
             (
                 &["--socket", "/tmp/test.sock"],
@@ -419,52 +428,54 @@ mod tests {
                     idle_timeout: Duration::from_secs(15),
                 },
             ),
+            (
+                &["--socket", "-cache/ox.sock"],
+                Mode::Socket {
+                    path: PathBuf::from("-cache/ox.sock"),
+                    idle_timeout: DEFAULT_IDLE_TIMEOUT,
+                },
+            ),
             (&[], Mode::Stdio),
         ];
 
         for (args, expected) in valid_cases {
             let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
-            assert_eq!(parse_args(owned).as_ref(), Ok(expected), "args {args:?}");
-        }
-
-        let invalid_cases: &[(&[&str], &str)] = &[
-            (&["--socket"], "--socket requires a path argument"),
-            (&["--socket", ""], "--socket requires a path argument"),
-            (&["--socket="], "--socket requires a path argument"),
-            (
-                &["--socket", "/tmp/test.sock", "--idle-timeout"],
-                "--idle-timeout requires a seconds argument",
-            ),
-            (
-                &["--socket=/tmp/test.sock", "--idle-timeout="],
-                "--idle-timeout requires a seconds argument",
-            ),
-            (
-                &["--socket", "/tmp/test.sock", "--idle-timeout", "abc"],
-                "invalid --idle-timeout value `abc`",
-            ),
-            (
-                &["--socket=/tmp/test.sock", "--idle-timeout=abc"],
-                "invalid --idle-timeout value `abc`",
-            ),
-            (
-                &["--once", "--socket", "x"],
-                "--once and --socket cannot be used together",
-            ),
-            (
-                &["--idle-timeout", "10"],
-                "--idle-timeout requires --socket",
-            ),
-            (&["--unknown"], "unknown argument `--unknown`"),
-        ];
-
-        for (args, expected_err) in invalid_cases {
-            let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
             assert_eq!(
-                parse_args(owned),
-                Err((*expected_err).to_owned()),
+                parse_args(owned).expect("valid args"),
+                *expected,
                 "args {args:?}"
             );
+        }
+
+        let display_cases: &[(&[&str], clap::error::ErrorKind)] = &[
+            (&["--help"], clap::error::ErrorKind::DisplayHelp),
+            (&["-h"], clap::error::ErrorKind::DisplayHelp),
+            (&["--version"], clap::error::ErrorKind::DisplayVersion),
+            (&["-V"], clap::error::ErrorKind::DisplayVersion),
+        ];
+        for (args, expected_kind) in display_cases {
+            let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let err = parse_args(owned).expect_err("help/version exits via clap::Error");
+            assert_eq!(err.kind(), *expected_kind, "args {args:?}");
+        }
+
+        let invalid_cases: &[&[&str]] = &[
+            &["--socket"],
+            &["--socket", ""],
+            &["--socket="],
+            &["--socket", "/tmp/test.sock", "--idle-timeout"],
+            &["--socket=/tmp/test.sock", "--idle-timeout="],
+            &["--socket", "/tmp/test.sock", "--idle-timeout", "abc"],
+            &["--socket=/tmp/test.sock", "--idle-timeout=abc"],
+            &["--once", "--socket", "x"],
+            &["--idle-timeout", "10"],
+            &["--unknown"],
+        ];
+
+        for args in invalid_cases {
+            let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let err = parse_args(owned).expect_err("invalid args should fail");
+            assert_ne!(err.exit_code(), 0, "args {args:?} should fail");
         }
     }
 }

@@ -12,20 +12,21 @@ use std::sync::Arc;
 
 use futures_util::future::join_all;
 use indoc::indoc;
-use ox_jsonrpc::parse_optional_params;
+use ox_jsonrpc::{parse_optional_params, parse_params};
 use ox_protocol::display::sanitize_single_line;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 pub use self::server::serve;
-use crate::config::{McpConfig, McpServerConfig};
+use crate::config::{McpConfig, McpServerConfig, redact_serde_string_literals};
 use crate::mcp::{McpClient, format_stderr_suffix};
 use crate::protocol::{
-    CommandInvokeParams, HostLogLevel, HostLogParams, METHOD_SERVICE_RESTART, PluginCapabilities,
-    PluginCommand, PluginCommandArg, PluginCommandOutput, PluginManifest, PluginServiceState,
-    PluginServiceStatus, PromptSection, RpcError, RpcRequest, RpcResponse, ServiceRestartParams,
-    ServiceRestartResult, ToolCallParams, ToolDefinition, split_command_name, split_tool_name,
+    CommandInvokeParams, HostLogLevel, HostLogParams, InitializeParams, METHOD_SERVICE_RESTART,
+    PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandOutput, PluginManifest,
+    PluginServiceState, PluginServiceStatus, PromptSection, RpcError, RpcRequest, RpcResponse,
+    ServiceRestartParams, ServiceRestartResult, ToolCallParams, ToolDefinition, split_command_name,
+    split_tool_name,
 };
 
 const LOG_TARGET: &str = "ox_plugin_mcp";
@@ -68,11 +69,6 @@ fn warn_host_log(message: String) -> HostLogParams {
         message,
         target: Some(LOG_TARGET.to_owned()),
     }
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct InitializeParams {
-    config: Option<InlineMcpConfig>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -239,14 +235,9 @@ impl McpBridge {
         raw_params: Value,
         logs: &mut Vec<HostLogParams>,
     ) -> RpcResponse {
-        let params: ToolCallParams = match serde_json::from_value(raw_params) {
+        let params: ToolCallParams = match parse_params("tool/call", raw_params) {
             Ok(parsed) => parsed,
-            Err(err) => {
-                return RpcResponse::err(
-                    id,
-                    RpcError::invalid_params(format!("invalid tool/call params: {err}")),
-                );
-            }
+            Err(err) => return RpcResponse::err(id, err),
         };
 
         let Some((server_name, tool_name)) = split_tool_name(&params.name) else {
@@ -348,14 +339,9 @@ impl McpBridge {
         raw_params: Value,
         logs: &mut Vec<HostLogParams>,
     ) -> RpcResponse {
-        let params: CommandInvokeParams = match serde_json::from_value(raw_params) {
+        let params: CommandInvokeParams = match parse_params("command/invoke", raw_params) {
             Ok(parsed) => parsed,
-            Err(err) => {
-                return RpcResponse::err(
-                    id,
-                    RpcError::invalid_params(format!("invalid command/invoke params: {err}")),
-                );
-            }
+            Err(err) => return RpcResponse::err(id, err),
         };
 
         match Self::invoke_command(bridge, params, logs).await {
@@ -438,16 +424,9 @@ impl McpBridge {
         raw_params: Value,
         logs: &mut Vec<HostLogParams>,
     ) -> RpcResponse {
-        let params: ServiceRestartParams = match serde_json::from_value(raw_params) {
+        let params: ServiceRestartParams = match parse_params(METHOD_SERVICE_RESTART, raw_params) {
             Ok(parsed) => parsed,
-            Err(err) => {
-                return RpcResponse::err(
-                    id,
-                    RpcError::invalid_params(format!(
-                        "invalid {METHOD_SERVICE_RESTART} params: {err}"
-                    )),
-                );
-            }
+            Err(err) => return RpcResponse::err(id, err),
         };
 
         let lifecycle = Arc::clone(&bridge.lock().await.lifecycle);
@@ -682,7 +661,11 @@ impl McpBridge {
     }
 
     fn merge_initialize_config(&mut self, params: Value) -> Result<(), RpcError> {
-        let parsed: InitializeParams = parse_optional_params("initialize", params)?;
+        let parsed: InitializeParams<Option<InlineMcpConfig>> =
+            parse_optional_params("initialize", params).map_err(|mut err| {
+                err.message = redact_serde_string_literals(&err.message);
+                err
+            })?;
         let Some(inline) = parsed.config else {
             return Ok(());
         };

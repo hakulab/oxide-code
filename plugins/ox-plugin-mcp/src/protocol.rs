@@ -7,11 +7,11 @@ pub(crate) use ox_protocol::display::{
     DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, ToolDisplay, truncate_display_text,
 };
 pub(crate) use ox_protocol::plugin::{
-    CommandInvokeParams, HOST_METHOD_LOG, HostLogLevel, HostLogParams, METHOD_SERVICE_RESTART,
-    PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandOutput,
-    PluginCommandOutputMode, PluginManifest, PluginServiceState, PluginServiceStatus,
-    PromptSection, ServiceRestartParams, ServiceRestartResult, ToolCallParams, ToolCallResult,
-    ToolDefinition,
+    CommandInvokeParams, HOST_METHOD_LOG, HostLogLevel, HostLogParams, InitializeParams,
+    METHOD_SERVICE_RESTART, PluginCapabilities, PluginCommand, PluginCommandArg,
+    PluginCommandOutput, PluginCommandOutputMode, PluginManifest, PluginServiceState,
+    PluginServiceStatus, PromptSection, ServiceRestartParams, ServiceRestartResult, ToolCallParams,
+    ToolCallResult, ToolDefinition,
 };
 
 /// Separator placed between the MCP server name and the MCP tool name.

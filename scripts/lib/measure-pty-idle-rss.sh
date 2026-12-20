@@ -35,22 +35,21 @@ cleanup() {
   fi
 }
 
-is_macos="$1"
-wait_sec="$2"
-linux_cmd="$3"
-shift 3
+wait_sec="$1"
+shift
 
 child_pid=""
 script_pid=""
 cleaned=0
 
-if [[ "$is_macos" == "true" ]]; then
+if [[ "$(uname -s)" == "Darwin" ]]; then
   script_args=(/dev/null "$@")
 else
-  script_args=(-c "$linux_cmd" /dev/null)
+  printf -v quoted_cmd '%q ' "$@"
+  script_args=(-c "exec ${quoted_cmd% }" /dev/null)
 fi
 
-SHELL=/bin/sh TERM=xterm-256color script -q "${script_args[@]}" </dev/null >/dev/null 2>&1 &
+SHELL="$BASH" TERM=xterm-256color script -q "${script_args[@]}" </dev/null >/dev/null 2>&1 &
 script_pid="$!"
 trap cleanup EXIT INT TERM
 

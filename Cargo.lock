@@ -2026,6 +2026,7 @@ name = "ox-plugin-compaction"
 version = "0.2.0-rc.2"
 dependencies = [
  "anyhow",
+ "clap",
  "indoc",
  "ox-core",
  "ox-jsonrpc",
@@ -2084,6 +2085,7 @@ name = "ox-plugin-stats"
 version = "0.2.0-rc.2"
 dependencies = [
  "anyhow",
+ "clap",
  "indoc",
  "insta",
  "jiff",
@@ -2107,6 +2109,7 @@ version = "0.2.0-rc.2"
 dependencies = [
  "anstyle",
  "anstyle-parse",
+ "clap",
  "indoc",
  "insta",
  "ox-jsonrpc",
@@ -2124,6 +2127,7 @@ name = "ox-plugin-tools"
 version = "0.2.0-rc.2"
 dependencies = [
  "anyhow",
+ "clap",
  "globset",
  "ignore",
  "indoc",

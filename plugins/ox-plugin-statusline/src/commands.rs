@@ -5,8 +5,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ox_sys::process::ProcessGroupChild;
-use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
+use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio::task::JoinSet;
@@ -201,44 +200,20 @@ async fn run_command(cwd: &str, cmd: &[String], cmd_timeout: Duration) -> Option
     }
 
     let mut child = ProcessGroupChild::spawn(&mut command).ok()?;
-    let stdout = child.take_stdout()?;
-
-    let outcome = tokio::select! {
-        biased;
-        () = tokio::time::sleep(cmd_timeout) => None,
-        result = async {
-            let bytes = read_bounded_first_line(stdout, MAX_COMMAND_STDOUT_BYTES).await.ok()?;
-            let status = child.wait().await.ok()?;
-            Some((status, bytes))
-        } => result,
-    };
-
-    let Some((status, bytes)) = outcome else {
-        child.terminate().await;
+    let ProcessOutput::Completed(output) = child
+        .wait_with_bounded_output(None, Some(cmd_timeout), None, MAX_COMMAND_STDOUT_BYTES)
+        .await
+        .ok()?
+    else {
         return None;
     };
-    if !status.success() {
+    if !output.status.success() {
         return None;
     }
 
-    let text = String::from_utf8_lossy(&bytes);
+    let text = String::from_utf8_lossy(&output.stdout);
     let first_line = text.lines().next().unwrap_or_default();
     (!first_line.is_empty()).then(|| first_line.to_owned())
-}
-
-async fn read_bounded_first_line<R: AsyncRead + Unpin>(
-    reader: R,
-    max_bytes: usize,
-) -> std::io::Result<Vec<u8>> {
-    let mut limited = reader.take(max_bytes as u64);
-    let mut line = Vec::new();
-    let mut buffered = BufReader::new(&mut limited);
-    _ = buffered.read_until(b'\n', &mut line).await?;
-    drop(buffered);
-
-    let mut remaining = limited.into_inner();
-    _ = tokio::io::copy(&mut remaining, &mut tokio::io::sink()).await?;
-    Ok(line)
 }
 
 #[cfg(test)]
@@ -303,8 +278,11 @@ mod tests {
 
         let mut slow = counter_command(&dir.path().join("count.txt"), "late");
         slow.extend(["--sleep".to_owned(), "5".to_owned()]);
-        let failure = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fail.sh");
-        let fail = vec!["sh".to_owned(), failure.to_string_lossy().into_owned()];
+        let fail = vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            "printf 'unusable\\n'; exit 1".to_owned(),
+        ];
         let ok = vec!["echo".to_owned(), "good".to_owned()];
 
         let out = cache

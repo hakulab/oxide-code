@@ -15,7 +15,7 @@ workspace = true
 [dependencies]
 anstyle.workspace = true
 anstyle-parse.workspace = true
-indoc.workspace = true
+clap.workspace = true
 ox-jsonrpc.workspace = true
 ox-protocol.workspace = true
 ox-sys.workspace = true
@@ -25,6 +25,7 @@ tokio = { workspace = true, features = ["io-std", "net"] }
 unicode-width.workspace = true
 
 [dev-dependencies]
+indoc.workspace = true
 insta.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
