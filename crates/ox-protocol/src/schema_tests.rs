@@ -440,6 +440,92 @@ fn check_schema_compatibility_allows_additive_and_rejects_breaking_changes() {
     }
 }
 
+#[test]
+fn check_schema_compatibility_rejects_unconstrained_narrowing_and_allows_widening() {
+    let wrap = |prop: Value| {
+        json!({
+            "Demo": {
+                "type": "object",
+                "properties": { "arguments": prop }
+            }
+        })
+    };
+
+    for (label, golden, current) in [
+        (
+            "empty_object_to_string",
+            json!({}),
+            json!({ "type": "string" }),
+        ),
+        (
+            "bool_true_to_string",
+            json!(true),
+            json!({ "type": "string" }),
+        ),
+        (
+            "described_unconstrained_to_string",
+            json!({ "description": "arbitrary JSON" }),
+            json!({ "type": "string" }),
+        ),
+        (
+            "unconstrained_to_not_empty",
+            json!({}),
+            json!({ "not": {} }),
+        ),
+        (
+            "any_of_with_true_to_string",
+            json!({ "anyOf": [{ "type": "string" }, true] }),
+            json!({ "type": "string" }),
+        ),
+        (
+            "unconstrained_array_items_to_string",
+            json!({ "type": "array", "items": true }),
+            json!({ "type": "array", "items": { "type": "string" } }),
+        ),
+        (
+            "additional_properties_true_to_string",
+            json!({ "type": "object", "additionalProperties": true }),
+            json!({ "type": "object", "additionalProperties": { "type": "string" } }),
+        ),
+    ] {
+        assert_ne!(
+            check_schema_compatibility(&wrap(golden), &wrap(current)),
+            Vec::new(),
+            "unconstrained narrowing case `{label}` must fail compatibility check"
+        );
+    }
+
+    for (label, golden, current) in [
+        (
+            "string_to_empty_object",
+            json!({ "type": "string" }),
+            json!({}),
+        ),
+        (
+            "string_to_bool_true",
+            json!({ "type": "string" }),
+            json!(true),
+        ),
+        ("bool_true_to_empty_object", json!(true), json!({})),
+        (
+            "string_to_any_of_with_true",
+            json!({ "type": "string" }),
+            json!({ "anyOf": [{ "type": "string" }, true] }),
+        ),
+        (
+            "additional_properties_string_to_true",
+            json!({ "type": "object", "additionalProperties": { "type": "string" } }),
+            json!({ "type": "object", "additionalProperties": true }),
+        ),
+    ] {
+        assert_eq!(
+            check_schema_compatibility(&wrap(golden), &wrap(current)),
+            Vec::new(),
+            "widening or equivalent unconstrained case `{label}` must pass compatibility check"
+        );
+    }
+}
+
 fn current_v1_wire_schema() -> Value {
     let mut schemas = BTreeMap::new();
 
@@ -617,6 +703,10 @@ impl<'a> SchemaCompareCtx<'a> {
         if is_unconstrained_schema(current) {
             return;
         }
+        if is_unconstrained_schema(golden) {
+            self.push(path, "narrowed unconstrained schema to constrained schema");
+            return;
+        }
 
         match (
             unwrap_nullable_union(golden),
@@ -739,10 +829,12 @@ impl<'a> SchemaCompareCtx<'a> {
         }
 
         if let (Some(g_add), Some(c_add)) = (
-            golden.get("additionalProperties").filter(|v| v.is_object()),
+            golden
+                .get("additionalProperties")
+                .filter(|v| v.is_object() || v.is_boolean()),
             current
                 .get("additionalProperties")
-                .filter(|v| v.is_object()),
+                .filter(|v| v.is_object() || v.is_boolean()),
         ) {
             self.compare(&format!("{path}.*"), g_add, c_add);
         }
@@ -824,16 +916,33 @@ fn resolve_ref<'a>(
 }
 
 fn is_unconstrained_schema(schema: &Value) -> bool {
+    const ANNOTATION_KEYS: &[&str] = &[
+        "description",
+        "title",
+        "default",
+        "$comment",
+        "examples",
+        "readOnly",
+        "writeOnly",
+        "deprecated",
+    ];
+
     match schema {
         Value::Bool(true) => true,
         Value::Object(obj) => {
-            !obj.contains_key("type")
-                && !obj.contains_key("const")
-                && !obj.contains_key("enum")
-                && !obj.contains_key("oneOf")
-                && !obj.contains_key("anyOf")
-                && !obj.contains_key("properties")
-                && !obj.contains_key("$ref")
+            if obj
+                .keys()
+                .all(|key| ANNOTATION_KEYS.contains(&key.as_str()))
+            {
+                return true;
+            }
+            obj.get("anyOf")
+                .and_then(Value::as_array)
+                .is_some_and(|branches| {
+                    obj.keys()
+                        .all(|key| key == "anyOf" || ANNOTATION_KEYS.contains(&key.as_str()))
+                        && branches.iter().any(is_unconstrained_schema)
+                })
         }
         _ => false,
     }
