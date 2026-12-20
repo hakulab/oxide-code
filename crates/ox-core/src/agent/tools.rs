@@ -11,8 +11,9 @@ use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
 use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
 use crate::message::ContentBlock;
 use crate::permissions::{
-    PermissionGateContext, PermissionRequest, SessionMode, evaluate_tool_permission,
-    format_permission_denied, format_plan_mode_tool_disabled,
+    PermissionGateContext, PermissionRequest, PreToolUseDecision, SessionMode,
+    evaluate_pre_tool_use, evaluate_tool_permission, format_permission_denied,
+    format_plan_mode_tool_disabled,
 };
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
 use crate::tools::{
@@ -183,28 +184,25 @@ async fn run_pre_tool_hooks(
     if ctx.runtime.hooks.is_empty() {
         return (None, None);
     }
-    let pre_input = HookInput::pre_tool_use(&ctx.runtime.tool_ctx.cwd, name, arguments.clone())
-        .with_trusted(ctx.runtime.tool_ctx.trusted)
-        .with_session_id(ctx.session_id())
-        .with_session_mode(ctx.session_mode())
-        .with_tool_read_only(ctx.runtime.tools.is_read_only(name));
-    match ctx.runtime.hooks.run(&pre_input).await {
-        HookOutcome::Block { reason } => (
-            Some(ToolOutput::error(format!("Blocked by hook: {reason}"))),
-            None,
-        ),
-
-        HookOutcome::Allow {
-            system_message,
-            updated_input,
-        } => {
-            if let Some(updated) = updated_input {
-                *arguments = updated;
-            }
-            (None, system_message)
-        }
-
-        HookOutcome::Error { .. } => (None, None),
+    let session_id = ctx.session_id();
+    let gate_ctx = PermissionGateContext {
+        cwd: &ctx.runtime.tool_ctx.cwd,
+        trusted: ctx.runtime.tool_ctx.trusted,
+        session_id: session_id.as_deref(),
+        session_mode: ctx.session_mode(),
+        hooks: &ctx.runtime.hooks,
+        handler: ctx.runtime.permission_handler.as_deref(),
+    };
+    match evaluate_pre_tool_use(
+        &gate_ctx,
+        name,
+        arguments,
+        ctx.runtime.tools.is_read_only(name),
+    )
+    .await
+    {
+        PreToolUseDecision::Block { message } => (Some(ToolOutput::error(message)), None),
+        PreToolUseDecision::Allow { system_message } => (None, system_message),
     }
 }
 

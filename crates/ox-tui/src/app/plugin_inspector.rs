@@ -392,8 +392,8 @@ mod tests {
     use ox_core::plugin::{PluginLifecycleEvent, ToolDefinition};
     use ox_core::test_support::{ScriptedPlugin, TEST_MODEL};
     use ox_protocol::plugin::{
-        HookErrorPolicy, HookEvent, PluginCapabilities, PluginCommand, PluginHookSubscription,
-        PluginManifest, PluginServiceState, PluginServiceStatus, PromptSection,
+        HookErrorPolicy, HookEvent, PluginCommand, PluginHookSubscription, PluginManifest,
+        PluginServiceState, PluginServiceStatus, PromptSection,
     };
     use serde_json::json;
 
@@ -402,11 +402,6 @@ mod tests {
 
     fn rich_manifest() -> PluginManifest {
         PluginManifest {
-            name: "suite".into(),
-            version: "v2.0.0".into(),
-            protocol_version: None,
-            supported_protocol_versions: Vec::new(),
-            capabilities: PluginCapabilities::default(),
             tools: vec![ToolDefinition {
                 name: "search".into(),
                 description: "Search".into(),
@@ -428,7 +423,6 @@ mod tests {
             }],
             prompt_sections: vec![PromptSection::new("guide", "rules")],
             attachment_converters: vec!["application/pdf".into()],
-            hints: Vec::new(),
             compaction: true,
             services: vec![
                 PluginServiceStatus {
@@ -450,6 +444,7 @@ mod tests {
                     error: None,
                 },
             ],
+            ..PluginManifest::new("suite", "v2.0.0")
         }
     }
 

@@ -232,6 +232,7 @@ enum CrashReplay<'a> {
     Allow,
     AllowIfReadOnlyTool(&'a str),
     Forbid,
+    ForbidTool(&'a str),
 }
 
 #[derive(Debug, Clone)]
@@ -520,7 +521,7 @@ impl PluginClient {
         let replay = if self.is_read_only_tool(name) {
             CrashReplay::AllowIfReadOnlyTool(name)
         } else {
-            CrashReplay::Forbid
+            CrashReplay::ForbidTool(name)
         };
         let result = self
             .request_with_cancel("tool/call", params, options.cancel, replay)
@@ -533,20 +534,69 @@ impl PluginClient {
         })
     }
 
-    fn is_read_only_tool(&self, name: &str) -> bool {
+    fn with_tool_definition<T>(
+        &self,
+        name: &str,
+        f: impl FnOnce(&ToolDefinition) -> T,
+    ) -> Option<T> {
         crate::lock_unpoisoned(&self.handshake)
             .manifest
             .tools
             .iter()
             .rfind(|tool| tool.name == name)
-            .is_some_and(|tool| tool.read_only)
+            .map(f)
+    }
+
+    /// Returns the current [`ToolDefinition`] advertised by the plugin's live manifest for `name`,
+    /// or `None` if the tool is not advertised (for example after a restart removed it).
+    #[must_use]
+    pub fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
+        self.with_tool_definition(name, Clone::clone)
+    }
+
+    /// Returns `true` if `name` is currently advertised in the plugin's live manifest.
+    #[must_use]
+    pub fn has_tool(&self, name: &str) -> bool {
+        self.with_tool_definition(name, |_| ()).is_some()
+    }
+
+    fn is_read_only_tool(&self, name: &str) -> bool {
+        self.with_tool_definition(name, |tool| tool.read_only)
+            .unwrap_or(false)
     }
 
     fn allows_crash_replay(&self, replay: CrashReplay<'_>) -> bool {
         match replay {
             CrashReplay::Allow => true,
             CrashReplay::AllowIfReadOnlyTool(name) => self.is_read_only_tool(name),
-            CrashReplay::Forbid => false,
+            CrashReplay::Forbid | CrashReplay::ForbidTool(_) => false,
+        }
+    }
+
+    fn validate_post_restart(&self, replay: CrashReplay<'_>) -> Result<(), PluginError> {
+        match replay {
+            CrashReplay::Allow | CrashReplay::Forbid => Ok(()),
+            CrashReplay::AllowIfReadOnlyTool(name) => {
+                if !self.has_tool(name) {
+                    return Err(PluginError::Protocol(format!(
+                        "plugin tool `{name}` was removed after restart"
+                    )));
+                }
+                if !self.is_read_only_tool(name) {
+                    return Err(PluginError::Protocol(format!(
+                        "plugin tool `{name}` is no longer read-only after restart"
+                    )));
+                }
+                Ok(())
+            }
+            CrashReplay::ForbidTool(name) => {
+                if !self.has_tool(name) {
+                    return Err(PluginError::Protocol(format!(
+                        "plugin tool `{name}` was removed after restart"
+                    )));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -783,6 +833,7 @@ impl PluginClient {
                 return Err(PluginError::Closed);
             }
             let new_transport = self.ensure_restarted(generation, cancel).await?;
+            self.validate_post_restart(replay)?;
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
             return new_transport
                 .send_request(RpcCall {
@@ -814,6 +865,7 @@ impl PluginClient {
                     return Err(failure.error);
                 }
                 let new_transport = self.ensure_restarted(generation, cancel).await?;
+                self.validate_post_restart(replay)?;
                 if failure.sent && !self.allows_crash_replay(replay) {
                     return Err(failure.error);
                 }
@@ -1234,23 +1286,40 @@ fn lifecycle_timeout(timeout: Option<Duration>) -> Duration {
 /// [`Tool`] adapter backed by a remote tool hosted in a [`PluginClient`].
 pub struct PluginTool {
     client: Arc<PluginClient>,
-    spec: ToolDefinition,
+    fallback_spec: ToolDefinition,
 }
 
 impl PluginTool {
     /// Creates a new [`PluginTool`] delegating `spec` to `client`.
     pub fn new(client: Arc<PluginClient>, spec: ToolDefinition) -> Self {
-        Self { client, spec }
+        Self {
+            client,
+            fallback_spec: spec,
+        }
     }
 }
 
 #[async_trait]
 impl Tool for PluginTool {
     fn spec(&self) -> ToolSpec {
-        self.spec.clone()
+        self.client
+            .tool_definition(&self.fallback_spec.name)
+            .unwrap_or_else(|| {
+                let mut removed = self.fallback_spec.clone();
+                removed.read_only = false;
+                removed
+            })
+    }
+
+    fn is_available(&self) -> bool {
+        self.client.has_tool(&self.fallback_spec.name)
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        if !self.client.has_tool(&self.fallback_spec.name) {
+            return Err(ToolError::NotFound(self.fallback_spec.name.clone()));
+        }
+
         let options = ToolCallOptions {
             cwd: Some(ctx.cwd.as_path()),
             trusted: ctx.trusted,
@@ -1259,7 +1328,11 @@ impl Tool for PluginTool {
             agent_id: ctx.agent_id.as_deref(),
         };
 
-        match self.client.call_tool(&self.spec.name, args, options).await {
+        match self
+            .client
+            .call_tool(&self.fallback_spec.name, args, options)
+            .await
+        {
             Ok(output) => Ok(output),
 
             Err(PluginError::Cancelled) => Ok(ToolOutput::error(crate::CANCELLED_BY_USER_MESSAGE)),

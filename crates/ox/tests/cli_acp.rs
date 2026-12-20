@@ -7,7 +7,7 @@
 mod common;
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Once};
@@ -712,26 +712,6 @@ async fn read_json(lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildS
     serde_json::from_str(&line).expect("parse ACP JSON line")
 }
 
-fn hermetic_path() -> OsString {
-    let current = std::env::var_os("PATH").unwrap_or_default();
-    let filtered: Vec<PathBuf> = std::env::split_paths(&current)
-        .filter(|dir| !dir_contains_ox_plugin(dir))
-        .collect();
-    std::env::join_paths(filtered).expect("join filtered PATH")
-}
-
-fn dir_contains_ox_plugin(dir: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with("ox-plugin-"))
-    })
-}
-
 fn spawn_acp_child(
     config: &Path,
     cwd: &Path,
@@ -756,7 +736,6 @@ fn spawn_acp_child_with_args(
         .arg("-C")
         .arg(cwd)
         .args(extra_args)
-        .env("PATH", hermetic_path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

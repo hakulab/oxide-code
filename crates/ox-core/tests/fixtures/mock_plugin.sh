@@ -18,7 +18,7 @@ run_echo() {
     id="$(extract_id "$line")"
     case "$line" in
       *'"method":"initialize"'*)
-        reply "$id" '{"name":"sh-echo","version":"0.1.0","tools":[{"name":"env_echo","description":"Echoes OX_TEST_ENV","input_schema":{"type":"object"}}]}'
+        reply "$id" '{"name":"sh-echo","version":"0.1.0","protocol_version":1,"tools":[{"name":"env_echo","description":"Echoes OX_TEST_ENV","input_schema":{"type":"object"}}]}'
         ;;
       *'"method":"tool/call"'*)
         reply "$id" "$(printf '{"content":"env=%s","is_error":false}' "$OX_TEST_ENV")"
@@ -33,13 +33,13 @@ run_echo() {
 
 run_crash() {
   IFS= read -r line
-  reply "$(extract_id "$line")" '{"name":"sh-crash","version":"0.1.0","tools":[{"name":"boom","description":"Crashes","input_schema":{"type":"object"}}]}'
+  reply "$(extract_id "$line")" '{"name":"sh-crash","version":"0.1.0","protocol_version":1,"tools":[{"name":"boom","description":"Crashes","input_schema":{"type":"object"}}]}'
   exit 1
 }
 
 run_hang() {
   IFS= read -r line
-  reply "$(extract_id "$line")" '{"name":"sh-hang","version":"0.1.0","tools":[{"name":"hang","description":"Hangs","input_schema":{"type":"object"}}]}'
+  reply "$(extract_id "$line")" '{"name":"sh-hang","version":"0.1.0","protocol_version":1,"tools":[{"name":"hang","description":"Hangs","input_schema":{"type":"object"}}]}'
   exec sleep 60
 }
 
@@ -49,7 +49,7 @@ run_cancel() {
     id="$(extract_id "$line")"
     case "$line" in
       *'"method":"initialize"'*)
-        reply "$id" '{"name":"sh-cancel","version":"0.1.0","tools":[{"name":"hang","description":"Hangs","input_schema":{"type":"object"}},{"name":"ping","description":"Pings","input_schema":{"type":"object"}}]}'
+        reply "$id" '{"name":"sh-cancel","version":"0.1.0","protocol_version":1,"tools":[{"name":"hang","description":"Hangs","input_schema":{"type":"object"}},{"name":"ping","description":"Pings","input_schema":{"type":"object"}}]}'
         ;;
       *'"name":"hang"'* | *'"method":"$/cancelRequest"'*)
         printf '%s\n' "$line" >>"$cancel_log"
@@ -70,7 +70,7 @@ run_grandchild() {
   IFS= read -r line
   sleep 30 &
   printf '%s\n' "$!" >"$pid_file"
-  reply "$(extract_id "$line")" '{"name":"sh-drop-gc","version":"0.1.0"}'
+  reply "$(extract_id "$line")" '{"name":"sh-drop-gc","version":"0.1.0","protocol_version":1}'
   wait
 }
 

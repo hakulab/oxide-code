@@ -1519,17 +1519,23 @@ pub struct ProtocolVersionMismatch {
 
 impl fmt::Display for ProtocolVersionMismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "incompatible plugin protocol version: host supports {:?}, plugin supports {:?}",
-            self.host_versions, self.plugin_versions
-        )
+        if self.plugin_versions.is_empty() {
+            write!(
+                f,
+                "incompatible plugin protocol version: host supports {:?}, plugin advertised no protocol versions",
+                self.host_versions
+            )
+        } else {
+            write!(
+                f,
+                "incompatible plugin protocol version: host supports {:?}, plugin supports {:?}",
+                self.host_versions, self.plugin_versions
+            )
+        }
     }
 }
 
 impl std::error::Error for ProtocolVersionMismatch {}
-
-const LEGACY_PROTOCOL_VERSION: u32 = 1;
 
 /// Negotiates a shared protocol version and capability set between the host and a plugin manifest.
 ///
@@ -1538,8 +1544,7 @@ const LEGACY_PROTOCOL_VERSION: u32 = 1;
 ///    `host_versions` and rejects otherwise.
 /// 2. Else if [`PluginManifest::supported_protocol_versions`] is non-empty, picks the highest
 ///    version common to both lists and rejects if disjoint.
-/// 3. Else treats the manifest as a legacy v1 plugin (`[1]`), accepting `1` when supported by
-///    `host_versions`.
+/// 3. Else rejects because the manifest advertised no protocol version.
 pub fn negotiate_protocol(
     host_versions: &[u32],
     manifest: &PluginManifest,
@@ -1553,7 +1558,7 @@ pub fn negotiate_protocol(
                 plugin_versions: vec![v],
             });
         }
-    } else if !manifest.supported_protocol_versions.is_empty() {
+    } else {
         manifest
             .supported_protocol_versions
             .iter()
@@ -1564,13 +1569,6 @@ pub fn negotiate_protocol(
                 host_versions: host_versions.to_vec(),
                 plugin_versions: manifest.supported_protocol_versions.clone(),
             })?
-    } else if host_versions.contains(&LEGACY_PROTOCOL_VERSION) {
-        LEGACY_PROTOCOL_VERSION
-    } else {
-        return Err(ProtocolVersionMismatch {
-            host_versions: host_versions.to_vec(),
-            plugin_versions: vec![LEGACY_PROTOCOL_VERSION],
-        });
     };
 
     Ok(NegotiatedProtocol {

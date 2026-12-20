@@ -23,7 +23,7 @@ run_echo_shutdown() {
     id="$(extract_id "$line")"
     case "$line" in
       *'"method":"initialize"'*)
-        reply "$id" '{"name":"demo","version":"0.1.0","tools":[{"name":"echo_plugin","description":"Echo text","input_schema":{"type":"object"}}]}'
+        reply "$id" '{"name":"demo","version":"0.1.0","protocol_version":1,"tools":[{"name":"echo_plugin","description":"Echo text","input_schema":{"type":"object"}}]}'
         ;;
       *'"method":"prompt/sections"'*)
         reply_error "$id" -32601 "method not found"
@@ -47,7 +47,7 @@ run_ext_hook_log() {
     id="$(extract_id "$line")"
     case "$line" in
       *'"method":"initialize"'*)
-        reply "$id" '{"name":"ext","version":"0.1.0","tools":[{"name":"echo_plugin","description":"Echo text","input_schema":{"type":"object"}}],"hooks":[{"event":"PreToolUse","matchers":["echo_plugin"]}]}'
+        reply "$id" '{"name":"ext","version":"0.1.0","protocol_version":1,"tools":[{"name":"echo_plugin","description":"Echo text","input_schema":{"type":"object"}}],"hooks":[{"event":"PreToolUse","matchers":["echo_plugin"]}]}'
         ;;
       *'"method":"prompt/sections"'*)
         reply "$id" '{"sections":[{"name":"plugin_guide","content":"Follow plugin protocol strictly"}]}'
@@ -83,7 +83,7 @@ run_chat_prompt_shutdown() {
     id="$(extract_id "$line")"
     case "$line" in
       *'"method":"initialize"'*)
-        reply "$id" "{\"name\":\"$plugin_name\",\"version\":\"0.1.0\",\"capabilities\":{\"dynamic_prompt_sections\":true}}"
+        reply "$id" "{\"name\":\"$plugin_name\",\"version\":\"0.1.0\",\"protocol_version\":1,\"capabilities\":{\"dynamic_prompt_sections\":true}}"
         ;;
       *'"method":"prompt/sections"'*)
         touch "$prompt_path"
@@ -103,7 +103,7 @@ run_dynamic_prompt() {
     id="$(extract_id "$line")"
     case "$line" in
       *'"method":"initialize"'*)
-        reply "$id" '{"name":"dyn-prompt","version":"0.1.0"}'
+        reply "$id" '{"name":"dyn-prompt","version":"0.1.0","protocol_version":1}'
         ;;
       *'"method":"prompt/sections"'*)
         cwd="$(

@@ -31,6 +31,7 @@ content_prefix="ok"
 with_ping_tool=0
 with_write_tool=0
 downgrade_ping_after_first=0
+remove_ping_after_first=0
 change_capabilities=0
 
 while [ "$#" -gt 0 ]; do
@@ -72,6 +73,10 @@ while [ "$#" -gt 0 ]; do
       downgrade_ping_after_first=1
       shift
       ;;
+    --remove-ping-after-first)
+      remove_ping_after_first=1
+      shift
+      ;;
     --change-capabilities)
       change_capabilities=1
       shift
@@ -91,11 +96,13 @@ count="$(
 
 tools_list=
 if [ "$with_ping_tool" -eq 1 ]; then
-  ping_read_only=true
-  if [ "$downgrade_ping_after_first" -eq 1 ] && [ "$count" -ge 2 ]; then
-    ping_read_only=false
+  if [ "$remove_ping_after_first" -eq 0 ] || [ "$count" -lt 2 ]; then
+    ping_read_only=true
+    if [ "$downgrade_ping_after_first" -eq 1 ] && [ "$count" -ge 2 ]; then
+      ping_read_only=false
+    fi
+    append_tool "{\"name\":\"ping\",\"description\":\"Ping\",\"input_schema\":{\"type\":\"object\"},\"read_only\":${ping_read_only}}"
   fi
-  append_tool "{\"name\":\"ping\",\"description\":\"Ping\",\"input_schema\":{\"type\":\"object\"},\"read_only\":${ping_read_only}}"
 fi
 if [ "$with_write_tool" -eq 1 ]; then
   append_tool '{"name":"write","description":"Write","input_schema":{"type":"object"},"read_only":false}'
@@ -112,7 +119,7 @@ if [ "$change_capabilities" -eq 1 ]; then
   if [ "$count" -gt 1 ]; then
     enabled=true
   fi
-  caps_json="$(printf ',"protocol_version":1,"capabilities":{"dynamic_commands":%s,"service_restart":%s}' \
+  caps_json="$(printf ',"capabilities":{"dynamic_commands":%s,"service_restart":%s}' \
     "$enabled" "$enabled")"
 fi
 
@@ -130,7 +137,7 @@ while IFS= read -r line; do
   id="$(extract_id "$line")"
   case "$line" in
     *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"name":"%s","version":"0.1.0"%s%s}}\n' \
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"name":"%s","version":"0.1.0","protocol_version":1%s%s}}\n' \
         "$id" "$plugin_name" "$tools_json" "$caps_json"
       if [ "$exit_after_first_init" -eq 1 ] && [ "$count" -eq 1 ]; then
         exit 0

@@ -150,6 +150,14 @@ pub trait Tool: Send + Sync {
     /// Returns the wire-neutral specification advertised to the model.
     fn spec(&self) -> ToolSpec;
 
+    /// Returns `true` when this tool is still available for advertisement and execution.
+    ///
+    /// Dynamic adapters override this to return `false` when a backing plugin removes the tool
+    /// after restart.
+    fn is_available(&self) -> bool {
+        true
+    }
+
     /// Executes the tool with the given context and JSON arguments.
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError>;
 }
@@ -158,6 +166,8 @@ pub trait Tool: Send + Sync {
 #[derive(Default, Clone)]
 pub struct ToolRegistry {
     tools: BTreeMap<String, Arc<dyn Tool>>,
+    read_only_only: bool,
+    read_only_exempt: BTreeSet<String>,
 }
 
 impl ToolRegistry {
@@ -166,15 +176,48 @@ impl ToolRegistry {
         Self::default()
     }
 
+    /// Creates an empty tool registry restricted to tools whose live [`ToolSpec::read_only`] is
+    /// `true`.
+    #[must_use]
+    pub fn new_read_only() -> Self {
+        Self {
+            tools: BTreeMap::new(),
+            read_only_only: true,
+            read_only_exempt: BTreeSet::new(),
+        }
+    }
+
+    fn allows_in_mode(&self, spec: &ToolSpec, read_only: bool) -> bool {
+        (!read_only || spec.read_only)
+            && (!self.read_only_only
+                || spec.read_only
+                || self.read_only_exempt.contains(&spec.name))
+    }
+
+    fn is_visible(&self, tool: &dyn Tool) -> bool {
+        tool.is_available() && self.allows_in_mode(&tool.spec(), false)
+    }
+
     /// Registers a tool under its [`ToolSpec::name`], replacing any prior entry with the same name.
     pub fn register(&mut self, tool: Arc<dyn Tool>) {
         let name = tool.spec().name;
         self.tools.insert(name, tool);
     }
 
+    /// Registers a tool that remains visible even when this registry enforces `read_only_only`
+    /// filtering (for example teammate mailbox tools).
+    pub(crate) fn register_read_only_exempt(&mut self, tool: Arc<dyn Tool>) {
+        let name = tool.spec().name;
+        self.read_only_exempt.insert(name.clone());
+        self.tools.insert(name, tool);
+    }
+
     /// Looks up a registered tool by name.
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.tools.get(name).cloned()
+        self.tools
+            .get(name)
+            .filter(|tool| self.is_visible(tool.as_ref()))
+            .cloned()
     }
 
     /// Removes a registered tool by name, returning it if present.
@@ -207,15 +250,22 @@ impl ToolRegistry {
 
     /// Returns the [`ToolSpec`] for every registered tool in deterministic name order.
     pub fn specs(&self) -> Vec<ToolSpec> {
-        self.tools.values().map(|tool| tool.spec()).collect()
+        self.tools
+            .values()
+            .filter(|tool| self.is_visible(tool.as_ref()))
+            .map(|tool| tool.spec())
+            .collect()
     }
 
     /// Returns `true` if any registered tool matching `read_only` filtering has
     /// [`ToolSpec::deferred`] set.
     pub fn has_deferred_for_mode(&self, read_only: bool) -> bool {
         self.tools.values().any(|tool| {
+            if !tool.is_available() {
+                return false;
+            }
             let spec = tool.spec();
-            spec.deferred && (!read_only || spec.read_only)
+            spec.deferred && self.allows_in_mode(&spec, read_only)
         })
     }
 
@@ -228,9 +278,10 @@ impl ToolRegistry {
     ) -> Vec<ToolSpec> {
         self.tools
             .values()
+            .filter(|tool| tool.is_available())
             .map(|tool| tool.spec())
             .filter(|spec| {
-                (!read_only || spec.read_only)
+                self.allows_in_mode(spec, read_only)
                     && (!spec.deferred || active_deferred.contains(spec.name.as_str()))
             })
             .collect()

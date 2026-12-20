@@ -1679,19 +1679,9 @@ mod tests {
         services: Vec<ox_protocol::plugin::PluginServiceStatus>,
     ) -> std::sync::Arc<ox_core::plugin::PluginClient> {
         let manifest = ox_core::plugin::PluginManifest {
-            name: name.into(),
-            version: version.into(),
-            protocol_version: None,
-            supported_protocol_versions: Vec::new(),
-            capabilities: ox_core::plugin::PluginCapabilities::default(),
             tools,
-            commands: Vec::new(),
-            hooks: Vec::new(),
-            prompt_sections: Vec::new(),
-            attachment_converters: Vec::new(),
-            hints: Vec::new(),
-            compaction: false,
             services,
+            ..ox_core::plugin::PluginManifest::new(name, version)
         };
         std::sync::Arc::new(
             ox_core::test_support::ScriptedPlugin::new(manifest)

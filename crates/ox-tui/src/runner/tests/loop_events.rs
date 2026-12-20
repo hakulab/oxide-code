@@ -2104,22 +2104,11 @@ async fn run_loop_streams_team_events_and_cancels_subagent_on_k() {
 async fn run_loop_streams_plugin_task_events_and_cancels_plugin_task_on_k() {
     let (cancel_tx, mut cancel_rx) = mpsc::unbounded_channel::<String>();
     let manifest = PluginManifest {
-        name: "tools".into(),
-        version: "0.1.0".into(),
-        protocol_version: None,
-        supported_protocol_versions: Vec::new(),
         capabilities: PluginCapabilities {
             background_tasks: true,
             ..PluginCapabilities::default()
         },
-        tools: Vec::new(),
-        commands: Vec::new(),
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
-        services: Vec::new(),
+        ..PluginManifest::new("tools", "0.1.0")
     };
     let plugin = Arc::new(
         ScriptedPlugin::new(manifest)

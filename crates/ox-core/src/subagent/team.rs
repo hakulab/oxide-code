@@ -486,7 +486,7 @@ fn rebind_send_message_spawner(
     name: &str,
 ) -> AgentSpawner {
     let mut tools = (*base.tools).clone();
-    tools.register(Arc::new(SendMessageTool::new(Arc::clone(mailbox), name)));
+    tools.register_read_only_exempt(Arc::new(SendMessageTool::new(Arc::clone(mailbox), name)));
 
     let mut spawner = base.clone();
     spawner.tools = Arc::new(tools);
@@ -500,7 +500,7 @@ fn build_teammate_spawner(
     name: &str,
 ) -> AgentSpawner {
     let mut tools = (*base.tools).clone();
-    tools.register(Arc::new(SendMessageTool::new(Arc::clone(mailbox), name)));
+    tools.register_read_only_exempt(Arc::new(SendMessageTool::new(Arc::clone(mailbox), name)));
     tools.register(Arc::new(ListPeersTool::new(Arc::clone(mailbox))));
 
     let mut spawner = base.clone();

@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 use tempfile::TempDir;
 
-use crate::common::{ISOLATED_ENV_REMOVALS, ox_bin, prepare_xdg_sandbox, write_mock_config};
+use crate::common::{
+    ISOLATED_ENV_REMOVALS, isolated_path, ox_bin, prepare_xdg_sandbox, write_mock_config,
+};
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const PTY_COLS: u16 = 120;
@@ -38,6 +40,9 @@ fn chat_tui_real_pty_smoke() {
     cmd.arg(&workdir);
     for (key, path) in prepare_xdg_sandbox(tmp.path()) {
         cmd.env(key, path);
+    }
+    if let Some(path) = isolated_path() {
+        cmd.env("PATH", path);
     }
     for key in ISOLATED_ENV_REMOVALS {
         cmd.env_remove(key);

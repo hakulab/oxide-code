@@ -670,6 +670,13 @@ impl RestartPluginFixture {
         self
     }
 
+    /// Omits `ping` from the plugin's manifest on spawns after the first.
+    #[must_use]
+    pub fn remove_ping_after_first(mut self) -> Self {
+        self.command.push("--remove-ping-after-first".to_owned());
+        self
+    }
+
     /// Advertises additional capabilities after the first launch.
     #[must_use]
     pub fn change_capabilities(mut self) -> Self {
@@ -827,8 +834,5 @@ pub(crate) fn test_provider_config(wire: ProviderWire) -> ProviderConfig {
 /// Returns a minimal [`PluginManifest`] named `name` at version `"0.1.0"` with empty capabilities.
 #[cfg(test)]
 pub(crate) fn test_manifest(name: &str) -> PluginManifest {
-    PluginManifest {
-        protocol_version: None,
-        ..PluginManifest::new(name, "0.1.0")
-    }
+    PluginManifest::new(name, "0.1.0")
 }

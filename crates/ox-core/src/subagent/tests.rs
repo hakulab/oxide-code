@@ -2191,6 +2191,36 @@ async fn forked_subagent_refreshes_attachment_resolver_when_overriding_model() {
 }
 
 #[tokio::test]
+async fn forked_subagent_enforces_error_attachment_policy_on_uncataloged_override() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([]));
+    let (mut spawner, _config_resolver, text_only_model) =
+        vision_and_text_only_spawner(Arc::clone(&wire));
+    let error_config = crate::config::AttachmentsConfig {
+        policy: crate::config::AttachmentPolicy::Error,
+        ..crate::config::AttachmentsConfig::default()
+    };
+    spawner.attachment_resolver = Some(Arc::new(crate::attachments::AttachmentResolver::new(
+        error_config,
+        text_only_model,
+    )));
+
+    let mut uncataloged_spec = SpawnSpec::new("describe", dir.path());
+    uncataloged_spec.context = SpawnContext::Fork(forked_image_history());
+    uncataloged_spec.model = Some("custom-uncataloged".to_owned());
+    let err = spawner
+        .spawn(uncataloged_spec)
+        .await
+        .expect_err("uncataloged override must still reject image under policy = error");
+    let message = err.to_string();
+    assert!(
+        message.contains("image/png") && message.contains("rejected by attachment policy"),
+        "expected attachment policy rejection, got: {message}"
+    );
+    assert_eq!(wire.recorded_requests().len(), 0);
+}
+
+#[tokio::test]
 async fn inherited_forked_subagent_refreshes_attachment_resolver_after_default_target_switch() {
     let dir = tempdir().unwrap();
     let wire = Arc::new(ScriptedWire::from_turns([text_turn(

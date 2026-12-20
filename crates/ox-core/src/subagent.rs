@@ -55,7 +55,11 @@ pub fn filter_tool_registry(
 ) -> ToolRegistry {
     let allowed_set: Option<HashSet<&str>> =
         allowed_tools.map(|list| list.iter().map(String::as_str).collect());
-    let mut filtered = ToolRegistry::new();
+    let mut filtered = if read_only {
+        ToolRegistry::new_read_only()
+    } else {
+        ToolRegistry::new()
+    };
 
     for tool_spec in tools.specs() {
         if read_only && !tool_spec.read_only {
@@ -689,6 +693,8 @@ impl AgentSpawner {
                 || (self.model_resolver.is_none() && target.model == self.default_model)
             {
                 agent = agent.with_attachment_resolver(Arc::clone(resolver));
+            } else if let Some(fallback) = resolver.for_optional_model(None) {
+                agent = agent.with_attachment_resolver(Arc::new(fallback));
             }
         }
         if let Some(handler) = &self.permission_handler {
@@ -906,7 +912,7 @@ impl AgentSpawner {
                     .is_none_or(|list| list.iter().any(|name| name == SEND_MESSAGE_TOOL_NAME))
                 && let Some(tool) = self.tools.get(SEND_MESSAGE_TOOL_NAME)
             {
-                child.register(tool);
+                child.register_read_only_exempt(tool);
             }
         } else if !self.send_message_rebound {
             _ = child.remove(SEND_MESSAGE_TOOL_NAME);
