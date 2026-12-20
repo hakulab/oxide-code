@@ -362,13 +362,14 @@ impl McpConfig {
 
 fn validate_server(name: &str, server: &McpServerConfig) -> Result<(), ConfigError> {
     if name.is_empty()
+        || name.ends_with('_')
         || name.contains(TOOL_NAME_SEPARATOR)
         || name.contains(COMMAND_NAME_SEPARATOR)
     {
         return Err(ConfigError::InvalidServer {
             name: name.to_owned(),
             reason: format!(
-                "server name must be non-empty and must not contain `{TOOL_NAME_SEPARATOR}` or `{COMMAND_NAME_SEPARATOR}`"
+                "server name must be non-empty, must not end with `_`, and must not contain `{TOOL_NAME_SEPARATOR}` or `{COMMAND_NAME_SEPARATOR}`"
             ),
         });
     }
@@ -570,12 +571,17 @@ mod tests {
         let mut config = McpConfig::default();
         config.add_stdio_cli("local=echo hello").expect("add stdio");
         config
+            .add_stdio_cli("_docs=echo docs")
+            .expect("leading underscore server name is valid");
+        config
             .add_http_cli("remote=http://127.0.0.1:8080/mcp")
             .expect("add http");
-        assert_eq!(config.servers.len(), 2);
+        let keys: Vec<&str> = config.servers.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["_docs", "local", "remote"]);
 
         assert!(config.add_stdio_cli("missing_equals").is_err());
-        assert_eq!(config.servers.len(), 2);
+        let keys_after: Vec<&str> = config.servers.keys().map(String::as_str).collect();
+        assert_eq!(keys_after, vec!["_docs", "local", "remote"]);
     }
 
     #[test]
@@ -790,6 +796,8 @@ mod tests {
 
         assert_invalid_servers(&[
             ("", McpServerConfig::Stdio(base_stdio.clone())),
+            ("docs_", McpServerConfig::Stdio(base_stdio.clone())),
+            ("_", McpServerConfig::Stdio(base_stdio.clone())),
             ("bad__name", McpServerConfig::Stdio(base_stdio.clone())),
             ("bad:name", McpServerConfig::Stdio(base_stdio.clone())),
             (

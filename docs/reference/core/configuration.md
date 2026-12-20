@@ -186,19 +186,21 @@ env = { RUST_LOG = "info" }
 
 Each table under `[providers.<name>]` defines connection, authentication, and TLS settings for a named provider.
 
-| Field                 | Type                  | Default  | Description                                                                |
-| --------------------- | --------------------- | -------- | -------------------------------------------------------------------------- |
-| `wire`                | `string`              | Required | Wire protocol: `"google"`, `"openai"`, or `"anthropic"`                    |
-| `base_url`            | `string`              | None     | Endpoint URL overriding the wire's default base URL                        |
-| `api_key`             | `string`              | None     | Inline API key (redacted in debug output)                                  |
-| `api_key_file`        | `path`                | None     | Path to a file containing the API key                                      |
-| `auth_command`        | `string[]`            | None     | Command whose stdout prints a plain-text token or a JSON credential object |
-| `extra_headers`       | `map<string, string>` | None     | Additional HTTP headers sent with every request (values redacted)          |
-| `extra_ca_certs`      | `path[]`              | None     | PEM CA certificate files used for TLS verification                         |
-| `no_proxy`            | `boolean`             | `false`  | Disable system and environment HTTP proxies                                |
-| `timeout_ms`          | `integer`             | None     | Per-request HTTP timeout in milliseconds                                   |
-| `max_retries`         | `integer`             | `4`      | Maximum number of retry attempts for transient HTTP or transport errors    |
-| `retry_base_delay_ms` | `integer`             | `1000`   | Base backoff delay in milliseconds between retry attempts                  |
+`ox` follows only HTTP 307 and 308 provider redirects that keep the same scheme, host, and port. It truncates oversized HTTP error bodies and rejects oversized SSE events, including events split across multiple `data:` lines.
+
+| Field                 | Type                  | Default  | Description                                                                                                                                 |
+| --------------------- | --------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wire`                | `string`              | Required | Wire protocol: `"google"`, `"openai"`, or `"anthropic"`                                                                                     |
+| `base_url`            | `string`              | None     | Endpoint URL overriding the wire's default base URL                                                                                         |
+| `api_key`             | `string`              | None     | Inline API key (redacted in debug output)                                                                                                   |
+| `api_key_file`        | `path`                | None     | Path to a file containing the API key                                                                                                       |
+| `auth_command`        | `string[]`            | None     | Command whose stdout prints a plain-text token or a JSON credential object                                                                  |
+| `extra_headers`       | `map<string, string>` | None     | Additional HTTP headers sent with every request (values redacted, and higher-priority credentials suppress conflicting static auth headers) |
+| `extra_ca_certs`      | `path[]`              | None     | PEM CA certificate files used for TLS verification                                                                                          |
+| `no_proxy`            | `boolean`             | `false`  | Disable system and environment HTTP proxies                                                                                                 |
+| `timeout_ms`          | `integer`             | None     | Per-request HTTP timeout in milliseconds                                                                                                    |
+| `max_retries`         | `integer`             | `4`      | Maximum number of retry attempts for transient HTTP or transport errors                                                                     |
+| `retry_base_delay_ms` | `integer`             | `1000`   | Base backoff delay in milliseconds between retry attempts                                                                                   |
 
 #### Credential Resolution Precedence
 
@@ -208,6 +210,8 @@ Provider credentials are resolved in the following order, trimming surrounding w
 2. `api_key_file`
 3. `auth_command`
 4. Wire fallback environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`)
+
+If the key file is blank or `auth_command` exits successfully with blank output, `ox` tries the next source. The Google wire sends tokens from `auth_command` as `Authorization: Bearer <token>` and API keys as `x-goog-api-key`.
 
 #### `auth_command` JSON Payload, Caching, and Refresh
 
@@ -219,7 +223,7 @@ When `auth_command` stdout starts with `{`, it is parsed as a JSON object requir
 
 Caching and precedence behavior:
 
-- **Header precedence**: Resolved credential `headers` > `token` (omitted when `headers` already supplies an authentication header) > `extra_headers` > wire default headers. When `auth_command` is unset and `extra_headers` already supplies an authentication header, static / environment credential resolution is skipped.
+- **Header precedence**: Resolved credential `headers` > `token` (omitted when `headers` already supplies an authentication header) > `extra_headers` > wire default headers. When a higher-priority credential supplies authentication, conflicting static authentication headers in `extra_headers` are suppressed. When `auth_command` is unset and `extra_headers` already supplies an authentication header, static / environment credential resolution is skipped.
 - **TTL caching**: `auth_command` credentials are cached per provider client and refreshed proactively once the clock reaches `expires_at - 60s`.
 - **HTTP 401 refresh**: When a request authenticated by `auth_command` receives HTTP 401, the client refreshes the credential once and retries the request a single time.
 

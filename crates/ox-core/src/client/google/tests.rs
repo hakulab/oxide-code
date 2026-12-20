@@ -94,8 +94,9 @@ async fn streams_reasoning_text_tool_call_and_usage() {
 }
 
 #[tokio::test]
-async fn supports_bearer_auth_header() {
+async fn empty_api_key_file_falls_back_to_bearer_auth_command() {
     let server = MockServer::start().await;
+    let empty_key_file = tempfile::NamedTempFile::new().expect("create empty key file");
 
     let sse_body = indoc! {r#"
         data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}
@@ -103,7 +104,9 @@ async fn supports_bearer_auth_header() {
     "#};
 
     Mock::given(method("POST"))
-        .and(path("/v1beta/models/gemini-4-neon:streamGenerateContent"))
+        .and(path(format!(
+            "/v1beta/models/{TEST_MODEL}:streamGenerateContent"
+        )))
         .and(query_param("alt", "sse"))
         .and(header("authorization", "Bearer dynamic-token"))
         .respond_with(
@@ -116,18 +119,15 @@ async fn supports_bearer_auth_header() {
 
     let wire = GoogleWire::new(ProviderConfig {
         base_url: Some(format!("{}/v1beta", server.uri())),
-        auth_command: Some(vec![
-            "sh".into(),
-            "-c".into(),
-            "printf dynamic-token".into(),
-        ]),
+        api_key_file: Some(empty_key_file.path().to_path_buf()),
+        auth_command: Some(vec!["printf".into(), "dynamic-token".into()]),
         no_proxy: true,
         ..test_provider_config(ProviderWire::Google)
     })
     .unwrap();
 
     let req = Request {
-        model: "gemini-4-neon".into(),
+        model: TEST_MODEL.into(),
         system: None,
         messages: vec![Message::user("ping")],
         tools: Vec::new(),
@@ -143,6 +143,8 @@ async fn supports_bearer_auth_header() {
         }
     }
     assert_eq!(texts, vec!["ok"]);
+    let received = server.received_requests().await.unwrap();
+    assert!(!received[0].headers.contains_key("x-goog-api-key"));
 }
 
 #[tokio::test]

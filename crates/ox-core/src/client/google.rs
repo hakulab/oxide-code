@@ -7,62 +7,40 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use futures_util::Stream;
-use reqwest::header::AUTHORIZATION;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::client::auth::{CredentialCache, WireAuthSpec};
+use crate::client::auth::CredentialCache;
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
     Usage, Wire, build_http_client, extract_base64_attachment, post_sse,
     sse_event_stream_from_bytes,
 };
-use crate::config::{ProviderConfig, ProviderWire};
+use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 
 /// Default base URL for the Google Gemini API.
 pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 
-/// Authentication header style used by [`GoogleWire`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GoogleAuthStyle {
-    /// Send the resolved credential in the `x-goog-api-key` header.
-    ApiKeyHeader,
-    /// Send the resolved credential as `Authorization: Bearer <token>`.
-    Bearer,
-}
-
 /// Streaming client for the native Google Gemini API.
+///
+/// By default, tokens resolved from `auth_command` are sent as `Authorization: Bearer`, while
+/// static API keys, key files, and environment variables are sent as `x-goog-api-key`.
 #[derive(Debug, Clone)]
 pub struct GoogleWire {
     http: reqwest::Client,
     config: ProviderConfig,
     credentials: CredentialCache,
-    auth_style: GoogleAuthStyle,
 }
 
 impl GoogleWire {
     /// Creates a new [`GoogleWire`] from a [`ProviderConfig`].
-    ///
-    /// Uses `Authorization: Bearer` when `auth_command` is configured without a static API key, and
-    /// `x-goog-api-key` otherwise.
-    pub fn new(config: ProviderConfig) -> Result<Self, ClientError> {
+    pub(super) fn new(config: ProviderConfig) -> Result<Self, ClientError> {
         let http = build_http_client(&config)?;
-        let has_inline_key = config
-            .api_key
-            .as_deref()
-            .is_some_and(|k| !k.trim().is_empty());
-        let auth_style =
-            if !has_inline_key && config.api_key_file.is_none() && config.auth_command.is_some() {
-                GoogleAuthStyle::Bearer
-            } else {
-                GoogleAuthStyle::ApiKeyHeader
-            };
         Ok(Self {
             http,
             config,
             credentials: CredentialCache::new(),
-            auth_style,
         })
     }
 
@@ -82,21 +60,10 @@ impl Wire for GoogleWire {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
         let url = self.endpoint(&req.model);
         let body = GeminiRequest::from_request(&req)?;
-        let (token_header, bearer) = match self.auth_style {
-            GoogleAuthStyle::ApiKeyHeader => ("x-goog-api-key", false),
-            GoogleAuthStyle::Bearer => (AUTHORIZATION.as_str(), true),
-        };
         post_sse(
             &self.http,
             &self.config,
             &self.credentials,
-            WireAuthSpec {
-                existing_auth_headers: ProviderWire::Google.auth_header_names(),
-                env_var: ProviderWire::Google.fallback_env_var(),
-                token_header,
-                bearer,
-                default_headers: &[],
-            },
             &url,
             &body,
             GoogleSseParser::default(),

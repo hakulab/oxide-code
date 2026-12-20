@@ -4,34 +4,20 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use reqwest::header::{HeaderMap, HeaderName};
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName};
 use tokio::sync::Mutex;
 
+use super::anthropic::DEFAULT_ANTHROPIC_VERSION;
 use super::{ClientError, has_extra_header, header_name, header_value};
-use crate::config::{ProviderConfig, ResolvedCredential};
+use crate::config::{ProviderConfig, ProviderWire, ResolvedCredential};
 
 /// Margin before `expires_at` at which cached credentials are proactively refreshed.
 pub(crate) const EARLY_REFRESH_WINDOW: Duration = Duration::from_secs(60);
 
-/// Wire-specific authentication and default header specification.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct WireAuthSpec {
-    /// Header names (ASCII lowercase) that satisfy authentication when already present.
-    pub existing_auth_headers: &'static [&'static str],
-    /// Fallback environment variable name for static API keys.
-    pub env_var: &'static str,
-    /// Header name used to send a resolved `token`.
-    pub token_header: &'static str,
-    /// Whether `token` is formatted as `Bearer <token>`.
-    pub bearer: bool,
-    /// Wire-level default headers (lowest precedence).
-    pub default_headers: &'static [(&'static str, &'static str)],
-}
-
 /// Resolved per-request headers and provenance metadata.
 #[derive(Clone)]
 pub(crate) struct ResolvedRequestAuth {
-    /// Per-request HTTP headers to attach, overriding matching `config.extra_headers`.
+    /// Merged per-request HTTP headers to attach.
     pub headers: HeaderMap,
     /// Whether the active credential came from `auth_command`.
     pub from_auth_command: bool,
@@ -50,12 +36,17 @@ impl fmt::Debug for ResolvedRequestAuth {
     }
 }
 
+#[cfg(test)]
+type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// Per-wire credential cache with TTL early-refresh and single-flight HTTP 401 refresh.
 #[derive(Clone)]
 pub(crate) struct CredentialCache {
     state: Arc<Mutex<CacheState>>,
     #[cfg(test)]
     pub(crate) now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    #[cfg(test)]
+    pub(crate) env_lookup: EnvLookup,
 }
 
 #[derive(Default)]
@@ -83,20 +74,21 @@ impl CredentialCache {
             state: Arc::new(Mutex::new(CacheState::default())),
             #[cfg(test)]
             now: Arc::new(SystemTime::now),
+            #[cfg(test)]
+            env_lookup: Arc::new(|var| std::env::var(var).ok()),
         }
     }
 
-    /// Resolves request headers for `config` and `spec`, reusing a fresh cached `auth_command`
-    /// credential when available.
+    /// Resolves request headers for `config`, reusing a fresh cached `auth_command` credential
+    /// when available.
     pub(crate) async fn resolve(
         &self,
         config: &ProviderConfig,
-        spec: WireAuthSpec,
     ) -> Result<ResolvedRequestAuth, ClientError> {
         if config.auth_command.is_none()
-            && has_existing_auth_header(config, spec.existing_auth_headers)
+            && has_existing_auth_header(config, config.wire.auth_header_names())
         {
-            let headers = build_request_headers(config, spec, None)?;
+            let headers = build_request_headers(config, None)?;
             return Ok(ResolvedRequestAuth {
                 headers,
                 from_auth_command: false,
@@ -104,7 +96,7 @@ impl CredentialCache {
             });
         }
 
-        self.resolve_or_refresh(config, spec, None).await
+        self.resolve_or_refresh(config, None).await
     }
 
     /// Refreshes credentials after an HTTP 401 response using single-flight deduplication keyed by
@@ -112,17 +104,15 @@ impl CredentialCache {
     pub(crate) async fn refresh_after_unauthorized(
         &self,
         config: &ProviderConfig,
-        spec: WireAuthSpec,
         failed_generation: u64,
     ) -> Result<ResolvedRequestAuth, ClientError> {
-        self.resolve_or_refresh(config, spec, Some(failed_generation))
+        self.resolve_or_refresh(config, Some(failed_generation))
             .await
     }
 
     async fn resolve_or_refresh(
         &self,
         config: &ProviderConfig,
-        spec: WireAuthSpec,
         failed_generation: Option<u64>,
     ) -> Result<ResolvedRequestAuth, ClientError> {
         let mut guard = self.state.lock().await;
@@ -137,7 +127,7 @@ impl CredentialCache {
             let generation = guard.generation;
             let credential = cached.clone();
             drop(guard);
-            let headers = build_request_headers(config, spec, Some(&credential))?;
+            let headers = build_request_headers(config, Some((&credential, true)))?;
             return Ok(ResolvedRequestAuth {
                 headers,
                 from_auth_command: true,
@@ -148,18 +138,25 @@ impl CredentialCache {
         if failed_generation.is_some() {
             guard.entry = None;
         }
-        self.refresh_locked(&mut guard, config, spec).await
+        self.refresh_locked(&mut guard, config).await
     }
 
     async fn refresh_locked(
         &self,
         guard: &mut CacheState,
         config: &ProviderConfig,
-        spec: WireAuthSpec,
     ) -> Result<ResolvedRequestAuth, ClientError> {
-        let resolved = resolve_with_env_fallback(config, spec.env_var).await?;
+        #[cfg(test)]
+        let resolved =
+            resolve_with_env_fallback(config, || (self.env_lookup)(config.wire.fallback_env_var()))
+                .await?;
+        #[cfg(not(test))]
+        let resolved = resolve_with_env_fallback(config, || {
+            std::env::var(config.wire.fallback_env_var()).ok()
+        })
+        .await?;
         if let Some((credential, from_auth_command)) = resolved {
-            let headers = build_request_headers(config, spec, Some(&credential))?;
+            let headers = build_request_headers(config, Some((&credential, from_auth_command)))?;
             guard.generation = guard.generation.wrapping_add(1);
             let generation = guard.generation;
             guard.entry = from_auth_command.then_some(credential);
@@ -169,7 +166,7 @@ impl CredentialCache {
                 generation,
             })
         } else {
-            let headers = build_request_headers(config, spec, None)?;
+            let headers = build_request_headers(config, None)?;
             guard.entry = None;
             Ok(ResolvedRequestAuth {
                 headers,
@@ -180,45 +177,63 @@ impl CredentialCache {
     }
 }
 
+fn wire_default_headers(wire: ProviderWire) -> &'static [(&'static str, &'static str)] {
+    match wire {
+        ProviderWire::Anthropic => &[("anthropic-version", DEFAULT_ANTHROPIC_VERSION)],
+        ProviderWire::Google | ProviderWire::OpenAi => &[],
+    }
+}
+
 /// Builds per-request headers in unified precedence order:
-/// `credential.headers` > `credential.token` > `config.extra_headers` > `spec.default_headers`.
+/// `credential.headers` > `credential.token` > `config.extra_headers` > wire default headers.
 ///
-/// Static `config.extra_headers` are attached via `reqwest::Client::default_headers`, which only
-/// fills headers absent from the per-request [`HeaderMap`]. Any header present in the returned map
-/// therefore replaces a matching `extra_headers` entry case-insensitively. When
-/// `config.auth_command` is absent and `config.extra_headers` already supplies an authentication
-/// header, [`CredentialCache::resolve`] skips static / env credential resolution and passes
-/// `credential = None`.
+/// All request headers are resolved together here so that when a higher-priority credential
+/// supplies authentication, any lower-priority static authentication header in
+/// `config.extra_headers` (including a different auth scheme on wires that accept multiple) is
+/// suppressed instead of sent alongside it. When `config.auth_command` is absent and
+/// `config.extra_headers` already supplies an authentication header, [`CredentialCache::resolve`]
+/// skips static / env credential resolution and passes `credential = None`.
 fn build_request_headers(
     config: &ProviderConfig,
-    spec: WireAuthSpec,
-    credential: Option<&ResolvedCredential>,
+    credential: Option<(&ResolvedCredential, bool)>,
 ) -> Result<HeaderMap, ClientError> {
     let mut headers = HeaderMap::new();
+    let auth_header_names = config.wire.auth_header_names();
 
-    for &(name, value) in spec.default_headers {
-        if !has_extra_header(config, name) {
-            headers.insert(header_name(name)?, header_value(name, value)?);
-        }
+    for &(name, value) in wire_default_headers(config.wire) {
+        headers.insert(header_name(name)?, header_value(name, value)?);
     }
 
-    if let Some(cred) = credential {
-        let cred_supplies_auth = spec.existing_auth_headers.iter().any(|existing| {
+    let cred_supplies_header_auth = credential.is_some_and(|(cred, _)| {
+        auth_header_names.iter().any(|existing| {
             cred.headers
                 .keys()
                 .any(|key| key.eq_ignore_ascii_case(existing))
-        });
+        })
+    });
+    let cred_supplies_auth =
+        cred_supplies_header_auth || credential.is_some_and(|(cred, _)| cred.token.is_some());
 
-        if !cred_supplies_auth && let Some(token) = &cred.token {
-            let raw = if spec.bearer {
-                format!("Bearer {token}")
-            } else {
-                token.clone()
+    for (name, value) in &config.extra_headers {
+        let is_auth_header = auth_header_names
+            .iter()
+            .any(|auth| name.eq_ignore_ascii_case(auth));
+        if cred_supplies_auth && is_auth_header {
+            continue;
+        }
+        headers.insert(header_name(name)?, header_value(name, value)?);
+    }
+
+    if let Some((cred, from_auth_command)) = credential {
+        if !cred_supplies_header_auth && let Some(token) = &cred.token {
+            let (name, raw) = match (config.wire, from_auth_command) {
+                (ProviderWire::Anthropic, _) => ("x-api-key", token.clone()),
+                (ProviderWire::Google, false) => ("x-goog-api-key", token.clone()),
+                (ProviderWire::Google, true) | (ProviderWire::OpenAi, _) => {
+                    (AUTHORIZATION.as_str(), format!("Bearer {token}"))
+                }
             };
-            headers.insert(
-                header_name(spec.token_header)?,
-                header_value(spec.token_header, &raw)?,
-            );
+            headers.insert(header_name(name)?, header_value(name, &raw)?);
         }
 
         for (name, value) in &cred.headers {
@@ -237,13 +252,13 @@ fn has_existing_auth_header(config: &ProviderConfig, existing_auth_headers: &[&s
 
 pub(crate) async fn resolve_with_env_fallback(
     config: &ProviderConfig,
-    env_var: &str,
+    fallback: impl FnOnce() -> Option<String>,
 ) -> Result<Option<(ResolvedCredential, bool)>, ClientError> {
     if let Some(resolved) = config.resolve_credential_with_source().await? {
         return Ok(Some(resolved));
     }
 
-    if let Ok(env_key) = std::env::var(env_var) {
+    if let Some(env_key) = fallback() {
         let trimmed = env_key.trim();
         if !trimmed.is_empty() {
             return Ok(Some((ResolvedCredential::from_token(trimmed), false)));
@@ -271,24 +286,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::config::ProviderWire;
     use crate::test_support::{fixture_script, test_provider_config};
-
-    const ANTHROPIC_SPEC: WireAuthSpec = WireAuthSpec {
-        existing_auth_headers: &["authorization", "x-api-key"],
-        env_var: "OX_TEST_NONEXISTENT_ANTHROPIC_KEY",
-        token_header: "x-api-key",
-        bearer: false,
-        default_headers: &[("anthropic-version", "2023-06-01")],
-    };
-
-    const OPENAI_SPEC: WireAuthSpec = WireAuthSpec {
-        existing_auth_headers: &["authorization"],
-        env_var: "OX_TEST_NONEXISTENT_OPENAI_KEY",
-        token_header: "authorization",
-        bearer: true,
-        default_headers: &[],
-    };
 
     #[tokio::test]
     async fn cache_reuses_credential_for_lifetime_when_expires_at_omitted() {
@@ -298,7 +296,7 @@ mod tests {
         let clock = Arc::new(AtomicU64::new(1_700_000_000));
         let cache = cache_with_clock(&clock);
 
-        let first = cache.resolve(&cfg, OPENAI_SPEC).await.unwrap();
+        let first = cache.resolve(&cfg).await.unwrap();
         assert!(first.from_auth_command);
         assert_eq!(first.generation, 1);
         assert_eq!(
@@ -309,7 +307,7 @@ mod tests {
         );
 
         clock.store(2_000_000_000, Ordering::SeqCst);
-        let second = cache.resolve(&cfg, OPENAI_SPEC).await.unwrap();
+        let second = cache.resolve(&cfg).await.unwrap();
         assert_eq!(second.generation, 1);
         assert_eq!(
             header_map(&second.headers)
@@ -329,7 +327,7 @@ mod tests {
         let clock = Arc::new(AtomicU64::new(exp - 120));
         let cache = cache_with_clock(&clock);
 
-        let initial = cache.resolve(&cfg, OPENAI_SPEC).await.unwrap();
+        let initial = cache.resolve(&cfg).await.unwrap();
         assert_eq!(
             header_map(&initial.headers)
                 .get("authorization")
@@ -339,7 +337,7 @@ mod tests {
         assert_eq!(read_counter(&counter), 1);
 
         clock.store(exp - 61, Ordering::SeqCst);
-        let still_fresh = cache.resolve(&cfg, OPENAI_SPEC).await.unwrap();
+        let still_fresh = cache.resolve(&cfg).await.unwrap();
         assert_eq!(still_fresh.generation, 1);
         assert_eq!(
             header_map(&still_fresh.headers)
@@ -350,7 +348,7 @@ mod tests {
         assert_eq!(read_counter(&counter), 1);
 
         clock.store(exp - 60, Ordering::SeqCst);
-        let refreshed = cache.resolve(&cfg, OPENAI_SPEC).await.unwrap();
+        let refreshed = cache.resolve(&cfg).await.unwrap();
         assert_eq!(refreshed.generation, 2);
         assert_eq!(
             header_map(&refreshed.headers)
@@ -368,7 +366,7 @@ mod tests {
         let cfg = counter_config(&counter, None, None);
         let cache = CredentialCache::new();
 
-        let resolved = cache.resolve(&cfg, OPENAI_SPEC).await.unwrap();
+        let resolved = cache.resolve(&cfg).await.unwrap();
         let cache_debug = format!("{cache:?}");
         let auth_debug = format!("{resolved:?}");
 
@@ -402,7 +400,7 @@ mod tests {
             expires_at: None,
         };
 
-        let built = build_request_headers(&cfg, ANTHROPIC_SPEC, Some(&cred)).unwrap();
+        let built = build_request_headers(&cfg, Some((&cred, true))).unwrap();
         let map = header_map(&built);
         assert_eq!(map.get("x-custom").map(String::as_str), Some("from-cred"));
         assert_eq!(
@@ -411,23 +409,29 @@ mod tests {
         );
         assert_eq!(map.get("x-tenant").map(String::as_str), Some("acme"));
         assert_eq!(map.get("x-api-key").map(String::as_str), Some("cred-tok"));
-        assert_eq!(map.get("x-static-only"), None);
+        assert_eq!(
+            map.get("x-static-only").map(String::as_str),
+            Some("keep-me")
+        );
 
         let token_only = ResolvedCredential {
             token: Some("tok-only".into()),
             headers: BTreeMap::new(),
             expires_at: None,
         };
-        let built_extra_default =
-            build_request_headers(&cfg, ANTHROPIC_SPEC, Some(&token_only)).unwrap();
+        let built_extra_default = build_request_headers(&cfg, Some((&token_only, false))).unwrap();
         let map_extra_default = header_map(&built_extra_default);
         assert_eq!(
             map_extra_default.get("x-api-key").map(String::as_str),
             Some("tok-only")
         );
-        assert_eq!(map_extra_default.get("anthropic-version"), None);
+        assert_eq!(
+            map_extra_default
+                .get("anthropic-version")
+                .map(String::as_str),
+            Some("2099-01-01")
+        );
 
-        let plain_cfg = test_provider_config(ProviderWire::Anthropic);
         let mut auth_override_headers = BTreeMap::new();
         auth_override_headers.insert("Authorization".into(), "Bearer from-cred-header".into());
         auth_override_headers.insert("Anthropic-Version".into(), "2025-05-01".into());
@@ -436,8 +440,7 @@ mod tests {
             headers: auth_override_headers,
             expires_at: None,
         };
-        let built_override =
-            build_request_headers(&plain_cfg, ANTHROPIC_SPEC, Some(&cred_override)).unwrap();
+        let built_override = build_request_headers(&cfg, Some((&cred_override, true))).unwrap();
         let map_override = header_map(&built_override);
         assert_eq!(
             map_override.get("authorization").map(String::as_str),
@@ -449,8 +452,8 @@ mod tests {
             Some("2025-05-01")
         );
 
-        let built_default =
-            build_request_headers(&plain_cfg, ANTHROPIC_SPEC, Some(&token_only)).unwrap();
+        let plain_cfg = test_provider_config(ProviderWire::Anthropic);
+        let built_default = build_request_headers(&plain_cfg, Some((&token_only, false))).unwrap();
         let map_default = header_map(&built_default);
         assert_eq!(
             map_default.get("x-api-key").map(String::as_str),
@@ -461,10 +464,83 @@ mod tests {
             Some("2023-06-01")
         );
 
-        let built_none = build_request_headers(&cfg, ANTHROPIC_SPEC, None).unwrap();
+        let built_none = build_request_headers(&cfg, None).unwrap();
         let map_none = header_map(&built_none);
-        assert_eq!(map_none.get("x-api-key"), None);
-        assert_eq!(map_none.get("anthropic-version"), None);
+        assert_eq!(
+            map_none.get("x-api-key").map(String::as_str),
+            Some("static-extra-key")
+        );
+        assert_eq!(
+            map_none.get("anthropic-version").map(String::as_str),
+            Some("2099-01-01")
+        );
+    }
+
+    #[test]
+    fn google_credential_suppresses_conflicting_static_auth_headers() {
+        let mut key_extra = BTreeMap::new();
+        key_extra.insert("X-Goog-Api-Key".into(), "stale-extra-key".into());
+        key_extra.insert("X-Custom".into(), "keep-me".into());
+        let key_cfg = ProviderConfig {
+            extra_headers: key_extra,
+            ..test_provider_config(ProviderWire::Google)
+        };
+        let cmd_token = ResolvedCredential::from_token("cmd-bearer");
+
+        let bearer_headers = build_request_headers(&key_cfg, Some((&cmd_token, true))).unwrap();
+        let bearer_map = header_map(&bearer_headers);
+        assert_eq!(
+            bearer_map.get("authorization").map(String::as_str),
+            Some("Bearer cmd-bearer")
+        );
+        assert_eq!(bearer_map.get("x-goog-api-key"), None);
+        assert_eq!(
+            bearer_map.get("x-custom").map(String::as_str),
+            Some("keep-me")
+        );
+
+        let mut bearer_extra = BTreeMap::new();
+        bearer_extra.insert("Authorization".into(), "Bearer stale-extra".into());
+        bearer_extra.insert("X-Custom".into(), "keep-me".into());
+        let bearer_cfg = ProviderConfig {
+            extra_headers: bearer_extra,
+            ..test_provider_config(ProviderWire::Google)
+        };
+        let static_key = ResolvedCredential::from_token("fresh-api-key");
+
+        let api_key_headers =
+            build_request_headers(&bearer_cfg, Some((&static_key, false))).unwrap();
+        let api_key_map = header_map(&api_key_headers);
+        assert_eq!(
+            api_key_map.get("x-goog-api-key").map(String::as_str),
+            Some("fresh-api-key")
+        );
+        assert_eq!(api_key_map.get("authorization"), None);
+        assert_eq!(
+            api_key_map.get("x-custom").map(String::as_str),
+            Some("keep-me")
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_google_auth_command_uses_environment_api_key_header() {
+        let mut extra_headers = BTreeMap::new();
+        extra_headers.insert("Authorization".into(), "Bearer stale-extra".into());
+        extra_headers.insert("X-Custom".into(), "keep-me".into());
+        let cfg = ProviderConfig {
+            auth_command: Some(vec!["true".into()]),
+            extra_headers,
+            ..test_provider_config(ProviderWire::Google)
+        };
+        let mut cache = CredentialCache::new();
+        cache.env_lookup = Arc::new(|var| (var == "GEMINI_API_KEY").then(|| "env-key".into()));
+
+        let resolved = cache.resolve(&cfg).await.unwrap();
+
+        assert!(!resolved.from_auth_command);
+        assert_eq!(resolved.headers["x-goog-api-key"], "env-key");
+        assert_eq!(resolved.headers["x-custom"], "keep-me");
+        assert!(!resolved.headers.contains_key(AUTHORIZATION));
     }
 
     #[tokio::test]
@@ -478,11 +554,14 @@ mod tests {
         };
         let cache = CredentialCache::new();
 
-        let static_resolved = cache.resolve(&static_cfg, ANTHROPIC_SPEC).await.unwrap();
+        let static_resolved = cache.resolve(&static_cfg).await.unwrap();
         let static_map = header_map(&static_resolved.headers);
         assert!(!static_resolved.from_auth_command);
         assert_eq!(static_resolved.generation, 0);
-        assert_eq!(static_map.get("x-api-key"), None);
+        assert_eq!(
+            static_map.get("x-api-key").map(String::as_str),
+            Some("static-extra-key")
+        );
         assert_eq!(
             static_map.get("anthropic-version").map(String::as_str),
             Some("2023-06-01")
@@ -496,7 +575,7 @@ mod tests {
             .insert("Authorization".into(), "Bearer stale-extra-token".into());
         let cmd_cache = CredentialCache::new();
 
-        let cmd_resolved = cmd_cache.resolve(&cmd_cfg, OPENAI_SPEC).await.unwrap();
+        let cmd_resolved = cmd_cache.resolve(&cmd_cfg).await.unwrap();
         let cmd_map = header_map(&cmd_resolved.headers);
         assert!(cmd_resolved.from_auth_command);
         assert_eq!(cmd_resolved.generation, 1);
@@ -518,18 +597,15 @@ mod tests {
         let cfg = counter_config(&counter, Some("0.05"), None);
         let cache = CredentialCache::new();
 
-        let (a, b) = tokio::join!(
-            cache.resolve(&cfg, OPENAI_SPEC),
-            cache.resolve(&cfg, OPENAI_SPEC)
-        );
+        let (a, b) = tokio::join!(cache.resolve(&cfg), cache.resolve(&cfg));
         let (a, b) = (a.unwrap(), b.unwrap());
         assert_eq!(a.generation, 1);
         assert_eq!(b.generation, 1);
         assert_eq!(read_counter(&counter), 1);
 
         let (r1, r2) = tokio::join!(
-            cache.refresh_after_unauthorized(&cfg, OPENAI_SPEC, a.generation),
-            cache.refresh_after_unauthorized(&cfg, OPENAI_SPEC, b.generation)
+            cache.refresh_after_unauthorized(&cfg, a.generation),
+            cache.refresh_after_unauthorized(&cfg, b.generation)
         );
         let (r1, r2) = (r1.unwrap(), r2.unwrap());
         assert_eq!(r1.generation, 2);
@@ -561,14 +637,14 @@ mod tests {
         let cache = CredentialCache::new();
 
         let err = cache
-            .resolve(&cfg, OPENAI_SPEC)
+            .resolve(&cfg)
             .await
             .expect_err("invalid header value must fail");
         assert!(matches!(err, ClientError::InvalidHeader { .. }));
         assert_eq!(read_counter(&counter), 1);
 
         let recovered = cache
-            .resolve(&cfg, OPENAI_SPEC)
+            .resolve(&cfg)
             .await
             .expect("subsequent resolve should re-run auth_command and succeed");
         assert_eq!(recovered.generation, 1);

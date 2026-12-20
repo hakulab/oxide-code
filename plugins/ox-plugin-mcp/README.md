@@ -11,7 +11,7 @@ nix build '.#ox-plugin-mcp'
 
 ## Tool and Command Namespacing
 
-Every discovered MCP tool is namespaced as `<server>__<tool>` to prevent collisions across servers and stay compatible with model tool-name constraints. Every discovered MCP prompt is exposed as a plugin slash command namespaced as `<server>:<prompt>`. Server names must be non-empty and must not contain `__` or `:`.
+The plugin exposes MCP tools as `<server>__<tool>` and prompts as slash commands named `<server>:<prompt>`. To prevent collisions, server names must be non-empty and must not end with `_` or contain `__` or `:`.
 
 ## Deferred Tool Discovery
 
@@ -176,7 +176,7 @@ Secret files and `auth_command` are resolved when connecting to the server, and 
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `initialize`      | Connects to servers in parallel (`startup_timeout_ms`), discovers tools / prompts[^mcp-optional], marks deferred tools (`deferred: true`), builds `mcp_tools`, and returns the plugin manifest |
 | `tools/list`      | Returns all discovered MCP tools (initializing lazily if needed)                                                                                                                               |
-| `tool/call`       | Splits `<server>__<tool>`, forwards `tools/call`, and flattens content blocks (`text`, `image`, `audio`, `resource`, `resource_link`) and `isError`                                            |
+| `tool/call`       | Forwards `tools/call` to the named server, maps `isError` to `is_error`, and returns flattened `content` (falling back to `structuredContent` as JSON text when `content` has no blocks)       |
 | `prompt/sections` | Returns the `mcp_tools` prompt section (or an empty list when no deferred tools exist), initializing lazily if needed                                                                          |
 | `command/list`    | Refreshes prompts from all connected servers via `prompts/list` and returns slash commands                                                                                                     |
 | `command/invoke`  | Splits `<server>:<prompt>`, validates required arguments (returning `-32602` on missing ones), forwards `prompts/get`, and flattens message content blocks                                     |
@@ -185,7 +185,7 @@ Secret files and `auth_command` are resolved when connecting to the server, and 
 
 - **Error isolation**: Only invalid configuration fails `initialize`. Per-server connection, discovery, or timeout failures log a warning and mark only that server `failed` in `services`.
 - **Unix socket (`--listen` / `OX_MCP_SOCK`)**: Creates missing parent directories with `0o700` permissions, removes any stale socket (failing on a live socket or non-socket file), binds with `0o600` permissions to serve concurrent clients, and unlinks on shutdown. Clients connected over the Unix socket receive `-32600` (`Invalid Request`) for `initialize` and `shutdown`.
-- **Streamable HTTP**: Sends JSON-RPC 2.0 `POST` requests with `Accept: application/json, text/event-stream`, propagates `Mcp-Session-Id` headers when returned by the server, and decodes both JSON and SSE responses.
+- **Streamable HTTP**: Sends JSON-RPC 2.0 `POST` requests with `Accept: application/json, text/event-stream`, propagates `Mcp-Session-Id` headers when returned by the server, and decodes both JSON and SSE responses. The plugin follows only HTTP 307 and 308 redirects that keep the same scheme, host, and port.
 
 [^mcp-optional]: MCP servers that return JSON-RPC `-32601` (`method not found`) for `tools/list` or `prompts/list`, or omit `capabilities.prompts`, are treated as having no tools or prompts respectively.
 

@@ -7,13 +7,13 @@ use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::client::auth::{CredentialCache, WireAuthSpec};
+use crate::client::auth::CredentialCache;
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
     Usage, Wire, build_http_client, extract_base64_attachment, post_sse,
     sse_event_stream_from_bytes,
 };
-use crate::config::{ProviderConfig, ProviderWire};
+use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 
 /// Default base URL for the Anthropic Messages API.
@@ -35,7 +35,7 @@ pub struct AnthropicWire {
 
 impl AnthropicWire {
     /// Creates a new [`AnthropicWire`] from a [`ProviderConfig`].
-    pub fn new(config: ProviderConfig) -> Result<Self, ClientError> {
+    pub(super) fn new(config: ProviderConfig) -> Result<Self, ClientError> {
         let http = build_http_client(&config)?;
         Ok(Self {
             http,
@@ -68,13 +68,6 @@ impl Wire for AnthropicWire {
             &self.http,
             &self.config,
             &self.credentials,
-            WireAuthSpec {
-                existing_auth_headers: ProviderWire::Anthropic.auth_header_names(),
-                env_var: ProviderWire::Anthropic.fallback_env_var(),
-                token_header: "x-api-key",
-                bearer: false,
-                default_headers: &[("anthropic-version", DEFAULT_ANTHROPIC_VERSION)],
-            },
             &url,
             &body,
             AnthropicSseParser::default(),

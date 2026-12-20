@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,17 +9,20 @@ use std::time::Duration;
 use futures_util::{StreamExt as _, stream};
 use indoc::indoc;
 use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+use serde_json::json;
 use sse_stream::Error as SseError;
 use tempfile::tempdir;
-use wiremock::matchers::{header, method};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, Request as WiremockRequest, Respond, ResponseTemplate};
 
 use super::auth::{read_counter, resolve_with_env_fallback};
 use super::{
-    ClientError, MAX_RETRY_DELAY, MAX_SSE_LINE_BYTES, Request, ResponseEvent, SseParser,
-    StopReason, build_http_client, build_wire, collect_sse_chunks, format_http_error,
-    map_sse_error, normalize_media_type, parse_retry_after, retry_delay, send_with_retry,
-    sse_event_stream_from_bytes,
+    ClientError, MAX_ERROR_BODY_BYTES, MAX_RETRY_DELAY, MAX_SSE_EVENT_BYTES, MAX_SSE_LINE_BYTES,
+    Request, ResponseEvent, SseParser, StopReason, build_http_client, build_wire,
+    collect_sse_chunks, format_http_error, map_sse_error, normalize_media_type, parse_retry_after,
+    retry_delay, send_with_retry, sse_event_stream_from_bytes,
 };
 use crate::config::{ProviderConfig, ProviderWire};
 use crate::message::Message;
@@ -156,21 +160,67 @@ fn build_http_client_errors_on_invalid_extra_headers() {
 }
 
 #[tokio::test]
+async fn build_http_client_follows_same_origin_307_and_308_and_stops_on_302() {
+    let server = MockServer::start().await;
+    let payload = json!({ "ping": true });
+    for status in [307u16, 308] {
+        Mock::given(path(format!("/start-{status}")))
+            .respond_with(ResponseTemplate::new(status).insert_header("location", "/end"))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(path("/start-302"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/end"))
+        .mount(&server)
+        .await;
+    Mock::given(path("/end"))
+        .and(method("POST"))
+        .and(header("x-api-key", "test-key"))
+        .and(body_json(&payload))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let http = build_http_client(&ProviderConfig {
+        no_proxy: true,
+        ..test_provider_config(ProviderWire::Anthropic)
+    })
+    .unwrap();
+
+    for status in [307u16, 308] {
+        let followed = http
+            .post(format!("{}/start-{status}", server.uri()))
+            .header("x-api-key", "test-key")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(followed.status(), 200, "HTTP {status} should be followed");
+    }
+    let stopped = http
+        .post(format!("{}/start-302", server.uri()))
+        .header("x-api-key", "test-key")
+        .json(&payload)
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(stopped.status(), 302);
+}
+
+#[tokio::test]
 async fn resolve_with_env_fallback_uses_config_and_returns_none_when_unset() {
     let mut cfg = test_provider_config(ProviderWire::Google);
     cfg.api_key = Some("config-secret".into());
-    let (resolved, from_auth_command) =
-        resolve_with_env_fallback(&cfg, "OX_NONEXISTENT_TEST_CREDENTIAL_VAR")
-            .await
-            .unwrap()
-            .expect("config api_key should resolve");
+    let (resolved, from_auth_command) = resolve_with_env_fallback(&cfg, || Some("env-key".into()))
+        .await
+        .unwrap()
+        .expect("config api_key should resolve");
     assert_eq!(resolved.token.as_deref(), Some("config-secret"));
     assert!(!from_auth_command);
 
     cfg.api_key = None;
-    let missing = resolve_with_env_fallback(&cfg, "OX_NONEXISTENT_TEST_CREDENTIAL_VAR")
-        .await
-        .unwrap();
+    let missing = resolve_with_env_fallback(&cfg, || None).await.unwrap();
     assert_eq!(missing, None);
 }
 
@@ -292,6 +342,49 @@ async fn sse_event_stream_reports_invalid_utf8_and_line_overflow() {
         if expect_eof_after {
             assert!(s.next().await.is_none(), "{name}: expected stream to end");
         }
+    }
+}
+
+#[tokio::test]
+async fn sse_event_stream_resets_the_byte_limit_between_events() {
+    let payload = "a".repeat(MAX_SSE_EVENT_BYTES / 4 + 1);
+    let event = format!("data: {payload}\r\ndata: {payload}\r\n\r\n").into_bytes();
+
+    let events = collect_sse_chunks(vec![event.clone(), event], RecordingParser::default()).await;
+
+    let expected = format!("{payload}\n{payload}");
+    assert!(matches!(
+        events.as_slice(),
+        [
+            Ok(ResponseEvent::TextDelta(first)),
+            Ok(ResponseEvent::TextDelta(second)),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ] if first == &expected && second == &expected
+    ));
+}
+
+#[tokio::test]
+async fn sse_event_stream_limits_multiline_events_across_chunks() {
+    let payload = "a".repeat(MAX_SSE_EVENT_BYTES / 3 + 1);
+    for end in ["", "\r"] {
+        let line = format!("data: {payload}{end}").into_bytes();
+        let chunks = [
+            line.clone(),
+            b"\n".to_vec(),
+            line.clone(),
+            b"\n".to_vec(),
+            line,
+        ];
+
+        let events = collect_sse_chunks(chunks.into(), RecordingParser::default()).await;
+
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Err(ClientError::StreamParse(msg))] if msg.contains("SSE event exceeded")
+            ),
+            "expected event overflow with {end:?} before LF"
+        );
     }
 }
 
@@ -433,6 +526,79 @@ async fn send_with_retry_status_matrix() {
 }
 
 #[tokio::test]
+async fn send_with_retry_truncates_oversized_http_error_body() {
+    let server = MockServer::start().await;
+    let prefix = "x".repeat(MAX_ERROR_BODY_BYTES);
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_string(format!("{prefix}overflow")))
+        .mount(&server)
+        .await;
+    let cfg = ProviderConfig {
+        no_proxy: true,
+        ..test_provider_config(ProviderWire::Google)
+    };
+    let http = build_http_client(&cfg).unwrap();
+
+    let result = send_with_retry(&cfg, || http.post(server.uri())).await;
+
+    assert!(matches!(
+        result,
+        Err(ClientError::HttpStatus { status: 400, body })
+            if body == format!("{prefix}\n[truncated]")
+    ));
+}
+
+#[tokio::test]
+async fn send_with_retry_handles_chunked_error_body_boundary() {
+    let prefix = "x".repeat(MAX_ERROR_BODY_BYTES);
+    let cases = [
+        ("exact limit chunked", vec![prefix.clone()], prefix.clone()),
+        (
+            "overflow after exact limit chunk",
+            vec![prefix.clone(), "overflow".into()],
+            format!("{prefix}\n[truncated]"),
+        ),
+    ];
+
+    for (label, chunks, expected_body) in cases {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            _ = socket.read(&mut req_buf).await;
+            let mut raw = String::from(
+                "HTTP/1.1 400 Bad Request\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            );
+            for chunk in chunks {
+                _ = write!(raw, "{:x}\r\n{chunk}\r\n", chunk.len());
+            }
+            raw.push_str("0\r\n\r\n");
+            socket.write_all(raw.as_bytes()).await.unwrap();
+            _ = socket.shutdown().await;
+        });
+
+        let cfg = ProviderConfig {
+            no_proxy: true,
+            max_retries: Some(0),
+            ..test_provider_config(ProviderWire::Google)
+        };
+        let http = build_http_client(&cfg).unwrap();
+
+        let result = send_with_retry(&cfg, || http.post(format!("http://{addr}/"))).await;
+        server_task.await.unwrap();
+
+        assert!(
+            matches!(
+                result,
+                Err(ClientError::HttpStatus { status: 400, body }) if body == expected_body
+            ),
+            "case `{label}` failed"
+        );
+    }
+}
+
+#[tokio::test]
 async fn send_with_retry_triggers_timeout_cleanly() {
     let server = MockServer::start().await;
     let calls = Arc::new(AtomicUsize::new(0));
@@ -563,6 +729,46 @@ fn auth_counter_config(
 }
 
 #[tokio::test]
+async fn cross_origin_redirects_stop_before_forwarding_authenticated_requests() {
+    for fixture in WIRE_FIXTURES {
+        for status in [307u16, 308] {
+            let origin = MockServer::start().await;
+            let target = MockServer::start().await;
+            let key = WireFixture::format_token("test-key", fixture.key_bearer);
+            Mock::given(method("POST"))
+                .and(header(fixture.key_auth_header, key))
+                .respond_with(ResponseTemplate::new(status).insert_header("location", target.uri()))
+                .expect(1)
+                .mount(&origin)
+                .await;
+            let wire = build_wire(ProviderConfig {
+                base_url: Some(fixture.base_url(&origin.uri())),
+                api_key: Some("test-key".into()),
+                no_proxy: true,
+                ..test_provider_config(fixture.wire)
+            })
+            .unwrap();
+
+            let result = wire.stream(sample_request()).await;
+
+            assert!(
+                target.received_requests().await.unwrap().is_empty(),
+                "{:?} forwarded a request after HTTP {status}",
+                fixture.wire
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(ClientError::HttpStatus { status: code, .. }) if code == status
+                ),
+                "{:?} should report HTTP {status}",
+                fixture.wire
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn json_auth_command_injects_headers_and_caches_across_streams() {
     for fixture in WIRE_FIXTURES {
         let wire_kind = fixture.wire;
@@ -646,6 +852,59 @@ async fn json_auth_command_injects_headers_and_caches_across_streams() {
             "wire {wire_kind:?} should reuse cached auth_command credential"
         );
     }
+}
+
+#[tokio::test]
+async fn google_wire_auth_command_suppresses_static_api_key_extra_header() {
+    let fixture = WIRE_FIXTURES
+        .iter()
+        .copied()
+        .find(|f| f.wire == ProviderWire::Google)
+        .expect("google wire fixture");
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let counter = dir.path().join("count");
+
+    Mock::given(method("POST"))
+        .and(header("authorization", "Bearer tok-1"))
+        .and(header("x-static", "from-extra"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(fixture.sse_ok),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut extra_headers = BTreeMap::new();
+    extra_headers.insert("X-Goog-Api-Key".into(), "stale-static-key".into());
+    extra_headers.insert("X-Static".into(), "from-extra".into());
+    let wire = build_wire(auth_counter_config(
+        fixture,
+        &server.uri(),
+        &counter,
+        extra_headers,
+    ))
+    .unwrap();
+
+    let events: Vec<ResponseEvent> = wire
+        .stream(sample_request())
+        .await
+        .unwrap()
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+
+    assert!(events.contains(&ResponseEvent::TextDelta("ok".into())));
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(received.len(), 1);
+    assert!(
+        !received[0].headers.contains_key("x-goog-api-key"),
+        "Google wire should suppress static x-goog-api-key when auth_command supplies bearer auth"
+    );
 }
 
 #[tokio::test]
