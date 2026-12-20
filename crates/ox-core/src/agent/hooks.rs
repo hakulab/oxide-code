@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use super::{AgentConfig, AgentEvent, AgentRuntime, RunContext, append_system_context};
-use crate::hooks::{HookInput, HookOutcome, HookUsage};
+use crate::hooks::{HookEvent, HookInput, HookOutcome, HookUsage};
 use crate::message::{ContentBlock, Message, Role};
 
 pub(super) struct TurnEndTelemetry<'a> {
@@ -14,6 +14,11 @@ pub(super) struct TurnEndTelemetry<'a> {
     pub(super) duration_ms: u64,
     pub(super) ttft_ms: Option<u64>,
     pub(super) is_error: bool,
+}
+
+pub(super) enum UserPromptHookOutcome {
+    Allow,
+    Block { reason: String },
 }
 
 pub(super) struct SessionStartOutcome {
@@ -51,48 +56,61 @@ pub(super) async fn run_session_start_hooks(
         session_start_context = Some(msg);
     }
 
-    if let Some(prompt) = last_role_text(messages, Role::User) {
-        match ctx
-            .runtime
-            .hooks
-            .run(
-                &HookInput::user_prompt_submit(&ctx.runtime.tool_ctx.cwd, prompt)
-                    .with_trusted(ctx.runtime.tool_ctx.trusted)
-                    .with_session_id(ctx.session_id()),
-            )
-            .await
-        {
-            HookOutcome::Block { reason } => {
-                run_session_end_hook(ctx).await;
-                _ = ctx
-                    .tx
-                    .send(AgentEvent::Error(format!("Blocked by hook: {reason}")));
-                return SessionStartOutcome {
-                    proceed: false,
-                    session_start_context,
-                };
-            }
-
-            HookOutcome::Allow {
-                system_message: Some(msg),
-                ..
-            } => {
-                if let Some(user_msg) = messages.iter_mut().rev().find(|m| m.role == Role::User) {
-                    user_msg.content.push(ContentBlock::Text { text: msg });
-                }
-            }
-
-            HookOutcome::Allow {
-                system_message: None,
-                ..
-            }
-            | HookOutcome::Error { .. } => {}
-        }
+    if let Some(user_msg) = messages
+        .iter_mut()
+        .rev()
+        .find(|m| crate::session::is_user_turn(m))
+        && let UserPromptHookOutcome::Block { reason } =
+            run_user_prompt_submit_hook(ctx, user_msg).await
+    {
+        run_session_end_hook(ctx).await;
+        _ = ctx.tx.send(AgentEvent::PromptRejected { reason });
+        return SessionStartOutcome {
+            proceed: false,
+            session_start_context,
+        };
     }
 
     SessionStartOutcome {
         proceed: true,
         session_start_context,
+    }
+}
+
+pub(super) async fn run_user_prompt_submit_hook(
+    ctx: &RunContext,
+    user_msg: &mut Message,
+) -> UserPromptHookOutcome {
+    if !ctx.runtime.hooks.has_hooks_for(HookEvent::UserPromptSubmit) {
+        return UserPromptHookOutcome::Allow;
+    }
+
+    let prompt = message_text(user_msg).unwrap_or_default();
+    match ctx
+        .runtime
+        .hooks
+        .run(
+            &HookInput::user_prompt_submit(&ctx.runtime.tool_ctx.cwd, prompt)
+                .with_trusted(ctx.runtime.tool_ctx.trusted)
+                .with_session_id(ctx.session_id()),
+        )
+        .await
+    {
+        HookOutcome::Block { reason } => UserPromptHookOutcome::Block { reason },
+
+        HookOutcome::Allow {
+            system_message: Some(msg),
+            ..
+        } => {
+            user_msg.content.push(ContentBlock::Text { text: msg });
+            UserPromptHookOutcome::Allow
+        }
+
+        HookOutcome::Allow {
+            system_message: None,
+            ..
+        }
+        | HookOutcome::Error { .. } => UserPromptHookOutcome::Allow,
     }
 }
 
@@ -154,8 +172,7 @@ pub(super) async fn run_session_end_for_runtime(runtime: &AgentRuntime) {
     }
 }
 
-pub(super) fn last_role_text(messages: &[Message], role: Role) -> Option<String> {
-    let msg = messages.iter().rev().find(|m| m.role == role)?;
+pub(super) fn message_text(msg: &Message) -> Option<String> {
     let parts: Vec<&str> = msg
         .content
         .iter()
@@ -169,4 +186,9 @@ pub(super) fn last_role_text(messages: &[Message], role: Role) -> Option<String>
     } else {
         Some(parts.join("\n"))
     }
+}
+
+pub(super) fn last_role_text(messages: &[Message], role: Role) -> Option<String> {
+    let msg = messages.iter().rev().find(|m| m.role == role)?;
+    message_text(msg)
 }

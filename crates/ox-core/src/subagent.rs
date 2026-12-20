@@ -571,6 +571,11 @@ impl AgentSpawner {
                     break;
                 }
 
+                AgentEvent::PromptRejected { reason } => {
+                    outcome = Err(SpawnError::AgentError(format!("Blocked by hook: {reason}")));
+                    break;
+                }
+
                 AgentEvent::Error(err) => {
                     outcome = Err(SpawnError::AgentError(err));
                     break;
@@ -580,6 +585,7 @@ impl AgentSpawner {
                 | AgentEvent::ToolCallStart { .. }
                 | AgentEvent::ToolResult { .. }
                 | AgentEvent::SteeringInjected { .. }
+                | AgentEvent::SteeringRejected { .. }
                 | AgentEvent::Compacting { .. }
                 | AgentEvent::CompactionFailed { .. }
                 | AgentEvent::CompactionWarning(_)

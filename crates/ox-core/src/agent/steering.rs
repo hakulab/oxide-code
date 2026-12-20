@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio_util::sync::CancellationToken;
 
+use super::hooks::{UserPromptHookOutcome, run_user_prompt_submit_hook};
 use super::{AgentEvent, RunContext};
 use crate::message::{ContentBlock, Message};
 
@@ -225,9 +226,10 @@ pub fn steering_channel() -> (SteeringSender, SteeringReceiver) {
     )
 }
 
-pub(super) fn inject_steering(
+pub(super) async fn inject_steering(
     ctx: &RunContext,
     steering: &mut Option<SteeringReceiver>,
+    external_cancel: Option<&CancellationToken>,
     messages: &mut Vec<Message>,
     persisted_prefix_len: &mut usize,
 ) -> Result<usize, ()> {
@@ -236,10 +238,26 @@ pub(super) fn inject_steering(
     };
 
     let queued = receiver.drain_and_reset();
-    let count = queued.len();
+    let mut injected = 0;
     for (steering_msg, mode) in queued {
         let origin = steering_msg.origin;
-        let message = steering_msg.to_message();
+        let mut message = steering_msg.to_message();
+        if origin == SteeringOrigin::User {
+            let outcome = run_user_prompt_submit_hook(ctx, &mut message).await;
+            if external_cancel.is_some_and(CancellationToken::is_cancelled) || ctx.tx.is_closed() {
+                return Err(());
+            }
+            if let UserPromptHookOutcome::Block { reason } = outcome {
+                if ctx
+                    .tx
+                    .send(AgentEvent::SteeringRejected { reason })
+                    .is_err()
+                {
+                    return Err(());
+                }
+                continue;
+            }
+        }
         if ctx.runtime.persist_steering_messages
             && let Some((store, session_id)) = &ctx.runtime.session
         {
@@ -258,6 +276,7 @@ pub(super) fn inject_steering(
             *persisted_prefix_len += 1;
         }
         messages.push(message.clone());
+        injected += 1;
         if ctx
             .tx
             .send(AgentEvent::SteeringInjected {
@@ -271,5 +290,5 @@ pub(super) fn inject_steering(
         }
     }
 
-    Ok(count)
+    Ok(injected)
 }

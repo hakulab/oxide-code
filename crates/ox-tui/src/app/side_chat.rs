@@ -112,6 +112,30 @@ impl SideChatState {
                 }
             }
 
+            Err(AgentEvent::PromptRejected { reason }) => {
+                self.streaming = false;
+                if let Some(pos) = self
+                    .entries
+                    .iter()
+                    .rposition(|entry| matches!(entry, TranscriptEntry::User(_)))
+                {
+                    self.entries.remove(pos);
+                    let mut caches = self.markdown_caches.borrow_mut();
+                    if pos < caches.len() {
+                        caches.remove(pos);
+                    }
+                }
+                self.entries.push(TranscriptEntry::System(format!(
+                    "Blocked by hook: {reason}"
+                )));
+            }
+
+            Err(AgentEvent::SteeringRejected { reason }) => {
+                self.entries.push(TranscriptEntry::System(format!(
+                    "Blocked by hook: {reason}"
+                )));
+            }
+
             Err(AgentEvent::Error(err)) => {
                 self.streaming = false;
                 self.entries

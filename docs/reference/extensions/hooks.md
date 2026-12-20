@@ -35,7 +35,7 @@ MCP tools use the qualified name `<server>__<tool>`, so `github__*` matches all 
 | Event                      | When It Fires                                                                                                    | Blocking | Context Injection                                               |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------- | -------- | --------------------------------------------------------------- |
 | `SessionStart`             | Before the first turn of a session run                                                                           | No       | Appended to system instruction                                  |
-| `UserPromptSubmit`         | Before the user prompt is sent to the model                                                                      | Yes      | Appended to latest user prompt                                  |
+| `UserPromptSubmit`         | Before an initial user prompt or user-originated mid-turn steering message is sent to the model                  | Yes      | Appended to that user message                                   |
 | `PreToolUse`               | Before a tool call executes                                                                                      | Yes      | Appended to tool result                                         |
 | `PermissionRequest`        | Before a tool call executes, to decide allow, deny, or ask                                                       | Yes      | Ignored                                                         |
 | `PostToolUse`              | After a tool call finishes executing                                                                             | No       | Appended to tool result                                         |
@@ -141,6 +141,7 @@ Optional and event-specific fields are omitted when absent:
 - **Exit `2` (block)**: Short-circuits the hook chain and blocks the operation on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, and `Stop`:
 
   - Trimmed stderr (falling back to stdout) is returned as the block reason.
+  - On `UserPromptSubmit`, blocking an initial prompt emits `PromptRejected` and ends the run without retaining or persisting the prompt. Blocking a user-originated mid-turn steering message emits a non-terminal `SteeringRejected` event without injecting or persisting that steering message, and peer-mail steering bypasses `UserPromptSubmit`.
   - On `Stop`, when `stop_block_count < max_stop_blocks` (see [Configuration]) and turns remain under `max_turns` (when set), `ox` injects `"Stop blocked by hook: <reason>"` as a user message and continues the agent loop without firing `SessionEnd`.
 
 - **Any other exit code, spawn failure, or timeout**: Controlled by `on_error`. With `"allow"` (default), the hook fails open and execution continues. With `"block"` on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, or `Stop`, the error is converted into a block so guard hooks fail closed.

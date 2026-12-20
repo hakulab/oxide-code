@@ -1996,6 +1996,13 @@ fn handle_btw_event(
             false
         }
 
+        Some(AgentEvent::PromptRejected { reason }) => {
+            active_btw.stream = None;
+            active_btw.cancel = None;
+            app.finish_side_question(Some(&format!("Blocked by hook: {reason}")));
+            true
+        }
+
         Some(AgentEvent::Error(err)) => {
             active_btw.stream = None;
             active_btw.cancel = None;
@@ -2056,8 +2063,11 @@ fn handle_side_event<B: Backend, H: RunnerHost<B>>(
         active_side.compacted = true;
     }
     let is_done = matches!(event, AgentEvent::Done { .. });
-    let is_error = matches!(event, AgentEvent::Error(_));
-    let immediate = is_done || is_error;
+    let is_error = matches!(
+        event,
+        AgentEvent::Error(_) | AgentEvent::PromptRejected { .. }
+    );
+    let immediate = is_done || is_error || matches!(event, AgentEvent::SteeringRejected { .. });
     app.apply_side_chat_event(event);
 
     if is_done {
@@ -2234,6 +2244,8 @@ fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
     let immediate = matches!(
         event,
         AgentEvent::SteeringInjected { .. }
+            | AgentEvent::SteeringRejected { .. }
+            | AgentEvent::PromptRejected { .. }
             | AgentEvent::Compacting { .. }
             | AgentEvent::Compacted { .. }
             | AgentEvent::CompactionFailed { .. }
@@ -2278,6 +2290,7 @@ fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
 
         AgentEvent::TextDelta(_)
         | AgentEvent::ThinkingDelta(_)
+        | AgentEvent::SteeringRejected { .. }
         | AgentEvent::Compacting { .. }
         | AgentEvent::CompactionFailed { .. }
         | AgentEvent::CompactionWarning(_)
@@ -2291,7 +2304,7 @@ fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
             }
         }
 
-        AgentEvent::Error(_) => {
+        AgentEvent::PromptRejected { .. } | AgentEvent::Error(_) => {
             reconcile_after_incomplete = true;
             finish_turn(app, active_turn);
         }

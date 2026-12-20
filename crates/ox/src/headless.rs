@@ -431,6 +431,17 @@ impl<WOut: Write, WErr: Write> StreamRenderer<WOut, WErr> {
                 Ok(())
             }
 
+            AgentEvent::PromptRejected { reason } => {
+                self.ensure_newline()?;
+                Err(anyhow!("Blocked by hook: {reason}"))
+            }
+
+            AgentEvent::SteeringRejected { reason } => {
+                self.ensure_newline()?;
+                writeln!(self.stderr, "[hook:blocked] {reason}")?;
+                Ok(())
+            }
+
             AgentEvent::Error(err) => {
                 self.ensure_newline()?;
                 Err(anyhow!("{err}"))

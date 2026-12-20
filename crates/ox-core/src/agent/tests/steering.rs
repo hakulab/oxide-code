@@ -12,9 +12,9 @@ use super::super::{
 use super::{GatedStreamWire, stub_file_tools_registry};
 use crate::attachments::attachment_from_bytes;
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
-use crate::hooks::{HookEvent, HookRunner};
+use crate::hooks::{HookErrorPolicy, HookEvent, HookInput, HookRunner};
 use crate::message::{AttachmentSource, ContentBlock, Message};
-use crate::plugin::{PluginManager, PluginManifest};
+use crate::plugin::{PluginHookSubscription, PluginManager, PluginManifest};
 use crate::session::SessionStore;
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, TEST_MODEL,
@@ -1022,6 +1022,275 @@ async fn interrupting_compactor_plugin(tx: SteeringSender) -> Arc<PluginManager>
         .expect("connect slow compactor"),
     );
     Arc::new(PluginManager::from_clients(vec![compactor]))
+}
+
+#[tokio::test]
+async fn user_steering_blocked_by_user_prompt_submit_hook_is_not_injected_or_persisted() {
+    let dir = tempdir().expect("create tempdir");
+    let store = SessionSeed::new("session-1")
+        .title("Blocked steering")
+        .into_shared_store();
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "call_1",
+            "write",
+            json!({ "path": "note.txt", "content": "hi" }),
+        ),
+        text_turn("Done."),
+    ]));
+    let hooks = user_prompt_submit_hook_runner("prompt-guard", |input| {
+        if input
+            .prompt
+            .as_deref()
+            .is_some_and(|p| p.contains("secret"))
+        {
+            json!({ "block": true, "reason": "secret prompts are disallowed" })
+        } else {
+            json!({})
+        }
+    })
+    .await;
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .build()
+        .with_hooks(hooks)
+        .with_session(Arc::clone(&store), "session-1");
+
+    let (tx, rx) = steering_channel();
+    tx.send("secret steer", SteeringMode::Queue)
+        .expect("queue blocked user steering");
+    tx.send(
+        SteeringMessage::peer_mail("secret peer update"),
+        SteeringMode::Queue,
+    )
+    .expect("queue peer mail steering");
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![Message::user("Write note.txt")],
+            RunOptions::default().with_steering(rx),
+        )
+        .collect()
+        .await;
+
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::SteeringRejected { reason } if reason == "secret prompts are disallowed"
+    )));
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        AgentEvent::SteeringInjected { message, .. } if message == &Message::user("secret steer")
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::SteeringInjected {
+            message,
+            origin: super::super::SteeringOrigin::PeerMail,
+            ..
+        } if message == &Message::user("secret peer update")
+    )));
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        !requests[1]
+            .messages
+            .contains(&Message::user("secret steer"))
+    );
+    assert_eq!(
+        requests[1].messages.last(),
+        Some(&Message::user("secret peer update"))
+    );
+
+    let persisted = store
+        .lock()
+        .expect("lock store")
+        .load_messages("session-1")
+        .expect("load persisted messages");
+    assert!(
+        !persisted
+            .iter()
+            .any(|row| row.message == Message::user("secret steer"))
+    );
+    assert!(
+        persisted
+            .iter()
+            .any(|row| row.message == Message::user("secret peer update"))
+    );
+}
+
+#[tokio::test]
+async fn user_steering_allowed_by_user_prompt_submit_hook_applies_injected_context() {
+    let dir = tempdir().expect("create tempdir");
+    let store = SessionSeed::new("session-1")
+        .title("Allowed steering context")
+        .into_shared_store();
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "call_1",
+            "write",
+            json!({ "path": "note.txt", "content": "hi" }),
+        ),
+        text_turn("Steered with context."),
+    ]));
+    let hooks = user_prompt_submit_hook_runner("prompt-context", |input| {
+        if input.prompt.as_deref() == Some("Also check formatting.") {
+            json!({ "hookSpecificOutput": { "additionalContext": "steer-hook-context" } })
+        } else {
+            json!({})
+        }
+    })
+    .await;
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .build()
+        .with_hooks(hooks)
+        .with_session(Arc::clone(&store), "session-1");
+
+    let (tx, rx) = steering_channel();
+    tx.send("Also check formatting.", SteeringMode::Queue)
+        .expect("queue user steering");
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![Message::user("Write note.txt")],
+            RunOptions::default().with_steering(rx),
+        )
+        .collect()
+        .await;
+
+    let expected_message = Message {
+        role: crate::message::Role::User,
+        content: vec![
+            ContentBlock::Text {
+                text: "Also check formatting.".into(),
+            },
+            ContentBlock::Text {
+                text: "steer-hook-context".into(),
+            },
+        ],
+    };
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::SteeringInjected {
+            message,
+            mode: SteeringMode::Queue,
+            origin: super::super::SteeringOrigin::User,
+        } if message == &expected_message
+    )));
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].messages.last(), Some(&expected_message));
+
+    let persisted = store
+        .lock()
+        .expect("lock store")
+        .load_messages("session-1")
+        .expect("load persisted messages");
+    assert_eq!(
+        persisted.last().map(|row| &row.message),
+        Some(&expected_message)
+    );
+}
+
+#[tokio::test]
+async fn rejected_user_steering_at_pre_completion_and_interrupt_skips_extra_turn() {
+    for mode in [SteeringMode::Queue, SteeringMode::Interrupt] {
+        let dir = tempdir().expect("create tempdir");
+        let store = SessionSeed::new("session-1")
+            .title("Rejected steering mode")
+            .into_shared_store();
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn("Initial answer.")]));
+        let hooks = user_prompt_submit_hook_runner("prompt-guard", |input| {
+            if input.prompt.as_deref() == Some("blocked follow-up") {
+                json!({ "block": true, "reason": "blocked follow-up" })
+            } else {
+                json!({})
+            }
+        })
+        .await;
+
+        let agent = AgentTestBuilder::new(dir.path())
+            .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+            .build()
+            .with_hooks(hooks)
+            .with_session(Arc::clone(&store), "session-1");
+
+        let (tx, rx) = steering_channel();
+        tx.send("blocked follow-up", mode)
+            .expect("queue rejected steering");
+
+        let events: Vec<AgentEvent> = agent
+            .run(
+                vec![Message::user("Initial prompt")],
+                RunOptions::default().with_steering(rx),
+            )
+            .collect()
+            .await;
+
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                AgentEvent::SteeringRejected { reason } if reason == "blocked follow-up"
+            )),
+            "mode {mode:?} must emit SteeringRejected"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::SteeringInjected { .. })),
+            "mode {mode:?} must not inject blocked steering"
+        );
+        assert_eq!(wire.recorded_requests().len(), 1, "mode {mode:?}");
+        assert!(
+            matches!(
+                events.last(),
+                Some(AgentEvent::Done {
+                    reason: AgentStopReason::Completed(StopReason::EndTurn),
+                    turns: 1,
+                    ..
+                })
+            ),
+            "mode {mode:?} must complete cleanly without extra turns"
+        );
+        assert!(
+            store
+                .lock()
+                .expect("lock store")
+                .load_messages("session-1")
+                .expect("load persisted messages")
+                .is_empty(),
+            "mode {mode:?} must not persist blocked steering"
+        );
+    }
+}
+
+async fn user_prompt_submit_hook_runner(
+    name: &str,
+    handler: impl Fn(HookInput) -> Value + Send + Sync + 'static,
+) -> HookRunner {
+    let mut manifest = test_manifest(name);
+    manifest.hooks = vec![PluginHookSubscription {
+        event: HookEvent::UserPromptSubmit,
+        matchers: Vec::new(),
+        on_error: HookErrorPolicy::Allow,
+    }];
+    let plugin = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("hook/invoke", move |params| {
+                let input: HookInput = serde_json::from_value(params).expect("parse HookInput");
+                ScriptedReply::Result(handler(input))
+            })
+            .connect()
+            .await
+            .expect("connect prompt hook plugin"),
+    );
+    HookRunner::new(Vec::new()).with_plugins(vec![plugin])
 }
 
 struct PreCompletionCase {

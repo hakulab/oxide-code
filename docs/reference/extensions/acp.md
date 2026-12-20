@@ -108,8 +108,8 @@ During `session/prompt` and `session/load` history replay, `ox acp` emits `sessi
 - `current_mode_update`: active session mode change with `currentModeId`, emitted on `session/set_mode`, `session/set_config_option` (`mode`), `/mode`, and agent-initiated `exit_plan_mode` transitions.
 - `config_option_update`: refreshed `configOptions` array emitted when `mode`, `model`, or `thought_level` changes.
 - `available_commands_update`: deterministically ordered `availableCommands` array emitted after `session/new`, `session/load`, `session/resume`, `session/fork`, and plugin restarts.
-- `steering_injected`: emitted when a mid-turn `_session/steering` message is injected into the conversation, carrying `mode` (`"queue"` or `"interrupt"`) and the encoded `content` block array.
-- `compaction_update` and `notice`: emitted when the client advertises `clientCapabilities.session.compaction` or `clientCapabilities.session.notices` during `initialize`. Clients that do not advertise these capabilities receive concise `[compaction]` `agent_thought_chunk` updates instead.
+- `steering_injected`: emitted when a mid-turn `_session/steering` message is injected into the conversation, carrying `mode` (`"queue"` or `"interrupt"`) and the encoded `content` block array. If a `UserPromptSubmit` hook blocks a user steering message, the server skips injection and persistence and emits a warning `notice` (or an `agent_thought_chunk` fallback when `clientCapabilities.session.notices` is not advertised).
+- `compaction_update` and `notice`: emitted when the client advertises `clientCapabilities.session.compaction` or `clientCapabilities.session.notices` during `initialize`. Clients that do not advertise these capabilities receive concise `agent_thought_chunk` fallback updates instead (`[compaction]` prefixed for compaction events).
 
 ## Stop Reasons and Usage
 

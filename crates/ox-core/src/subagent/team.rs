@@ -618,6 +618,15 @@ async fn drive_turn_stream(
                 );
             }
 
+            AgentEvent::PromptRejected { reason } => {
+                let outcome = if cancel.is_cancelled() {
+                    TurnOutcome::Cancelled
+                } else {
+                    TurnOutcome::Failed(format!("Blocked by hook: {reason}"))
+                };
+                return (outcome, steering_injected);
+            }
+
             AgentEvent::Error(err) => {
                 let outcome = if cancel.is_cancelled() {
                     TurnOutcome::Cancelled
@@ -631,6 +640,7 @@ async fn drive_turn_stream(
             | AgentEvent::ToolCallStart { .. }
             | AgentEvent::ToolResult { .. }
             | AgentEvent::TurnUsage(_)
+            | AgentEvent::SteeringRejected { .. }
             | AgentEvent::Compacting { .. }
             | AgentEvent::CompactionFailed { .. }
             | AgentEvent::CompactionWarning(_)

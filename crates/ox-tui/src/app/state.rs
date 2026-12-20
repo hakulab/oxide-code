@@ -9,7 +9,7 @@ use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::compaction::rewrite_archive_pointer_session;
 use ox_core::config::AttachmentsConfig;
-use ox_core::message::{ContentBlock, Message};
+use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginClient;
 use ox_core::session::SessionStore;
@@ -287,6 +287,43 @@ impl TranscriptState {
 
     pub(super) fn scroll_by(&self, lines: u16, up: bool) {
         self.scroll.scroll_by(lines, up);
+    }
+
+    pub(super) fn discard_last_user_prompt(&mut self) {
+        let Some(entry_pos) = self
+            .entries
+            .iter()
+            .rposition(|entry| matches!(entry, TranscriptEntry::User(_)))
+        else {
+            return;
+        };
+        let trailing_injected_shells = self.entries[entry_pos + 1..]
+            .iter()
+            .filter(|entry| matches!(entry, TranscriptEntry::Shell { injected: true, .. }))
+            .count();
+        let Some(msg_pos) = self
+            .messages
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, msg)| msg.role == Role::User)
+            .nth(trailing_injected_shells)
+            .map(|(idx, _)| idx)
+        else {
+            return;
+        };
+        self.messages.remove(msg_pos);
+        self.entries.remove(entry_pos);
+        if entry_pos < self.visible_start {
+            self.visible_start -= 1;
+            self.hidden_turns = self.hidden_turns.saturating_sub(1);
+        } else {
+            let cache_idx = entry_pos - self.visible_start;
+            let mut caches = self.markdown_caches.borrow_mut();
+            if cache_idx < caches.len() {
+                caches.remove(cache_idx);
+            }
+        }
     }
 
     pub(super) fn replace_transcript_from_messages_with_compaction(

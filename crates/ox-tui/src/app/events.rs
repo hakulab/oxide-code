@@ -48,6 +48,12 @@ impl App {
             Err(AgentEvent::SteeringInjected { message, .. }) => {
                 self.apply_steering_injected(message);
             }
+            Err(AgentEvent::SteeringRejected { reason }) => {
+                self.apply_steering_rejected(&reason);
+            }
+            Err(AgentEvent::PromptRejected { reason }) => {
+                self.apply_prompt_rejected(&reason);
+            }
             Err(AgentEvent::Compacting {
                 attempt,
                 max_attempts,
@@ -95,6 +101,22 @@ impl App {
 
     fn apply_steering_injected(&mut self, message: Message) {
         self.push_user_message(message);
+        self.sync_live_overlay();
+    }
+
+    fn apply_steering_rejected(&mut self, reason: &str) {
+        self.transcript
+            .push_system_message(format!("Blocked by hook: {reason}"));
+        self.sync_live_overlay();
+    }
+
+    fn apply_prompt_rejected(&mut self, reason: &str) {
+        self.transcript.discard_last_user_prompt();
+        self.restore_pending_steering();
+        self.activity.clear_busy();
+        self.transcript
+            .push_system_message(format!("Blocked by hook: {reason}"));
+        self.evaluate_hints();
         self.sync_live_overlay();
     }
 

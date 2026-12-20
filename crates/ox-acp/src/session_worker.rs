@@ -623,6 +623,7 @@ impl SessionWorker {
         cancel.cancel();
 
         let mut final_messages = None;
+        let mut prompt_rejected = false;
         let drain_result = tokio::time::timeout(CANCEL_DRAIN_TIMEOUT, async {
             loop {
                 tokio::select! {
@@ -639,6 +640,10 @@ impl SessionWorker {
                             }
                             Some(AgentEvent::SteeringInjected { .. }) => {
                                 state.saw_steering_injected = true;
+                            }
+                            Some(AgentEvent::PromptRejected { .. }) => {
+                                prompt_rejected = true;
+                                break;
                             }
                             Some(AgentEvent::Error(_)) | None => break,
                             Some(_) => {}
@@ -669,6 +674,7 @@ impl SessionWorker {
             turn_usage: state.turn_usage,
             compacted: state.compacted,
             saw_steering_injected: state.saw_steering_injected,
+            prompt_rejected,
             control,
         })
     }
@@ -688,6 +694,7 @@ impl SessionWorker {
                 turn_usage: state.turn_usage,
                 compacted: state.compacted,
                 saw_steering_injected: state.saw_steering_injected,
+                prompt_rejected: false,
                 control: WorkerControl::Continue,
             }));
         };
@@ -703,8 +710,19 @@ impl SessionWorker {
                     turn_usage: state.turn_usage,
                     compacted: state.compacted,
                     saw_steering_injected: state.saw_steering_injected,
+                    prompt_rejected: false,
                     control: WorkerControl::Continue,
                 }))
+            }
+
+            AgentEvent::PromptRejected { reason } => {
+                deny_active_permissions(&self.permissions, active_perm_ids);
+                StreamStep::Finish(PromptOutcome::Error {
+                    message: format!("Blocked by hook: {reason}"),
+                    compacted: state.compacted,
+                    saw_steering_injected: state.saw_steering_injected,
+                    saw_assistant_output: state.saw_assistant_output,
+                })
             }
 
             AgentEvent::Error(message) => {
@@ -845,6 +863,7 @@ impl SessionWorker {
             turn_usage,
             compacted,
             saw_steering_injected,
+            prompt_rejected,
             control,
         } = done;
 
@@ -883,7 +902,7 @@ impl SessionWorker {
             self.messages = updated;
         } else if compacted || saw_steering_injected {
             self.reload_session_messages(user_message);
-        } else {
+        } else if !prompt_rejected {
             self.persist_submitted_user_message(user_message);
         }
 
@@ -1791,6 +1810,8 @@ impl SessionWorker {
                 self.write_steering_injected(&message, mode).await
             }
 
+            AgentEvent::SteeringRejected { reason } => self.write_steering_rejected(&reason).await,
+
             AgentEvent::Compacting {
                 attempt,
                 max_attempts,
@@ -1817,9 +1838,10 @@ impl SessionWorker {
 
             AgentEvent::SessionModeChanged(mode) => self.write_mode_and_config_updates(mode).await,
 
-            AgentEvent::TurnUsage(_) | AgentEvent::Done { .. } | AgentEvent::Error(_) => {
-                WriteStatus::Written
-            }
+            AgentEvent::TurnUsage(_)
+            | AgentEvent::Done { .. }
+            | AgentEvent::PromptRejected { .. }
+            | AgentEvent::Error(_) => WriteStatus::Written,
         }
     }
 
@@ -1843,6 +1865,34 @@ impl SessionWorker {
             "content": content,
         }))
         .await
+    }
+
+    async fn write_warning_notice(
+        &mut self,
+        notice_message: &str,
+        fallback_text: &str,
+    ) -> WriteStatus {
+        if self.client_session_caps.notices {
+            self.send_session_update(json!({
+                "sessionUpdate": "notice",
+                "level": "warning",
+                "message": notice_message,
+            }))
+            .await
+        } else {
+            write_text_chunk(
+                &self.writer,
+                &self.session_id,
+                "agent_thought_chunk",
+                fallback_text,
+            )
+            .await
+        }
+    }
+
+    async fn write_steering_rejected(&mut self, reason: &str) -> WriteStatus {
+        let message = format!("Blocked by hook: {reason}");
+        self.write_warning_notice(&message, &message).await
     }
 
     async fn write_compacting(&mut self, attempt: u32, max_attempts: u32) -> WriteStatus {
@@ -1916,22 +1966,8 @@ impl SessionWorker {
     }
 
     async fn write_compaction_warning(&mut self, warning: &str) -> WriteStatus {
-        if self.client_session_caps.notices {
-            self.send_session_update(json!({
-                "sessionUpdate": "notice",
-                "level": "warning",
-                "message": warning,
-            }))
+        self.write_warning_notice(warning, &format!("[compaction] {warning}"))
             .await
-        } else {
-            write_text_chunk(
-                &self.writer,
-                &self.session_id,
-                "agent_thought_chunk",
-                &format!("[compaction] {warning}"),
-            )
-            .await
-        }
     }
 
     async fn write_mode_and_config_updates(&mut self, mode: SessionMode) -> WriteStatus {
@@ -2186,6 +2222,7 @@ struct CompletedPromptTurn {
     turn_usage: Option<Usage>,
     compacted: bool,
     saw_steering_injected: bool,
+    prompt_rejected: bool,
     control: WorkerControl,
 }
 
@@ -2525,7 +2562,7 @@ mod tests {
     use tokio::sync::{Notify, mpsc};
 
     use super::{
-        ClientSessionCapabilities, CompletedPromptTurn, InFlightCommandRegistry,
+        ActiveTurnState, ClientSessionCapabilities, CompletedPromptTurn, InFlightCommandRegistry,
         PendingPermissionRegistry, PromptOutcome, QueuedPrompt, SessionCommand, SessionWorker,
         WorkerControl, encode_user_attachment_content,
     };
@@ -2606,6 +2643,7 @@ mod tests {
                     turn_usage: None,
                     compacted: false,
                     saw_steering_injected: false,
+                    prompt_rejected: false,
                     control: WorkerControl::Continue,
                 },
             )
@@ -2635,6 +2673,7 @@ mod tests {
                     turn_usage: None,
                     compacted: false,
                     saw_steering_injected: false,
+                    prompt_rejected: false,
                     control: WorkerControl::Continue,
                 },
             )
@@ -4198,5 +4237,135 @@ mod tests {
         let usage_2 = recv_json(&mut out_rx, "turn 2 usage_update").await;
         assert_eq!(usage_2["params"]["update"]["size"], json!(200_000));
         assert_eq!(usage_2["params"]["update"]["cost"]["amount"], json!(0.011));
+    }
+
+    #[tokio::test]
+    async fn prompt_rejected_returns_error_and_skips_persistence_on_normal_and_cancel_paths() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open store"),
+        ));
+        store
+            .lock()
+            .expect("lock store")
+            .create_session(
+                "s-reject",
+                "Reject test",
+                TEST_MODEL,
+                &dir.path().display().to_string(),
+            )
+            .expect("create session");
+        let (mut worker, _cmd_tx, mut out_rx, _, _) = make_worker(
+            dir.path(),
+            "s-reject",
+            Vec::new(),
+            Some(Arc::clone(&store)),
+            false,
+        );
+
+        let (stream_tx, agent_stream) = unbounded_agent_stream();
+        let (steering_tx, _steering_rx) = steering_channel();
+        stream_tx
+            .send(AgentEvent::PromptRejected {
+                reason: "blocked by policy".to_owned(),
+            })
+            .expect("send PromptRejected");
+        drop(stream_tx);
+
+        let outcome = worker
+            .drive_prompt_stream(
+                Some(&json!(1)),
+                &ToolRegistry::new(),
+                agent_stream,
+                CancellationToken::new(),
+                steering_tx,
+            )
+            .await;
+        assert!(matches!(
+            outcome,
+            PromptOutcome::Error {
+                ref message,
+                compacted: false,
+                saw_steering_injected: false,
+                saw_assistant_output: false,
+            } if message == "Blocked by hook: blocked by policy"
+        ));
+
+        // Cancel-drain observing PromptRejected must also skip fallback user persistence.
+        let (cancel_tx, mut cancel_stream) = unbounded_agent_stream();
+        cancel_tx
+            .send(AgentEvent::PromptRejected {
+                reason: "blocked during cancel".to_owned(),
+            })
+            .expect("send PromptRejected during cancel");
+        drop(cancel_tx);
+
+        let cancel_outcome = worker
+            .cancel_and_drain(
+                &CancellationToken::new(),
+                &mut std::collections::HashSet::new(),
+                &mut cancel_stream,
+                ActiveTurnState::default(),
+                WorkerControl::Continue,
+            )
+            .await;
+        let PromptOutcome::Done(done) = cancel_outcome else {
+            panic!("expected Done outcome from cancel_and_drain");
+        };
+        assert!(done.prompt_rejected);
+        assert!(
+            !worker
+                .finish_prompt_turn(Some(json!(2)), 0, 0, Message::user("blocked prompt"), done)
+                .await
+        );
+        let reply = recv_json(&mut out_rx, "cancel reply").await;
+        assert_eq!(reply["result"]["stopReason"], json!("cancelled"));
+        assert_eq!(worker.messages, Vec::new());
+        assert_eq!(
+            store
+                .lock()
+                .expect("lock store")
+                .load_messages("s-reject")
+                .expect("load messages"),
+            Vec::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn steering_rejected_emits_notice_or_thought_chunk_fallback() {
+        let dir = TempDir::new().expect("tempdir");
+        for notices_cap in [true, false] {
+            let (mut worker, _cmd_tx, mut out_rx, _, _) =
+                make_worker(dir.path(), "s-steer-reject", Vec::new(), None, false);
+            worker.client_session_caps = ClientSessionCapabilities {
+                notices: notices_cap,
+                ..ClientSessionCapabilities::default()
+            };
+
+            let status = worker
+                .write_agent_update(
+                    &ToolRegistry::new(),
+                    &mut HashMap::new(),
+                    AgentEvent::SteeringRejected {
+                        reason: "blocked steer".to_owned(),
+                    },
+                )
+                .await;
+            assert_eq!(status, WriteStatus::Written);
+
+            let msg = recv_json(&mut out_rx, "steering rejected update").await;
+            let update = &msg["params"]["update"];
+            if notices_cap {
+                assert_eq!(update["sessionUpdate"], json!("notice"));
+                assert_eq!(update["level"], json!("warning"));
+                assert_eq!(update["message"], json!("Blocked by hook: blocked steer"));
+            } else {
+                assert_eq!(update["sessionUpdate"], json!("agent_thought_chunk"));
+                assert_eq!(
+                    update["content"]["text"],
+                    json!("Blocked by hook: blocked steer")
+                );
+            }
+        }
     }
 }
