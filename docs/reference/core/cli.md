@@ -109,12 +109,12 @@ Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` gl
 
 - `ox sessions delete <id>`: Delete a persisted session and its messages.
 
-- `ox sessions prune`: Transactionally prune persisted sessions and unreferenced attachment blobs while automatically excluding live running sessions. Requires at least one selection filter:
+- `ox sessions prune`: Transactionally prune persisted sessions and unreferenced attachment blobs while excluding live sessions across CLI, TUI, and ACP via advisory leases beside `sessions.db` (aborting if liveness cannot be verified). Requires at least one selection filter:
 
   - `--older-than <duration>`: Prune sessions not updated within `<duration>` (units: `s`, `m`, `h`, `d`, `w`, for example `30d` or `12h`).
   - `--keep-latest <n>`: Retain at least the `N` most recently updated sessions within the candidate scope.
   - `--archived-only`: Restrict pruning to archived sessions only.
-  - `--dry-run`: Print matching sessions and orphaned blobs without modifying the database.
+  - `--dry-run`: Print matching sessions and orphaned blobs read-only without creating a missing database or modifying session data.
 
 - `ox sessions vacuum`: Compact `sessions.db`, truncate its `-wal` sidecar, and print before/after sizes and reclaimed bytes.
 

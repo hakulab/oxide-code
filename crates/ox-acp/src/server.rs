@@ -15,7 +15,8 @@ use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::permissions::PermissionDecisionScope;
 use ox_core::plugin::PluginLifecycleEvent;
 use ox_core::session::{
-    ForkPoint, SessionError, SessionListCursor, SessionRecord, SessionStore, generate_session_id,
+    ForkPoint, SessionError, SessionLease, SessionListCursor, SessionRecord, SessionStore,
+    generate_session_id,
 };
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::{
@@ -358,7 +359,7 @@ where
             }
         };
 
-        if let Some(store) = self.session_store.clone() {
+        let session_lease = if let Some(store) = self.session_store.clone() {
             let model = session.agent().config().model.clone();
             let workdir = canonical_workdir(session.agent().workdir());
             let created = lock_unpoisoned(&store).create_session(
@@ -377,10 +378,18 @@ where
                     .await?;
                 return Ok(());
             }
+            let Some(lease) = self
+                .acquire_session_lease(&store, &session_id, id.clone(), true)
+                .await?
+            else {
+                return Ok(());
+            };
             session.agent_mut().set_session(store, &session_id);
+            lease
         } else {
             session.agent_mut().set_session_id(&session_id);
-        }
+            None
+        };
         let modes = build_mode_state(session.agent());
         let config_options = build_config_options(&session);
         let (command_catalog, available_commands) = build_session_commands(&session).await;
@@ -391,6 +400,7 @@ where
             permission_rx,
             true,
             command_catalog,
+            session_lease,
         );
 
         if let Some(id) = id {
@@ -542,11 +552,7 @@ where
             return Ok(());
         }
 
-        if let Some(old) = self.sessions.remove(&parsed.session_id) {
-            _ = old.cmd_tx.send(SessionCommand::Shutdown);
-            _ = old.join.await;
-        }
-        self.await_closing_session(&parsed.session_id).await;
+        self.shutdown_and_await_session(&parsed.session_id).await;
 
         let (record, messages) = match load_persisted_session(&store, &parsed.session_id) {
             Ok(loaded) => loaded,
@@ -561,25 +567,27 @@ where
             persisted.is_dir().then_some(persisted)
         });
         let (permission_handler, permission_rx) = permission_channel();
-        let req = AcpSessionRequest {
+        let mut session = match (self.factory)(AcpSessionRequest {
             session_id: parsed.session_id.clone(),
             cwd,
             permission_handler,
-        };
-        let mut session = match (self.factory)(req).await {
+        })
+        .await
+        {
             Ok(session) => session,
             Err(err) => {
-                _ = self
-                    .writer
-                    .send_error(
-                        id,
-                        RpcError::internal_error(format!("failed to create agent: {err:#}")),
-                    )
-                    .await?;
+                let err = RpcError::internal_error(format!("failed to create agent: {err:#}"));
+                _ = self.writer.send_error(id, err).await?;
                 return Ok(());
             }
         };
 
+        let Some(session_lease) = self
+            .acquire_session_lease(&store, &parsed.session_id, id.clone(), false)
+            .await?
+        else {
+            return Ok(());
+        };
         session
             .agent_mut()
             .set_session(Arc::clone(&store), &parsed.session_id);
@@ -606,6 +614,7 @@ where
             permission_rx,
             needs_title_update,
             command_catalog,
+            session_lease,
         );
 
         if let Some(id) = id {
@@ -696,6 +705,12 @@ where
             update_forked_working_dir(&store, &forked, session.agent().workdir());
         }
 
+        let Some(session_lease) = self
+            .acquire_session_lease(&store, &forked.id, id.clone(), true)
+            .await?
+        else {
+            return Ok(());
+        };
         session
             .agent_mut()
             .set_session(Arc::clone(&store), &forked.id);
@@ -710,6 +725,7 @@ where
             permission_rx,
             needs_title_update,
             command_catalog,
+            session_lease,
         );
 
         if let Some(id) = id {
@@ -988,6 +1004,36 @@ where
         Ok(())
     }
 
+    async fn acquire_session_lease(
+        &mut self,
+        store: &Mutex<SessionStore>,
+        session_id: &str,
+        id: Option<Value>,
+        delete_on_err: bool,
+    ) -> Result<Option<Option<SessionLease>>> {
+        let acquired = lock_unpoisoned(store).acquire_lease(session_id);
+        match acquired {
+            Ok(lease) => Ok(Some(lease)),
+            Err(err) => {
+                if delete_on_err {
+                    _ = lock_unpoisoned(store).delete_session(session_id);
+                }
+                _ = self
+                    .writer
+                    .send_error(
+                        id,
+                        crate::internal_error(format!("failed to acquire session lease: {err}")),
+                    )
+                    .await?;
+                Ok(None)
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "register_session forwards the session worker initialization fields"
+    )]
     fn register_session(
         &mut self,
         session_id: String,
@@ -998,6 +1044,7 @@ where
         >,
         needs_title_update: bool,
         command_catalog: HeadlessCommandCatalog,
+        session_lease: Option<SessionLease>,
     ) {
         if let Some(old) = self.sessions.remove(&session_id) {
             _ = old.cmd_tx.send(SessionCommand::Shutdown);
@@ -1013,6 +1060,7 @@ where
             writer: self.writer.clone(),
             permissions: Arc::clone(&self.permissions),
             session_store: self.session_store.clone(),
+            session_lease,
             client_session_caps: self.client_session_caps,
         });
         self.sessions.insert(session_id, handle);
@@ -1024,6 +1072,14 @@ where
             !handles.is_empty()
         });
         self.closing_tasks.entry(session_id).or_default().push(join);
+    }
+
+    async fn shutdown_and_await_session(&mut self, session_id: &str) {
+        if let Some(old) = self.sessions.remove(session_id) {
+            _ = old.cmd_tx.send(SessionCommand::Shutdown);
+            _ = old.join.await;
+        }
+        self.await_closing_session(session_id).await;
     }
 
     async fn await_closing_session(&mut self, session_id: &str) {
@@ -1223,10 +1279,7 @@ fn validate_cwd_param(cwd: Option<&Path>) -> std::result::Result<(), RpcError> {
 }
 
 fn canonical_workdir(path: &Path) -> String {
-    std::fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .display()
-        .to_string()
+    SessionStore::normalize_working_dir(&path.display().to_string())
 }
 
 fn ensure_persisted_session_exists(

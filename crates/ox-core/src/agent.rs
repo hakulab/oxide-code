@@ -39,7 +39,7 @@ use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
 use crate::message::{Message, Role, ToolSpec};
 use crate::plugin::PluginManager;
 use crate::prompt::PromptTokenBreakdown;
-use crate::session::SessionStore;
+use crate::session::{SessionLease, SessionStore};
 use crate::skills::SkillRegistry;
 use crate::subagent::ResolvedModelTarget;
 use crate::tools::{ToolContext, ToolRegistry, exit_plan_mode_spec, load_tool_schemas_spec};
@@ -299,6 +299,7 @@ pub(super) struct AgentRuntime {
     pub(super) attachment_resolver: Option<Arc<AttachmentResolver>>,
     pub(super) attachment_resolver_template: Option<Arc<AttachmentResolver>>,
     pub(super) session: Option<(Arc<Mutex<SessionStore>>, String)>,
+    pub(super) session_lease: Option<Arc<SessionLease>>,
     pub(super) persist_steering_messages: bool,
     pub(super) shared_session_id: Option<Arc<RwLock<Option<String>>>>,
     pub(super) session_mode: Arc<RwLock<SessionMode>>,
@@ -348,6 +349,7 @@ impl Agent {
                 attachment_resolver: None,
                 attachment_resolver_template: None,
                 session: None,
+                session_lease: None,
                 persist_steering_messages: true,
                 shared_session_id: None,
                 session_mode,
@@ -443,13 +445,28 @@ impl Agent {
     }
 
     /// Attaches or replaces the persistent [`SessionStore`] and active session identifier.
+    ///
+    /// Acquires a liveness lease for the new session before releasing any previous lease.
     pub fn set_session(&mut self, store: Arc<Mutex<SessionStore>>, session_id: impl Into<String>) {
         let id = session_id.into();
+        let new_lease = acquire_agent_lease(&store, &id);
         self.runtime.tool_ctx.session_id = Some(id.clone());
         if let Some(shared) = &self.runtime.shared_session_id {
             *crate::write_unpoisoned(shared) = Some(id.clone());
         }
         self.runtime.session = Some((store, id));
+        self.runtime.session_lease = new_lease;
+        self.reset_context_fill();
+    }
+
+    /// Detaches any persistent [`SessionStore`] binding and releases its liveness lease.
+    pub fn clear_session(&mut self) {
+        self.runtime.tool_ctx.session_id = None;
+        if let Some(shared) = &self.runtime.shared_session_id {
+            *crate::write_unpoisoned(shared) = None;
+        }
+        self.runtime.session = None;
+        self.runtime.session_lease = None;
         self.reset_context_fill();
     }
 
@@ -614,9 +631,14 @@ impl Agent {
     }
 
     /// Updates the active session identifier on the tool context and, when attached, the
-    /// [`SessionStore`] binding.
+    /// [`SessionStore`] binding and its liveness lease.
     pub fn set_session_id(&mut self, session_id: impl Into<String>) {
         let id = session_id.into();
+        let new_lease = self
+            .runtime
+            .session
+            .as_ref()
+            .and_then(|(store, _)| acquire_agent_lease(store, &id));
         self.runtime.tool_ctx.session_id = Some(id.clone());
         if let Some(shared) = &self.runtime.shared_session_id {
             *crate::write_unpoisoned(shared) = Some(id.clone());
@@ -624,6 +646,7 @@ impl Agent {
         if let Some((_, active_id)) = &mut self.runtime.session {
             *active_id = id;
         }
+        self.runtime.session_lease = new_lease;
         self.reset_context_fill();
     }
 
@@ -1112,6 +1135,23 @@ pub(super) fn append_system_context(system: &mut Option<String>, ctx: &str) {
         }
 
         _ => *system = Some(ctx.to_owned()),
+    }
+}
+
+fn acquire_agent_lease(
+    store: &Arc<Mutex<SessionStore>>,
+    session_id: &str,
+) -> Option<Arc<SessionLease>> {
+    match crate::lock_unpoisoned(store).acquire_lease(session_id) {
+        Ok(lease) => lease.map(Arc::new),
+        Err(err) => {
+            tracing::warn!(
+                session_id = %session_id,
+                error = %err,
+                "failed to acquire session lease"
+            );
+            None
+        }
     }
 }
 

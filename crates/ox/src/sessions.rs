@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -12,8 +12,8 @@ use jiff::tz::Offset;
 use ox_core::mailbox::PeerRegistry;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::{
-    ForkPoint, PrunePolicy, SessionArchiveFilter, SessionError, SessionRecord, SessionStore,
-    build_session_tree, generate_session_id,
+    ForkPoint, PrunePolicy, SessionArchiveFilter, SessionError, SessionLeaseDir, SessionRecord,
+    SessionStore, build_session_tree, generate_session_id,
 };
 
 use crate::{SessionPruneArgs, SessionShowArgs};
@@ -475,42 +475,138 @@ pub(crate) fn run_sessions_delete(
 }
 
 /// Prunes persisted sessions and orphaned attachment blobs according to `args`, automatically
-/// excluding any live running `ox` sessions discovered in the local peer registry.
+/// excluding live sessions protected by advisory leases or discovered in the local peer registry.
+///
+/// When `args.dry_run` is `true`, the database is opened read-only and missing databases are
+/// reported as empty without creating a missing database or mutating peer registry files.
 pub(crate) async fn run_sessions_prune(
-    store: &SessionStore,
+    session_db: Option<PathBuf>,
     args: &SessionPruneArgs,
     stdout: impl Write,
 ) -> Result<()> {
-    let excluded = discover_live_session_ids().await;
-    run_sessions_prune_with_excluded(store, args, excluded, stdout)
+    let peer_registry = if args.dry_run {
+        None
+    } else {
+        PeerRegistry::default_registry().ok()
+    };
+    run_sessions_prune_with_registry(session_db, args, peer_registry.as_ref(), stdout).await
 }
 
+async fn run_sessions_prune_with_registry(
+    session_db: Option<PathBuf>,
+    args: &SessionPruneArgs,
+    peer_registry: Option<&PeerRegistry>,
+    mut stdout: impl Write,
+) -> Result<()> {
+    let older_than_ms = parse_prune_args(args)?;
+    let db_path = resolve_session_db_path(session_db)?;
+    let lease_dir = SessionLeaseDir::for_db(&db_path);
+
+    if args.dry_run {
+        match std::fs::metadata(&db_path) {
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                writeln!(
+                    stdout,
+                    "Dry run: no sessions or orphaned blobs match the prune policy."
+                )?;
+                return Ok(());
+            }
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!("failed to inspect session database {}", db_path.display())
+                });
+            }
+        }
+
+        let store = SessionStore::open_readonly(&db_path).with_context(|| {
+            format!(
+                "failed to open session database read-only {}",
+                db_path.display()
+            )
+        })?;
+        let excluded = lease_dir.probe_live_readonly().with_context(|| {
+            format!(
+                "failed to inspect live session leases for {}",
+                db_path.display()
+            )
+        })?;
+        return run_sessions_prune_with_policy(
+            &store,
+            &PrunePolicy {
+                older_than_ms,
+                keep_latest: args.keep_latest,
+                archived_only: args.archived_only,
+                dry_run: true,
+                exclude_session_ids: excluded,
+            },
+            stdout,
+        );
+    }
+
+    let lease_guard = lease_dir.lock_for_prune().with_context(|| {
+        format!(
+            "failed to verify live session leases for {}",
+            db_path.display()
+        )
+    })?;
+    let store = SessionStore::open(&db_path)
+        .with_context(|| format!("failed to open session database {}", db_path.display()))?;
+    let mut excluded = lease_guard.live_session_ids().clone();
+    excluded.extend(discover_live_session_ids(peer_registry).await);
+
+    run_sessions_prune_with_policy(
+        &store,
+        &PrunePolicy {
+            older_than_ms,
+            keep_latest: args.keep_latest,
+            archived_only: args.archived_only,
+            dry_run: false,
+            exclude_session_ids: excluded,
+        },
+        stdout,
+    )
+}
+
+#[cfg(test)]
 fn run_sessions_prune_with_excluded(
     store: &SessionStore,
     args: &SessionPruneArgs,
     exclude_session_ids: HashSet<String>,
-    mut stdout: impl Write,
+    stdout: impl Write,
 ) -> Result<()> {
+    let older_than_ms = parse_prune_args(args)?;
+    run_sessions_prune_with_policy(
+        store,
+        &PrunePolicy {
+            older_than_ms,
+            keep_latest: args.keep_latest,
+            archived_only: args.archived_only,
+            dry_run: args.dry_run,
+            exclude_session_ids,
+        },
+        stdout,
+    )
+}
+
+fn parse_prune_args(args: &SessionPruneArgs) -> Result<Option<i64>> {
     if args.older_than.is_none() && args.keep_latest.is_none() && !args.archived_only {
         bail!("specify at least one of --older-than, --keep-latest, or --archived-only");
     }
 
-    let older_than_ms = args
-        .older_than
+    args.older_than
         .as_deref()
         .map(parse_duration_millis)
-        .transpose()?;
+        .transpose()
+}
 
-    let policy = PrunePolicy {
-        older_than_ms,
-        keep_latest: args.keep_latest,
-        archived_only: args.archived_only,
-        dry_run: args.dry_run,
-        exclude_session_ids,
-    };
-
+fn run_sessions_prune_with_policy(
+    store: &SessionStore,
+    policy: &PrunePolicy,
+    mut stdout: impl Write,
+) -> Result<()> {
     let report = store
-        .prune_sessions(&policy)
+        .prune_sessions(policy)
         .context("failed to prune sessions")?;
 
     let blob_size = format_byte_size(report.reclaimed_blob_bytes);
@@ -568,8 +664,8 @@ fn run_sessions_prune_with_excluded(
     Ok(())
 }
 
-async fn discover_live_session_ids() -> HashSet<String> {
-    let Ok(registry) = PeerRegistry::default_registry() else {
+async fn discover_live_session_ids(registry: Option<&PeerRegistry>) -> HashSet<String> {
+    let Some(registry) = registry else {
         return HashSet::new();
     };
     match registry.discover_live().await {
@@ -763,8 +859,8 @@ mod tests {
         ActiveSession, SessionContext, SessionMode, derive_session_title, format_byte_size,
         format_timestamp_millis, parse_duration_millis, prepare_session, resolve_session_db_path,
         run_sessions_archive, run_sessions_delete, run_sessions_list, run_sessions_live_in,
-        run_sessions_prune_with_excluded, run_sessions_show, run_sessions_unarchive,
-        run_sessions_vacuum,
+        run_sessions_prune_with_excluded, run_sessions_prune_with_registry, run_sessions_show,
+        run_sessions_unarchive, run_sessions_vacuum,
     };
     use crate::{SessionPruneArgs, SessionShowArgs};
 
@@ -1697,6 +1793,138 @@ mod tests {
         assert!(vacuum_text.contains("wal:"));
         assert_eq!(format_byte_size(512), "512 B");
         assert_eq!(format_byte_size(2048), "2.0 KiB (2048 B)");
+    }
+
+    #[tokio::test]
+    async fn run_sessions_prune_respects_live_leases_and_cleans_stale_locks() {
+        let dir = TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("sessions.db");
+        let store = SessionStore::open(&db_path).expect("open store");
+        store
+            .create_session("s-live", "Live leased", TEST_MODEL, "/work")
+            .expect("create s-live");
+        store
+            .create_session("s-stale", "Crashed stale", TEST_MODEL, "/work")
+            .expect("create s-stale");
+        store.archive_session("s-live").expect("archive s-live");
+        store.archive_session("s-stale").expect("archive s-stale");
+
+        let lease = store
+            .acquire_lease("s-live")
+            .expect("acquire lease")
+            .expect("file-backed store returns lease");
+
+        let lease_dir = ox_core::session::SessionLeaseDir::for_db(&db_path);
+        let stale_lock = lease_dir.dir().join("s-stale.lock");
+        std::fs::write(&stale_lock, b"").expect("write stale lock");
+
+        let mut out = Vec::new();
+        run_sessions_prune_with_registry(
+            Some(db_path.clone()),
+            &SessionPruneArgs {
+                archived_only: true,
+                ..Default::default()
+            },
+            None,
+            &mut out,
+        )
+        .await
+        .expect("prune while leased");
+        let first_out = String::from_utf8(out).expect("utf8");
+        assert!(first_out.contains("Pruned 1 session(s)"));
+        assert!(first_out.contains("Skipped 1 live/excluded session(s)."));
+        assert!(store.get_session("s-live").expect("get s-live").is_some());
+        assert!(store.get_session("s-stale").expect("get s-stale").is_none());
+        assert!(
+            !stale_lock.exists(),
+            "stale lock file should be removed during prune"
+        );
+
+        drop(lease);
+        let mut out = Vec::new();
+        run_sessions_prune_with_registry(
+            Some(db_path.clone()),
+            &SessionPruneArgs {
+                archived_only: true,
+                ..Default::default()
+            },
+            None,
+            &mut out,
+        )
+        .await
+        .expect("prune after lease drop");
+        let second_out = String::from_utf8(out).expect("utf8");
+        assert!(second_out.contains("Pruned 1 session(s)"));
+        assert!(store.get_session("s-live").expect("get s-live").is_none());
+    }
+
+    #[tokio::test]
+    async fn run_sessions_prune_dry_run_does_not_create_or_mutate_db() {
+        let dir = TempDir::new().expect("tempdir");
+        let missing_db = dir.path().join("missing/sessions.db");
+        let missing_lease_dir = ox_core::session::SessionLeaseDir::for_db(&missing_db);
+
+        let mut out = Vec::new();
+        run_sessions_prune_with_registry(
+            Some(missing_db.clone()),
+            &SessionPruneArgs {
+                archived_only: true,
+                dry_run: true,
+                ..Default::default()
+            },
+            None,
+            &mut out,
+        )
+        .await
+        .expect("dry-run on missing db");
+        let missing_out = String::from_utf8(out).expect("utf8");
+        assert!(missing_out.contains("Dry run: no sessions or orphaned blobs match"));
+        assert!(
+            !missing_db.exists(),
+            "dry-run must not create missing database"
+        );
+        assert!(
+            !missing_lease_dir.dir().exists(),
+            "dry-run must not create lease directory"
+        );
+
+        let existing_db = dir.path().join("existing.db");
+        {
+            let store = SessionStore::open(&existing_db).expect("create existing db");
+            store
+                .create_session("s-old", "Old", TEST_MODEL, "/work")
+                .expect("create s-old");
+            store.archive_session("s-old").expect("archive s-old");
+            store.vacuum().expect("checkpoint wal");
+        }
+        let before_bytes = std::fs::read(&existing_db).expect("read db before dry-run");
+        let existing_lease_dir = ox_core::session::SessionLeaseDir::for_db(&existing_db);
+
+        let mut out = Vec::new();
+        run_sessions_prune_with_registry(
+            Some(existing_db.clone()),
+            &SessionPruneArgs {
+                archived_only: true,
+                dry_run: true,
+                ..Default::default()
+            },
+            None,
+            &mut out,
+        )
+        .await
+        .expect("dry-run on existing db");
+        let existing_out = String::from_utf8(out).expect("utf8");
+        assert!(existing_out.contains("Dry run: would prune 1 session(s)"));
+        assert!(existing_out.contains("s-old"));
+        assert_eq!(
+            std::fs::read(&existing_db).expect("read db after dry-run"),
+            before_bytes,
+            "dry-run must not modify existing database bytes"
+        );
+        assert!(
+            !existing_lease_dir.dir().exists(),
+            "dry-run must not create lease directory for existing db"
+        );
     }
 
     fn run_prepare(

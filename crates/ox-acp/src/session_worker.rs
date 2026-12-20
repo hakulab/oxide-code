@@ -28,7 +28,7 @@ use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginCommandOutputMode;
-use ox_core::session::SessionStore;
+use ox_core::session::{SessionLease, SessionStore};
 use ox_core::skills::format_skill_prompt;
 use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, ToolRegistry};
 use ox_jsonrpc::{Request as RpcRequest, RpcError};
@@ -284,6 +284,7 @@ pub(crate) struct SessionWorkerInit {
     pub(crate) writer: OutboundWriter,
     pub(crate) permissions: Arc<PendingPermissionRegistry>,
     pub(crate) session_store: Option<Arc<Mutex<SessionStore>>>,
+    pub(crate) session_lease: Option<SessionLease>,
     pub(crate) client_session_caps: ClientSessionCapabilities,
 }
 
@@ -308,6 +309,7 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         writer: init.writer,
         permissions: init.permissions,
         session_store: init.session_store,
+        _session_lease: init.session_lease,
         client_session_caps: init.client_session_caps,
     };
     let join = tokio::spawn(worker.run());
@@ -353,6 +355,7 @@ struct SessionWorker {
     writer: OutboundWriter,
     permissions: Arc<PendingPermissionRegistry>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
+    _session_lease: Option<SessionLease>,
     client_session_caps: ClientSessionCapabilities,
 }
 
@@ -2614,6 +2617,7 @@ mod tests {
             writer: outbound,
             permissions: Arc::clone(&permissions),
             session_store,
+            _session_lease: None,
             client_session_caps: ClientSessionCapabilities {
                 compaction: compaction_cap,
                 notices: false,

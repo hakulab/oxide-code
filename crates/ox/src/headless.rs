@@ -13,7 +13,7 @@ use ox_core::attachments::load_attachment_from_path;
 use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::session::{SessionStore, generate_session_id};
+use ox_core::session::{SessionLease, SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{TeamEvent, TeamHandle};
 use tokio::signal::unix::{SignalKind, signal};
@@ -105,6 +105,7 @@ async fn run_agent_with_io(
         prior_count,
         mut session_id,
         mut session_title,
+        mut session_lease,
     } = if is_new_session {
         PreparedHeadlessSession::empty()
     } else {
@@ -144,6 +145,7 @@ async fn run_agent_with_io(
         let created = prepare_headless_session(session, &session_ctx, &mut sink)?;
         session_id = created.session_id;
         session_title = created.session_title;
+        session_lease = created.session_lease;
     }
     if let (Some((store, _)), Some(id)) = (session, &session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());
@@ -187,6 +189,7 @@ async fn run_agent_with_io(
             writeln!(stderr, "[session] created {id}")?;
         }
     }
+    drop(session_lease);
 
     Ok(())
 }
@@ -235,6 +238,7 @@ struct PreparedHeadlessSession {
     prior_count: usize,
     session_id: Option<String>,
     session_title: Option<String>,
+    session_lease: Option<SessionLease>,
 }
 
 impl PreparedHeadlessSession {
@@ -244,6 +248,7 @@ impl PreparedHeadlessSession {
             prior_count: 0,
             session_id: None,
             session_title: None,
+            session_lease: None,
         }
     }
 }
@@ -258,12 +263,16 @@ fn prepare_headless_session(
     };
     let guard = crate::lock_unpoisoned(store);
     let session = prepare_session(&guard, session_mode, ctx, stderr)?;
+    let session_lease = guard
+        .acquire_lease(&session.id)
+        .with_context(|| format!("failed to acquire lease for session {}", session.id))?;
     let prior_count = session.prior_messages.len();
     Ok(PreparedHeadlessSession {
         messages: session.prior_messages,
         prior_count,
         session_id: Some(session.id),
         session_title: Some(session.title),
+        session_lease,
     })
 }
 

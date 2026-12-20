@@ -516,6 +516,7 @@ impl AgentSpawner {
         let spec_session_id = spec.session_id.clone();
         let lifecycle = spec.lifecycle;
         let fire_hooks = spec.fire_hooks;
+        let is_new_session = matches!(spec.persistence, SpawnPersistence::PersistNew { .. });
         let prefix_len = match &spec.context {
             SpawnContext::Fresh => 0,
             SpawnContext::Fork(history) => history.len(),
@@ -545,10 +546,16 @@ impl AgentSpawner {
                     turns,
                     messages,
                 } => {
+                    let (to_persist, persisted_prefix_len) = if is_new_session && !compacted {
+                        let skip = prefix_len.min(messages.len());
+                        (&messages[skip..], 0)
+                    } else {
+                        (messages.as_slice(), prefix_len)
+                    };
                     if let Err(err) = self.persist_spawn_messages_with_compaction(
                         session_id.as_deref(),
-                        &messages,
-                        prefix_len,
+                        to_persist,
+                        persisted_prefix_len,
                         compacted,
                     ) {
                         outcome = Err(err);

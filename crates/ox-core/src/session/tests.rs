@@ -2078,3 +2078,322 @@ fn vacuum_compacts_file_store_and_truncates_wal() {
         .expect("keep exists");
     assert_eq!(kept.title, "Keep");
 }
+
+#[test]
+fn append_turn_messages_allows_hydrated_attachment_prefix_and_mid_run_steering() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s-attach", "Attachments", TEST_MODEL, "/work")
+        .expect("create session");
+
+    let payload = b"hello image bytes";
+    let user_with_img = Message {
+        role: Role::User,
+        content: vec![ContentBlock::Attachment {
+            media_type: "image/png".to_owned(),
+            filename: Some("shot.png".to_owned()),
+            source: AttachmentSource::Base64 {
+                data: BASE64_STANDARD.encode(payload),
+            },
+        }],
+    };
+    store
+        .append_message("s-attach", &user_with_img)
+        .expect("persist attachment message");
+
+    let hydrated = store
+        .load_hydrated_active_messages("s-attach")
+        .expect("load hydrated");
+    assert_eq!(hydrated.len(), 1);
+
+    let steering = Message::user("steer mid-run");
+    store
+        .append_message("s-attach", &steering)
+        .expect("flush steering");
+
+    let mut final_messages = hydrated;
+    final_messages.push(steering);
+    final_messages.push(Message::assistant("done after steering"));
+
+    store
+        .append_turn_messages("s-attach", &final_messages, 1, false)
+        .expect("matching hydrated prefix and mid-run steering should succeed");
+
+    let reloaded = store
+        .load_hydrated_active_messages("s-attach")
+        .expect("reload hydrated");
+    assert_eq!(reloaded, final_messages);
+}
+
+#[test]
+fn append_turn_messages_rejects_concurrent_writer_prefix_conflict() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("sessions.db");
+
+    let writer_a = SessionStore::open(&db_path).expect("open writer a");
+    let writer_b = SessionStore::open(&db_path).expect("open writer b");
+
+    writer_a
+        .create_session("s-race", "Shared", TEST_MODEL, "/work")
+        .expect("create session");
+    writer_a
+        .append_message("s-race", &Message::user("initial prompt"))
+        .expect("append initial user");
+    writer_a
+        .append_message("s-race", &Message::assistant("initial reply"))
+        .expect("append initial assistant");
+
+    let prefix_a = writer_a
+        .load_active_messages("s-race")
+        .expect("writer a loads prefix");
+    let prefix_b = writer_b
+        .load_active_messages("s-race")
+        .expect("writer b loads prefix");
+    assert_eq!(prefix_a.len(), 2);
+    assert_eq!(prefix_b.len(), 2);
+
+    let mut turn_a = prefix_a.clone();
+    turn_a.push(Message::user("writer a follow-up"));
+    turn_a.push(Message::assistant("writer a answer"));
+
+    let mut turn_b = prefix_b.clone();
+    turn_b.push(Message::user("writer b follow-up"));
+    turn_b.push(Message::assistant("writer b answer"));
+
+    writer_a
+        .append_turn_messages("s-race", &turn_a, prefix_a.len(), false)
+        .expect("first writer appends cleanly");
+
+    let err = writer_b
+        .append_turn_messages("s-race", &turn_b, prefix_b.len(), false)
+        .expect_err("second concurrent writer must fail with conflict");
+    assert!(matches!(
+        err,
+        SessionError::ConcurrentWrite {
+            ref session_id,
+            expected_prefix_len: 2,
+            actual_len: 4,
+        } if session_id == "s-race"
+    ));
+
+    let persisted = writer_a
+        .load_active_messages("s-race")
+        .expect("reload after conflict");
+    assert_eq!(persisted, turn_a);
+
+    let equal_len_conflict = SessionError::ConcurrentWrite {
+        session_id: "s-race".to_owned(),
+        expected_prefix_len: 2,
+        actual_len: 2,
+    };
+    assert!(
+        equal_len_conflict.to_string().contains("diverged"),
+        "equal-length conflict should report divergence: {equal_len_conflict}"
+    );
+}
+
+#[test]
+fn append_turn_messages_rejects_concurrent_rewind_to_zero() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("sessions.db");
+
+    let writer_a = SessionStore::open(&db_path).expect("open writer a");
+    let writer_b = SessionStore::open(&db_path).expect("open writer b");
+
+    writer_a
+        .create_session("s-rewind", "Rewind race", TEST_MODEL, "/work")
+        .expect("create session");
+    writer_a
+        .append_message("s-rewind", &Message::user("turn 0"))
+        .expect("append user");
+    writer_a
+        .append_message("s-rewind", &Message::assistant("reply 0"))
+        .expect("append assistant");
+
+    let prefix_b = writer_b
+        .load_active_messages("s-rewind")
+        .expect("writer b loads prefix");
+    assert_eq!(prefix_b.len(), 2);
+
+    writer_a
+        .rewind("s-rewind", RewindTarget::BeforeUserTurn(0))
+        .expect("writer a rewinds to zero");
+    assert_eq!(
+        writer_a
+            .load_active_messages("s-rewind")
+            .expect("load after rewind"),
+        Vec::new()
+    );
+
+    let mut turn_b = prefix_b.clone();
+    turn_b.push(Message::user("stale turn"));
+    let err = writer_b
+        .append_turn_messages("s-rewind", &turn_b, prefix_b.len(), false)
+        .expect_err("stale writer must fail after concurrent rewind to zero");
+    assert!(matches!(
+        err,
+        SessionError::ConcurrentWrite {
+            ref session_id,
+            expected_prefix_len: 2,
+            actual_len: 0,
+        } if session_id == "s-rewind"
+    ));
+    assert_eq!(
+        writer_a
+            .load_active_messages("s-rewind")
+            .expect("session stays empty"),
+        Vec::new()
+    );
+}
+
+#[test]
+fn append_turn_messages_rolls_back_atomically_on_invalid_attachment() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s-rollback", "Atomic", TEST_MODEL, "/work")
+        .expect("create session");
+    store
+        .set_updated_at("s-rollback", 1_000)
+        .expect("pin updated_at");
+
+    let valid_bytes = b"should roll back";
+    let valid_sha = sha256_hex(valid_bytes);
+    let messages = vec![
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::Attachment {
+                media_type: "image/png".to_owned(),
+                filename: Some("ok.png".to_owned()),
+                source: AttachmentSource::Base64 {
+                    data: BASE64_STANDARD.encode(valid_bytes),
+                },
+            }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::Attachment {
+                media_type: "image/png".to_owned(),
+                filename: Some("bad.png".to_owned()),
+                source: AttachmentSource::Base64 {
+                    data: "%%%not-valid-base64%%%".to_owned(),
+                },
+            }],
+        },
+    ];
+
+    let err = store
+        .append_turn_messages("s-rollback", &messages, 0, false)
+        .expect_err("invalid base64 must fail transaction");
+    assert!(matches!(err, SessionError::InvalidBase64(_)));
+    assert_eq!(
+        store.load_messages("s-rollback").expect("load messages"),
+        Vec::new()
+    );
+    assert!(
+        store
+            .get_blob(&valid_sha)
+            .expect("check rolled-back blob")
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .get_session("s-rollback")
+            .expect("get session")
+            .expect("session exists")
+            .updated_at,
+        1_000
+    );
+}
+
+#[test]
+fn open_readonly_reads_existing_db_and_does_not_create_missing_db() {
+    let dir = tempdir().expect("tempdir");
+    let existing_db = dir.path().join("existing.db");
+    let store = SessionStore::open(&existing_db).expect("create db");
+    store
+        .create_session("s-old", "Old", TEST_MODEL, "/work")
+        .expect("create session");
+    store.archive_session("s-old").expect("archive session");
+    drop(store);
+
+    let readonly = SessionStore::open_readonly(&existing_db).expect("open existing read-only");
+    let report = readonly
+        .prune_sessions(&PrunePolicy {
+            archived_only: true,
+            dry_run: true,
+            ..PrunePolicy::default()
+        })
+        .expect("dry-run prune on read-only store");
+    assert_eq!(report.pruned_sessions.len(), 1);
+    assert_eq!(report.pruned_sessions[0].id, "s-old");
+
+    let missing_db = dir.path().join("missing.db");
+    assert!(
+        SessionStore::open_readonly(&missing_db).is_err(),
+        "opening missing db read-only must fail"
+    );
+    assert!(
+        !missing_db.exists(),
+        "open_readonly must not create missing database file"
+    );
+}
+
+#[test]
+fn normalize_working_dir_canonicalizes_symlinks_and_trims_trailing_slashes() {
+    let dir = tempdir().expect("tempdir");
+    let real_dir = dir.path().join("real-proj");
+    let link_dir = dir.path().join("link-proj");
+    std::fs::create_dir(&real_dir).expect("create real dir");
+    std::os::unix::fs::symlink(&real_dir, &link_dir).expect("create symlink");
+
+    let expected = std::fs::canonicalize(&real_dir)
+        .expect("canonicalize real dir")
+        .display()
+        .to_string();
+    let link_with_slash = format!("{}/", link_dir.display());
+    let real_with_slashes = format!("{}///", real_dir.display());
+
+    assert_eq!(
+        SessionStore::normalize_working_dir(&link_with_slash),
+        expected
+    );
+    assert_eq!(
+        SessionStore::normalize_working_dir(&real_with_slashes),
+        expected
+    );
+    assert_eq!(
+        SessionStore::normalize_working_dir("/nonexistent/dir/"),
+        "/nonexistent/dir"
+    );
+    assert_eq!(SessionStore::normalize_working_dir("/"), "/");
+
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    let created = store
+        .create_session("s-norm", "Normalized", TEST_MODEL, &link_with_slash)
+        .expect("create session");
+    assert_eq!(created.working_dir, expected);
+
+    let child = store
+        .create_child_session("s-child", "Child", TEST_MODEL, &real_with_slashes, "s-norm")
+        .expect("create child session");
+    assert_eq!(child.working_dir, expected);
+
+    let page = store
+        .list_sessions_page(
+            Some(&link_with_slash),
+            None,
+            10,
+            SessionArchiveFilter::Active,
+        )
+        .expect("list sessions by symlinked cwd");
+    assert_eq!(page.sessions.len(), 2);
+
+    store
+        .update_working_dir("s-norm", &link_with_slash)
+        .expect("update working dir");
+    let updated = store
+        .get_session("s-norm")
+        .expect("get session")
+        .expect("session exists");
+    assert_eq!(updated.working_dir, expected);
+}
