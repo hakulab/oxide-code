@@ -35,7 +35,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Nix
-        uses: hakulab/devkit/.github/actions/setup-nix@v8
+        uses: hakulab/devkit/.github/actions/setup-nix@v9
 
       - name: Compile benchmarks
         if: github.event_name == 'pull_request'
