@@ -226,6 +226,42 @@ fn parse_skill_content_rejects_non_scalar_values_for_scalar_fields() {
             "case `{label}`"
         );
     }
+
+    let empty_setting_cases = [
+        (
+            "null user-invocable",
+            indoc! {"
+                ---
+                name: null-invocable
+                description: Null user-invocable
+                user-invocable: null
+                ---
+            "},
+            "invalid user-invocable",
+        ),
+        (
+            "empty activation",
+            indoc! {r#"
+                ---
+                name: empty-activation
+                description: Empty activation
+                activation: ""
+                ---
+            "#},
+            "invalid activation",
+        ),
+    ];
+
+    for (label, doc, expected_reason) in empty_setting_cases {
+        assert!(
+            matches!(
+                parse_skill_content(path, doc),
+                Err(SkillError::MalformedFrontmatter { reason, .. })
+                    if reason.contains(expected_reason)
+            ),
+            "case `{label}`"
+        );
+    }
 }
 
 #[test]
@@ -552,7 +588,15 @@ fn discover_with_diagnostics_skips_fifo_skill_without_blocking() {
     let linked_fifo_skill = linked_fifo_dir.join(SKILL_FILENAME);
     std::os::unix::fs::symlink(&fifo_skill, &linked_fifo_skill).expect("symlink to fifo");
 
-    let discovery = SkillRegistry::discover_with_diagnostics(&[root]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let root_for_thread = root.clone();
+    std::thread::spawn(move || {
+        _ = tx.send(SkillRegistry::discover_with_diagnostics(&[root_for_thread]));
+    });
+
+    let discovery = rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("skill discovery must not block on FIFOs");
 
     assert_eq!(discovery.registry.len(), 1);
     assert!(discovery.registry.get("valid").is_some());

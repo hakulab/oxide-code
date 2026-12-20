@@ -302,15 +302,54 @@ pub fn deep_merge_table(base: &mut toml::Table, overlay: toml::Table) {
     }
 }
 
-pub(super) fn format_toml_parse_error(input: Option<&str>, err: &toml::de::Error) -> String {
-    let message = err.message();
+fn format_toml_parse_error(input: Option<&str>, err: &toml::de::Error) -> String {
+    let message = redact_serde_string_literals(err.message());
     match (input, err.span()) {
         (Some(raw), Some(span)) => {
             let (line, col) = line_col_at_offset(raw, span.start);
             format!("line {line}, column {col}: {message}")
         }
-        _ => message.to_owned(),
+        _ => match extract_toml_key_path(err) {
+            Some(key_path) => format!("{key_path}: {message}"),
+            None => message,
+        },
     }
+}
+
+fn extract_toml_key_path(err: &toml::de::Error) -> Option<String> {
+    err.to_string()
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("in `") && line.ends_with('`'))
+        .map(str::to_owned)
+}
+
+fn redact_serde_string_literals(message: &str) -> String {
+    const PREFIX: &str = "string \"";
+    let mut out = String::with_capacity(message.len());
+    let mut rest = message;
+
+    while let Some(pos) = rest.find(PREFIX) {
+        out.push_str(&rest[..pos]);
+        out.push_str("string \"<redacted>\"");
+        let after_open = &rest[pos + PREFIX.len()..];
+        let mut escaped = false;
+        let mut end = after_open.len();
+        for (idx, ch) in after_open.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                end = idx + 1;
+                break;
+            }
+        }
+        rest = &after_open[end..];
+    }
+
+    out.push_str(rest);
+    out
 }
 
 fn line_col_at_offset(input: &str, byte_offset: usize) -> (usize, usize) {
@@ -507,6 +546,31 @@ mod tests {
         assert!(
             !debug.contains(secret),
             "TOML parse error Debug leaked inline credential: {debug}"
+        );
+    }
+
+    #[test]
+    fn from_toml_redacts_quoted_string_values_in_schema_errors() {
+        let secret = "sk-synthetic-schema-sentinel-55555";
+        let raw = formatdoc! {r#"
+            [providers.demo]
+            wire = "openai"
+            auth_command = "helper --token {secret}"
+        "#};
+
+        let err = Config::from_toml(&raw).expect_err("wrong type for auth_command must fail");
+        let display = err.to_string();
+        let debug = format!("{err:?}");
+
+        assert!(
+            display.contains("line 3, column ")
+                && display.contains("string \"<redacted>\"")
+                && display.contains("expected a sequence"),
+            "expected redacted schema error with location and type info: {display}"
+        );
+        assert!(
+            !display.contains(secret) && !debug.contains(secret),
+            "TOML schema error leaked credential: display={display} debug={debug}"
         );
     }
 }

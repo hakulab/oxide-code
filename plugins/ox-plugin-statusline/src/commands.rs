@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ox_sys::process::ProcessGroupChild;
-use tokio::io::{AsyncRead, AsyncReadExt as _};
+use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio::task::JoinSet;
@@ -207,7 +207,7 @@ async fn run_command(cwd: &str, cmd: &[String], cmd_timeout: Duration) -> Option
         biased;
         () = tokio::time::sleep(cmd_timeout) => None,
         result = async {
-            let bytes = read_bounded_and_drain(stdout, MAX_COMMAND_STDOUT_BYTES).await.ok()?;
+            let bytes = read_bounded_first_line(stdout, MAX_COMMAND_STDOUT_BYTES).await.ok()?;
             let status = child.wait().await.ok()?;
             Some((status, bytes))
         } => result,
@@ -226,25 +226,19 @@ async fn run_command(cwd: &str, cmd: &[String], cmd_timeout: Duration) -> Option
     (!first_line.is_empty()).then(|| first_line.to_owned())
 }
 
-async fn read_bounded_and_drain<R: AsyncRead + Unpin>(
-    mut reader: R,
+async fn read_bounded_first_line<R: AsyncRead + Unpin>(
+    reader: R,
     max_bytes: usize,
 ) -> std::io::Result<Vec<u8>> {
-    let mut retained = Vec::new();
-    let mut chunk = [0u8; 4096];
+    let mut limited = reader.take(max_bytes as u64);
+    let mut line = Vec::new();
+    let mut buffered = BufReader::new(&mut limited);
+    _ = buffered.read_until(b'\n', &mut line).await?;
+    drop(buffered);
 
-    loop {
-        let n = reader.read(&mut chunk).await?;
-        if n == 0 {
-            break;
-        }
-        let remaining = max_bytes.saturating_sub(retained.len());
-        if remaining > 0 {
-            retained.extend_from_slice(&chunk[..n.min(remaining)]);
-        }
-    }
-
-    Ok(retained)
+    let mut remaining = limited.into_inner();
+    _ = tokio::io::copy(&mut remaining, &mut tokio::io::sink()).await?;
+    Ok(line)
 }
 
 #[cfg(test)]
@@ -252,7 +246,6 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use indoc::indoc;
     use tempfile::tempdir;
 
     use super::CommandCache;
@@ -328,20 +321,20 @@ mod tests {
         let cwd = dir.path().to_string_lossy().into_owned();
         let cache =
             CommandCache::with_ttl_and_timeout(Duration::from_secs(2), Duration::from_secs(5));
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/large_output.sh");
 
-        let script = indoc! {"
-            printf 'first-line\\n'
-            head -c 262144 /dev/zero | tr '\\0' 'x'
-        "};
-        let cmd = vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()];
-
-        let out = cache.resolve_commands(&cwd, &[cmd.as_slice()]).await;
-        assert_eq!(out.get(&cmd).map(String::as_str), Some("first-line"));
+        let multiline = vec![
+            "sh".to_owned(),
+            fixture.to_string_lossy().into_owned(),
+            "multiline".to_owned(),
+        ];
+        let out = cache.resolve_commands(&cwd, &[multiline.as_slice()]).await;
+        assert_eq!(out.get(&multiline).map(String::as_str), Some("first-line"));
 
         let single_long_line = vec![
             "sh".to_owned(),
-            "-c".to_owned(),
-            "head -c 131072 /dev/zero | tr '\\0' 'a'".to_owned(),
+            fixture.to_string_lossy().into_owned(),
+            "single-line".to_owned(),
         ];
         let out = cache
             .resolve_commands(&cwd, &[single_long_line.as_slice()])
@@ -350,6 +343,8 @@ mod tests {
             .get(&single_long_line)
             .expect("single long line command should succeed");
         assert_eq!(retained.len(), super::MAX_COMMAND_STDOUT_BYTES);
+        assert!(retained.starts_with("START-"));
+        assert!(!retained.contains("-TAIL"));
     }
 
     fn counter_command(counter_file: &Path, prefix: &str) -> Vec<String> {

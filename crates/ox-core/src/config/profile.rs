@@ -201,7 +201,12 @@ pub fn parse_profile_content(
         );
     }
 
-    validate_frontmatter_keys(path, &parsed)?;
+    if let Some(key) = parsed.first_unexpected_list_key(LIST_FRONTMATTER_KEYS) {
+        return Err(ProfileError::MalformedFrontmatter {
+            path: path.to_path_buf(),
+            reason: format!("frontmatter key `{key}` must be a scalar value"),
+        });
+    }
 
     let name = optional_trimmed(&parsed, "name")
         .or_else(|| {
@@ -416,19 +421,6 @@ fn parse_toml_profile_file(path: &Path) -> Result<AgentProfile, ProfileError> {
     })
 }
 
-fn validate_frontmatter_keys(path: &Path, parsed: &Frontmatter<'_>) -> Result<(), ProfileError> {
-    for key in parsed.lists.keys() {
-        if !LIST_FRONTMATTER_KEYS.contains(&key.as_str()) {
-            return Err(ProfileError::MalformedFrontmatter {
-                path: path.to_path_buf(),
-                reason: format!("frontmatter key `{key}` must be a scalar value"),
-            });
-        }
-    }
-
-    Ok(())
-}
-
 fn normalize_optional_string(value: Option<String>) -> Option<String> {
     value.and_then(|raw| {
         let trimmed = raw.trim();
@@ -550,6 +542,32 @@ mod tests {
         for (label, raw) in cases {
             assert!(Config::from_toml(raw).is_err(), "case `{label}`");
         }
+
+        let dir = tempdir().unwrap();
+        let secret = "sk-synthetic-profile-schema-sentinel-33333";
+        let bad_profile = dir.path().join("bad.toml");
+        std::fs::write(
+            &bad_profile,
+            formatdoc! {r#"
+                model = "fast"
+                tools = "helper --token {secret}"
+            "#},
+        )
+        .unwrap();
+
+        let err = parse_toml_profile_file(&bad_profile).expect_err("wrong tools type must fail");
+        let display = err.to_string();
+        assert!(matches!(err, ProfileError::Toml { .. }));
+        assert!(
+            display.contains("line 2, column ")
+                && display.contains("string \"<redacted>\"")
+                && display.contains("expected a sequence"),
+            "expected redacted TOML profile error: {display}"
+        );
+        assert!(
+            !display.contains(secret) && !format!("{err:?}").contains(secret),
+            "TOML profile error leaked credential: {display}"
+        );
     }
 
     #[test]

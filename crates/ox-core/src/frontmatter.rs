@@ -62,6 +62,14 @@ impl Frontmatter<'_> {
                 .collect()
         })
     }
+
+    /// Returns the first sequence-valued key not present in `allowed_list_keys`, if any.
+    pub fn first_unexpected_list_key(&self, allowed_list_keys: &[&str]) -> Option<&str> {
+        self.lists
+            .keys()
+            .map(String::as_str)
+            .find(|key| !allowed_list_keys.contains(key))
+    }
 }
 
 /// Parses a leading `---` YAML frontmatter block and returns its fields and remaining body.

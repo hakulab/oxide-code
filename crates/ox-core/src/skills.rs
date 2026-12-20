@@ -614,13 +614,11 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         );
     }
 
-    for key in parsed.lists.keys() {
-        if !LIST_FRONTMATTER_KEYS.contains(&key.as_str()) {
-            return Err(SkillError::MalformedFrontmatter {
-                path: path.to_path_buf(),
-                reason: format!("frontmatter key `{key}` must be a scalar value"),
-            });
-        }
+    if let Some(key) = parsed.first_unexpected_list_key(LIST_FRONTMATTER_KEYS) {
+        return Err(SkillError::MalformedFrontmatter {
+            path: path.to_path_buf(),
+            reason: format!("frontmatter key `{key}` must be a scalar value"),
+        });
     }
 
     let name = parsed
@@ -638,7 +636,7 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         })?
         .to_owned();
 
-    let activation = match parsed.get("activation") {
+    let activation = match parsed.fields.get("activation").map(String::as_str) {
         None | Some("on-demand") => SkillActivation::OnDemand,
         Some("always") => SkillActivation::Always,
         Some(other) => {
@@ -649,7 +647,7 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         }
     };
 
-    let user_invocable = match parsed.get("user-invocable") {
+    let user_invocable = match parsed.fields.get("user-invocable").map(String::as_str) {
         None => activation == SkillActivation::OnDemand,
         Some("true") => true,
         Some("false") => false,

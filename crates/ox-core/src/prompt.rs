@@ -198,7 +198,7 @@ impl SystemPromptBuilder {
             let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
                 continue;
             };
-            match fs::read_to_string(&path) {
+            match crate::read_regular_to_string(&path) {
                 Ok(content) => {
                     if self.apply_override_file(name, &content, vars) {
                         applied += 1;
