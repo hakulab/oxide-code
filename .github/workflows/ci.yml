@@ -48,6 +48,8 @@ jobs:
       contents: read
       id-token: write
     uses: hakulab/devkit/.github/workflows/nix.yml@v9
+    with:
+      macos: non-pr
 
   rust:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true') }}
@@ -56,6 +58,8 @@ jobs:
       contents: read
       id-token: write
     uses: hakulab/devkit/.github/workflows/rust.yml@v9
+    with:
+      macos: non-pr
 
   result:
     name: CI Result
