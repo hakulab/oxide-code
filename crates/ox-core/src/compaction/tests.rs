@@ -13,7 +13,7 @@ use super::{
     estimate_message_tokens, estimate_text_tokens, extract_active_skills_block,
     extract_active_skills_block_excluding, extract_prior_summary, extract_subagent_outputs_block,
     find_cut_point, format_active_skills_block_with_budget, parse_compaction_summary,
-    prune_deferred_tools, strip_envelope_blocks,
+    prune_deferred_tools, rewrite_archive_pointer_session, strip_envelope_blocks,
 };
 use crate::config::CompactionConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
@@ -182,6 +182,17 @@ fn parse_compaction_summary_handles_plain_archived_and_non_summary_text() {
         })
     );
 
+    let prose = "Use `<archived-transcript>` for history and `<br />` for line breaks.";
+    let wrapped = format!("<compaction-summary>{prose}</compaction-summary>");
+    assert_eq!(
+        parse_compaction_summary(&wrapped),
+        Some(CompactionSummaryView {
+            summary: prose.to_owned(),
+            archived_session_id: None,
+            archived_seq_range: None,
+        })
+    );
+
     assert_eq!(parse_compaction_summary("ordinary user message"), None);
     assert_eq!(
         parse_compaction_summary("<compaction-summary>unclosed"),
@@ -190,7 +201,7 @@ fn parse_compaction_summary_handles_plain_archived_and_non_summary_text() {
 }
 
 #[test]
-fn extract_active_skills_skips_always_and_respects_budget() {
+fn extract_active_skills_skips_always_and_keeps_tagged_skills() {
     let dir = tempdir().expect("create tempdir");
     let skills_dir = dir.path().join("skills");
     write_skill(
@@ -222,8 +233,10 @@ fn extract_active_skills_skips_always_and_respects_budget() {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
-                call_id: "s2".into(),
+                call_id: "s1".into(),
                 content: indoc! {r#"
+                    Always body.
+
                     <skill name="on-demand">
                     On-demand body.
                     </skill>"#
@@ -238,6 +251,21 @@ fn extract_active_skills_skips_always_and_respects_budget() {
     assert!(block.contains(r#"<skill name="on-demand">"#));
     assert!(block.contains("On-demand body."));
     assert!(!block.contains("always-one"));
+}
+
+#[test]
+fn active_skill_names_round_trip_through_escaped_tags() {
+    let dir = tempdir().expect("create tempdir");
+    let name = r#"a"b&c"#;
+    write_skill(dir.path(), name, "Quoted name", "", "Check the output.");
+    let registry = SkillRegistry::discover(&[dir.path().to_path_buf()]);
+    let prompt = crate::skills::format_skill_prompt(name, "Check the output.", "");
+
+    let block = extract_active_skills_block(&[Message::user(prompt)], None, &registry)
+        .expect("reload skill with quoted name");
+
+    assert!(block.contains(r#"<skill name="a&quot;b&amp;c">"#));
+    assert!(block.contains("Check the output."));
 }
 
 #[test]
@@ -265,15 +293,25 @@ fn extract_active_skills_truncates_oversized_skill_and_preserves_prior_skills() 
         </skill>
         </active-skills>
     "#};
-    let prefix = vec![Message {
-        role: Role::Assistant,
-        content: vec![ContentBlock::ToolCall {
-            id: "s1".into(),
-            name: "load_skill".into(),
-            arguments: json!({ "name": "beta-huge" }),
-            thought_signature: None,
-        }],
-    }];
+    let prefix = vec![
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolCall {
+                id: "s1".into(),
+                name: "load_skill".into(),
+                arguments: json!({ "name": "beta-huge" }),
+                thought_signature: None,
+            }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                call_id: "s1".into(),
+                content: "loaded".into(),
+                is_error: false,
+            }],
+        },
+    ];
 
     let block = extract_active_skills_block(&prefix, Some(prior), &registry).expect("skills block");
     assert!(block.contains(r#"<skill name="alpha-small">"#));
@@ -383,7 +421,7 @@ async fn compact_messages_wraps_bare_plugin_summary() {
     };
 
     let messages = vec![Message::user("first"), Message::user("second")];
-    let (_, outcome) = compact_messages(&req, &messages)
+    let (_, outcome) = compact_messages(&req, &messages, None)
         .await
         .expect("compaction with bare summary");
 
@@ -464,7 +502,7 @@ async fn compact_messages_unwraps_prior_envelope_and_rewraps_preserved_blocks() 
         Message::user("latest user turn"),
     ];
 
-    let (next, outcome) = compact_messages(&req, &messages)
+    let (next, outcome) = compact_messages(&req, &messages, extract_prior_summary(&messages))
         .await
         .expect("incremental compaction");
     assert_eq!(next.len(), 2);
@@ -562,11 +600,11 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
         hook_guidance: None,
     };
 
-    let err = compact_messages(&base_req, &[Message::user("only one")]).await;
+    let err = compact_messages(&base_req, &[Message::user("only one")], None).await;
     assert!(matches!(err, Err(CompactionError::NothingToCompact)));
 
     let two_turns = vec![Message::user("first"), Message::user("second")];
-    let err = compact_messages(&base_req, &two_turns).await;
+    let err = compact_messages(&base_req, &two_turns, None).await;
     assert!(matches!(err, Err(CompactionError::Unavailable)));
 
     let empty_plugin = Arc::new(
@@ -586,7 +624,7 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
         plugins: Some(&empty_plugins),
         ..base_req
     };
-    let err = compact_messages(&empty_req, &two_turns).await;
+    let err = compact_messages(&empty_req, &two_turns, None).await;
     assert!(matches!(err, Err(CompactionError::EmptySummary)));
 
     let envelope_only_prior = vec![
@@ -601,7 +639,12 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
         }),
         Message::user("next turn"),
     ];
-    let err = compact_messages(&empty_req, &envelope_only_prior).await;
+    let err = compact_messages(
+        &empty_req,
+        &envelope_only_prior,
+        extract_prior_summary(&envelope_only_prior),
+    )
+    .await;
     assert!(matches!(err, Err(CompactionError::NothingToCompact)));
 
     let err_plugin = Arc::new(
@@ -621,7 +664,7 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
         plugins: Some(&err_plugins),
         ..base_req
     };
-    let err = compact_messages(&err_req, &two_turns).await;
+    let err = compact_messages(&err_req, &two_turns, None).await;
     assert!(matches!(err, Err(CompactionError::Plugin(_))));
 }
 
@@ -641,7 +684,7 @@ fn strip_envelope_blocks_handles_interleaved_prose_file_lists_and_unclosed_tags(
                 </active-skills>
 
                 ## Progress
-                Middle section.
+                Discussed the `<archived-transcript>` tag.
 
                 <subagent-outputs>
                 <subagent task="Audit">
@@ -659,7 +702,7 @@ fn strip_envelope_blocks_handles_interleaved_prose_file_lists_and_unclosed_tags(
                 First section.
 
                 ## Progress
-                Middle section.
+                Discussed the `<archived-transcript>` tag.
 
                 ## Remaining
                 Final section."
@@ -732,23 +775,40 @@ fn extract_active_skills_excludes_pinned_skills() {
     write_skill(&skills_dir, "other", "Other skill", "", "Other body.");
 
     let registry = SkillRegistry::discover(&[skills_dir]);
-    let prefix = vec![Message {
-        role: Role::Assistant,
-        content: vec![
-            ContentBlock::ToolCall {
-                id: "s1".into(),
-                name: "load_skill".into(),
-                arguments: json!({ "name": "pinned" }),
-                thought_signature: None,
-            },
-            ContentBlock::ToolCall {
-                id: "s2".into(),
-                name: "load_skill".into(),
-                arguments: json!({ "name": "other" }),
-                thought_signature: None,
-            },
-        ],
-    }];
+    let prefix = vec![
+        Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::ToolCall {
+                    id: "s1".into(),
+                    name: "load_skill".into(),
+                    arguments: json!({ "name": "pinned" }),
+                    thought_signature: None,
+                },
+                ContentBlock::ToolCall {
+                    id: "s2".into(),
+                    name: "load_skill".into(),
+                    arguments: json!({ "name": "other" }),
+                    thought_signature: None,
+                },
+            ],
+        },
+        Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::ToolResult {
+                    call_id: "s1".into(),
+                    content: "loaded".into(),
+                    is_error: false,
+                },
+                ContentBlock::ToolResult {
+                    call_id: "s2".into(),
+                    content: "loaded".into(),
+                    is_error: false,
+                },
+            ],
+        },
+    ];
 
     let pinned = vec!["pinned".to_owned()];
     let block = extract_active_skills_block_excluding(&prefix, None, &registry, &pinned)
@@ -898,16 +958,23 @@ async fn compact_messages_wraps_active_skills_and_subagent_outputs_in_host_envel
         },
         Message {
             role: Role::User,
-            content: vec![ContentBlock::ToolResult {
-                call_id: "sa1".into(),
-                content: "All checks passed.".into(),
-                is_error: false,
-            }],
+            content: vec![
+                ContentBlock::ToolResult {
+                    call_id: "sk1".into(),
+                    content: "loaded".into(),
+                    is_error: false,
+                },
+                ContentBlock::ToolResult {
+                    call_id: "sa1".into(),
+                    content: "All checks passed.".into(),
+                    is_error: false,
+                },
+            ],
         },
         Message::user("next turn"),
     ];
 
-    let (_, outcome) = compact_messages(&req, &messages)
+    let (_, outcome) = compact_messages(&req, &messages, None)
         .await
         .expect("compaction wraps preserved blocks");
     assert_eq!(
@@ -950,19 +1017,207 @@ fn extract_active_skills_block_excluding_trims_pinned_skill_names() {
     write_skill(&skills_dir, "rust", "Rust guide", "", "Use indoc.");
     let skills = SkillRegistry::discover(&[skills_dir]);
 
-    let prefix = vec![Message {
-        role: Role::Assistant,
-        content: vec![ContentBlock::ToolCall {
-            id: "sk1".into(),
-            name: "load_skill".into(),
-            arguments: json!({ "name": "rust" }),
-            thought_signature: None,
-        }],
-    }];
+    let prefix = vec![
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolCall {
+                id: "sk1".into(),
+                name: "load_skill".into(),
+                arguments: json!({ "name": "rust" }),
+                thought_signature: None,
+            }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                call_id: "sk1".into(),
+                content: "loaded".into(),
+                is_error: false,
+            }],
+        },
+    ];
 
     assert!(
         extract_active_skills_block_excluding(&prefix, None, &skills, &["  rust  ".to_owned()])
             .is_none()
+    );
+}
+
+#[test]
+fn extract_active_skills_excludes_failed_and_unpaired_load_skill_calls() {
+    let dir = tempdir().expect("create tempdir");
+    let skills_dir = dir.path().join("skills");
+    write_skill(&skills_dir, "allowed", "Allowed skill", "", "Allowed body.");
+    write_skill(&skills_dir, "blocked", "Blocked skill", "", "Blocked body.");
+    write_skill(
+        &skills_dir,
+        "unpaired",
+        "Unpaired skill",
+        "",
+        "Unpaired body.",
+    );
+
+    let registry = SkillRegistry::discover(&[skills_dir]);
+    let prefix = vec![
+        Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::ToolCall {
+                    id: "call-blocked".into(),
+                    name: "load_skill".into(),
+                    arguments: json!({ "name": "blocked" }),
+                    thought_signature: None,
+                },
+                ContentBlock::ToolCall {
+                    id: "call-unpaired".into(),
+                    name: "load_skill".into(),
+                    arguments: json!({ "name": "unpaired" }),
+                    thought_signature: None,
+                },
+                ContentBlock::ToolCall {
+                    id: "call-allowed".into(),
+                    name: "load_skill".into(),
+                    arguments: json!({ "name": "  allowed  " }),
+                    thought_signature: None,
+                },
+            ],
+        },
+        Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::ToolResult {
+                    call_id: "call-blocked".into(),
+                    content: r#"permission denied for <skill name="blocked">"#.into(),
+                    is_error: true,
+                },
+                ContentBlock::ToolResult {
+                    call_id: "call-allowed".into(),
+                    content: "loaded".into(),
+                    is_error: false,
+                },
+            ],
+        },
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolCall {
+                id: "call-unpaired".into(),
+                name: "read".into(),
+                arguments: json!({ "path": "notes.txt" }),
+                thought_signature: None,
+            }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                call_id: "call-unpaired".into(),
+                content: "Notes".into(),
+                is_error: false,
+            }],
+        },
+    ];
+
+    let block = extract_active_skills_block(&prefix, None, &registry).expect("skills block");
+    assert!(block.contains(r#"<skill name="allowed">"#));
+    assert!(block.contains("Allowed body."));
+    assert!(!block.contains("blocked"));
+    assert!(!block.contains("Blocked body."));
+    assert!(!block.contains("unpaired"));
+    assert!(!block.contains("Unpaired body."));
+}
+
+#[test]
+fn compaction_summary_detection_rejects_inline_prose_mentions() {
+    let leading_prose = "Explain <compaction-summary>x</compaction-summary>";
+    let trailing_prose = "<compaction-summary>x</compaction-summary> in detail";
+    let surrounding_prose = "Please check <compaction-summary>x</compaction-summary> carefully.";
+
+    for text in [leading_prose, trailing_prose, surrounding_prose] {
+        assert_eq!(parse_compaction_summary(text), None);
+        assert_eq!(extract_prior_summary(&[Message::user(text)]), None);
+    }
+
+    let multi_block = Message {
+        role: Role::User,
+        content: vec![
+            ContentBlock::Text {
+                text: "<compaction-summary>x</compaction-summary>".into(),
+            },
+            ContentBlock::Text {
+                text: "extra user block".into(),
+            },
+        ],
+    };
+    assert_eq!(extract_prior_summary(&[multi_block]), None);
+}
+
+#[test]
+fn rewrite_archive_pointer_session_preserves_prose_mentions_before_real_pointer() {
+    let prose = indoc! {r#"
+        <compaction-summary>
+        ## Progress
+        Discussed `<archived-transcript>` formatting and `<archived-transcript foo>bar` edge cases.
+        Keep `<archived-transcript-example session="parent-1" />` and `<archived-transcript unfinished`.
+        </compaction-summary>"#
+    };
+    let summary = attach_archive_pointer(prose, "parent-1", 0, 5);
+
+    let rewritten = rewrite_archive_pointer_session(&summary, "parent-1", "fork-2");
+
+    assert_eq!(rewritten, attach_archive_pointer(prose, "fork-2", 0, 5));
+}
+
+#[test]
+fn rewrite_archive_pointer_session_only_rewrites_trailing_exact_session_attr() {
+    let with_embedded_example = indoc! {r#"
+        <compaction-summary>
+        ## Progress
+        Example pointer from docs:
+        <archived-transcript session="parent-1" seq="0..=1" command="ox sessions show parent-1 --full" />
+        More summary prose follows.
+        </compaction-summary>"#
+    };
+    let with_trailing = attach_archive_pointer(with_embedded_example, "parent-1", 0, 9);
+    let rewritten = rewrite_archive_pointer_session(&with_trailing, "parent-1", "fork-2");
+    assert_eq!(
+        rewritten,
+        attach_archive_pointer(with_embedded_example, "fork-2", 0, 9),
+        "only the trailing host-generated pointer should be rewritten"
+    );
+
+    assert_eq!(
+        rewrite_archive_pointer_session(with_embedded_example, "parent-1", "fork-2"),
+        with_embedded_example,
+        "an embedded example pointer followed by prose must not be rewritten"
+    );
+
+    let data_session_only = indoc! {r#"
+        <compaction-summary>
+        ## Progress
+        <archived-transcript data-session="parent-1" seq="0..=5" />
+        </compaction-summary>"#
+    };
+    assert_eq!(
+        rewrite_archive_pointer_session(data_session_only, "parent-1", "fork-2"),
+        data_session_only,
+        "data-session must not match session attribute"
+    );
+
+    let data_session_and_exact = indoc! {r#"
+        <compaction-summary>
+        ## Progress
+        <archived-transcript data-session="parent-1" session="parent-1" command="ox sessions show parent-1 --full" />
+        </compaction-summary>"#
+    };
+    let expected_exact = indoc! {r#"
+        <compaction-summary>
+        ## Progress
+        <archived-transcript data-session="parent-1" session="fork-2" command="ox sessions show fork-2 --full" />
+        </compaction-summary>"#
+    };
+    assert_eq!(
+        rewrite_archive_pointer_session(data_session_and_exact, "parent-1", "fork-2"),
+        expected_exact,
+        "only the exact session and command attributes should be rewritten"
     );
 }
 

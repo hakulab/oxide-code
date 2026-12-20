@@ -294,18 +294,18 @@ Optional multimodal attachment resolution settings controlling how non-text atta
 
 Optional conversation compaction settings controlling automatic context window compaction and summarization prompts. See [Compaction] for trigger thresholds, cut-point rules, deterministic preservation, and plugin overrides.
 
-| Field                   | Type      | Default  | Description                                                                                                              |
-| ----------------------- | --------- | -------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `enabled`               | `boolean` | `true`   | Enable automatic compaction when latest-turn context fill reaches the effective threshold                                |
-| `auto_compact_pct`      | `integer` | `80`     | Percentage of the model context window (`0..=100`) that triggers automatic compaction                                    |
-| `threshold_tokens`      | `integer` | `400000` | Maximum absolute token threshold for automatic compaction (`0` disables the ceiling)                                     |
-| `reserve_tokens`        | `integer` | `16384`  | Minimum token headroom reserved below the model context window                                                           |
-| `keep_recent_tokens`    | `integer` | `20000`  | Approximate token budget of recent messages preserved verbatim during compaction                                         |
-| `max_attempts`          | `integer` | `3`      | Maximum number of automatic compaction attempts before pausing for the run (`≥ 1`)                                       |
-| `idle_timeout_secs`     | `integer` | None     | Optional idle timeout in seconds for once-per-idle-window auto-compaction in the TUI (`0` disables, set above cache TTL) |
-| `prompt`                | `string`  | None     | Optional inline summarization prompt overriding the built-in compaction template                                         |
-| `prompt_file`           | `path`    | None     | Optional path to a summarization prompt file overriding both `prompt` and the built-in default template                  |
-| `compact_prompt_append` | `string`  | None     | Optional instructions appended after the resolved compaction prompt (supports `{{default}}`, `{{cwd}}`, `{{model}}`)     |
+| Field                   | Type      | Default  | Description                                                                                                                                                      |
+| ----------------------- | --------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`               | `boolean` | `true`   | Enable threshold-triggered automatic compaction when latest-turn context fill reaches the effective threshold (manual `/compact` remains available when `false`) |
+| `auto_compact_pct`      | `integer` | `80`     | Percentage of the model context window (`0..=100`) that triggers automatic compaction                                                                            |
+| `threshold_tokens`      | `integer` | `400000` | Maximum absolute token threshold for automatic compaction (`0` disables the ceiling)                                                                             |
+| `reserve_tokens`        | `integer` | `16384`  | Minimum token headroom reserved below the model context window                                                                                                   |
+| `keep_recent_tokens`    | `integer` | `20000`  | Approximate token budget of recent messages preserved verbatim during compaction                                                                                 |
+| `max_attempts`          | `integer` | `3`      | Maximum attempts per threshold-triggered automatic compaction, including the first (`≥ 1`)                                                                       |
+| `idle_timeout_secs`     | `integer` | None     | Optional idle timeout in seconds for once-per-idle-window auto-compaction in the TUI (`0` disables, set above cache TTL)                                         |
+| `prompt`                | `string`  | None     | Optional inline summarization prompt overriding the built-in compaction template                                                                                 |
+| `prompt_file`           | `path`    | None     | Optional path to a summarization prompt file overriding both `prompt` and the built-in default template                                                          |
+| `compact_prompt_append` | `string`  | None     | Optional instructions appended after the resolved compaction prompt (supports `{{default}}`, `{{cwd}}`, `{{model}}`)                                             |
 
 ## Extensions
 

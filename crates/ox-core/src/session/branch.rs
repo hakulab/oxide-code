@@ -7,6 +7,7 @@ use super::{
     SessionError, SessionRecord, SessionStore, generate_session_id, is_user_turn, role_from_str,
     touch_session,
 };
+use crate::compaction::rewrite_archive_pointer_session;
 use crate::message::{ContentBlock, Message, Role};
 use crate::sqlite::now_millis;
 
@@ -199,24 +200,7 @@ impl SessionStore {
         )?;
 
         if let Some(limit) = effective_seq {
-            let compactions_sql = if exclude_boundary_compaction {
-                indoc! {"
-                    INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
-                    SELECT ?1, up_to_seq, summary, trigger, created_at
-                    FROM compactions
-                    WHERE session_id = ?2 AND up_to_seq < ?3
-                    ORDER BY id ASC
-                "}
-            } else {
-                indoc! {"
-                    INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
-                    SELECT ?1, up_to_seq, summary, trigger, created_at
-                    FROM compactions
-                    WHERE session_id = ?2 AND up_to_seq <= ?3
-                    ORDER BY id ASC
-                "}
-            };
-            tx.execute(compactions_sql, params![new_id, source_id, limit])?;
+            copy_forked_compactions(&tx, source_id, &new_id, limit, exclude_boundary_compaction)?;
         }
 
         tx.commit()?;
@@ -232,6 +216,52 @@ impl SessionStore {
             archived_at: None,
         })
     }
+}
+
+fn copy_forked_compactions(
+    tx: &Transaction<'_>,
+    source_id: &str,
+    new_id: &str,
+    limit: i64,
+    exclude_boundary_compaction: bool,
+) -> Result<(), SessionError> {
+    let select_sql = if exclude_boundary_compaction {
+        indoc! {"
+            SELECT up_to_seq, summary, trigger, created_at
+            FROM compactions
+            WHERE session_id = ?1 AND up_to_seq < ?2
+            ORDER BY id ASC
+        "}
+    } else {
+        indoc! {"
+            SELECT up_to_seq, summary, trigger, created_at
+            FROM compactions
+            WHERE session_id = ?1 AND up_to_seq <= ?2
+            ORDER BY id ASC
+        "}
+    };
+    let mut select_stmt = tx.prepare(select_sql)?;
+    let rows = select_stmt
+        .query_map(params![source_id, limit], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(select_stmt);
+
+    let mut insert_stmt = tx.prepare(indoc! {"
+        INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
+        VALUES (?1, ?2, ?3, ?4, ?5)
+    "})?;
+    for (up_to_seq, summary, trigger, created_at) in rows {
+        let rewritten = rewrite_archive_pointer_session(&summary, source_id, new_id);
+        insert_stmt.execute(params![new_id, up_to_seq, rewritten, trigger, created_at])?;
+    }
+    Ok(())
 }
 
 fn resolve_user_turn_seq(

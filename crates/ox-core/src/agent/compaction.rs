@@ -15,7 +15,7 @@ use super::{
 use crate::compaction::{
     CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger,
     MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS, attach_archive_pointer, compact_messages,
-    find_cut_point, prune_deferred_tools,
+    extract_prior_summary, find_cut_point, prune_deferred_tools,
 };
 use crate::hooks::{HookInput, HookOutcome, HookRunner};
 use crate::message::Message;
@@ -41,8 +41,15 @@ impl PreparedCompaction {
 
 const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(4);
 
-/// Per-run high-water circuit breaker preventing repeated automatic compaction attempts when usage
-/// remains at or above the threshold after compaction or after exhausted retry attempts.
+/// Session-scoped automatic compaction state persisted across consecutive [`Agent::run`] calls.
+#[derive(Debug, Default)]
+pub(super) struct AutoCompactionState {
+    pub(super) last_context_fill: u64,
+    pub(super) guard: AutoCompactionGuard,
+}
+
+/// High-water circuit breaker preventing repeated automatic compaction attempts when usage remains
+/// at or above the threshold after compaction or after exhausted retry attempts.
 #[derive(Debug, Default)]
 pub(super) struct AutoCompactionGuard {
     awaiting_post_compaction_usage: bool,
@@ -129,6 +136,7 @@ impl Agent {
         }
 
         *messages = next_messages;
+        self.reset_context_fill();
         _ = refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
 
         Ok(outcome)
@@ -188,6 +196,7 @@ impl Agent {
         }
 
         *messages = next_messages;
+        self.reset_context_fill();
         _ = refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
 
         Ok(outcome)
@@ -209,11 +218,14 @@ impl LoopState {
             return;
         };
         let threshold_tokens = self.config.compaction.effective_threshold(context_window);
-        if threshold_tokens == 0 || self.last_context_fill < threshold_tokens {
-            return;
-        }
-        if !self.auto_compaction_guard.can_attempt() {
-            return;
+        {
+            let state = crate::lock_unpoisoned(&self.ctx.runtime.auto_compaction_state);
+            if threshold_tokens == 0
+                || state.last_context_fill < threshold_tokens
+                || !state.guard.can_attempt()
+            {
+                return;
+            }
         }
         if find_cut_point(&self.messages, self.config.compaction.keep_recent_tokens).is_none() {
             return;
@@ -227,7 +239,6 @@ impl LoopState {
             .is_none()
         {
             tracing::warn!("automatic compaction skipped: no compaction plugin available");
-            self.auto_compaction_guard.trip_high_water();
             return;
         }
 
@@ -257,7 +268,7 @@ impl LoopState {
 
             match result {
                 Ok((next_messages, outcome)) => {
-                    self.apply_auto_compaction(next_messages, outcome);
+                    self.apply_auto_compaction(next_messages, outcome, attempt);
                     return;
                 }
 
@@ -278,7 +289,9 @@ impl LoopState {
                             return;
                         }
                     } else {
-                        self.auto_compaction_guard.trip_high_water();
+                        crate::lock_unpoisoned(&self.ctx.runtime.auto_compaction_state)
+                            .guard
+                            .trip_high_water();
                         tracing::warn!(
                             attempts = max_attempts,
                             error = %err,
@@ -298,6 +311,7 @@ impl LoopState {
         &mut self,
         mut next_messages: Vec<Message>,
         mut outcome: CompactionOutcome,
+        attempt: u32,
     ) {
         if let Some((store, session_id)) = &self.ctx.runtime.session {
             match persist_compaction(
@@ -310,7 +324,15 @@ impl LoopState {
             ) {
                 Ok(()) => self.persisted_prefix_len = next_messages.len(),
                 Err(err) => {
+                    crate::lock_unpoisoned(&self.ctx.runtime.auto_compaction_state)
+                        .guard
+                        .trip_high_water();
                     tracing::warn!(error = %err, "failed to persist auto-compaction record");
+                    _ = self.ctx.tx.send(AgentEvent::CompactionFailed {
+                        error: err.to_string(),
+                        attempts: attempt,
+                    });
+                    return;
                 }
             }
         }
@@ -339,8 +361,11 @@ impl LoopState {
                 }
             }
         }
-        self.last_context_fill = 0;
-        self.auto_compaction_guard.record_compacted();
+        {
+            let mut state = crate::lock_unpoisoned(&self.ctx.runtime.auto_compaction_state);
+            state.last_context_fill = 0;
+            state.guard.record_compacted();
+        }
         _ = self.ctx.tx.send(AgentEvent::Compacted {
             before_messages: outcome.before_messages,
             after_messages: outcome.after_messages,
@@ -403,7 +428,17 @@ async fn run_compaction(
         focus,
         hook_guidance: hook_guidance.as_deref(),
     };
-    compact_messages(&req, messages).await
+    let stored;
+    let prior_summary = if let Some((store, id)) = &runtime.session {
+        stored = crate::lock_unpoisoned(store).latest_compaction(id)?;
+        stored
+            .as_ref()
+            .filter(|record| messages.first() == Some(&Message::user(&record.summary)))
+            .map(|record| extract_prior_summary(messages).unwrap_or(&record.summary))
+    } else {
+        extract_prior_summary(messages)
+    };
+    compact_messages(&req, messages, prior_summary).await
 }
 
 fn refresh_system_prompt(

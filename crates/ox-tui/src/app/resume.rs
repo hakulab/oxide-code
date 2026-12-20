@@ -880,10 +880,12 @@ impl ResumeState {
                 let Ok(guard) = store.lock() else {
                     return;
                 };
-                let Ok(messages) = guard.load_recent_messages(&id, RESUME_PREVIEW_LIMIT) else {
+                let Ok((messages, has_compaction)) =
+                    guard.load_recent_messages(&id, RESUME_PREVIEW_LIMIT)
+                else {
                     return;
                 };
-                self.preview_entries = messages_to_transcript_entries(&messages);
+                self.preview_entries = messages_to_transcript_entries(&messages, has_compaction);
             }
             ResumePreviewTarget::Epoch {
                 session_id,
@@ -906,14 +908,14 @@ impl ResumeState {
                 };
                 if messages.len() > EPOCH_PREVIEW_LIMIT {
                     let mut entries =
-                        messages_to_transcript_entries(&messages[..EPOCH_PREVIEW_LIMIT]);
+                        messages_to_transcript_entries(&messages[..EPOCH_PREVIEW_LIMIT], false);
                     entries.push(TranscriptEntry::System(format!(
                         "Showing first {EPOCH_PREVIEW_LIMIT} of {} messages in this epoch.",
                         messages.len()
                     )));
                     self.preview_entries = entries;
                 } else {
-                    self.preview_entries = messages_to_transcript_entries(&messages);
+                    self.preview_entries = messages_to_transcript_entries(&messages, false);
                 }
             }
         }

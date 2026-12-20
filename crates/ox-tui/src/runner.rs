@@ -283,6 +283,8 @@ trait RunnerHost<B: Backend> {
 
     fn on_rewind(&mut self, turn_index: usize) -> std::result::Result<(), String>;
 
+    fn reset_context_fill(&mut self) {}
+
     fn open_editor(&mut self, terminal: &mut Terminal<B>, initial: &str) -> Result<EditorOutcome>;
 
     fn fork_session(
@@ -292,7 +294,7 @@ trait RunnerHost<B: Backend> {
         title: Option<&str>,
     ) -> Result<Option<ForkedSession>>;
 
-    fn switch_session(&mut self, session_id: &str) -> Result<Vec<Message>>;
+    fn switch_session(&mut self, session_id: &str) -> Result<(Vec<Message>, bool)>;
 
     fn idle_compaction_config(&self) -> Option<(Duration, u64)> {
         None
@@ -466,7 +468,11 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
     }
 
     fn on_rewind(&mut self, turn_index: usize) -> std::result::Result<(), String> {
-        rewind_agent_session(&self.agent, turn_index)
+        rewind_agent_session(&mut self.agent, turn_index)
+    }
+
+    fn reset_context_fill(&mut self) {
+        self.agent.reset_context_fill();
     }
 
     fn open_editor(
@@ -496,7 +502,7 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         Ok(Some(forked))
     }
 
-    fn switch_session(&mut self, session_id: &str) -> Result<Vec<Message>> {
+    fn switch_session(&mut self, session_id: &str) -> Result<(Vec<Message>, bool)> {
         switch_agent_session(&mut self.agent, session_id)
     }
 

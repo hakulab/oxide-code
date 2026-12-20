@@ -21,7 +21,7 @@ use indoc::indoc;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use self::compaction::AutoCompactionGuard;
+use self::compaction::AutoCompactionState;
 use self::hooks::{
     TurnEndTelemetry, last_role_text, run_session_end_for_runtime, run_session_end_hook,
     run_session_start_hooks, run_stop_hook, run_turn_end_hook,
@@ -289,6 +289,7 @@ pub(super) struct AgentRuntime {
     pub(super) shared_session_id: Option<Arc<RwLock<Option<String>>>>,
     pub(super) session_mode: Arc<RwLock<SessionMode>>,
     pub(super) session_end_count: Arc<AtomicU64>,
+    auto_compaction_state: Arc<Mutex<AutoCompactionState>>,
 }
 
 impl AgentRuntime {
@@ -337,6 +338,7 @@ impl Agent {
                 shared_session_id: None,
                 session_mode,
                 session_end_count: Arc::new(AtomicU64::new(0)),
+                auto_compaction_state: Arc::default(),
             },
             config,
         }
@@ -434,6 +436,7 @@ impl Agent {
             *crate::write_unpoisoned(shared) = Some(id.clone());
         }
         self.runtime.session = Some((store, id));
+        self.reset_context_fill();
     }
 
     /// Returns the active [`AgentConfig`] for this agent.
@@ -609,6 +612,13 @@ impl Agent {
         if let Some((_, active_id)) = &mut self.runtime.session {
             *active_id = id;
         }
+        self.reset_context_fill();
+    }
+
+    /// Resets context fill and the high-water circuit breaker for future runs.
+    /// Runs already in progress keep their own state so late usage cannot undo the reset.
+    pub fn reset_context_fill(&mut self) {
+        self.runtime.auto_compaction_state = Arc::default();
     }
 
     /// Fires configured [`HookEvent::SessionEnd`](crate::hooks::HookEvent::SessionEnd) hooks for
@@ -667,9 +677,7 @@ impl Agent {
                 turns: 0,
                 stop_block_count: 0,
                 loaded_skills,
-                last_context_fill: 0,
                 session_start_context: None,
-                auto_compaction_guard: AutoCompactionGuard::default(),
             }
             .run(),
         );
@@ -736,9 +744,7 @@ struct LoopState {
     turns: usize,
     stop_block_count: usize,
     loaded_skills: HashSet<String>,
-    last_context_fill: u64,
     session_start_context: Option<String>,
-    auto_compaction_guard: AutoCompactionGuard,
 }
 
 impl LoopState {
@@ -850,20 +856,23 @@ impl LoopState {
 
         if let Some(usage) = turn.usage {
             let context_fill = usage.context_fill();
-            self.last_context_fill = context_fill;
-            if let Some(window) = self.config.context_window {
-                let threshold = self.config.compaction.effective_threshold(window);
-                if self
-                    .auto_compaction_guard
-                    .observe_turn_usage(context_fill, threshold)
-                {
-                    _ = self.ctx.tx.send(AgentEvent::CompactionWarning(format!(
-                        "Post-compaction context usage ({context_fill} tokens) remains at or above \
-                         the threshold ({threshold} tokens), likely due to fixed prompt or tool \
-                         overhead or a low threshold. Automatic compaction is paused until usage \
-                         drops below the threshold or you run /compact."
-                    )));
-                }
+            let threshold = self
+                .config
+                .context_window
+                .map(|window| self.config.compaction.effective_threshold(window));
+            let tripped_threshold = {
+                let mut state = crate::lock_unpoisoned(&self.ctx.runtime.auto_compaction_state);
+                state.last_context_fill = context_fill;
+                threshold
+                    .filter(|&threshold| state.guard.observe_turn_usage(context_fill, threshold))
+            };
+            if let Some(threshold) = tripped_threshold {
+                _ = self.ctx.tx.send(AgentEvent::CompactionWarning(format!(
+                    "Post-compaction context usage ({context_fill} tokens) remains at or above \
+                     the threshold ({threshold} tokens), likely due to fixed prompt or tool \
+                     overhead or a low threshold. Automatic compaction is paused until usage \
+                     drops below the threshold or you run /compact."
+                )));
             }
         }
 

@@ -71,7 +71,7 @@ An index on `compactions` backs loading the latest compaction record and listing
 
 ## Rewind Semantics
 
-A message counts as a user turn only when its `role` is `"user"` and its `content` contains at least one non-tool-result block. Tool-result feedback messages are therefore excluded when numbering user turns for `/rewind` and `/fork`.
+A message counts as a user turn only when its `role` is `"user"` and its `content` contains at least one non-tool-result block. In the TUI, `/rewind` and `/fork <turn>` count from the first user turn after the latest compaction boundary. The summary itself has no turn number.
 
 - Rewinding runs in a single atomic SQLite transaction that bumps `sessions.updated_at`, validates the session and target, deletes later message rows, and prunes any superseded compaction records. Rewind targets can address:
 

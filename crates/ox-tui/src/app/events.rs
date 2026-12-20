@@ -251,11 +251,12 @@ impl App {
     /// Returns the message index of zero-based rewindable user turn `turn_index`.
     #[must_use]
     pub(crate) fn rewind_turn_message_index(&self, turn_index: usize) -> Option<usize> {
+        let has_summary = self.transcript.has_leading_compaction_summary;
         self.transcript
             .messages
             .iter()
             .enumerate()
-            .filter(|&(idx, message)| is_rewindable_user_turn(idx, message))
+            .filter(|&(idx, message)| is_rewindable_user_turn(idx, message, has_summary))
             .nth(turn_index)
             .map(|(idx, _)| idx)
     }
@@ -263,11 +264,30 @@ impl App {
     /// Clears the active transcript and projects `messages` into transcript entries,
     /// rendering a leading `<compaction-summary>` message as a collapsible summary card.
     pub fn replace_transcript_from_messages(&mut self, messages: Vec<Message>) {
+        let has_compaction_summary = extract_prior_summary(&messages).is_some();
+        self.replace_transcript_from_messages_with_compaction(messages, has_compaction_summary);
+    }
+
+    /// Clears the active transcript and projects `messages` into transcript entries using an
+    /// explicit `has_compaction_summary` flag so an ordinary user prompt containing literal
+    /// `<compaction-summary>` tags in a non-compacted session is not misclassified.
+    pub fn replace_transcript_from_messages_with_compaction(
+        &mut self,
+        messages: Vec<Message>,
+        has_compaction_summary: bool,
+    ) {
         if matches!(self.fullscreen, Some(FullscreenMode::Rewind(_))) {
             self.cancel_rewind();
         }
-        self.transcript.replace_transcript_from_messages(messages);
+        self.transcript
+            .replace_transcript_from_messages_with_compaction(messages, has_compaction_summary);
         self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
+    }
+
+    /// Refreshes the archive pointer after a head fork while preserving local transcript entries.
+    pub(crate) fn refresh_leading_compaction_summary(&mut self, parent_id: &str, new_id: &str) {
+        self.transcript
+            .refresh_leading_compaction_summary(parent_id, new_id);
     }
 
     pub fn push_system_message(&mut self, msg: impl Into<String>) {
@@ -298,6 +318,7 @@ impl App {
     /// found.
     pub fn apply_rewind(&mut self, turn_index: usize, prefill: bool) -> Option<String> {
         let prompt = self.transcript.rewind_before_turn(turn_index)?;
+        self.reset_usage_context();
         self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
         if prefill {
             self.set_input(prompt.clone());
@@ -491,32 +512,46 @@ pub(crate) fn format_attachment_label(media_type: &str, filename: Option<&str>) 
     }
 }
 
-pub(super) fn is_rewindable_user_turn(index: usize, message: &Message) -> bool {
-    is_user_turn(message)
-        && (index > 0 || extract_prior_summary(std::slice::from_ref(message)).is_none())
+pub(super) fn is_rewindable_user_turn(
+    index: usize,
+    message: &Message,
+    has_leading_compaction_summary: bool,
+) -> bool {
+    is_user_turn(message) && !(index == 0 && has_leading_compaction_summary)
 }
 
-pub(super) fn messages_to_transcript_entries(messages: &[Message]) -> Vec<TranscriptEntry> {
+pub(super) fn compaction_summary_entry(text: String) -> TranscriptEntry {
+    if let Some(parsed) = parse_compaction_summary(&text) {
+        TranscriptEntry::CompactionSummary {
+            summary: parsed.summary,
+            archived_session_id: parsed.archived_session_id,
+            archived_seq_range: parsed.archived_seq_range,
+        }
+    } else {
+        TranscriptEntry::CompactionSummary {
+            summary: text,
+            archived_session_id: None,
+            archived_seq_range: None,
+        }
+    }
+}
+
+pub(super) fn messages_to_transcript_entries(
+    messages: &[Message],
+    has_leading_compaction_summary: bool,
+) -> Vec<TranscriptEntry> {
     let mut entries = Vec::new();
     for (idx, msg) in messages.iter().enumerate() {
         let text = message_text(msg);
+        if idx == 0 && has_leading_compaction_summary && msg.role == Role::User {
+            entries.push(compaction_summary_entry(text));
+            continue;
+        }
         if text.is_empty() {
             continue;
         }
         match msg.role {
-            Role::User => {
-                if idx == 0
-                    && let Some(parsed) = parse_compaction_summary(&text)
-                {
-                    entries.push(TranscriptEntry::CompactionSummary {
-                        summary: parsed.summary,
-                        archived_session_id: parsed.archived_session_id,
-                        archived_seq_range: parsed.archived_seq_range,
-                    });
-                } else {
-                    entries.push(TranscriptEntry::User(text));
-                }
-            }
+            Role::User => entries.push(TranscriptEntry::User(text)),
             Role::Assistant => entries.push(TranscriptEntry::Assistant(text)),
         }
     }

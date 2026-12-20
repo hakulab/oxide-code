@@ -61,12 +61,13 @@ impl App {
             );
             return;
         }
+        let has_summary = self.transcript.has_leading_compaction_summary;
         let turn_count = self
             .transcript
             .messages
             .iter()
             .enumerate()
-            .filter(|&(idx, message)| is_rewindable_user_turn(idx, message))
+            .filter(|&(idx, message)| is_rewindable_user_turn(idx, message, has_summary))
             .count();
         if turn_count == 0 {
             self.push_system_message("no user turns to rewind to");
@@ -135,12 +136,13 @@ impl App {
         };
         self.last_click = None;
         self.transcript.expanded = state.saved_expanded;
+        let has_summary = self.transcript.has_leading_compaction_summary;
         let prefill = if state.prefill {
             self.transcript
                 .messages
                 .iter()
                 .enumerate()
-                .filter(|&(idx, message)| is_rewindable_user_turn(idx, message))
+                .filter(|&(idx, message)| is_rewindable_user_turn(idx, message, has_summary))
                 .nth(state.selected_turn)
                 .map(|(_, msg)| message_text(msg))
         } else {

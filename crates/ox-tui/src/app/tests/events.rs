@@ -891,6 +891,46 @@ fn finish_plugin_load_preserves_pending_submit_during_manual_compaction() {
 }
 
 #[test]
+fn empty_compacted_history_keeps_the_next_prompt_rewindable() {
+    let mut app = test_app();
+    app.replace_transcript_from_messages_with_compaction(Vec::new(), true);
+    app.submit_user_message("first prompt".into(), Vec::new());
+
+    assert_eq!(app.apply_rewind(0, false).as_deref(), Some("first prompt"));
+    assert_eq!(app.messages(), []);
+}
+
+#[test]
+fn rewind_preserves_plain_compaction_summary_card_before_first_prompt() {
+    let mut app = test_app();
+    app.replace_transcript_from_messages_with_compaction(
+        vec![
+            Message::user("Plain summary"),
+            Message::user("first prompt"),
+        ],
+        true,
+    );
+
+    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: 1_000,
+        ..Usage::default()
+    }));
+    assert_eq!(app.session_context_snapshot().user_turns, 1);
+
+    assert_eq!(app.apply_rewind(0, false).as_deref(), Some("first prompt"));
+    assert_eq!(app.latest_context_tokens(), 0);
+    assert_eq!(app.messages(), &[Message::user("Plain summary")]);
+    assert_eq!(
+        app.entries().first(),
+        Some(&TranscriptEntry::CompactionSummary {
+            summary: "Plain summary".into(),
+            archived_session_id: None,
+            archived_seq_range: None,
+        })
+    );
+}
+
+#[test]
 fn replace_transcript_from_messages_projects_compaction_summary_across_reset_paths() {
     let summary_msg = Message::user(indoc! {r#"
         <compaction-summary>

@@ -41,12 +41,16 @@ impl SideChatState {
         title: String,
         messages: Vec<Message>,
         forked_prefix_len: usize,
+        has_leading_compaction_summary: bool,
     ) -> Self {
         let clamped_prefix = forked_prefix_len.min(messages.len());
         let mut entries = vec![TranscriptEntry::System(forked_divider_label(
             clamped_prefix,
         ))];
-        entries.extend(messages_to_transcript_entries(&messages[clamped_prefix..]));
+        entries.extend(messages_to_transcript_entries(
+            &messages[clamped_prefix..],
+            clamped_prefix == 0 && has_leading_compaction_summary,
+        ));
         Self {
             session_id,
             title,
@@ -173,13 +177,18 @@ impl App {
         messages: Vec<Message>,
         forked_prefix_len: usize,
     ) {
-        self.diff_pane.visible = false;
-        self.side_chat = Some(SideChatState::new(
+        self.show_side_chat(SideChatState::new(
             session_id,
             title,
             messages,
             forked_prefix_len,
+            false,
         ));
+    }
+
+    pub(crate) fn show_side_chat(&mut self, side: SideChatState) {
+        self.diff_pane.visible = false;
+        self.side_chat = Some(side);
         self.clear_copied_code_block_for(super::CodeBlockSurface::SideChat);
         self.normal_focus = NormalFocus::SideChat;
     }

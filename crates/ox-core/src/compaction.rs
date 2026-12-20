@@ -1,6 +1,7 @@
 //! Conversation history compaction boundaries, skill preservation, and plugin dispatch.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::path::Path;
 
 use indoc::formatdoc;
@@ -9,6 +10,7 @@ use thiserror::Error;
 
 use crate::budget::{allocate_fair_budgets, truncate_chars_with_marker};
 use crate::config::CompactionConfig;
+use crate::escape_xml_attr;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 use crate::plugin::{CompactionRpcParams, PluginError, PluginManager};
 use crate::session::{SessionError, is_user_turn};
@@ -258,25 +260,20 @@ pub fn find_cut_point(messages: &[Message], keep_recent_tokens: u64) -> Option<u
 /// Extracts the inner summary text when `messages[0]` is a prior `<compaction-summary>` message.
 pub fn extract_prior_summary(messages: &[Message]) -> Option<&str> {
     let first = messages.first()?;
-    if first.role != Role::User {
+    if first.role != Role::User || first.content.len() != 1 {
         return None;
     }
-    for block in &first.content {
-        if let ContentBlock::Text { text } = block
-            && let Some(inner) = extract_tag_inner(text, SUMMARY_OPEN_TAG, SUMMARY_CLOSE_TAG)
-        {
-            return Some(inner);
-        }
-    }
-    None
+    let ContentBlock::Text { text } = &first.content[0] else {
+        return None;
+    };
+    extract_summary_envelope(text)
 }
 
 /// Parses a `<compaction-summary>` message into its summary body and optional archival pointer.
 ///
-/// Returns `None` when `text` does not contain a `<compaction-summary>...</compaction-summary>`
-/// block.
+/// Returns `None` when `text` is not a `<compaction-summary>...</compaction-summary>` envelope.
 pub fn parse_compaction_summary(text: &str) -> Option<CompactionSummaryView> {
-    let inner = extract_tag_inner(text, SUMMARY_OPEN_TAG, SUMMARY_CLOSE_TAG)?;
+    let inner = extract_summary_envelope(text)?;
     let Some(pointer) = extract_archived_transcript_pointer(inner) else {
         return Some(CompactionSummaryView {
             summary: inner.to_owned(),
@@ -335,19 +332,54 @@ fn collect_active_skill_names(prefix: &[Message], prior_summary: Option<&str>) -
         collect_skill_tag_names(section, &mut names);
     }
 
+    let mut pending_load_skills: HashMap<&str, String> = HashMap::new();
+
     for msg in prefix {
+        if msg.role == Role::Assistant
+            && msg
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolCall { .. }))
+        {
+            pending_load_skills.clear();
+        }
         for block in &msg.content {
             match block {
                 ContentBlock::ToolCall {
-                    name, arguments, ..
+                    id,
+                    name,
+                    arguments,
+                    ..
                 } if name == LOAD_SKILL_TOOL_NAME => {
-                    if let Some(skill_name) = arguments.get("name").and_then(Value::as_str) {
-                        names.insert(skill_name.to_owned());
+                    if let Some(skill_name) = arguments
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        pending_load_skills.insert(id.as_str(), skill_name.to_owned());
                     }
                 }
 
-                ContentBlock::ToolResult { content, .. } | ContentBlock::Text { text: content } => {
+                ContentBlock::ToolResult {
+                    call_id,
+                    content,
+                    is_error,
+                } => {
+                    let pending_skill = pending_load_skills.remove(call_id.as_str());
+                    if *is_error {
+                        continue;
+                    }
+                    if let Some(skill_name) = pending_skill
+                        && !content.starts_with(r#"<skill name=""#)
+                    {
+                        names.insert(skill_name);
+                    }
                     collect_skill_tag_names(content, &mut names);
+                }
+
+                ContentBlock::Text { text } => {
+                    collect_skill_tag_names(text, &mut names);
                 }
 
                 _ => {}
@@ -673,6 +705,7 @@ pub(crate) struct CompactRequest<'a> {
 pub(crate) async fn compact_messages(
     req: &CompactRequest<'_>,
     messages: &[Message],
+    prior_summary: Option<&str>,
 ) -> Result<(Vec<Message>, CompactionOutcome), CompactionError> {
     let cut = find_cut_point(messages, req.config.keep_recent_tokens)
         .ok_or(CompactionError::NothingToCompact)?;
@@ -683,7 +716,7 @@ pub(crate) async fn compact_messages(
 
     let prefix = &messages[..cut];
     let kept = &messages[cut..];
-    let prior_summary = extract_prior_summary(prefix);
+
     let active_skills =
         extract_active_skills_block_excluding(prefix, prior_summary, req.skills, req.pinned_skills);
     let subagent_outputs = extract_subagent_outputs_block(prefix, prior_summary);
@@ -753,24 +786,24 @@ fn strip_envelope_blocks(text: &str) -> String {
     for (open, close) in [
         (ACTIVE_SKILLS_OPEN_TAG, ACTIVE_SKILLS_CLOSE_TAG),
         (SUBAGENT_OUTPUTS_OPEN_TAG, SUBAGENT_OUTPUTS_CLOSE_TAG),
-        (ARCHIVED_TRANSCRIPT_PREFIX, "/>"),
     ] {
-        cleaned = strip_delimited_blocks(&cleaned, open, close);
+        cleaned = strip_blocks(&cleaned, |rest| {
+            let start = rest.find(open)?;
+            let after_open = start + open.len();
+            let end = after_open + rest[after_open..].find(close)? + close.len();
+            Some(start..end)
+        });
     }
-    cleaned
+    strip_blocks(&cleaned, |rest| archive_pointer_ranges(rest).next())
 }
 
-fn strip_delimited_blocks(text: &str, open: &str, close: &str) -> String {
+fn strip_blocks(text: &str, find_block: impl Fn(&str) -> Option<Range<usize>>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
 
-    while let Some(start) = rest.find(open) {
-        let after_open = &rest[start + open.len()..];
-        let Some(end_offset) = after_open.find(close) else {
-            break;
-        };
-        let before = rest[..start].trim_end();
-        let after = after_open[end_offset + close.len()..].trim_start();
+    while let Some(range) = find_block(rest) {
+        let before = rest[..range.start].trim_end();
+        let after = rest[range.end..].trim_start();
         if !before.is_empty() {
             if !out.is_empty() {
                 out.push_str("\n\n");
@@ -789,6 +822,20 @@ fn strip_delimited_blocks(text: &str, open: &str, close: &str) -> String {
     }
 
     out
+}
+
+fn archive_pointer_ranges(text: &str) -> impl Iterator<Item = Range<usize>> {
+    text.match_indices(ARCHIVED_TRANSCRIPT_PREFIX)
+        .filter_map(|(start, prefix)| {
+            let attrs = &text[start + prefix.len()..];
+            if !attrs.as_bytes().first()?.is_ascii_whitespace() {
+                return None;
+            }
+            let end = attrs.find(['<', '>'])? + 1;
+            attrs[..end]
+                .ends_with("/>")
+                .then_some(start..start + prefix.len() + end)
+        })
 }
 
 fn wrap_compaction_summary(
@@ -825,10 +872,7 @@ pub(crate) fn attach_archive_pointer(
     start_seq: i64,
     end_seq: i64,
 ) -> String {
-    let escaped_id = escape_xml_attr(session_id);
-    let pointer = format!(
-        r#"<archived-transcript session="{escaped_id}" seq="{start_seq}..={end_seq}" command="ox sessions show {escaped_id} --full" />"#
-    );
+    let pointer = format_archive_pointer(session_id, start_seq, end_seq);
     let Some(prefix) = summary.trim_end().strip_suffix(SUMMARY_CLOSE_TAG) else {
         return formatdoc! {"
             {summary}
@@ -845,18 +889,80 @@ pub(crate) fn attach_archive_pointer(
     }
 }
 
-fn escape_xml_attr(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '"' => out.push_str("&quot;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            other => out.push(other),
-        }
+/// Rewrites the trailing host-generated `<archived-transcript ... />` pointer targeting
+/// `from_session_id` to point at `to_session_id`, preserving sequence ranges and surrounding
+/// summary text.
+pub fn rewrite_archive_pointer_session(
+    summary: &str,
+    from_session_id: &str,
+    to_session_id: &str,
+) -> String {
+    if from_session_id == to_session_id || !summary.contains(ARCHIVED_TRANSCRIPT_PREFIX) {
+        return summary.to_owned();
     }
+
+    let Some(range) = archive_pointer_ranges(summary).last() else {
+        return summary.to_owned();
+    };
+    let trailing = summary[range.end..].trim();
+    if !trailing.is_empty() && trailing != SUMMARY_CLOSE_TAG {
+        return summary.to_owned();
+    }
+
+    let tag = &summary[range.clone()];
+    let Some(session_range) = find_xml_attr_value_range(tag, "session") else {
+        return summary.to_owned();
+    };
+    if unescape_xml_attr(&tag[session_range.clone()]) != from_session_id {
+        return summary.to_owned();
+    }
+
+    let rewritten = if let Some((start_seq, end_seq)) =
+        extract_xml_attr(tag, "seq").and_then(|raw| parse_seq_range(&raw))
+    {
+        format_archive_pointer(to_session_id, start_seq, end_seq)
+    } else {
+        let escaped_from = escape_xml_attr(from_session_id);
+        let escaped_to = escape_xml_attr(to_session_id);
+        let mut updated = String::with_capacity(tag.len());
+        updated.push_str(&tag[..session_range.start]);
+        updated.push_str(&escaped_to);
+        updated.push_str(&tag[session_range.end..]);
+        if let Some(command_range) = find_xml_attr_value_range(&updated, "command") {
+            let expected = format!("ox sessions show {escaped_from} --full");
+            if updated[command_range.clone()] == expected {
+                let mut with_command = String::with_capacity(updated.len());
+                with_command.push_str(&updated[..command_range.start]);
+                with_command.push_str("ox sessions show ");
+                with_command.push_str(&escaped_to);
+                with_command.push_str(" --full");
+                with_command.push_str(&updated[command_range.end..]);
+                updated = with_command;
+            }
+        }
+        updated
+    };
+
+    let mut out = String::with_capacity(summary.len());
+    out.push_str(&summary[..range.start]);
+    out.push_str(&rewritten);
+    out.push_str(&summary[range.end..]);
     out
+}
+
+fn format_archive_pointer(session_id: &str, start_seq: i64, end_seq: i64) -> String {
+    let escaped_id = escape_xml_attr(session_id);
+    format!(
+        r#"<archived-transcript session="{escaped_id}" seq="{start_seq}..={end_seq}" command="ox sessions show {escaped_id} --full" />"#
+    )
+}
+
+fn extract_summary_envelope(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    let inner = trimmed
+        .strip_prefix(SUMMARY_OPEN_TAG)?
+        .strip_suffix(SUMMARY_CLOSE_TAG)?;
+    Some(inner.trim())
 }
 
 fn extract_tag_inner<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
@@ -873,10 +979,7 @@ struct ArchivedTranscriptPointer {
 }
 
 fn extract_archived_transcript_pointer(text: &str) -> Option<ArchivedTranscriptPointer> {
-    let start = text.rfind(ARCHIVED_TRANSCRIPT_PREFIX)?;
-    let rest = &text[start..];
-    let close_offset = rest.find("/>")?;
-    let end = start + close_offset + 2;
+    let Range { start, end } = archive_pointer_ranges(text).last()?;
     let tag = &text[start..end];
 
     let session_id = extract_xml_attr(tag, "session");
@@ -889,11 +992,25 @@ fn extract_archived_transcript_pointer(text: &str) -> Option<ArchivedTranscriptP
     })
 }
 
-fn extract_xml_attr(tag: &str, name: &str) -> Option<String> {
+fn find_xml_attr_value_range(tag: &str, name: &str) -> Option<Range<usize>> {
     let marker = format!(r#"{name}=""#);
-    let start = tag.find(&marker)? + marker.len();
-    let end = tag[start..].find('"')? + start;
-    let value = &tag[start..end];
+    let mut search_from = 0;
+    while let Some(offset) = tag[search_from..].find(&marker) {
+        let pos = search_from + offset;
+        let boundary_ok = pos > 0 && tag.as_bytes()[pos - 1].is_ascii_whitespace();
+        let value_start = pos + marker.len();
+        if boundary_ok {
+            let value_end = tag[value_start..].find('"')? + value_start;
+            return Some(value_start..value_end);
+        }
+        search_from = value_start;
+    }
+    None
+}
+
+fn extract_xml_attr(tag: &str, name: &str) -> Option<String> {
+    let range = find_xml_attr_value_range(tag, name)?;
+    let value = &tag[range];
     if value.is_empty() {
         None
     } else {
@@ -949,7 +1066,7 @@ fn collect_skill_tag_names(text: &str, out: &mut BTreeSet<String>) {
         };
         let name = &after[..end];
         if !name.is_empty() {
-            out.insert(name.to_owned());
+            out.insert(unescape_xml_attr(name));
         }
         rest = &after[end + 1..];
     }

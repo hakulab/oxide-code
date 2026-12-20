@@ -90,7 +90,7 @@ pub struct CompactionConfig {
     /// Approximate token budget of recent messages preserved verbatim during compaction.
     #[serde(default = "default_keep_recent_tokens")]
     pub keep_recent_tokens: u64,
-    /// Maximum number of automatic compaction attempts before pausing for the run (`>= 1`).
+    /// Maximum attempts per automatic compaction, including the first (`>= 1`).
     #[serde(
         default = "default_max_attempts",
         deserialize_with = "deserialize_max_attempts"

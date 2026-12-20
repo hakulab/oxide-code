@@ -37,8 +37,8 @@ use super::{
 };
 use crate::app::{
     App, AppAction, BUSY_COMMAND_NOTICE_KEY, CodeBlockId, EFFORT_SWITCH_NOTICE_KEY, FullscreenMode,
-    MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY, PluginLoadKind, SESSION_ARCHIVE_NOTICE_KEY, TaskId,
-    with_session_store,
+    MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY, PluginLoadKind, SESSION_ARCHIVE_NOTICE_KEY,
+    SideChatState, TaskId, with_session_store,
 };
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
 use crate::diff::{DiffScope, load_diff_snapshot};
@@ -306,7 +306,9 @@ fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
     }
     ctx.active_idle_compact.cancel_and_clear();
     cancel_active_recap(ctx.app, ctx.active_recap);
-    _ = ctx.app.apply_rewind(turn_index, prefill);
+    if ctx.app.apply_rewind(turn_index, prefill).is_some() {
+        ctx.host.reset_context_fill();
+    }
     ctx.turn_persistence.clamp_to(ctx.app.messages().len());
 }
 
@@ -344,14 +346,15 @@ fn guard_no_active_turn<B: Backend, H: RunnerHost<B>>(
     false
 }
 
-pub(super) fn rewind_agent_session(agent: &Agent, turn_index: usize) -> Result<(), String> {
-    let Some((store, session_id)) = agent.session() else {
-        return Ok(());
-    };
-    with_session_store(store, |s| {
-        s.rewind(session_id, RewindTarget::BeforeActiveUserTurn(turn_index))
-            .map(|_| ())
-    })
+pub(super) fn rewind_agent_session(agent: &mut Agent, turn_index: usize) -> Result<(), String> {
+    if let Some((store, session_id)) = agent.session() {
+        with_session_store(store, |s| {
+            s.rewind(session_id, RewindTarget::BeforeActiveUserTurn(turn_index))
+                .map(|_| ())
+        })?;
+    }
+    agent.reset_context_fill();
+    Ok(())
 }
 
 fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) -> Result<()> {
@@ -385,6 +388,7 @@ fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B
             return;
         }
     };
+    ctx.host.reset_context_fill();
     ctx.active_idle_compact.cancel_and_clear();
     cancel_active_recap(ctx.app, ctx.active_recap);
     ctx.turn_persistence.reset(0);
@@ -533,8 +537,8 @@ fn open_persisted_side_chat(app: &mut App, session_id: &str) {
             }
             .to_string());
         };
-        let messages = guard
-            .load_hydrated_active_messages(session_id)
+        let (messages, has_summary) = guard
+            .load_hydrated_active_history(session_id)
             .map_err(|err| err.to_string())?;
         let prefix_len = match record.forked_from_seq {
             Some(fork_seq) => {
@@ -546,17 +550,23 @@ fn open_persisted_side_chat(app: &mut App, session_id: &str) {
             }
             None => 0,
         };
-        Ok((record.title, messages, prefix_len))
+        Ok((record.title, messages, prefix_len, has_summary))
     });
 
     match loaded {
-        Ok((raw_title, messages, prefix_len)) => {
+        Ok((raw_title, messages, prefix_len, has_summary)) => {
             let title = if raw_title.trim().is_empty() {
                 "Side chat".to_owned()
             } else {
                 raw_title
             };
-            app.open_side_chat(Some(session_id.to_owned()), title, messages, prefix_len);
+            app.show_side_chat(SideChatState::new(
+                Some(session_id.to_owned()),
+                title,
+                messages,
+                prefix_len,
+                has_summary,
+            ));
         }
 
         Err(err) => {
@@ -871,15 +881,15 @@ pub(super) fn handle_switch_session<W>(
     switch_session: &mut W,
 ) -> bool
 where
-    W: FnMut(&str) -> Result<Vec<Message>>,
+    W: FnMut(&str) -> Result<(Vec<Message>, bool)>,
 {
     match switch_session(session_id) {
-        Ok(messages) => {
+        Ok((messages, has_summary)) => {
             app.clear_pending_compact();
             app.clear_permission_cache();
             app.reset_usage_context();
             app.set_session_id(session_id.to_owned());
-            app.replace_transcript_from_messages(messages);
+            app.replace_transcript_from_messages_with_compaction(messages, has_summary);
             sync_peer_session_metadata(app, session_id, None);
             app.push_system_message(format!("Resumed session {session_id}"));
             true
@@ -891,14 +901,17 @@ where
     }
 }
 
-pub(super) fn switch_agent_session(agent: &mut Agent, session_id: &str) -> Result<Vec<Message>> {
+pub(super) fn switch_agent_session(
+    agent: &mut Agent,
+    session_id: &str,
+) -> Result<(Vec<Message>, bool)> {
     let Some((store, _)) = agent.session() else {
         return Err(SessionError::NotFound {
             id: session_id.to_owned(),
         }
         .into());
     };
-    let active_messages = {
+    let history = {
         let guard = store
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -908,10 +921,10 @@ pub(super) fn switch_agent_session(agent: &mut Agent, session_id: &str) -> Resul
             }
             .into());
         }
-        guard.load_hydrated_active_messages(session_id)?
+        guard.load_hydrated_active_history(session_id)?
     };
     agent.set_session_id(session_id);
-    Ok(active_messages)
+    Ok(history)
 }
 
 fn handle_fork_session_action<B: Backend, H: RunnerHost<B>>(
@@ -956,14 +969,16 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
             let new_id = forked.record.id;
             let new_title = (!forked.record.title.trim().is_empty()).then_some(forked.record.title);
             match host.switch_session(&new_id) {
-                Ok(messages) => {
+                Ok((messages, has_summary)) => {
                     let persisted_len = messages.len();
                     app.clear_pending_compact();
                     app.clear_permission_cache();
                     app.set_session_id(&new_id);
                     if replace_messages {
                         app.reset_usage_context();
-                        app.replace_transcript_from_messages(messages);
+                        app.replace_transcript_from_messages_with_compaction(messages, has_summary);
+                    } else if let Some(parent_id) = forked.record.parent_session_id.as_deref() {
+                        app.refresh_leading_compaction_summary(parent_id, &new_id);
                     }
                     sync_peer_session_metadata(app, &new_id, new_title);
                     let notice = match (source_id, title, at) {
