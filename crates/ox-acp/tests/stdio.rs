@@ -1260,6 +1260,7 @@ async fn run_compaction_case(advertise_caps: bool) -> Result<Vec<Value>> {
     let manifest: PluginManifest = serde_json::from_value(json!({
         "name": "compactor",
         "version": "0.1.0",
+        "protocol_version": 1,
         "compaction": true,
     }))?;
     let compactor = Arc::new(
@@ -3537,6 +3538,7 @@ async fn per_session_prompt_queue_runs_fifo_after_mid_turn_compaction() -> Resul
     let manifest: PluginManifest = serde_json::from_value(json!({
         "name": "compactor",
         "version": "0.1.0",
+        "protocol_version": 1,
         "compaction": true,
     }))?;
     let compactor = Arc::new(

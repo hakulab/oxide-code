@@ -1558,7 +1558,7 @@ pub fn negotiate_protocol(
                 plugin_versions: vec![v],
             });
         }
-    } else if !manifest.supported_protocol_versions.is_empty() {
+    } else {
         manifest
             .supported_protocol_versions
             .iter()
@@ -1569,11 +1569,6 @@ pub fn negotiate_protocol(
                 host_versions: host_versions.to_vec(),
                 plugin_versions: manifest.supported_protocol_versions.clone(),
             })?
-    } else {
-        return Err(ProtocolVersionMismatch {
-            host_versions: host_versions.to_vec(),
-            plugin_versions: Vec::new(),
-        });
     };
 
     Ok(NegotiatedProtocol {

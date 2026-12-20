@@ -1858,8 +1858,8 @@ async fn crash_recovery_skips_replay_when_restarted_manifest_withdraws_read_only
         .await
         .expect_err("tool call must not replay when restarted manifest withdraws read_only");
     assert!(
-        matches!(err, PluginError::Closed | PluginError::Io(_)),
-        "expected crash error, got: {err:?}"
+        matches!(&err, PluginError::Protocol(msg) if msg.contains("ping") && msg.contains("no longer read-only after restart")),
+        "expected post-restart read-only error, got: {err:?}"
     );
     assert!(!client.is_unavailable());
     assert_eq!(read_spawn_count(&spawns), 2);
@@ -1951,6 +1951,88 @@ async fn plan_mode_rejects_plugin_tool_after_restart_downgrades_read_only() {
 }
 
 #[tokio::test]
+async fn pre_send_restart_rejects_downgraded_read_only_tool() {
+    let dir = tempdir().expect("tempdir");
+    let spawns = dir.path().join("presend-downgrade-spawns");
+    let calls = dir.path().join("presend-downgrade-calls");
+    let cfg = RestartPluginFixture::new("presend-downgrade", &spawns)
+        .exit_after_first_init()
+        .call_count_file(&calls)
+        .with_ping_tool()
+        .downgrade_ping_after_first()
+        .build();
+
+    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        .await
+        .expect("spawn presend-downgrade fixture")
+        .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS]);
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !crate::lock_unpoisoned(&client.slot).transport.is_closed() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("first plugin process should exit after initialize");
+
+    let err = client
+        .call_tool("ping", json!({}), ToolCallOptions::default())
+        .await
+        .expect_err("pre-send restart must reject tool that lost read_only");
+    assert!(
+        matches!(&err, PluginError::Protocol(msg) if msg.contains("ping") && msg.contains("no longer read-only after restart")),
+        "expected post-restart read-only error, got: {err:?}"
+    );
+    assert_eq!(read_spawn_count(&spawns), 2);
+    assert!(
+        !calls.exists(),
+        "no tool call should have reached the plugin"
+    );
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn read_only_filtered_registry_hides_downgraded_plugin_tool_after_restart() {
+    let dir = tempdir().expect("tempdir");
+    let spawns = dir.path().join("ro-filter-spawns");
+    let cfg = RestartPluginFixture::new("ro-filter", &spawns)
+        .with_ping_tool()
+        .downgrade_ping_after_first()
+        .build();
+
+    let client = Arc::new(
+        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+            .await
+            .expect("spawn ro-filter fixture"),
+    );
+
+    let mut base_registry = ToolRegistry::new();
+    register_plugin_tools(&mut base_registry, &client);
+    let read_only_registry = crate::subagent::filter_tool_registry(&base_registry, None, true);
+    assert!(read_only_registry.get("ping").is_some());
+    assert_eq!(read_only_registry.specs().len(), 1);
+
+    client.reload().await.expect("restart plugin");
+
+    assert!(read_only_registry.get("ping").is_none());
+    assert_eq!(read_only_registry.specs(), Vec::<ToolSpec>::new());
+    assert_eq!(
+        read_only_registry.active_specs_for_mode(&std::collections::BTreeSet::new(), false),
+        Vec::<ToolSpec>::new()
+    );
+    let err = read_only_registry
+        .execute(&ToolContext::new(dir.path()), "ping", json!({}))
+        .await
+        .expect_err("read-only registry must reject downgraded tool after restart");
+    assert!(
+        matches!(err, ToolError::NotFound(ref name) if name == "ping"),
+        "expected ToolError::NotFound(\"ping\"), got: {err:?}"
+    );
+
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn plugin_tool_fails_cleanly_when_restart_removes_tool() {
     let dir = tempdir().expect("tempdir");
     let spawns = dir.path().join("remove-spawns");
@@ -1965,10 +2047,28 @@ async fn plugin_tool_fails_cleanly_when_restart_removes_tool() {
             .expect("spawn remove-tool fixture"),
     );
     let tool = PluginTool::new(Arc::clone(&client), client.manifest().tools[0].clone());
+    let mut registry = ToolRegistry::new();
+    register_plugin_tools(&mut registry, &client);
     assert!(tool.spec().read_only);
+    assert!(tool.is_available());
+    assert_eq!(registry.specs().len(), 1);
 
     client.reload().await.expect("restart plugin");
     assert!(!tool.spec().read_only);
+    assert!(!tool.is_available());
+    assert!(registry.get("ping").is_none());
+    assert_eq!(registry.specs(), Vec::<ToolSpec>::new());
+    assert_eq!(
+        registry.active_specs_for_mode(&std::collections::BTreeSet::from(["ping"]), false),
+        Vec::<ToolSpec>::new()
+    );
+    let (load_out, activated) = crate::tools::execute_load_tool_schemas_filtered(
+        &json!({ "names": ["ping"] }),
+        &registry,
+        false,
+    );
+    assert!(load_out.is_error);
+    assert_eq!(activated, Vec::<String>::new());
 
     let err = tool
         .execute(&ToolContext::new(dir.path()), json!({}))

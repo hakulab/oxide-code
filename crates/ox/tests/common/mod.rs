@@ -41,14 +41,19 @@ pub fn isolate_xdg_env(cmd: &mut Command, root: &Path) {
     }
 }
 
-/// Returns `PATH` with any directory containing a host-installed `ox-plugin-*` binary removed, so
-/// offline CLI tests only discover plugins built alongside `CARGO_BIN_EXE_ox` or configured
-/// explicitly.
+/// Returns `PATH` with non-system directories containing a host-installed `ox-plugin-*` binary
+/// removed, so offline CLI tests only discover plugins built alongside `CARGO_BIN_EXE_ox` or
+/// configured explicitly while preserving standard system directories (`/bin`, `/usr/bin`).
 #[must_use]
 pub fn isolated_path() -> Option<OsString> {
     let raw = std::env::var_os("PATH")?;
-    let filtered = std::env::split_paths(&raw).filter(|dir| !dir_has_ox_plugin(dir));
+    let filtered = std::env::split_paths(&raw)
+        .filter(|dir| is_standard_system_bin(dir) || !dir_has_ox_plugin(dir));
     std::env::join_paths(filtered).ok()
+}
+
+fn is_standard_system_bin(dir: &Path) -> bool {
+    matches!(dir.to_str(), Some("/bin" | "/usr/bin"))
 }
 
 fn dir_has_ox_plugin(dir: &Path) -> bool {

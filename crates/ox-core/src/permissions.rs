@@ -123,6 +123,9 @@ pub enum PreToolUseDecision {
 
 /// Evaluates [`HookEvent::PreToolUse`](crate::hooks::HookEvent::PreToolUse) hooks for a tool
 /// invocation, updating `arguments` in place when a hook rewrites the tool input.
+///
+/// Agent tool dispatch appends any returned `system_message` to tool output, while
+/// `host/invoke_tool` omits `system_message` to preserve structured tool outputs.
 pub async fn evaluate_pre_tool_use(
     ctx: &PermissionGateContext<'_>,
     tool_name: &str,

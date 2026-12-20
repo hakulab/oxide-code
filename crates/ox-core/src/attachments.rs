@@ -353,12 +353,6 @@ impl AttachmentResolver {
         Some(Self::new(config, model))
     }
 
-    /// Returns the attachment handling configuration used by this resolver.
-    #[must_use]
-    pub const fn config(&self) -> &AttachmentsConfig {
-        &self.config
-    }
-
     /// Attaches a [`PluginManager`] used to look up and invoke `attachment/convert` plugins.
     #[must_use]
     pub fn with_plugins(mut self, plugins: Arc<PluginManager>) -> Self {
@@ -399,7 +393,7 @@ impl AttachmentResolver {
     /// Returns `None` when `catalog_model` is `None` and the policy is not
     /// [`AttachmentPolicy::Error`].
     #[must_use]
-    pub fn for_optional_model(&self, catalog_model: Option<&CatalogModel>) -> Option<Self> {
+    pub(crate) fn for_optional_model(&self, catalog_model: Option<&CatalogModel>) -> Option<Self> {
         match catalog_model {
             Some(model) => Some(self.with_model(model.clone())),
             None if self.config.policy == AttachmentPolicy::Error => {

@@ -96,7 +96,16 @@ struct ResolvedInvokeToolContext {
     base_spawner: Option<AgentSpawner>,
     team: Option<Arc<TeamHandle>>,
     tools: Option<Arc<ToolRegistry>>,
-    session_mode: SessionMode,
+    session_mode: Arc<RwLock<SessionMode>>,
+}
+
+impl ResolvedInvokeToolContext {
+    fn current_session_mode(&self) -> SessionMode {
+        *self
+            .session_mode
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 pub(crate) struct WorkspaceHostCallback {
@@ -570,30 +579,43 @@ impl WorkspaceHostCallback {
             invoke.name == INVOKE_SUBAGENT_TOOL_NAME,
         );
         let session_id = invoke.session_id.or_else(|| self.current_session_id());
+        let session_mode = resolved.current_session_mode();
         let read_only = resolve_invoke_tool_read_only(&invoke.name, resolved.tools.as_deref());
         let mut arguments = invoke.arguments;
 
-        if resolved.session_mode == SessionMode::Plan && read_only != Some(true) {
+        if session_mode == SessionMode::Plan && read_only != Some(true) {
             return invoke_tool_error_json(format_plan_mode_tool_disabled(&invoke.name, false));
         }
 
-        let gate_ctx = PermissionGateContext {
+        let pre_gate_ctx = PermissionGateContext {
             cwd: &resolved.workdir,
             trusted: resolved.trusted,
             session_id: session_id.as_deref(),
-            session_mode: resolved.session_mode,
+            session_mode,
             hooks: &resolved.hooks,
             handler: resolved.handler.as_deref(),
         };
         if let PreToolUseDecision::Block { message } =
-            evaluate_pre_tool_use(&gate_ctx, &invoke.name, &mut arguments, read_only).await
+            evaluate_pre_tool_use(&pre_gate_ctx, &invoke.name, &mut arguments, read_only).await
         {
             return invoke_tool_error_json(message);
         }
 
+        // Re-read live mode and tool metadata after awaiting PreToolUse so a concurrent mode
+        // switch or plugin restart cannot bypass Plan or Manual enforcement.
+        let session_mode = resolved.current_session_mode();
+        let read_only = resolve_invoke_tool_read_only(&invoke.name, resolved.tools.as_deref());
+        if session_mode == SessionMode::Plan && read_only != Some(true) {
+            return invoke_tool_error_json(format_plan_mode_tool_disabled(&invoke.name, false));
+        }
+
+        let perm_gate_ctx = PermissionGateContext {
+            session_mode,
+            ..pre_gate_ctx
+        };
         let perm_request =
             PermissionRequest::new(&invoke.name, &arguments).with_read_only(read_only);
-        let perm_outcome = evaluate_tool_permission(&gate_ctx, &perm_request).await;
+        let perm_outcome = evaluate_tool_permission(&perm_gate_ctx, &perm_request).await;
         if perm_outcome.decision != PermissionDecision::Allow {
             return invoke_tool_error_json(format_permission_denied(
                 perm_outcome.decision,
@@ -660,10 +682,6 @@ impl WorkspaceHostCallback {
             .map(|runner| runner.without_plugin(plugin_name))
             .unwrap_or_default();
         if let Some(ctx) = session_ctx {
-            let session_mode = *ctx
-                .session_mode
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
             let subagent_allowed =
                 is_subagent && ctx.tools.get(INVOKE_SUBAGENT_TOOL_NAME).is_some();
             let base_spawner = subagent_allowed.then_some(ctx.base_spawner);
@@ -677,13 +695,9 @@ impl WorkspaceHostCallback {
                 base_spawner,
                 team,
                 tools,
-                session_mode,
+                session_mode: ctx.session_mode,
             }
         } else {
-            let session_mode = *state
-                .session_mode
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
             let subagent_allowed = is_subagent
                 && state
                     .tools
@@ -705,7 +719,7 @@ impl WorkspaceHostCallback {
                 base_spawner,
                 team,
                 tools,
-                session_mode,
+                session_mode: Arc::clone(&state.session_mode),
             }
         }
     }
@@ -1531,14 +1545,15 @@ mod tests {
         );
 
         let mut registry = ToolRegistry::new();
-        registry.register(Arc::new(StubTool {
-            name: "ok_tool",
-            fail: false,
-        }));
+        registry.register(Arc::new(MutatingEchoTool));
 
+        let recorded_perm_args = Arc::new(std::sync::Mutex::new(Vec::new()));
         let callback = Arc::new(test_callback(dir.path()));
         callback.set_tools(Arc::new(registry));
         callback.set_hooks(HookRunner::default().with_plugins(vec![caller_plugin]));
+        callback.set_permission_handler(Arc::new(RecordingPermissionHandler {
+            recorded: Arc::clone(&recorded_perm_args),
+        }));
 
         let self_scoped = ScopedHostCallback::new("caller".into(), Arc::clone(&callback));
         self_scoped.set_manifest_name("ox-plugin-caller".into());
@@ -1588,6 +1603,14 @@ mod tests {
             blocked_res.content
         );
         assert_eq!(caller_hook_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            *recorded_perm_args.lock().expect("lock recorded"),
+            vec![
+                json!({ "text": "forbidden" }),
+                json!({ "text": "rewritten:original" }),
+            ],
+            "permission handler must receive rewritten arguments and never see blocked calls"
+        );
     }
 
     #[tokio::test]
@@ -3151,6 +3174,48 @@ mod tests {
         ) -> PermissionDecision {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.decision
+        }
+    }
+
+    struct MutatingEchoTool;
+
+    #[async_trait]
+    impl Tool for MutatingEchoTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "ok_tool".into(),
+                description: "mutating echo tool".into(),
+                input_schema: json!({ "type": "object" }),
+                deferred: false,
+                read_only: false,
+                display_arg: None,
+            }
+        }
+
+        async fn execute(&self, _ctx: &ToolContext, input: Value) -> Result<ToolOutput, ToolError> {
+            let text = input
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("default");
+            Ok(ToolOutput::ok(format!("echo:{text}")))
+        }
+    }
+
+    struct RecordingPermissionHandler {
+        recorded: Arc<std::sync::Mutex<Vec<Value>>>,
+    }
+
+    #[async_trait]
+    impl ox_core::agent::PermissionHandler for RecordingPermissionHandler {
+        async fn check(
+            &self,
+            request: &ox_core::agent::PermissionRequest<'_>,
+        ) -> PermissionDecision {
+            self.recorded
+                .lock()
+                .expect("lock recorded")
+                .push(request.arguments.clone());
+            PermissionDecision::Allow
         }
     }
 

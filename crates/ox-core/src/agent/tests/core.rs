@@ -869,9 +869,11 @@ async fn apply_model_target_enforces_error_attachment_policy_without_catalog_mod
         .collect()
         .await;
     assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, AgentEvent::Error(msg) if msg.contains("image/png"))),
+        events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Error(msg)
+                if msg.contains("image/png") && msg.contains("rejected by attachment policy")
+        )),
         "uncataloged model must still reject non-text attachments under policy = error: {events:?}"
     );
     assert_eq!(wire.recorded_requests().len(), 0);

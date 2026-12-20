@@ -118,19 +118,8 @@ pub(crate) fn plugin_cmd(name: &str, description: &str) -> PluginCommand {
 
 pub(crate) async fn mock_plugin(name: &str, commands: Vec<PluginCommand>) -> Arc<PluginClient> {
     let manifest = PluginManifest {
-        name: name.into(),
-        version: "0.1.0".into(),
-        protocol_version: None,
-        supported_protocol_versions: Vec::new(),
-        capabilities: ox_core::plugin::PluginCapabilities::default(),
-        tools: Vec::new(),
         commands,
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
-        services: Vec::new(),
+        ..PluginManifest::new(name, "0.1.0")
     };
     Arc::new(
         ScriptedPlugin::new(manifest)

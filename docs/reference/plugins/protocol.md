@@ -99,8 +99,8 @@ Response:
   "result": {
     "name": "example",
     "version": "0.1.0",
-    // Optional
     "protocol_version": 1, // or `supported_protocol_versions`
+    // Optional
     "capabilities": {
       // All flags default to false when omitted
       "cancellation": true,

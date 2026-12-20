@@ -181,6 +181,9 @@ async fn run_pre_tool_hooks(
     name: &str,
     arguments: &mut Value,
 ) -> (Option<ToolOutput>, Option<String>) {
+    if ctx.runtime.hooks.is_empty() {
+        return (None, None);
+    }
     let session_id = ctx.session_id();
     let gate_ctx = PermissionGateContext {
         cwd: &ctx.runtime.tool_ctx.cwd,

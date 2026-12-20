@@ -576,10 +576,7 @@ impl Agent {
             .or(self.runtime.attachment_resolver_template.as_ref())
             .and_then(|existing| existing.for_optional_model(catalog_model))
             .map(Arc::new);
-        if let Some(ref updated) = updated {
-            self.runtime.attachment_resolver_template = Some(Arc::clone(updated));
-        }
-        self.runtime.attachment_resolver = updated;
+        self.set_attachment_resolver(updated);
     }
 
     /// Updates the active reasoning effort level used on subsequent turns.

@@ -1106,24 +1106,13 @@ async fn mock_command_plugin(
     let (client_write, server_read) = tokio::io::duplex(4096);
     let (server_write, client_read) = tokio::io::duplex(4096);
     let manifest = PluginManifest {
-        name: name.into(),
-        version: "0.1.0".into(),
-        protocol_version: None,
-        supported_protocol_versions: Vec::new(),
-        capabilities: ox_core::plugin::PluginCapabilities::default(),
-        tools: Vec::new(),
         commands: vec![PluginCommand {
             name: command.into(),
             description: "Mock command".into(),
             default_keybinding: None,
             arguments: Vec::new(),
         }],
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
-        services: Vec::new(),
+        ..PluginManifest::new(name, "0.1.0")
     };
     tokio::spawn(async move {
         let mut reader = BufReader::new(server_read);

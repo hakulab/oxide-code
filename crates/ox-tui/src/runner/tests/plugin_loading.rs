@@ -85,21 +85,7 @@ impl PluginReloader for FakePluginReloader {
 }
 
 async fn mock_named_plugin(name: &str) -> Arc<PluginClient> {
-    let manifest = PluginManifest {
-        name: name.to_owned(),
-        version: "0.1.0".to_owned(),
-        protocol_version: None,
-        supported_protocol_versions: Vec::new(),
-        capabilities: PluginCapabilities::default(),
-        tools: Vec::new(),
-        hooks: Vec::new(),
-        commands: Vec::new(),
-        hints: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        compaction: false,
-        services: Vec::new(),
-    };
+    let manifest = PluginManifest::new(name, "0.1.0");
     let (client_io, server_io) = tokio::io::duplex(4096);
     let (server_read, mut server_write) = tokio::io::split(server_io);
     tokio::spawn(async move {

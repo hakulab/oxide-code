@@ -1397,18 +1397,6 @@ fn notice_bar_colocates_with_activity_indicator_on_wide_and_stacks_above_on_narr
 #[tokio::test]
 async fn replace_plugins_synthesizes_degraded_and_failed_service_notices() {
     let manifest = PluginManifest {
-        name: "gateway".into(),
-        version: "0.1.0".into(),
-        protocol_version: None,
-        supported_protocol_versions: Vec::new(),
-        capabilities: ox_core::plugin::PluginCapabilities::default(),
-        tools: Vec::new(),
-        commands: Vec::new(),
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
         services: vec![
             PluginServiceStatus {
                 name: "healthy".into(),
@@ -1429,6 +1417,7 @@ async fn replace_plugins_synthesizes_degraded_and_failed_service_notices() {
                 error: Some("connection refused\nstack trace".into()),
             },
         ],
+        ..PluginManifest::new("gateway", "0.1.0")
     };
     let client = Arc::new(
         ScriptedPlugin::new(manifest)
