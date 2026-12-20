@@ -128,10 +128,11 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     wait_for_socket(&mut plugin, &sock).await;
 
     // `ox mcp list --socket <sock>`
-    let list_out = isolated_ox_cmd(sandbox.path())
-        .args(["mcp", "list", "--socket", sock.to_str().expect("utf8")])
-        .output()
-        .expect("run ox mcp list");
+    let mut list_cmd = isolated_ox_cmd(sandbox.path());
+    list_cmd.args(["mcp", "list", "--socket", sock.to_str().expect("utf8")]);
+    let list_out = tokio::task::spawn_blocking(move || list_cmd.output().expect("run ox mcp list"))
+        .await
+        .expect("join ox mcp list");
     assert!(
         list_out.status.success(),
         "ox mcp list failed: {}",
@@ -141,31 +142,39 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     assert!(list_stdout.contains("demo__echo\tEcho back the provided text"));
 
     // `OX_MCP_SOCK=<sock> ox mcp list --json`
-    let list_json_out = isolated_ox_cmd(sandbox.path())
+    let mut list_json_cmd = isolated_ox_cmd(sandbox.path());
+    list_json_cmd
         .args(["mcp", "list", "--json"])
-        .env("OX_MCP_SOCK", &sock)
-        .output()
-        .expect("run ox mcp list --json");
+        .env("OX_MCP_SOCK", &sock);
+    let list_json_out = tokio::task::spawn_blocking(move || {
+        list_json_cmd.output().expect("run ox mcp list --json")
+    })
+    .await
+    .expect("join ox mcp list --json");
     assert!(list_json_out.status.success());
     let tools: Value = serde_json::from_slice(&list_json_out.stdout).expect("json array");
     assert_eq!(tools.as_array().map(Vec::len), Some(2));
 
     // `echo '{"text":"hello pipe"}' | OX_MCP_SOCK=<sock> ox mcp call demo__echo`
-    let mut call_child = isolated_ox_cmd(sandbox.path())
+    let mut call_cmd = isolated_ox_cmd(sandbox.path());
+    call_cmd
         .args(["mcp", "call", "demo__echo"])
         .env("OX_MCP_SOCK", &sock)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn ox mcp call");
-    call_child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(br#"{"text":"hello pipe"}"#)
-        .expect("write stdin");
-    let call_out = call_child.wait_with_output().expect("wait ox mcp call");
+        .stderr(Stdio::piped());
+    let call_out = tokio::task::spawn_blocking(move || {
+        let mut call_child = call_cmd.spawn().expect("spawn ox mcp call");
+        call_child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(br#"{"text":"hello pipe"}"#)
+            .expect("write stdin");
+        call_child.wait_with_output().expect("wait ox mcp call")
+    })
+    .await
+    .expect("join ox mcp call");
     assert!(
         call_out.status.success(),
         "ox mcp call failed: {}",
@@ -177,11 +186,14 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     );
 
     // Non-zero exit code on `is_error: true`
-    let fail_out = isolated_ox_cmd(sandbox.path())
+    let mut fail_cmd = isolated_ox_cmd(sandbox.path());
+    fail_cmd
         .args(["mcp", "call", "demo__fail", "{}"])
-        .env("OX_MCP_SOCK", &sock)
-        .output()
-        .expect("run ox mcp call fail");
+        .env("OX_MCP_SOCK", &sock);
+    let fail_out =
+        tokio::task::spawn_blocking(move || fail_cmd.output().expect("run ox mcp call fail"))
+            .await
+            .expect("join ox mcp call fail");
     assert!(!fail_out.status.success());
     assert!(String::from_utf8_lossy(&fail_out.stderr).contains("boom from mcp"));
 

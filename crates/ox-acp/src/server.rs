@@ -85,6 +85,15 @@ enum DispatchOutcome {
     Shutdown(Option<Value>),
 }
 
+struct SessionRegistration {
+    session_id: String,
+    session: AcpSession,
+    messages: Vec<Message>,
+    permission_rx: mpsc::UnboundedReceiver<crate::permissions::PendingAcpPermission>,
+    needs_title_update: bool,
+    session_lease: Option<SessionLease>,
+}
+
 struct Server<R, F> {
     reader: LineReader<R>,
     writer: OutboundWriter,
@@ -352,7 +361,7 @@ where
                     .writer
                     .send_error(
                         id,
-                        RpcError::internal_error(format!("failed to create agent: {err:#}")),
+                        crate::internal_error(format!("failed to create agent: {err:#}")),
                     )
                     .await?;
                 return Ok(());
@@ -390,35 +399,19 @@ where
             session.agent_mut().set_session_id(&session_id);
             None
         };
-        let modes = build_mode_state(session.agent());
-        let config_options = build_config_options(&session);
-        let (command_catalog, available_commands) = build_session_commands(&session).await;
-        self.register_session(
-            session_id.clone(),
-            session,
-            Vec::new(),
-            permission_rx,
+        self.finalize_and_register_session(
+            id,
+            SessionRegistration {
+                session_id,
+                session,
+                messages: Vec::new(),
+                permission_rx,
+                needs_title_update: true,
+                session_lease,
+            },
             true,
-            command_catalog,
-            session_lease,
-        );
-
-        if let Some(id) = id {
-            _ = self
-                .writer
-                .send_result(
-                    id,
-                    json!({
-                        "sessionId": session_id,
-                        "modes": modes,
-                        "configOptions": config_options,
-                    }),
-                )
-                .await?;
-        }
-        self.send_available_commands_update(&session_id, &available_commands)
-            .await?;
-        Ok(())
+        )
+        .await
     }
 
     async fn handle_session_list(
@@ -576,7 +569,7 @@ where
         {
             Ok(session) => session,
             Err(err) => {
-                let err = RpcError::internal_error(format!("failed to create agent: {err:#}"));
+                let err = crate::internal_error(format!("failed to create agent: {err:#}"));
                 _ = self.writer.send_error(id, err).await?;
                 return Ok(());
             }
@@ -603,35 +596,20 @@ where
             }
         }
 
-        let modes = build_mode_state(session.agent());
-        let config_options = build_config_options(&session);
-        let (command_catalog, available_commands) = build_session_commands(&session).await;
         let needs_title_update = record.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
-        self.register_session(
-            parsed.session_id.clone(),
-            session,
-            messages,
-            permission_rx,
-            needs_title_update,
-            command_catalog,
-            session_lease,
-        );
-
-        if let Some(id) = id {
-            _ = self
-                .writer
-                .send_result(
-                    id,
-                    json!({
-                        "modes": modes,
-                        "configOptions": config_options,
-                    }),
-                )
-                .await?;
-        }
-        self.send_available_commands_update(&parsed.session_id, &available_commands)
-            .await?;
-        Ok(())
+        self.finalize_and_register_session(
+            id,
+            SessionRegistration {
+                session_id: parsed.session_id,
+                session,
+                messages,
+                permission_rx,
+                needs_title_update,
+                session_lease,
+            },
+            false,
+        )
+        .await
     }
 
     async fn handle_session_fork(
@@ -694,7 +672,7 @@ where
                     .writer
                     .send_error(
                         id,
-                        RpcError::internal_error(format!("failed to create agent: {err:#}")),
+                        crate::internal_error(format!("failed to create agent: {err:#}")),
                     )
                     .await?;
                 return Ok(());
@@ -714,36 +692,20 @@ where
         session
             .agent_mut()
             .set_session(Arc::clone(&store), &forked.id);
-        let modes = build_mode_state(session.agent());
-        let config_options = build_config_options(&session);
-        let (command_catalog, available_commands) = build_session_commands(&session).await;
         let needs_title_update = forked.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
-        self.register_session(
-            forked.id.clone(),
-            session,
-            messages,
-            permission_rx,
-            needs_title_update,
-            command_catalog,
-            session_lease,
-        );
-
-        if let Some(id) = id {
-            _ = self
-                .writer
-                .send_result(
-                    id,
-                    json!({
-                        "sessionId": forked.id,
-                        "modes": modes,
-                        "configOptions": config_options,
-                    }),
-                )
-                .await?;
-        }
-        self.send_available_commands_update(&forked.id, &available_commands)
-            .await?;
-        Ok(())
+        self.finalize_and_register_session(
+            id,
+            SessionRegistration {
+                session_id: forked.id,
+                session,
+                messages,
+                permission_rx,
+                needs_title_update,
+                session_lease,
+            },
+            true,
+        )
+        .await
     }
 
     async fn handle_session_close(
@@ -1030,22 +992,51 @@ where
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "register_session forwards the session worker initialization fields"
-    )]
+    async fn finalize_and_register_session(
+        &mut self,
+        id: Option<Value>,
+        reg: SessionRegistration,
+        include_session_id: bool,
+    ) -> Result<()> {
+        let session_id = reg.session_id.clone();
+        let modes = build_mode_state(reg.session.agent());
+        let config_options = build_config_options(&reg.session);
+        let (command_catalog, available_commands) = build_session_commands(&reg.session).await;
+        self.register_session(reg, command_catalog);
+
+        if let Some(id) = id {
+            let result = if include_session_id {
+                json!({
+                    "sessionId": session_id,
+                    "modes": modes,
+                    "configOptions": config_options,
+                })
+            } else {
+                json!({
+                    "modes": modes,
+                    "configOptions": config_options,
+                })
+            };
+            _ = self.writer.send_result(id, result).await?;
+        }
+        self.send_available_commands_update(&session_id, &available_commands)
+            .await?;
+        Ok(())
+    }
+
     fn register_session(
         &mut self,
-        session_id: String,
-        session: AcpSession,
-        messages: Vec<Message>,
-        permission_rx: tokio::sync::mpsc::UnboundedReceiver<
-            crate::permissions::PendingAcpPermission,
-        >,
-        needs_title_update: bool,
+        reg: SessionRegistration,
         command_catalog: HeadlessCommandCatalog,
-        session_lease: Option<SessionLease>,
     ) {
+        let SessionRegistration {
+            session_id,
+            session,
+            messages,
+            permission_rx,
+            needs_title_update,
+            session_lease,
+        } = reg;
         if let Some(old) = self.sessions.remove(&session_id) {
             _ = old.cmd_tx.send(SessionCommand::Shutdown);
             self.retire_task(session_id.clone(), old.join);

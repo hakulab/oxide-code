@@ -83,6 +83,7 @@ pub struct AcpSessionRequest {
 }
 
 type ModelChangeCallback = Box<dyn FnMut(&ResolvedModelTarget) + Send>;
+type DropCallback = Box<dyn FnOnce() + Send>;
 
 /// Cached per-session [`Agent`], optional model resolver, and lifecycle callbacks.
 pub struct AcpSession {
@@ -91,8 +92,8 @@ pub struct AcpSession {
     active_model_key: Option<String>,
     provider: Option<String>,
     doctor_runner: Option<Arc<dyn DoctorRunner>>,
-    on_prompt: Option<Box<dyn FnMut() + Send>>,
     on_model_change: Option<ModelChangeCallback>,
+    on_drop: Option<DropCallback>,
 }
 
 impl AcpSession {
@@ -104,8 +105,8 @@ impl AcpSession {
             active_model_key: None,
             provider: None,
             doctor_runner: None,
-            on_prompt: None,
             on_model_change: None,
+            on_drop: None,
         }
     }
 
@@ -138,16 +139,6 @@ impl AcpSession {
         self
     }
 
-    /// Sets a callback invoked before the agent runs on each `session/prompt` turn.
-    #[must_use]
-    pub fn with_on_prompt<F>(mut self, on_prompt: F) -> Self
-    where
-        F: FnMut() + Send + 'static,
-    {
-        self.on_prompt = Some(Box::new(on_prompt));
-        self
-    }
-
     /// Sets a callback invoked after `session/set_config_option` switches the active model.
     #[must_use]
     pub fn with_on_model_change<F>(mut self, on_model_change: F) -> Self
@@ -158,10 +149,14 @@ impl AcpSession {
         self
     }
 
-    pub(crate) fn activate(&mut self) {
-        if let Some(hook) = &mut self.on_prompt {
-            hook();
-        }
+    /// Sets a callback invoked when this session is dropped.
+    #[must_use]
+    pub fn with_on_drop<F>(mut self, on_drop: F) -> Self
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.on_drop = Some(Box::new(on_drop));
+        self
     }
 
     pub(crate) fn notify_model_change(&mut self, target: &ResolvedModelTarget) {
@@ -204,6 +199,14 @@ impl AcpSession {
 
     pub(crate) fn doctor_runner(&self) -> Option<&Arc<dyn DoctorRunner>> {
         self.doctor_runner.as_ref()
+    }
+}
+
+impl Drop for AcpSession {
+    fn drop(&mut self) {
+        if let Some(on_drop) = self.on_drop.take() {
+            on_drop();
+        }
     }
 }
 

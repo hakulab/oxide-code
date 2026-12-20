@@ -45,9 +45,15 @@ pub(crate) fn mock_plugin_command(mode: &str, args: &[&Path]) -> Vec<String> {
     command
 }
 
+const NOOP_EXECUTABLE: &str = indoc! {r#"
+    #!/bin/sh
+    set -eu
+    [ "$#" -eq 0 ] || exit 2
+"#};
+
 pub(crate) fn write_executable(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(name);
-    std::fs::write(&path, include_str!("../tests/fixtures/noop.sh")).expect("write executable");
+    std::fs::write(&path, NOOP_EXECUTABLE).expect("write executable");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .expect("chmod executable");
     path

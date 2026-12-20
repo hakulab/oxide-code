@@ -56,7 +56,11 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
         &ws,
         agent_cfg,
         skills,
-        (args.prompt, attachments, session),
+        HeadlessRunInput {
+            prompt: args.prompt,
+            attachments,
+            session,
+        },
         std::io::stdout(),
         std::io::stderr(),
     )
@@ -85,14 +89,25 @@ pub(crate) async fn run_complete(wire: &dyn Wire, req: Request, mut out: impl Wr
 
 type SessionArg<'a> = Option<(&'a Arc<Mutex<SessionStore>>, &'a SessionMode)>;
 
+struct HeadlessRunInput<'a> {
+    prompt: String,
+    attachments: Vec<ContentBlock>,
+    session: SessionArg<'a>,
+}
+
 async fn run_agent_with_io(
     ws: &WorkspaceRuntime,
     agent_cfg: AgentConfig,
     skills: Arc<SkillRegistry>,
-    (prompt, attachments, session): (String, Vec<ContentBlock>, SessionArg<'_>),
+    input: HeadlessRunInput<'_>,
     stdout: impl Write,
     mut stderr: impl Write,
 ) -> Result<()> {
+    let HeadlessRunInput {
+        prompt,
+        attachments,
+        session,
+    } = input;
     let model_name = agent_cfg.model.clone();
     let session_ctx = SessionContext {
         model: &model_name,
@@ -111,15 +126,7 @@ async fn run_agent_with_io(
     } else {
         prepare_headless_session(session, &session_ctx, &mut stderr)?
     };
-    let mut user_content = Vec::with_capacity(1 + attachments.len());
-    user_content.push(ContentBlock::Text {
-        text: prompt.clone(),
-    });
-    user_content.extend(attachments);
-    messages.push(Message {
-        role: Role::User,
-        content: user_content,
-    });
+    messages.push(build_user_message(prompt.clone(), attachments));
 
     let mailbox = Arc::new(AgentMailbox::new());
     let (steering_tx, steering_rx) = steering_channel();
@@ -142,10 +149,19 @@ async fn run_agent_with_io(
     let team = assembled.team;
     if is_new_session {
         let mut sink = std::io::sink();
-        let created = prepare_headless_session(session, &session_ctx, &mut sink)?;
-        session_id = created.session_id;
-        session_title = created.session_title;
-        session_lease = created.session_lease;
+        match prepare_headless_session(session, &session_ctx, &mut sink) {
+            Ok(created) => {
+                (session_id, session_title, session_lease) = (
+                    created.session_id,
+                    created.session_title,
+                    created.session_lease,
+                );
+            }
+            Err(err) => {
+                shutdown_headless_runtime(team, None, &plugin_clients).await;
+                return Err(err);
+            }
+        }
     }
     if let (Some((store, _)), Some(id)) = (session, &session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());
@@ -161,19 +177,14 @@ async fn run_agent_with_io(
             .with_cancel(cancel.clone()),
     );
     let run_result = render_agent_stream_with_cancel(stream, stdout, &mut stderr, &cancel).await;
-    if let Some(team) = team {
-        if run_result.is_ok() {
-            drain_active_oneshot_agents(&team, &mut team_event_rx).await;
-        }
-        _ = team.shutdown_all().await;
+    if let Some(team) = &team
+        && run_result.is_ok()
+    {
+        drain_active_oneshot_agents(team, &mut team_event_rx).await;
     }
-    if let Some(handle) = peer_handle {
-        handle.shutdown().await;
-    }
-    shutdown_plugins(&plugin_clients).await;
+    shutdown_headless_runtime(team, peer_handle, &plugin_clients).await;
     let (final_messages, compacted) = match run_result {
         Ok(completed) => completed,
-
         Err(err) => {
             if is_new_session && let (Some((store, _)), Some(id)) = (session, session_id.as_deref())
             {
@@ -192,6 +203,30 @@ async fn run_agent_with_io(
     drop(session_lease);
 
     Ok(())
+}
+
+fn build_user_message(prompt: String, attachments: Vec<ContentBlock>) -> Message {
+    let mut content = Vec::with_capacity(1 + attachments.len());
+    content.push(ContentBlock::Text { text: prompt });
+    content.extend(attachments);
+    Message {
+        role: Role::User,
+        content,
+    }
+}
+
+async fn shutdown_headless_runtime(
+    team: Option<Arc<TeamHandle>>,
+    peer_handle: Option<ox_core::mailbox::PeerSessionHandle>,
+    plugin_clients: &[Arc<ox_core::plugin::PluginClient>],
+) {
+    if let Some(team) = team {
+        _ = team.shutdown_all().await;
+    }
+    if let Some(handle) = peer_handle {
+        handle.shutdown().await;
+    }
+    shutdown_plugins(plugin_clients).await;
 }
 
 async fn drain_active_oneshot_agents(
@@ -519,8 +554,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        SessionArg, cleanup_empty_new_session, persist_run_messages, render_agent_stream,
-        run_agent_with_io, run_complete,
+        HeadlessRunInput, SessionArg, cleanup_empty_new_session, persist_run_messages,
+        render_agent_stream, run_agent_with_io, run_complete,
     };
     use crate::runtime::{
         ModelRuntime, RawTuiConfig, ResolvedRuntime, SubagentRuntimeConfig, WorkspaceExtensions,
@@ -639,11 +674,11 @@ mod tests {
             &ws,
             AgentConfig::new(TEST_MODEL),
             Arc::new(SkillRegistry::new()),
-            (
-                "initial prompt".into(),
-                Vec::new(),
-                Some((&store, &SessionMode::New)),
-            ),
+            HeadlessRunInput {
+                prompt: "initial prompt".into(),
+                attachments: Vec::new(),
+                session: Some((&store, &SessionMode::New)),
+            },
             &mut stdout,
             &mut stderr,
         )
@@ -693,7 +728,11 @@ mod tests {
             &ws_resume,
             AgentConfig::new(TEST_MODEL),
             Arc::new(SkillRegistry::new()),
-            ("follow up".into(), Vec::new(), Some((&store, &resume_mode))),
+            HeadlessRunInput {
+                prompt: "follow up".into(),
+                attachments: Vec::new(),
+                session: Some((&store, &resume_mode)),
+            },
             &mut stdout,
             &mut stderr,
         )
@@ -1199,7 +1238,11 @@ mod tests {
                 &ws,
                 AgentConfig::new(TEST_MODEL),
                 Arc::new(SkillRegistry::new()),
-                ("spawn background".into(), Vec::new(), None),
+                HeadlessRunInput {
+                    prompt: "spawn background".into(),
+                    attachments: Vec::new(),
+                    session: None,
+                },
                 &mut stdout,
                 &mut stderr,
             )
@@ -1333,7 +1376,11 @@ mod tests {
             ws,
             AgentConfig::new(TEST_MODEL),
             Arc::new(SkillRegistry::new()),
-            (prompt.into(), attachments, session),
+            HeadlessRunInput {
+                prompt: prompt.into(),
+                attachments,
+                session,
+            },
             &mut stdout,
             &mut stderr,
         )
