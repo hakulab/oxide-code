@@ -225,8 +225,8 @@ mod tests {
 
     use super::{
         atomic_create, atomic_write, atomic_write_private, ensure_private_dir,
-        ensure_private_parent_dir, list_files_with_extension, open_regular_nonblocking,
-        read_optional, set_private_file_mode,
+        ensure_private_parent_dir, list_files_with_extension, open_private_lock_file,
+        open_regular_nonblocking, read_optional, set_private_file_mode,
     };
 
     fn assert_mode(path: &Path, mask: u32, expected: u32) {
@@ -416,6 +416,47 @@ mod tests {
                 .expect("open fifo nonblocking")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn open_private_lock_file_creates_tightens_and_rejects_symlinks_dirs_and_fifo() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let fresh = dir.path().join("fresh.lock");
+        let _file = open_private_lock_file(&fresh).expect("create fresh lock file");
+        assert_mode(&fresh, 0o777, 0o600);
+
+        let loose = dir.path().join("loose.lock");
+        fs::write(&loose, b"existing").expect("write loose file");
+        fs::set_permissions(&loose, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+        let _file = open_private_lock_file(&loose).expect("open and tighten loose lock file");
+        assert_mode(&loose, 0o777, 0o600);
+
+        let target = dir.path().join("target.txt");
+        fs::write(&target, b"untouched").expect("write target");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).expect("chmod target");
+        let symlink = dir.path().join("link.lock");
+        std::os::unix::fs::symlink(&target, &symlink).expect("create symlink");
+        assert!(
+            open_private_lock_file(&symlink).is_err(),
+            "symlink lock path must be rejected via O_NOFOLLOW"
+        );
+        assert_mode(&target, 0o777, 0o644);
+        assert_eq!(fs::read(&target).expect("read target"), b"untouched");
+
+        assert!(
+            open_private_lock_file(dir.path()).is_err(),
+            "directory lock path must be rejected"
+        );
+
+        let fifo = dir.path().join("pipe.lock");
+        let status = Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("run mkfifo");
+        assert!(status.success(), "mkfifo failed");
+        let err = open_private_lock_file(&fifo).expect_err("FIFO lock path must be rejected");
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
     }
 
     #[test]

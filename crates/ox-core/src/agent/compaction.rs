@@ -93,8 +93,7 @@ impl AutoCompactionGuard {
 }
 
 impl Agent {
-    /// Fires [`HookEvent::PreCompact`](crate::hooks::HookEvent::PreCompact) hooks and returns any
-    /// injected compaction guidance.
+    /// Fires [`HookEvent::PreCompact`] hooks and returns any injected compaction guidance.
     pub async fn run_pre_compact_hooks(
         &self,
         trigger: CompactionTrigger,

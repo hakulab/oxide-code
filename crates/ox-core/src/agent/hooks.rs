@@ -35,23 +35,18 @@ pub(super) async fn run_session_start_hooks(
     messages: &mut [Message],
     external_cancel: Option<&CancellationToken>,
 ) -> SessionStartOutcome {
-    let has_session_start = ctx.runtime.hooks.has_hooks_for(HookEvent::SessionStart);
-    let has_user_prompt = ctx.runtime.hooks.has_hooks_for(HookEvent::UserPromptSubmit);
-    if !has_session_start && !has_user_prompt {
-        return SessionStartOutcome {
-            proceed: true,
-            session_start_context: None,
-        };
-    }
-
     let mut session_start_context = None;
-    if has_session_start {
+    let mut session_started = false;
+
+    if ctx.runtime.hooks.has_hooks_for(HookEvent::SessionStart) {
+        session_started = true;
         let input = HookInput::session_start(&ctx.runtime.tool_ctx.cwd)
             .with_trusted(ctx.runtime.tool_ctx.trusted)
             .with_session_id(ctx.session_id());
         let outcome = tokio::select! {
             biased;
             () = cancelled_or_pending(external_cancel) => {
+                run_session_end_hook(ctx).await;
                 return SessionStartOutcome {
                     proceed: false,
                     session_start_context: None,
@@ -69,7 +64,7 @@ pub(super) async fn run_session_start_hooks(
         }
     }
 
-    if has_user_prompt
+    if ctx.runtime.hooks.has_hooks_for(HookEvent::UserPromptSubmit)
         && let Some(user_msg) = messages
             .iter_mut()
             .rev()
@@ -78,7 +73,12 @@ pub(super) async fn run_session_start_hooks(
         let outcome = tokio::select! {
             biased;
             () = cancelled_or_pending(external_cancel) => {
-                run_session_end_hook(ctx).await;
+                if session_started || ctx.runtime.hooks.has_hooks_for(HookEvent::SessionEnd) {
+                    run_session_end_hook(ctx).await;
+                }
+                _ = ctx.tx.send(AgentEvent::PromptRejected {
+                    reason: crate::CANCELLED_BY_USER_MESSAGE.to_owned(),
+                });
                 return SessionStartOutcome {
                     proceed: false,
                     session_start_context,

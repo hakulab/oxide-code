@@ -332,8 +332,7 @@ where
 ///
 /// Frames larger than [`MAX_FRAME_BYTES`] are rejected with [`io::ErrorKind::InvalidData`].
 /// Because the remainder of an oversized line up to the next `\n` is not drained before returning,
-/// callers must treat the stream as out of sync after an oversized-frame error and close it rather
-/// than continuing to read.
+/// callers must treat the stream as out of sync and close it after an oversized-frame error.
 ///
 /// # Cancel safety
 ///

@@ -267,7 +267,7 @@ impl TeamHandle {
 
             let entry = agents
                 .get_mut(&name)
-                .expect("reserved agent entry must remain present while lock is held");
+                .expect("reserved agent entry must remain present until team shutdown");
             entry
                 .snapshot
                 .session_id

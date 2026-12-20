@@ -282,14 +282,7 @@ pub fn parse_compaction_summary(text: &str) -> Option<CompactionSummaryView> {
         });
     };
 
-    let before = inner[..pointer.start].trim_end();
-    let after = inner[pointer.end..].trim_start();
-    let summary = match (before.is_empty(), after.is_empty()) {
-        (true, true) => String::new(),
-        (false, true) => before.to_owned(),
-        (true, false) => after.to_owned(),
-        (false, false) => format!("{before}\n\n{after}"),
-    };
+    let summary = inner[..pointer.start].trim_end().to_owned();
 
     Some(CompactionSummaryView {
         summary,
@@ -981,7 +974,6 @@ fn extract_tag_inner<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a s
 
 struct ArchivedTranscriptPointer {
     start: usize,
-    end: usize,
     session_id: Option<String>,
     seq_range: Option<(i64, i64)>,
 }
@@ -997,7 +989,6 @@ fn extract_archived_transcript_pointer(text: &str) -> Option<ArchivedTranscriptP
     let seq_range = extract_xml_attr(tag, "seq").and_then(|raw| parse_seq_range(&raw));
     Some(ArchivedTranscriptPointer {
         start,
-        end,
         session_id,
         seq_range,
     })

@@ -931,6 +931,7 @@ async fn set_plugins_updates_attachment_resolver_template_across_uncataloged_mod
     assert!(agent.attachment_resolver().is_none());
 
     agent.set_plugins(Some(plugins_2));
+    agent.set_attachment_resolver(None);
     _ = p1.shutdown().await;
 
     let cataloged = crate::subagent::ResolvedModelTarget {
@@ -1021,7 +1022,7 @@ async fn set_plugins_updates_active_attachment_resolver() {
 }
 
 #[tokio::test]
-async fn set_attachment_resolver_none_stays_disabled_across_apply_model_target() {
+async fn set_attachment_resolver_none_preserves_config_across_apply_model_target() {
     let dir = tempdir().expect("create tempdir");
     let wire = Arc::new(ScriptedWire::from_turns([]));
 
@@ -1050,9 +1051,10 @@ async fn set_attachment_resolver_none_stays_disabled_across_apply_model_target()
     };
     agent.apply_model_target(&target, Some(&text_only_model()));
 
-    assert!(
-        agent.attachment_resolver().is_none(),
-        "explicitly clearing attachment_resolver must stay disabled across apply_model_target"
+    assert_eq!(
+        agent.attachment_resolver().map(|r| r.model().id.as_str()),
+        Some("text-only"),
+        "clearing the active resolver on an uncataloged model must still restore resolution on cataloged model switch"
     );
 }
 

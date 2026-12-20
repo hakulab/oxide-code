@@ -1832,9 +1832,29 @@ mod tests {
         HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
         HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams, HostCompleteParams,
         HostInvokeToolParams, HostListPeersParams, HostLogLevel, HostLogParams, HostRequest,
-        HostSendMessageParams, PluginCapabilities, PluginConfig, PluginHint, ReasoningEffort,
-        ToolCallParams,
+        HostSendMessageParams, InitializeParams, PROTOCOL_VERSION, PluginCapabilities,
+        PluginConfig, PluginHint, ReasoningEffort, ToolCallParams,
     };
+
+    #[test]
+    fn initialize_params_deserializes_typed_config_and_defaults_when_omitted() {
+        #[derive(Debug, Default, PartialEq, Eq, serde::Deserialize)]
+        struct CustomConfig {
+            #[serde(default)]
+            retries: u32,
+        }
+
+        let present: InitializeParams<CustomConfig> =
+            serde_json::from_value(json!({ "config": { "retries": 3 } }))
+                .expect("deserialize present typed config");
+        assert_eq!(present.protocol_version, PROTOCOL_VERSION);
+        assert_eq!(present.config, CustomConfig { retries: 3 });
+
+        let omitted: InitializeParams<CustomConfig> =
+            serde_json::from_value(json!({})).expect("deserialize omitted typed config");
+        assert_eq!(omitted.protocol_version, PROTOCOL_VERSION);
+        assert_eq!(omitted.config, CustomConfig::default());
+    }
 
     #[test]
     fn tool_call_params_defaults_missing_arguments_to_empty_object() {

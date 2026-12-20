@@ -576,7 +576,9 @@ impl Agent {
 
     /// Replaces the optional [`AttachmentResolver`] attached to this agent.
     pub fn set_attachment_resolver(&mut self, resolver: Option<Arc<AttachmentResolver>>) {
-        self.runtime.attachments_config = resolver.as_ref().map(|r| r.config().clone());
+        if let Some(ref resolver) = resolver {
+            self.runtime.attachments_config = Some(resolver.config().clone());
+        }
         self.runtime.attachment_resolver = resolver;
     }
 

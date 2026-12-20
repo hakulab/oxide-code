@@ -101,13 +101,16 @@ pub(super) async fn execute_tools(
             continue;
         }
 
-        let call = PreparedToolCall::resolve(ctx, &id, &name);
+        let mut call = PreparedToolCall::resolve(ctx, &id, &name);
 
+        let ran_pre_tool_hooks = plan_mode_blocked_output(ctx, call.name, call.read_only())
+            .is_none()
+            && ctx.runtime.hooks.has_hooks_for(HookEvent::PreToolUse);
         let (pre_blocked, pre_context) = if let Some(blocked) =
             plan_mode_blocked_output(ctx, call.name, call.read_only())
         {
             (Some(blocked), None)
-        } else {
+        } else if ran_pre_tool_hooks {
             tokio::select! {
                 biased;
                 () = cancelled_or_pending(state.cancel) => {
@@ -115,7 +118,13 @@ pub(super) async fn execute_tools(
                 }
                 outcome = run_pre_tool_hooks(ctx, call.name, &mut arguments, call.read_only()) => outcome,
             }
+        } else {
+            (None, None)
         };
+
+        if ran_pre_tool_hooks && pre_blocked.is_none() {
+            call = PreparedToolCall::resolve(ctx, &id, &name);
+        }
 
         let summary = call.display_summary(&arguments);
 

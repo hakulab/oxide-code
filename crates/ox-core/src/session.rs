@@ -1088,14 +1088,14 @@ fn load_active_history_conn(
         .optional()?;
 
     let (up_to_seq, summary) = match latest_compaction {
-        Some((seq, summary)) => (Some(seq), Some(summary)),
-        None => (None, None),
+        Some((seq, summary)) => (seq, Some(summary)),
+        None => (-1, None),
     };
 
     let mut stmt = conn.prepare(indoc! {"
         SELECT role, content
         FROM messages
-        WHERE session_id = ?1 AND (?2 IS NULL OR seq > ?2)
+        WHERE session_id = ?1 AND seq > ?2
         ORDER BY seq ASC
     "})?;
     let rows = stmt.query_map(params![session_id, up_to_seq], |row| {
