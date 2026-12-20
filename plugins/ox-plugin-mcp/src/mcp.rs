@@ -888,7 +888,7 @@ mod tests {
     use serde_json::json;
     use tempfile::NamedTempFile;
     use tokio::io::AsyncWriteExt as _;
-    use wiremock::matchers::{header, method};
+    use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
@@ -1061,7 +1061,57 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_client_stops_cross_origin_handshake_redirects() {
+    async fn http_client_follows_same_origin_307_and_stops_on_302_and_cross_origin() {
+        let same_origin = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/start-307"))
+            .and(header("x-api-key", "test-key"))
+            .respond_with(ResponseTemplate::new(307).insert_header("location", "/end"))
+            .mount(&same_origin)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/start-302"))
+            .and(header("x-api-key", "test-key"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", "/blocked"))
+            .expect(1)
+            .mount(&same_origin)
+            .await;
+        Mock::given(path("/blocked"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&same_origin)
+            .await;
+        MockMcpServerBuilder::new()
+            .path("/end")
+            .require_header("x-api-key", "test-key")
+            .tool("ping", "Ping the server")
+            .call_text_reply("pong")
+            .mount(&same_origin)
+            .await;
+
+        let config_307 = McpServerConfig::Http(HttpServerConfig {
+            headers: BTreeMap::from([("x-api-key".to_owned(), "test-key".to_owned())]),
+            no_proxy: true,
+            ..test_http_config(format!("{}/start-307", same_origin.uri()))
+        });
+        let client = McpClient::connect("http-test", &config_307, None)
+            .await
+            .expect("same-origin 307 should succeed");
+        let reply = client
+            .call_tool("ping", json!({}))
+            .await
+            .expect("call tool after 307 redirect");
+        assert_eq!(reply.content, "pong");
+        client.shutdown().await;
+
+        let config_302 = McpServerConfig::Http(HttpServerConfig {
+            headers: BTreeMap::from([("x-api-key".to_owned(), "test-key".to_owned())]),
+            no_proxy: true,
+            ..test_http_config(format!("{}/start-302", same_origin.uri()))
+        });
+        let stopped_302 = McpClient::connect("http-test", &config_302, None).await;
+        assert!(matches!(stopped_302, Err(McpError::Initialize { .. })));
+
         let origin = MockServer::start().await;
         let target = MockServer::start().await;
         Mock::given(method("POST"))
@@ -1070,13 +1120,13 @@ mod tests {
             .expect(1)
             .mount(&origin)
             .await;
-        let config = McpServerConfig::Http(HttpServerConfig {
+        let config_cross = McpServerConfig::Http(HttpServerConfig {
             headers: BTreeMap::from([("x-api-key".to_owned(), "test-key".to_owned())]),
             no_proxy: true,
             ..test_http_config(origin.uri())
         });
 
-        let result = McpClient::connect("http-test", &config, None).await;
+        let result = McpClient::connect("http-test", &config_cross, None).await;
 
         assert!(matches!(result, Err(McpError::Initialize { .. })));
         assert!(target.received_requests().await.unwrap().is_empty());

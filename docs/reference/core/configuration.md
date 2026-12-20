@@ -182,7 +182,7 @@ env = { RUST_LOG = "info" }
 
 Each table under `[providers.<name>]` defines connection, authentication, and TLS settings for a named provider.
 
-`ox` follows provider redirects only when the scheme, host, and port stay the same. It truncates oversized HTTP error bodies and rejects oversized SSE events, including events split across multiple `data:` lines.
+`ox` follows only HTTP 307 and 308 provider redirects that keep the same scheme, host, and port. It truncates oversized HTTP error bodies and rejects oversized SSE events, including events split across multiple `data:` lines.
 
 | Field                 | Type                  | Default  | Description                                                                |
 | --------------------- | --------------------- | -------- | -------------------------------------------------------------------------- |

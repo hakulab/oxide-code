@@ -22,7 +22,7 @@ use serde_json::Value;
 use sse_stream::SseByteStream;
 use thiserror::Error;
 
-use self::auth::{CredentialCache, WireAuthSpec};
+use self::auth::CredentialCache;
 use crate::config::{ConfigError, ProviderConfig, ProviderWire};
 use crate::message::{AttachmentSource, Message, ToolSpec};
 
@@ -257,8 +257,24 @@ fn load_ca_cert_bundle(path: &Path) -> Result<Vec<reqwest::Certificate>, ClientE
 }
 
 /// Builds a [`reqwest::Client`] honoring `timeout_ms`, `extra_ca_certs`, `no_proxy`, and
-/// `extra_headers`, and restricting redirects to the same origin.
+/// `extra_headers`, and restricting redirects to same-origin 307 / 308 responses.
 pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, ClientError> {
+    build_http_client_inner(config, true)
+}
+
+/// Builds a [`reqwest::Client`] for a [`Wire`] implementation, validating `extra_headers` eagerly
+/// without attaching them as `default_headers` so per-request auth resolution can suppress
+/// lower-priority static auth headers.
+pub(crate) fn build_wire_http_client(
+    config: &ProviderConfig,
+) -> Result<reqwest::Client, ClientError> {
+    build_http_client_inner(config, false)
+}
+
+fn build_http_client_inner(
+    config: &ProviderConfig,
+    attach_extra_headers: bool,
+) -> Result<reqwest::Client, ClientError> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
         .redirect(same_origin_redirect_policy());
@@ -292,19 +308,23 @@ pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, Cli
             let value_header = header_value(name, value)?;
             headers.insert(name_header, value_header);
         }
-        builder = builder.default_headers(headers);
+        if attach_extra_headers {
+            builder = builder.default_headers(headers);
+        }
     }
 
     Ok(builder.build()?)
 }
 
+// Reqwest only strips `Authorization` and `Cookie` cross-origin, which would leak `x-api-key` and
+// `x-goog-api-key`, and only 307 / 308 preserve the provider POST method and body.
 fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
-        if attempt
+        let same_origin = attempt
             .previous()
             .last()
-            .is_some_and(|prev| prev.origin() == attempt.url().origin())
-        {
+            .is_some_and(|prev| prev.origin() == attempt.url().origin());
+        if same_origin && matches!(attempt.status().as_u16(), 307 | 308) {
             reqwest::redirect::Policy::default().redirect(attempt)
         } else {
             attempt.stop()
@@ -342,7 +362,6 @@ pub(crate) async fn post_sse<B, P>(
     http: &reqwest::Client,
     config: &ProviderConfig,
     credentials: &CredentialCache,
-    auth_spec: WireAuthSpec,
     url: &str,
     body: &B,
     parser: P,
@@ -351,12 +370,12 @@ where
     B: Serialize + Sync,
     P: SseParser,
 {
-    let auth = credentials.resolve(config, auth_spec).await?;
+    let auth = credentials.resolve(config).await?;
     let response = match send_post_json(http, config, url, body, &auth.headers).await {
         Ok(response) => response,
         Err(ClientError::HttpStatus { status: 401, .. }) if auth.from_auth_command => {
             let refreshed = credentials
-                .refresh_after_unauthorized(config, auth_spec, auth.generation)
+                .refresh_after_unauthorized(config, auth.generation)
                 .await?;
             send_post_json(http, config, url, body, &refreshed.headers).await?
         }
@@ -665,21 +684,35 @@ fn is_retryable_status(status: reqwest::StatusCode) -> bool {
 }
 
 async fn read_bounded_error_body(mut response: reqwest::Response) -> String {
-    let content_length = response.content_length();
     let mut buf = Vec::new();
     let mut truncated = false;
-    while let Ok(Some(chunk)) = response.chunk().await {
-        let remaining = MAX_ERROR_BODY_BYTES - buf.len();
-        buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-        if buf.len() == MAX_ERROR_BODY_BYTES {
-            truncated = chunk.len() > remaining
-                || content_length.is_some_and(|len| len > MAX_ERROR_BODY_BYTES as u64);
-            break;
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if chunk.is_empty() {
+                    continue;
+                }
+                let remaining = MAX_ERROR_BODY_BYTES - buf.len();
+                if remaining == 0 {
+                    truncated = true;
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                if chunk.len() > remaining {
+                    truncated = true;
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(err) => {
+                tracing::debug!(error = %err, "failed reading HTTP error response body");
+                break;
+            }
         }
     }
     let mut text = String::from_utf8_lossy(&buf).into_owned();
     if truncated {
-        text.push_str("...[truncated]");
+        text.push_str("\n[truncated]");
     }
     text
 }

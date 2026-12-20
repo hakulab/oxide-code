@@ -7,13 +7,13 @@ use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::client::auth::{CredentialCache, WireAuthSpec};
+use crate::client::auth::CredentialCache;
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, extract_base64_attachment, post_sse,
+    Usage, Wire, build_wire_http_client, extract_base64_attachment, post_sse,
     sse_event_stream_from_bytes,
 };
-use crate::config::{ProviderConfig, ProviderWire};
+use crate::config::ProviderConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
 
 /// Default base URL for the OpenAI API.
@@ -30,7 +30,7 @@ pub struct OpenAiWire {
 impl OpenAiWire {
     /// Creates a new [`OpenAiWire`] from a [`ProviderConfig`].
     pub fn new(config: ProviderConfig) -> Result<Self, ClientError> {
-        let http = build_http_client(&config)?;
+        let http = build_wire_http_client(&config)?;
         Ok(Self {
             http,
             config,
@@ -58,10 +58,6 @@ impl Wire for OpenAiWire {
             &self.http,
             &self.config,
             &self.credentials,
-            WireAuthSpec {
-                wire: ProviderWire::OpenAi,
-                default_headers: &[],
-            },
             &url,
             &body,
             OpenAiSseParser::default(),

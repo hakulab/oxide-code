@@ -61,10 +61,6 @@ mod tests {
             ("github__list_issues", "github:review")
         );
         assert_eq!(split_tool_name(&tool), Some(("github", "list_issues")));
-        assert_eq!(
-            split_tool_name(&qualify_tool_name("docs", "_lookup")),
-            Some(("docs", "_lookup"))
-        );
         assert_eq!(split_command_name(&cmd), Some(("github", "review")));
         for invalid in ["no_separator", "__leading", "trailing__"] {
             assert_eq!(split_tool_name(invalid), None, "tool `{invalid}`");

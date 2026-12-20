@@ -11,7 +11,7 @@ nix build '.#ox-plugin-mcp'
 
 ## Tool and Command Namespacing
 
-The plugin exposes MCP tools as `<server>__<tool>` and prompts as slash commands named `<server>:<prompt>`. To prevent collisions, server names must be non-empty and must not start or end with `_` or contain `__` or `:`.
+The plugin exposes MCP tools as `<server>__<tool>` and prompts as slash commands named `<server>:<prompt>`. To prevent collisions, server names must be non-empty and must not end with `_` or contain `__` or `:`.
 
 ## Deferred Tool Discovery
 
@@ -176,7 +176,7 @@ Secret files and `auth_command` are resolved when connecting to the server, and 
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `initialize`      | Connects to servers in parallel (`startup_timeout_ms`), discovers tools / prompts[^mcp-optional], marks deferred tools (`deferred: true`), builds `mcp_tools`, and returns the plugin manifest |
 | `tools/list`      | Returns all discovered MCP tools (initializing lazily if needed)                                                                                                                               |
-| `tool/call`       | Forwards `tools/call` to the named server and maps `isError` to `is_error`. Returns flattened `content` or, if empty, the available `structuredContent` as JSON text                           |
+| `tool/call`       | Forwards `tools/call` to the named server, maps `isError` to `is_error`, and returns flattened `content` (falling back to `structuredContent` as JSON text when `content` has no blocks)       |
 | `prompt/sections` | Returns the `mcp_tools` prompt section (or an empty list when no deferred tools exist), initializing lazily if needed                                                                          |
 | `command/list`    | Refreshes prompts from all connected servers via `prompts/list` and returns slash commands                                                                                                     |
 | `command/invoke`  | Splits `<server>:<prompt>`, validates required arguments (returning `-32602` on missing ones), forwards `prompts/get`, and flattens message content blocks                                     |

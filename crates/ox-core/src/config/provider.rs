@@ -41,7 +41,7 @@ impl ProviderWire {
         }
     }
 
-    /// Names the environment variable checked when no static or command credential resolves.
+    /// Returns the environment variable checked when no static or command credential resolves.
     pub const fn fallback_env_var(self) -> &'static str {
         match self {
             Self::Google => "GEMINI_API_KEY",
