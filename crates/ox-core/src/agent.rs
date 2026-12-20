@@ -374,8 +374,8 @@ impl Agent {
         self
     }
 
-    /// Attaches a callback invoked after compaction to refresh [`AgentConfig::system`] and
-    /// [`AgentConfig::system_breakdown`].
+    /// Attaches a [`SystemPromptRefresher`] invoked on compaction and wire-model changes to
+    /// rebuild [`AgentConfig::system`] and [`AgentConfig::system_breakdown`].
     #[must_use]
     pub fn with_system_refresher(mut self, refresher: SystemPromptRefresher) -> Self {
         self.runtime.system_refresher = Some(refresher);
@@ -593,7 +593,8 @@ impl Agent {
         self.config.reasoning_effort = effort;
     }
 
-    /// Replaces the system prompt, optional token breakdown, and post-compaction refresher.
+    /// Replaces the system prompt, optional token breakdown, and [`SystemPromptRefresher`]
+    /// invoked on compaction and wire-model changes.
     pub fn set_system_prompt(
         &mut self,
         system: Option<String>,

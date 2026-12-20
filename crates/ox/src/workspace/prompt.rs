@@ -77,24 +77,13 @@ pub(super) fn build_system_prompt_and_refresher(
     Option<PromptTokenBreakdown>,
     SystemPromptRefresher,
 ) {
-    let (system, breakdown) = build_system_prompt_with_model(&inputs, inputs.model.as_deref());
-    let refresher = Arc::new(move |model: &str| {
-        let active_model = (!model.is_empty())
-            .then_some(model)
-            .or(inputs.model.as_deref());
-        build_system_prompt_with_model(&inputs, active_model)
-    });
+    let (system, breakdown) = build_system_prompt_with_breakdown(&inputs, inputs.model.as_deref());
+    let refresher =
+        Arc::new(move |model: &str| build_system_prompt_with_breakdown(&inputs, Some(model)));
     (system, breakdown, refresher)
 }
 
-#[cfg(test)]
 fn build_system_prompt_with_breakdown(
-    inputs: &SystemPromptInputs,
-) -> (Option<String>, Option<PromptTokenBreakdown>) {
-    build_system_prompt_with_model(inputs, inputs.model.as_deref())
-}
-
-fn build_system_prompt_with_model(
     inputs: &SystemPromptInputs,
     model: Option<&str>,
 ) -> (Option<String>, Option<PromptTokenBreakdown>) {
@@ -371,16 +360,19 @@ mod tests {
 
         let untrusted_skills = discover_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
         assert!(untrusted_skills.get("demo").is_none());
-        let untrusted_prompt = build_system_prompt_with_breakdown(&SystemPromptInputs {
-            workdir: dir.path().to_path_buf(),
-            trust: TrustDecision::Untrusted,
-            model: Some(TEST_MODEL.to_owned()),
-            instruction_files: Vec::new(),
-            explicit_system: Some("Base instructions".to_owned()),
-            skills: untrusted_skills,
-            plugin_sections: Vec::new(),
-            prompt_dirs: Vec::new(),
-        })
+        let untrusted_prompt = build_system_prompt_with_breakdown(
+            &SystemPromptInputs {
+                workdir: dir.path().to_path_buf(),
+                trust: TrustDecision::Untrusted,
+                model: Some(TEST_MODEL.to_owned()),
+                instruction_files: Vec::new(),
+                explicit_system: Some("Base instructions".to_owned()),
+                skills: untrusted_skills,
+                plugin_sections: Vec::new(),
+                prompt_dirs: Vec::new(),
+            },
+            Some(TEST_MODEL),
+        )
         .0
         .expect("non-empty prompt");
         assert!(untrusted_prompt.contains("Base instructions"));
@@ -390,16 +382,19 @@ mod tests {
     #[test]
     fn build_system_prompt_returns_none_when_all_sections_are_empty() {
         let dir = TempDir::new().expect("create temp workspace");
-        let empty = build_system_prompt_with_breakdown(&SystemPromptInputs {
-            workdir: dir.path().to_path_buf(),
-            trust: TrustDecision::Allowed,
-            model: Some(TEST_MODEL.to_owned()),
-            instruction_files: Vec::new(),
-            explicit_system: Some("   \n\t ".to_owned()),
-            skills: Arc::new(SkillRegistry::new()),
-            plugin_sections: Vec::new(),
-            prompt_dirs: Vec::new(),
-        });
+        let empty = build_system_prompt_with_breakdown(
+            &SystemPromptInputs {
+                workdir: dir.path().to_path_buf(),
+                trust: TrustDecision::Allowed,
+                model: Some(TEST_MODEL.to_owned()),
+                instruction_files: Vec::new(),
+                explicit_system: Some("   \n\t ".to_owned()),
+                skills: Arc::new(SkillRegistry::new()),
+                plugin_sections: Vec::new(),
+                prompt_dirs: Vec::new(),
+            },
+            Some(TEST_MODEL),
+        );
         assert_eq!(empty, (None, None));
     }
 
@@ -451,7 +446,7 @@ mod tests {
             prompt_dirs: Vec::new(),
         };
 
-        let prompt = build_system_prompt_with_breakdown(&base_inputs())
+        let prompt = build_system_prompt_with_breakdown(&base_inputs(), Some(TEST_MODEL))
             .0
             .expect("non-empty prompt");
         assert_eq!(
@@ -475,7 +470,7 @@ mod tests {
         )
         .expect("write custom.md");
 
-        let overridden = build_system_prompt_with_breakdown(&base_inputs())
+        let overridden = build_system_prompt_with_breakdown(&base_inputs(), Some(TEST_MODEL))
             .0
             .expect("custom prompt");
         assert_eq!(overridden, format!("Custom section for {TEST_MODEL}."));
@@ -527,7 +522,7 @@ mod tests {
             instruction_files.clone(),
             TrustDecision::Allowed,
         );
-        let trusted = build_system_prompt_with_breakdown(&trusted_inputs)
+        let trusted = build_system_prompt_with_breakdown(&trusted_inputs, Some(TEST_MODEL))
             .0
             .expect("trusted prompt");
         assert_eq!(
@@ -553,19 +548,22 @@ mod tests {
             }
         );
         assert_eq!(
-            build_system_prompt_with_breakdown(&trusted_inputs)
+            build_system_prompt_with_breakdown(&trusted_inputs, Some(TEST_MODEL))
                 .0
                 .as_deref(),
             Some(trusted.as_str()),
             "repeated calls must produce byte-identical output"
         );
 
-        let untrusted = build_system_prompt_with_breakdown(&test_prompt_inputs(
-            &workdir,
-            prompt_dirs,
-            instruction_files,
-            TrustDecision::Untrusted,
-        ))
+        let untrusted = build_system_prompt_with_breakdown(
+            &test_prompt_inputs(
+                &workdir,
+                prompt_dirs,
+                instruction_files,
+                TrustDecision::Untrusted,
+            ),
+            Some(TEST_MODEL),
+        )
         .0
         .expect("untrusted prompt");
         assert_eq!(

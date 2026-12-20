@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt as _;
 use indoc::indoc;
@@ -1357,11 +1357,17 @@ async fn switch_model_and_compact_pass_active_model_to_system_refresher() {
     cfg.system = Some(format!("system for {TEST_MODEL}"));
     cfg.compaction.keep_recent_tokens = 0;
 
+    let seen_models = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = Arc::clone(&seen_models);
     let mut agent = AgentTestBuilder::new(dir.path())
         .config(cfg)
         .build()
         .with_plugins(plugins)
-        .with_system_refresher(Arc::new(|model| {
+        .with_system_refresher(Arc::new(move |model| {
+            recorded
+                .lock()
+                .expect("lock seen models")
+                .push(model.to_owned());
             (Some(format!("system for {model}")), None)
         }));
 
@@ -1382,6 +1388,17 @@ async fn switch_model_and_compact_pass_active_model_to_system_refresher() {
         agent.config.system.as_deref(),
         Some(format!("system for {TEST_MODEL_ALT}").as_str())
     );
+    assert_eq!(
+        *seen_models.lock().expect("lock seen models"),
+        vec![TEST_MODEL_ALT]
+    );
+
+    agent.apply_model_target(&target, None);
+
+    assert_eq!(
+        *seen_models.lock().expect("lock seen models"),
+        vec![TEST_MODEL_ALT]
+    );
 
     _ = agent
         .compact(&mut history, CompactionTrigger::Manual, None)
@@ -1392,12 +1409,20 @@ async fn switch_model_and_compact_pass_active_model_to_system_refresher() {
         agent.config.system.as_deref(),
         Some(format!("system for {TEST_MODEL_ALT}").as_str())
     );
+    assert_eq!(
+        *seen_models.lock().expect("lock seen models"),
+        vec![TEST_MODEL_ALT, TEST_MODEL_ALT]
+    );
 
     agent.refresh_system_prompt();
 
     assert_eq!(
         agent.config.system.as_deref(),
         Some(format!("system for {TEST_MODEL_ALT}").as_str())
+    );
+    assert_eq!(
+        *seen_models.lock().expect("lock seen models"),
+        vec![TEST_MODEL_ALT, TEST_MODEL_ALT, TEST_MODEL_ALT]
     );
 }
 
