@@ -239,6 +239,20 @@ fn palette_overlay_scrolls_clicks_actions_and_dismisses_without_click_through() 
     assert_eq!(clear_action, Some(AppAction::ClearScreen));
     assert!(app.overlay().is_none());
 
+    let history = app.messages().to_vec();
+    type_text(&mut app, "/palette");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    type_text(&mut app, "clear");
+    let buf = render_buffer(&app, 100, 20);
+    let (col, row) = find_text(&buf, "Clear the transcript");
+
+    assert_eq!(
+        app.handle_mouse(left_click(col, row)),
+        Some(AppAction::Clear)
+    );
+    assert_eq!(app.messages(), history);
+    assert!(app.overlay().is_none());
+
     type_text(&mut app, "/palette");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     let buf = render_buffer(&app, 100, 20);
@@ -732,8 +746,15 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
         left_click(turn_col, turn_row),
         base + Duration::from_millis(200),
     );
-    assert_eq!(rewind_action, Some(AppAction::Rewind(1)));
+    assert_eq!(
+        rewind_action,
+        Some(AppAction::Rewind {
+            turn_index: 1,
+            prefill: true,
+        })
+    );
     assert!(app.fullscreen().is_none());
+    app.apply_rewind(1, true);
 
     app.set_input(String::new());
     type_text(&mut app, "/rewind");
@@ -741,7 +762,13 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
     let buf = render_buffer(&app, 108, 14);
     let (fork_col, fork_row) = find_text(&buf, "f fork");
     let fork_action = app.handle_mouse(left_click(fork_col, fork_row));
-    assert_eq!(fork_action, Some(AppAction::Fork(Some(0))));
+    assert_eq!(
+        fork_action,
+        Some(AppAction::Fork {
+            turn_index: Some(0),
+            prefill: Some("user turn 1".into()),
+        })
+    );
 
     app.set_input(String::new());
     type_text(&mut app, "/rewind");
@@ -1333,7 +1360,10 @@ fn double_clicking_rewind_turn_confirms_rewind_and_transcript_click_toggles_expa
             left_click(turn_col, turn_row),
             t0 + Duration::from_millis(100)
         ),
-        Some(AppAction::Rewind(4))
+        Some(AppAction::Rewind {
+            turn_index: 4,
+            prefill: true,
+        })
     );
     assert!(app.fullscreen().is_none());
 }

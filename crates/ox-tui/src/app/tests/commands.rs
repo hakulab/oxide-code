@@ -77,7 +77,10 @@ fn fork_command_emits_action() {
     type_text(&mut app, "/fork 0");
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::Fork(Some(0)))
+        Some(AppAction::Fork {
+            turn_index: Some(0),
+            prefill: None,
+        })
     );
 }
 
@@ -357,7 +360,7 @@ fn compact_command_dispatches_with_optional_instructions() {
 fn busy_guards_reject_mutating_slash_commands() {
     let cases = [
         ("/clear", "Cannot clear transcript while the agent is busy."),
-        ("/fork", "Cannot fork while the agent is busy."),
+        ("/fork", "Cannot fork session while the agent is busy."),
         ("/rewind", "Cannot rewind while the agent is busy."),
         (
             "/resume session-1",

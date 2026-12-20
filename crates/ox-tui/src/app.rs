@@ -1843,6 +1843,7 @@ impl App {
         if self.is_busy()
             || self.is_loading_plugins()
             || self.has_active_permission_overlay()
+            || matches!(self.fullscreen, Some(FullscreenMode::Rewind(_)))
             || ox_core::compaction::find_cut_point(&self.transcript.messages, keep_recent_tokens)
                 .is_none()
         {
@@ -1870,10 +1871,6 @@ impl App {
 
     pub fn push_recap_card(&mut self, content: impl Into<String>) {
         self.transcript.push_recap_card(content);
-    }
-
-    pub(crate) const fn take_transcript_cleared(&mut self) -> bool {
-        self.transcript.take_cleared()
     }
 
     #[must_use]
@@ -1929,6 +1926,12 @@ impl App {
 
     pub const fn tui_config(&self) -> &TuiConfig {
         &self.tui_config
+    }
+
+    /// Configured line-start prefix character for built-in and plugin commands.
+    #[must_use]
+    pub const fn command_prefix(&self) -> char {
+        self.tui_config.input.triggers.command
     }
 
     pub const fn keymap(&self) -> &Keymap {

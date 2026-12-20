@@ -123,8 +123,10 @@ impl App {
         };
         self.last_click = None;
         self.transcript.expanded = state.saved_expanded;
-        self.apply_rewind(state.selected_turn, state.prefill);
-        Some(AppAction::Rewind(state.selected_turn))
+        Some(AppAction::Rewind {
+            turn_index: state.selected_turn,
+            prefill: state.prefill,
+        })
     }
 
     pub(super) fn fork_rewind(&mut self) -> Option<AppAction> {
@@ -133,18 +135,21 @@ impl App {
         };
         self.last_click = None;
         self.transcript.expanded = state.saved_expanded;
-        if state.prefill
-            && let Some((_, msg)) = self
-                .transcript
+        let prefill = if state.prefill {
+            self.transcript
                 .messages
                 .iter()
                 .enumerate()
                 .filter(|&(idx, message)| is_rewindable_user_turn(idx, message))
                 .nth(state.selected_turn)
-        {
-            self.set_input(message_text(msg));
-        }
-        Some(AppAction::Fork(Some(state.selected_turn)))
+                .map(|(_, msg)| message_text(msg))
+        } else {
+            None
+        };
+        Some(AppAction::Fork {
+            turn_index: Some(state.selected_turn),
+            prefill,
+        })
     }
 
     pub(super) fn cancel_rewind(&mut self) {

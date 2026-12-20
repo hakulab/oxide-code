@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::anyhow;
+use crossterm::event::KeyCode;
 use indoc::indoc;
 use ox_core::agent::{
     Agent, AgentConfig, AgentEvent, AgentEventStream, CancellationToken, SteeringReceiver,
@@ -12,6 +13,7 @@ use ox_core::catalog::{ModelCatalog, ModelPricing};
 use ox_core::client::{ReasoningEffort, Usage, Wire};
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::config::ProviderWire;
+use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::plugin::{
     NoopHostCallback, PluginClient, PluginCommand, PluginCommandOutput, PluginCommandOutputMode,
@@ -20,22 +22,24 @@ use ox_core::plugin::{
 use ox_core::session::{SessionArchiveFilter, SessionStore};
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 use ox_core::test_support::{
-    GrandchildMode, RestartPluginFixture, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER,
-    assert_process_exits, grandchild_command, wait_for_pid_file,
+    GrandchildMode, RestartPluginFixture, ScriptedWire, SessionSeed, TEST_MODEL, TEST_MODEL_ALT,
+    TEST_PROVIDER, assert_process_exits, grandchild_command, wait_for_pid_file,
 };
 use ox_core::tools::{ToolContext, ToolRegistry};
+use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::super::actions::spawn_plugin_view_resize_refresh;
 use super::super::{
-    ActiveTurn, BackgroundEvent, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome, PluginReloadOutcome,
-    apply_clipboard_paste_outcome, apply_compact_result, apply_plugin_command_outcome,
-    apply_plugin_reload_outcome, copy_and_report_to, format_shell_output, handle_agent_event,
-    reload_plugins_in_place, run_local_shell_command, run_local_shell_command_with_cancel,
-    spawn_clipboard_paste_with, spawn_plugin_command, write_file_and_report,
+    ActiveTurn, BackgroundEvent, LoopState, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome,
+    PluginReloadOutcome, TurnPersistence, apply_clipboard_paste_outcome, apply_compact_result,
+    apply_plugin_command_outcome, apply_plugin_reload_outcome, copy_and_report_to,
+    format_shell_output, handle_agent_event, handle_app_action, reload_plugins_in_place,
+    run_local_shell_command, run_local_shell_command_with_cancel, spawn_clipboard_paste_with,
+    spawn_plugin_command, start_mailbox_turn, write_file_and_report,
 };
-use super::TestHost;
+use super::{TestHost, test_forked_session};
 use crate::app::{
     App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode, PluginLoadKind,
     SESSION_ARCHIVE_NOTICE_KEY, TranscriptEntry,
@@ -43,6 +47,7 @@ use crate::app::{
 use crate::clipboard::ClipboardContent;
 use crate::notices::NoticeSeverity;
 use crate::render::plugin_view_types::CachedPluginView;
+use crate::test_support::{ctrl, key, test_app_with_sessions};
 
 #[test]
 fn apply_compact_result_replaces_messages_and_resets_context_tokens() {
@@ -186,6 +191,8 @@ fn handle_agent_event_tracks_tool_batch_and_populates_context_snapshot() {
         .with_auto_compact_threshold_pct(85);
     app.set_context_metadata(1_000, 2_000, 8);
     let mut active_turn = ActiveTurn::default();
+    let mut turn_persistence = TurnPersistence::default();
+    let mut host = TestHost::<TestBackend>::default();
 
     handle_agent_event(
         Some(AgentEvent::ToolCallStart {
@@ -195,7 +202,9 @@ fn handle_agent_event_tracks_tool_batch_and_populates_context_snapshot() {
             summary: Some("ls".into()),
         }),
         &mut app,
+        &mut turn_persistence,
         &mut active_turn,
+        &mut host,
     );
     assert!(active_turn.active_tool_calls.contains("call_1"));
 
@@ -208,7 +217,9 @@ fn handle_agent_event_tracks_tool_batch_and_populates_context_snapshot() {
             display: None,
         }),
         &mut app,
+        &mut turn_persistence,
         &mut active_turn,
+        &mut host,
     );
     assert!(active_turn.active_tool_calls.is_empty());
     assert!(active_turn.model_turn_started_at.is_some());
@@ -1338,6 +1349,15 @@ impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
         Err("unused".into())
     }
 
+    fn persist_turn_messages(
+        &mut self,
+        _messages: &[ox_core::message::Message],
+        _persisted_prefix_len: usize,
+        _compacted: bool,
+    ) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
     fn persist_side_messages(
         &mut self,
         _session_id: Option<&str>,
@@ -1670,6 +1690,105 @@ fn push_command_events(events: &mut Vec<io::Result<crossterm::event::Event>>, li
 fn submit_command(app: &mut App, cmd: &str) -> Option<AppAction> {
     crate::test_support::type_text(app, cmd);
     app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Enter))
+}
+
+#[tokio::test]
+async fn picker_confirmation_rechecks_for_a_turn_started_by_peer_mail() {
+    for (command, confirm) in [
+        ("/resume", key(KeyCode::Enter)),
+        ("/resume", ctrl('f')),
+        ("/rewind", key(KeyCode::Enter)),
+        ("/rewind", key('f')),
+    ] {
+        let (app, _store) = test_app_with_sessions([SessionSeed::new("other")]);
+        let mut app = app
+            .with_session_id("current")
+            .with_messages(vec![Message::user("first")]);
+        let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("test terminal");
+        let mut host = TestHost {
+            start_turn: Box::new(|_, _, _| Box::pin(futures_util::stream::pending())),
+            switch_session: Box::new(|_| panic!("must not switch during a turn")),
+            fork_session: Box::new(|_, _, _| panic!("must not fork during a turn")),
+            on_rewind: Box::new(|_| panic!("must not rewind during a turn")),
+            ..TestHost::default()
+        };
+        let mut state = LoopState::new((80, 16), &mut app, &host);
+        assert_eq!(submit_command(&mut app, command), None);
+        let mail = PeerMessage {
+            id: 1,
+            from: "peer".into(),
+            to: ROOT_PEER_ID.into(),
+            body: "check this".into(),
+            timestamp_ms: 0,
+            sender_meta: None,
+        };
+        start_mailbox_turn(&mut app, &[mail], &mut state.active_turn, &mut host);
+        let history = app.messages().to_vec();
+
+        let action = app.handle_key(confirm).expect("picker action");
+        handle_app_action(
+            action,
+            &mut state.context(&mut terminal, &mut app, &mut host),
+        )
+        .await
+        .expect("handle picker confirmation");
+
+        let notice = app
+            .notices()
+            .get(BUSY_COMMAND_NOTICE_KEY)
+            .expect("busy notice");
+        assert_eq!(notice.severity, NoticeSeverity::Warn);
+        assert!(notice.message.contains("busy"), "{command} {confirm:?}");
+        assert_eq!(app.session_id(), Some("current"));
+        assert_eq!(app.messages(), history);
+        assert!(app.is_busy());
+    }
+}
+
+#[tokio::test]
+async fn rewind_fork_prefills_the_prompt_only_after_switching_sessions() {
+    for (failure, expected_id, expected_input) in [
+        (None, "child", "original prompt"),
+        (Some("fork"), "current", "draft"),
+        (Some("switch"), "current", "draft"),
+    ] {
+        let mut app = App::new(TEST_MODEL)
+            .with_session_id("current")
+            .with_messages(vec![Message::user("original prompt")]);
+        let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("test terminal");
+        let mut host = TestHost {
+            fork_session: Box::new(|_, _, _| {
+                if failure == Some("fork") {
+                    return Err(anyhow!("fork failed"));
+                }
+                Ok(Some(test_forked_session(
+                    "child",
+                    vec![Message::user("original prompt")],
+                )))
+            }),
+            switch_session: Box::new(|_| {
+                if failure == Some("switch") {
+                    return Err(anyhow!("switch failed"));
+                }
+                Ok(vec![Message::user("original prompt")])
+            }),
+            ..TestHost::default()
+        };
+        let mut state = LoopState::new((80, 16), &mut app, &host);
+        assert_eq!(submit_command(&mut app, "/rewind"), None);
+        app.set_input("draft".into());
+
+        let action = app.handle_key(key('f')).expect("fork selected prompt");
+        handle_app_action(
+            action,
+            &mut state.context(&mut terminal, &mut app, &mut host),
+        )
+        .await
+        .expect("handle fork");
+
+        assert_eq!(app.session_id(), Some(expected_id), "{failure:?}");
+        assert_eq!(app.input(), expected_input, "{failure:?}");
+    }
 }
 
 #[tokio::test]

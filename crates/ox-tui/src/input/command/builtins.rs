@@ -38,7 +38,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
     register_spec(
         registry,
         "clear",
-        "Clear transcript and conversation history",
+        "Clear the transcript and start a new session",
         None,
         CommandExecution::Queued,
         |_, _| CommandEffect::ClearTranscript,

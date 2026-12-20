@@ -61,13 +61,14 @@ use self::actions::{
 use self::actions::{
     apply_clipboard_paste_outcome, apply_compact_outcome, apply_plugin_command_outcome,
     apply_plugin_load_outcome, apply_recap_outcome, apply_service_restart_outcome,
-    apply_single_plugin_task_outcome, cancel_active_recap, handle_app_action, rewind_agent_session,
-    set_agent_reasoning_effort, spawn_diff_refresh, spawn_idle_compact, spawn_plugin_load,
-    spawn_recap, start_mailbox_turn, switch_agent_model, switch_agent_session,
+    apply_single_plugin_task_outcome, cancel_active_recap, handle_app_action,
+    persist_agent_turn_messages, rewind_agent_session, set_agent_reasoning_effort,
+    spawn_diff_refresh, spawn_idle_compact, spawn_plugin_load, spawn_recap, start_mailbox_turn,
+    switch_agent_model, switch_agent_session,
 };
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
-use crate::app::{App, AppAction, FullscreenMode, PluginLoadKind};
+use crate::app::{App, AppAction, FullscreenMode, PluginLoadKind, with_session_store};
 use crate::diff::DiffSnapshot;
 use crate::doctor::{DoctorReport, DoctorRunner};
 use crate::render::plugin_view_types::CachedPluginView;
@@ -265,6 +266,13 @@ trait RunnerHost<B: Backend> {
         cancel: CancellationToken,
     ) -> std::result::Result<SpawnRun, String>;
 
+    fn persist_turn_messages(
+        &mut self,
+        messages: &[Message],
+        persisted_prefix_len: usize,
+        compacted: bool,
+    ) -> std::result::Result<(), String>;
+
     fn persist_side_messages(
         &mut self,
         session_id: Option<&str>,
@@ -434,6 +442,15 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         AgentSpawner::from_agent(&self.agent)
             .spawn_stream(spec, RunOptions::default().with_cancel(cancel))
             .map_err(|err| err.to_string())
+    }
+
+    fn persist_turn_messages(
+        &mut self,
+        messages: &[Message],
+        persisted_prefix_len: usize,
+        compacted: bool,
+    ) -> std::result::Result<(), String> {
+        persist_agent_turn_messages(&self.agent, messages, persisted_prefix_len, compacted)
     }
 
     fn persist_side_messages(
@@ -755,6 +772,50 @@ enum LoopControl {
     Break,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct TurnPersistence {
+    persisted_prefix_len: usize,
+    unsaved_turn_compacted: Option<bool>,
+}
+
+impl TurnPersistence {
+    const fn new(persisted_prefix_len: usize) -> Self {
+        Self {
+            persisted_prefix_len,
+            unsaved_turn_compacted: None,
+        }
+    }
+
+    const fn prefix_len(self) -> usize {
+        self.persisted_prefix_len
+    }
+
+    const fn unsaved_compacted(self) -> Option<bool> {
+        self.unsaved_turn_compacted
+    }
+
+    const fn has_unsaved_turn(self) -> bool {
+        self.unsaved_turn_compacted.is_some()
+    }
+
+    const fn reset(&mut self, prefix_len: usize) {
+        self.persisted_prefix_len = prefix_len;
+        self.unsaved_turn_compacted = None;
+    }
+
+    fn clamp_to(&mut self, message_len: usize) {
+        self.persisted_prefix_len = self.persisted_prefix_len.min(message_len);
+        if self.persisted_prefix_len >= message_len {
+            self.unsaved_turn_compacted = None;
+        }
+    }
+
+    fn mark_unsaved(&mut self, compacted: bool) {
+        self.unsaved_turn_compacted =
+            Some(self.unsaved_turn_compacted.unwrap_or(false) || compacted);
+    }
+}
+
 #[derive(Default)]
 struct ActiveTurn {
     stream: Option<AgentEventStream>,
@@ -763,6 +824,7 @@ struct ActiveTurn {
     active_tool_calls: HashSet<String>,
     model_turn_started_at: Option<Instant>,
     peer_steering_injected: usize,
+    compacted: bool,
 }
 
 impl ActiveTurn {
@@ -779,6 +841,7 @@ impl ActiveTurn {
         self.active_tool_calls.clear();
         self.model_turn_started_at = None;
         self.peer_steering_injected = 0;
+        self.compacted = false;
     }
 
     fn reset_model_turn(&mut self) {
@@ -1013,6 +1076,7 @@ struct LoopContext<'ctx, B: Backend, H: RunnerHost<B>> {
     terminal_size: &'ctx mut (u16, u16),
     plugin_view_resize_deadline: &'ctx mut Option<Instant>,
     app: &'ctx mut App,
+    turn_persistence: &'ctx mut TurnPersistence,
     active_turn: &'ctx mut ActiveTurn,
     active_btw: &'ctx mut ActiveBtw,
     active_side: &'ctx mut ActiveSideTurn,
@@ -1041,6 +1105,7 @@ impl<B: Backend, H: RunnerHost<B>> LoopContext<'_, B, H> {
 struct LoopState {
     terminal_size: (u16, u16),
     plugin_view_resize_deadline: Option<Instant>,
+    turn_persistence: TurnPersistence,
     active_turn: ActiveTurn,
     active_btw: ActiveBtw,
     active_side: ActiveSideTurn,
@@ -1100,6 +1165,7 @@ impl LoopState {
         Self {
             terminal_size: initial_size,
             plugin_view_resize_deadline: None,
+            turn_persistence: TurnPersistence::new(app.messages().len()),
             active_turn: ActiveTurn::default(),
             active_btw: ActiveBtw::default(),
             active_side: ActiveSideTurn::default(),
@@ -1135,6 +1201,7 @@ impl LoopState {
             terminal_size: &mut self.terminal_size,
             plugin_view_resize_deadline: &mut self.plugin_view_resize_deadline,
             app,
+            turn_persistence: &mut self.turn_persistence,
             active_turn: &mut self.active_turn,
             active_btw: &mut self.active_btw,
             active_side: &mut self.active_side,
@@ -1322,6 +1389,7 @@ where
     let immediate = drain_agent_events(
         maybe_agent,
         app,
+        &mut state.turn_persistence,
         &mut state.active_turn,
         host,
         &state.background_tx,
@@ -1460,6 +1528,7 @@ fn handle_background_event<B: Backend, H: RunnerHost<B>>(
             apply_compact_outcome(
                 outcome,
                 app,
+                &mut state.turn_persistence,
                 &mut state.active_turn,
                 &mut state.active_manual_compact,
                 &mut state.active_idle_compact,
@@ -1771,25 +1840,20 @@ where
         ctx.active_idle_compact.cancel_and_clear();
     }
     let action = ctx.app.handle_key(key);
-    let cleared = ctx.app.take_transcript_cleared();
-    if cleared {
-        ctx.active_idle_compact.cancel_and_clear();
-        cancel_active_recap(ctx.app, ctx.active_recap);
-    }
     if is_press {
         if recap_due
-            && !cleared
             && !matches!(
                 action,
                 Some(
                     AppAction::Quit
                         | AppAction::Submit { .. }
                         | AppAction::RequestRecap { .. }
+                        | AppAction::Clear
                         | AppAction::ArchiveSession
                         | AppAction::SwitchSession(_)
-                        | AppAction::Fork(_)
+                        | AppAction::Fork { .. }
                         | AppAction::ForkSession { .. }
-                        | AppAction::Rewind(_)
+                        | AppAction::Rewind { .. }
                 )
             )
         {
@@ -1821,13 +1885,15 @@ async fn next_agent_event(stream: &mut Option<AgentEventStream>) -> Option<Agent
 fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
     first: Option<AgentEvent>,
     app: &mut App,
+    turn_persistence: &mut TurnPersistence,
     active_turn: &mut ActiveTurn,
     host: &mut H,
     background_tx: &mpsc::UnboundedSender<BackgroundEvent>,
 ) -> bool {
     let mut compacted = matches!(first, Some(AgentEvent::Compacted { .. }));
     let mut diff_mutated = is_diff_mutating_event(first.as_ref());
-    let (mut immediate, mut pending_mail) = handle_agent_event(first, app, active_turn);
+    let (mut immediate, mut pending_mail) =
+        handle_agent_event(first, app, turn_persistence, active_turn, host);
     for _ in 0..MAX_DRAIN_AGENT_EVENTS {
         if !pending_mail.is_empty() {
             break;
@@ -1844,7 +1910,8 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
         if is_diff_mutating_event(next.as_ref()) {
             diff_mutated = true;
         }
-        let (next_immediate, next_mail) = handle_agent_event(next, app, active_turn);
+        let (next_immediate, next_mail) =
+            handle_agent_event(next, app, turn_persistence, active_turn, host);
         if next_immediate {
             immediate = true;
         }
@@ -2139,13 +2206,16 @@ fn finish_turn(app: &mut App, active_turn: &mut ActiveTurn) {
     app.record_activity(Instant::now().into_std());
 }
 
-fn handle_agent_event(
+fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
     maybe_agent: Option<AgentEvent>,
     app: &mut App,
+    turn_persistence: &mut TurnPersistence,
     active_turn: &mut ActiveTurn,
+    host: &mut H,
 ) -> (bool, Vec<PeerMessage>) {
     let Some(event) = maybe_agent else {
         finish_turn(app, active_turn);
+        reconcile_persisted_history_after_incomplete_turn(app, turn_persistence);
         if app.is_busy() {
             app.apply_agent_event(AgentEvent::Error("agent stream ended unexpectedly".into()));
         }
@@ -2163,6 +2233,8 @@ fn handle_agent_event(
             | AgentEvent::Error(_)
     );
     let mut pending_mail = Vec::new();
+    let mut done_compacted = None;
+    let mut reconcile_after_incomplete = false;
     match &event {
         AgentEvent::ToolCallStart { id, .. } => {
             active_turn.active_tool_calls.insert(id.clone());
@@ -2187,15 +2259,22 @@ fn handle_agent_event(
             active_turn.reset_model_turn();
         }
 
+        AgentEvent::Compacted { messages, .. } => {
+            active_turn.compacted = true;
+            if !messages.is_empty() {
+                turn_persistence.reset(messages.len());
+            }
+        }
+
         AgentEvent::TextDelta(_)
         | AgentEvent::ThinkingDelta(_)
         | AgentEvent::Compacting { .. }
-        | AgentEvent::Compacted { .. }
         | AgentEvent::CompactionFailed { .. }
         | AgentEvent::CompactionWarning(_)
         | AgentEvent::SessionModeChanged(_) => {}
 
         AgentEvent::Done { .. } => {
+            done_compacted = Some(active_turn.compacted);
             finish_turn(app, active_turn);
             if let Some(mailbox) = app.mailbox() {
                 pending_mail = mailbox.drain_inbox(ROOT_PEER_ID);
@@ -2203,11 +2282,53 @@ fn handle_agent_event(
         }
 
         AgentEvent::Error(_) => {
+            reconcile_after_incomplete = true;
             finish_turn(app, active_turn);
         }
     }
     app.apply_agent_event(event);
+    if reconcile_after_incomplete {
+        reconcile_persisted_history_after_incomplete_turn(app, turn_persistence);
+    }
+    if let Some(compacted) = done_compacted {
+        let persist_compacted = turn_persistence.unsaved_compacted().unwrap_or(false) || compacted;
+        match host.persist_turn_messages(
+            app.messages(),
+            turn_persistence.prefix_len(),
+            persist_compacted,
+        ) {
+            Ok(()) => {
+                turn_persistence.reset(app.messages().len());
+            }
+            Err(err) => {
+                turn_persistence.mark_unsaved(compacted);
+                app.push_system_message(format!("failed to persist session: {err}"));
+            }
+        }
+    }
     (immediate, pending_mail)
+}
+
+fn reconcile_persisted_history_after_incomplete_turn(
+    app: &mut App,
+    turn_persistence: &mut TurnPersistence,
+) {
+    let (Some(store), Some(session_id)) = (
+        app.session_store().cloned(),
+        app.session_id().map(str::to_owned),
+    ) else {
+        return;
+    };
+    match with_session_store(&store, |s| s.load_hydrated_active_messages(&session_id)) {
+        Ok(persisted) if persisted.len() > turn_persistence.prefix_len() => {
+            turn_persistence.reset(persisted.len());
+            app.replace_messages(persisted);
+        }
+        Ok(_) => {}
+        Err(err) => {
+            app.push_system_message(format!("failed to reload session history: {err}"));
+        }
+    }
 }
 
 fn elapsed_model_turn_ms(model_turn_started_at: Option<Instant>, app: &App) -> Option<i64> {
