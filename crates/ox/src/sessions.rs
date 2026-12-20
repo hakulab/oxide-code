@@ -478,10 +478,24 @@ pub(crate) fn run_sessions_delete(
 /// excluding live sessions protected by advisory leases or discovered in the local peer registry.
 ///
 /// When `args.dry_run` is `true`, the database is opened read-only and missing databases are
-/// reported as empty without creating or mutating any files.
+/// reported as empty without creating a missing database or mutating peer registry files.
 pub(crate) async fn run_sessions_prune(
     session_db: Option<PathBuf>,
     args: &SessionPruneArgs,
+    stdout: impl Write,
+) -> Result<()> {
+    let peer_registry = if args.dry_run {
+        None
+    } else {
+        PeerRegistry::default_registry().ok()
+    };
+    run_sessions_prune_with_registry(session_db, args, peer_registry.as_ref(), stdout).await
+}
+
+async fn run_sessions_prune_with_registry(
+    session_db: Option<PathBuf>,
+    args: &SessionPruneArgs,
+    peer_registry: Option<&PeerRegistry>,
     mut stdout: impl Write,
 ) -> Result<()> {
     let older_than_ms = parse_prune_args(args)?;
@@ -511,13 +525,12 @@ pub(crate) async fn run_sessions_prune(
                 db_path.display()
             )
         })?;
-        let mut excluded = lease_dir.probe_live_readonly().with_context(|| {
+        let excluded = lease_dir.probe_live_readonly().with_context(|| {
             format!(
                 "failed to inspect live session leases for {}",
                 db_path.display()
             )
         })?;
-        excluded.extend(discover_live_session_ids().await);
         return run_sessions_prune_with_policy(
             &store,
             &PrunePolicy {
@@ -540,7 +553,7 @@ pub(crate) async fn run_sessions_prune(
     let store = SessionStore::open(&db_path)
         .with_context(|| format!("failed to open session database {}", db_path.display()))?;
     let mut excluded = lease_guard.live_session_ids().clone();
-    excluded.extend(discover_live_session_ids().await);
+    excluded.extend(discover_live_session_ids(peer_registry).await);
 
     run_sessions_prune_with_policy(
         &store,
@@ -651,8 +664,8 @@ fn run_sessions_prune_with_policy(
     Ok(())
 }
 
-async fn discover_live_session_ids() -> HashSet<String> {
-    let Ok(registry) = PeerRegistry::default_registry() else {
+async fn discover_live_session_ids(registry: Option<&PeerRegistry>) -> HashSet<String> {
+    let Some(registry) = registry else {
         return HashSet::new();
     };
     match registry.discover_live().await {
@@ -846,7 +859,7 @@ mod tests {
         ActiveSession, SessionContext, SessionMode, derive_session_title, format_byte_size,
         format_timestamp_millis, parse_duration_millis, prepare_session, resolve_session_db_path,
         run_sessions_archive, run_sessions_delete, run_sessions_list, run_sessions_live_in,
-        run_sessions_prune, run_sessions_prune_with_excluded, run_sessions_show,
+        run_sessions_prune_with_excluded, run_sessions_prune_with_registry, run_sessions_show,
         run_sessions_unarchive, run_sessions_vacuum,
     };
     use crate::{SessionPruneArgs, SessionShowArgs};
@@ -1805,14 +1818,14 @@ mod tests {
         let stale_lock = lease_dir.dir().join("s-stale.lock");
         std::fs::write(&stale_lock, b"").expect("write stale lock");
 
-        // While leased, s-live is skipped and s-stale (unlocked) is pruned and cleaned up.
         let mut out = Vec::new();
-        run_sessions_prune(
+        run_sessions_prune_with_registry(
             Some(db_path.clone()),
             &SessionPruneArgs {
                 archived_only: true,
                 ..Default::default()
             },
+            None,
             &mut out,
         )
         .await
@@ -1827,15 +1840,15 @@ mod tests {
             "stale lock file should be removed during prune"
         );
 
-        // After dropping the lease, s-live becomes eligible for pruning.
         drop(lease);
         let mut out = Vec::new();
-        run_sessions_prune(
+        run_sessions_prune_with_registry(
             Some(db_path.clone()),
             &SessionPruneArgs {
                 archived_only: true,
                 ..Default::default()
             },
+            None,
             &mut out,
         )
         .await
@@ -1852,13 +1865,14 @@ mod tests {
         let missing_lease_dir = ox_core::session::SessionLeaseDir::for_db(&missing_db);
 
         let mut out = Vec::new();
-        run_sessions_prune(
+        run_sessions_prune_with_registry(
             Some(missing_db.clone()),
             &SessionPruneArgs {
                 archived_only: true,
                 dry_run: true,
                 ..Default::default()
             },
+            None,
             &mut out,
         )
         .await
@@ -1887,13 +1901,14 @@ mod tests {
         let existing_lease_dir = ox_core::session::SessionLeaseDir::for_db(&existing_db);
 
         let mut out = Vec::new();
-        run_sessions_prune(
+        run_sessions_prune_with_registry(
             Some(existing_db.clone()),
             &SessionPruneArgs {
                 archived_only: true,
                 dry_run: true,
                 ..Default::default()
             },
+            None,
             &mut out,
         )
         .await

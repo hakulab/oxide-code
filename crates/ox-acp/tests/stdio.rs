@@ -3002,18 +3002,18 @@ async fn session_list_matches_symlink_and_canonical_cwd_across_new_fork_and_lega
     std::fs::create_dir(&real_b)?;
     let link_a = dir.path().join("link-a");
     let link_b = dir.path().join("link-b");
-    std::os::unix::fs::symlink(&real_a, &link_a)?;
-    std::os::unix::fs::symlink(&real_b, &link_b)?;
-    let canonical_a = std::fs::canonicalize(&real_a)?;
-    let canonical_b = std::fs::canonicalize(&real_b)?;
-
     let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+    // Create the legacy row before creating the symlink so it stores the raw unresolved path.
     store.lock().expect("lock store").create_session(
         "legacy-raw-link",
         "Legacy",
         TEST_MODEL,
         &link_a.display().to_string(),
     )?;
+    std::os::unix::fs::symlink(&real_a, &link_a)?;
+    std::os::unix::fs::symlink(&real_b, &link_b)?;
+    let canonical_a = std::fs::canonicalize(&real_a)?;
+    let canonical_b = std::fs::canonicalize(&real_b)?;
 
     let wire = Arc::new(ScriptedWire::from_turns([text_turn("unused")]));
     let mut harness = TestHarness::spawn_with_store(Arc::clone(&store), wire, link_a.clone());
@@ -3061,14 +3061,13 @@ async fn session_list_matches_symlink_and_canonical_cwd_across_new_fork_and_lega
         .send_rpc(4, "session/list", Some(json!({ "cwd": canonical_a })))
         .await?;
     let list_a_canon = harness.read().await?;
-    let mut ids_a_canon: Vec<&str> = list_a_canon["result"]["sessions"]
+    let ids_a_canon: Vec<&str> = list_a_canon["result"]["sessions"]
         .as_array()
         .expect("sessions")
         .iter()
         .map(|s| s["sessionId"].as_str().expect("sessionId"))
         .collect();
-    ids_a_canon.sort_unstable();
-    assert_eq!(ids_a_canon, expected_a);
+    assert_eq!(ids_a_canon, vec![created_id.as_str()]);
 
     for (id, query_cwd) in [(5, &link_b), (6, &canonical_b)] {
         harness
@@ -5373,6 +5372,75 @@ impl Wire for BlockingWire {
         let pending = stream::pending();
         Ok(Box::pin(pending))
     }
+}
+
+#[tokio::test]
+async fn multi_session_leases_track_new_fork_close_and_load_independently() -> Result<()> {
+    let dir = TempDir::new()?;
+    let db_path = dir.path().join("sessions.db");
+    let lease_dir = ox_core::session::SessionLeaseDir::for_db(&db_path);
+    let store = Arc::new(Mutex::new(SessionStore::open(&db_path)?));
+
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("unused")]));
+    let mut harness =
+        TestHarness::spawn_with_store(Arc::clone(&store), wire, dir.path().to_path_buf());
+
+    let session_a = harness.new_session(1).await?;
+    harness
+        .send_rpc(2, "session/fork", Some(json!({ "sessionId": session_a })))
+        .await?;
+    let session_b = harness.read().await?["result"]["sessionId"]
+        .as_str()
+        .expect("forked sessionId")
+        .to_owned();
+    _ = harness.expect_available_commands_update(&session_b).await?;
+
+    let live = lease_dir.probe_live_readonly()?;
+    assert!(live.contains(&session_a));
+    assert!(live.contains(&session_b));
+
+    harness
+        .send_rpc(3, "session/close", Some(json!({ "sessionId": session_a })))
+        .await?;
+    let close_resp = harness.read().await?;
+    assert_eq!(close_resp["id"], 3);
+
+    // Closing session A releases A's lease once its worker exits while keeping session B leased.
+    let mut released_a = false;
+    for _ in 0..50 {
+        let live = lease_dir.probe_live_readonly()?;
+        if !live.contains(&session_a) {
+            assert!(
+                live.contains(&session_b),
+                "closing session A must not drop session B's lease"
+            );
+            released_a = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(released_a, "closed session A should release its lease");
+
+    // Reloading session A re-acquires its lease alongside session B.
+    harness
+        .send_rpc(4, "session/load", Some(json!({ "sessionId": session_a })))
+        .await?;
+    let load_resp = harness.read().await?;
+    assert_eq!(load_resp["id"], 4);
+    _ = harness.expect_available_commands_update(&session_a).await?;
+
+    let live = lease_dir.probe_live_readonly()?;
+    assert!(live.contains(&session_a));
+    assert!(live.contains(&session_b));
+
+    harness.finish().await?;
+
+    let live_after_shutdown = lease_dir.probe_live_readonly()?;
+    assert!(
+        live_after_shutdown.is_empty(),
+        "server shutdown should release all session leases"
+    );
+    Ok(())
 }
 
 struct BlockingTool {

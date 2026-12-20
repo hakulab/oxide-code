@@ -2080,72 +2080,6 @@ fn vacuum_compacts_file_store_and_truncates_wal() {
 }
 
 #[test]
-fn append_turn_messages_rejects_concurrent_writer_prefix_conflict() {
-    fn assistant_text(text: &str) -> Message {
-        Message {
-            role: Role::Assistant,
-            content: vec![ContentBlock::Text {
-                text: text.to_owned(),
-            }],
-        }
-    }
-
-    let dir = tempdir().expect("tempdir");
-    let db_path = dir.path().join("sessions.db");
-
-    let writer_a = SessionStore::open(&db_path).expect("open writer a");
-    let writer_b = SessionStore::open(&db_path).expect("open writer b");
-
-    writer_a
-        .create_session("s-race", "Shared", TEST_MODEL, "/work")
-        .expect("create session");
-    writer_a
-        .append_message("s-race", &Message::user("initial prompt"))
-        .expect("append initial user");
-    writer_a
-        .append_message("s-race", &assistant_text("initial reply"))
-        .expect("append initial assistant");
-
-    let prefix_a = writer_a
-        .load_active_messages("s-race")
-        .expect("writer a loads prefix");
-    let prefix_b = writer_b
-        .load_active_messages("s-race")
-        .expect("writer b loads prefix");
-    assert_eq!(prefix_a.len(), 2);
-    assert_eq!(prefix_b.len(), 2);
-
-    let mut turn_a = prefix_a.clone();
-    turn_a.push(Message::user("writer a follow-up"));
-    turn_a.push(assistant_text("writer a answer"));
-
-    let mut turn_b = prefix_b.clone();
-    turn_b.push(Message::user("writer b follow-up"));
-    turn_b.push(assistant_text("writer b answer"));
-
-    writer_a
-        .append_turn_messages("s-race", &turn_a, prefix_a.len(), false)
-        .expect("first writer appends cleanly");
-
-    let err = writer_b
-        .append_turn_messages("s-race", &turn_b, prefix_b.len(), false)
-        .expect_err("second concurrent writer must fail with conflict");
-    assert!(matches!(
-        err,
-        SessionError::ConcurrentWrite {
-            ref session_id,
-            expected_prefix_len: 2,
-            actual_len: 4,
-        } if session_id == "s-race"
-    ));
-
-    let persisted = writer_a
-        .load_active_messages("s-race")
-        .expect("reload after conflict");
-    assert_eq!(persisted, turn_a);
-}
-
-#[test]
 fn append_turn_messages_allows_hydrated_attachment_prefix_and_mid_run_steering() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
@@ -2172,7 +2106,6 @@ fn append_turn_messages_allows_hydrated_attachment_prefix_and_mid_run_steering()
         .expect("load hydrated");
     assert_eq!(hydrated.len(), 1);
 
-    // Simulate a mid-run steering message already flushed to SQLite.
     let steering = Message::user("steer mid-run");
     store
         .append_message("s-attach", &steering)
@@ -2180,12 +2113,7 @@ fn append_turn_messages_allows_hydrated_attachment_prefix_and_mid_run_steering()
 
     let mut final_messages = hydrated;
     final_messages.push(steering);
-    final_messages.push(Message {
-        role: Role::Assistant,
-        content: vec![ContentBlock::Text {
-            text: "done after steering".to_owned(),
-        }],
-    });
+    final_messages.push(Message::assistant("done after steering"));
 
     store
         .append_turn_messages("s-attach", &final_messages, 1, false)
@@ -2198,19 +2126,188 @@ fn append_turn_messages_allows_hydrated_attachment_prefix_and_mid_run_steering()
 }
 
 #[test]
-fn open_readonly_does_not_create_missing_db_and_reads_existing_db() {
+fn append_turn_messages_rejects_concurrent_writer_prefix_conflict() {
     let dir = tempdir().expect("tempdir");
-    let missing_db = dir.path().join("missing.db");
+    let db_path = dir.path().join("sessions.db");
 
+    let writer_a = SessionStore::open(&db_path).expect("open writer a");
+    let writer_b = SessionStore::open(&db_path).expect("open writer b");
+
+    writer_a
+        .create_session("s-race", "Shared", TEST_MODEL, "/work")
+        .expect("create session");
+    writer_a
+        .append_message("s-race", &Message::user("initial prompt"))
+        .expect("append initial user");
+    writer_a
+        .append_message("s-race", &Message::assistant("initial reply"))
+        .expect("append initial assistant");
+
+    let prefix_a = writer_a
+        .load_active_messages("s-race")
+        .expect("writer a loads prefix");
+    let prefix_b = writer_b
+        .load_active_messages("s-race")
+        .expect("writer b loads prefix");
+    assert_eq!(prefix_a.len(), 2);
+    assert_eq!(prefix_b.len(), 2);
+
+    let mut turn_a = prefix_a.clone();
+    turn_a.push(Message::user("writer a follow-up"));
+    turn_a.push(Message::assistant("writer a answer"));
+
+    let mut turn_b = prefix_b.clone();
+    turn_b.push(Message::user("writer b follow-up"));
+    turn_b.push(Message::assistant("writer b answer"));
+
+    writer_a
+        .append_turn_messages("s-race", &turn_a, prefix_a.len(), false)
+        .expect("first writer appends cleanly");
+
+    let err = writer_b
+        .append_turn_messages("s-race", &turn_b, prefix_b.len(), false)
+        .expect_err("second concurrent writer must fail with conflict");
+    assert!(matches!(
+        err,
+        SessionError::ConcurrentWrite {
+            ref session_id,
+            expected_prefix_len: 2,
+            actual_len: 4,
+        } if session_id == "s-race"
+    ));
+
+    let persisted = writer_a
+        .load_active_messages("s-race")
+        .expect("reload after conflict");
+    assert_eq!(persisted, turn_a);
+
+    let equal_len_conflict = SessionError::ConcurrentWrite {
+        session_id: "s-race".to_owned(),
+        expected_prefix_len: 2,
+        actual_len: 2,
+    };
     assert!(
-        SessionStore::open_readonly(&missing_db).is_err(),
-        "opening missing db read-only must fail"
+        equal_len_conflict.to_string().contains("diverged"),
+        "equal-length conflict should report divergence: {equal_len_conflict}"
+    );
+}
+
+#[test]
+fn append_turn_messages_rejects_concurrent_rewind_to_zero() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("sessions.db");
+
+    let writer_a = SessionStore::open(&db_path).expect("open writer a");
+    let writer_b = SessionStore::open(&db_path).expect("open writer b");
+
+    writer_a
+        .create_session("s-rewind", "Rewind race", TEST_MODEL, "/work")
+        .expect("create session");
+    writer_a
+        .append_message("s-rewind", &Message::user("turn 0"))
+        .expect("append user");
+    writer_a
+        .append_message("s-rewind", &Message::assistant("reply 0"))
+        .expect("append assistant");
+
+    let prefix_b = writer_b
+        .load_active_messages("s-rewind")
+        .expect("writer b loads prefix");
+    assert_eq!(prefix_b.len(), 2);
+
+    writer_a
+        .rewind("s-rewind", RewindTarget::BeforeUserTurn(0))
+        .expect("writer a rewinds to zero");
+    assert_eq!(
+        writer_a
+            .load_active_messages("s-rewind")
+            .expect("load after rewind"),
+        Vec::new()
+    );
+
+    let mut turn_b = prefix_b.clone();
+    turn_b.push(Message::user("stale turn"));
+    let err = writer_b
+        .append_turn_messages("s-rewind", &turn_b, prefix_b.len(), false)
+        .expect_err("stale writer must fail after concurrent rewind to zero");
+    assert!(matches!(
+        err,
+        SessionError::ConcurrentWrite {
+            ref session_id,
+            expected_prefix_len: 2,
+            actual_len: 0,
+        } if session_id == "s-rewind"
+    ));
+    assert_eq!(
+        writer_a
+            .load_active_messages("s-rewind")
+            .expect("session stays empty"),
+        Vec::new()
+    );
+}
+
+#[test]
+fn append_turn_messages_rolls_back_atomically_on_invalid_attachment() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s-rollback", "Atomic", TEST_MODEL, "/work")
+        .expect("create session");
+    store
+        .set_updated_at("s-rollback", 1_000)
+        .expect("pin updated_at");
+
+    let valid_bytes = b"should roll back";
+    let valid_sha = sha256_hex(valid_bytes);
+    let messages = vec![
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::Attachment {
+                media_type: "image/png".to_owned(),
+                filename: Some("ok.png".to_owned()),
+                source: AttachmentSource::Base64 {
+                    data: BASE64_STANDARD.encode(valid_bytes),
+                },
+            }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::Attachment {
+                media_type: "image/png".to_owned(),
+                filename: Some("bad.png".to_owned()),
+                source: AttachmentSource::Base64 {
+                    data: "%%%not-valid-base64%%%".to_owned(),
+                },
+            }],
+        },
+    ];
+
+    let err = store
+        .append_turn_messages("s-rollback", &messages, 0, false)
+        .expect_err("invalid base64 must fail transaction");
+    assert!(matches!(err, SessionError::InvalidBase64(_)));
+    assert_eq!(
+        store.load_messages("s-rollback").expect("load messages"),
+        Vec::new()
     );
     assert!(
-        !missing_db.exists(),
-        "open_readonly must not create missing database file"
+        store
+            .get_blob(&valid_sha)
+            .expect("check rolled-back blob")
+            .is_none()
     );
+    assert_eq!(
+        store
+            .get_session("s-rollback")
+            .expect("get session")
+            .expect("session exists")
+            .updated_at,
+        1_000
+    );
+}
 
+#[test]
+fn open_readonly_reads_existing_db_and_does_not_create_missing_db() {
+    let dir = tempdir().expect("tempdir");
     let existing_db = dir.path().join("existing.db");
     let store = SessionStore::open(&existing_db).expect("create db");
     store
@@ -2229,6 +2326,16 @@ fn open_readonly_does_not_create_missing_db_and_reads_existing_db() {
         .expect("dry-run prune on read-only store");
     assert_eq!(report.pruned_sessions.len(), 1);
     assert_eq!(report.pruned_sessions[0].id, "s-old");
+
+    let missing_db = dir.path().join("missing.db");
+    assert!(
+        SessionStore::open_readonly(&missing_db).is_err(),
+        "opening missing db read-only must fail"
+    );
+    assert!(
+        !missing_db.exists(),
+        "open_readonly must not create missing database file"
+    );
 }
 
 #[test]

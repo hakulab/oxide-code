@@ -96,8 +96,8 @@ pub enum SessionError {
     EmptyPrunePolicy,
     /// Another writer modified the session's persisted history before this turn was appended.
     #[error(
-        "concurrent write conflict on session {session_id} \
-         (expected prefix of {expected_prefix_len} messages, found {actual_len} persisted)"
+        "{}",
+        format_concurrent_write_error(session_id, *expected_prefix_len, *actual_len)
     )]
     ConcurrentWrite {
         /// Identifier of the session with conflicting persisted history.
@@ -767,18 +767,12 @@ impl SessionStore {
 
         let (persisted, _) = load_active_history_conn(&tx, session_id)?;
         let persisted_len = persisted.len();
-        let skip = if !compacted && persisted_len == 0 {
-            persisted_prefix_len
-        } else {
-            persisted_len
-        };
-        let prefix_conflict =
-            (!compacted && persisted_len > 0 && persisted_len < persisted_prefix_len)
-                || skip > messages.len()
-                || !persisted
-                    .iter()
-                    .zip(messages)
-                    .all(|(lhs, rhs)| messages_match(lhs, rhs));
+        let prefix_conflict = (!compacted && persisted_len < persisted_prefix_len)
+            || persisted_len > messages.len()
+            || !persisted
+                .iter()
+                .zip(messages)
+                .all(|(lhs, rhs)| messages_match(lhs, rhs));
         if prefix_conflict {
             return Err(SessionError::ConcurrentWrite {
                 session_id: session_id.to_owned(),
@@ -787,7 +781,7 @@ impl SessionStore {
             });
         }
 
-        let new_messages = &messages[skip..];
+        let new_messages = &messages[persisted_len..];
         if !new_messages.is_empty() {
             let now = now_millis();
             tx.execute(
@@ -1155,6 +1149,24 @@ fn content_blocks_match(persisted: &ContentBlock, incoming: &ContentBlock) -> bo
                     .is_ok_and(|raw| schema::sha256_hex(&raw) == *sha256)
         }
         _ => false,
+    }
+}
+
+fn format_concurrent_write_error(
+    session_id: &str,
+    expected_prefix_len: usize,
+    actual_len: usize,
+) -> String {
+    if expected_prefix_len == actual_len {
+        format!(
+            "concurrent write conflict on session {session_id} \
+             (persisted prefix of {actual_len} messages diverged)"
+        )
+    } else {
+        format!(
+            "concurrent write conflict on session {session_id} \
+             (expected prefix of {expected_prefix_len} messages, found {actual_len} persisted)"
+        )
     }
 }
 

@@ -114,7 +114,7 @@ Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` gl
   - `--older-than <duration>`: Prune sessions not updated within `<duration>` (units: `s`, `m`, `h`, `d`, `w`, for example `30d` or `12h`).
   - `--keep-latest <n>`: Retain at least the `N` most recently updated sessions within the candidate scope.
   - `--archived-only`: Restrict pruning to archived sessions only.
-  - `--dry-run`: Print matching sessions and orphaned blobs read-only without creating or modifying the database.
+  - `--dry-run`: Print matching sessions and orphaned blobs read-only without creating a missing database or modifying session data.
 
 - `ox sessions vacuum`: Compact `sessions.db`, truncate its `-wal` sidecar, and print before/after sizes and reclaimed bytes.
 
