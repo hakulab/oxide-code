@@ -475,10 +475,14 @@ impl ComposerState {
         self.input.is_empty() && self.pending_attachments.is_empty()
     }
 
-    pub(super) fn clear_all(&mut self) {
-        self.input.clear();
+    fn prune_unreferenced_pastes(&mut self) {
         self.paste_store
             .retain_referenced(|placeholder| self.input.references_substring(placeholder));
+    }
+
+    pub(super) fn clear_all(&mut self) {
+        self.input.clear();
+        self.prune_unreferenced_pastes();
         self.pending_attachments.clear();
         self.reset_history_browsing();
         self.clear_trigger();
@@ -495,7 +499,7 @@ impl ComposerState {
 
     pub(super) fn set_input(&mut self, text: String) {
         self.input.set_text(text);
-        self.paste_store.clear();
+        self.prune_unreferenced_pastes();
         self.reset_history_browsing();
         self.clear_trigger();
     }
@@ -503,7 +507,7 @@ impl ComposerState {
     pub(super) fn take_expanded_input(&mut self) -> String {
         let raw = self.input.take_text();
         let expanded = self.paste_store.expand_all(&raw);
-        self.paste_store.clear();
+        self.prune_unreferenced_pastes();
         expanded
     }
 

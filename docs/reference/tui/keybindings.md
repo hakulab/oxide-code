@@ -113,13 +113,17 @@ Inline overlays and trigger completion popups handle their own navigation keys w
 
 ### Confirmation
 
-| Key                                               | Description                               |
-| ------------------------------------------------- | ----------------------------------------- |
-| `Left`, `Right`, `Up`, `Down`, `Tab`, `Shift+Tab` | Toggle between Yes and No                 |
-| `y`                                               | Answer Yes immediately                    |
-| `n`                                               | Answer No immediately                     |
-| `Enter`                                           | Confirm the highlighted choice            |
-| `Esc`                                             | Dismiss the confirmation (defaults to No) |
+| Key                                 | Description                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------- |
+| `Left`, `Right`, `Tab`, `Shift+Tab` | Move between decision buttons                                             |
+| `Up`, `Down`                        | Scroll the message when it overflows, or move between buttons if it fits  |
+| `PageUp`, `PageDown`                | Scroll the message by one page when it overflows                          |
+| `y`                                 | Answer Yes or Allow once immediately                                      |
+| `a`                                 | Allow in this session immediately on permission prompts with session rule |
+| `n`                                 | Answer No or Deny immediately                                             |
+| `d`                                 | Deny in this session immediately on permission prompts with session rule  |
+| `Enter`                             | Confirm the highlighted choice                                            |
+| `Esc`                               | Dismiss the confirmation (defaults to No or Deny)                         |
 
 ### Text Input
 

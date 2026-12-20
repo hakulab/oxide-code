@@ -131,7 +131,7 @@ impl PluginViewState {
     }
 
     #[must_use]
-    pub(crate) fn needs_resize_refresh(&self, viewport: (u16, u16)) -> bool {
+    fn needs_resize_refresh(&self, viewport: (u16, u16)) -> bool {
         self.requested_viewport.unwrap_or(self.rendered_viewport) != viewport
     }
 

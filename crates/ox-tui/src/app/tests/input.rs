@@ -632,6 +632,40 @@ fn folded_paste_survives_clear_and_undo_on_submit() {
 }
 
 #[test]
+fn killed_folded_paste_survives_submit_and_expands_on_yank() {
+    let mut app = test_app();
+    let long_paste = (1..=10)
+        .map(|i| format!("yanked line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    app.handle_paste(long_paste.clone());
+    assert_eq!(app.input(), "[Pasted text #1 +10 lines]");
+
+    assert_eq!(app.handle_key(ctrl('u')), None);
+    assert_eq!(app.input(), "");
+
+    type_text(&mut app, "other message");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::Submit {
+            text: "other message".into(),
+            attachments: Vec::new(),
+        })
+    );
+
+    assert_eq!(app.handle_key(ctrl('y')), None);
+    assert_eq!(app.input(), "[Pasted text #1 +10 lines]");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::Submit {
+            text: long_paste,
+            attachments: Vec::new(),
+        })
+    );
+}
+
+#[test]
 fn paste_media_file_stages_removes_and_submits_attachments() {
     let dir = tempfile::TempDir::new().expect("create temp dir");
     let png = dir.path().join("diagram.png");

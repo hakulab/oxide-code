@@ -19,7 +19,7 @@ use super::{
 use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
-use crate::permissions::permission_channel;
+use crate::permissions::{PendingPermissionRequest, permission_channel};
 use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 
 #[test]
@@ -737,24 +737,36 @@ fn permission_overlay_scrolls_long_arguments_with_fixed_controls() {
         Some("bash: cargo test".into()),
     ));
 
-    let initial = render_to_string(&app, 90, 20);
+    let initial = render_to_string(&app, 90, 16);
     assert!(initial.contains("arg_line_01: value_01"));
+    assert!(initial.contains("arg_line_02: value_02"));
     assert!(
-        !initial.contains("arg_line_18: value_18"),
-        "long arguments should overflow the initial viewport:\n{initial}"
+        !initial.contains("arg_line_03: value_03"),
+        "4-row body should show heading, blank line, and first two arg lines:\n{initial}"
     );
     assert!(
-        initial.contains("↑/↓ scroll") && initial.contains("↓ 1-"),
-        "overflowing approval modal should show scroll indicator:\n{initial}"
+        initial.contains("↑/↓ scroll") && initial.contains("↓ 1-4/"),
+        "overflowing approval modal should show 4-row scroll indicator:\n{initial}"
     );
     assert!(initial.contains("Session rule: bash: cargo test"));
     assert!(initial.contains("[y] Allow once"));
     assert!(initial.contains("[d] Deny in this session"));
 
-    for _ in 0..4 {
+    _ = app.handle_key(key(KeyCode::PageDown));
+    let after_one_page = render_to_string(&app, 90, 16);
+    assert!(
+        after_one_page.contains("arg_line_03: value_03"),
+        "single PageDown must advance by visible body height (4) without skipping rows:\n{after_one_page}"
+    );
+    assert!(
+        after_one_page.contains("↑↓ 5-8/"),
+        "PageDown from 1-4 should land cleanly on 5-8:\n{after_one_page}"
+    );
+
+    for _ in 0..5 {
         _ = app.handle_key(key(KeyCode::PageDown));
     }
-    let scrolled_end = render_to_string(&app, 90, 20);
+    let scrolled_end = render_to_string(&app, 90, 16);
     assert!(
         scrolled_end.contains("arg_line_18: value_18"),
         "scrolling down should reveal the tail of the approval arguments:\n{scrolled_end}"
@@ -775,9 +787,27 @@ fn permission_overlay_scrolls_long_arguments_with_fixed_controls() {
         row: 10,
         modifiers: KeyModifiers::NONE,
     });
-    let after_wheel_up = render_to_string(&app, 90, 20);
+    let after_wheel_up = render_to_string(&app, 90, 16);
     assert!(
         after_wheel_up.contains("↑↓ "),
         "mouse wheel up from bottom should scroll into middle range:\n{after_wheel_up}"
+    );
+}
+
+#[test]
+fn permission_overlay_preserves_arguments_after_html_like_reason() {
+    let mut app = test_app();
+    let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "echo visible-after-html" }),
+        Some("<div>Review command</div>".into()),
+        reply_tx,
+    ));
+
+    let rendered = render_to_string(&app, 90, 16);
+    assert!(
+        rendered.contains(r#"{"command":"echo visible-after-html"}"#),
+        "HTML-like hook reason must not hide serialized arguments:\n{rendered}"
     );
 }

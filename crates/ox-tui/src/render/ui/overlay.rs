@@ -13,7 +13,7 @@ use super::hint_bar::hint_separator;
 use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
 use crate::app::App;
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
-use crate::input::overlay::{Overlay, PaletteEntry, PermissionChoice};
+use crate::input::overlay::{Overlay, PaletteEntry, PermissionChoice, PromptScroll};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::wrapping::{truncate_to_width, wrap_lines};
@@ -46,7 +46,8 @@ pub(super) fn overlay_height(
             ..
         } => {
             let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-            let message_rows = confirm_message_lines(message, content_width, ctx, ascii).len();
+            let message_rows =
+                confirm_message_lines(message, None, content_width, ctx, ascii).len();
             let button_rows = u16::try_from(
                 confirm_button_rows(confirm_label, cancel_label, content_width).len(),
             )
@@ -57,12 +58,15 @@ pub(super) fn overlay_height(
 
         Overlay::Permission {
             message,
+            arguments,
             session_rule,
             allow_session,
             ..
         } => {
             let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-            let message_rows = confirm_message_lines(message, content_width, ctx, ascii).len();
+            let message_rows =
+                confirm_message_lines(message, arguments.as_deref(), content_width, ctx, ascii)
+                    .len();
             let rule_rows: u16 = if session_rule.is_some() { 2 } else { 0 };
             let button_rows =
                 u16::try_from(permission_button_rows(*allow_session, content_width).len())
@@ -180,6 +184,7 @@ pub(super) fn render_overlay(
         Overlay::Permission {
             title,
             message,
+            arguments,
             session_rule,
             allow_session,
             selected,
@@ -188,6 +193,7 @@ pub(super) fn render_overlay(
             let view = PermissionView {
                 title,
                 message,
+                arguments: arguments.as_deref(),
                 session_rule: session_rule.as_deref(),
                 allow_session: *allow_session,
                 selected: *selected,
@@ -306,17 +312,18 @@ struct ConfirmView<'a> {
     selected: bool,
     confirm_label: &'a str,
     cancel_label: &'a str,
-    scroll: &'a Cell<u16>,
+    scroll: &'a PromptScroll,
 }
 
 #[derive(Clone, Copy)]
 struct PermissionView<'a> {
     title: &'a str,
     message: &'a str,
+    arguments: Option<&'a str>,
     session_rule: Option<&'a str>,
     allow_session: bool,
     selected: PermissionChoice,
-    scroll: &'a Cell<u16>,
+    scroll: &'a PromptScroll,
 }
 
 const CONFIRM_BUTTON_GAP: &str = "  ";
@@ -383,9 +390,10 @@ struct ButtonPromptView<'a, T> {
     title: &'a str,
     hint: &'a str,
     message: &'a str,
+    arguments: Option<&'a str>,
     session_rule: Option<&'a str>,
     selected: T,
-    scroll: &'a Cell<u16>,
+    scroll: &'a PromptScroll,
     button_rows: Vec<Vec<(T, String)>>,
 }
 
@@ -401,6 +409,7 @@ fn render_confirm_overlay(
         title: view.title,
         hint: "y/n, Esc cancel",
         message: view.message,
+        arguments: None,
         session_rule: None,
         selected: view.selected,
         scroll: view.scroll,
@@ -437,6 +446,7 @@ fn render_permission_overlay(
             "y/n, Esc cancel"
         },
         message: view.message,
+        arguments: view.arguments,
         session_rule: view.session_rule,
         selected: view.selected,
         scroll: view.scroll,
@@ -471,15 +481,16 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
     let inner = block.inner(area);
 
     let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-    let message_lines = confirm_message_lines(view.message, content_width, ctx, ascii);
+    let message_lines =
+        confirm_message_lines(view.message, view.arguments, content_width, ctx, ascii);
     let rule_rows = if view.session_rule.is_some() { 2 } else { 0 };
     let footer_rows = rule_rows + 1 + view.button_rows.len();
     let visible_body_rows = usize::from(inner.height).saturating_sub(footer_rows);
     let total_body_rows = message_lines.len();
     let max_scroll = total_body_rows.saturating_sub(visible_body_rows);
     let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
-    let clamped_scroll = view.scroll.get().min(max_scroll_u16);
-    view.scroll.set(clamped_scroll);
+    let visible_u16 = u16::try_from(visible_body_rows).unwrap_or(u16::MAX);
+    let clamped_scroll = view.scroll.sync_viewport(max_scroll_u16, visible_u16);
 
     if total_body_rows > visible_body_rows && visible_body_rows > 0 {
         let indicator = scroll_position_indicator(
@@ -578,6 +589,7 @@ fn session_rule_line(
 
 fn confirm_message_lines(
     message: &str,
+    arguments: Option<&str>,
     content_width: u16,
     ctx: RenderCtx<'_>,
     ascii: bool,
@@ -588,7 +600,21 @@ fn confirm_message_lines(
         .width(width_opt)
         .ascii(ascii);
     let rendered = render_markdown(message, &md_opts);
-    let wrapped = wrap_lines(&rendered, usize::from(content_width));
+    let mut wrapped = wrap_lines(&rendered, usize::from(content_width));
+    if let Some(arguments) = arguments {
+        let clean_args = crate::sanitize_body_line(arguments);
+        let arg_lines = wrap_lines(
+            &[Line::from(Span::styled(
+                clean_args,
+                ctx.theme.markdown.inline_code,
+            ))],
+            usize::from(content_width),
+        );
+        if wrapped.len() == 1 {
+            wrapped.push(Line::default());
+        }
+        wrapped.extend(arg_lines);
+    }
     if wrapped.is_empty() {
         return vec![Line::default()];
     }

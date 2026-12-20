@@ -884,31 +884,55 @@ fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
             }),
         };
 
-    apply_plugin_command_outcome(
+    assert!(!apply_plugin_command_outcome(
         resize_outcome(current_gen - 1, "stale", (80, 20)),
         &mut app,
         &mut active_turn,
         &mut host,
-    );
+    ));
     assert!(matches!(
         app.fullscreen(),
         Some(FullscreenMode::PluginView(state))
             if state.view.active_filter.as_deref() == Some("initial")
                 && state.rendered_viewport == (104, 25)
+                && state.requested_viewport == Some((120, 30))
     ));
 
-    apply_plugin_command_outcome(
+    assert!(apply_plugin_command_outcome(
         resize_outcome(current_gen, "resized", (120, 30)),
         &mut app,
         &mut active_turn,
         &mut host,
-    );
+    ));
     assert!(matches!(
         app.fullscreen(),
         Some(FullscreenMode::PluginView(state))
             if state.view.active_filter.as_deref() == Some("resized")
                 && state.rendered_viewport == (120, 30)
+                && state.requested_viewport.is_none()
     ));
+
+    let (plugin, command, args, missing_gen) = app
+        .begin_plugin_view_resize((140, 36))
+        .expect("resize should reserve a generation before missing-plugin spawn");
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    crate::runner::actions::spawn_plugin_view_resize_refresh(
+        &mut app,
+        &tx,
+        plugin,
+        command,
+        args,
+        (140, 36),
+        missing_gen,
+    );
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::PluginView(state)) if state.requested_viewport.is_none()
+    ));
+    assert!(
+        app.begin_plugin_view_resize((140, 36)).is_some(),
+        "clearing requested_viewport on missing plugin must allow a subsequent resize retry"
+    );
 }
 
 #[test]

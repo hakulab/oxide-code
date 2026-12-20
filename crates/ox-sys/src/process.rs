@@ -93,27 +93,6 @@ pub enum ProcessOutput {
     Cancelled,
 }
 
-/// Captured process output when each stream is bounded to a maximum number of retained bytes.
-#[derive(Debug)]
-pub struct BoundedOutput {
-    pub status: ExitStatus,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-    pub stdout_truncated: bool,
-    pub stderr_truncated: bool,
-}
-
-/// Outcome of awaiting a [`ProcessGroupChild`] with per-stream byte caps.
-#[derive(Debug)]
-pub enum BoundedProcessOutput {
-    /// The child exited normally or via a signal before any timeout or cancellation.
-    Completed(BoundedOutput),
-    /// The configured timeout elapsed and the process group was terminated.
-    TimedOut,
-    /// The cancellation token fired and the process group was terminated.
-    Cancelled,
-}
-
 /// Drop guard that sends `SIGKILL` to a Unix process group unless disarmed.
 ///
 /// Ensure this guard drops before the owning child handle so `-pgid` is signaled while the child
@@ -243,18 +222,8 @@ impl ProcessGroupChild {
         timeout: Option<Duration>,
         cancel: Option<&CancellationToken>,
     ) -> io::Result<ProcessOutput> {
-        match self
-            .wait_with_output_limit(stdin_bytes, timeout, cancel, None)
-            .await?
-        {
-            BoundedProcessOutput::Completed(output) => Ok(ProcessOutput::Completed(Output {
-                status: output.status,
-                stdout: output.stdout,
-                stderr: output.stderr,
-            })),
-            BoundedProcessOutput::TimedOut => Ok(ProcessOutput::TimedOut),
-            BoundedProcessOutput::Cancelled => Ok(ProcessOutput::Cancelled),
-        }
+        self.wait_with_output_limit(stdin_bytes, timeout, cancel, None)
+            .await
     }
 
     /// Drives optional stdin writing and stdout / stderr draining to completion while retaining at
@@ -268,7 +237,7 @@ impl ProcessGroupChild {
         timeout: Option<Duration>,
         cancel: Option<&CancellationToken>,
         max_stream_bytes: usize,
-    ) -> io::Result<BoundedProcessOutput> {
+    ) -> io::Result<ProcessOutput> {
         self.wait_with_output_limit(stdin_bytes, timeout, cancel, Some(max_stream_bytes))
             .await
     }
@@ -279,7 +248,7 @@ impl ProcessGroupChild {
         timeout: Option<Duration>,
         cancel: Option<&CancellationToken>,
         max_stream_bytes: Option<usize>,
-    ) -> io::Result<BoundedProcessOutput> {
+    ) -> io::Result<ProcessOutput> {
         let stdin = self.take_stdin();
         let stdout = self.take_stdout();
         let stderr = self.take_stderr();
@@ -303,37 +272,35 @@ impl ProcessGroupChild {
                     read_pipe_capped(stderr, max_stream_bytes),
                 );
                 stdin_res?;
-                let (stdout, stdout_truncated) = stdout_res?;
-                let (stderr, stderr_truncated) = stderr_res?;
+                let stdout = stdout_res?;
+                let stderr = stderr_res?;
                 let status = self.wait().await?;
-                Ok(BoundedOutput {
+                Ok(Output {
                     status,
                     stdout,
                     stderr,
-                    stdout_truncated,
-                    stderr_truncated,
                 })
             } => SelectOutcome::Completed(result),
         };
 
         match outcome {
-            SelectOutcome::Completed(result) => result.map(BoundedProcessOutput::Completed),
+            SelectOutcome::Completed(result) => result.map(ProcessOutput::Completed),
 
             SelectOutcome::TimedOut => {
                 self.terminate().await;
-                Ok(BoundedProcessOutput::TimedOut)
+                Ok(ProcessOutput::TimedOut)
             }
 
             SelectOutcome::Cancelled => {
                 self.terminate().await;
-                Ok(BoundedProcessOutput::Cancelled)
+                Ok(ProcessOutput::Cancelled)
             }
         }
     }
 }
 
 enum SelectOutcome {
-    Completed(io::Result<BoundedOutput>),
+    Completed(io::Result<Output>),
     TimedOut,
     Cancelled,
 }
@@ -353,40 +320,19 @@ async fn write_stdin(stdin: Option<ChildStdin>, bytes: Option<&[u8]>) -> io::Res
 async fn read_pipe_capped<R: AsyncRead + Unpin>(
     pipe: Option<R>,
     max_bytes: Option<usize>,
-) -> io::Result<(Vec<u8>, bool)> {
+) -> io::Result<Vec<u8>> {
     let Some(mut pipe) = pipe else {
-        return Ok((Vec::new(), false));
+        return Ok(Vec::new());
     };
-    let Some(limit) = max_bytes else {
-        let mut buf = Vec::new();
-        _ = pipe.read_to_end(&mut buf).await?;
-        return Ok((buf, false));
-    };
-
     let mut buf = Vec::new();
-    let mut chunk = vec![0_u8; 8192];
-    let mut truncated = false;
-    loop {
-        let n = pipe.read(&mut chunk).await?;
-        if n == 0 {
-            break;
-        }
-        let remaining = limit.saturating_sub(buf.len());
-        if remaining > 0 {
-            let take = n.min(remaining);
-            buf.extend_from_slice(&chunk[..take]);
-            if take < n {
-                truncated = true;
-                _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await?;
-                break;
-            }
-        } else {
-            truncated = true;
-            _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await?;
-            break;
-        }
+    if let Some(limit) = max_bytes {
+        let mut limited = (&mut pipe).take(u64::try_from(limit).unwrap_or(u64::MAX));
+        _ = limited.read_to_end(&mut buf).await?;
+        _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await?;
+    } else {
+        _ = pipe.read_to_end(&mut buf).await?;
     }
-    Ok((buf, truncated))
+    Ok(buf)
 }
 
 #[cfg(test)]
@@ -400,9 +346,8 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        BoundedProcessOutput, ProcessGroupChild, ProcessGroupGuard, ProcessOutput,
-        TERM_GRACE_PERIOD, assert_process_exits, fixture_script, grandchild_script, is_pid_alive,
-        wait_for_pid_file,
+        ProcessGroupChild, ProcessGroupGuard, ProcessOutput, TERM_GRACE_PERIOD,
+        assert_process_exits, fixture_script, grandchild_script, is_pid_alive, wait_for_pid_file,
     };
 
     #[tokio::test]
@@ -673,8 +618,8 @@ mod tests {
     #[tokio::test]
     async fn wait_with_bounded_output_caps_streams_and_drains_remaining_output() {
         let mut cmd = Command::new("sh");
-        cmd.arg("-c")
-            .arg("head -c 262144 /dev/zero | tr '\\0' 'x'; head -c 16 /dev/zero | tr '\\0' 'e' >&2")
+        cmd.arg(fixture_script("process_io.sh"))
+            .arg("large_stdout")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -684,14 +629,12 @@ mod tests {
             .wait_with_bounded_output(None, Some(Duration::from_secs(5)), None, 1024)
             .await
             .expect("wait_with_bounded_output");
-        let BoundedProcessOutput::Completed(output) = outcome else {
+        let ProcessOutput::Completed(output) = outcome else {
             panic!("expected completed bounded output, got {outcome:?}");
         };
         assert!(output.status.success());
         assert_eq!(output.stdout.len(), 1024);
         assert!(output.stdout.iter().all(|&b| b == b'x'));
-        assert!(output.stdout_truncated);
         assert_eq!(output.stderr, b"eeeeeeeeeeeeeeee");
-        assert!(!output.stderr_truncated);
     }
 }

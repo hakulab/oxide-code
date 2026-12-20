@@ -151,6 +151,70 @@ impl PermissionChoice {
     }
 }
 
+/// Vertical scroll and viewport state for confirmation and permission modal bodies.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptScroll {
+    offset: Cell<u16>,
+    max_scroll: Cell<u16>,
+    page_step: Cell<u16>,
+}
+
+impl PromptScroll {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            offset: Cell::new(0),
+            max_scroll: Cell::new(0),
+            page_step: Cell::new(0),
+        }
+    }
+
+    #[must_use]
+    pub fn offset(&self) -> u16 {
+        self.offset.get()
+    }
+
+    #[must_use]
+    pub fn is_scrollable(&self) -> bool {
+        self.max_scroll.get() > 0
+    }
+
+    #[must_use]
+    pub fn page_step(&self) -> u16 {
+        let step = self.page_step.get();
+        if step > 0 {
+            step
+        } else {
+            INFO_PAGE_SCROLL_STEP
+        }
+    }
+
+    /// Clamps the current scroll offset to `max_scroll` and records the visible body height for
+    /// viewport-sized page jumps.
+    pub fn sync_viewport(&self, max_scroll: u16, visible_rows: u16) -> u16 {
+        let clamped = self.offset.get().min(max_scroll);
+        self.offset.set(clamped);
+        self.max_scroll.set(max_scroll);
+        self.page_step.set(visible_rows);
+        clamped
+    }
+
+    pub fn scroll_by(&self, lines: u16, up: bool) {
+        let next = if up {
+            self.offset.get().saturating_sub(lines)
+        } else {
+            let max_scroll = self.max_scroll.get();
+            let raw = self.offset.get().saturating_add(lines);
+            if max_scroll > 0 || self.page_step.get() > 0 {
+                raw.min(max_scroll)
+            } else {
+                raw
+            }
+        };
+        self.offset.set(next);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Overlay {
     Select {
@@ -166,17 +230,19 @@ pub enum Overlay {
         selected: bool,
         confirm_label: String,
         cancel_label: String,
-        /// Lines scrolled from the top of `message`, clamped during render.
-        scroll: Cell<u16>,
+        /// Scroll offset and viewport metrics for `message`, synced during render.
+        scroll: PromptScroll,
     },
     Permission {
         title: String,
         message: String,
+        /// Serialized tool arguments rendered as literal inline-code lines after `message`.
+        arguments: Option<String>,
         session_rule: Option<String>,
         allow_session: bool,
         selected: PermissionChoice,
-        /// Lines scrolled from the top of `message`, clamped during render.
-        scroll: Cell<u16>,
+        /// Scroll offset and viewport metrics for `message`, synced during render.
+        scroll: PromptScroll,
     },
     Input {
         title: String,
@@ -266,7 +332,7 @@ impl Overlay {
             selected: default_selected,
             confirm_label: "[Yes]".into(),
             cancel_label: "[No]".into(),
-            scroll: Cell::new(0),
+            scroll: PromptScroll::new(),
         }
     }
 
@@ -283,7 +349,7 @@ impl Overlay {
             selected: default_selected,
             confirm_label: confirm_label.into(),
             cancel_label: cancel_label.into(),
-            scroll: Cell::new(0),
+            scroll: PromptScroll::new(),
         }
     }
 
@@ -294,13 +360,26 @@ impl Overlay {
         allow_session: bool,
         session_rule: Option<String>,
     ) -> Self {
+        Self::permission_with_arguments(title, message, None, allow_session, session_rule)
+    }
+
+    /// Defaults to [`PermissionChoice::AllowOnce`] and renders `arguments` as literal inline code
+    /// separately from Markdown `message`.
+    pub fn permission_with_arguments(
+        title: impl Into<String>,
+        message: impl Into<String>,
+        arguments: Option<String>,
+        allow_session: bool,
+        session_rule: Option<String>,
+    ) -> Self {
         Self::Permission {
             title: title.into(),
             message: message.into(),
+            arguments,
             session_rule,
             allow_session,
             selected: PermissionChoice::AllowOnce,
-            scroll: Cell::new(0),
+            scroll: PromptScroll::new(),
         }
     }
 
@@ -468,15 +547,16 @@ impl Overlay {
 
     pub fn scroll_info(&self, lines: u16, up: bool) {
         match self {
-            Self::Info { scroll, .. }
-            | Self::Confirm { scroll, .. }
-            | Self::Permission { scroll, .. } => {
+            Self::Info { scroll, .. } => {
                 let next = if up {
                     scroll.get().saturating_sub(lines)
                 } else {
                     scroll.get().saturating_add(lines)
                 };
                 scroll.set(next);
+            }
+            Self::Confirm { scroll, .. } | Self::Permission { scroll, .. } => {
+                scroll.scroll_by(lines, up);
             }
             Self::Inspector(state) => state.scroll_by(lines, up),
             _ => {}
@@ -537,21 +617,55 @@ fn handle_select_key(list: &mut FilterableList<String>, key: KeyEvent) -> Option
     })
 }
 
+fn handle_prompt_scroll_key(scroll: &PromptScroll, key: KeyEvent) -> bool {
+    match (key.code, key.modifiers) {
+        (KeyCode::Up, KeyModifiers::NONE) if scroll.is_scrollable() => {
+            scroll.scroll_by(1, true);
+            true
+        }
+
+        (KeyCode::Down, KeyModifiers::NONE) if scroll.is_scrollable() => {
+            scroll.scroll_by(1, false);
+            true
+        }
+
+        (KeyCode::PageUp, KeyModifiers::NONE) => {
+            scroll.scroll_by(scroll.page_step(), true);
+            true
+        }
+
+        (KeyCode::PageDown, KeyModifiers::NONE) => {
+            scroll.scroll_by(scroll.page_step(), false);
+            true
+        }
+
+        _ => false,
+    }
+}
+
 fn handle_confirm_key(
     selected: &mut bool,
-    scroll: &Cell<u16>,
+    scroll: &PromptScroll,
     key: KeyEvent,
 ) -> Option<OverlayOutcome> {
     let forbidden = KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER;
     if key.modifiers.intersects(forbidden) {
         return None;
     }
-    if handle_scroll_key(scroll, key) {
+    if handle_prompt_scroll_key(scroll, key) {
         return None;
     }
 
     match (key.code, key.modifiers) {
-        (KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab, _) => {
+        (
+            KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Tab
+            | KeyCode::BackTab,
+            _,
+        ) => {
             *selected = !*selected;
             None
         }
@@ -575,26 +689,26 @@ fn handle_confirm_key(
 fn handle_permission_key(
     allow_session: bool,
     selected: &mut PermissionChoice,
-    scroll: &Cell<u16>,
+    scroll: &PromptScroll,
     key: KeyEvent,
 ) -> Option<OverlayOutcome> {
     let forbidden = KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER;
     if key.modifiers.intersects(forbidden) {
         return None;
     }
-    if handle_scroll_key(scroll, key) {
+    if handle_prompt_scroll_key(scroll, key) {
         return None;
     }
 
     let options = PermissionChoice::options(allow_session);
     match (key.code, key.modifiers) {
-        (KeyCode::Left | KeyCode::BackTab, _) => {
+        (KeyCode::Left | KeyCode::Up | KeyCode::BackTab, _) => {
             let idx = options.iter().position(|c| c == selected).unwrap_or(0);
             *selected = options[(idx + options.len() - 1) % options.len()];
             None
         }
 
-        (KeyCode::Right | KeyCode::Tab, _) => {
+        (KeyCode::Right | KeyCode::Down | KeyCode::Tab, _) => {
             let idx = options.iter().position(|c| c == selected).unwrap_or(0);
             *selected = options[(idx + 1) % options.len()];
             None
@@ -802,8 +916,8 @@ mod tests {
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 
     use super::{
-        INFO_PAGE_SCROLL_STEP, InspectorAction, InspectorItem, InspectorState, InspectorStatus,
-        Overlay, OverlayOutcome, PaletteEntry, PaletteTarget, PermissionChoice,
+        InspectorAction, InspectorItem, InspectorState, InspectorStatus, Overlay, OverlayOutcome,
+        PaletteEntry, PaletteTarget, PermissionChoice,
     };
     use crate::input::keymap::CommandId;
     use crate::test_support::{alt, ctrl, key};
@@ -898,7 +1012,7 @@ mod tests {
             four_option.handle_key(key(KeyCode::Enter)),
             Some(OverlayOutcome::Permission(PermissionChoice::DenyOnce))
         );
-        assert_eq!(four_option.handle_key(key(KeyCode::Right)), None);
+        assert_eq!(four_option.handle_key(key(KeyCode::Down)), None);
         assert_eq!(
             four_option.handle_key(key(KeyCode::Enter)),
             Some(OverlayOutcome::Permission(PermissionChoice::DenySession))
@@ -935,31 +1049,41 @@ mod tests {
 
     #[test]
     fn permission_and_confirm_scroll_without_breaking_decision_shortcuts() {
+        let mut non_overflowing =
+            Overlay::permission("Permission Required", "Allow `bash`?", false, None);
+        assert_eq!(non_overflowing.handle_key(key(KeyCode::Down)), None);
+        assert_eq!(
+            non_overflowing.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Permission(PermissionChoice::DenyOnce))
+        );
+
         let mut permission = Overlay::permission(
             "Permission Required",
             "Long approval body",
             true,
             Some("bash: cargo test".into()),
         );
+        if let Overlay::Permission { scroll, .. } = &permission {
+            _ = scroll.sync_viewport(12, 4);
+        }
         assert_eq!(permission.handle_key(key(KeyCode::Down)), None);
         assert_eq!(permission.handle_key(key(KeyCode::PageDown)), None);
         assert!(matches!(
             &permission,
             Overlay::Permission { scroll, selected, .. }
-                if scroll.get() == 1 + INFO_PAGE_SCROLL_STEP
-                    && *selected == PermissionChoice::AllowOnce
+                if scroll.offset() == 5 && *selected == PermissionChoice::AllowOnce
         ));
 
         permission.scroll_info(2, true);
         assert_eq!(permission.handle_key(key(KeyCode::Up)), None);
         assert!(matches!(
             &permission,
-            Overlay::Permission { scroll, .. } if scroll.get() == INFO_PAGE_SCROLL_STEP - 2
+            Overlay::Permission { scroll, .. } if scroll.offset() == 2
         ));
         assert_eq!(permission.handle_key(key(KeyCode::PageUp)), None);
         assert!(matches!(
             &permission,
-            Overlay::Permission { scroll, .. } if scroll.get() == 0
+            Overlay::Permission { scroll, .. } if scroll.offset() == 0
         ));
         assert_eq!(
             permission.handle_key(key('y')),
@@ -979,17 +1103,19 @@ mod tests {
         );
 
         let mut confirm = Overlay::confirm("Exit Plan Mode", "Long plan summary");
+        if let Overlay::Confirm { scroll, .. } = &confirm {
+            _ = scroll.sync_viewport(10, 4);
+        }
         assert_eq!(confirm.handle_key(key(KeyCode::Down)), None);
         assert_eq!(confirm.handle_key(key(KeyCode::PageDown)), None);
         assert!(matches!(
             &confirm,
-            Overlay::Confirm { scroll, selected, .. }
-                if scroll.get() == 1 + INFO_PAGE_SCROLL_STEP && *selected
+            Overlay::Confirm { scroll, selected, .. } if scroll.offset() == 5 && *selected
         ));
         confirm.scroll_info(3, true);
         assert!(matches!(
             &confirm,
-            Overlay::Confirm { scroll, .. } if scroll.get() == INFO_PAGE_SCROLL_STEP - 2
+            Overlay::Confirm { scroll, .. } if scroll.offset() == 2
         ));
         assert_eq!(
             confirm.handle_key(key('y')),

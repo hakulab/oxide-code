@@ -21,7 +21,7 @@ use ox_core::plugin::{
 };
 use ox_core::session::{ForkPoint, RewindTarget, SessionError, generate_session_id};
 use ox_core::subagent::{ConfigModelResolver, ModelResolver as _};
-use ox_sys::process::{BoundedProcessOutput, ProcessGroupChild};
+use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
@@ -1370,31 +1370,16 @@ pub(super) async fn run_local_shell_command_with_cancel(
         .wait_with_bounded_output(None, None, Some(&cancel), MAX_SHELL_OUTPUT_BYTES + 4)
         .await
     {
-        Ok(BoundedProcessOutput::Completed(output)) => (
-            format_shell_output_with_truncation(
-                &output.stdout,
-                &output.stderr,
-                output.stdout_truncated || output.stderr_truncated,
-            ),
+        Ok(ProcessOutput::Completed(output)) => (
+            format_shell_output(&output.stdout, &output.stderr),
             output.status.code(),
         ),
-        Ok(BoundedProcessOutput::Cancelled | BoundedProcessOutput::TimedOut) => {
-            ("[cancelled]".to_owned(), None)
-        }
+        Ok(ProcessOutput::Cancelled | ProcessOutput::TimedOut) => ("[cancelled]".to_owned(), None),
         Err(err) => (format!("failed to execute shell command: {err}"), None),
     }
 }
 
-#[cfg(test)]
 pub(super) fn format_shell_output(stdout: &[u8], stderr: &[u8]) -> String {
-    format_shell_output_with_truncation(stdout, stderr, false)
-}
-
-fn format_shell_output_with_truncation(
-    stdout: &[u8],
-    stderr: &[u8],
-    stream_truncated: bool,
-) -> String {
     let mut combined = Vec::with_capacity(stdout.len() + stderr.len());
     combined.extend_from_slice(stdout);
     if !stderr.is_empty() {
@@ -1404,8 +1389,8 @@ fn format_shell_output_with_truncation(
         combined.extend_from_slice(stderr);
     }
     let decoded = String::from_utf8_lossy(&combined);
-    let truncated = stream_truncated || decoded.len() > MAX_SHELL_OUTPUT_BYTES;
-    let slice = if decoded.len() > MAX_SHELL_OUTPUT_BYTES {
+    let truncated = decoded.len() > MAX_SHELL_OUTPUT_BYTES;
+    let slice = if truncated {
         &decoded[..decoded.floor_char_boundary(MAX_SHELL_OUTPUT_BYTES)]
     } else {
         decoded.as_ref()
@@ -1582,7 +1567,9 @@ fn spawn_plugin_command_inner(
     resize_generation: Option<u64>,
 ) {
     let Some(client) = app.plugin_by_name(&plugin) else {
-        if resize_generation.is_none() {
+        if let Some(expected_generation) = resize_generation {
+            app.clear_plugin_view_resize_request(&plugin, &command, expected_generation);
+        } else {
             app.push_system_message(format!("plugin `{plugin}` is not available"));
         }
         return;
@@ -1633,12 +1620,12 @@ pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     active_turn: &mut ActiveTurn,
     host: &mut H,
-) {
+) -> bool {
     if let Some(expected_generation) = outcome.resize_generation {
         if outcome.result.is_ok()
             && let Some(view) = outcome.parsed_view
         {
-            _ = app.apply_plugin_view_resize(
+            return app.apply_plugin_view_resize(
                 &outcome.plugin,
                 &outcome.command,
                 view,
@@ -1646,14 +1633,13 @@ pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
                 outcome.viewport,
                 expected_generation,
             );
-        } else {
-            app.clear_plugin_view_resize_request(
-                &outcome.plugin,
-                &outcome.command,
-                expected_generation,
-            );
         }
-        return;
+        app.clear_plugin_view_resize_request(
+            &outcome.plugin,
+            &outcome.command,
+            expected_generation,
+        );
+        return false;
     }
 
     match outcome.result {
@@ -1668,7 +1654,7 @@ pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
                     outcome.args,
                     outcome.viewport,
                 );
-                return;
+                return true;
             }
             match output.mode {
                 PluginCommandOutputMode::Markdown => app.push_markdown_message(output.content),
@@ -1699,6 +1685,7 @@ pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
             ));
         }
     }
+    false
 }
 
 fn handle_reload_plugins<B, H>(ctx: &mut LoopContext<'_, B, H>)

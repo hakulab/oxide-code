@@ -113,11 +113,6 @@ impl PasteStore {
             self.next_id = 0;
         }
     }
-
-    pub(crate) fn clear(&mut self) {
-        self.chunks.clear();
-        self.next_id = 0;
-    }
 }
 
 pub(crate) fn normalize_pasted_text(text: String) -> String {
@@ -555,7 +550,7 @@ mod tests {
         assert_eq!(store.span_ending_at(&text, end), Some((start, end)));
         assert_eq!(store.span_starting_at(&text, start), Some((start, end)));
 
-        store.clear();
+        store.retain_referenced(|_| false);
         assert_eq!(store.expand_all(&chip), chip);
     }
 
