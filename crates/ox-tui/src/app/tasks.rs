@@ -216,6 +216,13 @@ impl BackgroundTaskRecord {
                     self.entries.push(TranscriptEntry::User(text));
                 }
             }
+            Err(
+                AgentEvent::SteeringRejected { reason } | AgentEvent::PromptRejected { reason },
+            ) => {
+                self.entries.push(TranscriptEntry::System(format!(
+                    "Blocked by hook: {reason}"
+                )));
+            }
             Err(AgentEvent::CompactionWarning(warning)) => {
                 self.entries.push(TranscriptEntry::System(warning));
             }

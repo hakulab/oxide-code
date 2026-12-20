@@ -324,7 +324,7 @@ async fn user_prompt_submit_blocks_run_and_fires_session_end() {
     assert_eq!(events.len(), 1);
     assert!(matches!(
         &events[0],
-        AgentEvent::Error(msg) if msg.contains("Blocked by hook:") && msg.contains("disallowed prompt")
+        AgentEvent::PromptRejected { reason } if reason.contains("disallowed prompt")
     ));
     assert_eq!(wire.recorded_requests().len(), 0);
     assert_eq!(

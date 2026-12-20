@@ -175,6 +175,20 @@ pub enum AgentEvent {
         /// Source of the injected steering message.
         origin: SteeringOrigin,
     },
+    /// A mid-stream user steering message was blocked by a [`HookEvent::UserPromptSubmit`] hook.
+    ///
+    /// [`HookEvent::UserPromptSubmit`]: crate::hooks::HookEvent::UserPromptSubmit
+    SteeringRejected {
+        /// Human-readable rejection reason returned by the hook.
+        reason: String,
+    },
+    /// The submitted user prompt was blocked by a [`HookEvent::UserPromptSubmit`] hook.
+    ///
+    /// [`HookEvent::UserPromptSubmit`]: crate::hooks::HookEvent::UserPromptSubmit
+    PromptRejected {
+        /// Human-readable rejection reason returned by the hook.
+        reason: String,
+    },
     /// Automatic conversation compaction attempt is starting.
     Compacting {
         /// One-based attempt number (`1..=max_attempts`).
@@ -812,6 +826,7 @@ impl LoopState {
                 &mut self.messages,
                 &mut self.persisted_prefix_len,
             )
+            .await
             .is_err()
             {
                 return StepOutcome::Aborted;
@@ -954,7 +969,9 @@ impl LoopState {
                 &mut self.steering,
                 &mut self.messages,
                 &mut self.persisted_prefix_len,
-            ) {
+            )
+            .await
+            {
                 Ok(injected) if injected > 0 => return StepOutcome::Continue,
                 Ok(_) => {}
                 Err(()) => return StepOutcome::Aborted,
@@ -1025,6 +1042,7 @@ impl LoopState {
                 &mut self.messages,
                 &mut self.persisted_prefix_len,
             )
+            .await
             .is_err()
         {
             return StepOutcome::Aborted;

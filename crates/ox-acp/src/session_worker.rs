@@ -640,7 +640,8 @@ impl SessionWorker {
                             Some(AgentEvent::SteeringInjected { .. }) => {
                                 state.saw_steering_injected = true;
                             }
-                            Some(AgentEvent::Error(_)) | None => break,
+                            Some(AgentEvent::Error(_) | AgentEvent::PromptRejected { .. })
+                            | None => break,
                             Some(_) => {}
                         }
                     }
@@ -705,6 +706,16 @@ impl SessionWorker {
                     saw_steering_injected: state.saw_steering_injected,
                     control: WorkerControl::Continue,
                 }))
+            }
+
+            AgentEvent::PromptRejected { reason } => {
+                deny_active_permissions(&self.permissions, active_perm_ids);
+                StreamStep::Finish(PromptOutcome::Error {
+                    message: format!("Blocked by hook: {reason}"),
+                    compacted: state.compacted,
+                    saw_steering_injected: state.saw_steering_injected,
+                    saw_assistant_output: state.saw_assistant_output,
+                })
             }
 
             AgentEvent::Error(message) => {
@@ -1791,6 +1802,8 @@ impl SessionWorker {
                 self.write_steering_injected(&message, mode).await
             }
 
+            AgentEvent::SteeringRejected { reason } => self.write_steering_rejected(&reason).await,
+
             AgentEvent::Compacting {
                 attempt,
                 max_attempts,
@@ -1817,9 +1830,10 @@ impl SessionWorker {
 
             AgentEvent::SessionModeChanged(mode) => self.write_mode_and_config_updates(mode).await,
 
-            AgentEvent::TurnUsage(_) | AgentEvent::Done { .. } | AgentEvent::Error(_) => {
-                WriteStatus::Written
-            }
+            AgentEvent::TurnUsage(_)
+            | AgentEvent::Done { .. }
+            | AgentEvent::PromptRejected { .. }
+            | AgentEvent::Error(_) => WriteStatus::Written,
         }
     }
 
@@ -1843,6 +1857,26 @@ impl SessionWorker {
             "content": content,
         }))
         .await
+    }
+
+    async fn write_steering_rejected(&mut self, reason: &str) -> WriteStatus {
+        let message = format!("Blocked by hook: {reason}");
+        if self.client_session_caps.notices {
+            self.send_session_update(json!({
+                "sessionUpdate": "notice",
+                "level": "warning",
+                "message": message,
+            }))
+            .await
+        } else {
+            write_text_chunk(
+                &self.writer,
+                &self.session_id,
+                "agent_thought_chunk",
+                &message,
+            )
+            .await
+        }
     }
 
     async fn write_compacting(&mut self, attempt: u32, max_attempts: u32) -> WriteStatus {

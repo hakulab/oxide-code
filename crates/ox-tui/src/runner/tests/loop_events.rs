@@ -12,21 +12,25 @@ use futures_util::{FutureExt as _, StreamExt as _, stream};
 use ox_core::agent::{
     AgentConfig, AgentEvent, AgentStopReason, RunOptions, SteeringMode, steering_channel,
 };
-use ox_core::client::StopReason;
+use ox_core::client::{StopReason, Wire};
+use ox_core::hooks::{HookErrorPolicy, HookEvent, HookInput, HookRunner};
 use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::plugin::{
-    METHOD_TASK_CANCEL, PluginCapabilities, PluginLifecycleEvent, PluginManifest, PluginTaskEvent,
-    TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
+    METHOD_TASK_CANCEL, PluginCapabilities, PluginHookSubscription, PluginLifecycleEvent,
+    PluginManifest, PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams,
+    TaskOutputStream,
 };
 use ox_core::subagent::{AgentSpawner, SpawnLifecycle, SpawnSpec, TeamHandle, TeamSpawnOptions};
 use ox_core::test_support::{
-    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, text_turn_with_usage,
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, TEST_MODEL,
+    text_turn, text_turn_with_usage,
 };
 use ox_core::tools::ToolRegistry;
 use ratatui::backend::{Backend, CrosstermBackend, TestBackend};
 use ratatui::layout::Rect;
 use ratatui::{Terminal, TerminalOptions, Viewport};
+use serde_json::json;
 use tokio::sync::mpsc;
 
 use super::super::{
@@ -2646,6 +2650,131 @@ async fn run_loop_manual_compact_queues_prompt_and_ignores_duplicate_compact() {
         *started_turns.lock().expect("lock started_turns"),
         vec![Message::user("after compact")]
     );
+}
+
+#[tokio::test]
+async fn run_loop_drops_rejected_prompt_before_next_accepted_prompt() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let store = SessionSeed::new("session-1")
+        .title("Hook rejection")
+        .into_shared_store();
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("accepted reply")]));
+    let hooks = prompt_block_hook_runner("blocked prompt", "policy violation").await;
+
+    let agent = Arc::new(
+        AgentTestBuilder::new(dir.path())
+            .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+            .build()
+            .with_hooks(hooks)
+            .with_session(Arc::clone(&store), "session-1"),
+    );
+
+    let mut app = test_app().with_session_id("session-1");
+    app.set_session_store(Arc::clone(&store));
+
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel();
+    let mut terminal =
+        Terminal::new(SnapshotBackend::new(80, 16, frames_tx)).expect("create terminal");
+    let (events_tx, mut events_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let mut events = Box::pin(stream::poll_fn(move |cx| events_rx.poll_recv(cx)));
+    let mut signals = Box::pin(stream::pending::<SignalEvent>());
+
+    let start_agent = Arc::clone(&agent);
+    let persist_agent = Arc::clone(&agent);
+    let host = TestHost {
+        start_turn: Box::new(move |messages, steering, cancel| {
+            start_agent.run(
+                messages,
+                RunOptions::default()
+                    .with_steering(steering)
+                    .with_cancel(cancel),
+            )
+        }),
+        persist_turn_messages: Box::new(move |messages, prefix_len, compacted| {
+            super::super::persist_agent_turn_messages(
+                &persist_agent,
+                messages,
+                prefix_len,
+                compacted,
+            )
+        }),
+        ..TestHost::default()
+    };
+
+    let driver = tokio::spawn(async move {
+        send_line(&events_tx, "blocked prompt");
+        wait_for_frame(&mut frames_rx, "Blocked by hook: policy violation").await;
+
+        send_line(&events_tx, "allowed prompt");
+        wait_for_frame(&mut frames_rx, "accepted reply").await;
+        drop(events_tx);
+    });
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+    )
+    .await
+    .expect("run_loop exit")
+    .expect("run_loop ok");
+    driver.await.expect("driver");
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].messages, vec![Message::user("allowed prompt")]);
+
+    let persisted = store
+        .lock()
+        .expect("lock store")
+        .load_messages("session-1")
+        .expect("load persisted messages");
+    assert_eq!(
+        persisted
+            .iter()
+            .map(|row| row.message.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            Message::user("allowed prompt"),
+            Message::assistant("accepted reply"),
+        ]
+    );
+    assert_eq!(
+        app.entries(),
+        &[
+            TranscriptEntry::System("Blocked by hook: policy violation".into()),
+            TranscriptEntry::User("allowed prompt".into()),
+            TranscriptEntry::Assistant("accepted reply".into()),
+        ]
+    );
+}
+
+async fn prompt_block_hook_runner(
+    blocked_prompt: &'static str,
+    reason: &'static str,
+) -> HookRunner {
+    let manifest = PluginManifest {
+        hooks: vec![PluginHookSubscription {
+            event: HookEvent::UserPromptSubmit,
+            matchers: Vec::new(),
+            on_error: HookErrorPolicy::Allow,
+        }],
+        ..PluginManifest::new("prompt-guard", "0.1.0")
+    };
+    let plugin = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("hook/invoke", move |params| {
+                let input: HookInput = serde_json::from_value(params).expect("parse HookInput");
+                if input.prompt.as_deref() == Some(blocked_prompt) {
+                    ScriptedReply::Result(json!({ "block": true, "reason": reason }))
+                } else {
+                    ScriptedReply::Result(json!({}))
+                }
+            })
+            .connect()
+            .await
+            .expect("connect prompt-guard plugin"),
+    );
+    HookRunner::new(Vec::new()).with_plugins(vec![plugin])
 }
 
 fn send_line(events_tx: &mpsc::UnboundedSender<io::Result<Event>>, text: &str) {
