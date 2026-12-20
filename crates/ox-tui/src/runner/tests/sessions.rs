@@ -24,6 +24,7 @@ use super::super::{
 use super::{
     TestHost, fork_from_store, run_loop_with_noop_handlers, run_test_loop, test_forked_session,
 };
+use crate::AppAction;
 use crate::app::{PluginLoadKind, TranscriptEntry};
 use crate::notices::NoticeSeverity;
 use crate::style::config::TuiConfig;
@@ -43,7 +44,7 @@ async fn run_loop_failing_sqlite_rewind_leaves_transcript_and_composer_intact() 
     let mut app = app
         .with_session_id("s-rewind")
         .with_messages(messages.clone());
-    let agent = AgentTestBuilder::new(dir.path())
+    let mut agent = AgentTestBuilder::new(dir.path())
         .build()
         .with_session(Arc::clone(&store), "s-rewind");
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
@@ -63,7 +64,7 @@ async fn run_loop_failing_sqlite_rewind_leaves_transcript_and_composer_intact() 
         &mut app,
         &mut events,
         |_, _, _| Box::pin(stream::empty()),
-        |turn_index| rewind_agent_session(&agent, turn_index),
+        |turn_index| rewind_agent_session(&mut agent, turn_index),
         |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
     )
     .await
@@ -83,7 +84,7 @@ async fn run_loop_rewinds_a_failed_prompt_locally_then_rewinds_the_persisted_tur
     let saved = vec![Message::user("first"), Message::assistant("reply 1")];
     let (app, store) =
         test_app_with_sessions([SessionSeed::new("s-rewind").messages(saved.clone())]);
-    let agent = AgentTestBuilder::new(dir.path())
+    let mut agent = AgentTestBuilder::new(dir.path())
         .build()
         .with_session(Arc::clone(&store), "s-rewind");
     let mut app = app.with_session_id("s-rewind").with_messages(saved.clone());
@@ -118,7 +119,7 @@ async fn run_loop_rewinds_a_failed_prompt_locally_then_rewinds_the_persisted_tur
                 AgentEvent::Error("connection lost".into())
             }))
         }),
-        on_rewind: Box::new(|turn_index| rewind_agent_session(&agent, turn_index)),
+        on_rewind: Box::new(|turn_index| rewind_agent_session(&mut agent, turn_index)),
         ..TestHost::default()
     };
 
@@ -151,7 +152,7 @@ async fn run_loop_rewinds_a_failed_prompt_locally_then_rewinds_the_persisted_tur
         &mut app,
         &mut rewind_saved,
         |_, _, _| Box::pin(stream::empty()),
-        |turn_index| rewind_agent_session(&agent, turn_index),
+        |turn_index| rewind_agent_session(&mut agent, turn_index),
         |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
     )
     .await
@@ -175,11 +176,11 @@ fn rewind_agent_session_surfaces_invalid_rewind_target() {
     let store = SessionSeed::new("s-rewind")
         .messages([Message::user("only"), Message::assistant("reply")])
         .into_shared_store();
-    let agent = AgentTestBuilder::new(dir.path())
+    let mut agent = AgentTestBuilder::new(dir.path())
         .build()
         .with_session(store, "s-rewind");
 
-    let err = rewind_agent_session(&agent, 3).expect_err("out-of-range turn should fail");
+    let err = rewind_agent_session(&mut agent, 3).expect_err("out-of-range turn should fail");
 
     assert!(
         err.contains("rewind"),
@@ -233,7 +234,7 @@ async fn run_loop_handles_fork_ok_none_and_error() {
             }),
             switch_session: Box::new(|sid| {
                 assert_eq!(sid, "fork-1");
-                Ok(vec![Message::user("turn 0")])
+                Ok((vec![Message::user("turn 0")], false))
             }),
             ..TestHost::default()
         },
@@ -284,13 +285,80 @@ async fn resume_requires_closing_an_open_side_chat_before_switching_to_it() {
     assert!(notice.message.contains("/side close"));
 }
 
+#[tokio::test]
+async fn head_fork_refreshes_compaction_pointer_and_preserves_live_entries() {
+    let summary = indoc! {r#"
+        <compaction-summary>
+        Earlier work.
+
+        <archived-transcript session="s-src" seq="0..=1" command="ox sessions show s-src --full" />
+        </compaction-summary>"#
+    };
+    let (app, store) = test_app_with_sessions([SessionSeed::new("s-src").messages([
+        Message::user("old question"),
+        Message::assistant("old reply"),
+        Message::user("recent question"),
+    ])]);
+    store
+        .lock()
+        .unwrap()
+        .record_compaction("s-src", 1, summary, "manual")
+        .unwrap();
+    let live_summary = summary.replace("Earlier work.", "Live summary.");
+    let mut app = app.with_session_id("s-src").with_messages(vec![
+        Message::user(&live_summary),
+        Message::user("recent question"),
+    ]);
+    app.push_system_message("live notice");
+    app.set_input("/fork".into());
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let mut events = stream::iter([Ok(Event::Key(key(KeyCode::Enter)))]);
+    let mut signals = stream::pending();
+    let host = TestHost::<TestBackend> {
+        fork_session: Box::new(|_, at, title| fork_from_store(&store, "s-src", at, title)),
+        switch_session: Box::new(|id| {
+            Ok(store.lock().unwrap().load_hydrated_active_history(id)?)
+        }),
+        ..TestHost::default()
+    };
+
+    run_loop(&mut terminal, &mut app, &mut events, &mut signals, host)
+        .await
+        .unwrap();
+
+    let id = app.session_id().unwrap();
+    assert_ne!(id, "s-src");
+    assert_eq!(
+        app.messages(),
+        &[
+            Message::user(live_summary.replace("s-src", id)),
+            Message::user("recent question"),
+        ]
+    );
+    assert_eq!(
+        &app.entries()[..3],
+        &[
+            TranscriptEntry::CompactionSummary {
+                summary: "Live summary.".into(),
+                archived_session_id: Some(id.into()),
+                archived_seq_range: Some((0, 1)),
+            },
+            TranscriptEntry::User("recent question".into()),
+            TranscriptEntry::System("live notice".into()),
+        ]
+    );
+}
+
 #[test]
 fn handle_switch_session_updates_state_and_reports_errors() {
     let mut app = test_app().with_session_id("s-old");
 
     super::super::handle_switch_session(&mut app, "s-new", &mut |id| {
         assert_eq!(id, "s-new");
-        Ok(vec![Message::user("hello"), Message::assistant("world")])
+        Ok((
+            vec![Message::user("hello"), Message::assistant("world")],
+            false,
+        ))
     });
     assert_eq!(app.session_id(), Some("s-new"));
     assert_eq!(
@@ -388,7 +456,7 @@ fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success
         }),
         switch_session: Box::new(|new_id| {
             switched_to = Some(new_id.to_owned());
-            Ok(vec![Message::user("hello")])
+            Ok((vec![Message::user("hello")], false))
         }),
         ..TestHost::default()
     };
@@ -434,11 +502,11 @@ fn handle_fork_session_before_compaction_switches_into_active_child_session() {
         }),
         switch_session: Box::new(|new_id| {
             epoch_fork_id = Some(new_id.to_owned());
-            let msgs = store_switch
+            let history = store_switch
                 .lock()
                 .expect("lock store")
-                .load_hydrated_active_messages(new_id)?;
-            Ok(msgs)
+                .load_hydrated_active_history(new_id)?;
+            Ok(history)
         }),
         ..TestHost::default()
     };
@@ -482,7 +550,7 @@ fn handle_fork_session_before_compaction_switches_into_active_child_session() {
 fn agent_session_helpers_cover_rewind_fork_switch_and_detached_paths() {
     let dir = tempfile::tempdir().expect("create tempdir");
     let mut detached = AgentTestBuilder::new(dir.path()).build();
-    assert_eq!(rewind_agent_session(&detached, 0), Ok(()));
+    assert_eq!(rewind_agent_session(&mut detached, 0), Ok(()));
     assert!(
         AgentSpawner::from_agent(&detached)
             .fork_session("s-missing", ForkPoint::Head, None)
@@ -516,7 +584,8 @@ fn agent_session_helpers_cover_rewind_fork_switch_and_detached_paths() {
         .build()
         .with_session(Arc::clone(&store), "s1");
 
-    rewind_agent_session(&agent, 1).expect("rewind before turn 1");
+    assert!(rewind_agent_session(&mut agent, 5).is_err());
+    rewind_agent_session(&mut agent, 1).expect("rewind before turn 1");
     assert_eq!(
         store
             .lock()
@@ -555,7 +624,7 @@ fn agent_session_helpers_cover_rewind_fork_switch_and_detached_paths() {
     let switched = switch_agent_session(&mut agent, "s2").expect("switch to s2");
     assert_eq!(
         switched,
-        vec![Message::user("u2"), Message::assistant("a2")]
+        (vec![Message::user("u2"), Message::assistant("a2")], false)
     );
     assert_eq!(agent.session().map(|(_, id)| id), Some("s2"));
 
@@ -598,7 +667,7 @@ async fn handle_switch_and_fork_session_sync_peer_session_handle_metadata() {
 
     super::super::handle_switch_session(&mut app, "s-resumed", &mut |id| {
         assert_eq!(id, "s-resumed");
-        Ok(vec![Message::user("resumed")])
+        Ok((vec![Message::user("resumed")], false))
     });
     assert!(!registry.record_path("s-old").exists());
     let resumed_record = registry
@@ -613,7 +682,7 @@ async fn handle_switch_and_fork_session_sync_peer_session_handle_metadata() {
         fork_session: Box::new(move |source_id, at, title| {
             fork_from_store(&store_fork, source_id.unwrap_or("s-resumed"), at, title)
         }),
-        switch_session: Box::new(|_| Ok(vec![Message::user("resumed")])),
+        switch_session: Box::new(|_| Ok((vec![Message::user("resumed")], false))),
         ..TestHost::default()
     };
     super::super::handle_fork_session(
@@ -670,7 +739,7 @@ fn resume_and_manual_compact_project_compaction_summary_card_identically() {
 
     super::super::handle_switch_session(&mut resumed_app, "s-compact", &mut |id| {
         assert_eq!(id, "s-compact");
-        Ok(resumed_messages.clone())
+        Ok((resumed_messages.clone(), true))
     });
 
     assert_eq!(resumed_app.messages(), active_messages.as_slice());
@@ -726,7 +795,7 @@ fn switch_session_and_replacing_fork_reset_usage_context() {
     assert!(switch_app.latest_context_tokens() > 0);
 
     super::super::handle_switch_session(&mut switch_app, "s-new", &mut |_| {
-        Ok(vec![Message::user("fresh")])
+        Ok((vec![Message::user("fresh")], false))
     });
     assert_eq!(
         switch_app.latest_context_tokens(),
@@ -745,7 +814,7 @@ fn switch_session_and_replacing_fork_reset_usage_context() {
         fork_session: Box::new(move |source_id, at, title| {
             fork_from_store(&store_fork, source_id.unwrap_or("s-src"), at, title)
         }),
-        switch_session: Box::new(|_| Ok(vec![Message::user("hello")])),
+        switch_session: Box::new(|_| Ok((vec![Message::user("hello")], false))),
         ..TestHost::default()
     };
     super::super::handle_fork_session(&mut fork_app, "s-src", ForkPoint::Head, None, &mut host);
@@ -1264,7 +1333,7 @@ async fn assert_next_turn_persists_after_transition(
             send_input_line(&tx, "/quit");
             Ok(())
         }),
-        on_rewind: Box::new(|turn_index| rewind_agent_session(&agent.borrow(), turn_index)),
+        on_rewind: Box::new(|turn_index| rewind_agent_session(&mut agent.borrow_mut(), turn_index)),
         fork_session: Box::new(move |source_id, at, title| {
             fork_from_store(&store_for_fork, source_id.unwrap_or("s-main"), at, title)
         }),
@@ -1539,5 +1608,83 @@ fn done(messages: Vec<Message>) -> AgentEvent {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
         turns: 1,
         messages,
+    }
+}
+
+#[test]
+fn literal_compaction_summary_in_first_user_prompt_preserves_rewind_numbering_and_sqlite_parity() {
+    for (session_id, first_prompt) in [
+        ("s-exact", "<compaction-summary>x</compaction-summary>"),
+        (
+            "s-prose",
+            "Explain <compaction-summary>x</compaction-summary> please",
+        ),
+    ] {
+        let initial_messages = vec![
+            Message::user(first_prompt),
+            Message::assistant("first reply"),
+            Message::user("second turn"),
+            Message::assistant("second reply"),
+        ];
+        let (mut app, store) =
+            test_app_with_sessions([SessionSeed::new(session_id).messages(initial_messages)]);
+
+        assert!(super::super::handle_switch_session(
+            &mut app,
+            session_id,
+            &mut |id| Ok(store.lock().unwrap().load_hydrated_active_history(id)?)
+        ));
+        assert_eq!(
+            app.entries()[0],
+            TranscriptEntry::User(first_prompt.to_owned()),
+            "non-compacted session must render first user prompt as a user turn ({session_id})"
+        );
+        assert_eq!(app.session_context_snapshot().user_turns, 2);
+
+        for ch in "/rewind".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+
+        let action = app.handle_key(key(KeyCode::Enter));
+        assert_eq!(
+            action,
+            Some(AppAction::Rewind {
+                turn_index: 1,
+                prefill: true,
+            }),
+            "second turn must rewind as turn index 1 ({session_id})"
+        );
+        assert_eq!(app.apply_rewind(1, true).as_deref(), Some("second turn"));
+        assert_eq!(
+            app.messages(),
+            &[
+                Message::user(first_prompt),
+                Message::assistant("first reply"),
+            ],
+            "TUI rewind must keep the first turn and remove only the second turn ({session_id})"
+        );
+
+        let deleted = store
+            .lock()
+            .unwrap()
+            .rewind(
+                session_id,
+                ox_core::session::RewindTarget::BeforeActiveUserTurn(1),
+            )
+            .expect("rewind sqlite session");
+        assert_eq!(deleted, 2, "SQLite rewind must delete only turn 1 + reply");
+        assert_eq!(
+            store
+                .lock()
+                .unwrap()
+                .load_active_messages(session_id)
+                .unwrap(),
+            vec![
+                Message::user(first_prompt),
+                Message::assistant("first reply"),
+            ],
+            "SQLite active messages must match TUI messages after rewind ({session_id})"
+        );
     }
 }

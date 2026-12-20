@@ -8,7 +8,8 @@ use tempfile::tempdir;
 use super::super::{AgentConfig, AgentEvent, RunOptions};
 use super::stub_file_tools_registry;
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
-use crate::compaction::CompactionTrigger;
+use crate::compaction::{CompactionTrigger, extract_active_skills_block};
+use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use crate::message::Message;
 use crate::plugin::{PluginManager, PluginManifest};
 use crate::test_support::{
@@ -73,6 +74,45 @@ async fn skills_premark_always_active_and_inject_matchers_once_per_session() {
 
     // Second read does not re-inject already loaded skills.
     assert!(!tool_results[2].contains("<skill name="));
+}
+
+#[tokio::test]
+async fn compaction_preserves_the_skill_selected_by_a_pre_tool_hook() {
+    let dir = tempdir().expect("create tempdir");
+    let skills = write_test_skills(&dir.path().join("skills"));
+    let mut registry = stub_file_tools_registry();
+    registry.register(Arc::new(crate::skills::LoadSkillTool::new(Arc::clone(
+        &skills,
+    ))));
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("load", "load_skill", json!({ "name": "rust-files" })),
+        text_turn("done"),
+    ]));
+    let updated = json!({ "hookSpecificOutput": { "updatedInput": { "name": "manual-first" } } });
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(registry)
+        .build()
+        .with_skills(Arc::clone(&skills))
+        .with_hooks(HookRunner::new(vec![HookConfig {
+            event: HookEvent::PreToolUse,
+            matchers: vec!["load_skill".into()],
+            command: vec!["printf".into(), "%s".into(), updated.to_string()],
+            timeout_ms: None,
+            on_error: HookErrorPolicy::default(),
+        }]));
+
+    let events: Vec<_> = agent
+        .run(vec![Message::user("load guidance")], RunOptions::default())
+        .collect()
+        .await;
+    let Some(AgentEvent::Done { messages, .. }) = events.last() else {
+        panic!("skill load failed: {events:?}");
+    };
+    let preserved = extract_active_skills_block(messages, None, &skills).expect("loaded skill");
+
+    assert!(preserved.contains("Manual guidance."));
+    assert!(!preserved.contains("Follow clippy lints."));
 }
 
 #[tokio::test]

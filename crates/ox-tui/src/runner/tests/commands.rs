@@ -1392,8 +1392,8 @@ impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
     fn switch_session(
         &mut self,
         _session_id: &str,
-    ) -> anyhow::Result<Vec<ox_core::message::Message>> {
-        Ok(Vec::new())
+    ) -> anyhow::Result<(Vec<ox_core::message::Message>, bool)> {
+        Ok((Vec::new(), false))
     }
 
     fn switch_model(
@@ -1770,7 +1770,7 @@ async fn rewind_fork_prefills_the_prompt_only_after_switching_sessions() {
                 if failure == Some("switch") {
                     return Err(anyhow!("switch failed"));
                 }
-                Ok(vec![Message::user("original prompt")])
+                Ok((vec![Message::user("original prompt")], false))
             }),
             ..TestHost::default()
         };
@@ -1817,7 +1817,7 @@ async fn archive_command_archives_session_and_starts_fresh_session() {
                 .lock()
                 .expect("lock switched")
                 .push(id.to_owned());
-            Ok(Vec::new())
+            Ok((Vec::new(), false))
         }),
         ..TestHost::default()
     };

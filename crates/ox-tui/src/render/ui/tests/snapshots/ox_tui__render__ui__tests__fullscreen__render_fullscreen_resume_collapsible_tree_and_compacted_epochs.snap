@@ -9,12 +9,12 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
    just now · test-model · 4 msgs · 1 branch · 1… │
                                                   │ ↑ 1 compacted epoch (press → to expand)
                                                   │
-                                                  │ ❯ Compacted early auth
+                                                  │ ▸  ✓ Compaction summary Compacted early auth
+                                                  │    │ Ctrl+O or click to expand
                                                   │
                                                   │ ❯ active prompt
                                                   │
                                                   │ active reply
-                                                  │
 ──────────────────────────────────────────────────┴───────────────────────────────────────────────────────────
 ↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+F fork · Ctrl+R rename · Ctrl+D delete · Esc close
 
@@ -23,12 +23,12 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
 ──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
 >  ▼ Auth Refactor [current]                      │ Auth Refactor  (s-root)
    just now · test-model · 4 msgs · 1 branch · 1… │
-   ├─ ⏱ Epoch 1 · 2 msgs                          │ ❯ Compacted early auth
-   │  early auth prompt                           │
-   └─ OAuth Side Chat [fork]                      │ ❯ active prompt
-      just now · test-model · 0 msgs · /work/ox   │
-                                                  │ active reply
+   ├─ ⏱ Epoch 1 · 2 msgs                          │ ▸  ✓ Compaction summary Compacted early auth
+   │  early auth prompt                           │    │ Ctrl+O or click to expand
+   └─ OAuth Side Chat [fork]                      │
+      just now · test-model · 0 msgs · /work/ox   │ ❯ active prompt
                                                   │
+                                                  │ active reply
                                                   │
                                                   │
 ──────────────────────────────────────────────────┴───────────────────────────────────────────────────────────

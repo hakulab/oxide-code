@@ -1020,7 +1020,8 @@ fn attach_chat_session(
         prepare_session(&guard, session_mode, &session_ctx, std::io::sink())?
     };
     if !active.prior_messages.is_empty() {
-        app = app.with_messages(active.prior_messages);
+        app =
+            app.with_messages_and_compaction(active.prior_messages, active.has_compaction_summary);
     }
     app = app.with_session_id(active.id.clone());
     agent = agent.with_session(store, active.id);

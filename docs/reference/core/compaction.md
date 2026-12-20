@@ -54,12 +54,12 @@ Setting `threshold_tokens = 0` disables the absolute token ceiling so only the p
 
 When `[compaction].enabled = false`, automatic compaction is disabled while manual `/compact` remains available.
 
-During automatic compaction, `ox` retries transient plugin failures up to `[compaction].max_attempts` times with cancellable capped exponential backoff while reporting progress in the TUI activity spinner.
+During automatic compaction, `[compaction].max_attempts` limits the total number of attempts, including the first. The TUI activity spinner shows progress. You can cancel while `ox` waits between retries using capped exponential backoff.
 
-To prevent tight compaction loops when context remains near the limit, `ox` enforces a per-run high-water circuit breaker:
+The high-water circuit breaker pauses threshold-triggered compaction across turns when attempts fail or usage remains high. It resets when usage drops below the threshold, manual or idle compaction succeeds, or you clear the transcript, rewind, or switch sessions.
 
-- **Exhausted retries**: If all configured attempts fail, `ox` emits an error notice (in the TUI transcript or on `stderr` in `ox run`) and pauses further automatic compaction until usage drops below the threshold or you run `/compact`.
-- **High-water post-compaction usage**: If the turn immediately following automatic compaction still reports usage at or above the threshold, `ox` emits a warning noting fixed prompt or tool overhead or a low threshold and pauses further automatic compaction until usage drops below the threshold or you run `/compact`.
+- If all attempts fail, `ox` reports the error in the TUI transcript or on `stderr` in `ox run`.
+- If the next turn after automatic compaction still reports usage at or above the threshold, `ox` warns that the fixed prompt or tool overhead may be too large or the threshold too low.
 
 ### Idle
 
@@ -87,7 +87,7 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 
 - **Active on-demand skills (`<active-skills>`)**: Rebuilt by the host and wrapped directly inside `<compaction-summary>`:
 
-  1. Collects skill names from `load_skill` tool calls, `<skill name="...">` tags, and any prior `<active-skills>` block, then reloads their bodies from disk (skipping `always` skills and pinned skills already injected into the system prompt).
+  1. Collects skill names from successful `load_skill` calls, `<skill name="...">` tags in messages and successful tool results, and any prior `<active-skills>` block. It reloads the skills from disk, skipping `always` and pinned skills already in the system prompt.
   2. Allocates the preserved-skills character budget across reloaded bodies using fair water-filling allocation.
   3. Keeps small skills intact, truncates oversized skills with `\n[truncated]`, and records skills below the minimum preserved-skill floor as `load_skill("<name>")` pointers.
   4. Resets the loaded-skills tracking set after compaction so `on-files` and `on-tools` skills re-fire when matching activity recurs.

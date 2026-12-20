@@ -28,6 +28,7 @@ use crate::skills::SkillRegistry;
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedTurn, ScriptedWire, SessionSeed,
     TEST_MODEL, command_hook, events_turn, hook_response, test_manifest, text_turn,
+    text_turn_with_usage,
 };
 
 #[tokio::test]
@@ -91,6 +92,40 @@ async fn manual_compact_persists_refreshes_system_and_dispatches_to_plugin() {
         Some(parsed),
         "in-memory outcome summary should match persisted summary"
     );
+}
+
+#[tokio::test]
+async fn manual_compaction_keeps_a_literal_summary_prompt_in_the_plugin_request() {
+    let dir = tempdir().expect("create tempdir");
+    let prompt = "<compaction-summary>quoted text</compaction-summary>";
+    let mut history = vec![Message::user(prompt), Message::user("next")];
+    let store = SessionSeed::new("quoted")
+        .messages(history.clone())
+        .into_shared_store();
+    let plugin = ScriptedPlugin::new(PluginManifest {
+        compaction: true,
+        ..test_manifest("compactor")
+    })
+    .on_request("compaction/compact", move |params| {
+        assert_eq!(params["messages"], json!([Message::user(prompt)]));
+        assert!(params["previous_summary"].is_null());
+        ScriptedReply::Result(json!({ "summary": "Quoted text." }))
+    })
+    .connect()
+    .await
+    .expect("connect compactor");
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .config(auto_compact_config(true, 80))
+        .build()
+        .with_session(store, "quoted")
+        .with_plugins(Arc::new(PluginManager::from_clients(vec![Arc::new(
+            plugin,
+        )])));
+
+    agent
+        .compact(&mut history, CompactionTrigger::Manual, None)
+        .await
+        .expect("compact quoted prompt");
 }
 
 #[tokio::test]
@@ -1305,4 +1340,87 @@ async fn compaction_preserves_refreshed_prompt_token_breakdown() {
     assert_eq!(agent.config.system_breakdown, Some(refreshed_breakdown));
     let metadata = compute_agent_context_metadata(&agent);
     assert_eq!(metadata.prompt_breakdown, refreshed_breakdown);
+}
+
+#[tokio::test]
+async fn consecutive_text_only_runs_pause_auto_compaction_until_usage_drops_or_manual_compaction() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn_with_usage("high usage", 8_500, 50),
+        text_turn_with_usage("still high after compaction", 8_500, 50),
+        text_turn_with_usage("below threshold", 2_000, 50),
+        text_turn_with_usage("high again", 8_500, 50),
+        text_turn_with_usage("still high", 8_500, 50),
+        text_turn_with_usage("high after manual compaction", 8_500, 50),
+        text_turn_with_usage("back below threshold", 2_000, 50),
+    ]));
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .config(auto_compact_config(true, 80))
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .build()
+        .with_plugins(compactor_plugin("## Summary\nCompacted history.").await);
+
+    let mut history = Vec::new();
+    let mut compactions = Vec::new();
+    let mut warnings = Vec::new();
+    for turn in 1..=7 {
+        if turn == 6 {
+            agent
+                .compact(&mut history, CompactionTrigger::Manual, None)
+                .await
+                .expect("manual compaction while automatic compaction is paused");
+        }
+        history.push(Message::user(format!("turn {turn}")));
+        let events: Vec<_> = agent.run(history, RunOptions::default()).collect().await;
+        for event in &events {
+            match event {
+                AgentEvent::Compacted {
+                    trigger: CompactionTrigger::Auto,
+                    ..
+                } => compactions.push(turn),
+                AgentEvent::CompactionWarning(_) => warnings.push(turn),
+                _ => {}
+            }
+        }
+        let Some(AgentEvent::Done { messages, .. }) = events.last() else {
+            panic!("turn {turn} did not finish: {events:?}");
+        };
+        history = messages.clone();
+    }
+
+    assert_eq!(compactions, [2, 5, 7]);
+    assert_eq!(warnings, [2, 5]);
+    assert!(extract_prior_summary(&wire.recorded_requests()[1].messages).is_some());
+}
+
+#[tokio::test]
+async fn resetting_context_ignores_usage_from_an_in_flight_run() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn_with_usage("old reply", 8_500, 50),
+        text_turn("new reply"),
+    ]));
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .config(auto_compact_config(true, 80))
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .build()
+        .with_plugins(compactor_plugin("## Summary\nUnexpected compaction.").await);
+
+    let old_run = agent.run(vec![Message::user("old turn")], RunOptions::default());
+    agent.reset_context_fill();
+    let old_events: Vec<_> = old_run.collect().await;
+    assert!(matches!(old_events.last(), Some(AgentEvent::Done { .. })));
+
+    let history = vec![
+        Message::user("first"),
+        Message::assistant("reply"),
+        Message::user("next"),
+    ];
+    let events: Vec<_> = agent
+        .run(history.clone(), RunOptions::default())
+        .collect()
+        .await;
+
+    assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
+    assert_eq!(wire.recorded_requests()[1].messages, history);
 }

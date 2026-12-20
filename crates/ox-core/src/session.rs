@@ -789,12 +789,18 @@ impl SessionStore {
     /// Loads the active conversation history for `session_id`, applying the latest compaction
     /// summary boundary when present.
     pub fn load_active_messages(&self, session_id: &str) -> Result<Vec<Message>, SessionError> {
+        self.load_active_history(session_id)
+            .map(|(messages, _)| messages)
+    }
+
+    fn load_active_history(&self, session_id: &str) -> Result<(Vec<Message>, bool), SessionError> {
         let Some(compaction) = self.latest_compaction(session_id)? else {
-            return Ok(self
+            let messages = self
                 .load_messages(session_id)?
                 .into_iter()
                 .map(|stored| stored.message)
-                .collect());
+                .collect();
+            return Ok((messages, false));
         };
 
         let mut stmt = self.conn.prepare(indoc! {"
@@ -809,7 +815,7 @@ impl SessionStore {
 
         let mut active = vec![Message::user(compaction.summary)];
         active.extend(decode_message_rows(rows)?);
-        Ok(active)
+        Ok((active, true))
     }
 
     /// Loads active messages for `session_id`, resolving any [`AttachmentSource::BlobRef`]
@@ -818,22 +824,34 @@ impl SessionStore {
         &self,
         session_id: &str,
     ) -> Result<Vec<Message>, SessionError> {
-        self.load_active_messages(session_id)?
+        self.load_hydrated_active_history(session_id)
+            .map(|(messages, _)| messages)
+    }
+
+    /// Loads hydrated active messages and reports whether they start with a compaction summary.
+    pub fn load_hydrated_active_history(
+        &self,
+        session_id: &str,
+    ) -> Result<(Vec<Message>, bool), SessionError> {
+        let (messages, has_summary) = self.load_active_history(session_id)?;
+        let hydrated = messages
             .into_iter()
             .map(|message| self.hydrate_message(&message))
-            .collect()
+            .collect::<Result<_, _>>()?;
+        Ok((hydrated, has_summary))
     }
 
     /// Loads up to the most recent `limit` active messages for `session_id` in chronological order.
     ///
-    /// Respects the latest compaction summary boundary when present.
+    /// The flag is true only when the first message is the latest compaction summary. The summary
+    /// is omitted when newer messages fill the limit.
     pub fn load_recent_messages(
         &self,
         session_id: &str,
         limit: usize,
-    ) -> Result<Vec<Message>, SessionError> {
+    ) -> Result<(Vec<Message>, bool), SessionError> {
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         }
         let sql_limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let compaction = self.latest_compaction(session_id)?;
@@ -856,9 +874,10 @@ impl SessionStore {
             && messages.len() < limit
         {
             messages.insert(0, Message::user(record.summary));
+            return Ok((messages, true));
         }
 
-        Ok(messages)
+        Ok((messages, false))
     }
 
     fn initialize(mut conn: Connection, path: Option<PathBuf>) -> Result<Self, SessionError> {

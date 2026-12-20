@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use ox_core::agent::{SteeringMessage, SteeringSender};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
+use ox_core::compaction::rewrite_archive_pointer_session;
 use ox_core::config::AttachmentsConfig;
 use ox_core::message::{ContentBlock, Message};
 use ox_core::permissions::SessionMode;
@@ -16,7 +17,8 @@ use ox_core::skills::SkillRegistry;
 use ratatui::text::Line;
 
 use super::events::{
-    format_attachment_label, is_rewindable_user_turn, message_text, messages_to_transcript_entries,
+    compaction_summary_entry, format_attachment_label, is_rewindable_user_turn, message_text,
+    messages_to_transcript_entries,
 };
 use super::{
     AppStatus, DEFAULT_CLEAR_KEEP_TURNS, ModePolicySummary, PendingAttachment, TranscriptEntry,
@@ -248,6 +250,7 @@ pub(super) struct TranscriptState {
     hidden_turns: usize,
     pub(super) clear_keep_turns: usize,
     pub(super) messages: Vec<Message>,
+    pub(super) has_leading_compaction_summary: bool,
     pub(super) scroll: ScrollState,
     pub(super) expanded: bool,
     pub(super) markdown_caches: RefCell<Vec<MarkdownCache>>,
@@ -261,6 +264,7 @@ impl Default for TranscriptState {
             hidden_turns: 0,
             clear_keep_turns: DEFAULT_CLEAR_KEEP_TURNS,
             messages: Vec::new(),
+            has_leading_compaction_summary: false,
             scroll: ScrollState::new(),
             expanded: false,
             markdown_caches: RefCell::new(Vec::new()),
@@ -285,13 +289,33 @@ impl TranscriptState {
         self.scroll.scroll_by(lines, up);
     }
 
-    pub(super) fn replace_transcript_from_messages(&mut self, messages: Vec<Message>) {
-        self.entries = messages_to_transcript_entries(&messages);
+    pub(super) fn replace_transcript_from_messages_with_compaction(
+        &mut self,
+        messages: Vec<Message>,
+        has_leading_compaction_summary: bool,
+    ) {
+        let has_leading_compaction_summary = has_leading_compaction_summary && !messages.is_empty();
+        self.entries = messages_to_transcript_entries(&messages, has_leading_compaction_summary);
         self.visible_start = 0;
         self.hidden_turns = 0;
         self.scroll.reset();
         self.markdown_caches.borrow_mut().clear();
         self.messages = messages;
+        self.has_leading_compaction_summary = has_leading_compaction_summary;
+    }
+
+    pub(super) fn refresh_leading_compaction_summary(&mut self, parent_id: &str, new_id: &str) {
+        if !self.has_leading_compaction_summary {
+            return;
+        }
+        let [ContentBlock::Text { text }] = self.messages[0].content.as_mut_slice() else {
+            return;
+        };
+        *text = rewrite_archive_pointer_session(text, parent_id, new_id);
+        if let Some(entry @ TranscriptEntry::CompactionSummary { .. }) = self.entries.first_mut() {
+            *entry = compaction_summary_entry(text.clone());
+            self.markdown_caches.borrow_mut().clear();
+        }
     }
 
     pub(super) fn push_system_message(&mut self, msg: impl Into<String>) {
@@ -366,16 +390,18 @@ impl TranscriptState {
         self.visible_start = 0;
         self.hidden_turns = 0;
         self.messages.clear();
+        self.has_leading_compaction_summary = false;
         self.scroll.reset();
         self.markdown_caches.borrow_mut().clear();
     }
 
     pub(super) fn rewind_before_turn(&mut self, turn_index: usize) -> Option<String> {
+        let has_summary = self.has_leading_compaction_summary;
         let (msg_idx, msg) = self
             .messages
             .iter()
             .enumerate()
-            .filter(|&(idx, message)| is_rewindable_user_turn(idx, message))
+            .filter(|&(idx, message)| is_rewindable_user_turn(idx, message, has_summary))
             .nth(turn_index)?;
         let prompt = message_text(msg);
 
@@ -405,7 +431,7 @@ impl TranscriptState {
         } else {
             self.messages.truncate(msg_idx);
             let remaining = std::mem::take(&mut self.messages);
-            self.replace_transcript_from_messages(remaining);
+            self.replace_transcript_from_messages_with_compaction(remaining, has_summary);
         }
 
         Some(prompt)

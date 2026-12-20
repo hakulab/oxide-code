@@ -113,7 +113,7 @@ type BoxedEditor<'a, B> =
 type BoxedFork<'a> = Box<
     dyn FnMut(Option<&str>, ForkPoint, Option<&str>) -> anyhow::Result<Option<ForkedSession>> + 'a,
 >;
-type BoxedSwitch<'a> = Box<dyn FnMut(&str) -> anyhow::Result<Vec<Message>> + 'a>;
+type BoxedSwitch<'a> = Box<dyn FnMut(&str) -> anyhow::Result<(Vec<Message>, bool)> + 'a>;
 type BoxedStartCompact<'a> = Box<
     dyn FnMut(
             Vec<Message>,
@@ -261,7 +261,7 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         (self.fork_session)(source_id, at, title)
     }
 
-    fn switch_session(&mut self, session_id: &str) -> anyhow::Result<Vec<Message>> {
+    fn switch_session(&mut self, session_id: &str) -> anyhow::Result<(Vec<Message>, bool)> {
         (self.switch_session)(session_id)
     }
 

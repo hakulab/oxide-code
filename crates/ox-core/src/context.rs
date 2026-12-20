@@ -106,18 +106,19 @@ pub fn build_session_context_snapshot(
         session_cache_write_tokens: cumulative_usage.cache_write_tokens,
         ..SessionContextSnapshot::default()
     };
-    accumulate_messages_into_snapshot(messages, &mut snapshot);
+    let has_compaction_summary = extract_prior_summary(messages).is_some();
+    accumulate_messages_into_snapshot(messages, has_compaction_summary, &mut snapshot);
     snapshot
 }
 
 /// Accumulates per-category message token estimates and turn counts into `snapshot`.
 pub fn accumulate_messages_into_snapshot(
     messages: &[Message],
+    has_compaction_summary: bool,
     snapshot: &mut SessionContextSnapshot,
 ) {
     const ATTACHMENT_TOKENS: u64 = 256;
 
-    let has_compaction_summary = extract_prior_summary(messages).is_some();
     let mut call_names: HashMap<&str, &str> = HashMap::new();
     let mut loaded_deferred: BTreeSet<&str> = BTreeSet::new();
 

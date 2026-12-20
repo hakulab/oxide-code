@@ -301,7 +301,7 @@ Optional conversation compaction settings controlling automatic context window c
 | `threshold_tokens`      | `integer` | `400000` | Maximum absolute token threshold for automatic compaction (`0` disables the ceiling)                                     |
 | `reserve_tokens`        | `integer` | `16384`  | Minimum token headroom reserved below the model context window                                                           |
 | `keep_recent_tokens`    | `integer` | `20000`  | Approximate token budget of recent messages preserved verbatim during compaction                                         |
-| `max_attempts`          | `integer` | `3`      | Maximum number of automatic compaction attempts before pausing for the run (`≥ 1`)                                       |
+| `max_attempts`          | `integer` | `3`      | Maximum attempts per automatic compaction, including the first (`≥ 1`)                                                   |
 | `idle_timeout_secs`     | `integer` | None     | Optional idle timeout in seconds for once-per-idle-window auto-compaction in the TUI (`0` disables, set above cache TTL) |
 | `prompt`                | `string`  | None     | Optional inline summarization prompt overriding the built-in compaction template                                         |
 | `prompt_file`           | `path`    | None     | Optional path to a summarization prompt file overriding both `prompt` and the built-in default template                  |

@@ -555,7 +555,7 @@ async fn resume_of_older_session_triggers_opt_in_recap() {
     let host = TestHost {
         switch_session: Box::new(move |sid| {
             let guard = store_for_switch.lock().unwrap();
-            Ok(guard.load_hydrated_active_messages(sid)?)
+            Ok(guard.load_hydrated_active_history(sid)?)
         }),
         start_complete: Box::new(move |_params, _cancel| {
             let calls = Arc::clone(&calls_ref);

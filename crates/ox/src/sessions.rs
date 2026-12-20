@@ -53,6 +53,7 @@ pub(crate) struct ActiveSession {
     pub(crate) title: String,
     /// Previously stored messages loaded for this session.
     pub(crate) prior_messages: Vec<Message>,
+    pub(crate) has_compaction_summary: bool,
 }
 
 /// Opens the SQLite session store at `override_path` or the default XDG data location.
@@ -138,6 +139,7 @@ fn create_session(
         id,
         title,
         prior_messages: Vec::new(),
+        has_compaction_summary: false,
     })
 }
 
@@ -163,12 +165,13 @@ fn resume_session(
     title: String,
     stderr: &mut dyn Write,
 ) -> Result<ActiveSession> {
-    let prior_messages = load_hydrated_active_messages(store, &id)?;
+    let (prior_messages, has_compaction_summary) = load_hydrated_active_history(store, &id)?;
     writeln!(stderr, "[session] resumed {id}")?;
     Ok(ActiveSession {
         id,
         title,
         prior_messages,
+        has_compaction_summary,
     })
 }
 
@@ -189,18 +192,22 @@ fn fork_session(
     let forked = store
         .fork_session(source_id, ForkPoint::Head)
         .with_context(|| format!("failed to fork session {source_id}"))?;
-    let prior_messages = load_hydrated_active_messages(store, &forked.id)?;
+    let (prior_messages, has_compaction_summary) = load_hydrated_active_history(store, &forked.id)?;
     writeln!(stderr, "[session] forked {source_id} -> {}", forked.id)?;
     Ok(ActiveSession {
         id: forked.id,
         title: forked.title,
         prior_messages,
+        has_compaction_summary,
     })
 }
 
-fn load_hydrated_active_messages(store: &SessionStore, session_id: &str) -> Result<Vec<Message>> {
+fn load_hydrated_active_history(
+    store: &SessionStore,
+    session_id: &str,
+) -> Result<(Vec<Message>, bool)> {
     store
-        .load_hydrated_active_messages(session_id)
+        .load_hydrated_active_history(session_id)
         .with_context(|| format!("failed to load active messages for session {session_id}"))
 }
 
@@ -957,6 +964,7 @@ mod tests {
 
             assert_eq!(prepared.id == created.id, expect_same_id, "mode `{label}`");
             assert_eq!(prepared.prior_messages, expected, "mode `{label}`");
+            assert!(prepared.has_compaction_summary, "mode `{label}`");
         }
     }
 

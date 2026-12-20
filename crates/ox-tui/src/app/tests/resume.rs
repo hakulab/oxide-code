@@ -213,6 +213,33 @@ fn resume_picker_loads_multiline_preview_entries_for_selected_session() {
 }
 
 #[test]
+fn resume_preview_keeps_a_quoted_summary_as_a_prompt_when_the_real_summary_is_out_of_view() {
+    let quote = "<compaction-summary>quoted text</compaction-summary>";
+    let messages = [
+        Message::user("old question"),
+        Message::assistant("old reply"),
+    ]
+    .into_iter()
+    .chain((0..6).flat_map(|_| [Message::user(quote), Message::assistant("reply")]));
+    let (mut app, store) = test_app_with_sessions([SessionSeed::new("s-comp")
+        .working_dir("/repo/ox")
+        .messages(messages)]);
+    store
+        .lock()
+        .unwrap()
+        .record_compaction("s-comp", 1, quote, "manual")
+        .unwrap();
+    app = app.with_cwd("/repo/ox").with_session_id("s-comp");
+
+    open_resume_picker(&mut app);
+
+    assert_eq!(
+        resume_state(&app).preview_entries.first(),
+        Some(&TranscriptEntry::User(quote.into()))
+    );
+}
+
+#[test]
 fn resume_picker_navigates_with_arrows_paging_and_toggles_preview() {
     let (mut app, _store) = test_app_with_sessions((1..=7).map(|idx| {
         SessionSeed::new(format!("s-{idx}"))

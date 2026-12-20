@@ -807,6 +807,16 @@ impl App {
     }
 
     #[must_use]
+    pub fn with_messages_and_compaction(
+        mut self,
+        messages: Vec<Message>,
+        has_compaction_summary: bool,
+    ) -> Self {
+        self.replace_transcript_from_messages_with_compaction(messages, has_compaction_summary);
+        self
+    }
+
+    #[must_use]
     pub fn with_theme(mut self, theme: Theme) -> Self {
         self.theme = theme;
         self
@@ -1351,7 +1361,11 @@ impl App {
             session_cache_write_tokens: self.usage.usage.cache_write_tokens,
             ..SessionContextSnapshot::default()
         };
-        accumulate_messages_into_snapshot(&self.transcript.messages, &mut snapshot);
+        accumulate_messages_into_snapshot(
+            &self.transcript.messages,
+            self.transcript.has_leading_compaction_summary,
+            &mut snapshot,
+        );
         snapshot
     }
 

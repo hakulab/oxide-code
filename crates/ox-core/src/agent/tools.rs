@@ -272,7 +272,6 @@ async fn run_single_tool(
         }
     };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    record_explicit_skill_load(state.loaded_skills, name, arguments, out.is_error);
 
     let post_context = if ctx.runtime.hooks.is_empty() {
         None
@@ -296,6 +295,7 @@ async fn run_single_tool(
         }
     };
 
+    record_explicit_skill_load(state.loaded_skills, name, arguments, &mut out);
     if let Some(pre) = pre_context {
         append_tool_context(&mut out.content, &pre);
     }
@@ -443,10 +443,10 @@ fn record_explicit_skill_load(
     loaded_skills: &mut HashSet<String>,
     tool_name: &str,
     arguments: &Value,
-    is_error: bool,
+    output: &mut ToolOutput,
 ) {
     if tool_name == LOAD_SKILL_TOOL_NAME
-        && !is_error
+        && !output.is_error
         && let Some(loaded_name) = arguments
             .get("name")
             .and_then(Value::as_str)
@@ -454,6 +454,8 @@ fn record_explicit_skill_load(
             .filter(|value| !value.is_empty())
     {
         loaded_skills.insert(loaded_name.to_owned());
+        // Hooks can redirect a load. Preserve the effective name without changing signed calls.
+        output.content = format_skill_block(loaded_name, &output.content);
     }
 }
 

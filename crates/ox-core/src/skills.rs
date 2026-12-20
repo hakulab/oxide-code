@@ -28,6 +28,7 @@ pub const LOAD_SKILL_TOOL_NAME: &str = "load_skill";
 /// Formats a `<skill name="...">` XML block wrapping `body`.
 #[must_use]
 pub fn format_skill_block(name: &str, body: &str) -> String {
+    let name = crate::escape_xml_attr(name);
     formatdoc! {r#"
         <skill name="{name}">
         {body}
