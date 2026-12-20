@@ -1,6 +1,7 @@
 //! Concurrent multi-turn Side Chat pane state and key handling for [`App`].
 
 use std::cell::RefCell;
+use std::time::Instant;
 
 use crossterm::event::KeyEvent;
 use ox_core::agent::{AgentEvent, AgentStopReason};
@@ -88,7 +89,11 @@ impl SideChatState {
     }
 
     pub fn apply_agent_event(&mut self, event: AgentEvent) {
-        match apply_stream_event_to_entries(&mut self.entries, event) {
+        self.apply_agent_event_at(event, Instant::now());
+    }
+
+    pub(super) fn apply_agent_event_at(&mut self, event: AgentEvent, now: Instant) {
+        match apply_stream_event_to_entries(&mut self.entries, event, now) {
             Err(AgentEvent::Done {
                 reason,
                 turns,
@@ -131,7 +136,7 @@ impl SideChatState {
 
     pub fn interrupt(&mut self) {
         self.streaming = false;
-        cancel_running_tool_calls(&mut self.entries);
+        cancel_running_tool_calls(&mut self.entries, Instant::now());
         self.push_system_message("Interrupted.");
     }
 
@@ -200,8 +205,9 @@ impl App {
     }
 
     pub fn apply_side_chat_event(&mut self, event: AgentEvent) {
+        let now = self.task_clock_now();
         if let Some(side) = self.side_chat.as_mut() {
-            side.apply_agent_event(event);
+            side.apply_agent_event_at(event, now);
         }
     }
 

@@ -176,16 +176,37 @@ impl<'a> FrameRecorder<'a> {
     }
 }
 
+type AnimatedSceneBuilder = (&'static str, fn(&mut StatuslineHelper) -> AnimatedPreview);
+
+const ANIMATED_SCENES: &[AnimatedSceneBuilder] = &[
+    ("demo/ox-demo", demo_frames::render_demo_preview),
+    ("tui/compaction-card", build_compaction_card_preview),
+    ("tui/inspector", build_inspector_preview),
+    ("tui/notice-bar", build_notice_bar_preview),
+    ("tui/task-strip", build_task_strip_preview),
+];
+
+#[must_use]
+pub fn animated_preview_stems() -> Vec<&'static str> {
+    let mut stems: Vec<&'static str> = ANIMATED_SCENES.iter().map(|(stem, _)| *stem).collect();
+    stems.sort_unstable();
+    stems
+}
+
+#[must_use]
+pub fn render_animated_preview(rel_stem: &str) -> Option<AnimatedPreview> {
+    let (_, builder) = ANIMATED_SCENES.iter().find(|(stem, _)| *stem == rel_stem)?;
+    let mut statusline = StatuslineHelper::spawn();
+    Some(builder(&mut statusline))
+}
+
 #[must_use]
 pub fn render_animated_previews() -> AnimatedPreviews {
     let mut statusline = StatuslineHelper::spawn();
-    let mut previews = vec![
-        demo_frames::render_demo_preview(&mut statusline),
-        build_compaction_card_preview(&mut statusline),
-        build_notice_bar_preview(&mut statusline),
-        build_inspector_preview(&mut statusline),
-        build_task_strip_preview(&mut statusline),
-    ];
+    let mut previews: Vec<AnimatedPreview> = ANIMATED_SCENES
+        .iter()
+        .map(|(_, builder)| builder(&mut statusline))
+        .collect();
     previews.sort_by(|a, b| a.rel_stem.cmp(&b.rel_stem));
     AnimatedPreviews { previews }
 }

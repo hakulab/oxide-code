@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use indoc::indoc;
 use ox_protocol::display::{DisplayBlock, DisplayField, ToolDisplay};
@@ -242,6 +242,7 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
         running_glyph: "⠋",
         inner_width: 60,
         ascii: false,
+        now: Instant::now(),
     };
 
     let display = ToolDisplay::default().with_summary("Cargo.toml");
@@ -329,6 +330,7 @@ fn whitespace_only_markdown_block_is_treated_as_empty() {
         running_glyph: "⠋",
         inner_width: 60,
         ascii: false,
+        now: Instant::now(),
     };
 
     let solo = ToolDisplay::default().with_block(DisplayBlock::Markdown {
@@ -401,6 +403,7 @@ fn fallback_output_strips_trailing_newline_and_crlf() {
         running_glyph: "⠋",
         inner_width: 60,
         ascii: false,
+        now: Instant::now(),
     };
 
     let status = ToolCallStatus::Ok("first line\r\nsecond line\r\n".into());
@@ -439,6 +442,7 @@ fn code_block_line_numbers_align_across_digit_width_transitions() {
         running_glyph: "⠋",
         inner_width: 60,
         ascii: false,
+        now: Instant::now(),
     };
 
     assert_eq!(digit_width(0), 1);
@@ -491,6 +495,7 @@ fn fields_block_handles_empty_and_overlong_keys_safely() {
         running_glyph: "*",
         inner_width: 40,
         ascii: true,
+        now: Instant::now(),
     };
 
     let display = ToolDisplay::default().with_block(DisplayBlock::Fields {
@@ -591,6 +596,7 @@ fn expanded_gutter_rail_aligns_directly_under_status_icon_across_presets_and_cus
             running_glyph,
             inner_width: 60,
             ascii: *ascii,
+            now: Instant::now(),
         };
 
         for (status_name, status) in &statuses {
@@ -682,6 +688,7 @@ fn expanded_wide_marker_degrades_gracefully_at_tiny_widths() {
             running_glyph: "*",
             inner_width: width,
             ascii: true,
+            now: Instant::now(),
         };
         let mut out = Vec::new();
         render_tool_call(
@@ -723,6 +730,7 @@ fn diff_block_parses_hunks_highlights_per_hunk_and_separates_multiple_hunks() {
         running_glyph: "⠋",
         inner_width: 72,
         ascii: false,
+        now: Instant::now(),
     };
 
     let diff = indoc! {"
@@ -822,6 +830,7 @@ fn diff_block_sanitizes_ansi_escapes_in_fallback_and_plain_hunks() {
         running_glyph: "*",
         inner_width: 80,
         ascii: true,
+        now: Instant::now(),
     };
     let display = [
         indoc! {"
@@ -897,6 +906,7 @@ fn diff_block_ansi_theme_never_sets_background_colors() {
         running_glyph: "*",
         inner_width: 72,
         ascii: true,
+        now: Instant::now(),
     };
 
     for lang in [Some("rs"), None] {
@@ -990,6 +1000,7 @@ fn diff_block_falls_back_gracefully_without_hunk_headers_and_on_narrow_widths() 
             running_glyph: "⠋",
             inner_width: 60,
             ascii: false,
+            now: Instant::now(),
         },
     );
     let texts: Vec<String> = out.iter().map(line_text).collect();
@@ -1037,6 +1048,7 @@ fn diff_block_falls_back_gracefully_without_hunk_headers_and_on_narrow_widths() 
                 running_glyph: "⠋",
                 inner_width: width,
                 ascii: false,
+                now: Instant::now(),
             },
         );
         assert!(!narrow_out.is_empty(), "width={width} should emit header");
@@ -1086,6 +1098,7 @@ fn omitted_lines_truncation_notices_render_counts_and_ascii_fallback() {
                 running_glyph: "⠋",
                 inner_width: 60,
                 ascii,
+                now: Instant::now(),
             },
         );
         assert_eq!(line_text(out.last().expect("notice line")), expected);
@@ -1123,6 +1136,7 @@ fn collapsed_error_excerpt_aligns_under_icon_col_in_unicode_and_ascii() {
                 running_glyph: "*",
                 inner_width: 60,
                 ascii,
+                now: Instant::now(),
             },
         );
         assert_eq!(out.len(), 2);
@@ -1146,6 +1160,7 @@ fn collapsed_error_excerpt_prefers_error_block_and_suppresses_badge_duplicates()
         running_glyph: "*",
         inner_width: 80,
         ascii: false,
+        now: Instant::now(),
     };
 
     let bash_status = ToolCallStatus::Error(
@@ -1239,6 +1254,7 @@ fn badge_suppresses_tautological_previews_and_counts_ok_lines() {
         running_glyph: "*",
         inner_width: 80,
         ascii: false,
+        now: Instant::now(),
     };
 
     let ok_status = ToolCallStatus::Ok("first\nsecond".into());
@@ -1346,6 +1362,7 @@ fn generic_fallback_pretty_prints_valid_json_and_strips_ansi_for_text() {
         running_glyph: "⠋",
         inner_width: 60,
         ascii: false,
+        now: Instant::now(),
     };
 
     let json_status = ToolCallStatus::Ok(r#"{"ok":true,"count":3}"#.into());
@@ -1405,6 +1422,7 @@ fn badge_covers_diff_only_stats_and_error_preview_override() {
         running_glyph: "⠋",
         inner_width: 60,
         ascii: false,
+        now: Instant::now(),
     };
 
     let add_only = ToolDisplay {
@@ -1490,6 +1508,7 @@ fn collapsed_error_covers_markdown_fallback_and_tiny_width() {
         running_glyph: "⠋",
         inner_width: 60,
         ascii: false,
+        now: Instant::now(),
     };
     let err = ToolCallStatus::Error("raw failure".into());
 
@@ -1529,6 +1548,7 @@ fn collapsed_error_covers_markdown_fallback_and_tiny_width() {
         running_glyph: "⠋",
         inner_width: 4,
         ascii: false,
+        now: Instant::now(),
     };
     let mut tiny_out = Vec::new();
     render_tool_call(
@@ -1564,6 +1584,7 @@ fn diff_markdown_and_ansi_sanitization_cover_meta_lines_truncation_and_escapes()
         running_glyph: "*",
         inner_width: 60,
         ascii: true,
+        now: Instant::now(),
     };
 
     let diff_display = ToolDisplay {
@@ -1647,4 +1668,66 @@ fn diff_markdown_and_ansi_sanitization_cover_meta_lines_truncation_and_escapes()
     assert!(texts.iter().any(|l| l.contains("@@ invalid")));
     assert!(texts.iter().any(|l| l.contains("4 more lines")));
     assert!(texts.iter().any(|l| l.contains("Empty")));
+}
+
+#[test]
+fn running_tool_call_duration_uses_ctx_clock() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let started_at = Instant::now();
+    let view = ToolCallView {
+        name: "bash",
+        arguments: r#"{"command":"cargo test"}"#,
+        summary: Some("cargo test"),
+        status: &ToolCallStatus::Running,
+        display: None,
+        started_at: Some(started_at),
+        duration: None,
+    };
+
+    let mut out_zero = Vec::new();
+    render_tool_call(
+        &mut out_zero,
+        view,
+        ToolCallCtx {
+            render: RenderCtx {
+                width: 80,
+                theme: &theme,
+                expanded: false,
+            },
+            glyphs: &glyphs,
+            running_glyph: "*",
+            inner_width: 80,
+            ascii: true,
+            now: started_at,
+        },
+    );
+    let zero_header = line_text(&out_zero[0]);
+    assert!(
+        !zero_header.contains("0.0s") && !zero_header.contains("1."),
+        "sub-second elapsed time should omit duration: {zero_header:?}"
+    );
+
+    let mut out_elapsed = Vec::new();
+    render_tool_call(
+        &mut out_elapsed,
+        view,
+        ToolCallCtx {
+            render: RenderCtx {
+                width: 80,
+                theme: &theme,
+                expanded: false,
+            },
+            glyphs: &glyphs,
+            running_glyph: "*",
+            inner_width: 80,
+            ascii: true,
+            now: started_at + Duration::from_millis(2_400),
+        },
+    );
+    let elapsed_header = line_text(&out_elapsed[0]);
+    assert!(
+        elapsed_header.contains("2.4s"),
+        "expected deterministic 2.4s duration from ctx.now: {elapsed_header:?}"
+    );
 }

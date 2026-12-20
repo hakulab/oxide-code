@@ -231,6 +231,7 @@ fn render_body(
             surface: crate::app::CodeBlockSurface::TaskPreview,
             copied_block: view.app.copied_code_block(),
             pane_target: None,
+            now: view.app.task_clock_now(),
         },
         RenderCtx {
             expanded: view.state.expanded,

@@ -23,13 +23,15 @@ Regenerate deterministic lossless `.webp` previews and the animated hero demo fo
 
 1. **Design the scene** in `crates/ox-tui-previews/src/preview_scenes.rs` (static theme and feature previews), `crates/ox-tui-previews/src/animated.rs` (animated TUI feature previews), or `crates/ox-tui-previews/src/demo_frames.rs` (animated `ox-demo.webp`). Keep every scene at the uniform `104`-column viewport width (`1728px` wide at 2x Retina zoom) using the built-in `nerd` glyph preset. Keep theme previews compact inside `104x28` while covering Markdown blocks, tool calls, the composer, and the statusline, and keep feature previews focused on a single interaction surface.
 
-2. **Regenerate all WebP previews and SHA-256 checksums**:
+2. **Regenerate WebP previews and SHA-256 checksums**:
 
    ```bash
    ./scripts/render-previews.nu
    ```
 
-   Always regenerate the `.webp` assets and both `.sha256` manifests together through this script (it writes the checksums only after every render succeeds), and never edit `.sha256` manifests alone.
+   Pass `--only <stem>` (for example `./scripts/render-previews.nu --only demo/ox-demo` or `./scripts/render-previews.nu --only tui/command-palette`) to regenerate a single static or animated preview and update only its entry in the corresponding `.sha256` manifest.
+
+   Always regenerate the `.webp` assets and `.sha256` manifests together through this script (it writes the checksums only after every render succeeds), and never edit `.sha256` manifests alone.
 
 3. **Visually inspect every changed `.webp` under `docs/assets/`** directly with `read_file` and check:
 
