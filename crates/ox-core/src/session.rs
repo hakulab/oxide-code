@@ -1087,32 +1087,31 @@ fn load_active_history_conn(
         )
         .optional()?;
 
-    let Some((up_to_seq, summary)) = latest_compaction else {
-        let mut stmt = conn.prepare(indoc! {"
-            SELECT role, content
-            FROM messages
-            WHERE session_id = ?1
-            ORDER BY seq ASC
-        "})?;
-        let rows = stmt.query_map(params![session_id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        return Ok((decode_message_rows(rows)?, false));
+    let (up_to_seq, summary) = match latest_compaction {
+        Some((seq, summary)) => (Some(seq), Some(summary)),
+        None => (None, None),
     };
 
     let mut stmt = conn.prepare(indoc! {"
         SELECT role, content
         FROM messages
-        WHERE session_id = ?1 AND seq > ?2
+        WHERE session_id = ?1 AND (?2 IS NULL OR seq > ?2)
         ORDER BY seq ASC
     "})?;
     let rows = stmt.query_map(params![session_id, up_to_seq], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
+    let tail = decode_message_rows(rows)?;
 
-    let mut active = vec![Message::user(summary)];
-    active.extend(decode_message_rows(rows)?);
-    Ok((active, true))
+    match summary {
+        Some(summary) => {
+            let mut active = Vec::with_capacity(1 + tail.len());
+            active.push(Message::user(summary));
+            active.extend(tail);
+            Ok((active, true))
+        }
+        None => Ok((tail, false)),
+    }
 }
 
 fn messages_match(persisted: &Message, incoming: &Message) -> bool {

@@ -514,6 +514,14 @@ fn collect_prefix_subagent_outputs(prefix: &[Message], out: &mut Vec<SubagentOut
     let mut pending: HashMap<&str, (Option<String>, String)> = HashMap::new();
 
     for msg in prefix {
+        if msg.role == Role::Assistant
+            && msg
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolCall { .. }))
+        {
+            pending.clear();
+        }
         for block in &msg.content {
             match block {
                 ContentBlock::ToolCall {
@@ -980,6 +988,9 @@ struct ArchivedTranscriptPointer {
 
 fn extract_archived_transcript_pointer(text: &str) -> Option<ArchivedTranscriptPointer> {
     let Range { start, end } = archive_pointer_ranges(text).last()?;
+    if !text[end..].trim().is_empty() {
+        return None;
+    }
     let tag = &text[start..end];
 
     let session_id = extract_xml_attr(tag, "session");

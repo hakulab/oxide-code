@@ -21,7 +21,7 @@ use crate::agent::{
 use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Usage, Wire};
 use crate::config::{AgentProfile, CompactionConfig};
-use crate::hooks::{HookInput, HookRunner};
+use crate::hooks::{HookEvent, HookInput, HookRunner};
 use crate::mailbox::{ROOT_PEER_ID, SEND_MESSAGE_TOOL_NAME};
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 use crate::permissions::SessionMode;
@@ -779,7 +779,7 @@ impl AgentSpawner {
         session_id: Option<&str>,
         last_assistant_message: Option<String>,
     ) {
-        if self.hooks.is_empty() {
+        if !self.hooks.has_hooks_for(HookEvent::SubagentStop) {
             return;
         }
         _ = self

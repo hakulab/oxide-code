@@ -371,6 +371,16 @@ impl AttachmentResolver {
         }
     }
 
+    /// Returns the [`AttachmentsConfig`] used by this resolver.
+    #[must_use]
+    pub const fn config(&self) -> &AttachmentsConfig {
+        &self.config
+    }
+
+    pub(crate) fn plugins(&self) -> Option<&Arc<PluginManager>> {
+        self.plugins.as_ref()
+    }
+
     /// Returns the [`CatalogModel`] currently targeted by this resolver.
     #[must_use]
     pub const fn model(&self) -> &CatalogModel {

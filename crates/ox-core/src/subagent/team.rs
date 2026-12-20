@@ -265,22 +265,20 @@ impl TeamHandle {
                 return Err(SpawnError::AgentError("team is shutting down".to_owned()));
             }
 
-            if let Some(entry) = agents.get_mut(&name) {
-                entry
-                    .snapshot
-                    .session_id
-                    .clone_from(&initial_run.session_id);
-                entry.snapshot.model.clone_from(&initial_run.model);
-                emit_event(
-                    self.event_tx.as_ref(),
-                    TeamEvent::Spawned(entry.snapshot.clone()),
-                );
-                let handle = tokio::spawn(run_agent_loop(context, initial_run, initial_prefix_len));
-                entry.task = Some(handle);
-            } else {
-                let handle = tokio::spawn(run_agent_loop(context, initial_run, initial_prefix_len));
-                crate::lock_unpoisoned(&self.retired_tasks).push(handle);
-            }
+            let entry = agents
+                .get_mut(&name)
+                .expect("reserved agent entry must remain present while lock is held");
+            entry
+                .snapshot
+                .session_id
+                .clone_from(&initial_run.session_id);
+            entry.snapshot.model.clone_from(&initial_run.model);
+            emit_event(
+                self.event_tx.as_ref(),
+                TeamEvent::Spawned(entry.snapshot.clone()),
+            );
+            let handle = tokio::spawn(run_agent_loop(context, initial_run, initial_prefix_len));
+            entry.task = Some(handle);
         }
 
         if let Some(prev) = previous_entry

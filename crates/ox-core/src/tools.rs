@@ -201,6 +201,7 @@ impl ToolRegistry {
     /// Registers a tool under its [`ToolSpec::name`], replacing any prior entry with the same name.
     pub fn register(&mut self, tool: Arc<dyn Tool>) {
         let name = tool.spec().name;
+        self.read_only_exempt.remove(&name);
         self.tools.insert(name, tool);
     }
 
@@ -220,8 +221,20 @@ impl ToolRegistry {
             .cloned()
     }
 
+    /// Looks up a visible registered tool together with its resolved [`ToolSpec`] in one call.
+    pub(crate) fn get_with_spec(&self, name: &str) -> Option<(Arc<dyn Tool>, ToolSpec)> {
+        let tool = self.tools.get(name)?;
+        if !tool.is_available() {
+            return None;
+        }
+        let spec = tool.spec();
+        self.allows_in_mode(&spec, false)
+            .then(|| (Arc::clone(tool), spec))
+    }
+
     /// Removes a registered tool by name, returning it if present.
     pub fn remove(&mut self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.read_only_exempt.remove(name);
         self.tools.remove(name)
     }
 
@@ -252,8 +265,9 @@ impl ToolRegistry {
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.tools
             .values()
-            .filter(|tool| self.is_visible(tool.as_ref()))
+            .filter(|tool| tool.is_available())
             .map(|tool| tool.spec())
+            .filter(|spec| self.allows_in_mode(spec, false))
             .collect()
     }
 
@@ -470,6 +484,28 @@ mod tests {
         assert_eq!(registry.is_read_only(LOAD_TOOL_SCHEMAS_NAME), Some(true));
         assert_eq!(registry.is_read_only(EXIT_PLAN_MODE_TOOL_NAME), Some(true));
         assert_eq!(registry.is_read_only("missing"), None);
+    }
+
+    #[test]
+    fn removing_or_reregistering_exempt_tool_enforces_read_only_only() {
+        let mut registry = ToolRegistry::new_read_only();
+        registry.register_read_only_exempt(Arc::new(StubTool::new("mailbox")));
+        assert!(registry.get("mailbox").is_some());
+
+        assert!(registry.remove("mailbox").is_some());
+        registry.register(Arc::new(StubTool::new("mailbox")));
+        assert!(
+            registry.get("mailbox").is_none(),
+            "re-registering a removed exempt tool as non-exempt must enforce read_only_only"
+        );
+
+        registry.register_read_only_exempt(Arc::new(StubTool::new("mailbox")));
+        assert!(registry.get("mailbox").is_some());
+        registry.register(Arc::new(StubTool::new("mailbox")));
+        assert!(
+            registry.get("mailbox").is_none(),
+            "overwriting an exempt tool via register() must clear its exemption"
+        );
     }
 
     #[tokio::test]

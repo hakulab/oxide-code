@@ -1,7 +1,7 @@
 //! Advisory file-lock leases tracking live sessions beside `sessions.db`.
 
 use std::collections::HashSet;
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
@@ -84,9 +84,41 @@ impl SessionLeaseDir {
         if !reject_symlinked_dir(&self.dir)? {
             return Ok(HashSet::new());
         }
+        self.scan_lease_dir(false)
+    }
+
+    /// Acquires exclusive prune coordination, probes live leases, and removes stale lock files.
+    ///
+    /// Fails closed if the lease directory or lock files cannot be verified so destructive pruning
+    /// never runs with an incomplete live set.
+    pub fn lock_for_prune(&self) -> Result<PruneLeaseGuard, SessionError> {
+        reject_symlinked_dir(&self.dir)?;
+        ox_fs::ensure_private_dir(&self.dir).map_err(|source| SessionError::Io {
+            path: self.dir.clone(),
+            source,
+        })?;
+
+        let coord_path = self.dir.join(COORDINATION_LOCK_FILENAME);
+        let coord = open_lock_file(&coord_path)?;
+        coord.lock().map_err(|source| SessionError::Io {
+            path: coord_path,
+            source,
+        })?;
+
+        let live_session_ids = self.scan_lease_dir(true)?;
+
+        Ok(PruneLeaseGuard {
+            coord,
+            live_session_ids,
+        })
+    }
+
+    fn scan_lease_dir(&self, remove_stale: bool) -> Result<HashSet<String>, SessionError> {
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(HashSet::new()),
+            Err(err) if !remove_stale && err.kind() == ErrorKind::NotFound => {
+                return Ok(HashSet::new());
+            }
             Err(source) => {
                 return Err(SessionError::Io {
                     path: self.dir.clone(),
@@ -111,6 +143,13 @@ impl SessionLeaseDir {
             match file.try_lock() {
                 Ok(()) => {
                     _ = file.unlock();
+                    drop(file);
+                    if remove_stale
+                        && let Err(err) = fs::remove_file(&path)
+                        && err.kind() != ErrorKind::NotFound
+                    {
+                        return Err(SessionError::Io { path, source: err });
+                    }
                 }
                 Err(TryLockError::WouldBlock) => {
                     live.insert(session_id);
@@ -121,67 +160,6 @@ impl SessionLeaseDir {
             }
         }
         Ok(live)
-    }
-
-    /// Acquires exclusive prune coordination, probes live leases, and removes stale lock files.
-    ///
-    /// Fails closed if the lease directory or lock files cannot be verified so destructive pruning
-    /// never runs with an incomplete live set.
-    pub fn lock_for_prune(&self) -> Result<PruneLeaseGuard, SessionError> {
-        reject_symlinked_dir(&self.dir)?;
-        ox_fs::ensure_private_dir(&self.dir).map_err(|source| SessionError::Io {
-            path: self.dir.clone(),
-            source,
-        })?;
-
-        let coord_path = self.dir.join(COORDINATION_LOCK_FILENAME);
-        let coord = open_lock_file(&coord_path)?;
-        coord.lock().map_err(|source| SessionError::Io {
-            path: coord_path,
-            source,
-        })?;
-
-        let entries = fs::read_dir(&self.dir).map_err(|source| SessionError::Io {
-            path: self.dir.clone(),
-            source,
-        })?;
-
-        let mut live_session_ids = HashSet::new();
-        for entry in entries {
-            let entry = entry.map_err(|source| SessionError::Io {
-                path: self.dir.clone(),
-                source,
-            })?;
-            let Some(session_id) = session_id_from_filename(&entry.file_name()) else {
-                continue;
-            };
-            let path = entry.path();
-            let Some(file) = open_regular_lock_for_probe(&path)? else {
-                continue;
-            };
-            match file.try_lock() {
-                Ok(()) => {
-                    _ = file.unlock();
-                    drop(file);
-                    if let Err(err) = fs::remove_file(&path)
-                        && err.kind() != ErrorKind::NotFound
-                    {
-                        return Err(SessionError::Io { path, source: err });
-                    }
-                }
-                Err(TryLockError::WouldBlock) => {
-                    live_session_ids.insert(session_id);
-                }
-                Err(TryLockError::Error(source)) => {
-                    return Err(SessionError::Io { path, source });
-                }
-            }
-        }
-
-        Ok(PruneLeaseGuard {
-            coord,
-            live_session_ids,
-        })
     }
 }
 
@@ -206,7 +184,7 @@ impl SessionLease {
 
 impl Drop for SessionLease {
     fn drop(&mut self) {
-        let coord = ox_fs::open_regular_nonblocking(&self.coord_path)
+        let coord = open_regular_lock_for_probe(&self.coord_path)
             .ok()
             .flatten()
             .filter(|file| file.try_lock().is_ok());
@@ -344,53 +322,10 @@ fn open_regular_lock_for_probe(path: &Path) -> Result<Option<File>, SessionError
 }
 
 fn open_lock_file(path: &Path) -> Result<File, SessionError> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if !meta.file_type().is_file() => {
-            return Err(SessionError::Io {
-                path: path.to_path_buf(),
-                source: io::Error::new(
-                    ErrorKind::InvalidInput,
-                    "session lease lock path must be a regular file",
-                ),
-            });
-        }
-        Ok(_) => {}
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(SessionError::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    }
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|source| SessionError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    let meta = file.metadata().map_err(|source| SessionError::Io {
+    ox_fs::open_private_lock_file(path).map_err(|source| SessionError::Io {
         path: path.to_path_buf(),
         source,
-    })?;
-    if !meta.file_type().is_file() {
-        return Err(SessionError::Io {
-            path: path.to_path_buf(),
-            source: io::Error::new(
-                ErrorKind::InvalidInput,
-                "session lease lock path must be a regular file",
-            ),
-        });
-    }
-    ox_fs::set_private_file_mode(path).map_err(|source| SessionError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    Ok(file)
+    })
 }
 
 #[cfg(test)]

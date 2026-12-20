@@ -393,14 +393,10 @@ fn classify_bash_segment(argv: &[String]) -> Option<PermissionRuleKey> {
         return None;
     }
 
-    let basename = if first == "." {
-        "."
-    } else {
-        if first.ends_with('/') {
-            return None;
-        }
-        Path::new(first).file_name()?.to_str()?
-    };
+    if first.ends_with('/') {
+        return None;
+    }
+    let basename = Path::new(first).file_name()?.to_str()?;
     if basename.is_empty() || FAIL_CLOSED_COMMANDS.contains(&basename) {
         return None;
     }

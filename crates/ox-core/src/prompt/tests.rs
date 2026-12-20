@@ -1,3 +1,5 @@
+use std::fs;
+
 use indoc::{formatdoc, indoc};
 use tempfile::TempDir;
 

@@ -13,7 +13,7 @@ pub use cache::{
 pub use ox_protocol::plugin::SessionMode;
 
 use crate::agent::PermissionHandler;
-use crate::hooks::{HookInput, HookOutcome, HookRunner, PermissionDecision};
+use crate::hooks::{HookEvent, HookInput, HookOutcome, HookRunner, PermissionDecision};
 use crate::tools::EXIT_PLAN_MODE_TOOL_NAME;
 
 /// User-facing guidance emitted when [`SessionMode::Auto`] is requested without an active
@@ -132,7 +132,7 @@ pub async fn evaluate_pre_tool_use(
     arguments: &mut Value,
     read_only: Option<bool>,
 ) -> PreToolUseDecision {
-    if ctx.hooks.is_empty() {
+    if !ctx.hooks.has_hooks_for(HookEvent::PreToolUse) {
         return PreToolUseDecision::Allow {
             system_message: None,
         };
@@ -228,9 +228,7 @@ async fn evaluate_permission_inner(
         };
     }
 
-    let hook_outcome = if ctx.hooks.is_empty() {
-        None
-    } else {
+    let hook_outcome = if ctx.hooks.has_hooks_for(HookEvent::PermissionRequest) {
         let perm_input = HookInput::permission_request(
             ctx.cwd,
             request.tool_name,
@@ -242,6 +240,8 @@ async fn evaluate_permission_inner(
         .with_session_mode(ctx.session_mode)
         .with_tool_read_only(request.read_only);
         ctx.hooks.evaluate_permission(&perm_input).await
+    } else {
+        None
     };
 
     let (hook_decision, hook_reason) = match hook_outcome {

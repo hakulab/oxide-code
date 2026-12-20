@@ -254,22 +254,25 @@ where
     Value::deserialize(deserializer).map(Some)
 }
 
-/// Parses a single JSON-RPC 2.0 request line, returning an error [`Response`] on invalid JSON
-/// (`-32700`), an invalid request object (`-32600`), or a non-`"2.0"` `jsonrpc` version (`-32600`).
-pub fn parse_request(line: &str) -> Result<Request, Box<Response>> {
-    let value: Value = serde_json::from_str(line).map_err(|err| {
+pub(crate) fn parse_json_value(line: &str) -> Result<Value, Box<Response>> {
+    serde_json::from_str(line).map_err(|err| {
         Box::new(Response::err(
             Value::Null,
             RpcError::parse_error(format!("invalid JSON-RPC request: {err}")),
         ))
-    })?;
-    parse_request_value(value)
+    })
+}
+
+/// Parses a single JSON-RPC 2.0 request line, returning an error [`Response`] on invalid JSON
+/// (`-32700`), an invalid request object (`-32600`), or a non-`"2.0"` `jsonrpc` version (`-32600`).
+pub fn parse_request(line: &str) -> Result<Request, Box<Response>> {
+    parse_request_value(parse_json_value(line)?)
 }
 
 /// Parses a pre-decoded JSON [`Value`] as a JSON-RPC 2.0 [`Request`], returning an error
 /// [`Response`] (`-32600`) with any request `id` preserved on an invalid request object or a
 /// non-`"2.0"` `jsonrpc` version.
-pub fn parse_request_value(value: Value) -> Result<Request, Box<Response>> {
+pub(crate) fn parse_request_value(value: Value) -> Result<Request, Box<Response>> {
     let id = value.get("id").cloned().unwrap_or(Value::Null);
     let request: Request = serde_json::from_value(value).map_err(|err| {
         Box::new(Response::err(
@@ -328,6 +331,9 @@ where
 /// `Ok(None)` on EOF.
 ///
 /// Frames larger than [`MAX_FRAME_BYTES`] are rejected with [`io::ErrorKind::InvalidData`].
+/// Because the remainder of an oversized line up to the next `\n` is not drained before returning,
+/// callers must treat the stream as out of sync after an oversized-frame error and close it rather
+/// than continuing to read.
 ///
 /// # Cancel safety
 ///

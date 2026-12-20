@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use self::exec::{ExecutedHook, execute_hook, executed_hook_from_plugin};
+use self::exec::{ExecutedHook, ExecutedOutcome, execute_hook, executed_hook_from_plugin};
 use crate::budget::truncate_chars_with_marker;
 use crate::plugin::PluginClient;
 
@@ -463,7 +463,7 @@ impl HookAccumulator {
         match executed {
             Ok(ExecutedHook {
                 outcome:
-                    HookOutcome::Allow {
+                    ExecutedOutcome::Allow {
                         system_message,
                         updated_input,
                     },
@@ -491,15 +491,11 @@ impl HookAccumulator {
             }
 
             Ok(ExecutedHook {
-                outcome: outcome @ HookOutcome::Block { .. },
+                outcome: ExecutedOutcome::Block { reason },
                 ..
-            }) => Some(outcome),
+            }) => Some(HookOutcome::Block { reason }),
 
-            Ok(ExecutedHook {
-                outcome: HookOutcome::Error { message },
-                ..
-            })
-            | Err(message) => {
+            Err(message) => {
                 if on_error == HookErrorPolicy::Block && is_blocking_event(current_input.event) {
                     Some(HookOutcome::Block { reason: message })
                 } else {
@@ -533,7 +529,7 @@ fn extract_permission_outcome(
 ) -> Option<PermissionHookOutcome> {
     match executed {
         Ok(ExecutedHook {
-            outcome: HookOutcome::Block { reason },
+            outcome: ExecutedOutcome::Block { reason },
             ..
         }) => Some(PermissionHookOutcome {
             decision: PermissionDecision::Deny,
@@ -613,20 +609,16 @@ fn run_log_outcome(
 ) -> (&'static str, bool, Option<String>) {
     match executed {
         Ok(ExecutedHook {
-            outcome: HookOutcome::Allow { updated_input, .. },
+            outcome: ExecutedOutcome::Allow { updated_input, .. },
             ..
         }) => {
             let modified_input = event == HookEvent::PreToolUse && updated_input.is_some();
             ("allow", modified_input, None)
         }
         Ok(ExecutedHook {
-            outcome: HookOutcome::Block { .. },
+            outcome: ExecutedOutcome::Block { .. },
             ..
         }) => ("block", true, None),
-        Ok(ExecutedHook {
-            outcome: HookOutcome::Error { message },
-            ..
-        }) => ("error", false, Some(message.clone())),
         Err(message) => {
             let decision = if on_error == HookErrorPolicy::Block && is_blocking_event(event) {
                 "block"

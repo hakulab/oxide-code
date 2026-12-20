@@ -1,7 +1,7 @@
 //! Wire-neutral core types, configuration, and streaming LLM clients for `oxide-code`.
 
 use std::io::{self, Read as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use tokio_util::sync::CancellationToken;
@@ -89,4 +89,20 @@ pub(crate) fn read_regular_to_string(path: &Path) -> io::Result<String> {
     let mut content = String::new();
     file.read_to_string(&mut content)?;
     Ok(content)
+}
+
+/// Canonicalizes `path` when present, returning `Ok(None)` when absent and propagating errors
+/// (including `NotFound` for dangling symlinks).
+pub(crate) fn canonicalize_if_present(path: &Path) -> io::Result<Option<PathBuf>> {
+    match std::fs::canonicalize(path) {
+        Ok(canonical) => Ok(Some(canonical)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if std::fs::symlink_metadata(path).is_ok() {
+                Err(err)
+            } else {
+                Ok(None)
+            }
+        }
+        Err(err) => Err(err),
+    }
 }

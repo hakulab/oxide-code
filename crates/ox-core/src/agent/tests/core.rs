@@ -931,7 +931,6 @@ async fn set_plugins_updates_attachment_resolver_template_across_uncataloged_mod
     assert!(agent.attachment_resolver().is_none());
 
     agent.set_plugins(Some(plugins_2));
-    agent.set_attachment_resolver(None);
     _ = p1.shutdown().await;
 
     let cataloged = crate::subagent::ResolvedModelTarget {
@@ -1019,6 +1018,42 @@ async fn set_plugins_updates_active_attachment_resolver() {
     );
 
     _ = p2.shutdown().await;
+}
+
+#[tokio::test]
+async fn set_attachment_resolver_none_stays_disabled_across_apply_model_target() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = Arc::new(ScriptedWire::from_turns([]));
+
+    let resolver = Arc::new(AttachmentResolver::new(
+        AttachmentsConfig::default(),
+        text_only_model(),
+    ));
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .build()
+        .with_attachment_resolver(resolver);
+
+    agent.set_attachment_resolver(None);
+    assert!(agent.attachment_resolver().is_none());
+
+    let target = crate::subagent::ResolvedModelTarget {
+        wire: Arc::clone(&wire) as Arc<dyn Wire>,
+        model: crate::test_support::TEST_MODEL_ALT.to_owned(),
+        provider: Some(crate::test_support::TEST_PROVIDER.to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: Some(128_000),
+        max_output_tokens: Some(16_384),
+        reasoning_effort: None,
+        catalog_model: None,
+    };
+    agent.apply_model_target(&target, Some(&text_only_model()));
+
+    assert!(
+        agent.attachment_resolver().is_none(),
+        "explicitly clearing attachment_resolver must stay disabled across apply_model_target"
+    );
 }
 
 #[tokio::test]

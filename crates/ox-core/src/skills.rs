@@ -207,22 +207,9 @@ impl SkillRegistry {
         let mut seen_roots = BTreeSet::new();
 
         for root in roots {
-            let canonical = match std::fs::canonicalize(root) {
-                Ok(canonical) => canonical,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    if std::fs::symlink_metadata(root).is_ok() {
-                        tracing::warn!(
-                            path = %root.display(),
-                            error = %err,
-                            "skill root is a dangling symlink"
-                        );
-                        diagnostics.push(SkillError::ReadDir {
-                            path: root.clone(),
-                            source: err,
-                        });
-                    }
-                    continue;
-                }
+            let canonical = match crate::canonicalize_if_present(root) {
+                Ok(Some(canonical)) => canonical,
+                Ok(None) => continue,
                 Err(source) => {
                     tracing::warn!(
                         path = %root.display(),
