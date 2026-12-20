@@ -41,6 +41,7 @@ pub(crate) fn format_tool_output(output: &ToolOutput) -> String {
 /// Renders a [`ToolError`] with its structured variant name and display message.
 pub(crate) fn format_tool_error(err: &ToolError) -> String {
     let kind = match err {
+        ToolError::Cancelled => "cancelled",
         ToolError::InvalidArgs(_) => "invalid_args",
         ToolError::Io(_) => "io",
         ToolError::PreconditionFailed(_) => "precondition_failed",

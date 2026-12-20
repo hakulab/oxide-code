@@ -411,7 +411,8 @@ pub struct GuardRule {
     /// Evaluation strategy. Defaults to [`GuardKind::Prompt`].
     #[serde(default)]
     pub kind: GuardKind,
-    /// Optional tool name filters (exact names or `globset` globs). Empty or `"*"` matches all.
+    /// Exact names or `globset` globs for `wait_kind` on [`HookEvent::PromptWait`] and `tool_name`
+    /// otherwise. An empty list or `"*"` matches all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub matchers: Vec<String>,
     /// Optional session mode filters. Empty matches all session modes.
@@ -454,7 +455,7 @@ impl GuardRule {
     }
 }
 
-/// Guard rule paired with its precompiled tool-name glob matcher.
+/// Guard rule paired with its precompiled glob matcher.
 #[derive(Debug, Clone)]
 pub struct CompiledGuardRule {
     /// Underlying validated guard rule configuration.
@@ -485,12 +486,12 @@ impl CompiledGuardRule {
         Ok(Self { rule, matcher })
     }
 
-    /// Returns `true` when this rule applies to `event`, optional `tool_name`, `session_mode`, and
-    /// `tool_read_only`.
+    /// Returns `true` when the event and its metadata satisfy all rule filters.
+    /// See [`GuardRule::matchers`] for the target to pass for each event.
     pub fn matches(
         &self,
         event: HookEvent,
-        tool_name: Option<&str>,
+        matcher_target: Option<&str>,
         session_mode: Option<SessionMode>,
         tool_read_only: Option<bool>,
     ) -> bool {
@@ -508,7 +509,7 @@ impl CompiledGuardRule {
         let Some(matcher) = &self.matcher else {
             return true;
         };
-        tool_name.is_some_and(|name| matcher.is_match(name))
+        matcher_target.is_some_and(|target| matcher.is_match(target))
     }
 }
 

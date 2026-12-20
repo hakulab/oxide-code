@@ -51,6 +51,7 @@ nixos
 nixpkgs
 NOBUFS
 nocapture
+noclobber
 nohup
 noindex
 NOMEM

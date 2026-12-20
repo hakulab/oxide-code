@@ -96,7 +96,11 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     let max_lines = args.limit.unwrap_or(DEFAULT_MAX_LINES);
     let read = read_lines_bounded(reader, start_idx, max_lines).await?;
 
-    ctx.file_tracker.insert_stamp(canonical, stamp);
+    if ctx.cancel.is_cancelled() {
+        return Err(ToolError::Cancelled);
+    }
+    ctx.file_tracker
+        .insert_stamp(ctx.session_id.as_deref(), canonical, stamp);
 
     let display = build_read_display(&args.path, start_idx, &read);
     Ok(ToolOutput::ok(read.output).with_display(display))
@@ -377,26 +381,13 @@ mod tests {
     use indoc::indoc;
     use serde_json::json;
     use tempfile::tempdir;
+    use tokio_util::sync::CancellationToken;
 
     use super::*;
     use crate::test_support::{format_snapshot_matrix, format_tool_error, format_tool_output};
 
     #[tokio::test]
-    async fn read_records_file_tracker_stamp() {
-        let dir = tempdir().expect("tempdir");
-        let file = dir.path().join("notes.txt");
-        fs::write(&file, "alpha\nbeta\n").expect("write");
-
-        let ctx = ToolContext::new(dir.path());
-        execute(&ctx, json!({ "path": "notes.txt" }))
-            .await
-            .expect("read");
-
-        ctx.file_tracker.check_unchanged(&file).expect("tracked");
-    }
-
-    #[tokio::test]
-    async fn read_does_not_track_file_when_utf8_decoding_fails() {
+    async fn failed_utf8_read_does_not_authorize_overwrite() {
         let dir = tempdir().expect("tempdir");
         let file = dir.path().join("invalid.txt");
         fs::write(&file, [0xff_u8, 0xfe, b'\n']).expect("write invalid utf8");
@@ -407,13 +398,32 @@ mod tests {
             .expect_err("invalid utf8 must fail");
         assert!(matches!(err, ToolError::Io(_)));
 
-        let track_err = ctx
-            .file_tracker
-            .check_unchanged(&file)
-            .expect_err("failed read must not populate file tracker");
+        let write_err =
+            crate::write::execute(&ctx, json!({ "path": "invalid.txt", "content": "new" }))
+                .await
+                .expect_err("failed read must not authorize overwrite");
         assert!(
-            matches!(track_err, ToolError::PreconditionFailed(msg) if msg.contains("must be read"))
+            matches!(write_err, ToolError::PreconditionFailed(msg) if msg.contains("must be read"))
         );
+    }
+
+    #[tokio::test]
+    async fn cancelled_read_does_not_authorize_overwrite() {
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join("notes");
+        fs::write(&file, "original").expect("write original");
+        let ctx = ToolContext::new(dir.path());
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let cancelled = ctx.clone().with_cancel(cancel);
+
+        _ = execute(&cancelled, json!({ "path": "notes" })).await;
+        let err = crate::write::execute(&ctx, json!({ "path": "notes", "content": "new" }))
+            .await
+            .expect_err("cancelled read must not authorize overwrite");
+
+        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("must be read")));
+        assert_eq!(fs::read_to_string(file).expect("read file"), "original");
     }
 
     #[tokio::test]

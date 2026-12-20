@@ -60,15 +60,24 @@ pub fn set_private_file_mode(path: &Path) -> io::Result<()> {
 
 #[derive(Clone, Copy)]
 enum AtomicWriteMode {
+    CreateNew,
     PreserveExisting,
     Private,
 }
 
-/// Writes `contents` to `path` atomically via a temporary file in the same directory and rename.
+/// Creates `path` atomically with `contents` and returns the open file.
+///
+/// Creates missing parent directories, retains the temporary file's `0o600` mode, and returns
+/// [`ErrorKind::AlreadyExists`] if a file or symlink occupies the destination when published.
+pub fn atomic_create(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<File> {
+    atomic_write_with_mode(path, contents.as_ref(), AtomicWriteMode::CreateNew)
+}
+
+/// Writes `contents` to `path` atomically and returns the open file that was published.
 ///
 /// Preserves the permissions of an existing file at `path`. When creating a new file, retains the
 /// temporary file's `0o600` mode.
-pub fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+pub fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<File> {
     atomic_write_with_mode(path, contents.as_ref(), AtomicWriteMode::PreserveExisting)
 }
 
@@ -77,14 +86,16 @@ pub fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
 /// Missing parent directories are created with mode `0o700`. Pre-existing parent directories are
 /// left with their existing permissions so shared directories such as `/tmp` are never altered.
 pub fn atomic_write_private(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
-    atomic_write_with_mode(path, contents.as_ref(), AtomicWriteMode::Private)
+    atomic_write_with_mode(path, contents.as_ref(), AtomicWriteMode::Private).map(drop)
 }
 
-fn atomic_write_with_mode(path: &Path, contents: &[u8], mode: AtomicWriteMode) -> io::Result<()> {
+fn atomic_write_with_mode(path: &Path, contents: &[u8], mode: AtomicWriteMode) -> io::Result<File> {
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => {
             match mode {
-                AtomicWriteMode::PreserveExisting => fs::create_dir_all(parent)?,
+                AtomicWriteMode::CreateNew | AtomicWriteMode::PreserveExisting => {
+                    fs::create_dir_all(parent)?;
+                }
                 AtomicWriteMode::Private => {
                     DirBuilder::new()
                         .recursive(true)
@@ -101,6 +112,7 @@ fn atomic_write_with_mode(path: &Path, contents: &[u8], mode: AtomicWriteMode) -
     temp.write_all(contents)?;
     temp.flush()?;
     match mode {
+        AtomicWriteMode::CreateNew => {}
         AtomicWriteMode::PreserveExisting => match fs::metadata(path) {
             Ok(meta) => temp.as_file().set_permissions(meta.permissions())?,
             Err(err) if err.kind() == ErrorKind::NotFound => {}
@@ -112,8 +124,11 @@ fn atomic_write_with_mode(path: &Path, contents: &[u8], mode: AtomicWriteMode) -
         }
     }
     temp.as_file().sync_all()?;
-    temp.persist(path).map_err(|err| err.error)?;
-    Ok(())
+    match mode {
+        AtomicWriteMode::CreateNew => temp.persist_noclobber(path),
+        AtomicWriteMode::PreserveExisting | AtomicWriteMode::Private => temp.persist(path),
+    }
+    .map_err(|err| err.error)
 }
 
 /// Opens `path` read-only with `O_NONBLOCK | O_CLOEXEC` and returns `Ok(Some(file))` only if it
@@ -183,8 +198,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        atomic_write, atomic_write_private, ensure_private_dir, ensure_private_parent_dir,
-        list_files_with_extension, open_regular_nonblocking, read_optional, set_private_file_mode,
+        atomic_create, atomic_write, atomic_write_private, ensure_private_dir,
+        ensure_private_parent_dir, list_files_with_extension, open_regular_nonblocking,
+        read_optional, set_private_file_mode,
     };
 
     #[test]
@@ -266,6 +282,18 @@ mod tests {
                 & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn atomic_create_rejects_an_existing_file_and_preserves_its_contents() {
+        let dir = TempDir::new().expect("tempdir");
+        let target = dir.path().join("notes");
+        atomic_create(&target, b"first").expect("create file");
+
+        let err = atomic_create(&target, b"second").expect_err("refuse overwrite");
+
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).expect("read original"), b"first");
     }
 
     #[test]

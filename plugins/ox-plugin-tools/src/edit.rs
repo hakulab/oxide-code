@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 
 use crate::display::build_diff_display;
 use crate::{
-    ToolContext, ToolError, ToolOutput, commit_tracked_write, parse_args, resolve_non_empty_path,
+    ToolContext, ToolError, ToolOutput, WriteTarget, commit_tracked_write, parse_args,
+    resolve_non_empty_path,
 };
 
 #[derive(Debug, Deserialize)]
@@ -86,9 +87,12 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     let resolved = resolve_non_empty_path(ctx, &args.path)?;
     validate_edits(&args.edits)?;
 
-    ctx.file_tracker.check_unchanged(&resolved)?;
+    let mutation = ctx.file_tracker.lock_mutations().await;
+    let write_path = ctx
+        .file_tracker
+        .check_unchanged(ctx.session_id.as_deref(), &resolved)?;
 
-    let raw_content = tokio::fs::read_to_string(&resolved).await?;
+    let raw_content = tokio::fs::read_to_string(&write_path).await?;
     let (has_bom, body) = match raw_content.strip_prefix('\u{FEFF}') {
         Some(rest) => (true, rest),
         None => (false, raw_content.as_str()),
@@ -130,8 +134,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
 
     let display = build_diff_display(&args.path, Some(&raw_content), &updated);
 
-    let write_path = tokio::fs::canonicalize(&resolved).await?;
-    commit_tracked_write(ctx, &resolved, write_path, updated).await?;
+    commit_tracked_write(ctx, &mutation, WriteTarget::Existing(write_path), updated).await?;
 
     Ok(ToolOutput::ok(summary).with_display(display))
 }

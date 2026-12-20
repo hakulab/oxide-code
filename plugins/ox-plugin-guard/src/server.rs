@@ -41,6 +41,7 @@ struct HookInvokeMeta {
     tool_input: Option<Value>,
     session_mode: Option<SessionMode>,
     tool_read_only: Option<bool>,
+    wait_kind: Option<String>,
 }
 
 /// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
@@ -175,10 +176,15 @@ where
     let mut system_messages = Vec::new();
     let mut additional_contexts = Vec::new();
 
+    let matcher_target = match meta.event {
+        HookEvent::PromptWait => meta.wait_kind.as_deref(),
+        _ => meta.tool_name.as_deref(),
+    };
+
     for (idx, compiled) in config.rules().iter().enumerate() {
         if !compiled.matches(
             meta.event,
-            meta.tool_name.as_deref(),
+            matcher_target,
             meta.session_mode,
             meta.tool_read_only,
         ) {
@@ -507,6 +513,71 @@ mod tests {
         assert_eq!(result.reason.as_deref(), Some("Destructive rm command"));
 
         send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
+        _ = read_json(&mut host_in).await;
+        server.await.expect("join").expect("clean shutdown");
+    }
+
+    #[tokio::test]
+    async fn prompt_wait_selects_rules_by_wait_kind() {
+        let config = GuardConfig::from_toml_str(indoc! {r#"
+            [[rules]]
+            event = "PromptWait"
+            matchers = ["idle_prompt"]
+            prompt = "Idle"
+
+            [[rules]]
+            event = "PromptWait"
+            matchers = ["permission_confirm"]
+            prompt = "Confirm {{tool_name}}"
+        "#})
+        .expect("valid config");
+
+        let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
+        let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
+        let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+        let mut host_in = BufReader::new(host_rx);
+
+        send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+        _ = read_json(&mut host_in).await;
+
+        for (id, wait_kind, tool_name, prompt) in [
+            (2, "idle_prompt", None, "Idle"),
+            (3, "permission_confirm", Some("bash"), "Confirm bash"),
+        ] {
+            let params = json!({
+                "event": "PromptWait",
+                "cwd": "/home/u/src/app",
+                "wait_kind": wait_kind,
+                "tool_name": tool_name,
+            });
+            send_json(&mut host_out, &Request::new(id, "hook/invoke", params)).await;
+
+            let callback: Request =
+                serde_json::from_value(read_json(&mut host_in).await).expect("complete request");
+            assert_eq!(callback.method, HOST_METHOD_COMPLETE, "{wait_kind}");
+            assert_eq!(
+                callback.params.expect("params")["prompt"],
+                prompt,
+                "{wait_kind}"
+            );
+
+            send_json(
+                &mut host_out,
+                &Response::ok(
+                    callback.id.expect("callback id"),
+                    json!({ "content": r#"{"ok": true, "systemMessage": "handled"}"# }),
+                ),
+            )
+            .await;
+            let result = read_hook_result(&mut host_in).await;
+            assert_eq!(
+                result.system_message.as_deref(),
+                Some("handled"),
+                "{wait_kind}"
+            );
+        }
+
+        send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
         _ = read_json(&mut host_in).await;
         server.await.expect("join").expect("clean shutdown");
     }

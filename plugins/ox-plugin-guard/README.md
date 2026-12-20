@@ -98,7 +98,7 @@ Declare rules in `guard.toml` as `[[rules]]` entries, in `config.toml` as `[[gua
 | `name`             | `string`   | None           | Identifier used in warning logs and error messages                                               |
 | `event`            | `string`   | Required       | Lifecycle event name (see [Lifecycle Events])                                                    |
 | `kind`             | `string`   | `"prompt"`     | Evaluation mode: `"prompt"` (single-shot completion) or `"agent"` (multi-turn subagent)          |
-| `matchers`         | `string[]` | `[]`           | Tool name filters using exact names or glob patterns                                             |
+| `matchers`         | `string[]` | `[]`           | Exact names or glob patterns for `tool_name` on tool events or `wait_kind` on `PromptWait`       |
 | `session_modes`    | `string[]` | `[]`           | Session mode filters (`"auto"`, `"plan"`, `"manual"`, `"yolo"`). Empty matches all modes         |
 | `mutating_only`    | `boolean`  | `false`        | When `true`, skips tools declared read-only                                                      |
 | `on_error`         | `string`   | `"allow"`      | Error policy (`"allow"`, `"block"`, or `"ask"` on `PermissionRequest` rules) applied on failures |
@@ -121,7 +121,9 @@ Enable `[file_edits]` in `guard.toml`, `[guard.file_edits]` in `config.toml`, or
 enabled = true
 ```
 
-Target paths are resolved against `cwd`, expanded for `~/`, and canonicalized across symlinks (including broken symlinks) and `..` segments before matching. In `allow_paths`, `ask_paths`, and `deny_paths` (and their `*_append` variants), `$WORKSPACE` and `$WORKSPACE/...` expand to the canonicalized session working directory (`cwd`), `~` and `~/...` expand to `HOME`, relative paths resolve against `cwd`, and `"*"` matches all paths.
+The guard resolves relative `edit` and `write` paths against `cwd`, follows symlinks (including dangling links), and resolves `..` segments before matching. In tool arguments, `~/notes` means `<cwd>/~/notes`.
+
+In `allow_paths`, `ask_paths`, and `deny_paths` (and their `*_append` variants), `$WORKSPACE` and `$WORKSPACE/...` expand to the canonicalized session working directory (`cwd`), `~` and `~/...` expand to `HOME`, relative paths resolve against `cwd`, leading `**/` patterns remain unanchored (use `$WORKSPACE/**/notes` for workspace-only matching), and `"*"` matches all paths.
 
 Evaluation uses tri-state precedence: `deny_paths` (returns `deny`, hard-rejecting the edit and skipping `ask_paths`, `allow_paths`, and `[auto_classifier]`) → `ask_paths` (returns `ask`, requiring explicit confirmation in interactive sessions and failing closed without an interactive handler, skipping `allow_paths` and `[auto_classifier]`) → `allow_paths` (returns `allow`) → custom `[[rules]]` → `[auto_classifier]` → fallback `ask`.
 

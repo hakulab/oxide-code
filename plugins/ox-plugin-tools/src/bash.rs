@@ -124,6 +124,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
                 session_id: ctx.session_id.clone(),
                 agent_id: ctx.agent_id.clone(),
                 notifications: ctx.notifications.clone(),
+                cancel: ctx.cancel.child_token(),
             })
             .await?;
 
@@ -258,20 +259,20 @@ impl ReaderTask {
     }
 }
 
-pub(crate) struct AbortReadersGuard {
+struct AbortReadersGuard {
     stdout_abort: Option<AbortHandle>,
     stderr_abort: Option<AbortHandle>,
 }
 
 impl AbortReadersGuard {
-    pub(crate) fn new(stdout_abort: AbortHandle, stderr_abort: AbortHandle) -> Self {
+    fn new(stdout_abort: AbortHandle, stderr_abort: AbortHandle) -> Self {
         Self {
             stdout_abort: Some(stdout_abort),
             stderr_abort: Some(stderr_abort),
         }
     }
 
-    pub(crate) fn disarm(&mut self) {
+    fn disarm(&mut self) {
         self.stdout_abort = None;
         self.stderr_abort = None;
     }
@@ -983,12 +984,25 @@ mod tests {
 
         let timed_out = execute(
             &ctx,
-            json!({ "command": "echo hi; exec 1>&-; sleep 10", "timeout_secs": 1 }),
+            json!({
+                "command": include_str!("../tests/fixtures/close_stdout.sh"),
+                "timeout_secs": 1
+            }),
         )
         .await
         .expect("timed out with early-closed stdout");
         assert!(timed_out.is_error);
-        assert_eq!(timed_out.content, "hi\n[timed out after 1s]");
+        assert_eq!(
+            timed_out.content,
+            indoc! {"
+                stdout:
+                early
+
+                stderr:
+                ready
+                [timed out after 1s]"
+            }
+        );
     }
 
     #[tokio::test]
@@ -1012,6 +1026,34 @@ mod tests {
         .expect("pre-cancelled");
         assert!(pre_cancelled.is_error);
         assert_eq!(pre_cancelled.content, "[cancelled]");
+    }
+
+    #[tokio::test]
+    async fn abort_readers_guard_aborts_readers_when_dropped_armed_and_preserves_when_disarmed() {
+        let h1 = tokio::spawn(std::future::pending::<()>());
+        let h2 = tokio::spawn(std::future::pending::<()>());
+        {
+            let _guard = AbortReadersGuard::new(h1.abort_handle(), h2.abort_handle());
+        }
+        let (stdout, stderr) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(h1, h2) })
+                .await
+                .expect("both readers must terminate when the guard drops");
+        assert!(stdout.expect_err("stdout aborted").is_cancelled());
+        assert!(stderr.expect_err("stderr aborted").is_cancelled());
+
+        let (tx1, rx1) = tokio::sync::oneshot::channel::<()>();
+        let (tx2, rx2) = tokio::sync::oneshot::channel::<()>();
+        let h3 = tokio::spawn(async move { _ = rx1.await });
+        let h4 = tokio::spawn(async move { _ = rx2.await });
+        {
+            let mut guard = AbortReadersGuard::new(h3.abort_handle(), h4.abort_handle());
+            guard.disarm();
+        }
+        _ = tx1.send(());
+        _ = tx2.send(());
+        h3.await.expect("h3 completed after disarm");
+        h4.await.expect("h4 completed after disarm");
     }
 
     #[test]
