@@ -93,7 +93,7 @@ pub(crate) enum McpError {
     /// Failed to obtain a bearer token from `auth_command`.
     #[error("MCP auth_command failed: {reason}")]
     AuthCommand {
-        /// Failure detail (never includes command stdout).
+        /// Failure detail (never includes command stdout or stderr).
         reason: String,
     },
     /// MCP session initialization failed.

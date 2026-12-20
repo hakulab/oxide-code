@@ -1,5 +1,6 @@
 //! Standalone `ox-plugin-statusline` binary for `oxide-code`.
 
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -7,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
+use clap::builder::{OsStringValueParser, TypedValueParser as _};
 use ox_plugin_statusline::protocol::StatusLineInput;
 use ox_plugin_statusline::render::StatuslineEngine;
 use ox_plugin_statusline::server::{DEFAULT_IDLE_TIMEOUT, serve_socket, serve_stdio};
@@ -23,14 +25,19 @@ struct Cli {
     #[arg(long, conflicts_with = "socket")]
     once: bool,
     /// Serve JSON-RPC requests over a Unix domain socket.
-    #[arg(long, value_name = "PATH", value_parser = parse_non_empty_path)]
+    #[arg(
+        long,
+        value_name = "PATH",
+        allow_hyphen_values = true,
+        value_parser = OsStringValueParser::new().try_map(parse_non_empty_path)
+    )]
     socket: Option<PathBuf>,
-    /// Exit socket server after inactivity in seconds (requires --socket).
+    /// Exit socket server after inactivity in seconds with zero connected clients (requires --socket).
     #[arg(long, value_name = "SECONDS", requires = "socket")]
     idle_timeout: Option<u64>,
 }
 
-fn parse_non_empty_path(raw: &str) -> Result<PathBuf, String> {
+fn parse_non_empty_path(raw: OsString) -> Result<PathBuf, String> {
     if raw.is_empty() {
         return Err("path must not be empty".to_owned());
     }
@@ -67,7 +74,7 @@ impl From<Cli> for Mode {
 #[tokio::main]
 async fn main() -> ExitCode {
     execute(
-        std::env::args().skip(1),
+        std::env::args_os().skip(1),
         tokio::io::stdin(),
         tokio::io::stdout(),
         &mut io::stderr(),
@@ -75,16 +82,13 @@ async fn main() -> ExitCode {
     .await
 }
 
-async fn execute<R, W, E>(
-    args: impl IntoIterator<Item = String>,
-    stdin: R,
-    mut stdout: W,
-    stderr: &mut E,
-) -> ExitCode
+async fn execute<R, W, E, I, T>(args: I, stdin: R, mut stdout: W, stderr: &mut E) -> ExitCode
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
     E: Write,
+    I: IntoIterator<Item = T>,
+    T: Into<OsString>,
 {
     let mode = match parse_args(args) {
         Ok(mode) => mode,
@@ -156,9 +160,16 @@ async fn write_stdout<W: AsyncWrite + Unpin>(stdout: &mut W, bytes: &[u8]) -> Re
         .map_err(|err| format!("failed to write stdout: {err}"))
 }
 
-fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, clap::Error> {
-    Cli::try_parse_from(std::iter::once("ox-plugin-statusline".to_owned()).chain(args))
-        .map(Mode::from)
+fn parse_args<I, T>(args: I) -> Result<Mode, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString>,
+{
+    Cli::try_parse_from(
+        std::iter::once(OsString::from("ox-plugin-statusline"))
+            .chain(args.into_iter().map(Into::into)),
+    )
+    .map(Mode::from)
 }
 
 #[cfg(test)]
@@ -371,7 +382,13 @@ mod tests {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
 
-        let code = execute([], request.as_slice(), &mut stdout, &mut stderr).await;
+        let code = execute(
+            std::iter::empty::<&str>(),
+            request.as_slice(),
+            &mut stdout,
+            &mut stderr,
+        )
+        .await;
 
         assert_eq!(code, ExitCode::SUCCESS);
         let response = String::from_utf8(stdout).expect("utf-8 stdout");
@@ -409,6 +426,13 @@ mod tests {
                 Mode::Socket {
                     path: PathBuf::from("/tmp/test.sock"),
                     idle_timeout: Duration::from_secs(15),
+                },
+            ),
+            (
+                &["--socket", "-cache/ox.sock"],
+                Mode::Socket {
+                    path: PathBuf::from("-cache/ox.sock"),
+                    idle_timeout: DEFAULT_IDLE_TIMEOUT,
                 },
             ),
             (&[], Mode::Stdio),

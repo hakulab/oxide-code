@@ -1070,7 +1070,7 @@ mod tests {
     use crate::bash;
     use crate::test_support::display_field;
 
-    const CLOSE_STDOUT: &str = "printf 'early\\n'; exec >&-; printf 'ready\\n' >&2; exec sleep 30";
+    const CLOSE_STDOUT: &str = include_str!("../tests/fixtures/close_stdout.sh");
 
     #[test]
     fn tail_ring_buffer_retains_latest_bytes_and_marks_truncation() {

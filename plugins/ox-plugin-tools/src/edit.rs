@@ -344,6 +344,18 @@ mod tests {
             "ababa\n",
             "rejected edit must leave file untouched"
         );
+
+        let replaced = execute(
+            &ctx,
+            json!({
+                "path": "overlap_match.txt",
+                "edits": [{ "old_text": "aba", "new_text": "X", "replace_all": true }]
+            }),
+        )
+        .await
+        .expect("replace_all should replace non-overlapping matches");
+        assert!(replaced.content.contains("Applied 1 edit(s)"));
+        assert_eq!(fs::read_to_string(&file).expect("read"), "Xba\n");
     }
 
     #[tokio::test]

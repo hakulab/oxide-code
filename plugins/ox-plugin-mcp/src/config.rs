@@ -32,7 +32,7 @@ pub enum ConfigError {
     },
     /// Failed to parse a JSON configuration file.
     #[error("failed to parse JSON config: {0}")]
-    ParseJson(#[from] serde_json::Error),
+    ParseJson(String),
     /// Failed to parse a TOML configuration file.
     #[error("failed to parse TOML config: {0}")]
     ParseToml(String),
@@ -284,7 +284,9 @@ impl McpConfig {
             || raw.trim_start().starts_with('{');
 
         let config: Self = if is_json {
-            serde_json::from_str(&raw)?
+            serde_json::from_str(&raw).map_err(|err| {
+                ConfigError::ParseJson(redact_serde_string_literals(&err.to_string()))
+            })?
         } else {
             toml::from_str(&raw)
                 .map_err(|err| ConfigError::ParseToml(format_toml_parse_error(&raw, &err)))?
@@ -476,7 +478,7 @@ fn format_toml_parse_error(input: &str, err: &toml::de::Error) -> String {
     }
 }
 
-fn redact_serde_string_literals(message: &str) -> String {
+pub(crate) fn redact_serde_string_literals(message: &str) -> String {
     const PREFIX: &str = "string \"";
     let mut out = String::with_capacity(message.len());
     let mut rest = message;
@@ -1077,6 +1079,38 @@ mod tests {
         assert!(
             !type_rendered.contains("SYNTHETIC_SECRET_TOKEN_12345"),
             "secret leaked into type error: `{type_rendered}`"
+        );
+    }
+
+    #[test]
+    fn from_file_redacts_json_parse_errors() {
+        let json_file = NamedTempFile::with_suffix(".json").expect("temp json");
+        std::fs::write(
+            json_file.path(),
+            indoc! {r#"
+                {
+                  "timeout_ms": "SYNTHETIC_SECRET_TOKEN_12345",
+                  "mcpServers": {
+                    "remote": { "url": "https://mcp.example.com/rpc" }
+                  }
+                }
+            "#},
+        )
+        .expect("write invalid json");
+
+        let err = McpConfig::from_file(json_file.path()).expect_err("type error json should fail");
+        let rendered = format!("{err} / {err:?}");
+        assert!(
+            matches!(err, ConfigError::ParseJson(_)),
+            "expected ParseJson, got {err:?}"
+        );
+        assert!(
+            !rendered.contains("SYNTHETIC_SECRET_TOKEN_12345"),
+            "secret leaked into JSON error: `{rendered}`"
+        );
+        assert!(
+            rendered.contains("<redacted>"),
+            "expected redaction marker in `{rendered}`"
         );
     }
 

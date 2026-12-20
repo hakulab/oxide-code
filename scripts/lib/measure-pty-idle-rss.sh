@@ -49,7 +49,7 @@ else
   script_args=(-c "exec ${quoted_cmd% }" /dev/null)
 fi
 
-SHELL=/bin/sh TERM=xterm-256color script -q "${script_args[@]}" </dev/null >/dev/null 2>&1 &
+SHELL="$BASH" TERM=xterm-256color script -q "${script_args[@]}" </dev/null >/dev/null 2>&1 &
 script_pid="$!"
 trap cleanup EXIT INT TERM
 

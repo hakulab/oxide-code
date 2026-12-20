@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 pub use self::server::serve;
-use crate::config::{McpConfig, McpServerConfig};
+use crate::config::{McpConfig, McpServerConfig, redact_serde_string_literals};
 use crate::mcp::{McpClient, format_stderr_suffix};
 use crate::protocol::{
     CommandInvokeParams, HostLogLevel, HostLogParams, InitializeParams, METHOD_SERVICE_RESTART,
@@ -662,7 +662,10 @@ impl McpBridge {
 
     fn merge_initialize_config(&mut self, params: Value) -> Result<(), RpcError> {
         let parsed: InitializeParams<Option<InlineMcpConfig>> =
-            parse_optional_params("initialize", params)?;
+            parse_optional_params("initialize", params).map_err(|mut err| {
+                err.message = redact_serde_string_literals(&err.message);
+                err
+            })?;
         let Some(inline) = parsed.config else {
             return Ok(());
         };

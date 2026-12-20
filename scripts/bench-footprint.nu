@@ -430,11 +430,16 @@ def main [
     )
     | save -f $idle_config
     let ox_idle_args = ["--config" $idle_config "--no-session" "--trust"]
+    let xdg_runtime = ($bench_dir | path join "xdg/runtime")
+    mkdir $xdg_runtime
+    ^chmod 700 $xdg_runtime
     let xdg_env = {
       XDG_CONFIG_HOME: ($bench_dir | path join "xdg/config")
       XDG_DATA_HOME: ($bench_dir | path join "xdg/data")
+      XDG_DATA_DIRS: ($bench_dir | path join "xdg/data-dirs")
       XDG_STATE_HOME: ($bench_dir | path join "xdg/state")
       XDG_CACHE_HOME: ($bench_dir | path join "xdg/cache")
+      XDG_RUNTIME_DIR: $xdg_runtime
     }
     # --trust trusts cwd, so run from an empty temp dir with isolated XDG dirs to skip host config and MCP servers.
     do {
