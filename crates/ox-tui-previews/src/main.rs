@@ -3,20 +3,99 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
-use ox_tui_previews::{animated, preview_scenes};
+use ox_tui_previews::animated::{self, AnimatedPreviews};
+use ox_tui_previews::preview_scenes::{self, StaticPreviews};
 
-fn main() {
+fn main() -> ExitCode {
+    let only = match parse_only_arg(env::args().skip(1)) {
+        Ok(only) => only,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return ExitCode::from(2);
+        }
+    };
+
     let out_dir = env::var_os("OX_PREVIEW_TMP_DIR")
         .filter(|dir| !dir.is_empty())
         .map_or_else(
             || env::temp_dir().join("ox").join("previews"),
             PathBuf::from,
         );
-    export_previews_to(&out_dir);
+
+    if let Err(msg) = export_previews_to(&out_dir, only.as_deref()) {
+        eprintln!("{msg}");
+        return ExitCode::FAILURE;
+    }
+
+    ExitCode::SUCCESS
 }
 
-fn export_previews_to(out_dir: &Path) {
+fn parse_only_arg(mut args: impl Iterator<Item = String>) -> Result<Option<String>, String> {
+    let mut only = None;
+    while let Some(arg) = args.next() {
+        let value = if let Some(value) = arg.strip_prefix("--only=") {
+            if value.is_empty() {
+                return Err("usage: ox-tui-previews [--only <preview-stem>]".to_owned());
+            }
+            value.to_owned()
+        } else if arg == "--only" {
+            args.next()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| "usage: ox-tui-previews [--only <preview-stem>]".to_owned())?
+        } else {
+            return Err(format!(
+                "unexpected argument `{arg}`\nusage: ox-tui-previews [--only <preview-stem>]"
+            ));
+        };
+
+        if only.is_some() {
+            return Err(
+                "duplicate `--only` argument\nusage: ox-tui-previews [--only <preview-stem>]"
+                    .to_owned(),
+            );
+        }
+        only = Some(value);
+    }
+    Ok(only)
+}
+
+fn export_previews_to(out_dir: &Path, only: Option<&str>) -> Result<(), String> {
+    let (static_previews, animated_previews) = match only {
+        Some(raw) => {
+            let stem = normalize_preview_stem(raw);
+            if let Some(static_preview) = preview_scenes::render_static_preview(stem) {
+                (
+                    StaticPreviews {
+                        previews: vec![static_preview],
+                    },
+                    AnimatedPreviews {
+                        previews: Vec::new(),
+                    },
+                )
+            } else if let Some(animated_preview) = animated::render_animated_preview(stem) {
+                (
+                    StaticPreviews {
+                        previews: Vec::new(),
+                    },
+                    AnimatedPreviews {
+                        previews: vec![animated_preview],
+                    },
+                )
+            } else {
+                let available = available_preview_stems().join("\n  ");
+                return Err(format!(
+                    "unknown preview `{raw}`.\nAvailable previews:\n  {available}"
+                ));
+            }
+        }
+        None => (
+            preview_scenes::render_static_previews(),
+            animated::render_animated_previews(),
+        ),
+    };
+
     let static_dir = out_dir.join("previews/svg");
     let animated_dir = out_dir.join("animated");
     let animated_svg_dir = animated_dir.join("svg");
@@ -26,7 +105,45 @@ fn export_previews_to(out_dir: &Path) {
     }
     fs::create_dir_all(&static_dir).expect("static SVG directory must be creatable");
 
-    let previews = preview_scenes::render_static_previews();
+    if animated_dir.exists() {
+        fs::remove_dir_all(&animated_dir).expect("old animated SVG directory must be removable");
+    }
+    fs::create_dir_all(&animated_svg_dir).expect("animated SVG directory must be creatable");
+
+    write_static_previews(out_dir, &static_dir, &static_previews);
+    write_animated_previews(
+        out_dir,
+        &animated_dir,
+        &animated_svg_dir,
+        &animated_previews,
+    );
+    Ok(())
+}
+
+fn normalize_preview_stem(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let without_prefix = trimmed
+        .strip_prefix("./docs/assets/")
+        .or_else(|| trimmed.strip_prefix("docs/assets/"))
+        .unwrap_or(trimmed);
+    without_prefix
+        .strip_suffix(".webp")
+        .or_else(|| without_prefix.strip_suffix(".svg"))
+        .unwrap_or(without_prefix)
+}
+
+fn available_preview_stems() -> Vec<String> {
+    let mut stems = preview_scenes::static_preview_stems();
+    stems.extend(
+        animated::animated_preview_stems()
+            .into_iter()
+            .map(str::to_owned),
+    );
+    stems.sort();
+    stems
+}
+
+fn write_static_previews(out_dir: &Path, static_dir: &Path, previews: &StaticPreviews) {
     for (rel_path, svg) in &previews.previews {
         let out_path = static_dir.join(rel_path);
         if let Some(parent) = out_path.parent() {
@@ -43,13 +160,14 @@ fn export_previews_to(out_dir: &Path) {
         static_dir.display(),
         static_manifest.lines().count()
     );
+}
 
-    if animated_dir.exists() {
-        fs::remove_dir_all(&animated_dir).expect("old animated SVG directory must be removable");
-    }
-    fs::create_dir_all(&animated_svg_dir).expect("animated SVG directory must be creatable");
-
-    let animated_previews = animated::render_animated_previews();
+fn write_animated_previews(
+    out_dir: &Path,
+    animated_dir: &Path,
+    animated_svg_dir: &Path,
+    animated_previews: &AnimatedPreviews,
+) {
     let mut total_frames = 0usize;
     for preview in &animated_previews.previews {
         let preview_dir = animated_svg_dir.join(&preview.rel_stem);
@@ -83,6 +201,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parse_only_arg_handles_valid_and_invalid_forms() {
+        fn to_args(items: &[&str]) -> Vec<String> {
+            items.iter().copied().map(str::to_owned).collect()
+        }
+
+        assert_eq!(parse_only_arg(to_args(&[]).into_iter()), Ok(None));
+        assert_eq!(
+            parse_only_arg(to_args(&["--only", "demo/ox-demo"]).into_iter()),
+            Ok(Some("demo/ox-demo".to_owned()))
+        );
+        assert_eq!(
+            parse_only_arg(to_args(&["--only=tui/command-palette"]).into_iter()),
+            Ok(Some("tui/command-palette".to_owned()))
+        );
+        assert!(parse_only_arg(to_args(&["--only"]).into_iter()).is_err());
+        assert!(parse_only_arg(to_args(&["--only="]).into_iter()).is_err());
+        assert!(parse_only_arg(to_args(&["--only", ""]).into_iter()).is_err());
+        assert!(
+            parse_only_arg(
+                to_args(&["--only", "demo/ox-demo", "--only=tui/inspector"]).into_iter()
+            )
+            .expect_err("duplicate --only must error")
+            .contains("duplicate `--only`")
+        );
+        assert!(
+            parse_only_arg(to_args(&["--unknown"]).into_iter())
+                .expect_err("unexpected arg must error")
+                .contains("unexpected argument `--unknown`")
+        );
+    }
+
+    #[test]
+    fn normalize_preview_stem_strips_prefixes_and_extensions() {
+        assert_eq!(
+            normalize_preview_stem("tui/command-palette"),
+            "tui/command-palette"
+        );
+        assert_eq!(
+            normalize_preview_stem("docs/assets/demo/ox-demo.webp"),
+            "demo/ox-demo"
+        );
+        assert_eq!(
+            normalize_preview_stem("./docs/assets/themes/ansi.svg"),
+            "themes/ansi"
+        );
+        assert_eq!(
+            normalize_preview_stem("  tui/notice-bar.webp  "),
+            "tui/notice-bar"
+        );
+    }
+
+    #[test]
     fn export_previews_writes_svg_files_and_manifests() {
         let dir = tempfile::tempdir().expect("tempdir must be creatable");
         let stale_static = dir.path().join("previews/svg/stale.svg");
@@ -94,7 +264,7 @@ mod tests {
         fs::write(&stale_static, "stale").expect("stale static file must be writable");
         fs::write(&stale_animated, "stale").expect("stale animated file must be writable");
 
-        export_previews_to(dir.path());
+        export_previews_to(dir.path(), None).expect("full export must succeed");
 
         assert!(!stale_static.exists(), "stale static SVG must be cleared");
         assert!(
@@ -153,6 +323,112 @@ mod tests {
             animated_sha.lines().count(),
             animated_index.lines().count(),
             "animated checksum manifest must match index entries"
+        );
+    }
+
+    #[test]
+    fn export_previews_only_static_writes_single_svg_and_checksum() {
+        let dir = tempfile::tempdir().expect("tempdir must be creatable");
+        export_previews_to(dir.path(), Some("tui/command-palette.webp"))
+            .expect("static --only export must succeed");
+
+        let previews_sha = fs::read_to_string(dir.path().join("previews.sha256"))
+            .expect("previews.sha256 must exist");
+        let lines: Vec<&str> = previews_sha.lines().collect();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].ends_with("  tui/command-palette.svg"));
+        assert!(
+            dir.path()
+                .join("previews/svg/tui/command-palette.svg")
+                .is_file()
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("animated/index.txt"))
+                .expect("animated index.txt must exist"),
+            ""
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("animated-previews.sha256"))
+                .expect("animated-previews.sha256 must exist"),
+            ""
+        );
+    }
+
+    #[test]
+    fn export_previews_only_animated_writes_single_preview_and_checksum() {
+        let dir = tempfile::tempdir().expect("tempdir must be creatable");
+        export_previews_to(dir.path(), Some("tui/compaction-card"))
+            .expect("animated --only export must succeed");
+
+        assert_eq!(
+            fs::read_to_string(dir.path().join("previews.sha256"))
+                .expect("previews.sha256 must exist"),
+            ""
+        );
+        let animated_index = fs::read_to_string(dir.path().join("animated/index.txt"))
+            .expect("animated index.txt must exist");
+        assert_eq!(
+            animated_index.lines().collect::<Vec<_>>(),
+            vec!["tui/compaction-card 2"]
+        );
+
+        let animated_sha = fs::read_to_string(dir.path().join("animated-previews.sha256"))
+            .expect("animated-previews.sha256 must exist");
+        let lines: Vec<&str> = animated_sha.lines().collect();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].ends_with("  tui/compaction-card.webp"));
+        assert!(
+            dir.path()
+                .join("animated/svg/tui/compaction-card/manifest.txt")
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn export_previews_only_theme_writes_single_svg_and_checksum() {
+        let dir = tempfile::tempdir().expect("tempdir must be creatable");
+        export_previews_to(dir.path(), Some("themes/ansi"))
+            .expect("theme --only export must succeed");
+
+        let previews_sha = fs::read_to_string(dir.path().join("previews.sha256"))
+            .expect("previews.sha256 must exist");
+        let lines: Vec<&str> = previews_sha.lines().collect();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].ends_with("  themes/ansi.svg"));
+        assert!(dir.path().join("previews/svg/themes/ansi.svg").is_file());
+    }
+
+    #[test]
+    fn export_previews_only_unknown_preserves_existing_exports() {
+        let dir = tempfile::tempdir().expect("tempdir must be creatable");
+        let existing_static = dir.path().join("previews/svg/existing.svg");
+        let existing_animated = dir.path().join("animated/svg/existing/frame_001.svg");
+        fs::create_dir_all(existing_static.parent().expect("existing static parent"))
+            .expect("existing static dir must be creatable");
+        fs::create_dir_all(
+            existing_animated
+                .parent()
+                .expect("existing animated parent"),
+        )
+        .expect("existing animated dir must be creatable");
+        fs::write(&existing_static, "keep-static").expect("existing static must be writable");
+        fs::write(&existing_animated, "keep-animated").expect("existing animated must be writable");
+
+        for invalid in ["tui/does-not-exist", "themes/ANSI", "themes/ ansi"] {
+            let err = export_previews_to(dir.path(), Some(invalid))
+                .expect_err("unknown preview stem must error");
+            assert!(err.contains(&format!("unknown preview `{invalid}`")));
+            assert!(err.contains("demo/ox-demo"));
+            assert!(err.contains("tui/command-palette"));
+        }
+
+        assert_eq!(
+            fs::read_to_string(&existing_static).expect("existing static must survive"),
+            "keep-static"
+        );
+        assert_eq!(
+            fs::read_to_string(&existing_animated).expect("existing animated must survive"),
+            "keep-animated"
         );
     }
 }

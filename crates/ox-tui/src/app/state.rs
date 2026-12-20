@@ -676,7 +676,7 @@ impl Default for ActivityState {
 impl ActivityState {
     pub(super) fn start_turn(&mut self) {
         self.status = AppStatus::Thinking;
-        self.turn_started_at = Some(Instant::now());
+        self.turn_started_at = Some(self.task_clock_now());
         self.spinner_tick = 0;
         self.active_steering = None;
     }
@@ -684,7 +684,7 @@ impl ActivityState {
     pub(super) fn set_busy(&mut self, status: AppStatus) {
         debug_assert!(!matches!(status, AppStatus::Idle));
         if self.turn_started_at.is_none() {
-            self.turn_started_at = Some(Instant::now());
+            self.turn_started_at = Some(self.task_clock_now());
             self.spinner_tick = 0;
         }
         self.status = status;
@@ -769,8 +769,9 @@ impl ActivityState {
         if let Some(secs) = self.elapsed_turn_secs_override {
             return Some(secs);
         }
+        let now = self.task_clock_now();
         self.turn_started_at
-            .map(|started| started.elapsed().as_secs())
+            .map(|started| now.saturating_duration_since(started).as_secs())
     }
 
     pub(super) const fn set_elapsed_turn_secs_override(&mut self, secs: Option<u64>) {

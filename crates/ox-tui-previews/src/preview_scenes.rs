@@ -64,76 +64,79 @@ pub(crate) fn sha256_hex(digest: &[u8]) -> String {
     hex
 }
 
+type FeatureSceneBuilder = (&'static str, fn(&mut StatuslineHelper) -> String);
+
+const FEATURE_SCENES: &[FeatureSceneBuilder] = &[
+    ("plugins/stats-command", build_stats_command_svg),
+    ("plugins/stats-context", build_stats_context_svg),
+    ("plugins/statusline-styles", build_statusline_styles_svg),
+    ("tui/command-palette", build_command_palette_svg),
+    ("tui/composer-chrome", build_composer_chrome_svg),
+    ("tui/diff-pane", build_diff_pane_svg),
+    ("tui/mode-picker", build_mode_picker_svg),
+    ("tui/permission-confirm", build_permission_confirm_svg),
+    ("tui/recap-card", build_recap_card_svg),
+    ("tui/resume-picker", build_resume_picker_svg),
+    ("tui/rewind-picker", build_rewind_picker_svg),
+    ("tui/side-chat", build_side_chat_svg),
+    ("tui/trigger-completion", build_trigger_completion_svg),
+];
+
+#[must_use]
+pub fn static_preview_stems() -> Vec<String> {
+    let mut stems: Vec<String> = Theme::builtin_names()
+        .iter()
+        .map(|name| format!("themes/{name}"))
+        .chain(FEATURE_SCENES.iter().map(|(stem, _)| (*stem).to_owned()))
+        .collect();
+    stems.sort();
+    stems
+}
+
+#[must_use]
+pub fn render_static_preview(rel_stem: &str) -> Option<(String, String)> {
+    if let Some(theme_name) = rel_stem.strip_prefix("themes/") {
+        let &canonical = Theme::builtin_names()
+            .iter()
+            .find(|&&name| name == theme_name)?;
+        let mut statusline = StatuslineHelper::spawn();
+        return Some(render_theme_preview(canonical, &mut statusline));
+    }
+
+    let (_, builder) = FEATURE_SCENES.iter().find(|(stem, _)| *stem == rel_stem)?;
+    let mut statusline = StatuslineHelper::spawn();
+    Some((format!("{rel_stem}.svg"), builder(&mut statusline)))
+}
+
 #[must_use]
 pub fn render_static_previews() -> StaticPreviews {
     let mut statusline = StatuslineHelper::spawn();
     let mut previews = Vec::new();
 
     for &name in Theme::builtin_names() {
-        let theme = Theme::by_name(name).expect("built-in theme name must resolve");
-        let mut app = build_theme_preview_app(theme);
-        let svg = render_app_svg(
-            &mut app,
-            &mut statusline,
-            PREVIEW_COLS,
-            THEME_ROWS,
-            &format!("ox - {name}"),
-            canvas_for_theme(name),
-        );
-        previews.push((format!("themes/{name}.svg"), svg));
+        previews.push(render_theme_preview(name, &mut statusline));
     }
 
-    let feature_scenes = [
-        (
-            "plugins/stats-command.svg",
-            build_stats_command_svg(&mut statusline),
-        ),
-        (
-            "plugins/stats-context.svg",
-            build_stats_context_svg(&mut statusline),
-        ),
-        (
-            "plugins/statusline-styles.svg",
-            build_statusline_styles_svg(&mut statusline),
-        ),
-        (
-            "tui/command-palette.svg",
-            build_command_palette_svg(&mut statusline),
-        ),
-        (
-            "tui/composer-chrome.svg",
-            build_composer_chrome_svg(&mut statusline),
-        ),
-        ("tui/diff-pane.svg", build_diff_pane_svg(&mut statusline)),
-        (
-            "tui/mode-picker.svg",
-            build_mode_picker_svg(&mut statusline),
-        ),
-        (
-            "tui/permission-confirm.svg",
-            build_permission_confirm_svg(&mut statusline),
-        ),
-        ("tui/recap-card.svg", build_recap_card_svg(&mut statusline)),
-        (
-            "tui/resume-picker.svg",
-            build_resume_picker_svg(&mut statusline),
-        ),
-        (
-            "tui/rewind-picker.svg",
-            build_rewind_picker_svg(&mut statusline),
-        ),
-        ("tui/side-chat.svg", build_side_chat_svg(&mut statusline)),
-        (
-            "tui/trigger-completion.svg",
-            build_trigger_completion_svg(&mut statusline),
-        ),
-    ];
-    for (rel_path, svg) in feature_scenes {
-        previews.push((rel_path.to_owned(), svg));
+    for &(rel_stem, builder) in FEATURE_SCENES {
+        previews.push((format!("{rel_stem}.svg"), builder(&mut statusline)));
     }
 
     previews.sort_by(|a, b| a.0.cmp(&b.0));
     StaticPreviews { previews }
+}
+
+fn render_theme_preview(name: &str, statusline: &mut StatuslineHelper) -> (String, String) {
+    let theme = Theme::by_name(name).expect("built-in theme name must resolve");
+    let mut app = build_theme_preview_app(theme);
+    let svg = render_app_svg(
+        &mut app,
+        statusline,
+        PREVIEW_COLS,
+        THEME_ROWS,
+        &format!("ox - {name}"),
+        canvas_for_theme(name),
+    );
+    (format!("themes/{name}.svg"), svg)
 }
 
 fn build_theme_preview_app(theme: Theme) -> App {
@@ -1035,12 +1038,14 @@ pub(crate) fn base_app(theme: Theme, hints_enabled: bool) -> App {
         .expect("nerd TUI config must resolve");
     tui_config.hints.enabled = hints_enabled;
     let google = showcase_model(SHOWCASE_MODEL_GOOGLE);
-    App::new(&google.id)
+    let mut app = App::new(&google.id)
         .with_model_display_name(google.display_name())
         .with_theme(theme)
         .with_tui_config(tui_config)
         .with_context_window(200_000)
-        .with_cwd("oxide-code")
+        .with_cwd("oxide-code");
+    app.set_task_clock_override(Some(Instant::now()));
+    app
 }
 
 pub(crate) fn mocha_theme() -> Theme {

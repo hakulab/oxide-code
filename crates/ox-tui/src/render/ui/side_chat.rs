@@ -194,6 +194,7 @@ fn render_side_transcript(
             surface: crate::app::CodeBlockSurface::SideChat,
             copied_block: app.copied_code_block(),
             pane_target: Some(HitTarget::SideChatPane),
+            now: app.task_clock_now(),
         },
         ctx,
         config,

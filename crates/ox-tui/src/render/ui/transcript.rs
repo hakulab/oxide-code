@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ops::Range;
+use std::time::Instant;
 
 use ox_protocol::display::{MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, truncate_display_text};
 use ratatui::Frame;
@@ -36,6 +37,7 @@ struct TranscriptCtx<'a> {
     copied_label: Option<&'a str>,
     surface: CodeBlockSurface,
     copied_block: Option<CodeBlockId>,
+    now: Instant,
 }
 
 struct RawEntrySpan {
@@ -82,6 +84,7 @@ pub(super) struct EntriesView<'a> {
     pub(super) surface: CodeBlockSurface,
     pub(super) copied_block: Option<CodeBlockId>,
     pub(super) pane_target: Option<HitTarget>,
+    pub(super) now: Instant,
 }
 
 pub(super) fn render_entries(
@@ -114,6 +117,7 @@ pub(super) fn render_entries(
             copied_label: Some(copied_label.as_ref()),
             surface: view.surface,
             copied_block: view.copied_block,
+            now: view.now,
         },
     };
     let mut caches = view.markdown_caches.borrow_mut();
@@ -168,6 +172,7 @@ pub(super) fn render_transcript(
             surface: CodeBlockSurface::Transcript,
             copied_block: app.copied_code_block(),
             pane_target: Some(HitTarget::TranscriptPane),
+            now: app.task_clock_now(),
         },
         ctx,
         config,
@@ -257,6 +262,7 @@ pub(super) fn render_preview_entries(
         copied_label: None,
         surface: CodeBlockSurface::Transcript,
         copied_block: None,
+        now: Instant::now(),
     };
     let mut caches = Vec::new();
     build_transcript_lines(entries, 0, 0, None, ctx, &mut caches).lines
@@ -286,6 +292,7 @@ fn prepare_transcript_frame<'a>(
             copied_label: None,
             surface: CodeBlockSurface::Transcript,
             copied_block: None,
+            now: app.task_clock_now(),
         },
     }
 }
@@ -706,6 +713,7 @@ fn render_tool_call_entry(
             running_glyph: ctx.running_glyph,
             inner_width: ctx.inner_width,
             ascii: ctx.ascii,
+            now: ctx.now,
         },
     );
 }
@@ -1156,6 +1164,8 @@ fn push_prefixed_wrapped_lines<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::layout::Rect;
@@ -1201,6 +1211,7 @@ mod tests {
                         copied_label: None,
                         surface: crate::app::CodeBlockSurface::Transcript,
                         copied_block: None,
+                        now: Instant::now(),
                     },
                 };
                 finish_transcript_render(

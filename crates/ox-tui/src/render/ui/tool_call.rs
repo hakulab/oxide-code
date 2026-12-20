@@ -42,6 +42,7 @@ pub(super) struct ToolCallCtx<'a> {
     pub(super) running_glyph: &'a str,
     pub(super) inner_width: u16,
     pub(super) ascii: bool,
+    pub(super) now: Instant,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,7 +175,7 @@ pub(super) fn render_tool_call(
         ToolCallStatus::Error(_) => (ctx.glyphs.tool_error.as_str(), theme.tool.error),
     };
 
-    let normalized = normalize_tool_call(call, theme);
+    let normalized = normalize_tool_call(call, theme, ctx.now);
     let width = usize::from(ctx.inner_width);
 
     out.push(build_header_line(
@@ -236,7 +237,11 @@ fn format_duration(duration: Duration) -> Option<String> {
     Some(format!("{}h {}m", secs / 3600, (secs % 3600) / 60))
 }
 
-fn normalize_tool_call<'a>(call: ToolCallView<'a>, theme: &Theme) -> NormalizedToolCall<'a> {
+fn normalize_tool_call<'a>(
+    call: ToolCallView<'a>,
+    theme: &Theme,
+    now: Instant,
+) -> NormalizedToolCall<'a> {
     let (target, args_overflow) = resolve_target_and_args(call);
 
     let explicit_blocks: Vec<Cow<'a, DisplayBlock>> = call
@@ -278,7 +283,7 @@ fn normalize_tool_call<'a>(call: ToolCallView<'a>, theme: &Theme) -> NormalizedT
     }
 
     let badge = resolve_badge(call, theme);
-    let duration = effective_duration(call);
+    let duration = effective_duration(call, now);
     let output_blocks = &blocks[usize::from(has_args_overflow)..];
     let collapsed_error = extract_collapsed_error(call.status, output_blocks, badge.as_ref());
 
@@ -389,11 +394,11 @@ fn collect_diff_stats(display: Option<&ToolDisplay>) -> Option<DiffStats> {
     })
 }
 
-fn effective_duration(call: ToolCallView<'_>) -> Option<String> {
+fn effective_duration(call: ToolCallView<'_>, now: Instant) -> Option<String> {
     match call.status {
         ToolCallStatus::Running => call
             .started_at
-            .and_then(|started| format_duration(started.elapsed())),
+            .and_then(|started| format_duration(now.saturating_duration_since(started))),
         ToolCallStatus::Ok(_) | ToolCallStatus::Error(_) => call.duration.and_then(format_duration),
     }
 }

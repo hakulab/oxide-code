@@ -33,7 +33,8 @@ impl App {
     }
 
     pub fn apply_agent_event(&mut self, event: AgentEvent) {
-        match apply_stream_event_to_entries(&mut self.transcript.entries, event) {
+        let now = self.task_clock_now();
+        match apply_stream_event_to_entries(&mut self.transcript.entries, event, now) {
             Ok(StreamEntryUpdate::Streaming) => self.activity.set_busy(AppStatus::Streaming),
             Ok(StreamEntryUpdate::Thinking) => self.activity.set_busy(AppStatus::Thinking),
             Ok(StreamEntryUpdate::RunningTool(name)) => {
@@ -203,7 +204,8 @@ impl App {
         self.restore_pending_steering();
         self.activity.clear_busy();
         self.cancel_pending_permissions();
-        cancel_running_tool_calls(&mut self.transcript.entries);
+        let now = self.task_clock_now();
+        cancel_running_tool_calls(&mut self.transcript.entries, now);
         self.transcript.push_system_message("Interrupted.");
         self.evaluate_hints();
         self.sync_live_overlay();
@@ -361,6 +363,7 @@ impl App {
 pub(super) fn apply_stream_event_to_entries(
     entries: &mut Vec<TranscriptEntry>,
     event: AgentEvent,
+    now: Instant,
 ) -> Result<StreamEntryUpdate, AgentEvent> {
     match event {
         AgentEvent::TextDelta(text) => {
@@ -401,7 +404,7 @@ pub(super) fn apply_stream_event_to_entries(
                 summary,
                 status: ToolCallStatus::Running,
                 display: None,
-                started_at: Some(Instant::now()),
+                started_at: Some(now),
                 duration: None,
             });
             Ok(StreamEntryUpdate::RunningTool(status_name))
@@ -441,7 +444,7 @@ pub(super) fn apply_stream_event_to_entries(
             ) {
                 *status = next_status;
                 *display = next_display;
-                *duration = started_at.map(|started| started.elapsed());
+                *duration = started_at.map(|started| now.saturating_duration_since(started));
             } else {
                 entries.push(TranscriptEntry::ToolCall {
                     id: call_id,
@@ -461,7 +464,7 @@ pub(super) fn apply_stream_event_to_entries(
     }
 }
 
-pub(super) fn cancel_running_tool_calls(entries: &mut [TranscriptEntry]) {
+pub(super) fn cancel_running_tool_calls(entries: &mut [TranscriptEntry], now: Instant) {
     for entry in entries {
         if let TranscriptEntry::ToolCall {
             status,
@@ -472,7 +475,7 @@ pub(super) fn cancel_running_tool_calls(entries: &mut [TranscriptEntry]) {
             && matches!(status, ToolCallStatus::Running)
         {
             *status = ToolCallStatus::Error(ox_core::CANCELLED_BY_USER_MESSAGE.to_owned());
-            *duration = started_at.map(|started| started.elapsed());
+            *duration = started_at.map(|started| now.saturating_duration_since(started));
         }
     }
 }

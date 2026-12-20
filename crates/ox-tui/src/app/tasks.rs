@@ -190,8 +190,8 @@ impl BackgroundTaskRecord {
         }
     }
 
-    fn apply_agent_event(&mut self, event: AgentEvent) {
-        match apply_stream_event_to_entries(&mut self.entries, event) {
+    fn apply_agent_event(&mut self, event: AgentEvent, now: Instant) {
+        match apply_stream_event_to_entries(&mut self.entries, event, now) {
             Ok(StreamEntryUpdate::RunningTool(tool_name)) => {
                 if matches!(self.state, TaskState::Running(_)) {
                     self.state = TaskState::Running(tool_name);
@@ -269,7 +269,7 @@ impl BackgroundTaskRecord {
             if self.finished_at.is_none() {
                 self.finished_at = Some(now);
             }
-            cancel_running_tool_calls(&mut self.entries);
+            cancel_running_tool_calls(&mut self.entries, now);
             self.enforce_preview_bounds();
         } else {
             self.finished_at = None;
@@ -482,7 +482,7 @@ impl BackgroundTaskStripState {
             TeamEvent::AgentEvent { name, event } => {
                 let target_id = TaskId::Subagent(name);
                 if let Some(record) = self.records.iter_mut().find(|r| r.id == target_id) {
-                    record.apply_agent_event(event);
+                    record.apply_agent_event(event, now);
                 }
             }
         }
@@ -649,7 +649,7 @@ impl App {
     }
 
     pub fn apply_team_event(&mut self, event: TeamEvent) {
-        self.apply_team_event_at(event, Instant::now());
+        self.apply_team_event_at(event, self.task_clock_now());
     }
 
     pub fn apply_team_event_at(&mut self, event: TeamEvent, now: Instant) {
@@ -661,7 +661,7 @@ impl App {
     }
 
     pub fn apply_plugin_task_event(&mut self, event: PluginTaskEvent) {
-        self.apply_plugin_task_event_at(event, Instant::now());
+        self.apply_plugin_task_event_at(event, self.task_clock_now());
     }
 
     pub fn apply_plugin_task_event_at(&mut self, event: PluginTaskEvent, now: Instant) {

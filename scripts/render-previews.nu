@@ -161,8 +161,51 @@ def render-with-tools [
   }
 }
 
+def parse-sha256-lines [path: path]: nothing -> table<path: string, line: string> {
+  if not ($path | path exists) {
+    return []
+  }
+
+  open --raw $path
+  | lines
+  | where { ($in | str trim | is-not-empty) }
+  | each {|line|
+    let parts = ($line | split row --number 2 "  ")
+    {
+      path: $parts.1
+      line: $line
+    }
+  }
+}
+
+def merge-sha256-manifest [
+  generated: path
+  target: path
+]: nothing -> nothing {
+  let incoming = (parse-sha256-lines $generated)
+  if ($incoming | is-empty) {
+    return
+  }
+
+  let incoming_paths = ($incoming | get path)
+  let kept = (
+    parse-sha256-lines $target
+    | where { $in.path not-in $incoming_paths }
+  )
+  let merged = (
+    $kept
+    | append $incoming
+    | sort-by path
+    | get line
+    | str join "\n"
+  )
+  $"($merged)\n" | save --force $target
+}
+
 # Regenerate static and animated WebP previews and SHA-256 parity manifests.
-def main []: nothing -> nothing {
+def main [
+  --only: string # Regenerate a single preview by stem (for example `demo/ox-demo` or `tui/command-palette`).
+]: nothing -> nothing {
   let repo_root = ($SCRIPT_DIR | path dirname)
   cd $repo_root
 
@@ -178,8 +221,13 @@ def main []: nothing -> nothing {
 
     ^cargo build -p ox-plugin-statusline
 
+    let export_args = if $only != null {
+      ["--" "--only" $only]
+    } else {
+      []
+    }
     with-env {OX_PREVIEW_TMP_DIR: $tmp_root} {
-      ^cargo run -p ox-tui-previews
+      ^cargo run -p ox-tui-previews ...$export_args
     }
 
     let maple_out = (
@@ -202,8 +250,15 @@ def main []: nothing -> nothing {
       }
     }
 
-    ^cp ($tmp_root | path join "previews.sha256") "crates/ox-tui-previews/tests/previews.sha256"
-    ^cp ($tmp_root | path join "animated-previews.sha256") "crates/ox-tui-previews/tests/animated-previews.sha256"
+    let generated_static_sha = ($tmp_root | path join "previews.sha256")
+    let generated_animated_sha = ($tmp_root | path join "animated-previews.sha256")
+    if $only != null {
+      merge-sha256-manifest $generated_static_sha "crates/ox-tui-previews/tests/previews.sha256"
+      merge-sha256-manifest $generated_animated_sha "crates/ox-tui-previews/tests/animated-previews.sha256"
+    } else {
+      ^cp $generated_static_sha "crates/ox-tui-previews/tests/previews.sha256"
+      ^cp $generated_animated_sha "crates/ox-tui-previews/tests/animated-previews.sha256"
+    }
   } finally {
     rm -rf $tmp_root
   }
