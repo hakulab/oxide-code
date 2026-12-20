@@ -156,7 +156,7 @@ impl CompiledFileEdits {
 
         let canonical_cwd = canonicalize_best_effort(Path::new(cwd_str))?;
         let canonical_home = home.and_then(canonicalize_best_effort);
-        let target = resolve_target_path(raw_path, &canonical_cwd, canonical_home.as_deref())?;
+        let target = canonicalize_best_effort(&canonical_cwd.join(raw_path))?;
 
         for pattern in &self.deny_paths {
             if pattern_matches(
@@ -284,28 +284,12 @@ fn push_components_front(queue: &mut VecDeque<OwnedComponent>, path: &Path) {
     }
 }
 
-/// Resolves a target `edit` / `write` path against `canonical_cwd` and optional `canonical_home`,
-/// following symlinks (including broken symlinks) and normalizing `..` segments.
-pub(crate) fn resolve_target_path(
-    raw: &str,
-    canonical_cwd: &Path,
-    canonical_home: Option<&Path>,
-) -> Option<PathBuf> {
-    let expanded = expand_tilde(raw, canonical_home)?;
-    let joined = if expanded.is_absolute() {
-        expanded
-    } else {
-        canonical_cwd.join(expanded)
-    };
-    canonicalize_best_effort(&joined)
-}
-
 fn expand_tilde(raw: &str, home: Option<&Path>) -> Option<PathBuf> {
     if raw == "~" {
         return home.map(Path::to_path_buf);
     }
     if let Some(rest) = raw.strip_prefix("~/") {
-        return home.map(|dir| dir.join(rest));
+        return home.map(|dir| dir.join(rest.trim_start_matches('/')));
     }
     Some(PathBuf::from(raw))
 }
@@ -408,7 +392,7 @@ fn resolve_pattern_root(
     let expanded = if raw == "$WORKSPACE" {
         canonical_cwd.to_path_buf()
     } else if let Some(rest) = raw.strip_prefix("$WORKSPACE/") {
-        canonical_cwd.join(rest)
+        canonical_cwd.join(rest.trim_start_matches('/'))
     } else {
         expand_tilde(raw, canonical_home)?
     };
@@ -619,7 +603,7 @@ mod tests {
         for (label, path) in [
             ("default ask git hooks", ".git/hooks/pre-commit"),
             ("default ask project .ox", ".ox/guard.toml"),
-            ("default ask ssh key via tilde", "~/.ssh/id_ed25519"),
+            ("default ask ssh key under home", "../home/.ssh/id_ed25519"),
             ("appended ask pattern", "config/app.toml"),
         ] {
             let decision = policy.evaluate_with_home(
@@ -668,7 +652,7 @@ mod tests {
         for (label, path) in [
             ("uppercase .OX", ".OX/guard.toml"),
             ("mixed-case .Git/Hooks", ".Git/Hooks/pre-commit"),
-            ("uppercase ~/.SSH", "~/.SSH/authorized_keys"),
+            ("uppercase home .SSH", "../home/.SSH/authorized_keys"),
         ] {
             let decision = policy.evaluate_inner(
                 Some("edit"),
@@ -727,10 +711,52 @@ mod tests {
             Some("write"),
             Some(SessionMode::Auto),
             Some(&cwd),
-            Some(&json!({ "path": "~/.ssh/id_ed25519" })),
+            Some(&json!({ "path": home.join(".ssh/id_ed25519").to_string_lossy() })),
             Some(&home),
         );
         assert!(matches!(ssh_ask, Some(FileEditsDecision::Ask { .. })));
+    }
+
+    #[test]
+    fn tool_paths_keep_tilde_literal_and_patterns_normalize_repeated_slashes() {
+        let root = TempDir::new().expect("temp root");
+        let workspace = root.path().join("workspace");
+        let home = root.path().join("home");
+        fs::create_dir(&workspace).expect("create workspace");
+        fs::create_dir(&home).expect("create home");
+
+        let policy = CompiledFileEdits::from_config(&FileEditsConfig {
+            enabled: Some(true),
+            allow_paths: Some(vec!["$WORKSPACE//".to_owned()]),
+            ask_paths: Some(vec!["$WORKSPACE/~/notes".to_owned()]),
+            deny_paths: Some(vec!["~//notes".to_owned()]),
+            ..FileEditsConfig::default()
+        })
+        .expect("enabled policy");
+        let cwd = workspace.to_string_lossy();
+        let evaluate = |path: &str| {
+            policy.evaluate_with_home(
+                Some("write"),
+                Some(SessionMode::Auto),
+                Some(&cwd),
+                Some(&json!({ "path": path })),
+                Some(&home),
+            )
+        };
+
+        assert!(matches!(
+            evaluate("notes"),
+            Some(FileEditsDecision::Allow { .. })
+        ));
+        assert!(matches!(
+            evaluate("~/notes"),
+            Some(FileEditsDecision::Ask { .. })
+        ));
+        assert_eq!(evaluate("../outside/notes"), None);
+        assert!(matches!(
+            evaluate("../home/notes"),
+            Some(FileEditsDecision::Deny { .. })
+        ));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::display::build_diff_block;
 use crate::{
-    ToolContext, ToolDisplay, ToolError, ToolOutput, commit_tracked_write, parse_args,
+    ToolContext, ToolDisplay, ToolError, ToolOutput, WriteTarget, commit_tracked_write, parse_args,
     resolve_non_empty_path,
 };
 
@@ -55,18 +55,33 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     let args: WriteArgs = parse_args(args)?;
 
     let resolved = resolve_non_empty_path(ctx, &args.path)?;
-    let existed = tokio::fs::try_exists(&resolved).await?;
-    let (write_path, prior_file) = if existed {
-        ctx.file_tracker.check_unchanged(&resolved)?;
-        let prior = match tokio::fs::read_to_string(&resolved).await {
+    let mutation = ctx.file_tracker.lock_mutations().await;
+    let existed = match tokio::fs::symlink_metadata(&resolved).await {
+        Ok(_) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(err.into()),
+    };
+    let (target, prior_file) = if existed {
+        let canonical = ctx
+            .file_tracker
+            .check_unchanged(ctx.session_id.as_deref(), &resolved)?;
+        let prior = match tokio::fs::read_to_string(&canonical).await {
             Ok(text) => PriorFile::Utf8(text),
             Err(err) if err.kind() == std::io::ErrorKind::InvalidData => PriorFile::NonUtf8,
             Err(err) => return Err(err.into()),
         };
-        let canonical = tokio::fs::canonicalize(&resolved).await?;
-        (canonical, prior)
+        (WriteTarget::Existing(canonical), prior)
     } else {
-        (resolved.clone(), PriorFile::New)
+        // Creating parents before the last `..` could add directories outside the approved target.
+        if let Some(prefix) = resolved.ancestors().find(|prefix| prefix.ends_with(".."))
+            && !tokio::fs::try_exists(prefix).await?
+        {
+            return Err(ToolError::PreconditionFailed(format!(
+                "cannot create missing directories traversed by '..' in '{}'",
+                args.path
+            )));
+        }
+        (WriteTarget::New(resolved), PriorFile::New)
     };
 
     let content_len = args.content.len();
@@ -88,7 +103,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
         PriorFile::NonUtf8 => {}
     }
 
-    commit_tracked_write(ctx, &resolved, write_path, args.content).await?;
+    commit_tracked_write(ctx, &mutation, target, args.content).await?;
 
     Ok(ToolOutput::ok(format!("Wrote {content_len} bytes to {}", args.path)).with_display(display))
 }
@@ -96,6 +111,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::symlink;
 
     use indoc::indoc;
     use serde_json::json;
@@ -128,9 +144,6 @@ mod tests {
 
         let full_path = dir.path().join("nested/dir/file.txt");
         assert_eq!(fs::read_to_string(&full_path).expect("read"), "hello");
-        ctx.file_tracker
-            .check_unchanged(&full_path)
-            .expect("tracked");
 
         let overwritten = execute(
             &ctx,
@@ -157,7 +170,9 @@ mod tests {
         fs::write(&file, [0xff, 0xfe, 0x00, 0x80]).expect("write invalid utf-8");
 
         let ctx = ToolContext::new(dir.path());
-        ctx.file_tracker.record_read(&file).expect("record stamp");
+        ctx.file_tracker
+            .record_read(ctx.session_id.as_deref(), &file)
+            .expect("record stamp");
 
         let output = execute(
             &ctx,
@@ -186,6 +201,125 @@ mod tests {
             .await
             .expect_err("untracked overwrite rejected");
         assert!(matches!(err, ToolError::PreconditionFailed(_)));
+    }
+
+    #[tokio::test]
+    async fn concurrent_writes_from_the_same_file_version_only_allow_one_session_to_commit() {
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join("notes");
+        fs::write(&file, "original").expect("write original");
+        let ctx = ToolContext::new(dir.path());
+        let a = ctx.clone().with_session_id("session-a");
+        let b = ctx.with_session_id("session-b");
+        for reader in [&a, &b] {
+            let read = crate::read::execute(reader, json!({ "path": "notes" }))
+                .await
+                .expect("read original");
+            assert_eq!(read.content, "1\toriginal");
+        }
+
+        let writes = tokio::join!(
+            execute(&a, json!({ "path": "notes", "content": "first" })),
+            execute(&b, json!({ "path": "notes", "content": "second" })),
+        );
+
+        let (winner, error) = match writes {
+            (Ok(_), Err(err)) => ("first", err),
+            (Err(err), Ok(_)) => ("second", err),
+            other => panic!("expected one successful write, got {other:?}"),
+        };
+        assert!(matches!(error, ToolError::PreconditionFailed(msg) if msg.contains("modified")));
+        assert_eq!(fs::read_to_string(file).expect("read winner"), winner);
+    }
+
+    #[tokio::test]
+    async fn write_keeps_tilde_literal_and_writes_through_symlink() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+        let target = dir.path().join("target.txt");
+        let link = dir.path().join("~/notes");
+        fs::create_dir(dir.path().join("~")).expect("create tilde directory");
+        fs::write(&target, "original").expect("write target");
+        symlink(&target, &link).expect("create symlink");
+        let read = crate::read::execute(&ctx, json!({ "path": "~/notes" }))
+            .await
+            .expect("read through symlink");
+        assert_eq!(read.content, "1\toriginal");
+
+        execute(&ctx, json!({ "path": "~/notes", "content": "updated" }))
+            .await
+            .expect("write through symlink");
+
+        assert_eq!(fs::read_link(link).expect("read link"), target);
+        assert_eq!(fs::read_to_string(target).expect("read target"), "updated");
+    }
+
+    #[tokio::test]
+    async fn write_and_edit_reject_dangling_final_symlinks_without_replacing_them() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+        let missing_target = dir.path().join("missing.txt");
+        let link = dir.path().join("dangling.txt");
+        symlink(&missing_target, &link).expect("create dangling symlink");
+
+        let assert_rejected = |err: ToolError| {
+            assert!(
+                matches!(
+                    err,
+                    ToolError::PreconditionFailed(ref msg) if msg.contains("dangling symlink")
+                ),
+                "{err:?}"
+            );
+            assert_eq!(fs::read_link(&link).expect("read link"), missing_target);
+            assert!(!missing_target.exists());
+        };
+
+        let write = execute(&ctx, json!({ "path": "dangling.txt", "content": "new" })).await;
+        assert_rejected(write.expect_err("write through dangling symlink"));
+
+        let edit = crate::edit::execute(
+            &ctx,
+            json!({
+                "path": "dangling.txt",
+                "edits": [{ "old_text": "old", "new_text": "new" }]
+            }),
+        )
+        .await;
+        assert_rejected(edit.expect_err("edit through dangling symlink"));
+    }
+
+    #[tokio::test]
+    async fn write_through_a_missing_directory_and_parent_keeps_existing_entries() {
+        for (label, dangling) in [("unread file", false), ("dangling symlink", true)] {
+            let dir = tempdir().expect("tempdir");
+            let ctx = ToolContext::new(dir.path());
+            let entry = dir.path().join("notes");
+            let target = dir.path().join("absent");
+            if dangling {
+                symlink(&target, &entry).expect("create dangling symlink");
+            } else {
+                fs::write(&entry, "original").expect("write original");
+            }
+
+            let err = execute(
+                &ctx,
+                json!({ "path": "missing/../notes", "content": "new" }),
+            )
+            .await
+            .expect_err(label);
+
+            assert!(
+                matches!(err, ToolError::PreconditionFailed(_)),
+                "{label}: {err:?}"
+            );
+            assert!(!dir.path().join("missing").exists(), "{label}");
+            if dangling {
+                assert_eq!(fs::read_link(entry).expect("read link"), target);
+                assert!(!target.exists());
+            } else {
+                assert_eq!(fs::read_to_string(entry).expect("read file"), "original");
+            }
+        }
     }
 
     #[tokio::test]

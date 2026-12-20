@@ -26,6 +26,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::{AsyncWriteExt as _, BufWriter};
+use tokio::sync::MutexGuard as AsyncMutexGuard;
 use tokio_util::sync::CancellationToken;
 
 pub use self::server::serve;
@@ -58,6 +59,10 @@ const MAX_WALK_DEPTH: usize = 64;
 /// Error returned when a tool cannot be resolved or executed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ToolError {
+    /// The caller cancelled the request before the tool committed its effects.
+    #[error("request cancelled")]
+    Cancelled,
+
     /// Tool arguments failed deserialization or validation.
     #[error("invalid arguments: {0}")]
     InvalidArgs(String),
@@ -278,18 +283,51 @@ pub(crate) fn format_search_summary(pattern: &str, path: Option<&str>) -> Option
     }
 }
 
-/// Atomically writes `content` to `write_path` on a blocking thread and records the updated
-/// metadata stamp for `tracked_path` in `ctx.file_tracker`.
+/// Destination for [`commit_tracked_write`].
+pub(crate) enum WriteTarget {
+    /// Path that must not already exist (created atomically without clobbering).
+    New(PathBuf),
+    /// Canonical path of an existing file already checked for drift.
+    Existing(PathBuf),
+}
+
+/// Atomically writes the target and records its new stamp for the calling session while the
+/// caller holds [`FileTracker::lock_mutations`].
 pub(crate) async fn commit_tracked_write(
     ctx: &ToolContext,
-    tracked_path: &Path,
-    write_path: PathBuf,
+    _mutation: &AsyncMutexGuard<'_, ()>,
+    target: WriteTarget,
     content: String,
 ) -> Result<(), ToolError> {
-    tokio::task::spawn_blocking(move || ox_sys::fs::atomic_write(&write_path, content))
-        .await
-        .map_err(|err| ToolError::Io(io::Error::other(err)))??;
-    ctx.file_tracker.record_read(tracked_path)?;
+    if ctx.cancel.is_cancelled() {
+        return Err(ToolError::Cancelled);
+    }
+
+    let (canonical, stamp) = tokio::task::spawn_blocking(move || {
+        let (file, canonical) = match target {
+            WriteTarget::New(path) => match ox_sys::fs::atomic_create(&path, content) {
+                Ok(file) => (file, path.canonicalize()?),
+                Err(err)
+                    if err.kind() == io::ErrorKind::AlreadyExists
+                        && path.symlink_metadata().is_ok() =>
+                {
+                    return Err(ToolError::PreconditionFailed(format!(
+                        "file '{}' already exists. Read it before modifying it",
+                        path.display()
+                    )));
+                }
+                Err(err) => return Err(err.into()),
+            },
+            WriteTarget::Existing(path) => (ox_sys::fs::atomic_write(&path, content)?, path),
+        };
+        // Another process may already have replaced the file at this path.
+        let stamp = FileStamp::from_metadata(&file.metadata()?)?;
+        Ok((canonical, stamp))
+    })
+    .await
+    .map_err(|err| ToolError::Io(io::Error::other(err)))??;
+    ctx.file_tracker
+        .insert_stamp(ctx.session_id.as_deref(), canonical, stamp);
     Ok(())
 }
 

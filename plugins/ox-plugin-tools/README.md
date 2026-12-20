@@ -1,6 +1,6 @@
 # ox-plugin-tools
 
-`ox-plugin-tools` is the official filesystem, search, and shell tools plugin for `oxide-code`. It serves tool requests and deferred background task controls over the stdio NDJSON-RPC 2.0 [Plugin Protocol] and supports file drift tracking, atomic writes, process-group isolation, background task notifications, and request cancellation.
+`ox-plugin-tools` is the official core filesystem, search, and shell tools plugin for `oxide-code`. It serves file, search, and shell tools (`read`, `write`, `edit`, `glob`, `grep`, `bash`) plus deferred background task controls (`bash_output`, `bash_stop`) over the stdio NDJSON-RPC 2.0 [Plugin Protocol], with session-scoped file drift tracking, atomic writes, process-group isolation, background task notifications, and request cancellation.
 
 ## Building
 
@@ -24,9 +24,11 @@ nix build '.#ox-plugin-tools'
 
 Shared behavior across these tools:
 
-- **File drift tracking**: The plugin tracks files across calls and sessions until it restarts. Each successful `read`, `write`, or `edit` records the current version.
-- **Modifying existing files**: `write` and `edit` require a `read` only if the file is untracked or an external process has modified or replaced it.
-- **Working directory resolution**: Relative paths and `bash` working directories resolve against the per-request `cwd` forwarded in `tool/call` (falling back to the process working directory when omitted).
+- **Read before modifying**: `write` and `edit` require an existing file to be read in the same session first, and each successful `write` or `edit` updates that session's recorded file state. If another session or process modifies or replaces the file, it must be read again before further edits. Calls without a `session_id` share a separate read history, and restarting or reloading the plugin process discards recorded read history.
+- **Concurrent creation**: If another process creates a file while `write` is creating it, `write` leaves the existing file intact and fails with a precondition error requiring a read first.
+- **Symlinks**: `write` and `edit` follow symlinks to existing files and reject dangling symlinks without replacing them.
+- **Working directory resolution**: Relative paths and `bash` working directories resolve against the per-request `cwd` forwarded in `tool/call` (falling back to the process working directory when omitted). File paths treat `~` literally, so `~/notes` resolves to `<cwd>/~/notes`.
+- **Parent directories**: `write` creates missing parent directories, but any directory traversed with `..` must already exist (for example, `missing/../notes` fails when `missing` does not exist).
 
 ## Configuration
 
@@ -44,9 +46,9 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 
 ## Protocol Behavior
 
-- **`initialize`**: Returns a plugin manifest named `"ox-plugin-tools"` (protocol version `1`) advertising the `cancellation` and `background_tasks` capabilities, eager core tools, and deferred controls for background `bash` tasks.
-- **`tool/call`**: Handles calls concurrently so filesystem and search requests can finish without waiting for a long-running `bash` command.
-- **`task/*` notifications**: The plugin runs up to 16 background `bash` tasks (`run_in_background: true`) concurrently. Each task has a log file capped at 10 MiB and a 64 KiB tail buffer per stream. The plugin emits `task/started`, throttled `task/output` (100 ms / 4 KiB), and `task/finished` notifications.
+- **`initialize`**: Returns a plugin manifest named `"ox-plugin-tools"` (protocol version `1`) advertising `cancellation` and `background_tasks` capabilities, the six eager core tools, and the two deferred background bash tools (`bash_output` and `bash_stop`).
+- **`tool/call`**: Dispatches each call concurrently on its own task while serializing JSON-RPC response and notification frames through a dedicated writer task, so fast filesystem and search calls complete without blocking behind a long-running `bash` command.
+- **`task/*` notifications**: Background `bash` tasks (`run_in_background: true`) support up to 16 concurrent tasks with pre-created 10 MiB log files and 64 KiB per-stream tail buffers, emitting `task/started`, throttled `task/output` (100 ms / 4 KiB), and `task/finished` notifications.
 - **`task/cancel`**: Cancels a running background task by `task_id`, terminates its process group, emits `task/finished` with `state: "cancelled"`, and replies `{ "cancelled": true }` (or `{ "cancelled": false }` if unknown or already finished).
 - **`$/cancelRequest`**: Cancels the matching in-flight request token, terminates any running `bash` process group (`SIGTERM`, 500 ms grace period, then `SIGKILL` escalation), and replies with JSON-RPC error `-32800` (`request cancelled`) while keeping the server healthy for subsequent calls.
 - **`shutdown`**: Cancels and drains all remaining in-flight RPCs and live background bash tasks, replies `{}`, and exits cleanly (stdin EOF also cancels and drains in-flight and background tasks before exit).

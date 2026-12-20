@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
+
 use crate::{ToolError, lock_unpoisoned};
 
 /// Metadata snapshot of a file at the time it was last read or written.
@@ -29,10 +31,11 @@ impl FileStamp {
     }
 }
 
-/// Tracks the last-seen [`FileStamp`] per canonicalized path.
+/// Tracks the last-seen [`FileStamp`] per `(session_id, canonical_path)`.
 #[derive(Debug, Default)]
 pub(crate) struct FileTracker {
-    stamps: Mutex<HashMap<PathBuf, FileStamp>>,
+    mutation: AsyncMutex<()>,
+    stamps: Mutex<HashMap<(Option<String>, PathBuf), FileStamp>>,
 }
 
 impl FileTracker {
@@ -41,27 +44,56 @@ impl FileTracker {
         Self::default()
     }
 
-    /// Records the current `(dev, ino, mtime, len)` stamp for `path` after reading or writing it.
-    pub(crate) fn record_read(&self, path: &Path) -> Result<(), ToolError> {
+    /// Serializes file mutations so a competing write cannot invalidate a drift check before its
+    /// new stamp is recorded.
+    pub(crate) async fn lock_mutations(&self) -> AsyncMutexGuard<'_, ()> {
+        self.mutation.lock().await
+    }
+
+    /// Records the current stamp after this session reads or writes `path`.
+    #[cfg(test)]
+    pub(crate) fn record_read(
+        &self,
+        session_id: Option<&str>,
+        path: &Path,
+    ) -> Result<(), ToolError> {
         let canonical = std::fs::canonicalize(path)?;
         let stamp = read_stamp(&canonical)?;
-        self.insert_stamp(canonical, stamp);
+        self.insert_stamp(session_id, canonical, stamp);
         Ok(())
     }
 
-    /// Stores a previously captured [`FileStamp`] for `canonical`.
-    pub(crate) fn insert_stamp(&self, canonical: PathBuf, stamp: FileStamp) {
+    /// Stores the stamp captured by this session for `canonical`.
+    pub(crate) fn insert_stamp(
+        &self,
+        session_id: Option<&str>,
+        canonical: PathBuf,
+        stamp: FileStamp,
+    ) {
         let mut guard = lock_unpoisoned(&self.stamps);
-        guard.insert(canonical, stamp);
+        guard.insert((session_id.map(str::to_owned), canonical), stamp);
     }
 
-    /// Verifies that `path` is tracked and unchanged since the last read or write.
-    pub(crate) fn check_unchanged(&self, path: &Path) -> Result<(), ToolError> {
-        let canonical = std::fs::canonicalize(path)?;
-        let recorded = {
-            let guard = lock_unpoisoned(&self.stamps);
-            guard.get(&canonical).copied()
+    /// Returns the canonical target if this session read `path` and it is unchanged, rejecting
+    /// dangling symlinks.
+    pub(crate) fn check_unchanged(
+        &self,
+        session_id: Option<&str>,
+        path: &Path,
+    ) -> Result<PathBuf, ToolError> {
+        let canonical = match std::fs::canonicalize(path) {
+            Ok(target) => target,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && path.is_symlink() => {
+                return Err(ToolError::PreconditionFailed(format!(
+                    "cannot modify dangling symlink '{}'",
+                    path.display()
+                )));
+            }
+            Err(err) => return Err(err.into()),
         };
+        let key = (session_id.map(str::to_owned), canonical);
+        let recorded = lock_unpoisoned(&self.stamps).get(&key).copied();
+        let (_, canonical) = key;
 
         let Some(expected) = recorded else {
             return Err(ToolError::PreconditionFailed(format!(
@@ -73,12 +105,12 @@ impl FileTracker {
         let current = read_stamp(&canonical)?;
         if current != expected {
             return Err(ToolError::PreconditionFailed(format!(
-                "file '{}' has been modified since the last read or write. Read it before editing",
+                "file '{}' has been modified since it was last read. Read it again before editing",
                 path.display()
             )));
         }
 
-        Ok(())
+        Ok(canonical)
     }
 }
 
@@ -102,11 +134,13 @@ mod tests {
         fs::write(&file, "hello").expect("write");
 
         let tracker = FileTracker::new();
-        tracker.record_read(&file).expect("record read");
-        tracker.check_unchanged(&file).expect("unchanged");
+        tracker.record_read(None, &file).expect("record read");
+        tracker.check_unchanged(None, &file).expect("unchanged");
 
         fs::write(&file, "hello world!").expect("external write");
-        let err = tracker.check_unchanged(&file).expect_err("detect drift");
+        let err = tracker
+            .check_unchanged(None, &file)
+            .expect_err("detect drift");
         assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("modified")));
     }
 
@@ -118,7 +152,7 @@ mod tests {
 
         let tracker = FileTracker::new();
         let before = read_stamp(&file).expect("read initial stamp");
-        tracker.record_read(&file).expect("record read");
+        tracker.record_read(None, &file).expect("record read");
 
         let replacement = dir.path().join("replacement.txt");
         fs::write(&replacement, "world").expect("write replacement");
@@ -129,7 +163,7 @@ mod tests {
         assert_ne!(before.ino, after.ino);
 
         let err = tracker
-            .check_unchanged(&file)
+            .check_unchanged(None, &file)
             .expect_err("inode change must fail precondition");
         assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("modified")));
     }
@@ -141,7 +175,9 @@ mod tests {
         fs::write(&file, "hello").expect("write");
 
         let tracker = FileTracker::new();
-        let err = tracker.check_unchanged(&file).expect_err("requires read");
+        let err = tracker
+            .check_unchanged(None, &file)
+            .expect_err("requires read");
         assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("must be read")));
     }
 }

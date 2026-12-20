@@ -19,12 +19,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::sync::{Mutex as AsyncMutex, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::bash::{
-    AbortReadersGuard, DRAIN_TIMEOUT, MAX_SPILL_BYTES, Termination, build_shell_command,
-    format_signal_summary,
+    DRAIN_TIMEOUT, MAX_SPILL_BYTES, Termination, build_shell_command, format_signal_summary,
 };
 use crate::display::clamped_text_block;
 use crate::{
@@ -81,6 +80,7 @@ pub(crate) struct SpawnTaskRequest<'a> {
     pub(crate) session_id: Option<String>,
     pub(crate) agent_id: Option<String>,
     pub(crate) notifications: Option<NotificationSender>,
+    pub(crate) cancel: CancellationToken,
 }
 
 /// In-memory store managing background bash tasks, their process groups, tail buffers, and
@@ -155,6 +155,9 @@ impl BackgroundTaskStore {
         let task_id = format!("bash-{}", self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
 
         let tmp_log = create_task_log_file(&task_id).await?;
+        if req.cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
         let mut cmd = build_shell_command(req.command, req.cwd, req.session_id.as_deref());
         let child = ProcessGroupChild::spawn(&mut cmd)?;
 
@@ -162,12 +165,11 @@ impl BackgroundTaskStore {
         let log_file = tokio::fs::File::from_std(std_file);
 
         let label = build_task_label(req.command, req.description.as_deref());
-        let cancel = CancellationToken::new();
         let (done_tx, done_rx) = watch::channel(false);
 
         let entry = Arc::new(TaskEntry {
             output_path: output_path.clone(),
-            cancel,
+            cancel: req.cancel,
             done_rx,
             state: StdMutex::new(TaskState {
                 status: TaskRunStatus::Running,
@@ -480,7 +482,8 @@ async fn run_background_task(run: BackgroundTaskRun) {
         MAX_SPILL_BYTES,
     )));
 
-    let mut stdout_handle = tokio::spawn(read_background_stream(
+    let mut readers = JoinSet::new();
+    readers.spawn(read_background_stream(
         stdout,
         TaskOutputStream::Stdout,
         task_id.clone(),
@@ -488,7 +491,7 @@ async fn run_background_task(run: BackgroundTaskRun) {
         Arc::clone(&log_writer),
         notifications.clone(),
     ));
-    let mut stderr_handle = tokio::spawn(read_background_stream(
+    readers.spawn(read_background_stream(
         stderr,
         TaskOutputStream::Stderr,
         task_id.clone(),
@@ -496,29 +499,19 @@ async fn run_background_task(run: BackgroundTaskRun) {
         Arc::clone(&log_writer),
         notifications.clone(),
     ));
-    let mut readers_guard =
-        AbortReadersGuard::new(stdout_handle.abort_handle(), stderr_handle.abort_handle());
 
     let termination = tokio::select! {
         biased;
-        () = entry.cancel.cancelled() => {
-            child.terminate().await;
-            drain_reader(&mut stdout_handle, DRAIN_TIMEOUT).await;
-            drain_reader(&mut stderr_handle, DRAIN_TIMEOUT).await;
-            Termination::Cancelled
-        }
+        () = entry.cancel.cancelled() => Termination::Cancelled,
         () = async {
             if let Some(secs) = timeout_secs {
                 tokio::time::sleep(Duration::from_secs(secs)).await;
             }
         }, if timeout_secs.is_some() => {
-            child.terminate().await;
-            drain_reader(&mut stdout_handle, DRAIN_TIMEOUT).await;
-            drain_reader(&mut stderr_handle, DRAIN_TIMEOUT).await;
             Termination::TimedOut(timeout_secs.expect("timeout guard matched"))
         }
         status_res = async {
-            _ = tokio::join!(&mut stdout_handle, &mut stderr_handle);
+            drain_readers(&mut readers).await;
             child.wait().await
         } => {
             match status_res {
@@ -527,7 +520,18 @@ async fn run_background_task(run: BackgroundTaskRun) {
             }
         }
     };
-    readers_guard.disarm();
+    if matches!(
+        termination,
+        Termination::Cancelled | Termination::TimedOut(_)
+    ) {
+        child.terminate().await;
+        if tokio::time::timeout(DRAIN_TIMEOUT, drain_readers(&mut readers))
+            .await
+            .is_err()
+        {
+            readers.shutdown().await;
+        }
+    }
 
     _ = log_writer.lock().await.finish().await;
 
@@ -559,10 +563,8 @@ async fn run_background_task(run: BackgroundTaskRun) {
     _ = done_tx.send(true);
 }
 
-async fn drain_reader(handle: &mut JoinHandle<()>, timeout: Duration) {
-    if tokio::time::timeout(timeout, &mut *handle).await.is_err() {
-        handle.abort();
-    }
+async fn drain_readers(readers: &mut JoinSet<()>) {
+    while readers.join_next().await.is_some() {}
 }
 
 async fn read_background_stream<R: AsyncRead + Unpin>(
@@ -1067,6 +1069,8 @@ mod tests {
     use super::*;
     use crate::bash;
 
+    const CLOSE_STDOUT: &str = include_str!("../tests/fixtures/close_stdout.sh");
+
     #[test]
     fn tail_ring_buffer_retains_latest_bytes_and_marks_truncation() {
         let mut exact = TailRingBuffer::new(4);
@@ -1130,44 +1134,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_task_cap_rejects_seventeenth_task_and_shutdown_cleans_up() {
+    async fn spawn_with_cancelled_request_starts_no_process() {
         let dir = tempdir().expect("tempdir");
         let store = Arc::new(BackgroundTaskStore::new());
-        let mut log_paths = Vec::new();
-
-        for i in 0..MAX_CONCURRENT_TASKS {
-            let started = store
-                .spawn(SpawnTaskRequest {
-                    command: "sleep 30",
-                    cwd: dir.path(),
-                    description: Some(format!("sleeper-{i}")),
-                    timeout_secs: None,
-                    session_id: None,
-                    agent_id: None,
-                    notifications: None,
-                })
-                .await
-                .expect("spawn within cap");
-            log_paths.push(started.output_path);
-        }
+        let cancel = CancellationToken::new();
+        cancel.cancel();
 
         let err = store
             .spawn(SpawnTaskRequest {
-                command: "sleep 30",
+                command: CLOSE_STDOUT,
                 cwd: dir.path(),
                 description: None,
                 timeout_secs: None,
                 session_id: None,
                 agent_id: None,
                 notifications: None,
+                cancel,
             })
             .await
-            .expect_err("17th concurrent task must be rejected");
+            .expect_err("reject cancelled spawn");
+
+        assert!(matches!(err, ToolError::Cancelled));
+        assert!(store.get_entry("bash-1").is_none());
+    }
+
+    #[tokio::test]
+    async fn stopping_task_after_stdout_closes_frees_a_slot_at_capacity() {
+        let dir = tempdir().expect("tempdir");
+        let store = Arc::new(BackgroundTaskStore::new());
+        let spawn = || {
+            store.spawn(SpawnTaskRequest {
+                command: CLOSE_STDOUT,
+                cwd: dir.path(),
+                description: None,
+                timeout_secs: None,
+                session_id: None,
+                agent_id: None,
+                notifications: None,
+                cancel: CancellationToken::new(),
+            })
+        };
+
+        let mut tasks = Vec::new();
+        for _ in 0..MAX_CONCURRENT_TASKS {
+            tasks.push(spawn().await.expect("spawn within cap"));
+        }
+        let err = spawn().await.expect_err("reject task at capacity");
         assert!(matches!(err, ToolError::PreconditionFailed(_)));
 
+        let first = &tasks[0];
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !fs::read_to_string(&first.output_path)
+                .expect("task log")
+                .contains("ready")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("task signalled that stdout closed");
+        let outcome = store.cancel_task(&first.task_id).await;
+        assert_eq!(outcome, CancelTaskOutcome::Cancelled);
+
+        tasks.push(spawn().await.expect("reuse cancelled task's slot"));
         store.shutdown_all().await;
-        for path in log_paths {
-            _ = fs::remove_file(path);
+        for task in tasks {
+            _ = fs::remove_file(task.output_path);
         }
     }
 
@@ -1208,11 +1240,17 @@ mod tests {
             .await
             .expect_err("unknown task stop");
         assert!(matches!(missing_stop, ToolError::PreconditionFailed(_)));
+    }
+
+    #[tokio::test]
+    async fn timeout_after_stdout_closes_reports_failure_and_preserves_output() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
 
         let started = bash::execute(
             &ctx,
             json!({
-                "command": "sleep 10",
+                "command": CLOSE_STDOUT,
                 "run_in_background": true,
                 "timeout_secs": 1,
                 "description": "short timeout"
@@ -1236,8 +1274,49 @@ mod tests {
                 .content
                 .contains("status: failed (timed out after 1s)")
         );
+        assert!(output.content.contains("stdout:\nearly\n"));
 
         if let Some(entry) = ctx.tasks.get_entry(&task_id) {
+            _ = fs::remove_file(&entry.output_path);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_spawn_context_cancels_background_bash_task() {
+        let dir = tempdir().expect("tempdir");
+        let cancel = CancellationToken::new();
+        let start_ctx = ToolContext::new(dir.path()).with_cancel(cancel.clone());
+        let inspect_ctx = start_ctx.clone().with_cancel(CancellationToken::new());
+
+        let started = bash::execute(
+            &start_ctx,
+            json!({
+                "command": CLOSE_STDOUT,
+                "run_in_background": true
+            }),
+        )
+        .await
+        .expect("start background bash");
+        assert!(!started.is_error);
+        let task_id = started
+            .content
+            .split('`')
+            .nth(1)
+            .expect("task id in summary")
+            .to_owned();
+
+        cancel.cancel();
+
+        let output = execute_output(&inspect_ctx, json!({ "task_id": task_id, "wait_secs": 5 }))
+            .await
+            .expect("wait for cancellation");
+        assert!(
+            output.content.contains("status: cancelled"),
+            "expected cancelled status, got: {}",
+            output.content
+        );
+
+        if let Some(entry) = inspect_ctx.tasks.get_entry(&task_id) {
             _ = fs::remove_file(&entry.output_path);
         }
     }
@@ -1283,29 +1362,5 @@ mod tests {
         assert!(stdout_only.content.len() <= MAX_OUTPUT_BYTES);
         assert!(!stdout_only.content.contains("oldest-marker"));
         assert!(stdout_only.content.contains("newest-marker"));
-    }
-
-    #[tokio::test]
-    async fn abort_readers_guard_aborts_readers_when_dropped_armed_and_preserves_when_disarmed() {
-        let h1 = tokio::spawn(std::future::pending::<()>());
-        let h2 = tokio::spawn(std::future::pending::<()>());
-        {
-            let _guard = AbortReadersGuard::new(h1.abort_handle(), h2.abort_handle());
-        }
-        assert!(h1.await.expect_err("h1 aborted").is_cancelled());
-        assert!(h2.await.expect_err("h2 aborted").is_cancelled());
-
-        let (tx1, rx1) = tokio::sync::oneshot::channel::<()>();
-        let (tx2, rx2) = tokio::sync::oneshot::channel::<()>();
-        let h3 = tokio::spawn(async move { _ = rx1.await });
-        let h4 = tokio::spawn(async move { _ = rx2.await });
-        {
-            let mut guard = AbortReadersGuard::new(h3.abort_handle(), h4.abort_handle());
-            guard.disarm();
-        }
-        _ = tx1.send(());
-        _ = tx2.send(());
-        h3.await.expect("h3 completed after disarm");
-        h4.await.expect("h4 completed after disarm");
     }
 }

@@ -407,6 +407,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reading_a_file_only_authorizes_changes_in_the_same_session() {
+        let (client, server_task) = connect_client().await;
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join("shared.txt");
+        fs::write(&file, "initial\n").expect("write shared");
+        let options = ToolCallOptions::default().with_cwd(dir.path());
+        let session_a = options.with_session_id("session-a");
+        let session_b = options.with_session_id("session-b");
+
+        let read_a = client
+            .call_tool("read", json!({ "path": "shared.txt" }), session_a)
+            .await
+            .expect("read in session-a");
+        assert!(!read_a.is_error);
+
+        let overwrite = json!({ "path": "shared.txt", "content": "replaced\n" });
+        for other in [session_b, options] {
+            let result = client
+                .call_tool("write", overwrite.clone(), other)
+                .await
+                .expect("write call");
+            assert!(
+                result.is_error && result.content.contains("must be read"),
+                "unexpected write result for {:?}: {result:?}",
+                other.session_id
+            );
+        }
+        assert_eq!(fs::read_to_string(&file).expect("read"), "initial\n");
+
+        let read_b = client
+            .call_tool("read", json!({ "path": "shared.txt" }), session_b)
+            .await
+            .expect("read in session-b");
+        assert!(!read_b.is_error);
+
+        let edit = client
+            .call_tool(
+                "edit",
+                json!({
+                    "path": "shared.txt",
+                    "edits": [{ "old_text": "initial", "new_text": "updated" }]
+                }),
+                session_a,
+            )
+            .await
+            .expect("edit in session-a");
+        assert!(!edit.is_error);
+
+        let stale = client
+            .call_tool("write", overwrite.clone(), session_b)
+            .await
+            .expect("write after another session's edit");
+        assert!(stale.is_error && stale.content.contains("modified"));
+        assert_eq!(fs::read_to_string(&file).expect("read"), "updated\n");
+
+        let write = client
+            .call_tool("write", overwrite, session_a)
+            .await
+            .expect("write after edit in session-a");
+        assert!(!write.is_error);
+        assert_eq!(fs::read_to_string(&file).expect("read"), "replaced\n");
+
+        client.shutdown().await.expect("shutdown");
+        server_task.await.expect("join").expect("server ok");
+    }
+
+    #[tokio::test]
     async fn concurrent_read_completes_during_slow_bash_and_cancel_reaps_sigterm_trapping_grandchild()
      {
         let (client, server_task) = connect_client().await;
