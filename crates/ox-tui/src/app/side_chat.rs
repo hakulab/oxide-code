@@ -92,7 +92,7 @@ impl SideChatState {
         self.apply_agent_event_at(event, Instant::now());
     }
 
-    pub(super) fn apply_agent_event_at(&mut self, event: AgentEvent, now: Instant) {
+    fn apply_agent_event_at(&mut self, event: AgentEvent, now: Instant) {
         match apply_stream_event_to_entries(&mut self.entries, event, now) {
             Err(AgentEvent::Done {
                 reason,
@@ -135,8 +135,12 @@ impl SideChatState {
     }
 
     pub fn interrupt(&mut self) {
+        self.interrupt_at(Instant::now());
+    }
+
+    fn interrupt_at(&mut self, now: Instant) {
         self.streaming = false;
-        cancel_running_tool_calls(&mut self.entries, Instant::now());
+        cancel_running_tool_calls(&mut self.entries, now);
         self.push_system_message("Interrupted.");
     }
 
@@ -238,9 +242,10 @@ impl App {
     }
 
     pub(super) fn handle_side_chat_interrupt(&mut self) -> Option<AppAction> {
+        let now = self.task_clock_now();
         let side = self.side_chat.as_mut()?;
         if side.streaming {
-            side.interrupt();
+            side.interrupt_at(now);
             Some(AppAction::CancelSideChat)
         } else if !side.input.is_empty() {
             side.input.clear();
@@ -615,5 +620,38 @@ mod tests {
             app.side_chat().expect("side").input(),
             "line1\nline2\nline3\nline4"
         );
+    }
+
+    #[test]
+    fn side_chat_interrupt_records_tool_duration_from_app_clock() {
+        let mut app = test_app();
+        let start = std::time::Instant::now();
+        app.set_task_clock_override(Some(start));
+        app.open_side_chat(None, "Clock test".into(), Vec::new(), 0);
+        app.side_chat.as_mut().expect("side").streaming = true;
+        app.apply_side_chat_event(AgentEvent::ToolCallStart {
+            id: "call_1".into(),
+            name: "bash".into(),
+            arguments: serde_json::json!({ "command": "cargo test" }),
+            summary: Some("cargo test".into()),
+        });
+
+        let expected_duration = std::time::Duration::from_millis(2_400);
+        app.set_task_clock_override(Some(start + expected_duration));
+        assert_eq!(
+            app.handle_side_chat_interrupt(),
+            Some(AppAction::CancelSideChat)
+        );
+
+        let side = app.side_chat().expect("side");
+        assert!(!side.streaming);
+        assert!(side.entries.iter().any(|entry| matches!(
+            entry,
+            TranscriptEntry::ToolCall {
+                id,
+                duration: Some(duration),
+                ..
+            } if id == "call_1" && *duration == expected_duration
+        )));
     }
 }

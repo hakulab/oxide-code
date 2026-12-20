@@ -29,7 +29,7 @@ Regenerate deterministic lossless `.webp` previews and the animated hero demo fo
    ./scripts/render-previews.nu
    ```
 
-   Pass `--only <stem>` (for example `./scripts/render-previews.nu --only demo/ox-demo` or `./scripts/render-previews.nu --only tui/command-palette`) to regenerate a single static or animated preview and update only its entry in the corresponding `.sha256` manifest.
+   Pass `--only <stem>` (for example `demo/ox-demo`) to regenerate a single static or animated preview and update only its entry in the corresponding `.sha256` manifest. Full SHA-256 parity verification still runs afterward, so shared rendering changes should use a full run.
 
    Always regenerate the `.webp` assets and `.sha256` manifests together through this script (it writes the checksums only after every render succeeds), and never edit `.sha256` manifests alone.
 

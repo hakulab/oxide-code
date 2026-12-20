@@ -649,7 +649,7 @@ impl App {
     }
 
     pub fn apply_team_event(&mut self, event: TeamEvent) {
-        self.apply_team_event_at(event, Instant::now());
+        self.apply_team_event_at(event, self.task_clock_now());
     }
 
     pub fn apply_team_event_at(&mut self, event: TeamEvent, now: Instant) {
@@ -661,7 +661,7 @@ impl App {
     }
 
     pub fn apply_plugin_task_event(&mut self, event: PluginTaskEvent) {
-        self.apply_plugin_task_event_at(event, Instant::now());
+        self.apply_plugin_task_event_at(event, self.task_clock_now());
     }
 
     pub fn apply_plugin_task_event_at(&mut self, event: PluginTaskEvent, now: Instant) {

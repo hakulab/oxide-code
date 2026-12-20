@@ -96,18 +96,11 @@ pub fn static_preview_stems() -> Vec<String> {
 #[must_use]
 pub fn render_static_preview(rel_stem: &str) -> Option<(String, String)> {
     if let Some(theme_name) = rel_stem.strip_prefix("themes/") {
-        let theme = Theme::by_name(theme_name)?;
+        let &canonical = Theme::builtin_names()
+            .iter()
+            .find(|&&name| name == theme_name)?;
         let mut statusline = StatuslineHelper::spawn();
-        let mut app = build_theme_preview_app(theme);
-        let svg = render_app_svg(
-            &mut app,
-            &mut statusline,
-            PREVIEW_COLS,
-            THEME_ROWS,
-            &format!("ox - {theme_name}"),
-            canvas_for_theme(theme_name),
-        );
-        return Some((format!("themes/{theme_name}.svg"), svg));
+        return Some(render_theme_preview(canonical, &mut statusline));
     }
 
     let (_, builder) = FEATURE_SCENES.iter().find(|(stem, _)| *stem == rel_stem)?;
@@ -121,17 +114,7 @@ pub fn render_static_previews() -> StaticPreviews {
     let mut previews = Vec::new();
 
     for &name in Theme::builtin_names() {
-        let theme = Theme::by_name(name).expect("built-in theme name must resolve");
-        let mut app = build_theme_preview_app(theme);
-        let svg = render_app_svg(
-            &mut app,
-            &mut statusline,
-            PREVIEW_COLS,
-            THEME_ROWS,
-            &format!("ox - {name}"),
-            canvas_for_theme(name),
-        );
-        previews.push((format!("themes/{name}.svg"), svg));
+        previews.push(render_theme_preview(name, &mut statusline));
     }
 
     for &(rel_stem, builder) in FEATURE_SCENES {
@@ -140,6 +123,20 @@ pub fn render_static_previews() -> StaticPreviews {
 
     previews.sort_by(|a, b| a.0.cmp(&b.0));
     StaticPreviews { previews }
+}
+
+fn render_theme_preview(name: &str, statusline: &mut StatuslineHelper) -> (String, String) {
+    let theme = Theme::by_name(name).expect("built-in theme name must resolve");
+    let mut app = build_theme_preview_app(theme);
+    let svg = render_app_svg(
+        &mut app,
+        statusline,
+        PREVIEW_COLS,
+        THEME_ROWS,
+        &format!("ox - {name}"),
+        canvas_for_theme(name),
+    );
+    (format!("themes/{name}.svg"), svg)
 }
 
 fn build_theme_preview_app(theme: Theme) -> App {

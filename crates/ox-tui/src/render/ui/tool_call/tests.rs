@@ -1349,6 +1349,51 @@ fn tab_expansion_ansi_stripping_and_duration_formatting_work_cleanly() {
 }
 
 #[test]
+fn running_tool_call_duration_uses_ctx_clock() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let started_at = Instant::now();
+    let view = ToolCallView {
+        name: "bash",
+        arguments: r#"{"command":"cargo test"}"#,
+        summary: Some("cargo test"),
+        status: &ToolCallStatus::Running,
+        display: None,
+        started_at: Some(started_at),
+        duration: None,
+    };
+
+    for (elapsed_ms, expected_header) in [
+        (0, "▸  * bash cargo test"),
+        (999, "▸  * bash cargo test"),
+        (2_400, "▸  * bash cargo test  2.4s"),
+    ] {
+        let mut out = Vec::new();
+        render_tool_call(
+            &mut out,
+            view,
+            ToolCallCtx {
+                render: RenderCtx {
+                    width: 80,
+                    theme: &theme,
+                    expanded: false,
+                },
+                glyphs: &glyphs,
+                running_glyph: "*",
+                inner_width: 80,
+                ascii: true,
+                now: started_at + Duration::from_millis(elapsed_ms),
+            },
+        );
+        assert_eq!(
+            line_text(&out[0]),
+            expected_header,
+            "unexpected header for elapsed_ms={elapsed_ms}"
+        );
+    }
+}
+
+#[test]
 fn generic_fallback_pretty_prints_valid_json_and_strips_ansi_for_text() {
     let theme = Theme::default();
     let glyphs = TuiGlyphsConfig::default();
@@ -1668,66 +1713,4 @@ fn diff_markdown_and_ansi_sanitization_cover_meta_lines_truncation_and_escapes()
     assert!(texts.iter().any(|l| l.contains("@@ invalid")));
     assert!(texts.iter().any(|l| l.contains("4 more lines")));
     assert!(texts.iter().any(|l| l.contains("Empty")));
-}
-
-#[test]
-fn running_tool_call_duration_uses_ctx_clock() {
-    let theme = Theme::default();
-    let glyphs = TuiGlyphsConfig::default();
-    let started_at = Instant::now();
-    let view = ToolCallView {
-        name: "bash",
-        arguments: r#"{"command":"cargo test"}"#,
-        summary: Some("cargo test"),
-        status: &ToolCallStatus::Running,
-        display: None,
-        started_at: Some(started_at),
-        duration: None,
-    };
-
-    let mut out_zero = Vec::new();
-    render_tool_call(
-        &mut out_zero,
-        view,
-        ToolCallCtx {
-            render: RenderCtx {
-                width: 80,
-                theme: &theme,
-                expanded: false,
-            },
-            glyphs: &glyphs,
-            running_glyph: "*",
-            inner_width: 80,
-            ascii: true,
-            now: started_at,
-        },
-    );
-    let zero_header = line_text(&out_zero[0]);
-    assert!(
-        !zero_header.contains("0.0s") && !zero_header.contains("1."),
-        "sub-second elapsed time should omit duration: {zero_header:?}"
-    );
-
-    let mut out_elapsed = Vec::new();
-    render_tool_call(
-        &mut out_elapsed,
-        view,
-        ToolCallCtx {
-            render: RenderCtx {
-                width: 80,
-                theme: &theme,
-                expanded: false,
-            },
-            glyphs: &glyphs,
-            running_glyph: "*",
-            inner_width: 80,
-            ascii: true,
-            now: started_at + Duration::from_millis(2_400),
-        },
-    );
-    let elapsed_header = line_text(&out_elapsed[0]);
-    assert!(
-        elapsed_header.contains("2.4s"),
-        "expected deterministic 2.4s duration from ctx.now: {elapsed_header:?}"
-    );
 }

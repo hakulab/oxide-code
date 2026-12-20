@@ -181,8 +181,8 @@ type AnimatedSceneBuilder = (&'static str, fn(&mut StatuslineHelper) -> Animated
 const ANIMATED_SCENES: &[AnimatedSceneBuilder] = &[
     ("demo/ox-demo", demo_frames::render_demo_preview),
     ("tui/compaction-card", build_compaction_card_preview),
-    ("tui/inspector", build_inspector_preview),
     ("tui/notice-bar", build_notice_bar_preview),
+    ("tui/inspector", build_inspector_preview),
     ("tui/task-strip", build_task_strip_preview),
 ];
 
@@ -195,9 +195,14 @@ pub fn animated_preview_stems() -> Vec<&'static str> {
 
 #[must_use]
 pub fn render_animated_preview(rel_stem: &str) -> Option<AnimatedPreview> {
-    let (_, builder) = ANIMATED_SCENES.iter().find(|(stem, _)| *stem == rel_stem)?;
+    let &(stem, builder) = ANIMATED_SCENES.iter().find(|(stem, _)| *stem == rel_stem)?;
     let mut statusline = StatuslineHelper::spawn();
-    Some(builder(&mut statusline))
+    let preview = builder(&mut statusline);
+    assert_eq!(
+        preview.rel_stem, stem,
+        "animated preview builder rel_stem must match registry entry"
+    );
+    Some(preview)
 }
 
 #[must_use]
@@ -205,9 +210,16 @@ pub fn render_animated_previews() -> AnimatedPreviews {
     let mut statusline = StatuslineHelper::spawn();
     let mut previews: Vec<AnimatedPreview> = ANIMATED_SCENES
         .iter()
-        .map(|(_, builder)| builder(&mut statusline))
+        .map(|&(stem, builder)| {
+            let preview = builder(&mut statusline);
+            assert_eq!(
+                preview.rel_stem, stem,
+                "animated preview builder rel_stem must match registry entry"
+            );
+            preview
+        })
         .collect();
-    previews.sort_by(|a, b| a.rel_stem.cmp(&b.rel_stem));
+    previews.sort_by(|a, b| format!("{}.webp", a.rel_stem).cmp(&format!("{}.webp", b.rel_stem)));
     AnimatedPreviews { previews }
 }
 
