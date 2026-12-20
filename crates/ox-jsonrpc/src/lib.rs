@@ -6,6 +6,8 @@ mod server;
 pub mod unix;
 
 #[cfg(feature = "tokio")]
+use std::collections::VecDeque;
+#[cfg(feature = "tokio")]
 use std::io;
 
 use serde::de::DeserializeOwned;
@@ -460,6 +462,7 @@ where
 pub struct LineReader<R> {
     reader: BufReader<R>,
     buf: Vec<u8>,
+    queued: VecDeque<String>,
 }
 
 #[cfg(feature = "tokio")]
@@ -472,23 +475,40 @@ where
         Self {
             reader: BufReader::new(reader),
             buf: Vec::new(),
+            queued: VecDeque::new(),
         }
     }
 
     /// Reads the next non-empty NDJSON line, returning `Ok(None)` on EOF.
+    ///
+    /// Lines queued during an earlier [`call_peer`] are yielded in arrival order before reading
+    /// new lines from the underlying stream.
     ///
     /// # Cancel safety
     ///
     /// Partial bytes already consumed from the stream remain buffered inside `self` and are
     /// completed on the next call.
     pub async fn read_line(&mut self) -> io::Result<Option<String>> {
+        if let Some(line) = self.queued.pop_front() {
+            return Ok(Some(line));
+        }
+        self.read_raw_line().await
+    }
+
+    pub(crate) async fn read_raw_line(&mut self) -> io::Result<Option<String>> {
         read_line_into(&mut self.reader, &mut self.buf).await
+    }
+
+    pub(crate) fn enqueue_line(&mut self, line: String) {
+        self.queued.push_back(line);
     }
 }
 
-/// Sends a JSON-RPC 2.0 request to the peer over NDJSON and awaits the matching [`Response`],
-/// skipping unrelated frames (invalid lines, interleaved requests or notifications, and responses
-/// for other request IDs) while waiting.
+/// Sends a JSON-RPC 2.0 request to the peer over NDJSON and awaits the matching [`Response`].
+///
+/// Interleaved requests and notifications arriving while awaiting the response are queued on
+/// `reader` so subsequent [`LineReader::read_line`] calls (such as the [`serve_ndjson`] loop)
+/// dispatch them in arrival order. Invalid lines and responses for other request IDs are skipped.
 ///
 /// Serialization, I/O, EOF, and result-deserialization failures are returned as
 /// [`RpcError::internal_error`], while peer RPC errors are propagated verbatim.
@@ -496,8 +516,8 @@ where
 /// # Cancel safety
 ///
 /// Because `reader` is a [`LineReader`], cancelling `call_peer` (for example with
-/// `tokio::time::timeout`) preserves any partial line bytes already read from the stream so
-/// subsequent reads on the same [`LineReader`] complete the frame intact.
+/// `tokio::time::timeout`) preserves both any queued interleaved frames and any partial line bytes
+/// already read from the stream so subsequent reads on the same [`LineReader`] complete intact.
 #[cfg(feature = "tokio")]
 pub async fn call_peer<R, W, P, T>(
     reader: &mut LineReader<R>,
@@ -523,7 +543,7 @@ where
     })?;
 
     loop {
-        let Some(line) = reader.read_line().await.map_err(|err| {
+        let Some(line) = reader.read_raw_line().await.map_err(|err| {
             RpcError::internal_error(format!("failed to read `{method}` response: {err}"))
         })?
         else {
@@ -536,6 +556,7 @@ where
             continue;
         };
         if raw.get("method").is_some() {
+            reader.enqueue_line(line);
             continue;
         }
         let Ok(resp) = serde_json::from_value::<Response>(raw) else {
@@ -1074,7 +1095,7 @@ mod async_tests {
     }
 
     #[tokio::test]
-    async fn call_peer_roundtrips_matching_response_and_skips_unrelated_frames() {
+    async fn call_peer_roundtrips_matching_response_and_queues_interleaved_requests() {
         let wire_input = indoc! {r#"
             not valid json
             {"jsonrpc":"2.0","method":"notify","params":{}}
@@ -1104,6 +1125,19 @@ mod async_tests {
         let written: Request = serde_json::from_slice(&writer).expect("written request");
         assert_eq!(written.id, Some(json!("cb-1")));
         assert_eq!(written.method, "host/complete");
+
+        assert_eq!(
+            reader.read_line().await.expect("read queued notification"),
+            Some(r#"{"jsonrpc":"2.0","method":"notify","params":{}}"#.to_owned())
+        );
+        assert_eq!(
+            reader.read_line().await.expect("read queued request"),
+            Some(
+                r#"{"jsonrpc":"2.0","id":"cb-1","method":"interleaved/request","params":{}}"#
+                    .to_owned()
+            )
+        );
+        assert_eq!(reader.read_line().await.expect("read eof"), None);
     }
 
     #[tokio::test]

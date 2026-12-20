@@ -1765,11 +1765,86 @@ async fn assert_unavailable_fast_fails(client: &Arc<PluginClient>, dir: &Path, c
 }
 
 #[tokio::test]
+async fn crash_recovery_replays_read_only_tool_but_not_mutating_tool() {
+    let dir = tempdir().expect("tempdir");
+
+    let readonly_spawns = dir.path().join("readonly-spawns");
+    let readonly_calls = dir.path().join("readonly-calls");
+    let mut readonly_cfg = RestartPluginFixture::new("readonly-crash", &readonly_spawns)
+        .crash_first_tool()
+        .with_ping_tool()
+        .build();
+    readonly_cfg.command.push("--call-count-file".to_owned());
+    readonly_cfg
+        .command
+        .push(readonly_calls.to_string_lossy().into_owned());
+
+    let readonly_client = PluginClient::spawn(&readonly_cfg, Arc::new(NoopHostCallback))
+        .await
+        .expect("spawn read-only fixture")
+        .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS]);
+
+    let readonly_out = readonly_client
+        .call_tool("ping", json!({}), ToolCallOptions::default())
+        .await
+        .expect("read-only tool call should replay after crash");
+    assert_eq!(readonly_out, ToolOutput::ok("ok-2"));
+    assert_eq!(read_spawn_count(&readonly_spawns), 2);
+    assert_eq!(read_spawn_count(&readonly_calls), 2);
+    readonly_client
+        .shutdown()
+        .await
+        .expect("shutdown readonly_client");
+
+    let mutating_spawns = dir.path().join("mutating-spawns");
+    let mutating_calls = dir.path().join("mutating-calls");
+    let mut mutating_cfg = RestartPluginFixture::new("mutating-crash", &mutating_spawns)
+        .crash_first_tool()
+        .with_ping_tool()
+        .build();
+    mutating_cfg.command.push("--with-write-tool".to_owned());
+    mutating_cfg.command.push("--call-count-file".to_owned());
+    mutating_cfg
+        .command
+        .push(mutating_calls.to_string_lossy().into_owned());
+
+    let mutating_client = PluginClient::spawn(&mutating_cfg, Arc::new(NoopHostCallback))
+        .await
+        .expect("spawn mutating fixture")
+        .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS]);
+
+    let err = mutating_client
+        .call_tool("write", json!({}), ToolCallOptions::default())
+        .await
+        .expect_err("mutating tool call must not replay after in-flight crash");
+    assert!(
+        matches!(err, PluginError::Closed | PluginError::Io(_)),
+        "expected crash error, got: {err:?}"
+    );
+    assert!(!mutating_client.is_unavailable());
+    assert_eq!(read_spawn_count(&mutating_spawns), 2);
+    assert_eq!(read_spawn_count(&mutating_calls), 1);
+
+    let follow_up = mutating_client
+        .call_tool("write", json!({}), ToolCallOptions::default())
+        .await
+        .expect("subsequent call should use the restarted plugin");
+    assert_eq!(follow_up, ToolOutput::ok("ok-2"));
+    assert_eq!(read_spawn_count(&mutating_spawns), 2);
+    assert_eq!(read_spawn_count(&mutating_calls), 2);
+    mutating_client
+        .shutdown()
+        .await
+        .expect("shutdown mutating_client");
+}
+
+#[tokio::test]
 async fn concurrent_callers_share_single_restart_attempt() {
     let dir = tempdir().expect("tempdir");
     let count_file = dir.path().join("spawn-count");
     let cfg = RestartPluginFixture::new("concurrent", &count_file)
         .crash_first_tool()
+        .with_ping_tool()
         .build();
 
     let client = Arc::new(
@@ -1784,8 +1859,8 @@ async fn concurrent_callers_share_single_restart_attempt() {
     );
 
     let (first, second) = tokio::join!(
-        client.call_tool("a", json!({}), ToolCallOptions::default()),
-        client.call_tool("b", json!({}), ToolCallOptions::default()),
+        client.call_tool("ping", json!({}), ToolCallOptions::default()),
+        client.call_tool("ping", json!({}), ToolCallOptions::default()),
     );
     assert_eq!(first.expect("first call"), ToolOutput::ok("ok-2"));
     assert_eq!(second.expect("second call"), ToolOutput::ok("ok-2"));
