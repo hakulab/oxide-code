@@ -39,7 +39,7 @@ pub(super) struct StatuslineRefresher {
     result_tx: mpsc::UnboundedSender<Vec<Line<'static>>>,
     pub(super) result_rx: mpsc::UnboundedReceiver<Vec<Line<'static>>>,
     pub(super) in_flight: bool,
-    last_sent: Option<StatusLineInput>,
+    last_sent: Option<(Option<Vec<String>>, StatusLineInput)>,
     pending_input: Option<(Option<Vec<String>>, StatusLineInput)>,
     resize_debounce: Option<(Instant, Option<Vec<String>>, StatusLineInput)>,
     worker_tx: Option<mpsc::UnboundedSender<PluginWorkerRequest>>,
@@ -90,12 +90,16 @@ impl StatuslineRefresher {
         }
         if self.pending_input.is_none()
             && self.resize_debounce.is_none()
-            && self.last_sent.as_ref() == Some(&input)
+            && self
+                .last_sent
+                .as_ref()
+                .is_some_and(|(cmd, prev)| cmd == &command && prev == &input)
         {
             return;
         }
 
-        if let Some(prev) = self.last_sent.as_ref()
+        if let Some((prev_cmd, prev)) = self.last_sent.as_ref()
+            && prev_cmd == &command
             && is_width_only_change(prev, &input)
         {
             self.pending_input = None;
@@ -131,7 +135,7 @@ impl StatuslineRefresher {
     }
 
     fn dispatch(&mut self, command: Option<Vec<String>>, input: StatusLineInput) {
-        self.last_sent = Some(input.clone());
+        self.last_sent = Some((command.clone(), input.clone()));
         self.in_flight = true;
 
         if let Some(cmd) = command {
@@ -157,12 +161,8 @@ impl StatuslineRefresher {
             input,
             reply_tx: self.result_tx.clone(),
         };
-        if worker_tx.send(req).is_err() {
+        if let Err(mpsc::error::SendError(retry_req)) = worker_tx.send(req) {
             let fresh = spawn_plugin_worker();
-            let retry_req = PluginWorkerRequest {
-                input: self.last_sent.clone().expect("last_sent was just stored"),
-                reply_tx: self.result_tx.clone(),
-            };
             _ = fresh.send(retry_req);
             self.worker_tx = Some(fresh);
         }

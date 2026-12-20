@@ -14,7 +14,6 @@ use unicode_width::UnicodeWidthStr as _;
 pub(crate) use self::cache::render_markdown_incremental_with_anchors;
 pub use self::cache::{MarkdownCache, render_markdown_incremental};
 use self::links::push_autolinked_spans;
-pub use self::links::{Hyperlink, extract_links};
 use self::table::{ParsedTable, render_table};
 use crate::render::highlight::HighlightState;
 use crate::style::theme::Theme;

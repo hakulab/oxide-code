@@ -70,6 +70,7 @@ ox-jsonrpc = { path = "crates/ox-jsonrpc" }
 ox-plugin-compaction = { path = "plugins/ox-plugin-compaction" }
 ox-plugin-guard = { path = "plugins/ox-plugin-guard" }
 ox-plugin-stats = { path = "plugins/ox-plugin-stats" }
+ox-plugin-statusline = { path = "plugins/ox-plugin-statusline" }
 ox-protocol = { path = "crates/ox-protocol" }
 ox-sys = { path = "crates/ox-sys" }
 ox-tui = { path = "crates/ox-tui" }

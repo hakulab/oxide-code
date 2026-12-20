@@ -641,25 +641,6 @@ fn render_markdown_renders_inline_links_without_escape_bytes_and_extracts_links(
         link_spans,
         vec!["docs", "https://example.com/bare", "owner/repo#1007",]
     );
-
-    let extracted = super::extract_links(md);
-    assert_eq!(
-        extracted,
-        vec![
-            super::Hyperlink {
-                label: "docs".into(),
-                url: "https://example.com/docs".into(),
-            },
-            super::Hyperlink {
-                label: "https://example.com/bare".into(),
-                url: "https://example.com/bare".into(),
-            },
-            super::Hyperlink {
-                label: "owner/repo#1007".into(),
-                url: "https://github.com/owner/repo/issues/1007".into(),
-            },
-        ]
-    );
 }
 
 #[test]

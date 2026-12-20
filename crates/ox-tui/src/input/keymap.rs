@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use thiserror::Error;
 
-pub use config::{KeyBindingValue, KeybindingsConfig, parse_keybindings_table};
+pub use config::{KeybindingsConfig, parse_keybindings_table};
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum KeymapError {

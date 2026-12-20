@@ -38,42 +38,6 @@ begin (/help for commands).
 ❯ Ask anything... (/help)
 ────────────────────────────────────────
 
-=== width 50 ===
-Type a prompt below and press Enter to begin
-(/help for commands).
-
-
-
-
-
-
-
-
-
-──────────────────────────────────────────────────
-> @crates/ox-tui/src/render/statusline.rs  Built-…
-──────────────────────────────────────────[MANUAL]
-❯ Ask anything... (/help)
-──────────────────────────────────────────────────
-
-=== width 60 ===
-Type a prompt below and press Enter to begin (/help for
-commands).
-
-
-
-
-
-
-
-
-
-────────────────────────────────────────────────────────────
-> @crates/ox-tui/src/render/statusline.rs  Built-in and ext…
-────────────────────────────────────────────────────[MANUAL]
-❯ Ask anything... (/help)
-────────────────────────────────────────────────────────────
-
 === width 80 ===
 Type a prompt below and press Enter to begin (/help for commands).
 
@@ -91,21 +55,3 @@ Type a prompt below and press Enter to begin (/help for commands).
 ────────────────────────────────────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────
-
-=== width 100 ===
-Type a prompt below and press Enter to begin (/help for commands).
-
-
-
-
-
-
-
-
-
-
-────────────────────────────────────────────────────────────────────────────────────────────────────
-> @crates/ox-tui/src/render/statusline.rs  Built-in and external statusline renderer
-────────────────────────────────────────────────────────────────────────────────────────────[MANUAL]
-❯ Ask anything... (/help)
-────────────────────────────────────────────────────────────────────────────────────────────────────

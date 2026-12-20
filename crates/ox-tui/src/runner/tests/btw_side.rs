@@ -193,7 +193,7 @@ async fn btw_completed_stream_stays_open_until_dismissed_and_supports_copy() {
             body,
             streaming: false,
             scroll,
-        }) if title == "btw: quick answer" && body == "Hello world!" && scroll.get() == 0
+        }) if title == "btw: quick answer" && body == "Hello world!" && scroll.offset() == 0
     ));
 
     assert_eq!(

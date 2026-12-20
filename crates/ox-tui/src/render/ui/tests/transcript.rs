@@ -898,7 +898,7 @@ fn transcript_and_composer_sanitize_escape_sequences_and_keep_tab_cursor_aligned
     let mut terminal =
         ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 10)).expect("test terminal");
     terminal
-        .draw(|frame| crate::render(&app, frame))
+        .draw(|frame| crate::render::ui::render(&app, frame))
         .expect("draw composer");
     let composer_screen = crate::test_support::buffer_text(terminal.backend().buffer());
     assert!(

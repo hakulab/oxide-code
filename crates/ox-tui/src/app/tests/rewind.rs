@@ -68,7 +68,8 @@ fn rewind_viewport_state(app: &App) -> (usize, u16, bool) {
 }
 
 fn app_with_keymap_and_two_turns(toml_src: &str) -> App {
-    let cfg: crate::KeybindingsConfig = toml::from_str(toml_src).expect("parse keybindings");
+    let cfg: crate::input::keymap::KeybindingsConfig =
+        toml::from_str(toml_src).expect("parse keybindings");
     let keymap = crate::Keymap::from_config(&cfg).expect("build keymap");
     let mut app = test_app().with_keymap(keymap);
     app.set_viewport_height(24);
@@ -363,7 +364,7 @@ fn apply_rewind_keeps_messages_and_entries_in_sync_with_injected_shell_turns() {
     let backend = ratatui::backend::TestBackend::new(80, 24);
     let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
     terminal
-        .draw(|frame| crate::render(&app, frame))
+        .draw(|frame| crate::render::ui::render(&app, frame))
         .expect("render rewind with injected shell");
     let hit_targets: Vec<_> = (0..24)
         .filter_map(|row| app.hit_map().borrow().hit_test(2, row))

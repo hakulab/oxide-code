@@ -5,21 +5,20 @@ use indoc::{formatdoc, indoc};
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
-use ox_tui::{ActiveTrigger, App, Overlay, TriggerCandidate};
+use ox_tui::App;
+use ox_tui::preview_support::{ActiveTrigger, Overlay, TriggerCandidate};
 use serde_json::json;
 
 use crate::animated::{AnimatedPreview, FrameRecorder};
 use crate::preview_scenes::{base_app, mocha_canvas, mocha_theme, open_preview_stats};
-use crate::statusline_helper::StatuslineHelper;
 
 const COLS: u16 = 104;
 const ROWS: u16 = 30;
 const DEMO_ZOOM: u8 = 4;
 
 #[must_use]
-pub fn render_demo_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview {
-    let mut recorder =
-        FrameRecorder::new(statusline, COLS, ROWS, "ox - oxide-code", mocha_canvas());
+pub fn render_demo_preview() -> AnimatedPreview {
+    let mut recorder = FrameRecorder::new(COLS, ROWS, "ox - oxide-code", mocha_canvas());
     let mut app = base_app(mocha_theme(), false);
     app.set_elapsed_turn_secs_override(Some(0));
 
@@ -32,7 +31,7 @@ pub fn render_demo_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview
     recorder.finish("demo/ox-demo", DEMO_ZOOM)
 }
 
-fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder<'_>) {
+fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 52_000,
         output_tokens: 0,
@@ -43,7 +42,7 @@ fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder<'_>) {
     recorder.capture(app, 1_200);
 }
 
-fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder<'_>) {
+fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder) {
     type_input(
         app,
         recorder,
@@ -82,7 +81,7 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
 
 fn record_scene_3_skill_and_tools(
     app: &mut App,
-    recorder: &mut FrameRecorder<'_>,
+    recorder: &mut FrameRecorder,
     elapsed_ms: &mut u32,
 ) {
     app.set_input(String::new());
@@ -238,7 +237,7 @@ struct DemoToolCall<'a> {
 
 fn record_demo_tool_call(
     app: &mut App,
-    recorder: &mut FrameRecorder<'_>,
+    recorder: &mut FrameRecorder,
     elapsed_ms: &mut u32,
     call: DemoToolCall<'_>,
 ) {
@@ -286,7 +285,7 @@ fn record_demo_tool_call(
 
 fn record_scene_4_summary_and_command(
     app: &mut App,
-    recorder: &mut FrameRecorder<'_>,
+    recorder: &mut FrameRecorder,
     elapsed_ms: &mut u32,
 ) {
     app.apply_agent_event(AgentEvent::TextDelta(
@@ -372,7 +371,7 @@ fn record_scene_4_summary_and_command(
 
 fn type_input(
     app: &mut App,
-    recorder: &mut FrameRecorder<'_>,
+    recorder: &mut FrameRecorder,
     prefix: &str,
     text: &str,
     final_delay_ms: Option<u32>,

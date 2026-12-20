@@ -13,6 +13,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use crate::style::loader::{InheritedToml, load_inherited_file, load_inherited_toml};
 
+#[cfg(test)]
 const BUILTIN_TUI_PRESET_NAMES: &[&str] = &["default", "ascii", "nerd"];
 const DEFAULT_TUI_PRESET_TOML: &str = include_str!("../../tui/default.toml");
 const ASCII_TUI_PRESET_TOML: &str = include_str!("../../tui/ascii.toml");
@@ -560,6 +561,7 @@ impl Default for TuiConfig {
     }
 }
 
+#[cfg(test)]
 pub const fn builtin_tui_preset_names() -> &'static [&'static str] {
     BUILTIN_TUI_PRESET_NAMES
 }

@@ -219,8 +219,6 @@ def main [
     let animated_dir = ($tmp_root | path join "animated")
     let animated_png_dir = ($tmp_root | path join "animated/png")
 
-    ^cargo build -p ox-plugin-statusline
-
     let export_args = if $only != null {
       ["--" "--only" $only]
     } else {

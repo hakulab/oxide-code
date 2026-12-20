@@ -7,10 +7,10 @@ use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::test_support::TEST_MODEL;
-use ox_tui::{
-    App, MarkdownCache, MarkdownOptions, Theme, TuiConfig, render, render_markdown,
-    render_markdown_incremental,
+use ox_tui::preview_support::{
+    MarkdownCache, MarkdownOptions, render, render_markdown, render_markdown_incremental,
 };
+use ox_tui::{App, Theme, TuiConfig};
 use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;

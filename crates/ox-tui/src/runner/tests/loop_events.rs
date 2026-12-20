@@ -42,10 +42,12 @@ use super::{
     QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost,
     run_loop_with_noop_handlers, run_test_loop,
 };
-use crate::app::{App, AppStatus, TaskState, TranscriptEntry};
+use crate::app::{AppStatus, TaskState, TranscriptEntry};
 use crate::notices::{Notice, NoticeAction, NoticeSeverity};
 use crate::render::statusline::StatusLineConfig;
-use crate::test_support::{buffer_text, ctrl, key, spawn_subagent_event, test_app};
+use crate::test_support::{
+    buffer_text, ctrl, find_rendered_text, key, spawn_subagent_event, test_app,
+};
 
 #[tokio::test]
 async fn run_loop_submits_prompt_streams_response_and_quits() {
@@ -346,31 +348,6 @@ async fn run_loop_forwards_mouse_wheel_events_to_app() {
 
     assert_eq!(app.input(), "hi");
     assert_eq!(app.scroll(), 3);
-}
-
-fn find_rendered_text(app: &App, width: u16, height: u16, needle: &str) -> (u16, u16) {
-    let mut scratch = Terminal::new(TestBackend::new(width, height)).expect("scratch terminal");
-    scratch
-        .draw(|frame| crate::render::ui::render(app, frame))
-        .expect("draw scratch frame");
-    let buf = scratch.backend().buffer();
-    for y in 0..height {
-        let mut text = String::new();
-        let mut col_starts = Vec::with_capacity(usize::from(width));
-        for x in 0..width {
-            col_starts.push((text.len(), x));
-            text.push_str(buf[(x, y)].symbol());
-        }
-        if let Some(byte_idx) = text.find(needle)
-            && let Some(&(_, col)) = col_starts
-                .iter()
-                .rev()
-                .find(|&&(start, _)| start <= byte_idx)
-        {
-            return (col, y);
-        }
-    }
-    panic!("text {needle:?} not found in rendered frame");
 }
 
 #[tokio::test]
@@ -1114,7 +1091,7 @@ async fn run_loop_dispatches_shell_command_and_records_result() {
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
 
-    for ch in "!sh tests/fixtures/shell_dispatch.sh".chars() {
+    for ch in "!printf 'shell-%s' dispatch-ok".chars() {
         tx.send(Ok(Event::Key(key(ch)))).expect("send key");
     }
     tx.send(Ok(Event::Key(key(KeyCode::Enter))))
@@ -1353,8 +1330,8 @@ async fn run_loop_redraws_when_code_block_copied_feedback_expires_without_input(
         turns: 1,
         messages: Vec::new(),
     });
-    let block = crate::CodeBlockId {
-        surface: crate::CodeBlockSurface::Transcript,
+    let block = crate::app::CodeBlockId {
+        surface: crate::app::CodeBlockSurface::Transcript,
         entry_idx: 1,
         block_idx: 0,
     };

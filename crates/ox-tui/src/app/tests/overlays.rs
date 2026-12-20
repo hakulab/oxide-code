@@ -118,7 +118,7 @@ fn command_palette_opens_filters_and_executes_slash_and_key_actions() {
 #[test]
 fn unbound_keybinding_ignores_former_default_and_shows_no_palette_shortcut() {
     let toml_src = format!(r#""{}" = []"#, CommandId::ToggleExpand.name());
-    let cfg: crate::KeybindingsConfig =
+    let cfg: crate::input::keymap::KeybindingsConfig =
         toml::from_str(&toml_src).expect("parse unbound keybinding");
     let keymap = crate::Keymap::from_config(&cfg).expect("build keymap with unbound action");
     let mut app = test_app().with_keymap(keymap);

@@ -1079,32 +1079,21 @@ impl Drop for CancelOnDrop {
 
 struct LoopContext<'ctx, B: Backend, H: RunnerHost<B>> {
     terminal: &'ctx mut Terminal<B>,
-    terminal_size: &'ctx mut (u16, u16),
-    plugin_view_resize_deadline: &'ctx mut Option<Instant>,
     app: &'ctx mut App,
-    turn_persistence: &'ctx mut TurnPersistence,
-    active_turn: &'ctx mut ActiveTurn,
-    active_btw: &'ctx mut ActiveBtw,
-    active_side: &'ctx mut ActiveSideTurn,
-    active_plugin_load: &'ctx mut ActivePluginLoad,
-    active_manual_compact: &'ctx mut ActiveBackgroundOp,
-    active_idle_compact: &'ctx mut ActiveBackgroundOp,
-    active_recap: &'ctx mut ActiveBackgroundOp,
+    state: &'ctx mut LoopState,
     host: &'ctx mut H,
-    background_tx: &'ctx mpsc::UnboundedSender<BackgroundEvent>,
-    shell_cancel: &'ctx CancelOnDrop,
 }
 
 impl<B: Backend, H: RunnerHost<B>> LoopContext<'_, B, H> {
-    pub(super) fn cancel_all_active(&mut self) {
-        self.active_turn.cancel_and_clear();
-        self.active_btw.cancel_and_clear();
-        self.active_side.cancel_and_clear();
-        self.active_plugin_load.abort_and_clear();
-        self.active_manual_compact.cancel_and_clear();
-        self.active_idle_compact.cancel_and_clear();
-        cancel_active_recap(self.app, self.active_recap);
-        self.shell_cancel.cancel();
+    fn cancel_all_active(&mut self) {
+        self.state.active_turn.cancel_and_clear();
+        self.state.active_btw.cancel_and_clear();
+        self.state.active_side.cancel_and_clear();
+        self.state.active_plugin_load.abort_and_clear();
+        self.state.active_manual_compact.cancel_and_clear();
+        self.state.active_idle_compact.cancel_and_clear();
+        cancel_active_recap(self.app, &mut self.state.active_recap);
+        self.state.shell_cancel.cancel();
     }
 }
 
@@ -1147,13 +1136,9 @@ impl LoopState {
         if app.tui_config().layout.diff_pane
             && initial_size.0 >= WIDE_SPLIT_MIN_WIDTH
             && app.active_side_pane().is_none()
-            && let AppAction::RefreshDiff {
-                scope,
-                generation,
-                manual,
-            } = app.open_diff_pane(false)
         {
-            spawn_diff_refresh(app, scope, generation, manual, &background_tx);
+            let action = app.open_diff_pane(false);
+            maybe_spawn_diff_refresh(app, &action, &background_tx);
         }
 
         if app.take_startup_plugin_load() {
@@ -1204,20 +1189,9 @@ impl LoopState {
     ) -> LoopContext<'a, B, H> {
         LoopContext {
             terminal,
-            terminal_size: &mut self.terminal_size,
-            plugin_view_resize_deadline: &mut self.plugin_view_resize_deadline,
             app,
-            turn_persistence: &mut self.turn_persistence,
-            active_turn: &mut self.active_turn,
-            active_btw: &mut self.active_btw,
-            active_side: &mut self.active_side,
-            active_plugin_load: &mut self.active_plugin_load,
-            active_manual_compact: &mut self.active_manual_compact,
-            active_idle_compact: &mut self.active_idle_compact,
-            active_recap: &mut self.active_recap,
+            state: self,
             host,
-            background_tx: &self.background_tx,
-            shell_cancel: &self.shell_cancel,
         }
     }
 }
@@ -1512,14 +1486,9 @@ fn handle_background_event<B: Backend, H: RunnerHost<B>>(
                 state.active_idle_compact.cancel_and_clear();
             }
             apply_shell_command_outcome(app, outcome);
-            if app.is_diff_pane_open()
-                && let AppAction::RefreshDiff {
-                    scope,
-                    generation,
-                    manual,
-                } = app.request_diff_refresh(false)
-            {
-                spawn_diff_refresh(app, scope, generation, manual, &state.background_tx);
+            if app.is_diff_pane_open() {
+                let action = app.request_diff_refresh(false);
+                maybe_spawn_diff_refresh(app, &action, &state.background_tx);
             }
         }
         BackgroundEvent::ClipboardPaste(outcome) => {
@@ -1779,7 +1748,7 @@ where
         Event::Mouse(mouse) => {
             if !matches!(mouse.kind, MouseEventKind::Moved) {
                 let now = Instant::now().into_std();
-                ctx.active_idle_compact.cancel_and_clear();
+                ctx.state.active_idle_compact.cancel_and_clear();
                 ctx.app.record_activity(now);
             }
             let Some(action) = ctx.app.handle_mouse(mouse) else {
@@ -1790,17 +1759,8 @@ where
 
         Event::Paste(text) => {
             let now = Instant::now().into_std();
-            ctx.active_idle_compact.cancel_and_clear();
-            if !ctx.active_recap.is_active() && ctx.app.is_return_recap_due(now) {
-                ctx.app.mark_recapped_this_window();
-                spawn_recap(
-                    ctx.app,
-                    ctx.active_recap,
-                    ctx.host,
-                    ctx.background_tx,
-                    false,
-                );
-            }
+            ctx.state.active_idle_compact.cancel_and_clear();
+            maybe_spawn_return_recap(ctx, now);
             ctx.app.record_activity(now);
             ctx.app.handle_paste(text);
             Ok(LoopControl::Continue)
@@ -1808,29 +1768,51 @@ where
 
         Event::FocusGained => {
             let now = Instant::now().into_std();
-            if !ctx.active_recap.is_active() && ctx.app.is_return_recap_due(now) {
-                ctx.app.mark_recapped_this_window();
-                spawn_recap(
-                    ctx.app,
-                    ctx.active_recap,
-                    ctx.host,
-                    ctx.background_tx,
-                    false,
-                );
-            }
+            maybe_spawn_return_recap(ctx, now);
             Ok(LoopControl::Continue)
         }
 
         Event::Resize(width, height) => {
-            *ctx.terminal_size = (width, height);
+            ctx.state.terminal_size = (width, height);
             if matches!(ctx.app.fullscreen(), Some(FullscreenMode::PluginView(_))) {
-                *ctx.plugin_view_resize_deadline =
+                ctx.state.plugin_view_resize_deadline =
                     Some(Instant::now() + PLUGIN_VIEW_RESIZE_DEBOUNCE);
             }
             Ok(LoopControl::Continue)
         }
 
         Event::FocusLost => Ok(LoopControl::Continue),
+    }
+}
+
+fn maybe_spawn_return_recap<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    now: std::time::Instant,
+) {
+    if !ctx.state.active_recap.is_active() && ctx.app.is_return_recap_due(now) {
+        ctx.app.mark_recapped_this_window();
+        spawn_recap(
+            ctx.app,
+            &mut ctx.state.active_recap,
+            ctx.host,
+            &ctx.state.background_tx,
+            false,
+        );
+    }
+}
+
+fn maybe_spawn_diff_refresh(
+    app: &App,
+    action: &AppAction,
+    background_tx: &mpsc::UnboundedSender<BackgroundEvent>,
+) {
+    if let &AppAction::RefreshDiff {
+        scope,
+        generation,
+        manual,
+    } = action
+    {
+        spawn_diff_refresh(app, scope, generation, manual, background_tx);
     }
 }
 
@@ -1845,36 +1827,26 @@ where
 {
     let now = Instant::now().into_std();
     let is_press = key.kind == KeyEventKind::Press;
-    let recap_due = is_press && !ctx.active_recap.is_active() && ctx.app.is_return_recap_due(now);
     if is_press {
-        ctx.active_idle_compact.cancel_and_clear();
+        ctx.state.active_idle_compact.cancel_and_clear();
     }
     let action = ctx.app.handle_key(key);
     if is_press {
-        if recap_due
-            && !matches!(
-                action,
-                Some(
-                    AppAction::Quit
-                        | AppAction::Submit { .. }
-                        | AppAction::RequestRecap { .. }
-                        | AppAction::Clear
-                        | AppAction::ArchiveSession
-                        | AppAction::SwitchSession(_)
-                        | AppAction::Fork { .. }
-                        | AppAction::ForkSession { .. }
-                        | AppAction::Rewind { .. }
-                )
+        if !matches!(
+            action,
+            Some(
+                AppAction::Quit
+                    | AppAction::Submit { .. }
+                    | AppAction::RequestRecap { .. }
+                    | AppAction::Clear
+                    | AppAction::ArchiveSession
+                    | AppAction::SwitchSession(_)
+                    | AppAction::Fork { .. }
+                    | AppAction::ForkSession { .. }
+                    | AppAction::Rewind { .. }
             )
-        {
-            ctx.app.mark_recapped_this_window();
-            spawn_recap(
-                ctx.app,
-                ctx.active_recap,
-                ctx.host,
-                ctx.background_tx,
-                false,
-            );
+        ) {
+            maybe_spawn_return_recap(ctx, now);
         }
         ctx.app.record_activity(now);
     }
@@ -1933,15 +1905,9 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
     if compacted {
         host.on_auto_compacted(app);
     }
-    if diff_mutated
-        && app.is_diff_pane_open()
-        && let AppAction::RefreshDiff {
-            scope,
-            generation,
-            manual,
-        } = app.request_diff_refresh(false)
-    {
-        spawn_diff_refresh(app, scope, generation, manual, background_tx);
+    if diff_mutated && app.is_diff_pane_open() {
+        let action = app.request_diff_refresh(false);
+        maybe_spawn_diff_refresh(app, &action, background_tx);
     }
     if !pending_mail.is_empty() {
         start_mailbox_turn(app, &pending_mail, active_turn, host);
