@@ -318,7 +318,7 @@ impl App {
                 self.diff_pane.scroll.scroll_to_top();
                 None
             }
-            (KeyCode::End, _) | (KeyCode::Char('G'), KeyModifiers::SHIFT) => {
+            (KeyCode::End, _) | (KeyCode::Char('G'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
                 self.diff_pane.scroll.scroll_to_bottom();
                 None
             }
@@ -335,7 +335,7 @@ mod tests {
     use crate::app::{AppAction, SidePane};
     use crate::diff::{DiffFile, DiffFileStatus, DiffScope, DiffSnapshot};
     use crate::style::config::resolve_tui_config;
-    use crate::test_support::{alt, ctrl, key, test_app, type_text};
+    use crate::test_support::{alt, ctrl, key, shift, test_app, type_text};
 
     fn make_snapshot(paths: &[&str], scope: DiffScope) -> DiffSnapshot {
         let files = paths
@@ -465,6 +465,18 @@ mod tests {
 
         let defaults = resolve_tui_config(None, None, &toml::Table::new()).expect("defaults");
         assert!(!defaults.layout.diff_pane);
+    }
+
+    #[test]
+    fn capital_g_scrolls_to_bottom_with_or_without_shift() {
+        for event in [key('G'), shift('G')] {
+            let mut app = test_app();
+            _ = app.open_diff_pane(true);
+            _ = app.diff_pane.scroll.record_viewport(20, 200);
+
+            assert_eq!(app.handle_key(event), None, "{event:?}");
+            assert_eq!(app.diff_pane.scroll.offset(), 200, "{event:?}");
+        }
     }
 
     #[test]

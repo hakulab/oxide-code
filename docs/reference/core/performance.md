@@ -22,7 +22,7 @@ How each metric is measured:
 - **Binary size**: Size of the resolved executable on disk in MiB, following symlinks and shell wrapper scripts to the underlying binary.
 - **`--version` startup**: Median and p95 wall-clock time across 20 sequential invocations of `<cli> --version`.
 - **`--version` peak RSS**: Median peak resident set size across 5 invocations using `/usr/bin/time -l` on macOS (bytes converted to MiB) or `/usr/bin/time -v` on Linux (KiB converted to MiB).
-- **Idle PTY RSS**: Resident set size of `ox --config <minimal-config> --no-session --trust` sampled via `ps -o rss=` after 2 seconds in a PTY via `script` once the initial TUI frame renders.
+- **Idle PTY RSS**: Resident set size of `ox --config <minimal-config> --no-session --trust` run from an empty temporary working directory and sampled via `ps -o rss=` after 2 seconds in a PTY via `script` once the initial TUI frame renders.
 - **Criterion hot paths**: Median point estimates from `cargo bench -p ox-core --bench hot_paths` and `cargo bench -p ox-tui --bench render` (100 samples per benchmark).
 
 ### Reproducing Locally

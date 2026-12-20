@@ -665,24 +665,14 @@ fn handle_palette_key(
     Some(OverlayOutcome::PaletteSelected(entry.target.clone()))
 }
 
-fn handle_scroll_key(scroll: &Cell<u16>, key: KeyEvent, allow_jk: bool) -> bool {
+fn handle_scroll_key(scroll: &Cell<u16>, key: KeyEvent) -> bool {
     match (key.code, key.modifiers) {
         (KeyCode::Up, KeyModifiers::NONE) => {
             scroll.set(scroll.get().saturating_sub(1));
             true
         }
 
-        (KeyCode::Char('k'), KeyModifiers::NONE) if allow_jk => {
-            scroll.set(scroll.get().saturating_sub(1));
-            true
-        }
-
         (KeyCode::Down, KeyModifiers::NONE) => {
-            scroll.set(scroll.get().saturating_add(1));
-            true
-        }
-
-        (KeyCode::Char('j'), KeyModifiers::NONE) if allow_jk => {
             scroll.set(scroll.get().saturating_add(1));
             true
         }
@@ -702,7 +692,7 @@ fn handle_scroll_key(scroll: &Cell<u16>, key: KeyEvent, allow_jk: bool) -> bool 
 }
 
 fn handle_info_key(body: &str, scroll: &Cell<u16>, key: KeyEvent) -> Option<OverlayOutcome> {
-    if handle_scroll_key(scroll, key, false) {
+    if handle_scroll_key(scroll, key) {
         return None;
     }
     match (key.code, key.modifiers) {

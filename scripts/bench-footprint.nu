@@ -424,8 +424,9 @@ def main [
     run-cargo ["build" "--release" "-p" "ox"] $repo_root
   }
 
-  let idle_config = (mktemp -t --suffix ".toml" "ox-bench-XXXXXX")
+  let bench_dir = (mktemp -d -t "ox-bench-XXXXXX")
   mut targets = try {
+    let idle_config = ($bench_dir | path join "config.toml")
     (
       '
       default_model = "bench"
@@ -442,9 +443,13 @@ def main [
     )
     | save -f $idle_config
     let ox_idle_args = ["--config" $idle_config "--no-session" "--trust"]
-    [(measure-cli "ox" $ox_bin $runs $ox_idle_args)]
+    # --trust trusts cwd, so run from an empty temp dir to skip project config and MCP servers.
+    do {
+      cd $bench_dir
+      [(measure-cli "ox" $ox_bin $runs $ox_idle_args)]
+    }
   } finally {
-    rm -f $idle_config
+    rm -rf $bench_dir
   }
 
   if $compare {

@@ -219,7 +219,7 @@ const fn rail_style(is_error: bool, theme: &Theme) -> Style {
     }
 }
 
-pub(super) use crate::{expand_tabs, sanitize_body_line, strip_ansi_and_controls};
+pub(super) use crate::{sanitize_body_line, strip_ansi_and_controls};
 
 fn format_duration(duration: Duration) -> Option<String> {
     let secs = duration.as_secs();
