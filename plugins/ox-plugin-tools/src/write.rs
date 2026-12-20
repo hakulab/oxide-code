@@ -21,7 +21,7 @@ struct WriteArgs {
 pub(crate) fn spec() -> ToolDefinition {
     ToolDefinition {
         name: "write".to_owned(),
-        description: "Write content to a file, creating parent directories if needed. Existing files must be read first.".to_owned(),
+        description: "Write content to a file, creating parent directories if needed. Overwriting a file requires a prior read or write of its current version.".to_owned(),
         input_schema: json!({
             "type": "object",
             "properties": {

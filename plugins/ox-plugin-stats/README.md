@@ -1,6 +1,6 @@
 # ox-plugin-stats
 
-`ox-plugin-stats` is the official usage statistics plugin for `oxide-code`. It records turn usage and tool execution telemetry into `$XDG_STATE_HOME/ox/stats.db` over the [Plugin Protocol] and provides the `/stats` slash command with a 4-tab ANSI fullscreen view (`Overview`, `Models`, `Tools`, `Context`) for the [Plugin UI] shell alongside a Markdown fallback and a contextual TUI hint.
+`ox-plugin-stats` is the official usage statistics plugin for `oxide-code`. It receives turn and tool usage data over the [Plugin Protocol] and stores it in `$XDG_STATE_HOME/ox/stats.db` by default. The `/stats` command opens a tabbed fullscreen ANSI view in the [Plugin UI] shell with a Markdown fallback.
 
 ![/stats Overview tab rendered in the TUI](../../docs/assets/plugins/stats-command.webp)
 
@@ -19,14 +19,14 @@ Run `/stats [24h|7d|30d|all] [--plain]` in the TUI to view usage for the last 24
 
 Inside the fullscreen view:
 
-- **Switch tabs**: Press `Tab` or `1`-`4`, or click a tab header.
-- **Cycle timeframe filters**: On `Overview`, `Models`, and `Tools`, press `[` / `]`, press `f` / `t`, or click a filter pill to switch between `24h`, `7d`, `30d`, and `All`.
+- **Switch tabs**: Press `Tab`, press a tab's number, or click its header.
+- **Change the time range**: Press `[` / `]`, press `f` / `t`, or click a filter pill. The `Context` tab always shows the active session.
 
 When `/stats` runs, `ox-plugin-stats`:
 
 - Opens its SQLite stats database in read-only mode, returning an empty report when the database file does not exist.
-- Aggregates `usage_events` and `tool_events` into overall KPIs (sessions, turns, tokens, cache hit rate, latency, output throughput, and estimated cost), a 24-week daily activity heatmap with streaks and peak day, per-model breakdowns, and per-tool breakdowns.
-- Renders pre-formatted ANSI SGR lines sized to the host's viewport width, glyph capabilities, and theme slots, returning a 4-tab view payload alongside a Markdown fallback table with per-model and total `Cache Hit` ratios for non-interactive hosts.
+- Summarizes usage and estimated cost, breaks down activity by model and tool, and shows a 24-week activity heatmap with streaks and peak day.
+- Renders each tab as ANSI SGR lines using the host's viewport width, glyph capabilities, and theme slots. Non-interactive hosts can display the Markdown fallback table with per-model and total `Cache Hit` ratios.
 - Populates the `Context` tab from the active session's context breakdown with a context window meter showing the health status badge, auto-compaction threshold marker, and session prompt-cache hit ratio. Below the meter, it renders a token breakdown table covering system instructions, skills, the MCP index, and compaction summary details, along with an actionable compaction notice.
 
 ## Stats Database Resolution
@@ -52,7 +52,7 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 ## Protocol Behavior
 
 - **`initialize`**: Reads optional `config.db_path` and returns a plugin manifest advertising the `/stats` command, `TurnEnd` and `PostToolUse` hook subscriptions, and the `stats_command` TUI hint.
-- **`hook/invoke`**: Lazily opens `stats.db` and records `TurnEnd` telemetry into `usage_events` and `PostToolUse` telemetry into `tool_events`.
+- **`hook/invoke`**: Records turn usage on `TurnEnd` and tool execution data on `PostToolUse`.
 - **`command/list`**: Returns `{ commands }` listing `/stats`.
 - **`command/invoke`**: Parses `/stats` arguments, resolves and queries the SQLite stats database, and returns `{ content, description, mode }` alongside an interactive `view` payload unless `--plain` is passed.
 - **`shutdown`**: Replies `{}` and exits cleanly.

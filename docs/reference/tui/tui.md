@@ -18,7 +18,7 @@ Effective TUI settings resolve from lowest to highest precedence:
 
 ## Presets
 
-Set `preset` under `[tui]` in `config.toml` to select a built-in preset, a bare `tui/<name>.toml` stem (from the configuration root or a `package_roots` directory), or a path to a custom TOML preset file:
+Set `preset` under `[tui]` in `config.toml` to select a built-in preset, a bare `tui/<name>.toml` stem (from the configuration root or a package root), or a path to a custom TOML preset file:
 
 ```toml title="config.toml"
 [tui]
@@ -27,6 +27,8 @@ preset = "nerd"
 [tui.chrome]
 density = "compact"
 ```
+
+At startup, `ox` looks up a preset name in the configuration root, then in explicit `package_roots` (last to first), then in bundled packages, and finally in the built-in presets.
 
 ### Built-in Presets
 

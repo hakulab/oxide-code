@@ -415,8 +415,7 @@ pub struct ToolUsageSummary {
     pub output_bytes_samples: u64,
 }
 
-/// Full SQLite report backing both the Markdown report and the 4-tab
-/// [`StatsView`](crate::view::StatsView).
+/// SQLite query results used by the Markdown report and [`StatsView`](crate::view::StatsView).
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct StatsReport {
     /// Overall and per-model usage aggregates for the selected timeframe.

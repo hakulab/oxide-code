@@ -36,7 +36,7 @@ struct ResolvedSpan {
 pub(crate) fn spec() -> ToolDefinition {
     ToolDefinition {
         name: "edit".to_owned(),
-        description: "Replace text in a file with an atomic batch of non-overlapping edits matched against the original file. The file must have been read and unchanged on disk.".to_owned(),
+        description: "Replace text in a file with an atomic batch of non-overlapping edits matched against the original file. Editing requires a prior read or write of the current version.".to_owned(),
         input_schema: json!({
             "type": "object",
             "properties": {

@@ -15,7 +15,7 @@ Each subagent run is configured from the calling session's defaults, an optional
 - **Session persistence**: Foreground subagents run ephemerally, while background subagents and persistent teammates persist a linked child session when session storage is active.
 - **Working directory and trust**: Child agents inherit the parent's working directory and workspace trust state.
 - **Model, prompt, and skills**: Subagents can target a named profile, a `[models.<name>]` key, or a raw wire model identifier, with optional `reasoning_effort`, `system_prompt`, and pinned `skills`.
-- **Tool and safety bounds**: Subagents respect `read_only`, `allowed_tools`, `max_turns` (default: unlimited), `max_stop_blocks` (default: `3`), and `max_depth` (default: `3`).
+- **Tool and safety bounds**: In addition to [tool filtering], subagents respect `max_turns` (default: unlimited), `max_stop_blocks` (default: `3`), and `max_depth` (default: `3`).
 
 ## Cross-Provider Model and Profile Resolution
 
@@ -31,32 +31,29 @@ config:
     wrappingWidth: 200
 ---
 flowchart TD
-  Start(["Subagent request"]) -->|neither| Inherit("Inherit parent wire, model & effort")
-  Start -->|"profile only"| LookupProfile["Resolve profile"]
-  Start -->|"model set"| CheckModels["Look up in [models]"]
+  Start(["Subagent request"]) -->|Profile set| LookupProfile["Resolve profile"]
+  Start -->|No profile| SelectModel{"Explicit model?"}
   LookupProfile -->|Missing| ErrProfile(["Error: unknown profile"])
-  LookupProfile -->|Sets model| CheckModels
-  LookupProfile -->|No model| InheritProfile["Parent model + profile defaults"]
+  LookupProfile -->|Found| ApplyProfile["Apply profile defaults & constraints"]
+  ApplyProfile --> SelectModel
+  SelectModel -->|Yes| CheckModels["Look up in [models]"]
+  SelectModel -->|No| ProfileModel{"Profile sets a model?"}
+  ProfileModel -->|Yes| CheckModels
+  ProfileModel -->|No| Inherit["Inherit session wire, model & limits"]
   CheckModels -->|"Found (ok)"| CrossWire["Get or cache provider client"]
   CheckModels -->|"Found (missing provider)"| ErrProvider(["Error: unknown provider"])
-  CheckModels -->|Not found| RawModel["Raw wire ID on parent wire"]
-  CrossWire --> Clamp("Apply catalog limits & clamp reasoning_effort")
-  RawModel --> Clamp
-  InheritProfile --> Clamp
+  CheckModels -->|Not found| RawModel["Raw wire ID on session wire"]
+  CrossWire --> Limits["Resolve model limits"]
+  RawModel --> Limits
+  Limits --> Clamp("Clamp reasoning_effort")
+  Inherit --> Clamp
 ```
 
-1. When `model` is set, it takes precedence over `profile`. `ox` checks `[models.<name>]` and otherwise treats the value as a raw wire model identifier on the parent wire.
-
-2. When only `profile` is set, `ox` performs a strict lookup in the unified `profiles` map and returns an unknown-profile error if the profile is missing:
-
-   - If the profile sets `model`, that value resolves against `[models.<name>]` or as a raw wire model identifier on the parent wire.
-   - If the profile omits `model`, the subagent inherits the parent's wire and model while still applying the profile's `reasoning_effort`, prompt, skills, and tool constraints.
-
-3. When neither `profile` nor `model` is set, the subagent inherits the parent's wire, model, `max_output_tokens`, `context_window`, and `reasoning_effort`.
-
-4. When a configured `[models.<name>]` entry references a provider other than the parent's active provider, `ox` constructs the provider client on demand and caches it by provider name for subsequent spawns. Missing provider keys return an unknown-provider error.
-
-5. `max_output_tokens`, `context_window`, and clamped `reasoning_effort` are computed from the target model's configuration and the merged [Models] catalog.
+1. When `profile` is set, `ox` looks it up even if the call also specifies a `model`. An unknown profile returns an error.
+2. An explicit `model` overrides the profile's model while preserving its other defaults and constraints. If neither the call nor the profile specifies a model, the subagent inherits the session's wire, model, and token limits. It also inherits the session's reasoning effort unless the call or profile overrides it.
+3. For a model specified by the call or profile, `ox` checks `[models.<name>]` and otherwise treats the value as a raw wire model identifier on the session's wire.
+4. When a configured `[models.<name>]` entry references a different provider, `ox` constructs the provider client on demand and caches it by provider name for subsequent spawns. Missing provider keys return an unknown-provider error.
+5. For an explicitly selected model, `ox` resolves `max_output_tokens` and `context_window` from the model configuration and the merged [Models] catalog. The catalog also limits the requested `reasoning_effort` for inherited and explicitly selected models.
 
 ## Unified Agent Profiles
 
@@ -77,41 +74,41 @@ skills: ['rust']
 Inspect files carefully and summarize findings with exact paths.
 ```
 
-Markdown frontmatter accepts the same profile fields documented in [Configuration][profiles-config], plus an optional `name` key (defaulting to the filename stem when omitted). Unknown frontmatter keys are ignored, while invalid values on known keys fail parsing. The trimmed Markdown body populates `system_prompt`.
+Markdown frontmatter accepts the [profile fields][profiles-config] except `system_prompt`, which comes only from the trimmed Markdown body. The optional `name` defaults to the filename stem. `ox` ignores unknown frontmatter keys and rejects invalid values for known keys.
 
 ### Profile Discovery and Trust Gating
 
-Profiles merge by whole-key replacement from lowest to highest precedence:
+Profiles with the same name replace one another in full. Within each package or configuration root, profiles follow the [configuration loading order]. From lowest to highest precedence, the sources are:
 
-1. Declared `package_roots` (`config.toml`, `config.d/*.toml`, `profiles/*.toml`, then `profiles/*.md`)
-2. Active user configuration root (`config.toml`, `config.d/*.toml`, `profiles/*.toml`, then `profiles/*.md`)
-3. `<workdir>/.ox/profiles/` (`*.toml`, then `*.md`, only when the workspace is trusted)
+1. Auto-discovered bundled packages (`packages/*`)
+2. Declared `package_roots` (in list order)
+3. Active user configuration root
+4. `<workdir>/.ox/profiles/` (`*.toml`, then `*.md`, only when the workspace is trusted)
 
 Project-local profiles under `<workdir>/.ox/profiles/` are gated behind [Workspace Trust] so untrusted repositories cannot inject prompts, pinned skills, tool policies, or model routing overrides. Malformed or unreadable project-local profile files are logged and skipped without aborting discovery.
 
 ## Depth Enforcement and Tool Filtering
 
-`ox` tracks the current nesting depth (starting at `0`) and rejects any spawn that reaches `max_depth` (default `3`) before resolving models or initializing provider connections.
+The root agent starts at depth `0`. An agent at `max_depth` (default `3`) can run but cannot spawn another child. `ox` checks the caller's depth before resolving the child's model or connecting to a provider.
 
-Tool filtering enforces these invariants across parent and child agents:
-
-- **Read-only filtering**: When `read_only` is `true`, `ox` fails closed and keeps only tools that explicitly declare `read_only: true` before applying `allowed_tools`. Tools that omit `read_only` or set it to `false` are excluded, and `ox-plugin-mcp` populates this flag from each MCP tool's `annotations.readOnlyHint`.
-- **No privilege widening**: Top-level `--profile` applies `read_only` and `tools` filtering to root-level built-in tools before spawning any children, so subagents can never widen tool access beyond the parent session.
-- **Recursive propagation**: When `invoke_subagent` is included in a child's toolset, `ox` re-registers it at `current_depth + 1` with the same model resolver, profiles, and skill registry.
+- **Inherited tools**: The top-level `--profile` limits the tools available to the session. The child's `tools` and the call's `allowed_tools` can each restrict this set further. If both lists are set, only tools on both lists are inherited.
+- **Read-only filtering**: A `read_only` profile restricts inherited tools to those that explicitly declare `read_only: true`. For MCP tools, `ox-plugin-mcp` uses `annotations.readOnlyHint`.
+- **One-shot messaging**: Foreground subagents cannot use `send_message`. One-shot background agents get their own `send_message` even if the parent lacks it, subject to the child's allowlists and read-only restrictions.
+- **Mailbox exception**: Persistent teammates retain `send_message` and `list_peers` even when either allowlist omits them. The mutating `send_message` tool remains available even in read-only profiles.
 
 ## `invoke_subagent` Tool
 
-The built-in `invoke_subagent` tool lets any agent delegate tasks through the same model, profile, and tool-filtering pipeline. When profiles with a `description` are configured, `invoke_subagent` appends an `Available profiles:` summary to its tool description.
+Use `invoke_subagent` to delegate a task to a child agent. When profiles with a `description` are configured, `invoke_subagent` appends an `Available profiles:` summary to its tool description.
 
 | Argument             | Type              | Default                        | Description                                                                                                   |
 | -------------------- | ----------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------- |
 | `prompt`             | `string`          | Required                       | Non-empty task instructions for the subagent                                                                  |
 | `description`        | `string`          | None                           | Short human-readable task description for status surfaces                                                     |
 | `profile`            | `string`          | None                           | Named profile providing default model, prompt, skills, and tool constraints                                   |
-| `model`              | `string`          | None                           | Model key or raw wire model override (takes precedence over `profile`)                                        |
+| `model`              | `string`          | None                           | Model key or raw wire model ID that overrides the profile's model                                             |
 | `reasoning_effort`   | `string`          | None                           | Reasoning effort override (same values as [Configuration])                                                    |
 | `system_prompt`      | `string`          | None                           | System prompt override replacing the profile body when both are set                                           |
-| `allowed_tools`      | `string[]`        | None                           | Tool allowlist intersected with the profile's `tools` list so callers can only narrow                         |
+| `allowed_tools`      | `string[]`        | None                           | Per-call allowlist for inherited tools (see [Tool filtering])                                                 |
 | `max_turns`          | `integer` (`≥ 1`) | None                           | Maximum number of model turns overriding the profile's `max_turns`                                            |
 | `background`         | `boolean`         | `false` (`true` if persistent) | Run asynchronously in the background and return immediately with the assigned agent name                      |
 | `persistent`         | `boolean`         | `false`                        | Keep the background agent alive as a teammate that receives follow-up mailbox messages (implies `background`) |
@@ -121,7 +118,7 @@ The built-in `invoke_subagent` tool lets any agent delegate tasks through the sa
 Precedence when combining a `profile` with per-call overrides:
 
 - **Model selection**: `model` overrides the profile's `model`.
-- **Tool access**: `allowed_tools` is intersected with the profile's `tools` list so callers can narrow a profile's tools without widening them. `read_only` from the profile always remains enforced.
+- **Tool access**: `allowed_tools` narrows the profile's `tools` list, subject to the [mailbox exception][Tool filtering] for persistent teammates.
 - **Prompt, skills, and limits**: `system_prompt`, `reasoning_effort`, and `max_turns` override the corresponding profile defaults when supplied. The profile's `skills` are pinned at session start, and missing skills are logged and skipped.
 
 Return values and error handling:
@@ -147,7 +144,9 @@ Return values and error handling:
 - **Preview controls**: Switch between agents, scroll live output, expand tool calls, cancel active runs, and send follow-up mailbox messages directly (see [Keybindings] for shortcuts).
 
 [Configuration]: ../core/configuration.md#modelsname
+[configuration loading order]: ../core/configuration.md#directory-layout-and-layering
 [Keybindings]: ../tui/keybindings.md#task-preview
 [Models]: ../core/models.md
 [profiles-config]: ../core/configuration.md#profiles
+[Tool filtering]: #depth-enforcement-and-tool-filtering
 [Workspace Trust]: ../core/trust.md

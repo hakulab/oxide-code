@@ -9,7 +9,7 @@ The `ox` TUI supports built-in color palettes and custom TOML theme files. Built
 
 ## Selecting a Theme
 
-Set the top-level `theme` key in `config.toml` to a built-in palette name, a bare `themes/<name>.toml` stem (from the configuration root or a `package_roots` directory), or the path to a custom TOML theme file:
+Set the top-level `theme` key in `config.toml` to a built-in palette name, a bare `themes/<name>.toml` stem (from the configuration root or a package root), or the path to a custom TOML theme file:
 
 ```toml title="config.toml"
 # Built-in palette
@@ -19,7 +19,13 @@ theme = "catppuccin-mocha"
 # theme = "/path/to/custom-theme.toml"
 ```
 
-Inside an interactive session, run `/theme` to open a filterable live-preview picker covering built-in palettes and custom `$XDG_CONFIG_HOME/ox/themes/*.toml` files (or `/theme <name>` to switch directly). Highlighting an entry with `↑` / `↓` previews it live, `Esc` restores the previous theme, and `Enter` applies the choice for the current session without modifying `config.toml`.
+At startup, `ox` looks up a theme name in the configuration root, then in explicit `package_roots` (last to first), then in bundled packages, and finally in the built-in palettes.
+
+Run `/theme` to open the filterable picker. It lists built-in palettes and custom TOML files from the active configuration root's `themes/` directory. If that directory is missing, the picker looks in `$XDG_CONFIG_HOME/ox/themes/`.
+
+Highlighting an entry with `↑` / `↓` previews it live, `Esc` restores the previous theme, and `Enter` applies the choice for the current session without modifying `config.toml`.
+
+To switch directly, use `/theme <name>`. It checks built-in palettes first, then the picker's theme directory. You can also pass a file path to select a specific theme.
 
 ## Built-in Palettes
 
@@ -143,7 +149,7 @@ Slots are grouped into two-level TOML tables: `[chrome.*]`, `[message.*]`, `[too
 | `statusline.expanded`      | Optional override for the statusline `expanded` segment         |
 | `statusline.command`       | Optional override for statusline `{ command = [...] }` segments |
 
-See [`catppuccin-mocha.toml`][catppuccin-mocha] for a complete example setting every semantic slot.
+See [`catppuccin-mocha.toml`][catppuccin-mocha] for an example of the default palette.
 
 [ansi]: ../../../crates/ox-tui/themes/ansi.toml
 [catppuccin-latte]: ../../../crates/ox-tui/themes/catppuccin-latte.toml

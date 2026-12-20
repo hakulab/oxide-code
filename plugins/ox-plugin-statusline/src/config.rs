@@ -51,9 +51,9 @@ pub enum StatusLineStyle {
 /// Underlying segment kind carried by [`StatusSegment`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusSegmentKind {
-    /// Active model identifier.
+    /// Active model display name or wire model identifier.
     Model,
-    /// Context token usage with 3-tier color thresholds.
+    /// Context token usage with configurable color thresholds.
     Context,
     /// Tool expansion indicator (shown only when expanded).
     Expanded,

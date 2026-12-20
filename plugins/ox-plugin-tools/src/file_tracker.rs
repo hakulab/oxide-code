@@ -55,7 +55,7 @@ impl FileTracker {
         guard.insert(canonical, stamp);
     }
 
-    /// Verifies that `path` was previously read and has not changed on disk since then.
+    /// Verifies that `path` is tracked and unchanged since the last read or write.
     pub(crate) fn check_unchanged(&self, path: &Path) -> Result<(), ToolError> {
         let canonical = std::fs::canonicalize(path)?;
         let recorded = {
@@ -73,7 +73,7 @@ impl FileTracker {
         let current = read_stamp(&canonical)?;
         if current != expected {
             return Err(ToolError::PreconditionFailed(format!(
-                "file '{}' has been modified since it was last read. Read it again before editing",
+                "file '{}' has been modified since the last read or write. Read it before editing",
                 path.display()
             )));
         }

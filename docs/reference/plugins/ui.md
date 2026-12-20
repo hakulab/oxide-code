@@ -38,24 +38,15 @@ Interactive hosts pass a `render` object inside `params.context` on [`command/in
 }
 ```
 
-| Field    | Type      | Description                                                                                                                  |
-| -------- | --------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `width`  | `integer` | Available body width in display columns, excluding 1-column horizontal shell padding on each side                            |
-| `height` | `integer` | Available body height in display rows, excluding shell header, dividers, and footer                                          |
-| `glyphs` | `object`  | `{ status_separator, ascii?, nerd? }`, where `ascii` and `nerd` are omitted when `false`                                     |
-| `theme`  | `object`  | Map of 15 semantic style slots (`fg`, `muted`, `border`, `title`, `accent`, `ok`, `warn`, `error`, `info`, and layout roles) |
-| `ansi`   | `object`  | Pre-rendered ANSI SGR prefixes for `reset`, `bold`, `dim`, and every `theme` slot so script plugins can emit styled text     |
+| Field    | Type      | Description                                                                                                              |
+| -------- | --------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `width`  | `integer` | Available body width in display columns, excluding 1-column horizontal shell padding on each side                        |
+| `height` | `integer` | Available body height in display rows, excluding shell header, dividers, and footer                                      |
+| `glyphs` | `object`  | `{ status_separator, ascii?, nerd? }`, where `ascii` and `nerd` are omitted when `false`                                 |
+| `theme`  | `object`  | Map of semantic style slots for plugin views                                                                             |
+| `ansi`   | `object`  | Pre-rendered ANSI SGR prefixes for `reset`, `bold`, `dim`, and every `theme` slot so script plugins can emit styled text |
 
-The 15 `theme` style slots are:
-
-```text
-fg, muted, border, border_focused, selected,
-title, heading, accent, link,
-table_header, table_border,
-ok, warn, error, info
-```
-
-Each style slot object carries optional `fg` and `bg` colors (`#RRGGBB` hex or ANSI color name) and optional `bold`, `dim`, `italic`, and `underlined` boolean modifiers.
+Each [plugin view style slot] accepts optional `fg` and `bg` colors (`#RRGGBB` hex or ANSI color name) and optional `bold`, `dim`, `italic`, and `underlined` boolean modifiers.
 
 ## Statusline ANSI Lines
 
@@ -64,7 +55,7 @@ The interactive TUI renders up to 4 ANSI SGR-styled statusline rows from either 
 - **RPC daemon / stdio mode (`ox-plugin-statusline`)**: The TUI sends `render` JSON-RPC 2.0 requests with the statusline JSON payload and reads `{ "lines": ["..."] }` from the response.
 - **One-shot command mode (`[statusline].command`)**: The TUI pipes the statusline JSON payload to stdin and renders up to 4 lines from stdout, dropping empty trailing lines.
 
-The statusline JSON payload reuses the same `glyphs` and `theme` slot objects alongside session, model, context, width, and `[statusline]` configuration (see [Statusline] for the full schema).
+The statusline payload shares the `glyphs` object and style format with plugin views. Its `theme` object has its own slots, including `status_bar` and optional segment overrides (see [Statusline] for an example payload).
 
 Width-only terminal resizes are debounced by `60ms`. Returned lines support ANSI SGR 16-color, 256-color, 24-bit RGB, and text modifiers.
 
@@ -134,7 +125,7 @@ Single-tab shorthand example:
 
 ### Shell Chrome and Interactions
 
-Layout constraints for the four shell regions:
+Layout constraints by shell region:
 
 - **Header**: Displays clickable filter pills on filterable tabs, or `scope_label` / `subtitle` on non-filterable tabs.
 - **Dividers**: Omitted when terminal height is under 5 rows.
@@ -143,13 +134,13 @@ Layout constraints for the four shell regions:
 
 See [Plugin View][keybindings-plugin-view] and [Mouse][keybindings-mouse] for keyboard and mouse controls (tab switching, filter cycling, scrolling, copying, refreshing, and closing).
 
-Selecting a filter or pressing `r` re-invokes `command/invoke` with the selected filter's `args` (or the last command arguments when no filter is active). When the view updates in place for the same plugin and command, the shell preserves `active_tab` (clamped to the new tab count) and resets `scroll_offset` to `0`.
+Selecting a filter or pressing `r` re-invokes `command/invoke` with the selected filter's `args` (or the last command arguments when no filter is active). When the same plugin and command update the view in place, the shell scrolls to the top. It keeps the selected tab's position, falling back to the last tab if necessary.
 
 ### Debounced Resize Refresh
 
-Terminal resizes are debounced by `60ms`. On resize, the TUI re-invokes `command/invoke` with updated `context.render` dimensions, preserving `active_tab` and clamping `scroll_offset` to the new line count.
+Terminal resizes are debounced by `60ms`. On resize, the TUI re-invokes `command/invoke` with updated `context.render` dimensions. The TUI keeps the selected tab's position, falling back to the last tab if necessary. It preserves the scroll position within the bounds of the refreshed view.
 
-Each refresh uses a monotonic generation counter so stale responses from overlapping resizes or closed views are dropped.
+The TUI ignores resize responses after the view closes or a newer resize refresh starts.
 
 ### View Safety Caps
 
@@ -213,5 +204,6 @@ Before rendering, the host clamps `display` payloads to these limits:
 [keybindings-plugin-view]: ../tui/keybindings.md#plugin-view
 [Plugin Methods]: methods.md
 [Plugin Protocol]: protocol.md
+[plugin view style slot]: ../../../crates/ox-protocol/src/tui.rs
 [Statusline]: ../tui/statusline.md
 [tool-call]: methods.md#toolcall

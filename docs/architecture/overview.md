@@ -7,7 +7,7 @@ sidebar:
 
 `oxide-code` (`ox`) is a minimal Rust core agent harness built around process-isolated external extensions. The core owns the session loop, wire adapters, tool and extension hosts, terminal UI, and Agent Client Protocol (ACP) frontend.
 
-Domain capabilities run out of process as [plugins][Official Plugins]: filesystem and shell tools, guard hooks, MCP bridges, compaction, persistent memory, telemetry stats, statusline, and custom tools.
+Domain capabilities run out of process as [plugins][Official Plugins].
 
 ## Workspace Layout
 
@@ -70,17 +70,28 @@ flowchart TB
   tui_plugins --> leaves
   ox_core --> leaves
   ox_tui --> leaves
+  ox_acp["crates/ox-acp"] --> leaves
 ```
 
-- `ox` is the only crate that parses CLI flags and bootstraps the runtime.
-- `ox-tui` depends on `ox-core` for domain types, events, and commands, and `ox-jsonrpc` to talk to out-of-process TUI plugins. It does not perform direct network I/O or CLI parsing.
-- `ox-tui-previews` is an internal preview-generator crate depending on `ox-tui`, `ox-tui-svg`, `ox-core`, `ox-protocol`, `ox-jsonrpc`, and `ox-plugin-stats`. Neither `ox` nor `ox-tui` depends on it.
-- `ox-acp` depends on `ox-core` and `ox-jsonrpc` to expose sessions over stdio JSON-RPC 2.0. It does not perform CLI parsing or terminal rendering.
-- `ox-core` never depends on `ox-tui`, `ox-acp`, or `ox`.
-- `ox-sys` is a leaf crate for Unix OS primitives (`fs`, `process`, `xdg`) with no dependency on `ox-core`, shared by `ox`, `ox-core`, `ox-tui`, and `plugins/`.
-- `ox-tui-ansi` is a zero-`ox`-dependency leaf crate rendering Ratatui buffers and widgets to minimal-diff ANSI SGR lines.
-- `ox-protocol` is a wire-only leaf crate depending only on `ox-jsonrpc`, `serde`, and `serde_json`, shared across `ox-core`, `ox-tui`, `ox-tui-previews`, and `plugins/`. `ox-core` passes tool `display` and plugin `view` payloads through as opaque `Option<serde_json::Value>` for frontends to decode and clamp.
-- `ox-jsonrpc` is a protocol-agnostic leaf crate with no dependency on `ox-core`, shared by `ox`, `ox-protocol`, `ox-core`, `ox-tui`, `ox-acp`, and `plugins/`.
-- External plugins under `plugins/` are separate executables with no Rust crate dependency on `ox-core` internals.
+- [`ox`][ox] owns CLI parsing and runtime startup.
+- [`ox-tui`][ox-tui] renders `ox-core` sessions and communicates with TUI plugins over JSON-RPC. It leaves network requests to the core and CLI parsing to `ox`.
+- [`ox-tui-previews`][ox-tui-previews] depends on the TUI for preview generation and stays outside the runtime dependency graph.
+- [`ox-acp`][ox-acp] exposes `ox-core` sessions over stdio JSON-RPC 2.0 without CLI parsing or terminal rendering.
+- [`ox-core`][ox-core] runs sessions independently of the CLI and frontends.
+- [`ox-sys`][ox-sys] provides Unix OS primitives without depending on `ox-core`.
+- [`ox-tui-ansi`][ox-tui-ansi] and [`ox-tui-svg`][ox-tui-svg] render Ratatui buffers independently of the rest of the workspace.
+- [`ox-protocol`][ox-protocol] defines wire types independently of `ox-core`. The core passes tool `display` and plugin `view` payloads through as opaque JSON for frontends to decode and clamp.
+- [`ox-jsonrpc`][ox-jsonrpc] handles JSON-RPC framing independently of the application protocols.
+- [Official Plugins] run as separate executables without linking to `ox-core`.
 
 [Official Plugins]: ../reference/plugins/index.md
+[ox]: ../../crates/ox/Cargo.toml
+[ox-acp]: ../../crates/ox-acp/Cargo.toml
+[ox-core]: ../../crates/ox-core/Cargo.toml
+[ox-jsonrpc]: ../../crates/ox-jsonrpc/Cargo.toml
+[ox-protocol]: ../../crates/ox-protocol/Cargo.toml
+[ox-sys]: ../../crates/ox-sys/Cargo.toml
+[ox-tui]: ../../crates/ox-tui/Cargo.toml
+[ox-tui-ansi]: ../../crates/ox-tui-ansi/Cargo.toml
+[ox-tui-previews]: ../../crates/ox-tui-previews/Cargo.toml
+[ox-tui-svg]: ../../crates/ox-tui-svg/Cargo.toml
