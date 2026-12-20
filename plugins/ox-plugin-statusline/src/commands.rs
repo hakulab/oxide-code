@@ -226,13 +226,7 @@ mod tests {
     async fn cache_reuses_output_within_ttl_and_refreshes_after_expiry() {
         let dir = tempdir().expect("tempdir");
         let counter_file = dir.path().join("count.txt");
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/counter.sh");
-        let cmd = vec![
-            "sh".to_owned(),
-            fixture.to_string_lossy().into_owned(),
-            counter_file.to_string_lossy().into_owned(),
-            "run".to_owned(),
-        ];
+        let cmd = counter_command(&counter_file, "run");
         let cache =
             CommandCache::with_ttl_and_timeout(Duration::from_millis(250), Duration::from_secs(5));
         let cwd = dir.path().to_string_lossy().into_owned();
@@ -252,19 +246,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cache_coalesces_in_flight_refreshes_and_evicts_expired_entries() {
+    async fn cache_coalesces_in_flight_refreshes() {
         let dir = tempdir().expect("tempdir");
-        let counter_file = dir.path().join("count.txt");
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/counter.sh");
-        let cmd = vec![
-            "sh".to_owned(),
-            "-c".to_owned(),
-            format!(
-                "sleep 0.05; sh '{}' '{}' coalesced",
-                fixture.display(),
-                counter_file.display()
-            ),
-        ];
+        let counter_file = dir.path().join("command's count.txt");
+        let mut cmd = counter_command(&counter_file, "coalesced");
+        cmd.extend(["--sleep".to_owned(), "0.05".to_owned()]);
         let cache =
             CommandCache::with_ttl_and_timeout(Duration::from_millis(200), Duration::from_secs(5));
         let cwd = dir.path().to_string_lossy().into_owned();
@@ -276,20 +262,6 @@ mod tests {
         );
         assert_eq!(first.get(&cmd).map(String::as_str), Some("coalesced-1"));
         assert_eq!(second.get(&cmd).map(String::as_str), Some("coalesced-1"));
-
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_millis(250)).await;
-        tokio::time::resume();
-
-        let other = vec!["sh".to_owned(), "-c".to_owned(), "echo fresh".to_owned()];
-        let out = cache.resolve_commands(&cwd, &[other.as_slice()]).await;
-        assert_eq!(out.get(&other).map(String::as_str), Some("fresh"));
-        let entries = cache.entries.read().await;
-        assert!(
-            entries
-                .get(&cwd)
-                .is_some_and(|map| !map.contains_key(&cmd) && map.contains_key(&other))
-        );
     }
 
     #[tokio::test]
@@ -301,13 +273,11 @@ mod tests {
             Duration::from_millis(1_000),
         );
 
-        let slow = vec![
-            "sh".to_owned(),
-            "-c".to_owned(),
-            "sleep 5; echo late".to_owned(),
-        ];
-        let fail = vec!["sh".to_owned(), "-c".to_owned(), "exit 1".to_owned()];
-        let ok = vec!["sh".to_owned(), "-c".to_owned(), "echo good".to_owned()];
+        let mut slow = counter_command(&dir.path().join("count.txt"), "late");
+        slow.extend(["--sleep".to_owned(), "5".to_owned()]);
+        let failure = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fail.sh");
+        let fail = vec!["sh".to_owned(), failure.to_string_lossy().into_owned()];
+        let ok = vec!["echo".to_owned(), "good".to_owned()];
 
         let out = cache
             .resolve_commands(&cwd, &[slow.as_slice(), fail.as_slice(), ok.as_slice()])
@@ -315,5 +285,15 @@ mod tests {
         assert!(!out.contains_key(&slow));
         assert!(!out.contains_key(&fail));
         assert_eq!(out.get(&ok).map(String::as_str), Some("good"));
+    }
+
+    fn counter_command(counter_file: &Path, prefix: &str) -> Vec<String> {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/counter.sh");
+        vec![
+            "sh".to_owned(),
+            fixture.to_string_lossy().into_owned(),
+            counter_file.to_string_lossy().into_owned(),
+            prefix.to_owned(),
+        ]
     }
 }

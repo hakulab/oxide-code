@@ -49,11 +49,11 @@ fn echo_tool_registry(name: &'static str) -> ToolRegistry {
     registry
 }
 
-fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig {
+fn command_hook(event: HookEvent, matcher: Option<&str>, command: &[&str]) -> HookConfig {
     HookConfig {
         event,
         matchers: matcher.map(str::to_owned).into_iter().collect(),
-        command: vec!["sh".into(), "-c".into(), script.into()],
+        command: command.iter().map(|arg| (*arg).to_owned()).collect(),
         timeout_ms: None,
         on_error: HookErrorPolicy::default(),
     }
@@ -137,7 +137,7 @@ async fn idle_prompt_wait_fires_once_on_turn_completion_without_startup_or_idle_
 async fn permission_confirm_allows_tool_and_fires_prompt_wait_once() {
     for case in [
         PermissionConfirmCase {
-            hook_script: r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"needs approval"}}\n'"#,
+            hook_output: r#"{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"needs approval"}}"#,
             tool_msg: "hello",
             final_text: "all good",
             expected_reason: Some("needs approval"),
@@ -148,7 +148,7 @@ async fn permission_confirm_allows_tool_and_fires_prompt_wait_once() {
             ],
         },
         PermissionConfirmCase {
-            hook_script: r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask"}}\n'"#,
+            hook_output: r#"{"hookSpecificOutput":{"permissionDecision":"ask"}}"#,
             tool_msg: "allow me",
             final_text: "allowed",
             expected_reason: Some("Manual mode requires approval"),
@@ -160,7 +160,7 @@ async fn permission_confirm_allows_tool_and_fires_prompt_wait_once() {
 }
 
 struct PermissionConfirmCase {
-    hook_script: &'static str,
+    hook_output: &'static str,
     tool_msg: &'static str,
     final_text: &'static str,
     expected_reason: Option<&'static str>,
@@ -169,7 +169,7 @@ struct PermissionConfirmCase {
 
 async fn assert_permission_confirm_allows_tool(case: PermissionConfirmCase) {
     let PermissionConfirmCase {
-        hook_script,
+        hook_output,
         tool_msg,
         final_text,
         expected_reason,
@@ -182,10 +182,10 @@ async fn assert_permission_confirm_allows_tool(case: PermissionConfirmCase) {
         .with_session_id("session-perm")
         .with_permission_receiver(permission_rx);
 
-    let hooks = HookRunner::new(vec![sh_hook(
+    let hooks = HookRunner::new(vec![command_hook(
         HookEvent::PermissionRequest,
         Some("echo_tool"),
-        hook_script,
+        &["printf", r"%s\n", hook_output],
     )]);
     let agent = AgentTestBuilder::new(".")
         .turns([
@@ -306,12 +306,11 @@ async fn auto_resolved_permissions_never_open_dialog_or_fire_permission_prompt_w
         let (handler, permission_rx) = permission_channel();
         let mut app = test_app().with_permission_receiver(permission_rx);
 
-        let script =
-            format!(r#"printf '{{"hookSpecificOutput":{{"permissionDecision":"{decision}"}}}}\n'"#);
-        let hooks = HookRunner::new(vec![sh_hook(
+        let output = json!({ "hookSpecificOutput": { "permissionDecision": decision } });
+        let hooks = HookRunner::new(vec![command_hook(
             HookEvent::PermissionRequest,
             Some("echo_tool"),
-            &script,
+            &["printf", r"%s\n", &output.to_string()],
         )]);
         let agent = AgentTestBuilder::new(".")
             .turns([
@@ -404,7 +403,11 @@ async fn slow_prompt_wait_hook_does_not_block_or_delay_loop_exit() {
     let agent = AgentTestBuilder::new(".")
         .turns([text_turn("fast")])
         .build();
-    let hooks = HookRunner::new(vec![sh_hook(HookEvent::PromptWait, None, "sleep 2")]);
+    let hooks = HookRunner::new(vec![command_hook(
+        HookEvent::PromptWait,
+        None,
+        &["sleep", "2"],
+    )]);
 
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let backend = QuitOnRenderBackend::new(80, 12, tx.clone(), |text| {
@@ -485,10 +488,14 @@ async fn unmatched_tool_runs_without_prompt_when_matcher_scoped_permission_hook_
     let (handler, permission_rx) = permission_channel();
     let mut app = test_app().with_permission_receiver(permission_rx);
 
-    let hooks = HookRunner::new(vec![sh_hook(
+    let hooks = HookRunner::new(vec![command_hook(
         HookEvent::PermissionRequest,
         Some("bash"),
-        r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask"}}\n'"#,
+        &[
+            "printf",
+            r"%s\n",
+            r#"{"hookSpecificOutput":{"permissionDecision":"ask"}}"#,
+        ],
     )]);
     let mut tools = ToolRegistry::new();
     tools.register(Arc::new(

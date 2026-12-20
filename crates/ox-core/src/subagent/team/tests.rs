@@ -15,7 +15,8 @@ use crate::message::ContentBlock;
 use crate::permissions::SessionMode;
 use crate::session::SessionStore;
 use crate::test_support::{
-    ScriptedTurn, ScriptedWire, TEST_MODEL, error_turn, text_turn_with_usage, tool_call_turn,
+    ScriptedTurn, ScriptedWire, TEST_MODEL, error_turn, mock_hook_command, text_turn_with_usage,
+    tool_call_turn,
 };
 use crate::tools::ToolRegistry;
 
@@ -362,11 +363,10 @@ async fn oneshot_agent_auto_names_notifies_peer_streams_events_and_fires_subagen
         8,
         4,
     )]));
-    let marker_path = marker.display();
     let hooks = HookRunner::new(vec![HookConfig {
         event: HookEvent::SubagentStop,
         matchers: Vec::new(),
-        command: vec!["sh".into(), "-c".into(), format!("cat > '{marker_path}'")],
+        command: mock_hook_command(&["capture", &marker.to_string_lossy()]),
         timeout_ms: None,
         on_error: HookErrorPolicy::default(),
     }]);

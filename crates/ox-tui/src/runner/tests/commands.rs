@@ -20,12 +20,11 @@ use ox_core::plugin::{
 use ox_core::session::{SessionArchiveFilter, SessionStore};
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 use ox_core::test_support::{
-    RestartPluginFixture, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER, fixture_script,
+    GrandchildMode, RestartPluginFixture, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER,
+    assert_process_exits, grandchild_command, wait_for_pid_file,
 };
 use ox_core::tools::{ToolContext, ToolRegistry};
 use ratatui::backend::TestBackend;
-use rustix::io::Errno;
-use rustix::process::{Pid, test_kill_process};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::super::actions::spawn_plugin_view_resize_refresh;
@@ -121,8 +120,7 @@ fn apply_compact_result_reports_errors() {
 
 #[tokio::test]
 async fn run_local_shell_command_merges_stderr_and_preserves_exit_code() {
-    let (output, code) =
-        run_local_shell_command("printf 'out'; printf 'err' >&2; exit 7", None).await;
+    let (output, code) = run_local_shell_command("sh tests/fixtures/shell_output.sh", None).await;
     assert_eq!(code, Some(7));
     assert_eq!(output, "out\nerr");
 }
@@ -131,99 +129,43 @@ async fn run_local_shell_command_merges_stderr_and_preserves_exit_code() {
 async fn run_local_shell_command_with_cancel_kills_grandchild_on_cancel_and_drop() {
     let dir = tempfile::TempDir::new().expect("tempdir");
 
-    let fixture = fixture_script("spawn_grandchild.sh");
-
-    let cancel_pid_file = dir.path().join("shell-cancel.pid");
-    let cancel_cmd = format!("sh '{}' '{}'", fixture.display(), cancel_pid_file.display());
+    let cancel_pid_file = dir.path().join("child's cancel.pid");
+    let cancel_cmd = grandchild_command(&cancel_pid_file, GrandchildMode::Normal);
     let cancel = CancellationToken::new();
-    let cancel_trigger = cancel.clone();
-    let pid_file_for_trigger = cancel_pid_file.clone();
-    let trigger = tokio::spawn(async move {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while tokio::time::Instant::now() < deadline {
-            if std::fs::read_to_string(&pid_file_for_trigger)
-                .ok()
-                .and_then(|s| s.trim().parse::<i32>().ok())
-                .is_some()
-            {
-                cancel_trigger.cancel();
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        cancel_trigger.cancel();
-    });
-
-    let (output, code) = run_local_shell_command_with_cancel(&cancel_cmd, None, cancel).await;
-    trigger.await.expect("trigger task");
+    let ((output, code), cancel_pid) = tokio::join!(
+        run_local_shell_command_with_cancel(&cancel_cmd, None, cancel.clone()),
+        async {
+            let pid = wait_for_pid_file(&cancel_pid_file).await;
+            cancel.cancel();
+            pid
+        },
+    );
     assert_eq!(output, "[cancelled]");
     assert_eq!(code, None);
-
-    let cancel_raw: i32 = std::fs::read_to_string(&cancel_pid_file)
-        .expect("cancel pid file written")
-        .trim()
-        .parse()
-        .expect("valid pid");
-    let cancel_grandchild = Pid::from_raw(cancel_raw).expect("non-zero pid");
-    let mut exited = false;
-    for _ in 0..40 {
-        if matches!(test_kill_process(cancel_grandchild), Err(Errno::SRCH)) {
-            exited = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(
-        exited,
-        "cancelling local shell command should kill grandchild {cancel_raw}"
-    );
+    assert_process_exits(
+        cancel_pid,
+        "cancelling shell command should kill grandchild",
+    )
+    .await;
 
     let drop_pid_file = dir.path().join("shell-drop.pid");
-    let drop_cmd = format!("sh '{}' '{}'", fixture.display(), drop_pid_file.display());
+    let drop_cmd = grandchild_command(&drop_pid_file, GrandchildMode::Normal);
     let mut fut = Box::pin(run_local_shell_command_with_cancel(
         &drop_cmd,
         None,
         CancellationToken::new(),
     ));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if std::fs::read_to_string(&drop_pid_file)
-            .ok()
-            .and_then(|s| s.trim().parse::<i32>().ok())
-            .is_some()
-        {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for drop pid file"
-        );
-        tokio::select! {
-            _ = &mut fut => panic!("command finished before drop"),
-            () = tokio::time::sleep(Duration::from_millis(10)) => {}
-        }
-    }
-    let drop_raw: i32 = std::fs::read_to_string(&drop_pid_file)
-        .expect("drop pid file written")
-        .trim()
-        .parse()
-        .expect("valid pid");
-    let drop_grandchild = Pid::from_raw(drop_raw).expect("non-zero pid");
+    let drop_pid = tokio::select! {
+        _ = &mut fut => panic!("command finished before drop"),
+        pid = wait_for_pid_file(&drop_pid_file) => pid,
+    };
 
     drop(fut);
-
-    let mut drop_exited = false;
-    for _ in 0..40 {
-        if matches!(test_kill_process(drop_grandchild), Err(Errno::SRCH)) {
-            drop_exited = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(
-        drop_exited,
-        "dropping local shell command future should kill grandchild {drop_raw}"
-    );
+    assert_process_exits(
+        drop_pid,
+        "dropping shell command future should kill grandchild",
+    )
+    .await;
 }
 
 #[test]

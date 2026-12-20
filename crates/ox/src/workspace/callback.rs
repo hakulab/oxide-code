@@ -1092,10 +1092,9 @@ mod tests {
                 event: HookEvent::PermissionRequest,
                 matchers: vec!["allow_tool".into()],
                 command: vec![
-                    "sh".into(),
-                    "-c".into(),
-                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"approved"}}\n'"#
-                        .into(),
+                    "printf".into(),
+                    r"%s\n".into(),
+                    r#"{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"approved"}}"#.into(),
                 ],
                 timeout_ms: Some(5_000),
                 on_error: HookErrorPolicy::default(),
@@ -1104,10 +1103,9 @@ mod tests {
                 event: HookEvent::PermissionRequest,
                 matchers: vec!["deny_tool".into()],
                 command: vec![
-                    "sh".into(),
-                    "-c".into(),
-                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"blocked by policy"}}\n'"#
-                        .into(),
+                    "printf".into(),
+                    r"%s\n".into(),
+                    r#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"blocked by policy"}}"#.into(),
                 ],
                 timeout_ms: Some(5_000),
                 on_error: HookErrorPolicy::default(),
@@ -1296,10 +1294,9 @@ mod tests {
                 event: HookEvent::PermissionRequest,
                 matchers: vec!["deny_tool".into()],
                 command: vec![
-                    "sh".into(),
-                    "-c".into(),
-                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"blocked by policy"}}\n'"#
-                        .into(),
+                    "printf".into(),
+                    r"%s\n".into(),
+                    r#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"blocked by policy"}}"#.into(),
                 ],
                 timeout_ms: Some(5_000),
                 on_error: HookErrorPolicy::default(),
@@ -1308,10 +1305,9 @@ mod tests {
                 event: HookEvent::PermissionRequest,
                 matchers: vec!["ask_tool".into()],
                 command: vec![
-                    "sh".into(),
-                    "-c".into(),
-                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm invoke"}}\n'"#
-                        .into(),
+                    "printf".into(),
+                    r"%s\n".into(),
+                    r#"{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm invoke"}}"#.into(),
                 ],
                 timeout_ms: Some(5_000),
                 on_error: HookErrorPolicy::default(),
@@ -1401,9 +1397,9 @@ mod tests {
             event: HookEvent::PermissionRequest,
             matchers: vec!["write".into()],
             command: vec![
-                "sh".into(),
-                "-c".into(),
-                r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny"}}\n'"#.into(),
+                "printf".into(),
+                r"%s\n".into(),
+                r#"{"hookSpecificOutput":{"permissionDecision":"deny"}}"#.into(),
             ],
             timeout_ms: Some(5_000),
             on_error: HookErrorPolicy::default(),
@@ -1518,8 +1514,8 @@ mod tests {
             matchers: Vec::new(),
             command: vec![
                 "sh".into(),
-                "-c".into(),
-                r"printf 'always block\n' >&2; exit 2".into(),
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/block_hook.sh").into(),
+                "always block".into(),
             ],
             timeout_ms: Some(5_000),
             on_error: HookErrorPolicy::default(),

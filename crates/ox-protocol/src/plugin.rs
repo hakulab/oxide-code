@@ -765,7 +765,7 @@ pub struct PluginConfig {
     /// Optional `initialize` handshake timeout in milliseconds (defaults to [`Self::timeout_ms`]
     /// when positive or [`DEFAULT_PLUGIN_TIMEOUT_MS`] otherwise, or `0` to disable the host-side
     /// `initialize` timeout for plugins that enforce their own startup budgets).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub startup_timeout_ms: Option<u64>,
     /// Additional environment variables passed to the plugin process.
     #[serde(default)]
@@ -1843,7 +1843,7 @@ mod tests {
     };
 
     #[test]
-    fn tool_call_params_round_trip_and_legacy_deserialization() {
+    fn tool_call_params_round_trip_and_default_missing_arguments() {
         let minimal = ToolCallParams {
             name: "echo".into(),
             arguments: json!({}),
@@ -1885,9 +1885,9 @@ mod tests {
             full
         );
 
-        let legacy: ToolCallParams =
-            serde_json::from_str(r#"{"name": "echo"}"#).expect("parse legacy");
-        assert_eq!(legacy, minimal);
+        let name_only: ToolCallParams =
+            serde_json::from_str(r#"{"name": "echo"}"#).expect("parse params without arguments");
+        assert_eq!(name_only, minimal);
     }
 
     #[test]

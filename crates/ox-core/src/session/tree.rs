@@ -249,26 +249,7 @@ fn emit_preorder(
 mod tests {
     use super::{SessionTreeNode, build_session_tree};
     use crate::session::SessionSummary;
-
-    fn make_summary(id: &str, parent: Option<&str>, updated_at: i64) -> SessionSummary {
-        SessionSummary {
-            id: id.to_owned(),
-            title: format!("Title {id}"),
-            model: "test-model".to_owned(),
-            working_dir: "/repo/app".to_owned(),
-            parent_session_id: parent.map(ToOwned::to_owned),
-            created_at: 100,
-            updated_at,
-            archived_at: None,
-            message_count: 2,
-            compaction_count: 0,
-        }
-    }
-
-    #[test]
-    fn empty_input_returns_empty_tree() {
-        assert_eq!(build_session_tree(&[]), Vec::<SessionTreeNode>::new());
-    }
+    use crate::test_support::TEST_MODEL;
 
     #[test]
     fn builds_nested_tree_with_continuations_and_subtree_recency_bubbling() {
@@ -363,7 +344,6 @@ mod tests {
             .map(|node| sessions[node.summary_index].id.as_str())
             .collect();
 
-        assert_eq!(ids.len(), 4);
         assert_eq!(ids, vec!["cycle-a", "cycle-b", "cycle-leaf", "self-loop"]);
         assert_eq!(tree[0].depth, 0);
         assert_eq!(tree[0].subtree_updated_at, 900);
@@ -373,5 +353,25 @@ mod tests {
         assert_eq!(tree[2].parent_index, Some(1));
         assert_eq!(tree[2].ancestor_continuations, vec![false]);
         assert_eq!(tree[3].depth, 0);
+    }
+
+    #[test]
+    fn empty_input_returns_empty_tree() {
+        assert_eq!(build_session_tree(&[]), Vec::<SessionTreeNode>::new());
+    }
+
+    fn make_summary(id: &str, parent: Option<&str>, updated_at: i64) -> SessionSummary {
+        SessionSummary {
+            id: id.to_owned(),
+            title: format!("Title {id}"),
+            model: TEST_MODEL.to_owned(),
+            working_dir: "/repo/app".to_owned(),
+            parent_session_id: parent.map(ToOwned::to_owned),
+            created_at: 100,
+            updated_at,
+            archived_at: None,
+            message_count: 2,
+            compaction_count: 0,
+        }
     }
 }

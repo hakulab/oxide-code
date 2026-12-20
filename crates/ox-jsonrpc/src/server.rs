@@ -1,4 +1,4 @@
-//! Protocol-agnostic NDJSON-RPC 2.0 async server loop and parameter helpers.
+//! Protocol-agnostic NDJSON-RPC 2.0 async server loops.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -572,11 +572,6 @@ mod tests {
         server.await.expect("join server").expect("server ok");
     }
 
-    async fn read_response<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Response {
-        let line = read_line(reader).await.expect("read").expect("line");
-        serde_json::from_str(&line).expect("parse response")
-    }
-
     #[tokio::test]
     async fn serve_ndjson_concurrent_dispatches_concurrently_cancels_and_drains_on_shutdown() {
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
@@ -873,7 +868,7 @@ mod tests {
             .expect("write second");
         second_started_rx.await.expect("second task started");
 
-        // Complete the first request; its guard must not evict the second request's cancel token.
+        // The first request's guard must preserve the second request's cancel token.
         _ = release_first_tx.send(());
         let first_resp = read_response(&mut client_lines).await;
         assert_eq!(first_resp.id, json!(7));
@@ -1132,5 +1127,10 @@ mod tests {
         assert!(res.is_err(), "server should return writer error");
         assert_eq!(handled.load(Ordering::Acquire), 1);
         drop(client_write);
+    }
+
+    async fn read_response<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Response {
+        let line = read_line(reader).await.expect("read").expect("line");
+        serde_json::from_str(&line).expect("parse response")
     }
 }

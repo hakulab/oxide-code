@@ -657,7 +657,6 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use indoc::indoc;
     use serde_json::Value;
     use tokio::io::AsyncWriteExt as _;
     use tracing::field::{Field, Visit};
@@ -668,6 +667,7 @@ mod tests {
         MAX_CANCELLED_IDS, MAX_STDERR_LINE_BYTES, MAX_STDERR_TAIL_LINES, OX_VERSION_ENV,
         PendingState, PluginConfig, PluginError, PluginTransport, RpcCall, forward_stderr_lines,
     };
+    use crate::test_support::fixture_script;
 
     #[tokio::test]
     async fn forward_stderr_lines_logs_info_skips_blank_lines_and_bounds_tail() {
@@ -809,11 +809,7 @@ mod tests {
 
         let config = PluginConfig {
             name: "stderr-child".to_owned(),
-            command: vec![
-                "sh".to_owned(),
-                "-c".to_owned(),
-                r"printf 'boom line 1\nboom line 2\n' >&2".to_owned(),
-            ],
+            command: stderr_plugin("lines"),
             enabled: None,
             timeout_ms: Some(2_000),
             startup_timeout_ms: None,
@@ -868,15 +864,7 @@ mod tests {
 
         let config = PluginConfig {
             name: "crashing-plugin".to_owned(),
-            command: vec![
-                "sh".to_owned(),
-                "-c".to_owned(),
-                indoc! {"
-                    printf 'fatal startup detail 1\nfatal startup detail 2\n' >&2
-                    exit 2
-                "}
-                .to_owned(),
-            ],
+            command: stderr_plugin("crash"),
             enabled: None,
             timeout_ms: Some(2_000),
             startup_timeout_ms: None,
@@ -921,11 +909,7 @@ mod tests {
 
             let config = PluginConfig {
                 name: "version-child".to_owned(),
-                command: vec![
-                    "sh".to_owned(),
-                    "-c".to_owned(),
-                    r#"printf '%s\n' "$OX_VERSION" >&2"#.to_owned(),
-                ],
+                command: stderr_plugin("version"),
                 enabled: None,
                 timeout_ms: Some(2_000),
                 startup_timeout_ms: None,
@@ -955,6 +939,14 @@ mod tests {
                 "OX_VERSION propagation case: {label}"
             );
         }
+    }
+
+    fn stderr_plugin(mode: &str) -> Vec<String> {
+        vec![
+            "sh".to_owned(),
+            fixture_script("stderr_plugin.sh").display().to_string(),
+            mode.to_owned(),
+        ]
     }
 
     #[test]

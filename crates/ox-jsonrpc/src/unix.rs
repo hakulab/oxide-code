@@ -17,6 +17,7 @@ use serde_json::Value;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::{Response, RpcError};
@@ -159,7 +160,8 @@ fn verify_peer_uid_expected(stream: &UnixStream, expected_uid: u32) -> io::Resul
 }
 
 /// Serves incoming Unix domain socket connections on `listener` until `shutdown` is cancelled or
-/// `idle_timeout` elapses with zero active connections.
+/// `idle_timeout` elapses with zero active connections. Shutdown takes priority over a ready
+/// connection, which in turn takes priority over an expired idle timeout.
 ///
 /// Verifies every accepted peer with [`verify_peer_uid`] before spawning `on_connection` onto an
 /// internal [`JoinSet`]. Transient accept errors are retried after a brief backoff instead of
@@ -170,9 +172,29 @@ pub async fn serve_unix_socket<F, Fut>(
     listener: UnixListener,
     idle_timeout: Option<Duration>,
     shutdown: Option<CancellationToken>,
+    on_connection: F,
+) -> io::Result<()>
+where
+    F: FnMut(UnixStream) -> Fut,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    serve_connections(
+        || async { listener.accept().await.map(|(stream, _)| stream) },
+        idle_timeout,
+        shutdown,
+        on_connection,
+    )
+    .await
+}
+
+async fn serve_connections<A, F, Fut>(
+    mut accept: impl FnMut() -> A,
+    idle_timeout: Option<Duration>,
+    shutdown: Option<CancellationToken>,
     mut on_connection: F,
 ) -> io::Result<()>
 where
+    A: Future<Output = io::Result<UnixStream>>,
     F: FnMut(UnixStream) -> Fut,
     Fut: Future<Output = ()> + Send + 'static,
 {
@@ -185,42 +207,31 @@ where
         while tasks.try_join_next().is_some() {}
 
         let is_idle = active_clients.load(Ordering::Acquire) == 0;
+        let idle_timer = idle_timeout.filter(|_| is_idle).map(tokio::time::sleep);
+        let deadline = idle_timer.as_ref().map(tokio::time::Sleep::deadline);
         let accept_result = tokio::select! {
+            biased;
             () = async {
                 if let Some(token) = &shutdown {
                     token.cancelled().await;
                 }
             }, if shutdown.is_some() => break,
+            accepted = accept_verified(&mut accept, deadline) => accepted,
             () = async {
-                if let Some(timeout) = idle_timeout {
-                    tokio::time::sleep(timeout).await;
+                if let Some(timer) = idle_timer {
+                    timer.await;
                 }
-            }, if is_idle && idle_timeout.is_some() => {
-                if active_clients.load(Ordering::Acquire) == 0 {
-                    break;
-                }
-                continue;
-            }
+            }, if deadline.is_some() => break,
             () = client_done.notified(), if !is_idle && idle_timeout.is_some() => continue,
-            accepted = listener.accept() => accepted,
         };
 
         let stream = match accept_result {
-            Ok((stream, _)) => stream,
-            Err(err) if is_transient_accept_error(&err) => {
-                tokio::time::sleep(TRANSIENT_ACCEPT_BACKOFF).await;
-                continue;
-            }
+            Ok(stream) => stream,
             Err(err) => {
                 result = Err(err);
                 break;
             }
         };
-
-        if verify_peer_uid(&stream).is_err() {
-            drop(stream);
-            continue;
-        }
 
         let fut = on_connection(stream);
         active_clients.fetch_add(1, Ordering::AcqRel);
@@ -237,6 +248,34 @@ where
 
     tasks.shutdown().await;
     result
+}
+
+// Keep retries inside the accept future so they cannot restart the idle timer.
+async fn accept_verified<A>(
+    mut accept: impl FnMut() -> A,
+    deadline: Option<Instant>,
+) -> io::Result<UnixStream>
+where
+    A: Future<Output = io::Result<UnixStream>>,
+{
+    loop {
+        match accept().await {
+            Ok(stream) if verify_peer_uid(&stream).is_ok() => return Ok(stream),
+            Ok(_) => tokio::task::yield_now().await,
+            Err(err) if is_transient_accept_error(&err) => {
+                // Give a queued client one last chance when backoff spans the deadline.
+                let now = Instant::now();
+                let retry = now + TRANSIENT_ACCEPT_BACKOFF;
+                let retry = deadline.map_or(retry, |end| end.min(retry));
+                if retry <= now {
+                    tokio::task::yield_now().await;
+                } else {
+                    tokio::time::sleep_until(retry).await;
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 fn is_transient_accept_error(err: &io::Error) -> bool {
@@ -284,8 +323,8 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        bind_private_unix_listener, is_transient_accept_error, lock_path_for, serve_unix_socket,
-        verify_peer_uid, verify_peer_uid_expected,
+        bind_private_unix_listener, is_transient_accept_error, lock_path_for, serve_connections,
+        serve_unix_socket, verify_peer_uid, verify_peer_uid_expected,
     };
 
     #[test]
@@ -556,28 +595,96 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn serve_unix_socket_exits_cleanly_on_shutdown_token() {
+    async fn serve_unix_socket_accepts_a_waiting_client_at_the_idle_deadline() {
+        let dir = tempdir().expect("tempdir");
+        let sock_path = dir.path().join("deadline.sock");
+        let (listener, _guard) = bind_private_unix_listener(&sock_path).expect("bind listener");
+        let idle_timeout = Duration::from_millis(10);
+
+        let server = serve_unix_socket(
+            listener,
+            Some(idle_timeout),
+            None,
+            |mut stream| async move {
+                stream.write_all(b"ok").await.expect("write reply");
+            },
+        );
+        tokio::pin!(server);
+
+        let mut client = queue_client(&sock_path, &mut server).await;
+        tokio::time::sleep(idle_timeout).await;
+
+        let resumed = tokio::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("server should exit after idle timeout")
+            .expect("server ok");
+        assert!(resumed.elapsed() >= idle_timeout);
+        let mut reply = [0; 2];
+        client.read_exact(&mut reply).await.expect("read reply");
+        assert_eq!(&reply, b"ok");
+    }
+
+    #[tokio::test]
+    async fn accepts_a_waiting_client_when_backoff_overlaps_the_idle_deadline() {
+        let (mut client, stream) = UnixStream::pair().expect("socket pair");
+        let mut attempts = [Err(Errno::MFILE.into()), Ok(stream)].into_iter();
+        let server = serve_connections(
+            move || std::future::ready(attempts.next().unwrap_or_else(|| Err(Errno::MFILE.into()))),
+            Some(Duration::from_millis(5)),
+            None,
+            |mut stream| async move {
+                stream.write_all(b"ok").await.expect("write reply");
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("idle shutdown")
+            .expect("server ok");
+        let mut reply = [0; 2];
+        client.read_exact(&mut reply).await.expect("read reply");
+        assert_eq!(&reply, b"ok");
+    }
+
+    #[tokio::test]
+    async fn transient_accept_errors_do_not_extend_the_idle_timeout() {
+        let idle_timeout = Duration::from_millis(30);
+        let server = serve_connections(
+            || std::future::ready(Err(Errno::MFILE.into())),
+            Some(idle_timeout),
+            None,
+            |_| -> std::future::Ready<()> { panic!("unexpected connection") },
+        );
+
+        let started = tokio::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("accept errors should not prevent idle shutdown")
+            .expect("transient errors should not terminate the server");
+        assert!(started.elapsed() >= idle_timeout);
+    }
+
+    #[tokio::test]
+    async fn serve_unix_socket_shuts_down_before_accepting_a_waiting_client() {
         let dir = tempdir().expect("tempdir");
         let sock_path = dir.path().join("shutdown.sock");
         let (listener, _guard) = bind_private_unix_listener(&sock_path).expect("bind listener");
         let shutdown = CancellationToken::new();
 
-        let server = tokio::spawn(serve_unix_socket(
+        let server = serve_unix_socket(
             listener,
             None,
             Some(shutdown.clone()),
-            |_stream| async {},
-        ));
+            |_| -> std::future::Ready<()> { panic!("accepted a client after shutdown") },
+        );
+        tokio::pin!(server);
 
-        let _client = UnixStream::connect(&sock_path)
-            .await
-            .expect("connect client");
+        let _client = queue_client(&sock_path, &mut server).await;
         shutdown.cancel();
 
         tokio::time::timeout(Duration::from_secs(2), server)
             .await
             .expect("server should exit on shutdown token")
-            .expect("join server")
             .expect("server ok");
     }
 
@@ -593,5 +700,15 @@ mod tests {
             "unexpected permissions on {}",
             path.display()
         );
+    }
+
+    async fn queue_client(path: &Path, server: impl Future<Output = io::Result<()>>) -> UnixStream {
+        // Keep the server suspended after its first poll so both events are ready when it resumes.
+        tokio::select! {
+            biased;
+            result = server => panic!("server exited before the client connected: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        UnixStream::connect(path).await.expect("connect client")
     }
 }

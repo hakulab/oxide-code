@@ -1,5 +1,6 @@
 //! Shared test fixtures for `ox` unit tests.
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use indoc::indoc;
@@ -42,4 +43,12 @@ pub(crate) fn mock_plugin_command(mode: &str, args: &[&Path]) -> Vec<String> {
     ];
     command.extend(args.iter().map(|path| path.to_string_lossy().into_owned()));
     command
+}
+
+pub(crate) fn write_executable(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, include_str!("../tests/fixtures/noop.sh")).expect("write executable");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod executable");
+    path
 }

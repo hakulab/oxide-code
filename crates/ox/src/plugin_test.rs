@@ -1034,6 +1034,12 @@ mod tests {
         assert_eq!(parsed["failed"], 1);
         assert_eq!(parsed["checks"][0]["name"], "initialize");
         assert_eq!(parsed["checks"][0]["status"], "fail");
+        assert!(
+            parsed["checks"][0]["detail"]
+                .as_str()
+                .expect("failure detail")
+                .contains("incompatible plugin protocol version")
+        );
     }
 
     #[tokio::test]

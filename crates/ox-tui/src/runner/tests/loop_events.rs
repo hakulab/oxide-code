@@ -189,7 +189,7 @@ async fn run_loop_clears_terminal_on_ctrl_l() {
 
 #[tokio::test]
 async fn run_loop_updates_async_statusline_sources() {
-    let ext_cmd = vec!["sh".into(), "-c".into(), "printf 'async-status-ok'".into()];
+    let ext_cmd = vec!["printf".into(), "async-status-ok".into()];
     let expected = "async-status-ok";
     let mut app = test_app().with_statusline(StatusLineConfig::with_command(ext_cmd));
 
@@ -217,9 +217,9 @@ async fn run_loop_updates_async_statusline_sources() {
 #[tokio::test]
 async fn run_loop_debounces_resize_and_refreshes_statusline_width() {
     let width_cmd = vec![
-        "sh".into(),
-        "-c".into(),
-        r#"sed -n 's/.*"width":\([0-9]*\).*/w=\1/p'"#.into(),
+        "sed".into(),
+        "-n".into(),
+        r#"s/.*"width":\([0-9]*\).*/w=\1/p"#.into(),
     ];
     let mut app = test_app().with_statusline(StatusLineConfig::with_command(width_cmd));
 
@@ -1110,7 +1110,7 @@ async fn run_loop_dispatches_shell_command_and_records_result() {
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
 
-    for ch in "!printf 'shell-%s' 'dispatch-ok'".chars() {
+    for ch in "!sh tests/fixtures/shell_dispatch.sh".chars() {
         tx.send(Ok(Event::Key(key(ch)))).expect("send key");
     }
     tx.send(Ok(Event::Key(key(KeyCode::Enter))))

@@ -412,7 +412,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::{
-        assert_process_exits, fixture_script, test_provider_config, wait_for_pid_file,
+        assert_process_exits, grandchild_script, test_provider_config, wait_for_pid_file,
     };
 
     #[tokio::test]
@@ -424,8 +424,8 @@ mod tests {
         let blank_file = NamedTempFile::new().unwrap();
         tokio::fs::write(blank_file.path(), "  \n ").await.unwrap();
 
-        let auth_cmd = vec!["sh".into(), "-c".into(), r"printf ' cmd-token \n'".into()];
-        let blank_cmd = vec!["sh".into(), "-c".into(), r"printf '   \n'".into()];
+        let auth_cmd = vec!["printf".into(), r" cmd-token \n".into()];
+        let blank_cmd = vec!["printf".into(), r"   \n".into()];
 
         // api_key takes precedence over api_key_file and auth_command.
         let all_set = ProviderConfig {
@@ -492,21 +492,18 @@ mod tests {
                 None,
                 |err| matches!(err, ConfigError::AuthCommandSpawn { .. }),
             ),
-            (
-                "non-zero exit",
-                vec!["sh".into(), "-c".into(), "exit 2".into()],
-                None,
-                |err| matches!(err, ConfigError::AuthCommandFailed { .. }),
-            ),
+            ("non-zero exit", vec!["false".into()], None, |err| {
+                matches!(err, ConfigError::AuthCommandFailed { .. })
+            }),
             (
                 "invalid utf-8",
-                vec!["sh".into(), "-c".into(), r"printf '\377\376'".into()],
+                vec!["printf".into(), r"\377\376".into()],
                 None,
                 |err| matches!(err, ConfigError::AuthCommandUtf8 { .. }),
             ),
             (
                 "timeout",
-                vec!["sh".into(), "-c".into(), "sleep 5".into()],
+                vec!["sleep".into(), "5".into()],
                 Some(100),
                 |err| {
                     matches!(
@@ -535,7 +532,7 @@ mod tests {
     async fn resolve_api_key_auth_command_timeout_kills_grandchild() {
         let dir = tempdir().expect("tempdir");
         let pid_file = dir.path().join("auth-grandchild.pid");
-        let script = fixture_script("spawn_grandchild.sh");
+        let script = grandchild_script();
 
         let cfg = ProviderConfig {
             auth_command: Some(vec![

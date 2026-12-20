@@ -265,6 +265,7 @@ mod tests {
     };
     use crate::agent::PermissionHandler;
     use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
+    use crate::test_support::hook_response;
 
     #[tokio::test]
     async fn evaluate_tool_permission_follows_three_step_precedence() {
@@ -501,13 +502,16 @@ mod tests {
     }
 
     fn permission_hook(decision: &str, reason: &str) -> HookRunner {
-        let script = format!(
-            r#"printf '{{"hookSpecificOutput":{{"permissionDecision":"{decision}","permissionDecisionReason":"{reason}"}}}}\n'"#
-        );
+        let response = json!({
+            "hookSpecificOutput": {
+                "permissionDecision": decision,
+                "permissionDecisionReason": reason,
+            }
+        });
         HookRunner::new(vec![HookConfig {
             event: HookEvent::PermissionRequest,
             matchers: vec!["bash".into()],
-            command: vec!["sh".into(), "-c".into(), script],
+            command: hook_response(&response.to_string()),
             timeout_ms: Some(5_000),
             on_error: HookErrorPolicy::default(),
         }])

@@ -28,7 +28,8 @@ pub struct ToolDisplay {
     /// Optional single-line header summary identifying the target of the tool call.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    /// Optional compact single-line status or result preview (for example `"+4 -2"` or `"42 lines"`).
+    /// Optional compact single-line status or result preview
+    /// (for example `"+4 -2"` or `"42 lines"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
     /// Ordered semantic content blocks rendered when expanding the tool output.
@@ -596,8 +597,8 @@ mod tests {
     }
 
     #[test]
-    fn display_block_deserializes_legacy_json_without_omitted_lines() {
-        let legacy = json!({
+    fn display_blocks_default_missing_optional_fields() {
+        let payload = json!({
             "blocks": [
                 { "type": "code", "content": "let x = 1;" },
                 { "type": "diff", "content": "+x", "truncated": true },
@@ -607,7 +608,7 @@ mod tests {
         });
 
         let decoded: ToolDisplay =
-            serde_json::from_value(legacy).expect("deserialize legacy ToolDisplay");
+            serde_json::from_value(payload).expect("deserialize ToolDisplay");
         assert_eq!(
             decoded.blocks,
             vec![
@@ -969,7 +970,13 @@ mod tests {
 
     #[test]
     fn tool_display_clamp_drops_both_diff_texts_when_combined_size_exceeds_cap() {
-        let half = MAX_DIFF_TEXT_BYTES / 2;
+        let diff = indoc! {"
+            @@ -1,1 +1,1 @@
+            -a
+            +b"
+        };
+        let old_text = "a".repeat(MAX_DIFF_TEXT_BYTES / 2);
+        let new_text = "b".repeat(MAX_DIFF_TEXT_BYTES - old_text.len());
         let at_limit = ToolDisplay::default()
             .with_block(DisplayBlock::Diff {
                 path: Some("ok.rs".into()),
@@ -977,9 +984,9 @@ mod tests {
                 start_line: Some(4),
                 additions: Some(1),
                 deletions: Some(1),
-                old_text: Some("a".repeat(half)),
-                new_text: Some("b".repeat(MAX_DIFF_TEXT_BYTES - half)),
-                content: "@@ -1,1 +1,1 @@\n-a\n+b".into(),
+                old_text: Some(old_text.clone()),
+                new_text: Some(new_text.clone()),
+                content: diff.into(),
                 truncated: false,
                 omitted_lines: None,
             })
@@ -991,7 +998,7 @@ mod tests {
                 old_text: Some(old),
                 new_text: Some(new),
                 ..
-            } if old.len() == half && new.len() == MAX_DIFF_TEXT_BYTES - half
+            } if old == &old_text && new == &new_text
         ));
 
         let over_limit = ToolDisplay::default()
@@ -1001,9 +1008,9 @@ mod tests {
                 start_line: Some(7),
                 additions: Some(1),
                 deletions: Some(1),
-                old_text: Some("a".repeat(half)),
-                new_text: Some("b".repeat(MAX_DIFF_TEXT_BYTES - half + 1)),
-                content: "@@ -1,1 +1,1 @@\n-a\n+b".into(),
+                old_text: Some(old_text),
+                new_text: Some(new_text + "b"),
+                content: diff.into(),
                 truncated: false,
                 omitted_lines: None,
             })
@@ -1016,7 +1023,7 @@ mod tests {
                 new_text: None,
                 content,
                 ..
-            } if content == "@@ -1,1 +1,1 @@\n-a\n+b"
+            } if content == diff
         ));
     }
 }

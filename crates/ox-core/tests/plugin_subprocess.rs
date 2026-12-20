@@ -41,8 +41,7 @@ async fn spawn_tool_call_and_shutdown() {
 }
 
 #[tokio::test]
-async fn spawn_crash_and_timeout_cleanup() {
-    // Unexpected child exit yields PluginError::Closed.
+async fn tool_calls_report_plugin_crashes_and_timeouts() {
     let crash_config = PluginConfig {
         name: "sh-crash".to_owned(),
         command: fixture_command("crash"),
@@ -65,7 +64,6 @@ async fn spawn_crash_and_timeout_cleanup() {
         "unexpected error variant: {crash_err:?}"
     );
 
-    // Hung child yields PluginError::Timeout and is cleaned up on drop.
     let hang_config = PluginConfig {
         name: "sh-hang".to_owned(),
         command: fixture_command("hang"),
@@ -95,19 +93,16 @@ async fn subprocess_timeout_sends_cancel_and_keeps_transport_usable() {
     let dir = tempdir().expect("tempdir");
     let cancel_log = dir.path().join("cancel.log");
 
-    let mut env = BTreeMap::new();
-    env.insert(
-        "OX_CANCEL_LOG".to_owned(),
-        cancel_log.to_string_lossy().into_owned(),
-    );
+    let mut command = fixture_command("cancel");
+    command.push(cancel_log.to_string_lossy().into_owned());
 
     let config = PluginConfig {
         name: "sh-cancel".to_owned(),
-        command: fixture_command("cancel"),
+        command,
         enabled: None,
         timeout_ms: Some(1_000),
         startup_timeout_ms: None,
-        env,
+        env: BTreeMap::new(),
         config: Value::Null,
     };
 
@@ -128,10 +123,19 @@ async fn subprocess_timeout_sends_cancel_and_keeps_transport_usable() {
     assert_eq!(pong.content, "pong-after-timeout");
 
     let recorded = std::fs::read_to_string(&cancel_log).expect("read cancel log");
-    assert!(
-        recorded.contains(r#""method":"$/cancelRequest""#) && recorded.contains(r#""id":2"#),
-        "expected $/cancelRequest for id 2, got: {recorded:?}"
-    );
+    let mut messages = recorded
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("valid JSON-RPC message"));
+    let request = messages.next().expect("hang request");
+    let cancel = messages.next().expect("cancellation notification");
+
+    assert_eq!(request["method"], "tool/call");
+    assert_eq!(request["params"]["name"], "hang");
+    assert!(!request["id"].is_null());
+    assert_eq!(cancel["method"], "$/cancelRequest");
+    assert!(cancel.get("id").is_none());
+    assert_eq!(cancel["params"]["id"], request["id"]);
+
     client.shutdown().await.expect("shutdown sh-cancel");
 }
 
@@ -140,19 +144,16 @@ async fn dropping_plugin_client_kills_grandchildren() {
     let dir = tempdir().expect("tempdir");
     let pid_file = dir.path().join("plugin-drop.pid");
 
-    let mut env = BTreeMap::new();
-    env.insert(
-        "OX_PID_FILE".to_owned(),
-        pid_file.to_string_lossy().into_owned(),
-    );
+    let mut command = fixture_command("grandchild");
+    command.push(pid_file.to_string_lossy().into_owned());
 
     let config = PluginConfig {
         name: "sh-drop-gc".to_owned(),
-        command: fixture_command("grandchild"),
+        command,
         enabled: None,
         timeout_ms: Some(5_000),
         startup_timeout_ms: None,
-        env,
+        env: BTreeMap::new(),
         config: Value::Null,
     };
 
@@ -167,7 +168,6 @@ async fn dropping_plugin_client_kills_grandchildren() {
 
 #[tokio::test]
 async fn spawn_honors_startup_timeout_ms_override_and_unbounded_init() {
-    // Slow initialize succeeds within startup_timeout_ms even when timeout_ms is shorter.
     let within_budget = PluginConfig {
         name: "slow-init-ok".to_owned(),
         command: slow_init_command(),
@@ -182,7 +182,6 @@ async fn spawn_honors_startup_timeout_ms_override_and_unbounded_init() {
         .expect("initialize should succeed within startup_timeout_ms");
     client.shutdown().await.expect("shutdown");
 
-    // Slow initialize times out when exceeding startup_timeout_ms even if timeout_ms is longer.
     let exceeds_budget = PluginConfig {
         name: "slow-init-timeout".to_owned(),
         command: slow_init_command(),
@@ -200,14 +199,15 @@ async fn spawn_honors_startup_timeout_ms_override_and_unbounded_init() {
         "expected Timeout(50), got {err:?}"
     );
 
-    // startup_timeout_ms = 0 disables the host-side initialize timeout while keeping shutdown bounded.
+    let mut command = slow_init_command();
+    command.push("--hang-shutdown".to_owned());
     let unbounded_init = PluginConfig {
         name: "slow-init-unbounded".to_owned(),
-        command: slow_init_command(),
+        command,
         enabled: Some(true),
         timeout_ms: Some(100),
         startup_timeout_ms: Some(0),
-        env: BTreeMap::from([("HANG_SHUTDOWN".to_owned(), "1".to_owned())]),
+        env: BTreeMap::new(),
         config: Value::Null,
     };
     let client = PluginClient::spawn(&unbounded_init, Arc::new(NoopHostCallback))

@@ -2534,15 +2534,15 @@ mod tests {
     async fn finish_worker_control_close_fires_session_end_only_when_agent_did_not() {
         let dir = TempDir::new().expect("tempdir");
         let marker = dir.path().join("close_hook.log");
-        let marker_path = marker.display();
         let make_hooks = || {
             ox_core::hooks::HookRunner::new(vec![ox_core::hooks::HookConfig {
                 event: ox_core::hooks::HookEvent::SessionEnd,
                 matchers: Vec::new(),
                 command: vec![
                     "sh".to_owned(),
-                    "-c".to_owned(),
-                    format!(r"printf 'ended\n' >> '{marker_path}'"),
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/session_end.sh")
+                        .to_owned(),
+                    marker.display().to_string(),
                 ],
                 timeout_ms: Some(5_000),
                 on_error: ox_core::hooks::HookErrorPolicy::default(),

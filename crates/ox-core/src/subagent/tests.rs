@@ -17,8 +17,8 @@ use crate::plugin::{PluginManager, PluginManifest, ToolDefinition, register_plug
 use crate::skills::SkillRegistry;
 use crate::test_support::{
     ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, StubTool, TEST_MODEL, TEST_MODEL_ALT,
-    error_turn, events_turn, test_manifest, test_provider_config, text_turn, text_turn_with_usage,
-    tool_call_turn,
+    error_turn, events_turn, hook_response, mock_hook_command, test_manifest, test_provider_config,
+    text_turn, text_turn_with_usage, tool_call_turn,
 };
 use crate::tools::EXIT_PLAN_MODE_TOOL_NAME;
 
@@ -93,11 +93,7 @@ async fn subagent_fires_subagent_stop_hook_on_completion() {
     let hooks = HookRunner::new(vec![HookConfig {
         event: HookEvent::SubagentStop,
         matchers: Vec::new(),
-        command: vec![
-            "sh".into(),
-            "-c".into(),
-            format!("cat > '{}'", marker.display()),
-        ],
+        command: mock_hook_command(&["capture", &marker.to_string_lossy()]),
         timeout_ms: None,
         on_error: HookErrorPolicy::default(),
     }]);
@@ -732,11 +728,7 @@ async fn ephemeral_fork_inherits_system_prompt_without_tools_hooks_or_session_wr
     let hooks = HookRunner::new(vec![HookConfig {
         event: HookEvent::SubagentStop,
         matchers: Vec::new(),
-        command: vec![
-            "sh".into(),
-            "-c".into(),
-            format!("echo fired > '{}'", marker.display()),
-        ],
+        command: vec!["touch".into(), marker.display().to_string()],
         timeout_ms: None,
         on_error: HookErrorPolicy::default(),
     }]);
@@ -1373,12 +1365,9 @@ async fn subagent_spawner_inherits_permission_handler_and_gates_tool_calls() {
     let ask_hooks = HookRunner::new(vec![HookConfig {
         event: HookEvent::PermissionRequest,
         matchers: vec!["probe".into()],
-        command: vec![
-            "sh".into(),
-            "-c".into(),
-            r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm probe"}}\n'"#
-                .into(),
-        ],
+        command: hook_response(
+            r#"{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm probe"}}"#,
+        ),
         timeout_ms: Some(5_000),
         on_error: HookErrorPolicy::default(),
     }]);

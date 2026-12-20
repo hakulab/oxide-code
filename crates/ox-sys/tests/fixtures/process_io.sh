@@ -1,0 +1,20 @@
+#!/bin/sh
+# Exercise process output capture with a reader or a closed stdin.
+
+set -eu
+
+[ "$#" -eq 1 ] || exit 2
+case "$1" in
+  echo)
+    cat
+    printf 'err-msg' >&2
+    ;;
+  close_stdin)
+    exec <&-
+    printf 'done'
+    ;;
+  *)
+    printf 'unknown process_io mode: %s\n' "$1" >&2
+    exit 2
+    ;;
+esac

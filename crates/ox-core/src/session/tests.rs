@@ -1769,9 +1769,6 @@ fn prune_sessions_filters_by_age_keep_latest_archived_and_exclusions() {
         .expect_err("empty prune policy must fail");
     assert!(matches!(empty_err, SessionError::EmptyPrunePolicy));
 
-    // Seed 5 sessions with explicit updated_at timestamps:
-    // s1 (5000, active), s2 (4000, archived), s3 (3000, active, live/excluded),
-    // s4 (2000, archived, parent of s1), s5 (1000, active).
     for (id, updated_at) in [
         ("s4", 2_000),
         ("s1", 5_000),
@@ -1802,7 +1799,6 @@ fn prune_sessions_filters_by_age_keep_latest_archived_and_exclusions() {
     store.archive_session("s2").expect("archive s2");
     store.archive_session("s4").expect("archive s4");
 
-    // 1. --archived-only + --older-than 2500 at now=6000 (cutoff=3500): only s4 matches.
     let archived_dry = store
         .prune_sessions_at(
             &PrunePolicy {
@@ -1826,13 +1822,10 @@ fn prune_sessions_filters_by_age_keep_latest_archived_and_exclusions() {
     assert_eq!(archived_dry.pruned_messages, 1);
     assert!(store.get_session("s4").expect("get s4").is_some());
 
-    // 2. --keep-latest 2 + --older-than 2500 (cutoff=3500) + exclude s3:
-    // Top 2 kept: s1 (5000), s2 (4000).
-    // Remaining older than 3500: s3 (excluded -> skipped), s4 (pruned), s5 (pruned).
     let mut excluded = std::collections::HashSet::new();
     excluded.insert("s3".to_owned());
     let policy = PrunePolicy {
-        older_than_ms: Some(2_500),
+        older_than_ms: Some(1_500),
         keep_latest: Some(2),
         archived_only: false,
         dry_run: true,
@@ -1852,7 +1845,6 @@ fn prune_sessions_filters_by_age_keep_latest_archived_and_exclusions() {
     assert_eq!(dry_report.pruned_messages, 2);
     assert_eq!(dry_report.skipped_excluded, 1);
 
-    // Execute the exact same policy with dry_run = false.
     let mut live_policy = policy;
     live_policy.dry_run = false;
     let report = store
@@ -1863,7 +1855,6 @@ fn prune_sessions_filters_by_age_keep_latest_archived_and_exclusions() {
     assert_eq!(report.pruned_messages, 2);
     assert_eq!(report.skipped_excluded, 1);
 
-    // Surviving sessions: s1, s2, s3; s1's parent_session_id cleared via ON DELETE SET NULL.
     let remaining: Vec<String> = store
         .list_sessions(SessionArchiveFilter::All)
         .expect("list remaining")
@@ -1926,7 +1917,6 @@ fn prune_and_gc_reclaim_orphan_blobs_while_preserving_shared_blobs() {
 
     store.archive_session("s-old").expect("archive s-old");
 
-    // Dry run predicts the unique blob will be orphaned while shared survives.
     let dry = store
         .prune_sessions(&PrunePolicy {
             archived_only: true,
@@ -1939,7 +1929,6 @@ fn prune_and_gc_reclaim_orphan_blobs_while_preserving_shared_blobs() {
     assert_eq!(dry.reclaimed_blob_bytes, unique_bytes.len() as u64);
     assert!(store.get_blob(&unique_sha).expect("get unique").is_some());
 
-    // Real prune deletes s-old and unique blob, preserving shared blob for s-keep.
     let report = store
         .prune_sessions(&PrunePolicy {
             archived_only: true,
@@ -1955,7 +1944,6 @@ fn prune_and_gc_reclaim_orphan_blobs_while_preserving_shared_blobs() {
         Some(shared_bytes.to_vec())
     );
 
-    // Deleting s-keep directly leaves shared_sha orphaned; standalone gc_orphan_blobs reclaims it.
     assert!(store.delete_session("s-keep").expect("delete s-keep"));
     assert!(
         store
