@@ -3798,9 +3798,12 @@ mod tests {
         }
 
         let resp = prompt_resp.expect("prompt error response");
+        let err_msg = resp["error"]["message"]
+            .as_str()
+            .expect("error message should be present");
         assert!(
-            resp.get("error").is_some(),
-            "attachment policy `error` must reject non-text attachment even without catalog entry: {resp}"
+            err_msg.contains("rejected by attachment policy"),
+            "expected attachment policy error, got: {err_msg}"
         );
         assert_eq!(wire.recorded_requests().len(), 0);
 

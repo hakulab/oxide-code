@@ -32,6 +32,7 @@ use ox_core::session::SessionStore;
 use ox_core::skills::format_skill_prompt;
 use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, ToolRegistry};
 use ox_jsonrpc::{Request as RpcRequest, RpcError};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -63,8 +64,9 @@ pub(crate) struct ClientSessionCapabilities {
 }
 
 /// Static descriptor for one ACP permission prompt option.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize)]
 pub(crate) struct PermissionOption {
+    #[serde(rename = "optionId")]
     id: &'static str,
     name: &'static str,
     kind: &'static str,
@@ -124,6 +126,7 @@ const UNCACHEABLE_PERMISSION_OPTIONS: &[PermissionOption] = &[
 pub(crate) struct RegisteredPermission {
     pending: PendingAcpPermission,
     offered_options: &'static [PermissionOption],
+    session_scope: Option<String>,
 }
 
 impl RegisteredPermission {
@@ -172,9 +175,31 @@ impl PendingPermissionRegistry {
             RegisteredPermission {
                 pending,
                 offered_options,
+                session_scope: None,
             },
         );
         req_id
+    }
+
+    fn mark_session_scoped(&self, id: &str, session_id: &str) {
+        if let Some(entry) = lock_unpoisoned(&self.pending).get_mut(id) {
+            entry.session_scope = Some(session_id.to_owned());
+        }
+    }
+
+    fn deny_for_session(&self, session_id: &str) {
+        let to_deny: Vec<RegisteredPermission> = {
+            let mut guard = lock_unpoisoned(&self.pending);
+            let ids: Vec<String> = guard
+                .iter()
+                .filter(|(_, entry)| entry.session_scope.as_deref() == Some(session_id))
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter().filter_map(|id| guard.remove(&id)).collect()
+        };
+        for entry in to_deny {
+            entry.respond(PermissionDecision::Deny);
+        }
     }
 }
 
@@ -280,7 +305,6 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         cmd_rx,
         session_cancel: CancellationToken::new(),
         in_flight_commands: Arc::new(InFlightCommandRegistry::default()),
-        session_perm_ids: HashSet::new(),
         writer: init.writer,
         permissions: init.permissions,
         session_store: init.session_store,
@@ -326,7 +350,6 @@ struct SessionWorker {
     cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
     session_cancel: CancellationToken,
     in_flight_commands: Arc<InFlightCommandRegistry>,
-    session_perm_ids: HashSet<String>,
     writer: OutboundWriter,
     permissions: Arc<PendingPermissionRegistry>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
@@ -358,7 +381,7 @@ impl SessionWorker {
                     match self.send_permission_request(pending).await {
                         PermissionSendStatus::Closed => break,
                         PermissionSendStatus::Written(Some(req_id)) => {
-                            self.session_perm_ids.insert(req_id);
+                            self.permissions.mark_session_scoped(&req_id, &self.session_id);
                         }
                         PermissionSendStatus::Written(None) => {}
                     }
@@ -376,7 +399,7 @@ impl SessionWorker {
         }
 
         self.session_cancel.cancel();
-        deny_active_permissions(&self.permissions, &mut self.session_perm_ids);
+        self.permissions.deny_for_session(&self.session_id);
         while let Ok(stale) = self.permission_rx.try_recv() {
             stale.respond(PermissionDecision::Deny);
         }
@@ -426,7 +449,7 @@ impl SessionWorker {
 
             SessionCommand::CancelSession { id } => {
                 self.in_flight_commands.cancel_all();
-                deny_active_permissions(&self.permissions, &mut self.session_perm_ids);
+                self.permissions.deny_for_session(&self.session_id);
                 if let Some(id) = id
                     && self.send_result(id, json!({})).await == WriteStatus::Closed
                 {
@@ -563,7 +586,7 @@ impl SessionWorker {
                             if is_prompt_owned {
                                 active_perm_ids.insert(req_id);
                             } else {
-                                self.session_perm_ids.insert(req_id);
+                                self.permissions.mark_session_scoped(&req_id, &self.session_id);
                             }
                         }
                         PermissionSendStatus::Written(None) => {}
@@ -628,7 +651,7 @@ impl SessionWorker {
                         } else if let PermissionSendStatus::Written(Some(req_id)) =
                             self.send_permission_request(pending).await
                         {
-                            self.session_perm_ids.insert(req_id);
+                            self.permissions.mark_session_scoped(&req_id, &self.session_id);
                         }
                     }
                 }
@@ -892,7 +915,7 @@ impl SessionWorker {
 
             WorkerControl::CancelSession => {
                 self.in_flight_commands.cancel_all();
-                deny_active_permissions(&self.permissions, &mut self.session_perm_ids);
+                self.permissions.deny_for_session(&self.session_id);
                 self.cancel_queued_prompts().await == WriteStatus::Closed
             }
 
@@ -1224,7 +1247,7 @@ impl SessionWorker {
                     match self.send_permission_request(pending).await {
                         PermissionSendStatus::Closed => break WorkerControl::OutputClosed,
                         PermissionSendStatus::Written(Some(req_id)) => {
-                            self.session_perm_ids.insert(req_id);
+                            self.permissions.mark_session_scoped(&req_id, &self.session_id);
                         }
                         PermissionSendStatus::Written(None) => {}
                     }
@@ -1618,7 +1641,6 @@ impl SessionWorker {
         let locations = extract_tool_locations(&pending.arguments, workdir);
         let offered_options =
             permission_options_for(&pending.tool_name, pending.cache_target.is_cacheable());
-        let options = build_permission_options(offered_options);
         let explicit_tool_call_id = pending.tool_call_id.clone();
         let arguments = pending.arguments.clone();
         let reason = pending
@@ -1654,7 +1676,7 @@ impl SessionWorker {
             json!({
                 "sessionId": self.session_id,
                 "toolCall": tool_call,
-                "options": options,
+                "options": offered_options,
             }),
         );
 
@@ -2464,21 +2486,6 @@ pub(crate) fn permission_options_for(
     }
 }
 
-fn build_permission_options(options: &[PermissionOption]) -> Value {
-    Value::Array(
-        options
-            .iter()
-            .map(|opt| {
-                json!({
-                    "optionId": opt.id,
-                    "name": opt.name,
-                    "kind": opt.kind,
-                })
-            })
-            .collect(),
-    )
-}
-
 fn map_stop_reason(reason: &AgentStopReason) -> &'static str {
     match reason {
         AgentStopReason::Completed(StopReason::MaxTokens) => "max_tokens",
@@ -2489,7 +2496,7 @@ fn map_stop_reason(reason: &AgentStopReason) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashMap, HashSet, VecDeque};
+    use std::collections::{HashMap, VecDeque};
     use std::sync::{Arc, Mutex};
 
     use futures_util::stream;
@@ -2509,7 +2516,9 @@ mod tests {
     };
     use ox_core::prompt::PromptTokenBreakdown;
     use ox_core::session::SessionStore;
-    use ox_core::test_support::{AgentTestBuilder, ScriptedPlugin, TEST_MODEL};
+    use ox_core::test_support::{
+        AgentTestBuilder, ScriptedPlugin, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER,
+    };
     use ox_core::tools::ToolRegistry;
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -2565,7 +2574,6 @@ mod tests {
             cmd_rx,
             session_cancel: CancellationToken::new(),
             in_flight_commands: Arc::new(InFlightCommandRegistry::default()),
-            session_perm_ids: HashSet::new(),
             writer: outbound,
             permissions: Arc::clone(&permissions),
             session_store,
@@ -4031,7 +4039,7 @@ mod tests {
         };
         let cheap_target = ox_core::subagent::ResolvedModelTarget {
             wire: Arc::clone(&wire),
-            model: "cheap-model".to_owned(),
+            model: TEST_MODEL.to_owned(),
             provider: Some("openai".to_owned()),
             pricing: Some(cheap_pricing),
             display_name: None,
@@ -4042,7 +4050,7 @@ mod tests {
         };
         let mut providers = std::collections::BTreeMap::new();
         providers.insert(
-            "test-provider".to_owned(),
+            TEST_PROVIDER.to_owned(),
             ox_core::config::ProviderConfig {
                 wire: ox_core::config::ProviderWire::OpenAi,
                 base_url: Some("http://127.0.0.1:9".to_owned()),
@@ -4061,8 +4069,8 @@ mod tests {
         models.insert(
             "cheap".to_owned(),
             ox_core::config::ModelConfig {
-                provider: "test-provider".to_owned(),
-                model: "cheap-model".to_owned(),
+                provider: TEST_PROVIDER.to_owned(),
+                model: TEST_MODEL.to_owned(),
                 extends: None,
                 pricing: Some(cheap_pricing),
                 context_window: Some(100_000),
@@ -4073,8 +4081,8 @@ mod tests {
         models.insert(
             "expensive".to_owned(),
             ox_core::config::ModelConfig {
-                provider: "test-provider".to_owned(),
-                model: "expensive-model".to_owned(),
+                provider: TEST_PROVIDER.to_owned(),
+                model: TEST_MODEL_ALT.to_owned(),
                 extends: None,
                 pricing: Some(expensive_pricing),
                 context_window: Some(200_000),
@@ -4085,7 +4093,7 @@ mod tests {
         let resolver = Arc::new(
             ox_core::subagent::ConfigModelResolver::new(
                 wire,
-                Some("test-provider".to_owned()),
+                Some(TEST_PROVIDER.to_owned()),
                 cheap_target.clone(),
                 providers,
                 models,

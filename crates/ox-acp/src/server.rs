@@ -1267,19 +1267,6 @@ fn load_persisted_session(
     }
 }
 
-fn update_forked_working_dir(store: &Mutex<SessionStore>, forked: &SessionRecord, dir: &Path) {
-    let workdir = canonical_workdir(dir);
-    if workdir != forked.working_dir
-        && let Err(err) = lock_unpoisoned(store).update_working_dir(&forked.id, &workdir)
-    {
-        tracing::warn!(
-            session_id = %forked.id,
-            error = %err,
-            "failed to update working_dir for forked ACP session"
-        );
-    }
-}
-
 fn fork_persisted_session(
     store: &Mutex<SessionStore>,
     source_id: &str,
@@ -1309,6 +1296,19 @@ fn fork_persisted_session(
         }
     };
     Ok((forked, messages))
+}
+
+fn update_forked_working_dir(store: &Mutex<SessionStore>, forked: &SessionRecord, dir: &Path) {
+    let workdir = canonical_workdir(dir);
+    if workdir != forked.working_dir
+        && let Err(err) = lock_unpoisoned(store).update_working_dir(&forked.id, &workdir)
+    {
+        tracing::warn!(
+            session_id = %forked.id,
+            error = %err,
+            "failed to update working_dir for forked ACP session"
+        );
+    }
 }
 
 fn parse_permission_decision(
