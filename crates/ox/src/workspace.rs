@@ -29,13 +29,13 @@ use tokio::sync::mpsc;
 use self::callback::ReloadedRuntimeUpdate;
 pub(crate) use self::callback::{SessionContextUpdate, WorkspaceHostCallback};
 use self::plugins::{
-    PluginSpawnInputs, attach_optional_plugins, build_attachment_resolver, find_plugin_config,
-    spawn_plugins_and_hooks, spawn_plugins_best_effort, spawn_single_plugin,
+    PluginSpawnInputs, attach_optional_plugins, find_plugin_config, spawn_plugins_and_hooks,
+    spawn_plugins_best_effort, spawn_single_plugin,
 };
 pub(crate) use self::plugins::{
-    SubagentWiring, build_tool_registry, collect_plugin_prompt_sections, fold_configured_plugins,
-    merge_inline_plugin_tables, resolve_effective_plugins, resolve_official_plugin_binary,
-    shutdown_plugins,
+    SubagentWiring, build_attachment_resolver, build_tool_registry, collect_plugin_prompt_sections,
+    fold_configured_plugins, merge_inline_plugin_tables, resolve_effective_plugins,
+    resolve_official_plugin_binary, shutdown_plugins,
 };
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
 pub(crate) use self::prompt::{collect_skill_roots, discover_skills};

@@ -12,6 +12,7 @@ use ox_core::agent::{
     AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, PreparedCompaction,
     RunOptions, SteeringMessage, SteeringMode, SteeringSender, steering_channel,
 };
+use ox_core::catalog::ModelPricing;
 use ox_core::client::{StopReason, Usage};
 use ox_core::commands::{
     CommandExecution, HeadlessCommandAction, HeadlessCommandCatalog, parse_headless_command,
@@ -64,7 +65,7 @@ pub(crate) struct ClientSessionCapabilities {
 /// Static descriptor for one ACP permission prompt option.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PermissionOption {
-    pub(crate) id: &'static str,
+    id: &'static str,
     name: &'static str,
     kind: &'static str,
 }
@@ -527,7 +528,12 @@ impl SessionWorker {
         steering_tx: ox_core::agent::SteeringSender,
     ) -> PromptOutcome {
         let mut active_perm_ids: HashSet<String> = HashSet::new();
-        let mut state = ActiveTurnState::default();
+        let config = self.session.agent().config();
+        let mut state = ActiveTurnState {
+            context_window: config.context_window,
+            pricing: config.pricing,
+            ..ActiveTurnState::default()
+        };
         let output_closed = self.writer.closed_token();
 
         let control = loop {
@@ -690,7 +696,11 @@ impl SessionWorker {
 
             AgentEvent::TurnUsage(usage) => {
                 *state.turn_usage.get_or_insert_default() += usage;
-                if self.write_usage_update(usage).await == WriteStatus::Closed {
+                if self
+                    .write_usage_update(usage, state.context_window, state.pricing)
+                    .await
+                    == WriteStatus::Closed
+                {
                     StreamStep::Stop(WorkerControl::OutputClosed)
                 } else {
                     StreamStep::Continue
@@ -1668,20 +1678,21 @@ impl SessionWorker {
         PermissionSendStatus::Written(Some(req_id))
     }
 
-    async fn write_usage_update(&mut self, usage: Usage) -> WriteStatus {
+    async fn write_usage_update(
+        &mut self,
+        usage: Usage,
+        context_window: Option<u64>,
+        pricing: Option<ModelPricing>,
+    ) -> WriteStatus {
         self.cumulative_usage += usage;
         self.latest_context_tokens = usage.context_fill();
-        let config = self.session.agent().config();
-        if let Some(turn_cost) = config
-            .pricing
-            .and_then(|rates| rates.estimate_cost_usd(&usage))
-        {
+        if let Some(turn_cost) = pricing.and_then(|rates| rates.estimate_cost_usd(&usage)) {
             let total = ((self.cumulative_cost_usd.unwrap_or(0.0) + turn_cost) * 1_000_000.0)
                 .round()
                 / 1_000_000.0;
             self.cumulative_cost_usd = Some(total);
         }
-        let update = build_usage_update(usage, config.context_window, self.cumulative_cost_usd);
+        let update = build_usage_update(usage, context_window, self.cumulative_cost_usd);
         self.send_session_update(update).await
     }
 
@@ -2128,6 +2139,8 @@ struct ActiveTurnState {
     saw_steering_injected: bool,
     saw_assistant_output: bool,
     turn_usage: Option<Usage>,
+    context_window: Option<u64>,
+    pricing: Option<ModelPricing>,
 }
 
 enum StreamStep {
@@ -3998,78 +4011,184 @@ mod tests {
         _ = client.shutdown().await;
     }
 
-    #[tokio::test]
-    async fn write_usage_update_accumulates_cost_per_turn_across_model_switch() {
-        let dir = TempDir::new().expect("tempdir");
-        let (mut worker, _cmd_tx, mut out_rx, _, _) =
-            make_worker(dir.path(), "s-cost-switch", Vec::new(), None, false);
-
-        let wire = Arc::clone(worker.session.agent().wire());
+    fn build_two_tier_pricing_resolver(
+        wire: Arc<dyn ox_core::client::Wire>,
+    ) -> (
+        ox_core::subagent::ResolvedModelTarget,
+        Arc<ox_core::subagent::ConfigModelResolver>,
+    ) {
+        let cheap_pricing = ox_core::catalog::ModelPricing {
+            input: 1.0,
+            output: 0.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+        };
+        let expensive_pricing = ox_core::catalog::ModelPricing {
+            input: 10.0,
+            output: 0.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+        };
         let cheap_target = ox_core::subagent::ResolvedModelTarget {
             wire: Arc::clone(&wire),
             model: "cheap-model".to_owned(),
-            provider: Some("test".to_owned()),
-            pricing: Some(ox_core::catalog::ModelPricing {
-                input: 1.0,
-                output: 0.0,
-                cache_read: 0.0,
-                cache_write: 0.0,
-            }),
+            provider: Some("openai".to_owned()),
+            pricing: Some(cheap_pricing),
             display_name: None,
             context_window: Some(100_000),
             max_output_tokens: None,
             reasoning_effort: None,
             catalog_model: None,
         };
+        let mut providers = std::collections::BTreeMap::new();
+        providers.insert(
+            "test-provider".to_owned(),
+            ox_core::config::ProviderConfig {
+                wire: ox_core::config::ProviderWire::OpenAi,
+                base_url: Some("http://127.0.0.1:9".to_owned()),
+                api_key: Some("test-key".to_owned()),
+                api_key_file: None,
+                auth_command: None,
+                extra_headers: std::collections::BTreeMap::new(),
+                extra_ca_certs: Vec::new(),
+                no_proxy: false,
+                timeout_ms: None,
+                max_retries: None,
+                retry_base_delay_ms: None,
+            },
+        );
+        let mut models = std::collections::BTreeMap::new();
+        models.insert(
+            "cheap".to_owned(),
+            ox_core::config::ModelConfig {
+                provider: "test-provider".to_owned(),
+                model: "cheap-model".to_owned(),
+                extends: None,
+                pricing: Some(cheap_pricing),
+                context_window: Some(100_000),
+                max_output_tokens: None,
+                reasoning_effort: None,
+            },
+        );
+        models.insert(
+            "expensive".to_owned(),
+            ox_core::config::ModelConfig {
+                provider: "test-provider".to_owned(),
+                model: "expensive-model".to_owned(),
+                extends: None,
+                pricing: Some(expensive_pricing),
+                context_window: Some(200_000),
+                max_output_tokens: None,
+                reasoning_effort: None,
+            },
+        );
+        let resolver = Arc::new(
+            ox_core::subagent::ConfigModelResolver::new(
+                wire,
+                Some("test-provider".to_owned()),
+                cheap_target.clone(),
+                providers,
+                models,
+                std::collections::BTreeMap::new(),
+                ox_core::catalog::ModelCatalog::default(),
+            )
+            .with_default_model_key(Some("cheap".to_owned())),
+        );
+        (cheap_target, resolver)
+    }
+
+    #[tokio::test]
+    async fn write_usage_update_accumulates_cost_per_turn_across_model_switch() {
+        let dir = TempDir::new().expect("tempdir");
+        let (mut worker, cmd_tx, mut out_rx, _, _) =
+            make_worker(dir.path(), "s-cost-switch", Vec::new(), None, false);
+
+        let (cheap_target, resolver) =
+            build_two_tier_pricing_resolver(Arc::clone(worker.session.agent().wire()));
         worker
             .session
             .agent_mut()
             .apply_model_target(&cheap_target, None);
+        worker.session = worker
+            .session
+            .with_model_resolver(resolver)
+            .with_active_model_key("cheap");
 
         let turn_usage = Usage {
             input_tokens: 1_000,
             ..Usage::default()
         };
-        assert_eq!(
-            worker.write_usage_update(turn_usage).await,
-            WriteStatus::Written
-        );
 
-        let expensive_target = ox_core::subagent::ResolvedModelTarget {
-            wire,
-            model: "expensive-model".to_owned(),
-            provider: Some("test".to_owned()),
-            pricing: Some(ox_core::catalog::ModelPricing {
-                input: 10.0,
-                output: 0.0,
-                cache_read: 0.0,
-                cache_write: 0.0,
-            }),
-            display_name: None,
-            context_window: Some(200_000),
-            max_output_tokens: None,
-            reasoning_effort: None,
-            catalog_model: None,
-        };
-        worker
-            .session
-            .agent_mut()
-            .apply_model_target(&expensive_target, None);
+        let (stream_tx_1, agent_stream_1) = unbounded_agent_stream();
+        let (steering_tx_1, _steering_rx_1) = steering_channel();
+        let drive_1 = tokio::spawn(async move {
+            let outcome = worker
+                .drive_prompt_stream(
+                    Some(&json!(1)),
+                    &ToolRegistry::new(),
+                    agent_stream_1,
+                    CancellationToken::new(),
+                    steering_tx_1,
+                )
+                .await;
+            (worker, outcome)
+        });
 
-        assert_eq!(
-            worker.write_usage_update(turn_usage).await,
-            WriteStatus::Written
-        );
+        cmd_tx
+            .send(SessionCommand::SetConfigOption {
+                id: Some(json!(99)),
+                config_id: "model".to_owned(),
+                value: "expensive".to_owned(),
+            })
+            .expect("send mid-turn model switch");
+        loop {
+            let msg = recv_json(&mut out_rx, "mid-turn model switch reply").await;
+            if msg.get("id") == Some(&json!(99)) {
+                assert!(msg.get("error").is_none(), "switch must succeed: {msg}");
+                break;
+            }
+        }
 
-        let updates = drain_outbound(&mut out_rx);
-        assert_eq!(updates.len(), 2);
-        assert_eq!(
-            updates[0]["params"]["update"]["cost"]["amount"],
-            json!(0.001)
-        );
-        assert_eq!(
-            updates[1]["params"]["update"]["cost"]["amount"],
-            json!(0.011)
-        );
+        stream_tx_1
+            .send(AgentEvent::TurnUsage(turn_usage))
+            .expect("send turn 1 usage");
+        stream_tx_1
+            .send(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                messages: Vec::new(),
+            })
+            .expect("finish turn 1");
+        let (mut worker, _) = drive_1.await.expect("join turn 1");
+
+        let usage_1 = recv_json(&mut out_rx, "turn 1 usage_update").await;
+        assert_eq!(usage_1["params"]["update"]["size"], json!(100_000));
+        assert_eq!(usage_1["params"]["update"]["cost"]["amount"], json!(0.001));
+
+        let (stream_tx_2, agent_stream_2) = unbounded_agent_stream();
+        let (steering_tx_2, _steering_rx_2) = steering_channel();
+        stream_tx_2
+            .send(AgentEvent::TurnUsage(turn_usage))
+            .expect("send turn 2 usage");
+        stream_tx_2
+            .send(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                messages: Vec::new(),
+            })
+            .expect("finish turn 2");
+        _ = worker
+            .drive_prompt_stream(
+                Some(&json!(2)),
+                &ToolRegistry::new(),
+                agent_stream_2,
+                CancellationToken::new(),
+                steering_tx_2,
+            )
+            .await;
+
+        let usage_2 = recv_json(&mut out_rx, "turn 2 usage_update").await;
+        assert_eq!(usage_2["params"]["update"]["size"], json!(200_000));
+        assert_eq!(usage_2["params"]["update"]["cost"]["amount"], json!(0.011));
     }
 }

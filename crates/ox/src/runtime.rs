@@ -165,21 +165,6 @@ impl ResolvedRuntime {
         parent_wire: Arc<dyn Wire>,
         default_reasoning_effort: Option<ReasoningEffort>,
     ) -> Arc<ConfigModelResolver> {
-        self.build_config_model_resolver_with_profiles(
-            parent_wire,
-            default_reasoning_effort,
-            self.subagent.profiles.clone(),
-            self.subagent.catalog.clone(),
-        )
-    }
-
-    pub(crate) fn build_config_model_resolver_with_profiles(
-        &self,
-        parent_wire: Arc<dyn Wire>,
-        default_reasoning_effort: Option<ReasoningEffort>,
-        profiles: BTreeMap<String, AgentProfile>,
-        catalog: ModelCatalog,
-    ) -> Arc<ConfigModelResolver> {
         let default_target = ResolvedModelTarget {
             wire: Arc::clone(&parent_wire),
             model: self.model.wire_model.clone(),
@@ -191,6 +176,21 @@ impl ResolvedRuntime {
             reasoning_effort: default_reasoning_effort,
             catalog_model: self.model.catalog_model.clone(),
         };
+        self.build_config_model_resolver_with_profiles(
+            parent_wire,
+            default_target,
+            self.subagent.profiles.clone(),
+            self.subagent.catalog.clone(),
+        )
+    }
+
+    pub(crate) fn build_config_model_resolver_with_profiles(
+        &self,
+        parent_wire: Arc<dyn Wire>,
+        default_target: ResolvedModelTarget,
+        profiles: BTreeMap<String, AgentProfile>,
+        catalog: ModelCatalog,
+    ) -> Arc<ConfigModelResolver> {
         Arc::new(
             ConfigModelResolver::new(
                 parent_wire,
