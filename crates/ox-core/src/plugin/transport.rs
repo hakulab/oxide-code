@@ -37,6 +37,13 @@ pub(super) struct RpcCall<'a> {
     pub(super) cancel: Option<&'a CancellationToken>,
 }
 
+pub(super) struct SendFailure {
+    pub(super) error: PluginError,
+    /// `true` once the request frame has been queued to the writer task and may have reached the
+    /// plugin process.
+    pub(super) sent: bool,
+}
+
 struct PendingState {
     closed: bool,
     requests: HashMap<u64, oneshot::Sender<Result<Value, PluginError>>>,
@@ -231,18 +238,36 @@ impl PluginTransport {
     }
 
     pub(super) async fn send_request(&self, call: RpcCall<'_>) -> Result<Value, PluginError> {
+        self.send_request_tracked(call)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    pub(super) async fn send_request_tracked(
+        &self,
+        call: RpcCall<'_>,
+    ) -> Result<Value, SendFailure> {
         if call.cancel.is_some_and(CancellationToken::is_cancelled) {
-            return Err(PluginError::Cancelled);
+            return Err(SendFailure {
+                error: PluginError::Cancelled,
+                sent: false,
+            });
         }
 
         let request = ox_jsonrpc::Request::new(call.id, call.method, call.params);
-        let bytes = frame_message(&request)?;
+        let bytes = frame_message(&request).map_err(|err| SendFailure {
+            error: PluginError::Serialize(err),
+            sent: false,
+        })?;
 
         let (tx, rx) = oneshot::channel();
         {
             let mut state = crate::lock_unpoisoned(&self.pending);
             if state.closed {
-                return Err(PluginError::Closed);
+                return Err(SendFailure {
+                    error: PluginError::Closed,
+                    sent: false,
+                });
             }
             _ = state.requests.insert(call.id, tx);
         }
@@ -253,10 +278,13 @@ impl PluginTransport {
             _ = crate::lock_unpoisoned(&self.pending)
                 .requests
                 .remove(&call.id);
-            return Err(PluginError::Closed);
+            return Err(SendFailure {
+                error: PluginError::Closed,
+                sent: false,
+            });
         }
 
-        tokio::select! {
+        let outcome = tokio::select! {
             biased;
             () = cancelled_or_pending(call.cancel) => {
                 guard.cancel_now();
@@ -273,7 +301,8 @@ impl PluginTransport {
                 guard.cancel_now();
                 Err(PluginError::Timeout(timeout_ms))
             }
-        }
+        };
+        outcome.map_err(|error| SendFailure { error, sent: true })
     }
 
     pub(super) fn send_notification(&self, method: &str, params: Value) -> Result<(), PluginError> {

@@ -413,6 +413,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use indoc::{formatdoc, indoc};
     use ox_jsonrpc::{Request, Response, read_line, write_message};
     use ox_protocol::plugin::{
@@ -1297,6 +1299,115 @@ mod tests {
         }
 
         send_json(&mut host_out, &Request::new(8, "shutdown", json!({}))).await;
+        _ = read_json(&mut host_in).await;
+        server.await.expect("join").expect("clean shutdown");
+    }
+
+    #[tokio::test]
+    async fn interleaved_permission_request_during_prompt_wait_receives_response() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(workspace.join("src")).expect("create src");
+        let cwd = workspace.to_string_lossy().into_owned();
+
+        let config = GuardConfig::from_toml_str(indoc! {r#"
+            [file_edits]
+            enabled = true
+
+            [[rules]]
+            event = "PromptWait"
+            matchers = ["idle_prompt"]
+            kind = "prompt"
+            prompt = "Inspect prompt wait for {{wait_kind}}"
+        "#})
+        .expect("valid config");
+
+        let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
+        let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
+        let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+
+        let mut host_in = BufReader::new(host_rx);
+        let mut host_out = host_tx;
+
+        send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+        let init_resp: Response =
+            serde_json::from_value(read_json(&mut host_in).await).expect("init response");
+        assert!(init_resp.into_result().is_ok());
+
+        send_json(
+            &mut host_out,
+            &Request::new(
+                2,
+                "hook/invoke",
+                json!({
+                    "event": "PromptWait",
+                    "wait_kind": "idle_prompt",
+                    "cwd": cwd,
+                }),
+            ),
+        )
+        .await;
+
+        let cb: Request =
+            serde_json::from_value(read_json(&mut host_in).await).expect("host/complete request");
+        assert_eq!(cb.method, HOST_METHOD_COMPLETE);
+        let cb_id = cb.id.expect("callback id");
+
+        send_json(
+            &mut host_out,
+            &Request::new(
+                3,
+                "hook/invoke",
+                json!({
+                    "event": "PermissionRequest",
+                    "cwd": cwd,
+                    "session_mode": "auto",
+                    "tool_name": "edit",
+                    "tool_input": { "path": "src/main.rs" },
+                    "tool_read_only": false,
+                }),
+            ),
+        )
+        .await;
+        send_json(
+            &mut host_out,
+            &Response::ok(
+                cb_id,
+                json!({ "content": r#"{"ok": true, "reason": "ready"}"# }),
+            ),
+        )
+        .await;
+
+        let wait_resp: Response = serde_json::from_value(
+            tokio::time::timeout(Duration::from_secs(2), read_json(&mut host_in))
+                .await
+                .expect("PromptWait response should arrive"),
+        )
+        .expect("PromptWait response");
+        assert_eq!(wait_resp.id, json!(2));
+        let wait_hook: PluginHookResult =
+            serde_json::from_value(wait_resp.into_result().expect("PromptWait ok"))
+                .expect("PromptWait hook result");
+        assert!(!wait_hook.block);
+
+        let perm_resp: Response = serde_json::from_value(
+            tokio::time::timeout(Duration::from_secs(2), read_json(&mut host_in))
+                .await
+                .expect("interleaved PermissionRequest response should arrive"),
+        )
+        .expect("PermissionRequest response");
+        assert_eq!(perm_resp.id, json!(3));
+        let perm_hook: PluginHookResult =
+            serde_json::from_value(perm_resp.into_result().expect("PermissionRequest ok"))
+                .expect("PermissionRequest hook result");
+        assert_eq!(
+            perm_hook
+                .hook_specific_output
+                .and_then(|o| o.permission_decision),
+            Some(ox_protocol::plugin::PermissionDecision::Allow)
+        );
+
+        send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
         _ = read_json(&mut host_in).await;
         server.await.expect("join").expect("clean shutdown");
     }

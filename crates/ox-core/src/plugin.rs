@@ -227,6 +227,13 @@ struct SpawnSource {
     callback: Arc<dyn HostCallback>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CrashReplay<'a> {
+    Allow,
+    AllowIfReadOnlyTool(&'a str),
+    Forbid,
+}
+
 #[derive(Debug, Clone)]
 enum HealthState {
     Healthy,
@@ -510,8 +517,13 @@ impl PluginClient {
             agent_id: options.agent_id.map(str::to_owned),
         })?;
 
+        let replay = if self.is_read_only_tool(name) {
+            CrashReplay::AllowIfReadOnlyTool(name)
+        } else {
+            CrashReplay::Forbid
+        };
         let result = self
-            .request_with_cancel("tool/call", params, options.cancel)
+            .request_with_cancel("tool/call", params, options.cancel, replay)
             .await?;
         let parsed: ToolCallResult = serde_json::from_value(result)?;
         Ok(ToolOutput {
@@ -521,12 +533,32 @@ impl PluginClient {
         })
     }
 
+    fn is_read_only_tool(&self, name: &str) -> bool {
+        crate::lock_unpoisoned(&self.handshake)
+            .manifest
+            .tools
+            .iter()
+            .rfind(|tool| tool.name == name)
+            .is_some_and(|tool| tool.read_only)
+    }
+
+    fn allows_crash_replay(&self, replay: CrashReplay<'_>) -> bool {
+        match replay {
+            CrashReplay::Allow => true,
+            CrashReplay::AllowIfReadOnlyTool(name) => self.is_read_only_tool(name),
+            CrashReplay::Forbid => false,
+        }
+    }
+
     /// Queries the plugin's current slash commands via optional `command/list`.
     ///
     /// If the plugin does not implement `command/list` (returns `-32601`), falls back to the static
     /// commands advertised in [`PluginManifest::commands`].
     pub async fn list_commands(&self) -> Result<Vec<PluginCommand>, PluginError> {
-        match self.request("command/list", json!({})).await {
+        match self
+            .request("command/list", json!({}), CrashReplay::Allow)
+            .await
+        {
             Ok(result) => {
                 let parsed: CommandListResult = serde_json::from_value(result)?;
                 Ok(parsed.commands)
@@ -556,14 +588,18 @@ impl PluginClient {
             context: context.clone(),
             trusted,
         })?;
-        let result = self.request("command/invoke", params).await?;
+        let result = self
+            .request("command/invoke", params, CrashReplay::Forbid)
+            .await?;
         Ok(serde_json::from_value(result)?)
     }
 
     /// Invokes a subscribed lifecycle hook via `hook/invoke`.
     pub async fn invoke_hook(&self, input: &HookInput) -> Result<PluginHookResult, PluginError> {
         let params = serde_json::to_value(input)?;
-        let result = self.request("hook/invoke", params).await?;
+        let result = self
+            .request("hook/invoke", params, CrashReplay::Forbid)
+            .await?;
         Ok(serde_json::from_value(result)?)
     }
 
@@ -576,7 +612,10 @@ impl PluginClient {
         params: &PromptSectionsParams,
     ) -> Result<Vec<PromptSection>, PluginError> {
         let raw_params = serde_json::to_value(params)?;
-        match self.request("prompt/sections", raw_params).await {
+        match self
+            .request("prompt/sections", raw_params, CrashReplay::Allow)
+            .await
+        {
             Ok(result) => {
                 let parsed: PromptSectionsResult = serde_json::from_value(result)?;
                 Ok(parsed.sections)
@@ -597,7 +636,9 @@ impl PluginClient {
         params: &AttachmentConvertParams,
     ) -> Result<Vec<ContentBlock>, PluginError> {
         let raw_params = serde_json::to_value(params)?;
-        let result = self.request("attachment/convert", raw_params).await?;
+        let result = self
+            .request("attachment/convert", raw_params, CrashReplay::Allow)
+            .await?;
         let parsed: AttachmentConvertResult<ContentBlock> = serde_json::from_value(result)?;
         Ok(parsed.blocks)
     }
@@ -608,7 +649,9 @@ impl PluginClient {
         params: &CompactionRpcParams,
     ) -> Result<CompactionRpcResult, PluginError> {
         let raw_params = serde_json::to_value(params)?;
-        let result = self.request("compaction/compact", raw_params).await?;
+        let result = self
+            .request("compaction/compact", raw_params, CrashReplay::Forbid)
+            .await?;
         Ok(serde_json::from_value(result)?)
     }
 
@@ -617,7 +660,9 @@ impl PluginClient {
         let params = serde_json::to_value(TaskCancelParams {
             task_id: task_id.to_owned(),
         })?;
-        let result = self.request(METHOD_TASK_CANCEL, params).await?;
+        let result = self
+            .request(METHOD_TASK_CANCEL, params, CrashReplay::Forbid)
+            .await?;
         Ok(serde_json::from_value(result)?)
     }
 
@@ -630,7 +675,9 @@ impl PluginClient {
         let params = serde_json::to_value(ServiceRestartParams {
             name: service.to_owned(),
         })?;
-        let result = self.request(METHOD_SERVICE_RESTART, params).await?;
+        let result = self
+            .request(METHOD_SERVICE_RESTART, params, CrashReplay::Forbid)
+            .await?;
         let parsed: ServiceRestartResult = serde_json::from_value(result)?;
         {
             let mut guard = crate::lock_unpoisoned(&self.handshake);
@@ -697,8 +744,13 @@ impl PluginClient {
         }
     }
 
-    async fn request(&self, method: &str, params: Value) -> Result<Value, PluginError> {
-        self.request_with_cancel(method, params, None).await
+    async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        replay: CrashReplay<'_>,
+    ) -> Result<Value, PluginError> {
+        self.request_with_cancel(method, params, None, replay).await
     }
 
     async fn request_with_cancel(
@@ -706,6 +758,7 @@ impl PluginClient {
         method: &str,
         params: Value,
         cancel: Option<&CancellationToken>,
+        replay: CrashReplay<'_>,
     ) -> Result<Value, PluginError> {
         let (generation, transport) = {
             let slot = crate::lock_unpoisoned(&self.slot);
@@ -744,7 +797,7 @@ impl PluginClient {
 
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         match transport
-            .send_request(RpcCall {
+            .send_request_tracked(RpcCall {
                 id,
                 method,
                 params: params.clone(),
@@ -754,11 +807,16 @@ impl PluginClient {
             .await
         {
             Ok(value) => Ok(value),
-            Err(err) if is_restartable_transport_error(&err) && transport.is_closed() => {
+            Err(failure)
+                if is_restartable_transport_error(&failure.error) && transport.is_closed() =>
+            {
                 if self.spawn_source.is_none() {
-                    return Err(err);
+                    return Err(failure.error);
                 }
                 let new_transport = self.ensure_restarted(generation, cancel).await?;
+                if failure.sent && !self.allows_crash_replay(replay) {
+                    return Err(failure.error);
+                }
                 let retry_id = self.next_id.fetch_add(1, Ordering::Relaxed);
                 new_transport
                     .send_request(RpcCall {
@@ -770,7 +828,7 @@ impl PluginClient {
                     })
                     .await
             }
-            Err(err) => Err(err),
+            Err(failure) => Err(failure.error),
         }
     }
 

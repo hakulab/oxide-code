@@ -573,6 +573,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn serve_ndjson_dispatches_interleaved_request_arriving_during_call_peer() {
+        let (mut host_tx, server_rx) = tokio::io::duplex(4096);
+        let (server_tx, host_rx) = tokio::io::duplex(4096);
+        let mut host_lines = BufReader::new(host_rx);
+
+        let server = tokio::spawn(serve_ndjson(
+            server_rx,
+            server_tx,
+            async |lines, writer, req| {
+                let id = req.id.expect("request should have id");
+                match req.method.as_str() {
+                    "wait_peer" => {
+                        let reply: Value = call_peer(
+                            lines,
+                            writer,
+                            "cb-1",
+                            "host/complete",
+                            &json!({ "prompt": "hi" }),
+                        )
+                        .await
+                        .expect("peer callback should succeed");
+                        DispatchAction::Reply(Response::ok(id, reply))
+                    }
+                    "ping" => DispatchAction::Reply(Response::ok(id, json!({ "pong": true }))),
+                    "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
+                    other => {
+                        DispatchAction::Reply(Response::err(id, RpcError::method_not_found(other)))
+                    }
+                }
+            },
+        ));
+
+        write_message(&mut host_tx, &Request::new(1, "wait_peer", json!({})))
+            .await
+            .expect("write wait_peer");
+
+        let cb_line = read_line(&mut host_lines)
+            .await
+            .expect("read callback")
+            .expect("callback line");
+        let cb_req: Request = serde_json::from_str(&cb_line).expect("parse callback request");
+        assert_eq!(cb_req.id, Some(json!("cb-1")));
+        assert_eq!(cb_req.method, "host/complete");
+
+        write_message(
+            &mut host_tx,
+            &Notification::new("host/notice", json!({ "ignored": true })),
+        )
+        .await
+        .expect("write interleaved notification");
+        write_message(&mut host_tx, &Request::new(2, "ping", json!({})))
+            .await
+            .expect("write interleaved ping");
+        write_message(
+            &mut host_tx,
+            &Response::ok("cb-1", json!({ "completed": true })),
+        )
+        .await
+        .expect("write callback response");
+
+        let wait_resp =
+            tokio::time::timeout(Duration::from_secs(2), read_response(&mut host_lines))
+                .await
+                .expect("wait_peer response should arrive");
+        assert_eq!(wait_resp.id, json!(1));
+        assert_eq!(wait_resp.result, Some(json!({ "completed": true })));
+
+        let ping_resp =
+            tokio::time::timeout(Duration::from_secs(2), read_response(&mut host_lines))
+                .await
+                .expect("interleaved ping response should arrive");
+        assert_eq!(ping_resp.id, json!(2));
+        assert_eq!(ping_resp.result, Some(json!({ "pong": true })));
+
+        write_message(&mut host_tx, &Request::new(3, "shutdown", json!({})))
+            .await
+            .expect("write shutdown");
+        let shutdown_resp = read_response(&mut host_lines).await;
+        assert_eq!(shutdown_resp.id, json!(3));
+
+        server.await.expect("join server").expect("server ok");
+    }
+    #[tokio::test]
     async fn serve_ndjson_concurrent_dispatches_concurrently_cancels_and_drains_on_shutdown() {
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (client_read, mut client_write) = tokio::io::split(client_io);

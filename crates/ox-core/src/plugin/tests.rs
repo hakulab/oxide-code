@@ -1515,10 +1515,12 @@ async fn call_raw_and_notify_exchange_arbitrary_jsonrpc_messages() {
 async fn idle_dead_plugin_restarts_before_sending_next_request() {
     let dir = tempdir().expect("tempdir");
     let count_file = dir.path().join("spawn-count");
+    let call_count_file = dir.path().join("call-count");
     let cfg = RestartPluginFixture::new("idle-exit", &count_file)
         .exit_after_first_init()
+        .call_count_file(&call_count_file)
         .content_prefix("recovered-idle")
-        .with_ping_tool()
+        .with_write_tool()
         .build();
 
     let disconnected = Arc::new(Notify::new());
@@ -1537,12 +1539,13 @@ async fn idle_dead_plugin_restarts_before_sending_next_request() {
         .expect("idle child exit should mark transport closed before next RPC");
 
     let out = client
-        .call_tool("ping", json!({}), ToolCallOptions::default())
+        .call_tool("write", json!({}), ToolCallOptions::default())
         .await
-        .expect("next RPC should restart closed transport and succeed");
+        .expect("unsent mutating RPC should restart closed transport and succeed");
     assert_eq!(out, ToolOutput::ok("recovered-idle-2"));
     assert!(!client.is_unavailable());
     assert_eq!(read_spawn_count(&count_file), 2);
+    assert_eq!(read_spawn_count(&call_count_file), 1);
 
     let mut events = Vec::new();
     while let Ok(event) = lifecycle_rx.try_recv() {
@@ -1765,11 +1768,119 @@ async fn assert_unavailable_fast_fails(client: &Arc<PluginClient>, dir: &Path, c
 }
 
 #[tokio::test]
+async fn crash_recovery_replays_read_only_tool_but_not_mutating_tool() {
+    let dir = tempdir().expect("tempdir");
+
+    let readonly_spawns = dir.path().join("readonly-spawns");
+    let readonly_calls = dir.path().join("readonly-calls");
+    let readonly_cfg = RestartPluginFixture::new("readonly-crash", &readonly_spawns)
+        .crash_first_tool()
+        .call_count_file(&readonly_calls)
+        .with_ping_tool()
+        .build();
+
+    let readonly_client = PluginClient::spawn(&readonly_cfg, Arc::new(NoopHostCallback))
+        .await
+        .expect("spawn read-only fixture")
+        .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS]);
+
+    let readonly_out = readonly_client
+        .call_tool("ping", json!({}), ToolCallOptions::default())
+        .await
+        .expect("read-only tool call should replay after crash");
+    assert_eq!(readonly_out, ToolOutput::ok("ok-2"));
+    assert_eq!(read_spawn_count(&readonly_spawns), 2);
+    assert_eq!(read_spawn_count(&readonly_calls), 2);
+    readonly_client
+        .shutdown()
+        .await
+        .expect("shutdown readonly_client");
+
+    let mutating_spawns = dir.path().join("mutating-spawns");
+    let mutating_calls = dir.path().join("mutating-calls");
+    let mutating_cfg = RestartPluginFixture::new("mutating-crash", &mutating_spawns)
+        .crash_first_tool()
+        .call_count_file(&mutating_calls)
+        .with_ping_tool()
+        .with_write_tool()
+        .build();
+
+    let mutating_client = PluginClient::spawn(&mutating_cfg, Arc::new(NoopHostCallback))
+        .await
+        .expect("spawn mutating fixture")
+        .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS]);
+
+    let err = mutating_client
+        .call_tool("write", json!({}), ToolCallOptions::default())
+        .await
+        .expect_err("mutating tool call must not replay after in-flight crash");
+    assert!(
+        matches!(err, PluginError::Closed | PluginError::Io(_)),
+        "expected crash error, got: {err:?}"
+    );
+    assert!(!mutating_client.is_unavailable());
+    assert_eq!(read_spawn_count(&mutating_spawns), 2);
+    assert_eq!(read_spawn_count(&mutating_calls), 1);
+
+    let follow_up = mutating_client
+        .call_tool("write", json!({}), ToolCallOptions::default())
+        .await
+        .expect("subsequent call should use the restarted plugin");
+    assert_eq!(follow_up, ToolOutput::ok("ok-2"));
+    assert_eq!(read_spawn_count(&mutating_spawns), 2);
+    assert_eq!(read_spawn_count(&mutating_calls), 2);
+    mutating_client
+        .shutdown()
+        .await
+        .expect("shutdown mutating_client");
+}
+
+#[tokio::test]
+async fn crash_recovery_skips_replay_when_restarted_manifest_withdraws_read_only() {
+    let dir = tempdir().expect("tempdir");
+    let spawns = dir.path().join("downgrade-spawns");
+    let calls = dir.path().join("downgrade-calls");
+    let cfg = RestartPluginFixture::new("downgrade-crash", &spawns)
+        .crash_first_tool()
+        .call_count_file(&calls)
+        .with_ping_tool()
+        .downgrade_ping_after_first()
+        .build();
+
+    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        .await
+        .expect("spawn downgrade fixture")
+        .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS]);
+
+    let err = client
+        .call_tool("ping", json!({}), ToolCallOptions::default())
+        .await
+        .expect_err("tool call must not replay when restarted manifest withdraws read_only");
+    assert!(
+        matches!(err, PluginError::Closed | PluginError::Io(_)),
+        "expected crash error, got: {err:?}"
+    );
+    assert!(!client.is_unavailable());
+    assert_eq!(read_spawn_count(&spawns), 2);
+    assert_eq!(read_spawn_count(&calls), 1);
+
+    let follow_up = client
+        .call_tool("ping", json!({}), ToolCallOptions::default())
+        .await
+        .expect("subsequent call should run on restarted plugin");
+    assert_eq!(follow_up, ToolOutput::ok("ok-2"));
+    assert_eq!(read_spawn_count(&spawns), 2);
+    assert_eq!(read_spawn_count(&calls), 2);
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn concurrent_callers_share_single_restart_attempt() {
     let dir = tempdir().expect("tempdir");
     let count_file = dir.path().join("spawn-count");
     let cfg = RestartPluginFixture::new("concurrent", &count_file)
         .crash_first_tool()
+        .with_ping_tool()
         .build();
 
     let client = Arc::new(
@@ -1784,8 +1895,8 @@ async fn concurrent_callers_share_single_restart_attempt() {
     );
 
     let (first, second) = tokio::join!(
-        client.call_tool("a", json!({}), ToolCallOptions::default()),
-        client.call_tool("b", json!({}), ToolCallOptions::default()),
+        client.call_tool("ping", json!({}), ToolCallOptions::default()),
+        client.call_tool("ping", json!({}), ToolCallOptions::default()),
     );
     assert_eq!(first.expect("first call"), ToolOutput::ok("ok-2"));
     assert_eq!(second.expect("second call"), ToolOutput::ok("ok-2"));
