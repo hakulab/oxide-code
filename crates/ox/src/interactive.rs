@@ -15,7 +15,7 @@ use ox_core::plugin::{
     PluginClient, PluginConfig, PluginHint, PluginLifecycleEvent, PluginTaskEvent,
 };
 use ox_core::prompt::PromptSection;
-use ox_core::session::{SessionStore, generate_session_id};
+use ox_core::session::{SessionLease, SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{
     ConfigModelResolver, ModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle,
@@ -350,12 +350,13 @@ impl Drop for AcpSessionUnregisterGuard {
 type ActivePlugins = Arc<Mutex<Vec<Arc<PluginClient>>>>;
 
 pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
-    let (agent, app, active_plugins) =
+    let (agent, app, active_plugins, session_lease) =
         Box::pin(build_chat_agent(chat, resolve_default_config_path(), true)).await?;
     let team = app.team().cloned();
     let result = Box::pin(ox_tui::run_tui(agent, app)).await;
     let latest_plugins = std::mem::take(&mut *lock_unpoisoned(&active_plugins));
     shutdown_team_and_plugins(team.as_ref(), &latest_plugins).await;
+    drop(session_lease);
     result
 }
 
@@ -370,7 +371,7 @@ async fn build_chat_agent(
     chat: ChatArgs,
     default_config_path: Option<PathBuf>,
     interactive: bool,
-) -> Result<(Agent, App, ActivePlugins)> {
+) -> Result<(Agent, App, ActivePlugins, Option<SessionLease>)> {
     let (mut ws, skills, doctor_args) =
         resolve_chat_workspace(&chat, default_config_path, interactive).await?;
     let hint_store = HintStore::open_default();
@@ -432,7 +433,7 @@ async fn build_chat_agent(
             &ws.workdir,
         )
     });
-    let (app, agent, session_title) = match setup {
+    let (app, agent, session_title, session_lease) = match setup {
         Ok(attached) => attached,
         Err(err) => {
             shutdown_team_and_plugins(assembled.team.as_ref(), &assembled.plugins).await;
@@ -457,7 +458,7 @@ async fn build_chat_agent(
             plugin_prompt_sections: Mutex::default(),
         }))
         .with_startup_plugin_load(has_plugins);
-    Ok((agent, app, active_plugins))
+    Ok((agent, app, active_plugins, session_lease))
 }
 
 async fn resolve_chat_workspace(
@@ -1006,18 +1007,22 @@ fn attach_chat_session(
     session_mode: Option<&SessionMode>,
     wire_model: &str,
     workdir: &Path,
-) -> Result<(App, Agent, Option<String>)> {
+) -> Result<(App, Agent, Option<String>, Option<SessionLease>)> {
     let (Some(store), Some(session_mode)) = (session_store, session_mode) else {
-        return Ok((app, agent, None));
+        return Ok((app, agent, None, None));
     };
     let session_ctx = SessionContext {
         model: wire_model,
         workdir,
         prompt: "Interactive session",
     };
-    let active = {
+    let (active, lease) = {
         let guard = lock_unpoisoned(&store);
-        prepare_session(&guard, session_mode, &session_ctx, std::io::sink())?
+        let active = prepare_session(&guard, session_mode, &session_ctx, std::io::sink())?;
+        let lease = guard
+            .acquire_lease(&active.id)
+            .with_context(|| format!("failed to acquire lease for session {}", active.id))?;
+        (active, lease)
     };
     if !active.prior_messages.is_empty() {
         app =
@@ -1025,7 +1030,7 @@ fn attach_chat_session(
     }
     app = app.with_session_id(active.id.clone());
     agent = agent.with_session(store, active.id);
-    Ok((app, agent, Some(active.title)))
+    Ok((app, agent, Some(active.title), lease))
 }
 
 struct WorkspacePluginReloader {
@@ -1595,7 +1600,7 @@ mod tests {
             ..Default::default()
         }
         .to_mode();
-        let (app, agent, _) = attach_chat_session(
+        let (app, agent, _, _lease) = attach_chat_session(
             App::new(TEST_MODEL),
             AgentTestBuilder::new(dir.path()).build(),
             Some(store),
@@ -1992,7 +1997,7 @@ mod tests {
             .expect("builtin catalog should not be empty")
             .id
             .clone();
-        let (_agent, app, plugins) = build_chat_agent(
+        let (_agent, app, plugins, _lease) = build_chat_agent(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -2053,7 +2058,7 @@ mod tests {
         )
         .await
         .expect("write project models.toml");
-        let (_agent, app, plugins) = build_chat_agent(
+        let (_agent, app, plugins, _lease) = build_chat_agent(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -2192,7 +2197,7 @@ mod tests {
         let shutdown_marker = dir.path().join("plugin-shutdown");
         let cfg_file = write_mock_plugin_config(&prompt_marker, &shutdown_marker).await;
 
-        let (mut agent, mut app, plugins) = build_chat_agent(
+        let (mut agent, mut app, plugins, _lease) = build_chat_agent(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -2393,7 +2398,7 @@ mod tests {
             ..Default::default()
         }
         .to_mode();
-        let (app, agent, title) = attach_chat_session(
+        let (app, agent, title, _lease) = attach_chat_session(
             App::new(TEST_MODEL),
             AgentTestBuilder::new(dir.path()).build(),
             Some(reopened),
@@ -2408,15 +2413,17 @@ mod tests {
         assert_eq!(app.messages(), expected.as_slice());
         assert_eq!(agent.session().map(|(_, id)| id), Some("session-42"));
 
-        let (ephemeral_app, ephemeral_agent, ephemeral_title) = attach_chat_session(
-            App::new(TEST_MODEL),
-            AgentTestBuilder::new(dir.path()).build(),
-            None,
-            ephemeral_session_args().to_mode().as_ref(),
-            TEST_MODEL,
-            dir.path(),
-        )
-        .expect("ephemeral attach_chat_session should succeed");
+        let (ephemeral_app, ephemeral_agent, ephemeral_title, ephemeral_lease) =
+            attach_chat_session(
+                App::new(TEST_MODEL),
+                AgentTestBuilder::new(dir.path()).build(),
+                None,
+                ephemeral_session_args().to_mode().as_ref(),
+                TEST_MODEL,
+                dir.path(),
+            )
+            .expect("ephemeral attach_chat_session should succeed");
+        assert!(ephemeral_lease.is_none());
         assert_eq!(ephemeral_app.session_id(), None);
         assert_eq!(ephemeral_title, None);
         assert_eq!(ephemeral_app.messages(), []);
@@ -2430,7 +2437,7 @@ mod tests {
         let shutdown_marker = dir.path().join("plugin-shutdown");
         let cfg_file = write_mock_plugin_config(&prompt_marker, &shutdown_marker).await;
 
-        let (mut agent, mut app, active_plugins) = build_chat_agent(
+        let (mut agent, mut app, active_plugins, _lease) = build_chat_agent(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -2542,7 +2549,7 @@ mod tests {
         let cfg_file = NamedTempFile::new().expect("create temp config");
         let (shutdown_a, shutdown_b, chat) =
             write_two_plugin_chat_config(dir.path(), cfg_file.path()).await;
-        let (mut agent, mut app, active_plugins) = build_chat_agent(chat, None, false)
+        let (mut agent, mut app, active_plugins, _lease) = build_chat_agent(chat, None, false)
             .await
             .expect("build_chat_agent");
         let reloader = app.take_plugin_reloader().expect("plugin reloader");
@@ -3064,7 +3071,7 @@ mod tests {
             session: ephemeral_session_args(),
         };
 
-        let (mut agent, mut app, _plugins) = build_chat_agent(chat, None, false)
+        let (mut agent, mut app, _plugins, _lease) = build_chat_agent(chat, None, false)
             .await
             .expect("build_chat_agent should succeed");
 

@@ -1653,7 +1653,7 @@ async fn session_load_interoperates_with_preexisting_session_store_session() -> 
 
     assert_eq!(
         *seen_dirs.lock().expect("lock dirs"),
-        vec![Some(session_cwd)]
+        vec![Some(std::fs::canonicalize(&session_cwd)?)]
     );
 
     harness
@@ -3061,13 +3061,14 @@ async fn session_list_matches_symlink_and_canonical_cwd_across_new_fork_and_lega
         .send_rpc(4, "session/list", Some(json!({ "cwd": canonical_a })))
         .await?;
     let list_a_canon = harness.read().await?;
-    let ids_a_canon: Vec<&str> = list_a_canon["result"]["sessions"]
+    let mut ids_a_canon: Vec<&str> = list_a_canon["result"]["sessions"]
         .as_array()
         .expect("sessions")
         .iter()
         .map(|s| s["sessionId"].as_str().expect("sessionId"))
         .collect();
-    assert_eq!(ids_a_canon, vec![created_id.as_str()]);
+    ids_a_canon.sort_unstable();
+    assert_eq!(ids_a_canon, expected_a);
 
     for (id, query_cwd) in [(5, &link_b), (6, &canonical_b)] {
         harness

@@ -434,8 +434,10 @@ async fn run_sessions_command(
     session_db: Option<PathBuf>,
     stdout: impl std::io::Write,
 ) -> Result<()> {
-    if let SessionsCommand::Live { json } = action {
-        return run_sessions_live(json, stdout).await;
+    match action {
+        SessionsCommand::Live { json } => return run_sessions_live(json, stdout).await,
+        SessionsCommand::Prune(args) => return run_sessions_prune(session_db, &args, stdout).await,
+        _ => {}
     }
     let store = open_session_store(session_db)?;
     match action {
@@ -449,12 +451,11 @@ async fn run_sessions_command(
             };
             run_sessions_list(&store, filter, stdout)
         }
-        SessionsCommand::Live { .. } => unreachable!(),
+        SessionsCommand::Live { .. } | SessionsCommand::Prune(_) => unreachable!(),
         SessionsCommand::Show(args) => run_sessions_show(&store, &args, stdout),
         SessionsCommand::Archive { id } => run_sessions_archive(&store, &id, stdout),
         SessionsCommand::Unarchive { id } => run_sessions_unarchive(&store, &id, stdout),
         SessionsCommand::Delete { id } => run_sessions_delete(&store, &id, stdout),
-        SessionsCommand::Prune(args) => run_sessions_prune(&store, &args, stdout).await,
         SessionsCommand::Vacuum => run_sessions_vacuum(&store, stdout),
     }
 }

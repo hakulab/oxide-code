@@ -15,7 +15,8 @@ use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::permissions::PermissionDecisionScope;
 use ox_core::plugin::PluginLifecycleEvent;
 use ox_core::session::{
-    ForkPoint, SessionError, SessionListCursor, SessionRecord, SessionStore, generate_session_id,
+    ForkPoint, SessionError, SessionLease, SessionListCursor, SessionRecord, SessionStore,
+    generate_session_id,
 };
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::{
@@ -69,6 +70,7 @@ where
         plugin_lifecycle_rx: config.plugin_lifecycle_rx,
         factory,
         sessions: HashMap::new(),
+        session_leases: HashMap::new(),
         closing_tasks: HashMap::new(),
         permissions: Arc::new(PendingPermissionRegistry::new()),
         client_session_caps: ClientSessionCapabilities::default(),
@@ -93,6 +95,7 @@ struct Server<R, F> {
     plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
     factory: F,
     sessions: HashMap<String, SessionHandle>,
+    session_leases: HashMap<String, SessionLease>,
     closing_tasks: HashMap<String, Vec<JoinHandle<()>>>,
     permissions: Arc<PendingPermissionRegistry>,
     client_session_caps: ClientSessionCapabilities,
@@ -162,6 +165,7 @@ where
             handles.append(&mut closing);
         }
         _ = join_all(handles).await;
+        self.session_leases.clear();
 
         if let Some(id) = shutdown_id {
             _ = self.writer.send_result(id, json!({})).await?;
@@ -769,6 +773,7 @@ where
                     .await?;
             }
         }
+        self.session_leases.remove(&parsed.session_id);
         self.retire_task(parsed.session_id, handle.join);
         Ok(())
     }
@@ -1003,6 +1008,21 @@ where
             _ = old.cmd_tx.send(SessionCommand::Shutdown);
             self.retire_task(session_id.clone(), old.join);
         }
+        if let Some(ref store) = self.session_store {
+            match lock_unpoisoned(store).acquire_lease(&session_id) {
+                Ok(Some(lease)) => {
+                    self.session_leases.insert(session_id.clone(), lease);
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        session_id = %session_id,
+                        error = %err,
+                        "failed to acquire session lease"
+                    );
+                }
+            }
+        }
         let handle = spawn_session_worker(SessionWorkerInit {
             session_id: session_id.clone(),
             session,
@@ -1029,6 +1049,7 @@ where
     async fn await_closing_session(&mut self, session_id: &str) {
         if let Some(handles) = self.closing_tasks.remove(session_id) {
             _ = join_all(handles).await;
+            self.session_leases.clear();
         }
     }
 
@@ -1223,10 +1244,7 @@ fn validate_cwd_param(cwd: Option<&Path>) -> std::result::Result<(), RpcError> {
 }
 
 fn canonical_workdir(path: &Path) -> String {
-    std::fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .display()
-        .to_string()
+    SessionStore::normalize_working_dir(&path.display().to_string())
 }
 
 fn ensure_persisted_session_exists(
@@ -1480,6 +1498,7 @@ mod tests {
             plugin_lifecycle_rx: None,
             factory: dummy_factory as DummyFactory,
             sessions: HashMap::new(),
+            session_leases: HashMap::new(),
             closing_tasks: HashMap::new(),
             permissions: Arc::new(PendingPermissionRegistry::new()),
             client_session_caps: ClientSessionCapabilities::default(),
@@ -1571,6 +1590,7 @@ mod tests {
                 std::future::ready(Err(anyhow!("root cause").context("outer context")))
             },
             sessions: HashMap::new(),
+            session_leases: HashMap::new(),
             closing_tasks: HashMap::new(),
             permissions: Arc::new(PendingPermissionRegistry::new()),
             client_session_caps: ClientSessionCapabilities::default(),
@@ -1793,6 +1813,7 @@ mod tests {
                 }
             },
             sessions: HashMap::new(),
+            session_leases: HashMap::new(),
             closing_tasks: HashMap::new(),
             permissions: Arc::new(PendingPermissionRegistry::new()),
             client_session_caps: ClientSessionCapabilities::default(),

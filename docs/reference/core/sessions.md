@@ -66,6 +66,7 @@ An index on `compactions` backs loading the latest compaction record and listing
 ## Sequence Ordering Invariants
 
 - Every appended message runs in a single atomic SQLite transaction that updates `sessions.updated_at`, clears `sessions.archived_at` if the session was archived, assigns the next sequential `seq` starting from `0`, and inserts the row.
+- Appending a turn's messages verifies the expected active prefix inside an immediate SQLite transaction and returns a conflict error if another process concurrently modified the session.
 - Loading messages returns rows ordered by `seq ASC`.
 - After a rewind deletes rows with `seq > target_seq`, the next appended message receives `target_seq + 1`, keeping `seq` contiguous from `0` for the surviving branch.
 
@@ -144,7 +145,7 @@ flowchart TD
 
 Session retention, orphan blob cleanup, and database compaction preserve referential integrity inside SQLite (see [`ox sessions`][cli-sessions] for CLI flags and live-session exclusion):
 
-- **Transactional pruning**: Pruning evaluates filters inside a single SQLite transaction. Deleting a pruned session cascades to its `messages` and `compactions` rows and sets `parent_session_id = NULL` on any surviving child forks. Dry runs execute read-only and report matching sessions, messages, and orphaned blobs.
+- **Transactional pruning**: Pruning evaluates filters inside a single SQLite transaction while holding exclusive lease coordination so live CLI, TUI, and ACP sessions are excluded and stale lock files from crashed processes are cleaned up. Deleting a pruned session cascades to its `messages` and `compactions` rows and sets `parent_session_id = NULL` on any surviving child forks. Dry runs open the database read-only and report zero matches when the database does not exist, without creating or modifying any files.
 - **Orphan blob garbage collection**: In the same transaction, `ox` scans surviving `messages` for `blob_ref` attachments and deletes unreferenced rows from `blobs`.
 - **SQLite compaction**: `ox sessions vacuum` runs `VACUUM` followed by `PRAGMA wal_checkpoint(TRUNCATE)` to reclaim freed pages and truncate the `-wal` sidecar. `ox doctor` reports database and WAL sizes and warns only when a `-wal` sidecar exceeds 64 MiB.
 

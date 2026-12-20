@@ -2,6 +2,7 @@
 
 mod branch;
 mod compaction;
+mod lease;
 mod maintenance;
 mod schema;
 mod tree;
@@ -23,6 +24,7 @@ use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::sqlite::{self, now_millis};
 
 pub use self::branch::{ForkPoint, RewindTarget};
+pub use self::lease::{PruneLeaseGuard, SessionLease, SessionLeaseDir};
 pub use self::maintenance::{BlobGcReport, PrunePolicy, PruneReport, PrunedSession, VacuumReport};
 pub use self::schema::CURRENT_SCHEMA_VERSION;
 pub use self::tree::{SessionTreeNode, build_session_tree};
@@ -92,6 +94,19 @@ pub enum SessionError {
     /// `archived_only`).
     #[error("prune policy requires at least one of older_than, keep_latest, or archived_only")]
     EmptyPrunePolicy,
+    /// Another writer modified the session's persisted history before this turn was appended.
+    #[error(
+        "concurrent write conflict on session {session_id} \
+         (expected prefix of {expected_prefix_len} messages, found {actual_len} persisted)"
+    )]
+    ConcurrentWrite {
+        /// Identifier of the session with conflicting persisted history.
+        session_id: String,
+        /// Number of persisted messages the writer expected before its turn.
+        expected_prefix_len: usize,
+        /// Number of active persisted messages found in SQLite.
+        actual_len: usize,
+    },
     /// Attachment payload contained invalid base64 data.
     #[error("invalid base64 attachment payload: {0}")]
     InvalidBase64(#[from] base64::DecodeError),
@@ -290,11 +305,56 @@ impl SessionStore {
         Self::initialize(conn, Some(path.to_path_buf()))
     }
 
+    /// Opens an existing SQLite session store at `path` strictly read-only without creating
+    /// missing files or mutating the database.
+    pub fn open_readonly(path: impl AsRef<Path>) -> Result<Self, SessionError> {
+        let path = path.as_ref();
+        let conn = sqlite::open_sqlite_readonly(path)?;
+        let _version = sqlite::check_schema_version(
+            &conn,
+            CURRENT_SCHEMA_VERSION,
+            |version, max_supported| SessionError::UnsupportedSchemaVersion {
+                version,
+                max_supported,
+            },
+        )?;
+        Ok(Self {
+            conn,
+            path: Some(path.to_path_buf()),
+        })
+    }
+
     /// Opens an ephemeral in-memory SQLite session store with foreign keys enabled and schema
     /// migrations applied.
     pub fn open_in_memory() -> Result<Self, SessionError> {
         let conn = sqlite::open_in_memory()?;
         Self::initialize(conn, None)
+    }
+
+    /// Returns the on-disk database path when this store is file-backed, or `None` for in-memory
+    /// stores.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Acquires an advisory liveness lease for `session_id` beside the database file.
+    ///
+    /// Returns `Ok(None)` for ephemeral in-memory stores.
+    pub fn acquire_lease(&self, session_id: &str) -> Result<Option<SessionLease>, SessionError> {
+        let Some(path) = self.path.as_deref() else {
+            return Ok(None);
+        };
+        SessionLeaseDir::for_db(path).acquire(session_id).map(Some)
+    }
+
+    /// Normalizes a working directory path by canonicalizing existing paths (resolving symlinks
+    /// and relative segments) and stripping redundant trailing slashes.
+    pub fn normalize_working_dir(working_dir: &str) -> String {
+        let trimmed = trim_trailing_slashes(working_dir);
+        if let Ok(canonical) = std::fs::canonicalize(trimmed) {
+            return canonical.display().to_string();
+        }
+        trimmed.to_owned()
     }
 
     /// Performs a read-only health inspection of a session database at `path` without creating
@@ -312,6 +372,7 @@ impl SessionStore {
         working_dir: &str,
     ) -> Result<SessionRecord, SessionError> {
         let now = now_millis();
+        let working_dir = Self::normalize_working_dir(working_dir);
         self.conn.execute(
             indoc! {"
                 INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
@@ -324,7 +385,7 @@ impl SessionStore {
             id: id.to_owned(),
             title: title.to_owned(),
             model: model.to_owned(),
-            working_dir: working_dir.to_owned(),
+            working_dir,
             parent_session_id: None,
             forked_from_seq: None,
             created_at: now,
@@ -343,6 +404,7 @@ impl SessionStore {
         parent_session_id: &str,
     ) -> Result<SessionRecord, SessionError> {
         let now = now_millis();
+        let working_dir = Self::normalize_working_dir(working_dir);
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
 
         let parent_exists: Option<i64> = tx
@@ -373,7 +435,7 @@ impl SessionStore {
             id: id.to_owned(),
             title: title.to_owned(),
             model: model.to_owned(),
-            working_dir: working_dir.to_owned(),
+            working_dir,
             parent_session_id: Some(parent_session_id.to_owned()),
             forked_from_seq: None,
             created_at: now,
@@ -437,12 +499,8 @@ impl SessionStore {
             });
         }
 
-        let canonical_cwd = cwd.and_then(|dir| {
-            std::fs::canonicalize(dir)
-                .ok()
-                .map(|path| path.display().to_string())
-                .filter(|canonical| canonical != dir)
-        });
+        let normalized_cwd = cwd.map(Self::normalize_working_dir);
+        let raw_cwd = cwd.filter(|dir| normalized_cwd.as_deref() != Some(*dir));
         let fetch_limit = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
         let cursor_ts = cursor.map(|c| c.updated_at);
         let cursor_id = cursor.map(|c| c.id.as_str());
@@ -460,7 +518,7 @@ impl SessionStore {
         let mut stmt = self.conn.prepare(&sql)?;
 
         let rows = stmt.query_map(
-            params![cwd, canonical_cwd, cursor_ts, cursor_id, fetch_limit],
+            params![normalized_cwd, raw_cwd, cursor_ts, cursor_id, fetch_limit],
             row_to_session,
         )?;
         let mut sessions = rows
@@ -594,6 +652,7 @@ impl SessionStore {
     /// Updates a session's working directory and bumps its `updated_at` timestamp.
     pub fn update_working_dir(&self, id: &str, working_dir: &str) -> Result<(), SessionError> {
         let now = now_millis();
+        let working_dir = Self::normalize_working_dir(working_dir);
         let affected = self.conn.execute(
             indoc! {"
                 UPDATE sessions
@@ -677,13 +736,14 @@ impl SessionStore {
         })
     }
 
-    /// Appends newly produced messages from a turn into `session_id`.
+    /// Atomically appends newly produced messages from a turn into `session_id`.
     ///
-    /// When `compacted` is `true`, skips the currently active persisted prefix (the recorded
-    /// compaction summary and any retained prior messages) instead of `persisted_prefix_len` so
-    /// post-compaction messages are neither dropped nor duplicated. When `compacted` is `false`,
-    /// skips `persisted_prefix_len.max(persisted_len)` so messages already persisted mid-run
-    /// (such as flushed steering turns) are not duplicated.
+    /// Verifies inside an immediate SQLite transaction that the persisted active history is a
+    /// matching prefix of `messages` (and, when `compacted` is `false`, has at least
+    /// `persisted_prefix_len` messages). Mid-run persisted messages from the same turn (such as
+    /// flushed steering turns or compaction summaries) are skipped without duplication, while
+    /// divergent history written concurrently by another process returns
+    /// [`SessionError::ConcurrentWrite`].
     pub fn append_turn_messages(
         &self,
         session_id: &str,
@@ -691,15 +751,71 @@ impl SessionStore {
         persisted_prefix_len: usize,
         compacted: bool,
     ) -> Result<(), SessionError> {
-        let persisted_len = self.load_active_messages(session_id)?.len();
-        let skip = if compacted {
-            persisted_len
-        } else {
-            persisted_prefix_len.max(persisted_len)
-        };
-        for message in messages.iter().skip(skip) {
-            self.append_message(session_id, message)?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM sessions WHERE id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(SessionError::NotFound {
+                id: session_id.to_owned(),
+            });
         }
+
+        let (persisted, _) = load_active_history_conn(&tx, session_id)?;
+        let persisted_len = persisted.len();
+        let skip = if !compacted && persisted_len == 0 {
+            persisted_prefix_len
+        } else {
+            persisted_len
+        };
+        let prefix_conflict =
+            (!compacted && persisted_len > 0 && persisted_len < persisted_prefix_len)
+                || skip > messages.len()
+                || !persisted
+                    .iter()
+                    .zip(messages)
+                    .all(|(lhs, rhs)| messages_match(lhs, rhs));
+        if prefix_conflict {
+            return Err(SessionError::ConcurrentWrite {
+                session_id: session_id.to_owned(),
+                expected_prefix_len: persisted_prefix_len,
+                actual_len: persisted_len,
+            });
+        }
+
+        let new_messages = &messages[skip..];
+        if !new_messages.is_empty() {
+            let now = now_millis();
+            tx.execute(
+                "UPDATE sessions SET updated_at = ?1, archived_at = NULL WHERE id = ?2",
+                params![now, session_id],
+            )?;
+
+            let start_seq: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE session_id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )?;
+
+            for (seq, message) in (start_seq..).zip(new_messages) {
+                let role = role_to_str(message.role);
+                let persisted_content = store_message_blobs(&tx, &message.content, now)?;
+                let content_json = serde_json::to_string(&persisted_content)?;
+                tx.execute(
+                    indoc! {"
+                        INSERT INTO messages (session_id, seq, role, content, created_at)
+                        VALUES (?1, ?2, ?3, ?4, ?5)
+                    "},
+                    params![session_id, seq, role, content_json, now],
+                )?;
+            }
+        }
+
+        tx.commit()?;
         Ok(())
     }
 
@@ -794,28 +910,7 @@ impl SessionStore {
     }
 
     fn load_active_history(&self, session_id: &str) -> Result<(Vec<Message>, bool), SessionError> {
-        let Some(compaction) = self.latest_compaction(session_id)? else {
-            let messages = self
-                .load_messages(session_id)?
-                .into_iter()
-                .map(|stored| stored.message)
-                .collect();
-            return Ok((messages, false));
-        };
-
-        let mut stmt = self.conn.prepare(indoc! {"
-            SELECT role, content
-            FROM messages
-            WHERE session_id = ?1 AND seq > ?2
-            ORDER BY seq ASC
-        "})?;
-        let rows = stmt.query_map(params![session_id, compaction.up_to_seq], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-
-        let mut active = vec![Message::user(compaction.summary)];
-        active.extend(decode_message_rows(rows)?);
-        Ok((active, true))
+        load_active_history_conn(&self.conn, session_id)
     }
 
     /// Loads active messages for `session_id`, resolving any [`AttachmentSource::BlobRef`]
@@ -978,6 +1073,98 @@ fn decode_message_rows(
         messages.push(Message { role, content });
     }
     Ok(messages)
+}
+
+fn load_active_history_conn(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<(Vec<Message>, bool), SessionError> {
+    let latest_compaction: Option<(i64, String)> = conn
+        .query_row(
+            indoc! {"
+                SELECT up_to_seq, summary
+                FROM compactions
+                WHERE session_id = ?1
+                ORDER BY up_to_seq DESC, id DESC
+                LIMIT 1
+            "},
+            params![session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+
+    let Some((up_to_seq, summary)) = latest_compaction else {
+        let mut stmt = conn.prepare(indoc! {"
+            SELECT role, content
+            FROM messages
+            WHERE session_id = ?1
+            ORDER BY seq ASC
+        "})?;
+        let rows = stmt.query_map(params![session_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        return Ok((decode_message_rows(rows)?, false));
+    };
+
+    let mut stmt = conn.prepare(indoc! {"
+        SELECT role, content
+        FROM messages
+        WHERE session_id = ?1 AND seq > ?2
+        ORDER BY seq ASC
+    "})?;
+    let rows = stmt.query_map(params![session_id, up_to_seq], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+
+    let mut active = vec![Message::user(summary)];
+    active.extend(decode_message_rows(rows)?);
+    Ok((active, true))
+}
+
+fn messages_match(persisted: &Message, incoming: &Message) -> bool {
+    persisted.role == incoming.role
+        && persisted.content.len() == incoming.content.len()
+        && persisted
+            .content
+            .iter()
+            .zip(&incoming.content)
+            .all(|(lhs, rhs)| content_blocks_match(lhs, rhs))
+}
+
+fn content_blocks_match(persisted: &ContentBlock, incoming: &ContentBlock) -> bool {
+    if persisted == incoming {
+        return true;
+    }
+    match (persisted, incoming) {
+        (
+            ContentBlock::Attachment {
+                media_type: lhs_media,
+                filename: lhs_file,
+                source: AttachmentSource::BlobRef { sha256, .. },
+            },
+            ContentBlock::Attachment {
+                media_type: rhs_media,
+                filename: rhs_file,
+                source: AttachmentSource::Base64 { data },
+            },
+        ) => {
+            lhs_media == rhs_media
+                && lhs_file == rhs_file
+                && BASE64_STANDARD
+                    .decode(data)
+                    .is_ok_and(|raw| schema::sha256_hex(&raw) == *sha256)
+        }
+        _ => false,
+    }
+}
+
+fn trim_trailing_slashes(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() && path.starts_with('/') {
+        "/"
+    } else {
+        trimmed
+    }
 }
 
 #[cfg(test)]
