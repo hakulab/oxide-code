@@ -20,6 +20,7 @@ impl PluginViewState {
             view,
             last_args,
             rendered_viewport,
+            requested_viewport: None,
             generation,
             active_tab: 0,
             scroll: TopScrollState::new(),
@@ -129,6 +130,11 @@ impl PluginViewState {
         self.scroll.scroll_to_bottom();
     }
 
+    #[must_use]
+    fn needs_resize_refresh(&self, viewport: (u16, u16)) -> bool {
+        self.requested_viewport.unwrap_or(self.rendered_viewport) != viewport
+    }
+
     fn invoke_action(&self, args: String) -> AppAction {
         AppAction::InvokePluginCommand {
             plugin: self.plugin_name.clone(),
@@ -170,6 +176,7 @@ impl App {
             state.view = view;
             state.last_args = args;
             state.rendered_viewport = viewport;
+            state.requested_viewport = None;
             state.generation = generation;
             state.scroll.reset();
             return;
@@ -194,7 +201,7 @@ impl App {
     ) -> Option<(String, String, String, u64)> {
         let needs_refresh = matches!(
             self.fullscreen(),
-            Some(FullscreenMode::PluginView(state)) if state.rendered_viewport != viewport
+            Some(FullscreenMode::PluginView(state)) if state.needs_resize_refresh(viewport)
         );
         if !needs_refresh {
             return None;
@@ -204,12 +211,29 @@ impl App {
             return None;
         };
         state.generation = generation;
+        state.requested_viewport = Some(viewport);
         Some((
             state.plugin_name.clone(),
             state.command_name.clone(),
             state.last_args.clone(),
             generation,
         ))
+    }
+
+    /// Clears a matching in-flight resize request when the refresh fails or returns no view.
+    pub(crate) fn clear_plugin_view_resize_request(
+        &mut self,
+        plugin_name: &str,
+        command_name: &str,
+        expected_generation: u64,
+    ) {
+        if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut()
+            && state.plugin_name == plugin_name
+            && state.command_name == command_name
+            && state.generation == expected_generation
+        {
+            state.requested_viewport = None;
+        }
     }
 
     /// Drops stale generations or mismatched views, returning `false`. Preserves `active_tab` and
@@ -224,6 +248,7 @@ impl App {
         expected_generation: u64,
     ) -> bool {
         if view.tabs.is_empty() {
+            self.clear_plugin_view_resize_request(plugin_name, command_name, expected_generation);
             return false;
         }
         let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() else {
@@ -247,6 +272,7 @@ impl App {
         state.view = view;
         state.last_args = args;
         state.rendered_viewport = viewport;
+        state.requested_viewport = None;
         true
     }
 

@@ -222,6 +222,33 @@ impl ProcessGroupChild {
         timeout: Option<Duration>,
         cancel: Option<&CancellationToken>,
     ) -> io::Result<ProcessOutput> {
+        self.wait_with_output_limit(stdin_bytes, timeout, cancel, None)
+            .await
+    }
+
+    /// Drives optional stdin writing and stdout / stderr draining to completion while retaining at
+    /// most `max_stream_bytes` per stream and draining any remaining output to EOF.
+    ///
+    /// On timeout or cancellation, terminates the entire process group via [`Self::terminate`]
+    /// before returning.
+    pub async fn wait_with_bounded_output(
+        &mut self,
+        stdin_bytes: Option<&[u8]>,
+        timeout: Option<Duration>,
+        cancel: Option<&CancellationToken>,
+        max_stream_bytes: usize,
+    ) -> io::Result<ProcessOutput> {
+        self.wait_with_output_limit(stdin_bytes, timeout, cancel, Some(max_stream_bytes))
+            .await
+    }
+
+    async fn wait_with_output_limit(
+        &mut self,
+        stdin_bytes: Option<&[u8]>,
+        timeout: Option<Duration>,
+        cancel: Option<&CancellationToken>,
+        max_stream_bytes: Option<usize>,
+    ) -> io::Result<ProcessOutput> {
         let stdin = self.take_stdin();
         let stdout = self.take_stdout();
         let stderr = self.take_stderr();
@@ -241,8 +268,8 @@ impl ProcessGroupChild {
             result = async {
                 let (stdin_res, stdout_res, stderr_res) = tokio::join!(
                     write_stdin(stdin, stdin_bytes),
-                    read_pipe(stdout),
-                    read_pipe(stderr),
+                    read_pipe_capped(stdout, max_stream_bytes),
+                    read_pipe_capped(stderr, max_stream_bytes),
                 );
                 stdin_res?;
                 let stdout = stdout_res?;
@@ -290,9 +317,19 @@ async fn write_stdin(stdin: Option<ChildStdin>, bytes: Option<&[u8]>) -> io::Res
     Ok(())
 }
 
-async fn read_pipe<R: AsyncRead + Unpin>(pipe: Option<R>) -> io::Result<Vec<u8>> {
+async fn read_pipe_capped<R: AsyncRead + Unpin>(
+    pipe: Option<R>,
+    max_bytes: Option<usize>,
+) -> io::Result<Vec<u8>> {
+    let Some(mut pipe) = pipe else {
+        return Ok(Vec::new());
+    };
     let mut buf = Vec::new();
-    if let Some(mut pipe) = pipe {
+    if let Some(limit) = max_bytes {
+        let mut limited = (&mut pipe).take(u64::try_from(limit).unwrap_or(u64::MAX));
+        _ = limited.read_to_end(&mut buf).await?;
+        _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await?;
+    } else {
         _ = pipe.read_to_end(&mut buf).await?;
     }
     Ok(buf)
@@ -576,5 +613,28 @@ mod tests {
         let status = child.wait().await.expect("wait child");
         assert!(status.success());
         assert!(!is_pid_alive(child_pid));
+    }
+
+    #[tokio::test]
+    async fn wait_with_bounded_output_caps_streams_and_drains_remaining_output() {
+        let mut cmd = Command::new("sh");
+        cmd.arg(fixture_script("process_io.sh"))
+            .arg("large_stdout")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn bounded child");
+
+        let outcome = child
+            .wait_with_bounded_output(None, Some(Duration::from_secs(5)), None, 1024)
+            .await
+            .expect("wait_with_bounded_output");
+        let ProcessOutput::Completed(output) = outcome else {
+            panic!("expected completed bounded output, got {outcome:?}");
+        };
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), 1024);
+        assert!(output.stdout.iter().all(|&b| b == b'x'));
+        assert_eq!(output.stderr, b"eeeeeeeeeeeeeeee");
     }
 }

@@ -7,12 +7,12 @@ Type a prompt below
 and press Enter to
 begin (/help for
 commands).
-
 ╭ Approve tool ex… ╮
 │ Allow bash       │
 │ to run a very    │
 │ long diagnostic  │
-│ command across … │
+│ command across   │
+│ the workspace?   │
 │                  │
 │  [Yes]    [No]   │
 ╰──────────────────╯

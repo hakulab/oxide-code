@@ -9,7 +9,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 │ Allow tool bash to run?                                                                │
 │                                                                                        │
 │ confirm shell                                                                          │
-│  {"command":"echo rewritten-safe"}                                                     │
+│ {"command":"echo rewritten-safe"}                                                      │
 │                                                                                        │
 │ Session rule: bash: echo                                                               │
 │                                                                                        │

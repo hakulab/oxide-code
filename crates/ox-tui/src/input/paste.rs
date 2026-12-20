@@ -106,9 +106,12 @@ impl PasteStore {
         None
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.chunks.clear();
-        self.next_id = 0;
+    pub(crate) fn retain_referenced(&mut self, mut is_referenced: impl FnMut(&str) -> bool) {
+        self.chunks
+            .retain(|chunk| is_referenced(&chunk.placeholder));
+        if self.chunks.is_empty() {
+            self.next_id = 0;
+        }
     }
 }
 
@@ -547,7 +550,7 @@ mod tests {
         assert_eq!(store.span_ending_at(&text, end), Some((start, end)));
         assert_eq!(store.span_starting_at(&text, start), Some((start, end)));
 
-        store.clear();
+        store.retain_referenced(|_| false);
         assert_eq!(store.expand_all(&chip), chip);
     }
 

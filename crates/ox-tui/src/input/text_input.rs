@@ -33,6 +33,21 @@ impl TextInput {
         &self.kill_buffer
     }
 
+    /// Returns whether `needle` appears in the current text, kill buffer, or undo / redo stacks.
+    #[must_use]
+    pub(crate) fn references_substring(&self, needle: &str) -> bool {
+        self.text.contains(needle)
+            || self.kill_buffer.contains(needle)
+            || self
+                .undo_stack
+                .iter()
+                .any(|(text, _)| text.contains(needle))
+            || self
+                .redo_stack
+                .iter()
+                .any(|(text, _)| text.contains(needle))
+    }
+
     /// Places cursor at the end and clears undo / redo history.
     pub(crate) fn set_text(&mut self, text: String) {
         self.cursor = text.len();

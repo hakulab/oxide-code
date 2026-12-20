@@ -2303,10 +2303,11 @@ impl App {
                 "[n] Stay in Plan",
             )
         } else {
-            let message = format_permission_prompt(&request);
-            Overlay::permission(
+            let (message, arguments) = format_permission_prompt(&request);
+            Overlay::permission_with_arguments(
                 "Permission Required",
                 message,
+                arguments,
                 request.cache_target.is_cacheable(),
                 request.cache_target.display_summary(),
             )
@@ -2375,18 +2376,15 @@ fn format_exit_plan_mode_prompt(request: &PendingPermissionRequest) -> String {
     message
 }
 
-fn format_permission_prompt(request: &PendingPermissionRequest) -> String {
+fn format_permission_prompt(request: &PendingPermissionRequest) -> (String, Option<String>) {
     let mut message = format!("Allow tool `{}` to run?", request.tool_name);
     if let Some(reason) = request.reason.as_deref().filter(|r| !r.trim().is_empty()) {
         message.push_str("\n\n");
         message.push_str(reason.trim());
     }
-    if !request.arguments.is_null() && request.arguments != serde_json::json!({}) {
-        message.push_str("\n\n`");
-        message.push_str(&request.arguments.to_string());
-        message.push('`');
-    }
-    message
+    let arguments = (!request.arguments.is_null() && request.arguments != serde_json::json!({}))
+        .then(|| request.arguments.to_string());
+    (message, arguments)
 }
 
 pub(crate) fn first_line_compact(text: &str) -> Option<String> {

@@ -376,6 +376,8 @@ pub struct PluginViewState {
     pub last_args: String,
     /// Terminal `(width, height)` for which the cached lines were rendered.
     pub rendered_viewport: (u16, u16),
+    /// Terminal `(width, height)` of an in-flight resize refresh, if any.
+    pub requested_viewport: Option<(u16, u16)>,
     /// Monotonic generation for dropping stale resize results.
     pub generation: u64,
     /// Zero-based index into `view.tabs`.

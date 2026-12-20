@@ -182,6 +182,22 @@ fn format_shell_output_truncates_on_utf8_char_boundary() {
     assert!(formatted.ends_with("\n... [output truncated at 64 KiB]"));
 }
 
+#[tokio::test]
+async fn run_local_shell_command_bounds_large_output_and_preserves_prefix() {
+    let (output, exit_code) = run_local_shell_command(
+        "printf 'PREFIX:'; head -c 262144 /dev/zero | tr '\\0' 'a'",
+        None,
+    )
+    .await;
+
+    assert_eq!(exit_code, Some(0));
+    assert!(output.starts_with("PREFIX:aaaa"));
+    let suffix = "\n... [output truncated at 64 KiB]";
+    assert!(output.ends_with(suffix));
+    let body = output.strip_suffix(suffix).expect("truncation suffix");
+    assert_eq!(body.len(), MAX_SHELL_OUTPUT_BYTES);
+}
+
 #[test]
 fn handle_agent_event_tracks_tool_batch_and_populates_context_snapshot() {
     let mut app = App::new(TEST_MODEL)
@@ -868,31 +884,55 @@ fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
             }),
         };
 
-    apply_plugin_command_outcome(
+    assert!(!apply_plugin_command_outcome(
         resize_outcome(current_gen - 1, "stale", (80, 20)),
         &mut app,
         &mut active_turn,
         &mut host,
-    );
+    ));
     assert!(matches!(
         app.fullscreen(),
         Some(FullscreenMode::PluginView(state))
             if state.view.active_filter.as_deref() == Some("initial")
                 && state.rendered_viewport == (104, 25)
+                && state.requested_viewport == Some((120, 30))
     ));
 
-    apply_plugin_command_outcome(
+    assert!(apply_plugin_command_outcome(
         resize_outcome(current_gen, "resized", (120, 30)),
         &mut app,
         &mut active_turn,
         &mut host,
-    );
+    ));
     assert!(matches!(
         app.fullscreen(),
         Some(FullscreenMode::PluginView(state))
             if state.view.active_filter.as_deref() == Some("resized")
                 && state.rendered_viewport == (120, 30)
+                && state.requested_viewport.is_none()
     ));
+
+    let (plugin, command, args, missing_gen) = app
+        .begin_plugin_view_resize((140, 36))
+        .expect("resize should reserve a generation before missing-plugin spawn");
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    crate::runner::actions::spawn_plugin_view_resize_refresh(
+        &mut app,
+        &tx,
+        plugin,
+        command,
+        args,
+        (140, 36),
+        missing_gen,
+    );
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::PluginView(state)) if state.requested_viewport.is_none()
+    ));
+    assert!(
+        app.begin_plugin_view_resize((140, 36)).is_some(),
+        "clearing requested_viewport on missing plugin must allow a subsequent resize retry"
+    );
 }
 
 #[test]

@@ -1364,7 +1364,12 @@ pub(super) async fn run_local_shell_command_with_cancel(
         Ok(child) => child,
         Err(err) => return (format!("failed to execute shell command: {err}"), None),
     };
-    match child.wait_with_output(None, None, Some(&cancel)).await {
+    // Retain 4 extra bytes past the 64 KiB cap so a trailing multi-byte UTF-8 sequence is not
+    // split before `floor_char_boundary` trims the combined output.
+    match child
+        .wait_with_bounded_output(None, None, Some(&cancel), MAX_SHELL_OUTPUT_BYTES + 4)
+        .await
+    {
         Ok(ProcessOutput::Completed(output)) => (
             format_shell_output(&output.stdout, &output.stderr),
             output.status.code(),
@@ -1562,7 +1567,9 @@ fn spawn_plugin_command_inner(
     resize_generation: Option<u64>,
 ) {
     let Some(client) = app.plugin_by_name(&plugin) else {
-        if resize_generation.is_none() {
+        if let Some(expected_generation) = resize_generation {
+            app.clear_plugin_view_resize_request(&plugin, &command, expected_generation);
+        } else {
             app.push_system_message(format!("plugin `{plugin}` is not available"));
         }
         return;
@@ -1613,12 +1620,12 @@ pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     active_turn: &mut ActiveTurn,
     host: &mut H,
-) {
+) -> bool {
     if let Some(expected_generation) = outcome.resize_generation {
         if outcome.result.is_ok()
             && let Some(view) = outcome.parsed_view
         {
-            _ = app.apply_plugin_view_resize(
+            return app.apply_plugin_view_resize(
                 &outcome.plugin,
                 &outcome.command,
                 view,
@@ -1627,7 +1634,12 @@ pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
                 expected_generation,
             );
         }
-        return;
+        app.clear_plugin_view_resize_request(
+            &outcome.plugin,
+            &outcome.command,
+            expected_generation,
+        );
+        return false;
     }
 
     match outcome.result {
@@ -1642,7 +1654,7 @@ pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
                     outcome.args,
                     outcome.viewport,
                 );
-                return;
+                return true;
             }
             match output.mode {
                 PluginCommandOutputMode::Markdown => app.push_markdown_message(output.content),
@@ -1673,6 +1685,7 @@ pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
             ));
         }
     }
+    false
 }
 
 fn handle_reload_plugins<B, H>(ctx: &mut LoopContext<'_, B, H>)

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers, MouseEvent, MouseEventKind};
 use futures_util::StreamExt as _;
 use insta::assert_snapshot;
 use ox_core::agent::{Agent, AgentConfig, AgentEvent, RunOptions};
@@ -19,7 +19,7 @@ use super::{
 use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
-use crate::permissions::permission_channel;
+use crate::permissions::{PendingPermissionRequest, permission_channel};
 use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 
 #[test]
@@ -720,5 +720,94 @@ fn completion_and_overlays_sanitize_untrusted_entries() {
     assert!(
         inspector_screen.contains("detail    line"),
         "sanitized inspector detail expected in:\n{inspector_screen}"
+    );
+}
+
+#[test]
+fn permission_overlay_scrolls_long_arguments_with_fixed_controls() {
+    let mut app = test_app();
+    let long_lines = (1..=18)
+        .map(|i| format!("arg_line_{i:02}: value_{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.open_overlay(Overlay::permission(
+        "Permission Required",
+        format!("Allow tool `bash` to run?\n\n{long_lines}"),
+        true,
+        Some("bash: cargo test".into()),
+    ));
+
+    let initial = render_to_string(&app, 90, 16);
+    assert!(initial.contains("arg_line_01: value_01"));
+    assert!(initial.contains("arg_line_02: value_02"));
+    assert!(
+        !initial.contains("arg_line_03: value_03"),
+        "4-row body should show heading, blank line, and first two arg lines:\n{initial}"
+    );
+    assert!(
+        initial.contains("↑/↓ scroll") && initial.contains("↓ 1-4/"),
+        "overflowing approval modal should show 4-row scroll indicator:\n{initial}"
+    );
+    assert!(initial.contains("Session rule: bash: cargo test"));
+    assert!(initial.contains("[y] Allow once"));
+    assert!(initial.contains("[d] Deny in this session"));
+
+    _ = app.handle_key(key(KeyCode::PageDown));
+    let after_one_page = render_to_string(&app, 90, 16);
+    assert!(
+        after_one_page.contains("arg_line_03: value_03"),
+        "single PageDown must advance by visible body height (4) without skipping rows:\n{after_one_page}"
+    );
+    assert!(
+        after_one_page.contains("↑↓ 5-8/"),
+        "PageDown from 1-4 should land cleanly on 5-8:\n{after_one_page}"
+    );
+
+    for _ in 0..5 {
+        _ = app.handle_key(key(KeyCode::PageDown));
+    }
+    let scrolled_end = render_to_string(&app, 90, 16);
+    assert!(
+        scrolled_end.contains("arg_line_18: value_18"),
+        "scrolling down should reveal the tail of the approval arguments:\n{scrolled_end}"
+    );
+    assert!(
+        scrolled_end.contains("↑ "),
+        "scroll indicator at bottom should show upward arrow:\n{scrolled_end}"
+    );
+    assert!(
+        scrolled_end.contains("Session rule: bash: cargo test")
+            && scrolled_end.contains("[y] Allow once"),
+        "decision controls must remain fixed at the bottom while scrolled:\n{scrolled_end}"
+    );
+
+    _ = app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 10,
+        row: 10,
+        modifiers: KeyModifiers::NONE,
+    });
+    let after_wheel_up = render_to_string(&app, 90, 16);
+    assert!(
+        after_wheel_up.contains("↑↓ "),
+        "mouse wheel up from bottom should scroll into middle range:\n{after_wheel_up}"
+    );
+}
+
+#[test]
+fn permission_overlay_preserves_arguments_after_html_like_reason() {
+    let mut app = test_app();
+    let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "echo visible-after-html" }),
+        Some("<div>Review command</div>".into()),
+        reply_tx,
+    ));
+
+    let rendered = render_to_string(&app, 90, 16);
+    assert!(
+        rendered.contains(r#"{"command":"echo visible-after-html"}"#),
+        "HTML-like hook reason must not hide serialized arguments:\n{rendered}"
     );
 }
