@@ -14,6 +14,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+clap.workspace = true
 globset.workspace = true
 ignore.workspace = true
 indoc.workspace = true

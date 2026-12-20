@@ -968,7 +968,7 @@ mod tests {
         let timed_out = execute(
             &ctx,
             json!({
-                "command": include_str!("../tests/fixtures/close_stdout.sh"),
+                "command": "printf 'early\\n'; exec >&-; printf 'ready\\n' >&2; exec sleep 30",
                 "timeout_secs": 1
             }),
         )

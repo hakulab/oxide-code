@@ -4,6 +4,7 @@ pub use ox_protocol::tui::{
     ContextInput, GlyphsInput, ModelInput, StatusLineInput, StatusLineOutput, ThemeInput,
     ThemeStyle,
 };
+use serde::Deserialize as _;
 
 use crate::color::{Effects, Style, resolve_theme_style, rgb};
 use crate::config::StatusLineConfig;
@@ -98,5 +99,5 @@ pub fn parse_statusline_config(
     if input.config.is_null() {
         return Ok(StatusLineConfig::default());
     }
-    serde_json::from_value(input.config.clone())
+    StatusLineConfig::deserialize(&input.config)
 }

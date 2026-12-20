@@ -35,7 +35,7 @@ pub enum ConfigError {
     ParseJson(#[from] serde_json::Error),
     /// Failed to parse a TOML configuration file.
     #[error("failed to parse TOML config: {0}")]
-    ParseToml(#[from] toml::de::Error),
+    ParseToml(String),
     /// A server specification was invalid.
     #[error("invalid server `{name}`: {reason}")]
     InvalidServer {
@@ -286,7 +286,8 @@ impl McpConfig {
         let config: Self = if is_json {
             serde_json::from_str(&raw)?
         } else {
-            toml::from_str(&raw)?
+            toml::from_str(&raw)
+                .map_err(|err| ConfigError::ParseToml(format_toml_parse_error(&raw, &err)))?
         };
         config.validate()?;
         Ok(config)
@@ -462,6 +463,63 @@ fn invalid_server(name: &str, reason: impl Into<String>) -> ConfigError {
 
 fn is_empty_path(path: &Path) -> bool {
     path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.trim().is_empty())
+}
+
+fn format_toml_parse_error(input: &str, err: &toml::de::Error) -> String {
+    let message = redact_serde_string_literals(err.message());
+    match err.span() {
+        Some(span) => {
+            let (line, col) = line_col_at_offset(input, span.start);
+            format!("line {line}, column {col}: {message}")
+        }
+        None => message,
+    }
+}
+
+fn redact_serde_string_literals(message: &str) -> String {
+    const PREFIX: &str = "string \"";
+    let mut out = String::with_capacity(message.len());
+    let mut rest = message;
+
+    while let Some(pos) = rest.find(PREFIX) {
+        out.push_str(&rest[..pos]);
+        out.push_str("string \"<redacted>\"");
+        let after_open = &rest[pos + PREFIX.len()..];
+        let mut escaped = false;
+        let mut end = after_open.len();
+        for (idx, ch) in after_open.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                end = idx + 1;
+                break;
+            }
+        }
+        rest = &after_open[end..];
+    }
+
+    out.push_str(rest);
+    out
+}
+
+fn line_col_at_offset(input: &str, byte_offset: usize) -> (usize, usize) {
+    let clamped = byte_offset.min(input.len());
+    let mut line = 1usize;
+    let mut col = 1usize;
+    for (idx, ch) in input.char_indices() {
+        if idx >= clamped {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
 }
 
 fn split_cli_spec(spec: &str) -> Result<(&str, &str), ConfigError> {
@@ -962,6 +1020,64 @@ mod tests {
         let prog_only_rendered = format!("{prog_only_http:?}");
         assert!(prog_only_rendered.contains("auth-helper"));
         assert!(!prog_only_rendered.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn from_file_redacts_toml_parse_errors() {
+        let syntax_file = NamedTempFile::with_suffix(".toml").expect("temp toml");
+        std::fs::write(
+            syntax_file.path(),
+            indoc! {r#"
+                [servers.remote]
+                url = "https://mcp.example.com/rpc"
+                headers = { Authorization = "Bearer SYNTHETIC_SECRET_TOKEN_12345"
+            "#},
+        )
+        .expect("write syntax error toml");
+
+        let syntax_err =
+            McpConfig::from_file(syntax_file.path()).expect_err("syntax error toml should fail");
+        let syntax_rendered = format!("{syntax_err} / {syntax_err:?}");
+        assert!(
+            matches!(syntax_err, ConfigError::ParseToml(_)),
+            "expected ParseToml, got {syntax_err:?}"
+        );
+        assert!(
+            syntax_rendered.contains("line 3, column"),
+            "expected line/col location in `{syntax_rendered}`"
+        );
+        assert!(
+            !syntax_rendered.contains("SYNTHETIC_SECRET_TOKEN_12345"),
+            "secret leaked into syntax error: `{syntax_rendered}`"
+        );
+
+        let type_file = NamedTempFile::with_suffix(".toml").expect("temp toml");
+        std::fs::write(
+            type_file.path(),
+            indoc! {r#"
+                timeout_ms = "SYNTHETIC_SECRET_TOKEN_12345"
+
+                [servers.remote]
+                url = "https://mcp.example.com/rpc"
+            "#},
+        )
+        .expect("write type error toml");
+
+        let type_err =
+            McpConfig::from_file(type_file.path()).expect_err("type error toml should fail");
+        let type_rendered = format!("{type_err} / {type_err:?}");
+        assert!(
+            matches!(type_err, ConfigError::ParseToml(_)),
+            "expected ParseToml, got {type_err:?}"
+        );
+        assert!(
+            type_rendered.contains("line 1, column"),
+            "expected line/col location in `{type_rendered}`"
+        );
+        assert!(
+            !type_rendered.contains("SYNTHETIC_SECRET_TOKEN_12345"),
+            "secret leaked into type error: `{type_rendered}`"
+        );
     }
 
     #[test]

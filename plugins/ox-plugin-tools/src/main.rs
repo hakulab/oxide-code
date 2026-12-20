@@ -1,15 +1,18 @@
 //! Out-of-process core filesystem and shell tools plugin binary for `oxide-code`.
 
 use anyhow::Result;
+use clap::Parser;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "ox-plugin-tools",
+    version,
+    about = "Core filesystem, search, and shell tools plugin for oxide-code"
+)]
+struct Cli {}
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    if std::env::args()
-        .skip(1)
-        .any(|arg| arg == "--version" || arg == "-V")
-    {
-        println!("ox-plugin-tools {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
-    }
+    _ = Cli::parse();
     ox_plugin_tools::serve(tokio::io::stdin(), tokio::io::stdout()).await
 }

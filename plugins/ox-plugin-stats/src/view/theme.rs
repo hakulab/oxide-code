@@ -133,7 +133,7 @@ impl RenderContext {
         let Some(val) = raw else {
             return defaults;
         };
-        let Ok(wire) = serde_json::from_value::<WireRenderContext>(val.clone()) else {
+        let Ok(wire) = WireRenderContext::deserialize(val) else {
             return defaults;
         };
         let theme = wire

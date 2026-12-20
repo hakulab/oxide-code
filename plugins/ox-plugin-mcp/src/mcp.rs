@@ -43,7 +43,6 @@ const PROXY_ENV_VARS: [&str; 8] = [
     "no_proxy",
 ];
 
-const MAX_AUTH_STDERR_BYTES: usize = 256;
 const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
 const MAX_STDERR_TAIL_LINES: usize = 10;
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
@@ -598,7 +597,7 @@ async fn run_auth_command(command: &[String], timeout: Duration) -> Result<Strin
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::null());
 
     let mut child =
         ProcessGroupChild::spawn(&mut process).map_err(|err| McpError::AuthCommand {
@@ -623,16 +622,9 @@ async fn run_auth_command(command: &[String], timeout: Duration) -> Result<Strin
 
     if !output.status.success() {
         let status = output.status;
-        let stderr_raw = String::from_utf8_lossy(&output.stderr);
-        let stderr = stderr_raw.trim();
-        let reason = if stderr.is_empty() {
-            format!("`{program}` exited with {status}")
-        } else {
-            let end = stderr.floor_char_boundary(MAX_AUTH_STDERR_BYTES.min(stderr.len()));
-            let detail = &stderr[..end];
-            format!("`{program}` exited with {status}: {detail}")
-        };
-        return Err(McpError::AuthCommand { reason });
+        return Err(McpError::AuthCommand {
+            reason: format!("`{program}` exited with {status}"),
+        });
     }
 
     let stdout = String::from_utf8(output.stdout).map_err(|_| McpError::AuthCommand {
@@ -1319,22 +1311,26 @@ mod tests {
         let failing_cmd_cfg = HttpServerConfig {
             auth_command: Some(vec![
                 "sh".to_owned(),
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/fixtures/auth_failure.sh")
-                    .to_string_lossy()
-                    .into_owned(),
+                "-c".to_owned(),
+                "printf 'SYNTHETIC_STDOUT_TOKEN_12345'; printf 'SYNTHETIC_STDERR_TOKEN_12345' >&2; exit 2"
+                    .to_owned(),
             ]),
             ..test_http_config("https://mcp.example.com/rpc")
         };
         let err = resolve_http_headers(&failing_cmd_cfg)
             .await
             .expect_err("non-zero auth_command should fail");
+        let rendered = format!("{err} / {err:?}");
         match err {
             McpError::AuthCommand { ref reason } => {
-                assert!(reason.contains("auth denied"), "got `{reason}`");
+                assert!(reason.contains("exited with"), "got `{reason}`");
                 assert!(
-                    !reason.contains("leaked-stdout-secret"),
-                    "stdout leaked into error: `{reason}`"
+                    !rendered.contains("SYNTHETIC_STDOUT_TOKEN_12345"),
+                    "stdout leaked into error: `{rendered}`"
+                );
+                assert!(
+                    !rendered.contains("SYNTHETIC_STDERR_TOKEN_12345"),
+                    "stderr leaked into error: `{rendered}`"
                 );
             }
             other => panic!("expected AuthCommand error, got {other:?}"),

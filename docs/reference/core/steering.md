@@ -43,7 +43,7 @@ Pending steering messages live in a single synchronized queue shared between the
 
 For each queued steering message, `ox`:
 
-1. Runs configured `UserPromptSubmit` hooks for user-originated steering (`SteeringOrigin::User`) before history injection or persistence, appending any returned hook context to the message. Peer-mail steering (`SteeringOrigin::PeerMail`) bypasses `UserPromptSubmit`. If a hook blocks a user steering message, `ox` emits a non-terminal `SteeringRejected` event with the block reason, skips injection and persistence, and continues the active run.
+1. Runs configured `UserPromptSubmit` hooks for user-originated steering before history injection or persistence, appending any returned hook context to the message. Peer-mail steering bypasses `UserPromptSubmit`. If a hook blocks a user steering message, `ox` emits a non-terminal steering-rejected event with the block reason, skips injection and persistence, and continues the active run.
 2. Converts each allowed steering entry into a user message and persists it to the attached session database when session persistence is enabled, externalizing inline attachment payloads to content-addressed blobs before notifying the frontend.
 3. Appends the message to the active conversation history.
 4. Emits a steering-injected event carrying the persisted message, its delivery mode (`Queue` or `Interrupt`), and its origin.

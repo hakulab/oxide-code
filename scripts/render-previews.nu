@@ -94,11 +94,12 @@ def render-animated-one [
     glob ($svg_dir | path join "frame_*.svg")
     | sort
   )
-  let _ = (
+  (
     $svg_files
     | par-each {|svg|
       render-animated-frame $svg $png_dir $font_dir $zoom
     }
+    | ignore
   )
 
   let frame_args = (
@@ -135,11 +136,12 @@ def render-with-tools [
     glob ($paths.static_svg_dir | path join "**/*.svg")
     | sort
   )
-  let _ = (
+  (
     $static_svg_files
     | par-each {|svg|
       render-static-one $svg $paths.static_svg_dir $paths.static_png_dir $paths.font_dir
     }
+    | ignore
   )
 
   let animated_svg_dir = ($paths.animated_dir | path join "svg")

@@ -61,7 +61,7 @@ pub(crate) fn spec() -> ToolDefinition {
                             },
                             "replace_all": {
                                 "type": "boolean",
-                                "description": "When true, replace every occurrence of old_text. Defaults to false, which requires a unique match."
+                                "description": "When true, replace every non-overlapping occurrence of old_text. Defaults to false, which requires a unique match."
                             }
                         },
                         "required": ["old_text", "new_text"],
@@ -185,10 +185,17 @@ fn match_edit_op(
             "{label} not found in '{display_path}'"
         )));
     }
-    if count > 1 && !op.replace_all {
-        return Err(ToolError::PreconditionFailed(format!(
-            "{label} matched {count} times in '{display_path}'. Provide more context or set replace_all to true"
-        )));
+    if !op.replace_all {
+        if count > 1 {
+            return Err(ToolError::PreconditionFailed(format!(
+                "{label} matched {count} times in '{display_path}'. Provide more context or set replace_all to true"
+            )));
+        }
+        if lf_body.rfind(&lf_old) != Some(matches[0].0) {
+            return Err(ToolError::PreconditionFailed(format!(
+                "{label} matched multiple overlapping occurrences in '{display_path}'. Provide more context or set replace_all to true"
+            )));
+        }
     }
 
     let lf_new = op.new_text.replace("\r\n", "\n");
@@ -305,6 +312,38 @@ mod tests {
                 "case `{label}` must leave file untouched"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn edit_rejects_overlapping_ambiguous_match() {
+        // cspell:ignore ababa
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join("overlap_match.txt");
+        fs::write(&file, "ababa\n").expect("write");
+
+        let ctx = ToolContext::new(dir.path());
+        read::execute(&ctx, json!({ "path": "overlap_match.txt" }))
+            .await
+            .expect("read");
+
+        let err = execute(
+            &ctx,
+            json!({
+                "path": "overlap_match.txt",
+                "edits": [{ "old_text": "aba", "new_text": "X" }]
+            }),
+        )
+        .await
+        .expect_err("overlapping match should be rejected as ambiguous");
+        assert!(
+            matches!(err, ToolError::PreconditionFailed(ref msg) if msg.contains("overlapping")),
+            "expected overlapping ambiguity error, got {err:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&file).expect("read"),
+            "ababa\n",
+            "rejected edit must leave file untouched"
+        );
     }
 
     #[tokio::test]

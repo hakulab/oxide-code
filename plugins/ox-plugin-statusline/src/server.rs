@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ox_jsonrpc::unix::{bind_private_unix_listener, reject_socket_shutdown, serve_unix_socket};
-use ox_jsonrpc::{DispatchAction, Request, Response, RpcError, serve_ndjson};
+use ox_jsonrpc::{DispatchAction, Request, Response, RpcError, parse_params, serve_ndjson};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
@@ -99,14 +99,9 @@ async fn dispatch_request(
     match req.method.as_str() {
         "render" => {
             let raw_params = req.params.unwrap_or(Value::Null);
-            let input: StatusLineInput = match serde_json::from_value(raw_params) {
+            let input: StatusLineInput = match parse_params("render", raw_params) {
                 Ok(parsed) => parsed,
-                Err(err) => {
-                    return DispatchAction::Reply(Response::err(
-                        id,
-                        RpcError::invalid_params(format!("invalid render params: {err}")),
-                    ));
-                }
+                Err(err) => return DispatchAction::Reply(Response::err(id, err)),
             };
             match engine.render(&input).await {
                 Ok(output) => DispatchAction::Reply(Response::ok_serialize(id, &output)),

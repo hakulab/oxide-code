@@ -121,28 +121,15 @@ def measure-peak-rss [
   $values | math median | math round -p 2
 }
 
-def shell-quote [value: string]: nothing -> string {
-  let escaped = ($value | str replace -a "'" "'\\''")
-  $"'($escaped)'"
-}
-
 # Launch `binary` in a PTY via `script`, sample RSS after `wait_sec` seconds, and clean up.
 def measure-pty-idle-rss [
   binary: path
   args: list<string>
   wait_sec: int = 2
 ]: nothing -> oneof<float, nothing> {
-  let is_macos = ($nu.os-info.name == "macos")
-  let quoted = (
-    [$binary ...$args]
-    | each { shell-quote ($in | into string) }
-    | str join " "
-  )
-  let linux_cmd = $"exec ($quoted)"
-
   let probe = ($SCRIPT_DIR | path join "lib/measure-pty-idle-rss.sh")
   let result = (
-    ^$probe ($is_macos | into string) ($wait_sec | into string) $linux_cmd $binary ...$args
+    ^$probe ($wait_sec | into string) $binary ...$args
     | complete
   )
   if $result.exit_code != 0 {
@@ -443,10 +430,18 @@ def main [
     )
     | save -f $idle_config
     let ox_idle_args = ["--config" $idle_config "--no-session" "--trust"]
-    # --trust trusts cwd, so run from an empty temp dir to skip project config and MCP servers.
+    let xdg_env = {
+      XDG_CONFIG_HOME: ($bench_dir | path join "xdg/config")
+      XDG_DATA_HOME: ($bench_dir | path join "xdg/data")
+      XDG_STATE_HOME: ($bench_dir | path join "xdg/state")
+      XDG_CACHE_HOME: ($bench_dir | path join "xdg/cache")
+    }
+    # --trust trusts cwd, so run from an empty temp dir with isolated XDG dirs to skip host config and MCP servers.
     do {
       cd $bench_dir
-      [(measure-cli "ox" $ox_bin $runs $ox_idle_args)]
+      with-env $xdg_env {
+        [(measure-cli "ox" $ox_bin $runs $ox_idle_args)]
+      }
     }
   } finally {
     rm -rf $bench_dir
