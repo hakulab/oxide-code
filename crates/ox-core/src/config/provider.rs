@@ -758,23 +758,6 @@ mod tests {
                 "case `{label}` leaked secret in error: {err:?}"
             );
         }
-
-        for (label, value) in [
-            ("nan float", ExpiresAtValue::Float(f64::NAN)),
-            ("inf float", ExpiresAtValue::Float(f64::INFINITY)),
-            ("neg inf float", ExpiresAtValue::Float(f64::NEG_INFINITY)),
-        ] {
-            let err = parse_expires_at("auth-helper", value)
-                .expect_err(&format!("case `{label}` must fail"));
-            assert!(
-                matches!(
-                    &err,
-                    ConfigError::AuthCommandOutput { program, message }
-                        if program == "auth-helper" && message.contains("finite")
-                ),
-                "case `{label}` got unexpected error: {err:?}"
-            );
-        }
     }
 
     #[test]

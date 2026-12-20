@@ -243,8 +243,12 @@ pub(super) async fn inject_steering(
         let origin = steering_msg.origin;
         let mut message = steering_msg.to_message();
         if origin == SteeringOrigin::User {
-            let outcome = run_user_prompt_submit_hook(ctx, &mut message).await;
-            if external_cancel.is_some_and(CancellationToken::is_cancelled) || ctx.tx.is_closed() {
+            let outcome = tokio::select! {
+                biased;
+                () = crate::cancelled_or_pending(external_cancel) => return Err(()),
+                outcome = run_user_prompt_submit_hook(ctx, &mut message) => outcome,
+            };
+            if ctx.tx.is_closed() {
                 return Err(());
             }
             if let UserPromptHookOutcome::Block { reason } = outcome {

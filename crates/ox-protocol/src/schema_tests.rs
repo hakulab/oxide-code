@@ -159,180 +159,38 @@ fn negotiate_protocol_handles_explicit_supported_and_mismatches() {
 }
 
 #[test]
-fn plugin_wire_types_tolerate_unknown_fields() {
-    assert_tolerates_unknown::<InitializeParams>(
-        "InitializeParams",
-        json!({ "protocol_version": 1, "config": {} }),
-    );
-    assert_tolerates_unknown::<HostCapabilities>("HostCapabilities", json!({}));
-    assert_tolerates_unknown::<PluginCapabilities>("PluginCapabilities", json!({}));
+fn v1_wire_types_tolerate_unknown_fields() {
+    fn assert_open(path: &str, node: &Value) {
+        match node {
+            Value::Object(map) => {
+                assert_ne!(
+                    map.get("additionalProperties"),
+                    Some(&Value::Bool(false)),
+                    "wire schema node `{path}` forbids unknown fields (`additionalProperties: false`)"
+                );
+                for (key, value) in map {
+                    assert_open(&format!("{path}.{key}"), value);
+                }
+            }
+            Value::Array(items) => {
+                for (idx, item) in items.iter().enumerate() {
+                    assert_open(&format!("{path}[{idx}]"), item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    assert_open("$", &current_v1_wire_schema());
+
     assert_tolerates_unknown::<PluginManifest>(
         "PluginManifest",
         json!({ "name": "demo", "version": "0.1.0" }),
     );
-    assert_tolerates_unknown::<PluginServiceStatus>(
-        "PluginServiceStatus",
-        json!({ "name": "srv", "state": "ready" }),
-    );
-    assert_tolerates_unknown::<ToolDefinition>(
-        "ToolDefinition",
-        json!({ "name": "t", "description": "d", "input_schema": {} }),
-    );
-    assert_tolerates_unknown::<ToolCallParams>("ToolCallParams", json!({ "name": "t" }));
-    assert_tolerates_unknown::<ToolCallResult>("ToolCallResult", json!({ "content": "ok" }));
-    assert_tolerates_unknown::<PluginCommand>(
-        "PluginCommand",
-        json!({ "name": "cmd", "description": "d" }),
-    );
-    assert_tolerates_unknown::<PluginCommandArg>("PluginCommandArg", json!({ "name": "arg" }));
-    assert_tolerates_unknown::<CommandListResult>("CommandListResult", json!({}));
-    assert_tolerates_unknown::<CommandInvokeParams>("CommandInvokeParams", json!({ "name": "c" }));
-    assert_tolerates_unknown::<PluginCommandContext>("PluginCommandContext", json!({}));
-    assert_tolerates_unknown::<PluginCommandOutput>(
-        "PluginCommandOutput",
-        json!({ "content": "ok" }),
-    );
-    assert_tolerates_unknown::<PluginConfig>("PluginConfig", json!({ "name": "demo" }));
-    assert_tolerates_unknown::<SessionContextSnapshot>(
-        "SessionContextSnapshot",
-        json!({ "model": "test-model" }),
-    );
-    assert_tolerates_unknown::<PluginHookSubscription>(
-        "PluginHookSubscription",
-        json!({ "event": "Stop" }),
-    );
-    assert_tolerates_unknown::<PluginHookResult>("PluginHookResult", json!({}));
-    assert_tolerates_unknown::<HookInput>(
-        "HookInput",
-        json!({ "event": "TurnEnd", "cwd": "/tmp" }),
-    );
-    assert_tolerates_unknown::<HookUsage>("HookUsage", json!({}));
-    assert_tolerates_unknown::<HookSpecificOutput>("HookSpecificOutput", json!({}));
-    assert_tolerates_unknown::<PromptSection>(
-        "PromptSection",
-        json!({ "name": "s", "content": "c" }),
-    );
-    assert_tolerates_unknown::<PromptSectionsParams>("PromptSectionsParams", json!({}));
-    assert_tolerates_unknown::<PromptSectionsResult>("PromptSectionsResult", json!({}));
-    assert_tolerates_unknown::<AttachmentConvertParams>(
-        "AttachmentConvertParams",
-        json!({ "media_type": "application/pdf" }),
-    );
-    assert_tolerates_unknown::<AttachmentConvertResult>("AttachmentConvertResult", json!({}));
-    assert_tolerates_unknown::<PluginHint>("PluginHint", json!({ "id": "h", "text": "tip" }));
-    assert_tolerates_unknown::<CompactionRpcParams>(
-        "CompactionRpcParams",
-        json!({ "messages": [] }),
-    );
-    assert_tolerates_unknown::<CompactionRpcResult>(
-        "CompactionRpcResult",
-        json!({ "summary": "s" }),
-    );
-    assert_tolerates_unknown::<TaskStartedParams>(
-        "TaskStartedParams",
-        json!({ "task_id": "t1", "kind": "bash", "label": "echo hi" }),
-    );
-    assert_tolerates_unknown::<TaskOutputParams>(
-        "TaskOutputParams",
-        json!({ "task_id": "t1", "stream": "stdout", "chunk": "hi\n" }),
-    );
-    assert_tolerates_unknown::<TaskFinishedParams>(
-        "TaskFinishedParams",
-        json!({ "task_id": "t1", "state": "completed" }),
-    );
-    assert_tolerates_unknown::<TaskCancelParams>("TaskCancelParams", json!({ "task_id": "t1" }));
-    assert_tolerates_unknown::<TaskCancelResult>("TaskCancelResult", json!({ "cancelled": true }));
-    assert_tolerates_unknown::<ServiceRestartParams>(
-        "ServiceRestartParams",
-        json!({ "name": "srv" }),
-    );
-    assert_tolerates_unknown::<ServiceRestartResult>(
-        "ServiceRestartResult",
-        json!({ "service": { "name": "srv", "state": "ready" } }),
-    );
-}
-
-#[test]
-fn host_display_and_tui_wire_types_tolerate_unknown_fields() {
-    assert_tolerates_unknown::<HostLogParams>(
-        "HostLogParams",
-        json!({ "level": "info", "message": "hi" }),
-    );
-    assert_tolerates_unknown::<HostAskPermissionParams>(
-        "HostAskPermissionParams",
-        json!({ "tool_name": "bash", "arguments": {} }),
-    );
-    assert_tolerates_unknown::<HostAskPermissionResult>(
-        "HostAskPermissionResult",
-        json!({ "decision": "allow" }),
-    );
-    assert_tolerates_unknown::<HostInvokeToolParams>(
-        "HostInvokeToolParams",
-        json!({ "name": "read", "arguments": {} }),
-    );
-    assert_tolerates_unknown::<HostInvokeToolResult>(
-        "HostInvokeToolResult",
-        json!({ "content": "ok" }),
-    );
-    assert_tolerates_unknown::<HostCompleteParams>("HostCompleteParams", json!({ "prompt": "hi" }));
-    assert_tolerates_unknown::<HostCompleteResult>(
-        "HostCompleteResult",
-        json!({ "content": "hi" }),
-    );
-    assert_tolerates_unknown::<HostSendMessageParams>(
-        "HostSendMessageParams",
-        json!({ "to": "a", "body": "b" }),
-    );
-    assert_tolerates_unknown::<HostSendMessageResult>(
-        "HostSendMessageResult",
-        json!({ "delivered_to": [] }),
-    );
-    assert_tolerates_unknown::<HostListPeersParams>("HostListPeersParams", json!({}));
-    assert_tolerates_unknown::<HostListPeersResult>("HostListPeersResult", json!({ "peers": [] }));
-    assert_tolerates_unknown::<PeerSessionInfo>(
-        "PeerSessionInfo",
-        json!({
-            "peer_id": "session:abc",
-            "session_id": "abc",
-            "pid": 42,
-            "cwd": "/workspace",
-        }),
-    );
-    assert_tolerates_unknown::<ToolDisplay>("ToolDisplay", json!({}));
-    assert_tolerates_unknown::<DisplayField>("DisplayField", json!({ "key": "k", "value": "v" }));
-    assert_tolerates_unknown::<DisplayBlock>(
-        "DisplayBlock",
-        json!({ "type": "text", "content": "ok" }),
-    );
-    assert_tolerates_unknown::<ThemeStyle>("ThemeStyle", json!({}));
-    assert_tolerates_unknown::<GlyphsInput>("GlyphsInput", json!({}));
-    assert_tolerates_unknown::<PluginThemeInput>("PluginThemeInput", json!({}));
-    assert_tolerates_unknown::<AnsiPalette>(
-        "AnsiPalette",
-        serde_json::to_value(AnsiPalette::from_theme_input(&PluginThemeInput::default()))
-            .expect("serialize AnsiPalette"),
-    );
-    assert_tolerates_unknown::<RenderContextInput>(
-        "RenderContextInput",
-        json!({
-            "width": 80,
-            "height": 24,
-            "glyphs": {},
-            "theme": {},
-            "ansi": AnsiPalette::from_theme_input(&PluginThemeInput::default()),
-        }),
-    );
-    assert_tolerates_unknown::<PluginViewPayload>("PluginViewPayload", json!({}));
-    assert_tolerates_unknown::<ViewFilter>("ViewFilter", json!({ "id": "a", "label": "A" }));
-    assert_tolerates_unknown::<ViewTab>("ViewTab", json!({ "label": "Tab" }));
-    assert_tolerates_unknown::<ModelInput>("ModelInput", json!({ "id": "test-model" }));
-    assert_tolerates_unknown::<ContextInput>("ContextInput", json!({ "used_tokens": 10 }));
-    assert_tolerates_unknown::<ThemeInput>("ThemeInput", json!({}));
     assert_tolerates_unknown::<StatusLineInput>(
         "StatusLineInput",
         json!({ "model": { "id": "test-model" }, "context": { "used_tokens": 0 } }),
     );
-    assert_tolerates_unknown::<StatusLineOutput>("StatusLineOutput", json!({ "lines": [] }));
 }
 
 #[test]

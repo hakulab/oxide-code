@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     CANCEL_REQUEST_METHOD, CancelRequestParams, JSONRPC_VERSION, LineReader, Notification, Request,
-    Response, RpcError, is_response_value, parse_request_value, write_message,
+    Response, is_response_value, parse_json_value, parse_request_value, write_message,
 };
 
 enum IncomingFrame {
@@ -25,14 +25,9 @@ enum IncomingFrame {
 }
 
 fn parse_incoming_frame(line: &str) -> IncomingFrame {
-    let value = match serde_json::from_str::<Value>(line) {
+    let value = match parse_json_value(line) {
         Ok(value) => value,
-        Err(err) => {
-            return IncomingFrame::Error(Box::new(Response::err(
-                Value::Null,
-                RpcError::parse_error(format!("invalid JSON-RPC request: {err}")),
-            )));
-        }
+        Err(err_resp) => return IncomingFrame::Error(err_resp),
     };
     if is_response_value(&value) {
         return IncomingFrame::Response;
@@ -655,6 +650,7 @@ mod tests {
 
         server.await.expect("join server").expect("server ok");
     }
+
     #[tokio::test]
     async fn serve_ndjson_concurrent_dispatches_concurrently_cancels_and_drains_on_shutdown() {
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);

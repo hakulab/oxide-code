@@ -1,7 +1,6 @@
 //! Composable named system prompt sections and declarative overrides.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use ox_sys::fs as ox_fs;
@@ -295,21 +294,13 @@ pub fn load_instructions(paths: &[PathBuf]) -> LoadedInstructions {
     let mut errors = Vec::new();
 
     for path in paths {
-        match fs::canonicalize(path) {
-            Ok(canonical) => {
+        match crate::canonicalize_if_present(path) {
+            Ok(Some(canonical)) => {
                 if !seen.insert(canonical) {
                     continue;
                 }
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                if fs::symlink_metadata(path).is_ok() {
-                    errors.push(PromptError::ReadFile {
-                        path: path.clone(),
-                        source: err,
-                    });
-                }
-                continue;
-            }
+            Ok(None) => continue,
             Err(source) => {
                 errors.push(PromptError::ReadFile {
                     path: path.clone(),

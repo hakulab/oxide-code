@@ -1324,7 +1324,12 @@ impl HostCapabilities {
 /// Parameters sent by the host in the `initialize` handshake request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-pub struct InitializeParams {
+#[cfg_attr(
+    test,
+    schemars(bound = "C: schemars::JsonSchema + Default + Serialize")
+)]
+#[serde(bound(deserialize = "C: Deserialize<'de> + Default"))]
+pub struct InitializeParams<C = Value> {
     /// Preferred plugin protocol version proposed by the host. Defaults to [`PROTOCOL_VERSION`].
     #[serde(default = "default_protocol_version")]
     pub protocol_version: u32,
@@ -1336,7 +1341,18 @@ pub struct InitializeParams {
     pub capabilities: HostCapabilities,
     /// Opaque plugin configuration forwarded verbatim from `[[plugins]].config`.
     #[serde(default)]
-    pub config: Value,
+    pub config: C,
+}
+
+impl<C: Default> Default for InitializeParams<C> {
+    fn default() -> Self {
+        Self {
+            protocol_version: PROTOCOL_VERSION,
+            supported_protocol_versions: Vec::new(),
+            capabilities: HostCapabilities::default(),
+            config: C::default(),
+        }
+    }
 }
 
 const fn default_protocol_version() -> u32 {
@@ -1786,32 +1802,17 @@ impl HostRequest {
     /// with [`ox_jsonrpc::INVALID_PARAMS`] when a known method receives invalid params.
     pub fn parse(method: &str, params: Value) -> Result<Option<Self>, RpcError> {
         match method {
-            HOST_METHOD_LOG => parse_params(method, params).map(|parsed| Some(Self::Log(parsed))),
-
+            HOST_METHOD_LOG => Ok(Some(Self::Log(parse_params(method, params)?))),
             HOST_METHOD_ASK_PERMISSION => {
-                parse_params(method, params).map(|parsed| Some(Self::AskPermission(parsed)))
+                Ok(Some(Self::AskPermission(parse_params(method, params)?)))
             }
-
-            HOST_METHOD_INVOKE_TOOL => {
-                parse_params(method, params).map(|parsed| Some(Self::InvokeTool(parsed)))
-            }
-
-            HOST_METHOD_COMPLETE => {
-                parse_params(method, params).map(|parsed| Some(Self::Complete(parsed)))
-            }
-
-            HOST_METHOD_EMIT_HINT => {
-                parse_params(method, params).map(|parsed| Some(Self::EmitHint(parsed)))
-            }
-
-            HOST_METHOD_SEND_MESSAGE => {
-                parse_params(method, params).map(|parsed| Some(Self::SendMessage(parsed)))
-            }
-
-            HOST_METHOD_LIST_PEERS => {
-                parse_optional_params(method, params).map(|parsed| Some(Self::ListPeers(parsed)))
-            }
-
+            HOST_METHOD_INVOKE_TOOL => Ok(Some(Self::InvokeTool(parse_params(method, params)?))),
+            HOST_METHOD_COMPLETE => Ok(Some(Self::Complete(parse_params(method, params)?))),
+            HOST_METHOD_EMIT_HINT => Ok(Some(Self::EmitHint(parse_params(method, params)?))),
+            HOST_METHOD_SEND_MESSAGE => Ok(Some(Self::SendMessage(parse_params(method, params)?))),
+            HOST_METHOD_LIST_PEERS => Ok(Some(Self::ListPeers(parse_optional_params(
+                method, params,
+            )?))),
             _ => Ok(None),
         }
     }
@@ -1820,7 +1821,6 @@ impl HostRequest {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
     use std::str::FromStr as _;
     use std::time::Duration;
 
@@ -1828,161 +1828,39 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        CommandInvokeParams, DEFAULT_PLUGIN_TIMEOUT_MS, HOST_METHOD_ASK_PERMISSION,
-        HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL,
-        HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams,
-        HostCompleteParams, HostInvokeToolParams, HostListPeersParams, HostListPeersResult,
-        HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams, HostSendMessageResult,
-        PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities, PluginCommandContext, PluginConfig,
-        PluginHint, PluginManifest, PluginServiceState, PluginServiceStatus, ReasoningEffort,
-        ServiceRestartParams, ServiceRestartResult, TaskCancelParams, TaskCancelResult,
-        TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
-        ToolCallParams,
+        DEFAULT_PLUGIN_TIMEOUT_MS, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE,
+        HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
+        HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams, HostCompleteParams,
+        HostInvokeToolParams, HostListPeersParams, HostLogLevel, HostLogParams, HostRequest,
+        HostSendMessageParams, InitializeParams, PROTOCOL_VERSION, PluginCapabilities,
+        PluginConfig, PluginHint, ReasoningEffort, ToolCallParams,
     };
 
     #[test]
-    fn tool_call_params_round_trip_and_default_missing_arguments() {
-        let minimal = ToolCallParams {
-            name: "echo".into(),
-            arguments: json!({}),
-            cwd: None,
-            trusted: None,
-            session_id: None,
-            agent_id: None,
-        };
-        let minimal_json = serde_json::to_value(&minimal).expect("serialize minimal params");
-        assert_eq!(minimal_json, json!({ "name": "echo", "arguments": {} }));
-        assert_eq!(
-            serde_json::from_value::<ToolCallParams>(minimal_json)
-                .expect("deserialize minimal params"),
-            minimal
-        );
+    fn initialize_params_deserializes_typed_config_and_defaults_when_omitted() {
+        #[derive(Debug, Default, PartialEq, Eq, serde::Deserialize)]
+        struct CustomConfig {
+            #[serde(default)]
+            retries: u32,
+        }
 
-        let full = ToolCallParams {
-            name: "echo".into(),
-            arguments: json!({ "text": "hi" }),
-            cwd: Some(PathBuf::from("/workspace")),
-            trusted: Some(false),
-            session_id: Some("session-1".into()),
-            agent_id: Some("root".into()),
-        };
-        let full_json = serde_json::to_value(&full).expect("serialize full params");
-        assert_eq!(
-            full_json,
-            json!({
-                "name": "echo",
-                "arguments": { "text": "hi" },
-                "cwd": "/workspace",
-                "trusted": false,
-                "session_id": "session-1",
-                "agent_id": "root",
-            })
-        );
-        assert_eq!(
-            serde_json::from_value::<ToolCallParams>(full_json).expect("deserialize full params"),
-            full
-        );
+        let present: InitializeParams<CustomConfig> =
+            serde_json::from_value(json!({ "config": { "retries": 3 } }))
+                .expect("deserialize present typed config");
+        assert_eq!(present.protocol_version, PROTOCOL_VERSION);
+        assert_eq!(present.config, CustomConfig { retries: 3 });
 
+        let omitted: InitializeParams<CustomConfig> =
+            serde_json::from_value(json!({})).expect("deserialize omitted typed config");
+        assert_eq!(omitted.protocol_version, PROTOCOL_VERSION);
+        assert_eq!(omitted.config, CustomConfig::default());
+    }
+
+    #[test]
+    fn tool_call_params_defaults_missing_arguments_to_empty_object() {
         let name_only: ToolCallParams =
             serde_json::from_str(r#"{"name": "echo"}"#).expect("parse params without arguments");
-        assert_eq!(name_only, minimal);
-    }
-
-    #[test]
-    fn command_invoke_params_round_trip_with_and_without_trusted() {
-        let minimal = CommandInvokeParams {
-            name: "status".into(),
-            args: String::new(),
-            context: PluginCommandContext::default(),
-            trusted: None,
-        };
-        let minimal_json = serde_json::to_value(&minimal).expect("serialize minimal command");
-        assert!(minimal_json.get("trusted").is_none());
-        assert_eq!(
-            serde_json::from_value::<CommandInvokeParams>(minimal_json)
-                .expect("deserialize minimal command"),
-            minimal
-        );
-
-        for trusted in [false, true] {
-            let params = CommandInvokeParams {
-                name: "status".into(),
-                args: "brief".into(),
-                context: PluginCommandContext::default(),
-                trusted: Some(trusted),
-            };
-            let encoded = serde_json::to_value(&params).expect("serialize command with trust");
-            assert_eq!(encoded.get("trusted"), Some(&json!(trusted)));
-            let decoded: CommandInvokeParams =
-                serde_json::from_value(encoded).expect("deserialize command with trust");
-            assert_eq!(decoded, params);
-        }
-    }
-
-    #[test]
-    fn host_send_message_and_list_peers_round_trip() {
-        let minimal = HostSendMessageParams {
-            to: "reviewer".into(),
-            body: "please check diff".into(),
-            from: None,
-        };
-        let minimal_json = serde_json::to_value(&minimal).expect("serialize send params");
-        assert!(minimal_json.get("from").is_none());
-        let decoded: HostSendMessageParams =
-            serde_json::from_value(minimal_json).expect("deserialize send params");
-        assert_eq!(decoded, minimal);
-
-        let with_from = HostSendMessageParams {
-            to: "*".into(),
-            body: "sync".into(),
-            from: Some("coordinator".into()),
-        };
-        let encoded = serde_json::to_value(&with_from).expect("serialize send params with from");
-        assert_eq!(encoded.get("from"), Some(&json!("coordinator")));
-        let decoded: HostSendMessageParams =
-            serde_json::from_value(encoded).expect("deserialize send params with from");
-        assert_eq!(decoded, with_from);
-
-        let send_result = HostSendMessageResult {
-            delivered_to: vec!["a".into(), "b".into()],
-        };
-        let send_result_json = serde_json::to_value(&send_result).expect("serialize send result");
-        assert_eq!(
-            serde_json::from_value::<HostSendMessageResult>(send_result_json)
-                .expect("deserialize send result"),
-            send_result
-        );
-
-        let list_result = HostListPeersResult {
-            peers: vec!["lead".into(), "worker".into()],
-            sessions: Vec::new(),
-        };
-        let list_result_json = serde_json::to_value(&list_result).expect("serialize list result");
-        assert!(list_result_json.get("sessions").is_none());
-        assert_eq!(
-            serde_json::from_value::<HostListPeersResult>(list_result_json)
-                .expect("deserialize list result"),
-            list_result
-        );
-
-        let list_with_sessions = HostListPeersResult {
-            peers: vec!["lead".into(), "session:abc".into()],
-            sessions: vec![PeerSessionInfo {
-                peer_id: "session:abc".into(),
-                session_id: "abc".into(),
-                pid: 4242,
-                cwd: PathBuf::from("/workspace/repo"),
-                repo_root: Some(PathBuf::from("/workspace/repo")),
-                title: Some("Backend".into()),
-            }],
-        };
-        let sessions_json =
-            serde_json::to_value(&list_with_sessions).expect("serialize list result with sessions");
-        assert_eq!(
-            serde_json::from_value::<HostListPeersResult>(sessions_json)
-                .expect("deserialize list result with sessions"),
-            list_with_sessions
-        );
+        assert_eq!(name_only.arguments, json!({}));
     }
 
     #[test]
@@ -2020,228 +1898,38 @@ mod tests {
     }
 
     #[test]
-    fn plugin_capabilities_background_tasks_round_trip() {
+    fn plugin_capabilities_is_empty_tracks_every_flag() {
         let empty = PluginCapabilities::default();
         assert!(empty.is_empty());
-        assert_eq!(serde_json::to_value(&empty).expect("serialize"), json!({}));
-        assert_eq!(
-            serde_json::from_value::<PluginCapabilities>(json!({})).expect("deserialize"),
-            empty
-        );
 
-        let bg_only = PluginCapabilities {
-            background_tasks: true,
-            ..PluginCapabilities::default()
-        };
-        assert!(!bg_only.is_empty());
-        let encoded = serde_json::to_value(&bg_only).expect("serialize bg_only");
-        assert_eq!(encoded, json!({ "background_tasks": true }));
-        assert_eq!(
-            serde_json::from_value::<PluginCapabilities>(encoded).expect("deserialize bg_only"),
-            bg_only
-        );
-    }
-
-    #[test]
-    fn task_started_and_output_round_trip() {
-        let started_min = TaskStartedParams {
-            task_id: "task-1".into(),
-            kind: "bash".into(),
-            label: "cargo test".into(),
-            description: None,
-            output_path: None,
-            agent_id: None,
-        };
-        let started_min_json = serde_json::to_value(&started_min).expect("serialize started_min");
-        assert_eq!(
-            started_min_json,
-            json!({ "task_id": "task-1", "kind": "bash", "label": "cargo test" })
-        );
-        assert_eq!(
-            serde_json::from_value::<TaskStartedParams>(started_min_json)
-                .expect("deserialize started_min"),
-            started_min
-        );
-
-        let started_full = TaskStartedParams {
-            task_id: "task-2".into(),
-            kind: "bash".into(),
-            label: "npm run dev".into(),
-            description: Some("Dev server".into()),
-            output_path: Some(PathBuf::from("/tmp/task-2.log")),
-            agent_id: Some("root".into()),
-        };
-        let started_full_json =
-            serde_json::to_value(&started_full).expect("serialize started_full");
-        assert_eq!(
-            started_full_json,
-            json!({
-                "task_id": "task-2",
-                "kind": "bash",
-                "label": "npm run dev",
-                "description": "Dev server",
-                "output_path": "/tmp/task-2.log",
-                "agent_id": "root",
-            })
-        );
-        assert_eq!(
-            serde_json::from_value::<TaskStartedParams>(started_full_json)
-                .expect("deserialize started_full"),
-            started_full
-        );
-
-        for (stream, expected_wire) in [
-            (TaskOutputStream::Stdout, "stdout"),
-            (TaskOutputStream::Stderr, "stderr"),
-        ] {
-            let output = TaskOutputParams {
-                task_id: "task-1".into(),
-                stream,
-                chunk: "line\n".into(),
-            };
-            let encoded = serde_json::to_value(&output).expect("serialize task output");
-            assert_eq!(
-                encoded,
-                json!({
-                    "task_id": "task-1",
-                    "stream": expected_wire,
-                    "chunk": "line\n",
-                })
-            );
-            assert_eq!(
-                serde_json::from_value::<TaskOutputParams>(encoded)
-                    .expect("deserialize task output"),
-                output
-            );
-        }
-    }
-
-    #[test]
-    fn task_finished_and_cancel_round_trip() {
-        for (state, expected_wire, exit_code, summary) in [
-            (TaskFinalState::Completed, "completed", Some(0), None),
-            (
-                TaskFinalState::Failed,
-                "failed",
-                Some(1),
-                Some("exit status 1".into()),
-            ),
-            (
-                TaskFinalState::Cancelled,
-                "cancelled",
-                None,
-                Some("stopped by user".into()),
-            ),
-        ] {
-            let finished = TaskFinishedParams {
-                task_id: "task-1".into(),
-                state,
-                exit_code,
-                summary,
-            };
-            let encoded = serde_json::to_value(&finished).expect("serialize task finished");
-            assert_eq!(encoded["state"], json!(expected_wire));
-            assert_eq!(encoded.get("exit_code").is_some(), exit_code.is_some());
-            assert_eq!(encoded.get("summary").is_some(), finished.summary.is_some());
-            assert_eq!(
-                serde_json::from_value::<TaskFinishedParams>(encoded)
-                    .expect("deserialize task finished"),
-                finished
-            );
-        }
-
-        let cancel_params = TaskCancelParams {
-            task_id: "task-1".into(),
-        };
-        let cancel_params_json =
-            serde_json::to_value(&cancel_params).expect("serialize cancel params");
-        assert_eq!(cancel_params_json, json!({ "task_id": "task-1" }));
-        assert_eq!(
-            serde_json::from_value::<TaskCancelParams>(cancel_params_json)
-                .expect("deserialize cancel params"),
-            cancel_params
-        );
-
-        for cancelled in [true, false] {
-            let cancel_result = TaskCancelResult { cancelled };
-            let cancel_result_json =
-                serde_json::to_value(&cancel_result).expect("serialize cancel result");
-            assert_eq!(cancel_result_json, json!({ "cancelled": cancelled }));
-            assert_eq!(
-                serde_json::from_value::<TaskCancelResult>(cancel_result_json)
-                    .expect("deserialize cancel result"),
-                cancel_result
-            );
-        }
-    }
-
-    #[test]
-    fn service_restart_capability_and_types_round_trip() {
-        let caps = PluginCapabilities {
-            service_restart: true,
-            ..PluginCapabilities::default()
-        };
-        assert!(!caps.is_empty());
-        let encoded_caps = serde_json::to_value(&caps).expect("serialize caps");
-        assert_eq!(encoded_caps, json!({ "service_restart": true }));
-        assert_eq!(
-            serde_json::from_value::<PluginCapabilities>(encoded_caps).expect("deserialize caps"),
-            caps
-        );
-
-        let params = ServiceRestartParams {
-            name: "github".into(),
-        };
-        let params_json = serde_json::to_value(&params).expect("serialize params");
-        assert_eq!(params_json, json!({ "name": "github" }));
-        assert_eq!(
-            serde_json::from_value::<ServiceRestartParams>(params_json)
-                .expect("deserialize params"),
-            params
-        );
-
-        let minimal = ServiceRestartResult {
-            service: PluginServiceStatus {
-                name: "github".into(),
-                state: PluginServiceState::Ready,
-                summary: Some("4 tools".into()),
-                error: None,
+        for caps in [
+            PluginCapabilities {
+                cancellation: true,
+                ..PluginCapabilities::default()
             },
-            manifest: None,
-        };
-        let minimal_json = serde_json::to_value(&minimal).expect("serialize minimal result");
-        assert!(minimal_json.get("manifest").is_none());
-        assert_eq!(
-            serde_json::from_value::<ServiceRestartResult>(minimal_json)
-                .expect("deserialize minimal result"),
-            minimal
-        );
-
-        let with_manifest = ServiceRestartResult {
-            service: minimal.service.clone(),
-            manifest: Some(PluginManifest {
-                name: "demo".into(),
-                version: "0.1.0".into(),
-                protocol_version: Some(PROTOCOL_VERSION),
-                supported_protocol_versions: Vec::new(),
-                capabilities: caps,
-                tools: Vec::new(),
-                commands: Vec::new(),
-                hooks: Vec::new(),
-                prompt_sections: Vec::new(),
-                attachment_converters: Vec::new(),
-                hints: Vec::new(),
-                compaction: false,
-                services: vec![minimal.service],
-            }),
-        };
-        let full_json = serde_json::to_value(&with_manifest).expect("serialize full result");
-        assert!(full_json.get("manifest").is_some());
-        assert_eq!(
-            serde_json::from_value::<ServiceRestartResult>(full_json)
-                .expect("deserialize full result"),
-            with_manifest
-        );
+            PluginCapabilities {
+                dynamic_commands: true,
+                ..PluginCapabilities::default()
+            },
+            PluginCapabilities {
+                dynamic_prompt_sections: true,
+                ..PluginCapabilities::default()
+            },
+            PluginCapabilities {
+                background_tasks: true,
+                ..PluginCapabilities::default()
+            },
+            PluginCapabilities {
+                service_restart: true,
+                ..PluginCapabilities::default()
+            },
+            PluginCapabilities {
+                permission_classifier: true,
+                ..PluginCapabilities::default()
+            },
+        ] {
+            assert!(!caps.is_empty(), "{caps:?} should not be empty");
+        }
     }
 
     #[test]

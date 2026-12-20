@@ -1,9 +1,11 @@
 //! Shared filesystem helpers for directory creation, atomic writes, non-blocking opens, and
 //! optional reads.
 
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{Mode, OFlags};
@@ -131,6 +133,30 @@ fn atomic_write_with_mode(path: &Path, contents: &[u8], mode: AtomicWriteMode) -
     .map_err(|err| err.error)
 }
 
+/// Opens or creates a private (`0o600`) regular file at `path` without following symlinks
+/// (`O_NOFOLLOW`), tightening permissions on the open file descriptor when needed.
+pub fn open_private_lock_file(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{} must be a regular file", path.display()),
+        ));
+    }
+    if (meta.permissions().mode() & 0o777) != 0o600 {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
 /// Opens `path` read-only with `O_NONBLOCK | O_CLOEXEC` and returns `Ok(Some(file))` only if it
 /// refers to a regular file.
 ///
@@ -199,9 +225,14 @@ mod tests {
 
     use super::{
         atomic_create, atomic_write, atomic_write_private, ensure_private_dir,
-        ensure_private_parent_dir, list_files_with_extension, open_regular_nonblocking,
-        read_optional, set_private_file_mode,
+        ensure_private_parent_dir, list_files_with_extension, open_private_lock_file,
+        open_regular_nonblocking, read_optional, set_private_file_mode,
     };
+
+    fn assert_mode(path: &Path, mask: u32, expected: u32) {
+        let actual = fs::metadata(path).expect("metadata").permissions().mode() & mask;
+        assert_eq!(actual, expected, "unexpected mode for {}", path.display());
+    }
 
     #[test]
     fn ensure_private_dir_creates_0700_and_tightens_existing_0755() {
@@ -209,20 +240,14 @@ mod tests {
         let created = dir.path().join("fresh").join("nested");
 
         ensure_private_dir(&created).expect("create private dir");
-        let created_mode = fs::metadata(&created)
-            .expect("metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(created_mode, 0o700);
+        assert_mode(&created, 0o777, 0o700);
 
         let loose = dir.path().join("loose");
         fs::create_dir(&loose).expect("create loose dir");
         fs::set_permissions(&loose, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
 
         ensure_private_dir(&loose).expect("tighten loose dir");
-        let tightened_mode = fs::metadata(&loose).expect("metadata").permissions().mode() & 0o777;
-        assert_eq!(tightened_mode, 0o700);
+        assert_mode(&loose, 0o777, 0o700);
     }
 
     #[test]
@@ -233,12 +258,7 @@ mod tests {
         fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("chmod 1777");
 
         ensure_private_dir(&sticky).expect("sticky dir succeeds without chmod");
-        let sticky_mode = fs::metadata(&sticky)
-            .expect("metadata")
-            .permissions()
-            .mode()
-            & 0o1777;
-        assert_eq!(sticky_mode, 0o1777);
+        assert_mode(&sticky, 0o1777, 0o1777);
     }
 
     #[test]
@@ -264,24 +284,10 @@ mod tests {
         fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
 
         set_private_file_mode(&target).expect("tighten to 0600");
-        assert_eq!(
-            fs::metadata(&target)
-                .expect("metadata")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
+        assert_mode(&target, 0o777, 0o600);
 
         set_private_file_mode(&target).expect("idempotent on 0600");
-        assert_eq!(
-            fs::metadata(&target)
-                .expect("metadata")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
+        assert_mode(&target, 0o777, 0o600);
     }
 
     #[test]
@@ -321,12 +327,7 @@ mod tests {
 
         atomic_write(&target, updated).expect("atomic overwrite");
 
-        let mode = fs::metadata(&target)
-            .expect("metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o755);
+        assert_mode(&target, 0o777, 0o755);
         assert_eq!(fs::read_to_string(&target).expect("read updated"), updated);
     }
 
@@ -353,22 +354,8 @@ mod tests {
 
         atomic_write_private(&nested, "payload").expect("write in new parent");
 
-        assert_eq!(
-            fs::metadata(dir.path().join("new-parent"))
-                .expect("parent metadata")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o700
-        );
-        assert_eq!(
-            fs::metadata(&nested)
-                .expect("metadata")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
+        assert_mode(&dir.path().join("new-parent"), 0o777, 0o700);
+        assert_mode(&nested, 0o777, 0o600);
     }
 
     #[test]
@@ -380,12 +367,7 @@ mod tests {
 
         atomic_write_private(&existing, "new").expect("atomic private overwrite");
 
-        let mode = fs::metadata(&existing)
-            .expect("metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600);
+        assert_mode(&existing, 0o777, 0o600);
         assert_eq!(fs::read_to_string(&existing).expect("read"), "new");
     }
 
@@ -399,22 +381,8 @@ mod tests {
         let exported = sticky.join("export.md");
         atomic_write_private(&exported, "secret").expect("write in sticky dir");
 
-        assert_eq!(
-            fs::metadata(&exported)
-                .expect("metadata")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
-        assert_eq!(
-            fs::metadata(&sticky)
-                .expect("sticky metadata")
-                .permissions()
-                .mode()
-                & 0o1777,
-            0o1777
-        );
+        assert_mode(&exported, 0o777, 0o600);
+        assert_mode(&sticky, 0o1777, 0o1777);
     }
 
     #[test]
@@ -448,6 +416,47 @@ mod tests {
                 .expect("open fifo nonblocking")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn open_private_lock_file_creates_tightens_and_rejects_symlinks_dirs_and_fifo() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let fresh = dir.path().join("fresh.lock");
+        let _file = open_private_lock_file(&fresh).expect("create fresh lock file");
+        assert_mode(&fresh, 0o777, 0o600);
+
+        let loose = dir.path().join("loose.lock");
+        fs::write(&loose, b"existing").expect("write loose file");
+        fs::set_permissions(&loose, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+        let _file = open_private_lock_file(&loose).expect("open and tighten loose lock file");
+        assert_mode(&loose, 0o777, 0o600);
+
+        let target = dir.path().join("target.txt");
+        fs::write(&target, b"untouched").expect("write target");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).expect("chmod target");
+        let symlink = dir.path().join("link.lock");
+        std::os::unix::fs::symlink(&target, &symlink).expect("create symlink");
+        assert!(
+            open_private_lock_file(&symlink).is_err(),
+            "symlink lock path must be rejected via O_NOFOLLOW"
+        );
+        assert_mode(&target, 0o777, 0o644);
+        assert_eq!(fs::read(&target).expect("read target"), b"untouched");
+
+        assert!(
+            open_private_lock_file(dir.path()).is_err(),
+            "directory lock path must be rejected"
+        );
+
+        let fifo = dir.path().join("pipe.lock");
+        let status = Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("run mkfifo");
+        assert!(status.success(), "mkfifo failed");
+        let err = open_private_lock_file(&fifo).expect_err("FIFO lock path must be rejected");
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
     }
 
     #[test]

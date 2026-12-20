@@ -2,7 +2,10 @@
 
 use std::sync::atomic::Ordering;
 
+use tokio_util::sync::CancellationToken;
+
 use super::{AgentConfig, AgentEvent, AgentRuntime, RunContext, append_system_context};
+use crate::cancelled_or_pending;
 use crate::hooks::{HookEvent, HookInput, HookOutcome, HookUsage};
 use crate::message::{ContentBlock, Message, Role};
 
@@ -30,45 +33,67 @@ pub(super) async fn run_session_start_hooks(
     ctx: &RunContext,
     config: &mut AgentConfig,
     messages: &mut [Message],
+    external_cancel: Option<&CancellationToken>,
 ) -> SessionStartOutcome {
-    if ctx.runtime.hooks.is_empty() {
-        return SessionStartOutcome {
-            proceed: true,
-            session_start_context: None,
-        };
-    }
-
     let mut session_start_context = None;
-    if let HookOutcome::Allow {
-        system_message: Some(msg),
-        ..
-    } = ctx
-        .runtime
-        .hooks
-        .run(
-            &HookInput::session_start(&ctx.runtime.tool_ctx.cwd)
-                .with_trusted(ctx.runtime.tool_ctx.trusted)
-                .with_session_id(ctx.session_id()),
-        )
-        .await
-    {
-        append_system_context(&mut config.system, &msg);
-        session_start_context = Some(msg);
+    let mut session_started = false;
+
+    if ctx.runtime.hooks.has_hooks_for(HookEvent::SessionStart) {
+        session_started = true;
+        let input = HookInput::session_start(&ctx.runtime.tool_ctx.cwd)
+            .with_trusted(ctx.runtime.tool_ctx.trusted)
+            .with_session_id(ctx.session_id());
+        let outcome = tokio::select! {
+            biased;
+            () = cancelled_or_pending(external_cancel) => {
+                run_session_end_hook(ctx).await;
+                return SessionStartOutcome {
+                    proceed: false,
+                    session_start_context: None,
+                };
+            }
+            outcome = ctx.runtime.hooks.run(&input) => outcome,
+        };
+        if let HookOutcome::Allow {
+            system_message: Some(msg),
+            ..
+        } = outcome
+        {
+            append_system_context(&mut config.system, &msg);
+            session_start_context = Some(msg);
+        }
     }
 
-    if let Some(user_msg) = messages
-        .iter_mut()
-        .rev()
-        .find(|m| crate::session::is_user_turn(m))
-        && let UserPromptHookOutcome::Block { reason } =
-            run_user_prompt_submit_hook(ctx, user_msg).await
+    if ctx.runtime.hooks.has_hooks_for(HookEvent::UserPromptSubmit)
+        && let Some(user_msg) = messages
+            .iter_mut()
+            .rev()
+            .find(|m| crate::session::is_user_turn(m))
     {
-        run_session_end_hook(ctx).await;
-        _ = ctx.tx.send(AgentEvent::PromptRejected { reason });
-        return SessionStartOutcome {
-            proceed: false,
-            session_start_context,
+        let outcome = tokio::select! {
+            biased;
+            () = cancelled_or_pending(external_cancel) => {
+                if session_started || ctx.runtime.hooks.has_hooks_for(HookEvent::SessionEnd) {
+                    run_session_end_hook(ctx).await;
+                }
+                _ = ctx.tx.send(AgentEvent::PromptRejected {
+                    reason: crate::CANCELLED_BY_USER_MESSAGE.to_owned(),
+                });
+                return SessionStartOutcome {
+                    proceed: false,
+                    session_start_context,
+                };
+            }
+            outcome = run_user_prompt_submit_hook(ctx, user_msg) => outcome,
         };
+        if let UserPromptHookOutcome::Block { reason } = outcome {
+            run_session_end_hook(ctx).await;
+            _ = ctx.tx.send(AgentEvent::PromptRejected { reason });
+            return SessionStartOutcome {
+                proceed: false,
+                session_start_context,
+            };
+        }
     }
 
     SessionStartOutcome {
@@ -115,7 +140,7 @@ pub(super) async fn run_user_prompt_submit_hook(
 }
 
 pub(super) async fn run_turn_end_hook(ctx: &RunContext, telemetry: TurnEndTelemetry<'_>) {
-    if !ctx.runtime.hooks.is_empty() {
+    if ctx.runtime.hooks.has_hooks_for(HookEvent::TurnEnd) {
         _ = ctx
             .runtime
             .hooks
@@ -139,7 +164,7 @@ pub(super) async fn run_stop_hook(
     messages: &[Message],
     stop_block_count: usize,
 ) -> HookOutcome {
-    if ctx.runtime.hooks.is_empty() {
+    if !ctx.runtime.hooks.has_hooks_for(HookEvent::Stop) {
         return HookOutcome::Allow {
             system_message: None,
             updated_input: None,
@@ -160,7 +185,7 @@ pub(super) async fn run_session_end_hook(ctx: &RunContext) {
 
 pub(super) async fn run_session_end_for_runtime(runtime: &AgentRuntime) {
     runtime.session_end_count.fetch_add(1, Ordering::AcqRel);
-    if !runtime.hooks.is_empty() {
+    if runtime.hooks.has_hooks_for(HookEvent::SessionEnd) {
         _ = runtime
             .hooks
             .run(

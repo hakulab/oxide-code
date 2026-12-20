@@ -4,10 +4,11 @@ use std::process::{Output, Stdio};
 
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use serde::Deserialize;
+use serde_json::Value;
 use tokio::process::Command;
 
 use super::{
-    DEFAULT_HOOK_TIMEOUT_MS, HookConfig, HookError, HookInput, HookOutcome, HookSpecificOutput,
+    DEFAULT_HOOK_TIMEOUT_MS, HookConfig, HookError, HookInput, HookSpecificOutput,
     PermissionHookOutcome,
 };
 use crate::plugin::PluginHookResult;
@@ -19,8 +20,18 @@ struct HookStdoutEnvelope {
     hook_specific_output: Option<HookSpecificOutput>,
 }
 
+pub(super) enum ExecutedOutcome {
+    Allow {
+        system_message: Option<String>,
+        updated_input: Option<Value>,
+    },
+    Block {
+        reason: String,
+    },
+}
+
 pub(super) struct ExecutedHook {
-    pub(super) outcome: HookOutcome,
+    pub(super) outcome: ExecutedOutcome,
     pub(super) permission: Option<PermissionHookOutcome>,
     pub(super) exit_code: Option<i32>,
 }
@@ -75,7 +86,7 @@ fn interpret_hook_output(program: &str, output: &Output) -> Result<ExecutedHook,
             let reason =
                 pick_message(&stderr, &stdout).unwrap_or_else(|| "blocked by hook".to_owned());
             Ok(ExecutedHook {
-                outcome: HookOutcome::Block { reason },
+                outcome: ExecutedOutcome::Block { reason },
                 permission: None,
                 exit_code: Some(2),
             })
@@ -100,7 +111,7 @@ pub(super) fn executed_hook_from_plugin(result: PluginHookResult) -> ExecutedHoo
             .filter(|r| !r.trim().is_empty())
             .unwrap_or_else(|| "blocked by hook".to_owned());
         return ExecutedHook {
-            outcome: HookOutcome::Block { reason },
+            outcome: ExecutedOutcome::Block { reason },
             permission: None,
             exit_code: None,
         };
@@ -112,7 +123,7 @@ pub(super) fn executed_hook_from_plugin(result: PluginHookResult) -> ExecutedHoo
 fn parse_allow_stdout(stdout: &str) -> ExecutedHook {
     let Ok(envelope) = serde_json::from_str::<HookStdoutEnvelope>(stdout.trim()) else {
         return ExecutedHook {
-            outcome: HookOutcome::Allow {
+            outcome: ExecutedOutcome::Allow {
                 system_message: None,
                 updated_input: None,
             },
@@ -159,7 +170,7 @@ fn executed_hook_from_fields(
     };
 
     ExecutedHook {
-        outcome: HookOutcome::Allow {
+        outcome: ExecutedOutcome::Allow {
             system_message,
             updated_input,
         },

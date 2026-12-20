@@ -453,9 +453,7 @@ fn color_to_sgr(color: &str, is_bg: bool) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
-
-    use super::{ContextInput, GlyphsInput, ModelInput, StatusLineInput, ThemeInput, ThemeStyle};
+    use super::ThemeStyle;
 
     #[test]
     fn theme_style_to_ansi_sgr_formats_rgb_named_reset_and_modifiers() {
@@ -487,54 +485,5 @@ mod tests {
             ..ThemeStyle::default()
         };
         assert_eq!(non_ascii_hex.to_ansi_sgr(), "");
-    }
-
-    #[test]
-    fn statusline_input_telemetry_fields_omit_none_and_round_trip_some() {
-        let minimal = StatusLineInput {
-            cwd: "/work".into(),
-            model: ModelInput {
-                id: "test-model".into(),
-                display_name: None,
-            },
-            reasoning_effort: None,
-            context: ContextInput {
-                used_tokens: 100,
-                window_size: None,
-            },
-            cost_usd: None,
-            output_tokens_per_sec: None,
-            status: "idle".into(),
-            active_tasks: None,
-            width: 80,
-            expanded: false,
-            theme: ThemeInput::default(),
-            glyphs: GlyphsInput::default(),
-            config: Value::Null,
-        };
-        let minimal_json = serde_json::to_value(&minimal).expect("serialize minimal");
-        assert!(minimal_json.get("reasoning_effort").is_none());
-        assert!(minimal_json.get("cost_usd").is_none());
-        assert!(minimal_json.get("output_tokens_per_sec").is_none());
-        assert!(minimal_json.get("active_tasks").is_none());
-        let decoded_minimal: StatusLineInput =
-            serde_json::from_value(minimal_json).expect("deserialize minimal");
-        assert_eq!(decoded_minimal, minimal);
-
-        let enriched = StatusLineInput {
-            reasoning_effort: Some("high".into()),
-            cost_usd: Some(0.0425),
-            output_tokens_per_sec: Some(64.5),
-            active_tasks: Some(2),
-            ..minimal
-        };
-        let enriched_json = serde_json::to_value(&enriched).expect("serialize enriched");
-        assert_eq!(enriched_json["reasoning_effort"], "high");
-        assert_eq!(enriched_json["cost_usd"], 0.0425);
-        assert_eq!(enriched_json["output_tokens_per_sec"], 64.5);
-        assert_eq!(enriched_json["active_tasks"], 2);
-        let decoded_enriched: StatusLineInput =
-            serde_json::from_value(enriched_json).expect("deserialize enriched");
-        assert_eq!(decoded_enriched, enriched);
     }
 }

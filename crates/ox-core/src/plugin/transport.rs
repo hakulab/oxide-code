@@ -696,7 +696,6 @@ mod tests {
         MAX_CANCELLED_IDS, MAX_STDERR_LINE_BYTES, MAX_STDERR_TAIL_LINES, OX_VERSION_ENV,
         PendingState, PluginConfig, PluginError, PluginTransport, RpcCall, forward_stderr_lines,
     };
-    use crate::test_support::fixture_script;
 
     #[tokio::test]
     async fn forward_stderr_lines_logs_info_skips_blank_lines_and_bounds_tail() {
@@ -971,11 +970,13 @@ mod tests {
     }
 
     fn stderr_plugin(mode: &str) -> Vec<String> {
-        vec![
-            "sh".to_owned(),
-            fixture_script("stderr_plugin.sh").display().to_string(),
-            mode.to_owned(),
-        ]
+        let script = match mode {
+            "lines" => r"printf 'boom line 1\nboom line 2\n' >&2",
+            "crash" => r"printf 'fatal startup detail 1\nfatal startup detail 2\n' >&2; exit 2",
+            "version" => r#"printf '%s\n' "$OX_VERSION" >&2"#,
+            other => panic!("unknown stderr_plugin mode: {other}"),
+        };
+        vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()]
     }
 
     #[test]

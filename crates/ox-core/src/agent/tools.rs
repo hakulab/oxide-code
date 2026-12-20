@@ -1,15 +1,16 @@
 //! Tool execution, permission gating, hooks, and skill injection for [`Agent`](super::Agent).
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::{AgentEvent, RunContext, append_system_context};
-use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
+use crate::hooks::{HookEvent, HookInput, HookOutcome, PermissionDecision};
 use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
-use crate::message::ContentBlock;
+use crate::message::{ContentBlock, ToolSpec};
 use crate::permissions::{
     PermissionGateContext, PermissionRequest, PreToolUseDecision, SessionMode,
     evaluate_pre_tool_use, evaluate_tool_permission, format_permission_denied,
@@ -17,10 +18,53 @@ use crate::permissions::{
 };
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
 use crate::tools::{
-    EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME, ToolOutput,
-    execute_load_tool_schemas_filtered,
+    EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME, Tool, ToolError, ToolOutput,
+    execute_load_tool_schemas_filtered, exit_plan_mode_spec, load_tool_schemas_spec,
 };
 use crate::{CANCELLED_BY_USER_MESSAGE, cancelled_or_pending};
+
+struct PreparedToolCall<'a> {
+    id: &'a str,
+    name: &'a str,
+    tool: Option<Arc<dyn Tool>>,
+    spec: Option<ToolSpec>,
+}
+
+impl<'a> PreparedToolCall<'a> {
+    fn resolve(ctx: &RunContext, id: &'a str, name: &'a str) -> Self {
+        let (tool, spec) = if name == LOAD_TOOL_SCHEMAS_NAME {
+            (None, Some(load_tool_schemas_spec()))
+        } else if name == EXIT_PLAN_MODE_TOOL_NAME {
+            (None, Some(exit_plan_mode_spec()))
+        } else if let Some((tool, spec)) = ctx.runtime.tools.get_with_spec(name) {
+            (Some(tool), Some(spec))
+        } else {
+            (None, None)
+        };
+        Self {
+            id,
+            name,
+            tool,
+            spec,
+        }
+    }
+
+    fn read_only(&self) -> Option<bool> {
+        self.spec.as_ref().map(|spec| spec.read_only)
+    }
+
+    fn is_deferred(&self) -> bool {
+        self.spec.as_ref().is_some_and(|spec| spec.deferred)
+    }
+
+    fn display_summary(&self, arguments: &Value) -> Option<String> {
+        let display_arg = self
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.display_arg.as_deref());
+        ox_protocol::display::extract_display_summary(display_arg, arguments)
+    }
+}
 
 struct ToolBatchState<'a> {
     loaded_skills: &'a mut HashSet<String>,
@@ -57,20 +101,32 @@ pub(super) async fn execute_tools(
             continue;
         }
 
-        let (pre_blocked, pre_context) = if let Some(blocked) = plan_mode_blocked_output(ctx, &name)
+        let mut call = PreparedToolCall::resolve(ctx, &id, &name);
+
+        let ran_pre_tool_hooks = plan_mode_blocked_output(ctx, call.name, call.read_only())
+            .is_none()
+            && ctx.runtime.hooks.has_hooks_for(HookEvent::PreToolUse);
+        let (pre_blocked, pre_context) = if let Some(blocked) =
+            plan_mode_blocked_output(ctx, call.name, call.read_only())
         {
             (Some(blocked), None)
-        } else {
+        } else if ran_pre_tool_hooks {
             tokio::select! {
                 biased;
                 () = cancelled_or_pending(state.cancel) => {
                     (Some(ToolOutput::error(CANCELLED_BY_USER_MESSAGE)), None)
                 }
-                outcome = run_pre_tool_hooks(ctx, &name, &mut arguments) => outcome,
+                outcome = run_pre_tool_hooks(ctx, call.name, &mut arguments, call.read_only()) => outcome,
             }
+        } else {
+            (None, None)
         };
 
-        let summary = ctx.runtime.tools.display_summary(&name, &arguments);
+        if ran_pre_tool_hooks && pre_blocked.is_none() {
+            call = PreparedToolCall::resolve(ctx, &id, &name);
+        }
+
+        let summary = call.display_summary(&arguments);
 
         if ctx
             .tx
@@ -94,8 +150,7 @@ pub(super) async fn execute_tools(
                 output = run_single_tool(
                     ctx,
                     &mut state,
-                    &id,
-                    &name,
+                    &call,
                     &arguments,
                     summary.as_deref(),
                     pre_context,
@@ -180,8 +235,9 @@ async fn run_pre_tool_hooks(
     ctx: &RunContext,
     name: &str,
     arguments: &mut Value,
+    read_only: Option<bool>,
 ) -> (Option<ToolOutput>, Option<String>) {
-    if ctx.runtime.hooks.is_empty() {
+    if !ctx.runtime.hooks.has_hooks_for(HookEvent::PreToolUse) {
         return (None, None);
     }
     let session_id = ctx.session_id();
@@ -193,14 +249,7 @@ async fn run_pre_tool_hooks(
         hooks: &ctx.runtime.hooks,
         handler: ctx.runtime.permission_handler.as_deref(),
     };
-    match evaluate_pre_tool_use(
-        &gate_ctx,
-        name,
-        arguments,
-        ctx.runtime.tools.is_read_only(name),
-    )
-    .await
-    {
+    match evaluate_pre_tool_use(&gate_ctx, name, arguments, read_only).await {
         PreToolUseDecision::Block { message } => (Some(ToolOutput::error(message)), None),
         PreToolUseDecision::Allow { system_message } => (None, system_message),
     }
@@ -209,22 +258,26 @@ async fn run_pre_tool_hooks(
 async fn run_single_tool(
     ctx: &RunContext,
     state: &mut ToolBatchState<'_>,
-    tool_call_id: &str,
-    name: &str,
+    call: &PreparedToolCall<'_>,
     arguments: &Value,
     summary: Option<&str>,
     pre_context: Option<String>,
 ) -> ToolOutput {
+    let tool_call_id = call.id;
+    let name = call.name;
     if name == EXIT_PLAN_MODE_TOOL_NAME {
         return execute_exit_plan_mode(ctx, tool_call_id, arguments, summary).await;
     }
 
     let mode = ctx.session_mode();
-    if let Some(blocked) = plan_mode_blocked_output(ctx, name) {
+    let read_only = call.read_only();
+    if let Some(blocked) = plan_mode_blocked_output(ctx, name, read_only) {
         return blocked;
     }
 
-    if let Some(out) = check_tool_permission(ctx, tool_call_id, name, arguments, summary).await {
+    if let Some(out) =
+        check_tool_permission(ctx, tool_call_id, name, arguments, summary, read_only).await
+    {
         return out;
     }
 
@@ -245,12 +298,7 @@ async fn run_single_tool(
         }
         out
     } else {
-        if ctx
-            .runtime
-            .tools
-            .get(name)
-            .is_some_and(|tool| tool.spec().deferred)
-        {
+        if call.is_deferred() {
             state
                 .active_deferred_tools
                 .insert(name.to_owned(), state.current_turn);
@@ -259,21 +307,18 @@ async fn run_single_tool(
             Some(token) => ctx.runtime.tool_ctx.clone().with_cancel(token.clone()),
             None => ctx.runtime.tool_ctx.clone(),
         };
-        match ctx
-            .runtime
-            .tools
-            .execute(&tool_ctx, name, arguments.clone())
-            .await
-        {
+        let result = match &call.tool {
+            Some(tool) => tool.execute(&tool_ctx, arguments.clone()).await,
+            None => Err(ToolError::NotFound(name.to_owned())),
+        };
+        match result {
             Ok(out) => out,
             Err(err) => ToolOutput::error(err.to_string()),
         }
     };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
-    let post_context = if ctx.runtime.hooks.is_empty() {
-        None
-    } else {
+    let post_context = if ctx.runtime.hooks.has_hooks_for(HookEvent::PostToolUse) {
         let post_input = HookInput::post_tool_use(
             &ctx.runtime.tool_ctx.cwd,
             name,
@@ -284,13 +329,15 @@ async fn run_single_tool(
         .with_trusted(ctx.runtime.tool_ctx.trusted)
         .with_session_id(ctx.session_id())
         .with_session_mode(ctx.session_mode())
-        .with_tool_read_only(ctx.runtime.tools.is_read_only(name))
+        .with_tool_read_only(read_only)
         .with_last_assistant_message(state.last_assistant_message.map(str::to_owned))
         .with_duration_ms(duration_ms);
         match ctx.runtime.hooks.run(&post_input).await {
             HookOutcome::Allow { system_message, .. } => system_message,
             HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
         }
+    } else {
+        None
     };
 
     record_explicit_skill_load(state.loaded_skills, name, arguments, &mut out);
@@ -306,20 +353,17 @@ async fn run_single_tool(
     out
 }
 
-fn plan_mode_blocked_output(ctx: &RunContext, name: &str) -> Option<ToolOutput> {
+fn plan_mode_blocked_output(
+    ctx: &RunContext,
+    name: &str,
+    read_only: Option<bool>,
+) -> Option<ToolOutput> {
     if ctx.session_mode() != SessionMode::Plan
         || name == EXIT_PLAN_MODE_TOOL_NAME
         || name == LOAD_TOOL_SCHEMAS_NAME
         || (name == SEND_MESSAGE_TOOL_NAME && ctx.is_teammate())
+        || read_only == Some(true)
     {
-        return None;
-    }
-    let is_read_only = ctx
-        .runtime
-        .tools
-        .get(name)
-        .is_some_and(|tool| tool.spec().read_only);
-    if is_read_only {
         return None;
     }
     Some(ToolOutput::error(format_plan_mode_tool_disabled(
@@ -389,6 +433,7 @@ async fn check_tool_permission(
     tool_name: &str,
     arguments: &Value,
     summary: Option<&str>,
+    read_only: Option<bool>,
 ) -> Option<ToolOutput> {
     let session_id = ctx.session_id();
     let gate_ctx = PermissionGateContext {
@@ -399,7 +444,6 @@ async fn check_tool_permission(
         hooks: &ctx.runtime.hooks,
         handler: ctx.runtime.permission_handler.as_deref(),
     };
-    let read_only = ctx.runtime.tools.is_read_only(tool_name);
     let request = PermissionRequest::new(tool_name, arguments)
         .with_tool_call_id(Some(tool_call_id))
         .with_summary(summary)

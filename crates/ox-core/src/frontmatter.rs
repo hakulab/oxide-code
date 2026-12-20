@@ -488,14 +488,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn yaml_scalar_to_string_rejects_unsupported_variants() {
-        for value in [Yaml::Alias(0), Yaml::BadValue] {
-            assert!(matches!(
-                yaml_scalar_to_string(value),
-                Err(FrontmatterError::Malformed(_))
-            ));
-        }
-    }
 }

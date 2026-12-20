@@ -166,7 +166,7 @@ pub enum ProfileError {
 
 /// Reads and parses a Markdown [`AgentProfile`] from `path`, returning `(name, profile)`.
 pub fn parse_profile_file(path: &Path) -> Result<(String, AgentProfile), ProfileError> {
-    let content = std::fs::read_to_string(path).map_err(|source| ProfileError::Io {
+    let content = crate::read_regular_to_string(path).map_err(|source| ProfileError::Io {
         path: path.to_path_buf(),
         source,
     })?;
@@ -411,7 +411,7 @@ pub fn discover_profiles_in_dir(dir: &Path) -> BTreeMap<String, AgentProfile> {
 }
 
 fn parse_toml_profile_file(path: &Path) -> Result<AgentProfile, ProfileError> {
-    let raw = std::fs::read_to_string(path).map_err(|source| ProfileError::Io {
+    let raw = crate::read_regular_to_string(path).map_err(|source| ProfileError::Io {
         path: path.to_path_buf(),
         source,
     })?;

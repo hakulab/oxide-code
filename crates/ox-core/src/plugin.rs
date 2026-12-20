@@ -235,6 +235,12 @@ enum CrashReplay<'a> {
     ForbidTool(&'a str),
 }
 
+impl CrashReplay<'_> {
+    const fn allows_replay(self) -> bool {
+        matches!(self, Self::Allow | Self::AllowIfReadOnlyTool(_))
+    }
+}
+
 #[derive(Debug, Clone)]
 enum HealthState {
     Healthy,
@@ -242,26 +248,22 @@ enum HealthState {
     ShutDown,
 }
 
-struct TransportSlot {
+struct ClientState {
     generation: u64,
     transport: Arc<PluginTransport>,
     health: HealthState,
-}
-
-struct HandshakeState {
     manifest: Arc<PluginManifest>,
     negotiated: NegotiatedProtocol,
 }
 
 /// Long-lived bidirectional NDJSON JSON-RPC 2.0 client for a single plugin subprocess.
 pub struct PluginClient {
-    handshake: StdMutex<HandshakeState>,
+    state: StdMutex<ClientState>,
     timeout: Option<Duration>,
     next_id: AtomicU64,
     spawn_source: Option<SpawnSource>,
     restart_backoffs: [Duration; MAX_PLUGIN_RESTART_ATTEMPTS],
     lifecycle_tx: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
-    slot: StdMutex<TransportSlot>,
     restart_lock: TokioMutex<()>,
     shutdown: CancellationToken,
 }
@@ -269,7 +271,7 @@ pub struct PluginClient {
 impl fmt::Debug for PluginClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (manifest, negotiated) = {
-            let state = crate::lock_unpoisoned(&self.handshake);
+            let state = crate::lock_unpoisoned(&self.state);
             (Arc::clone(&state.manifest), state.negotiated.clone())
         };
         f.debug_struct("PluginClient")
@@ -336,7 +338,10 @@ impl PluginClient {
         let (manifest, negotiated) = initialize_transport(&transport, &options, None).await?;
 
         Ok(Self {
-            handshake: StdMutex::new(HandshakeState {
+            state: StdMutex::new(ClientState {
+                generation: 0,
+                transport: Arc::new(transport),
+                health: HealthState::Healthy,
                 manifest: Arc::new(manifest),
                 negotiated,
             }),
@@ -345,11 +350,6 @@ impl PluginClient {
             spawn_source,
             restart_backoffs: DEFAULT_RESTART_BACKOFFS,
             lifecycle_tx: None,
-            slot: StdMutex::new(TransportSlot {
-                generation: 0,
-                transport: Arc::new(transport),
-                health: HealthState::Healthy,
-            }),
             restart_lock: TokioMutex::new(()),
             shutdown: CancellationToken::new(),
         })
@@ -384,39 +384,29 @@ impl PluginClient {
 
     /// Returns the latest [`PluginManifest`] snapshot advertised by the plugin.
     pub fn manifest(&self) -> Arc<PluginManifest> {
-        Arc::clone(&crate::lock_unpoisoned(&self.handshake).manifest)
+        Arc::clone(&crate::lock_unpoisoned(&self.state).manifest)
     }
 
     fn manifest_name(&self) -> String {
-        crate::lock_unpoisoned(&self.handshake)
-            .manifest
-            .name
-            .clone()
-    }
-
-    fn replace_handshake(&self, manifest: PluginManifest, negotiated: NegotiatedProtocol) {
-        *crate::lock_unpoisoned(&self.handshake) = HandshakeState {
-            manifest: Arc::new(manifest),
-            negotiated,
-        };
+        crate::lock_unpoisoned(&self.state).manifest.name.clone()
     }
 
     /// Returns the protocol version and capabilities negotiated during the latest `initialize`.
     pub fn negotiated_protocol(&self) -> NegotiatedProtocol {
-        crate::lock_unpoisoned(&self.handshake).negotiated.clone()
+        crate::lock_unpoisoned(&self.state).negotiated.clone()
     }
 
     /// Returns `true` if the plugin has been marked unavailable after repeated restart failures.
     pub fn is_unavailable(&self) -> bool {
         matches!(
-            crate::lock_unpoisoned(&self.slot).health,
+            crate::lock_unpoisoned(&self.state).health,
             HealthState::Unavailable { .. }
         )
     }
 
     #[cfg(test)]
     pub(crate) fn mark_unavailable_for_test(&self, reason: impl Into<String>) {
-        crate::lock_unpoisoned(&self.slot).health = HealthState::Unavailable {
+        crate::lock_unpoisoned(&self.state).health = HealthState::Unavailable {
             attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
             last_error: reason.into(),
         };
@@ -424,7 +414,7 @@ impl PluginClient {
 
     /// Returns the last restart failure reason if this plugin is currently marked unavailable.
     pub fn unavailable_reason(&self) -> Option<String> {
-        match &crate::lock_unpoisoned(&self.slot).health {
+        match &crate::lock_unpoisoned(&self.state).health {
             HealthState::Unavailable { last_error, .. } => Some(last_error.clone()),
             HealthState::Healthy | HealthState::ShutDown => None,
         }
@@ -445,26 +435,27 @@ impl PluginClient {
             guard = self.restart_lock.lock() => guard,
         };
         let old_transport = {
-            let slot = crate::lock_unpoisoned(&self.slot);
-            if matches!(slot.health, HealthState::ShutDown) {
+            let state = crate::lock_unpoisoned(&self.state);
+            if matches!(state.health, HealthState::ShutDown) {
                 return Err(PluginError::Closed);
             }
-            Arc::clone(&slot.transport)
+            Arc::clone(&state.transport)
         };
         _ = old_transport.shutdown_child().await;
 
         match self.spawn_and_init(source, Some(&self.shutdown)).await {
             Ok((new_transport, new_manifest, new_negotiated)) => {
-                _ = self.install_restarted_transport(new_transport).await?;
-                self.replace_handshake(new_manifest, new_negotiated);
+                let (_, plugin_name) = self
+                    .install_restarted_state(new_transport, new_manifest, new_negotiated)
+                    .await?;
                 self.emit_lifecycle(PluginLifecycleEvent::Restarted {
-                    plugin: self.manifest_name(),
+                    plugin: plugin_name,
                 });
                 Ok(())
             }
 
             Err(err) => {
-                let attempts = match &crate::lock_unpoisoned(&self.slot).health {
+                let attempts = match &crate::lock_unpoisoned(&self.state).health {
                     HealthState::Unavailable { attempts, .. } => *attempts,
                     HealthState::Healthy | HealthState::ShutDown => 1,
                 };
@@ -482,7 +473,7 @@ impl PluginClient {
         params: Value,
         timeout: Option<Duration>,
     ) -> Result<Value, PluginError> {
-        let transport = Arc::clone(&crate::lock_unpoisoned(&self.slot).transport);
+        let transport = Arc::clone(&crate::lock_unpoisoned(&self.state).transport);
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         transport
             .send_request(RpcCall {
@@ -497,7 +488,7 @@ impl PluginClient {
 
     /// Sends an arbitrary JSON-RPC notification (no `id`, no reply expected) to the plugin.
     pub fn notify(&self, method: &str, params: Value) -> Result<(), PluginError> {
-        let transport = Arc::clone(&crate::lock_unpoisoned(&self.slot).transport);
+        let transport = Arc::clone(&crate::lock_unpoisoned(&self.state).transport);
         transport.send_notification(method, params)
     }
 
@@ -539,7 +530,7 @@ impl PluginClient {
         name: &str,
         f: impl FnOnce(&ToolDefinition) -> T,
     ) -> Option<T> {
-        crate::lock_unpoisoned(&self.handshake)
+        crate::lock_unpoisoned(&self.state)
             .manifest
             .tools
             .iter()
@@ -563,14 +554,6 @@ impl PluginClient {
     fn is_read_only_tool(&self, name: &str) -> bool {
         self.with_tool_definition(name, |tool| tool.read_only)
             .unwrap_or(false)
-    }
-
-    fn allows_crash_replay(&self, replay: CrashReplay<'_>) -> bool {
-        match replay {
-            CrashReplay::Allow => true,
-            CrashReplay::AllowIfReadOnlyTool(name) => self.is_read_only_tool(name),
-            CrashReplay::Forbid | CrashReplay::ForbidTool(_) => false,
-        }
     }
 
     fn validate_post_restart(&self, replay: CrashReplay<'_>) -> Result<(), PluginError> {
@@ -730,7 +713,7 @@ impl PluginClient {
             .await?;
         let parsed: ServiceRestartResult = serde_json::from_value(result)?;
         {
-            let mut guard = crate::lock_unpoisoned(&self.handshake);
+            let mut guard = crate::lock_unpoisoned(&self.state);
             if let Some(refreshed) = &parsed.manifest {
                 guard.manifest = Arc::new(refreshed.clone());
             } else {
@@ -754,13 +737,13 @@ impl PluginClient {
     /// process-group termination if the child does not exit within the grace period.
     pub async fn shutdown(&self) -> Result<(), PluginError> {
         {
-            let mut slot = crate::lock_unpoisoned(&self.slot);
-            slot.health = HealthState::ShutDown;
+            let mut state = crate::lock_unpoisoned(&self.state);
+            state.health = HealthState::ShutDown;
         }
         self.shutdown.cancel();
 
         let _restart_guard = self.restart_lock.lock().await;
-        let transport = Arc::clone(&crate::lock_unpoisoned(&self.slot).transport);
+        let transport = Arc::clone(&crate::lock_unpoisoned(&self.state).transport);
         if transport.is_closed() {
             let exit_status = transport.shutdown_child().await;
             log_nonzero_shutdown_exit(&self.manifest_name(), exit_status, &transport);
@@ -811,15 +794,15 @@ impl PluginClient {
         replay: CrashReplay<'_>,
     ) -> Result<Value, PluginError> {
         let (generation, transport) = {
-            let slot = crate::lock_unpoisoned(&self.slot);
-            match &slot.health {
-                HealthState::Healthy => (slot.generation, Arc::clone(&slot.transport)),
+            let state = crate::lock_unpoisoned(&self.state);
+            match &state.health {
+                HealthState::Healthy => (state.generation, Arc::clone(&state.transport)),
                 HealthState::Unavailable {
                     attempts,
                     last_error,
                 } => {
                     return Err(PluginError::Unavailable {
-                        plugin: self.manifest_name(),
+                        plugin: state.manifest.name.clone(),
                         attempts: *attempts,
                         last_error: last_error.clone(),
                     });
@@ -866,7 +849,7 @@ impl PluginClient {
                 }
                 let new_transport = self.ensure_restarted(generation, cancel).await?;
                 self.validate_post_restart(replay)?;
-                if failure.sent && !self.allows_crash_replay(replay) {
+                if failure.sent && !replay.allows_replay() {
                     return Err(failure.error);
                 }
                 let retry_id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -897,24 +880,24 @@ impl PluginClient {
         };
 
         let old_transport = {
-            let slot = crate::lock_unpoisoned(&self.slot);
-            match &slot.health {
+            let state = crate::lock_unpoisoned(&self.state);
+            match &state.health {
                 HealthState::ShutDown => return Err(PluginError::Closed),
                 HealthState::Unavailable {
                     attempts,
                     last_error,
                 } => {
                     return Err(PluginError::Unavailable {
-                        plugin: self.manifest_name(),
+                        plugin: state.manifest.name.clone(),
                         attempts: *attempts,
                         last_error: last_error.clone(),
                     });
                 }
                 HealthState::Healthy => {
-                    if slot.generation != failed_generation && !slot.transport.is_closed() {
-                        return Ok(Arc::clone(&slot.transport));
+                    if state.generation != failed_generation && !state.transport.is_closed() {
+                        return Ok(Arc::clone(&state.transport));
                     }
-                    Arc::clone(&slot.transport)
+                    Arc::clone(&state.transport)
                 }
             }
         };
@@ -1061,9 +1044,9 @@ impl PluginClient {
         attempt: usize,
         lifecycle_guard: &mut RestartLifecycleGuard<'_>,
     ) -> Result<Arc<PluginTransport>, PluginError> {
-        let installed = self.install_restarted_transport(new_transport).await?;
-        self.replace_handshake(new_manifest, new_negotiated);
-        let updated_name = self.manifest_name();
+        let (installed, updated_name) = self
+            .install_restarted_state(new_transport, new_manifest, new_negotiated)
+            .await?;
         lifecycle_guard.disarm();
         self.emit_lifecycle(PluginLifecycleEvent::Restarted {
             plugin: updated_name.clone(),
@@ -1076,19 +1059,24 @@ impl PluginClient {
         Ok(installed)
     }
 
-    async fn install_restarted_transport(
+    async fn install_restarted_state(
         &self,
         new_transport: PluginTransport,
-    ) -> Result<Arc<PluginTransport>, PluginError> {
+        new_manifest: PluginManifest,
+        new_negotiated: NegotiatedProtocol,
+    ) -> Result<(Arc<PluginTransport>, String), PluginError> {
         let new_transport = Arc::new(new_transport);
+        let plugin_name = new_manifest.name.clone();
         let shut_down = {
-            let mut slot = crate::lock_unpoisoned(&self.slot);
-            if matches!(slot.health, HealthState::ShutDown) {
+            let mut state = crate::lock_unpoisoned(&self.state);
+            if matches!(state.health, HealthState::ShutDown) {
                 true
             } else {
-                slot.generation += 1;
-                slot.transport = Arc::clone(&new_transport);
-                slot.health = HealthState::Healthy;
+                state.generation += 1;
+                state.transport = Arc::clone(&new_transport);
+                state.health = HealthState::Healthy;
+                state.manifest = Arc::new(new_manifest);
+                state.negotiated = new_negotiated;
                 false
             }
         };
@@ -1096,29 +1084,28 @@ impl PluginClient {
             _ = new_transport.shutdown_child().await;
             return Err(PluginError::Closed);
         }
-        Ok(new_transport)
+        Ok((new_transport, plugin_name))
     }
 
     fn mark_unavailable(&self, attempts: usize, reason: String) -> bool {
-        let marked = {
-            let mut slot = crate::lock_unpoisoned(&self.slot);
-            if matches!(slot.health, HealthState::ShutDown) {
-                false
+        let plugin_name = {
+            let mut state = crate::lock_unpoisoned(&self.state);
+            if matches!(state.health, HealthState::ShutDown) {
+                None
             } else {
-                slot.health = HealthState::Unavailable {
+                state.health = HealthState::Unavailable {
                     attempts,
                     last_error: reason.clone(),
                 };
-                true
+                Some(state.manifest.name.clone())
             }
         };
-        if marked {
-            self.emit_lifecycle(PluginLifecycleEvent::Unavailable {
-                plugin: self.manifest_name(),
-                reason,
-            });
+        if let Some(plugin) = plugin_name {
+            self.emit_lifecycle(PluginLifecycleEvent::Unavailable { plugin, reason });
+            true
+        } else {
+            false
         }
-        marked
     }
 }
 
@@ -1160,6 +1147,21 @@ async fn initialize_transport(
     options: &PluginInitOptions,
     cancel: Option<&CancellationToken>,
 ) -> Result<(PluginManifest, NegotiatedProtocol), PluginError> {
+    match handshake_transport(transport, options, cancel).await {
+        Ok(result) => Ok(result),
+        Err(err) => {
+            let exit_status = transport.shutdown_child().await;
+            log_plugin_init_failure(transport, exit_status, &err);
+            Err(err)
+        }
+    }
+}
+
+async fn handshake_transport(
+    transport: &PluginTransport,
+    options: &PluginInitOptions,
+    cancel: Option<&CancellationToken>,
+) -> Result<(PluginManifest, NegotiatedProtocol), PluginError> {
     let plugin_config = if options.plugin_config.is_null() {
         json!({})
     } else {
@@ -1173,7 +1175,7 @@ async fn initialize_transport(
         config: plugin_config,
     })?;
 
-    let init_result = match transport
+    let init_result = transport
         .send_request(RpcCall {
             id: 1,
             method: "initialize",
@@ -1181,33 +1183,9 @@ async fn initialize_transport(
             timeout: options.startup_timeout,
             cancel,
         })
-        .await
-    {
-        Ok(res) => res,
-        Err(err) => {
-            let exit_status = transport.shutdown_child().await;
-            log_plugin_init_failure(transport, exit_status, &err);
-            return Err(err);
-        }
-    };
-    let manifest: PluginManifest = match serde_json::from_value(init_result) {
-        Ok(manifest) => manifest,
-        Err(err) => {
-            let plugin_err = PluginError::Serialize(err);
-            let exit_status = transport.shutdown_child().await;
-            log_plugin_init_failure(transport, exit_status, &plugin_err);
-            return Err(plugin_err);
-        }
-    };
-    let negotiated = match negotiate_protocol(SUPPORTED_PROTOCOL_VERSIONS, &manifest) {
-        Ok(negotiated) => negotiated,
-        Err(err) => {
-            let plugin_err = PluginError::IncompatibleProtocol(err);
-            let exit_status = transport.shutdown_child().await;
-            log_plugin_init_failure(transport, exit_status, &plugin_err);
-            return Err(plugin_err);
-        }
-    };
+        .await?;
+    let manifest: PluginManifest = serde_json::from_value(init_result)?;
+    let negotiated = negotiate_protocol(SUPPORTED_PROTOCOL_VERSIONS, &manifest)?;
     Ok((manifest, negotiated))
 }
 

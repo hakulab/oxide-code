@@ -331,40 +331,89 @@ pub(super) fn load_from_dir(
     load_layered_root(root, explicit.as_deref(), bundled_packages)
 }
 
+#[derive(Default)]
+struct ConfigAccumulator {
+    table: toml::Table,
+    sources: Vec<PathBuf>,
+    themes: BTreeMap<String, PathBuf>,
+    tui_presets: BTreeMap<String, PathBuf>,
+    package_roots: Vec<PackageRoot>,
+    seen_canonical: BTreeSet<PathBuf>,
+}
+
+impl ConfigAccumulator {
+    fn load_bundled_packages(
+        &mut self,
+        bundled_packages: &[PathBuf],
+        skip_canonical: &BTreeSet<PathBuf>,
+    ) -> Result<(), ConfigError> {
+        for pkg_path in bundled_packages {
+            let canonical = match fs::canonicalize(pkg_path) {
+                Ok(canonical) => canonical,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(source) => {
+                    return Err(ConfigError::ReadDir {
+                        path: pkg_path.clone(),
+                        source,
+                    });
+                }
+            };
+            if skip_canonical.contains(&canonical) || !self.seen_canonical.insert(canonical.clone())
+            {
+                continue;
+            }
+            self.load_package(pkg_path, canonical, PackageOrigin::Bundled)?;
+        }
+        Ok(())
+    }
+
+    fn load_package(
+        &mut self,
+        root: &Path,
+        canonical_root: PathBuf,
+        origin: PackageOrigin,
+    ) -> Result<(), ConfigError> {
+        let pkg = load_package_root(
+            root,
+            canonical_root,
+            origin,
+            &mut self.table,
+            &mut self.sources,
+        )?;
+        self.themes.extend(pkg.themes.clone());
+        self.tui_presets.extend(pkg.tui_presets.clone());
+        self.package_roots.push(pkg);
+        Ok(())
+    }
+
+    fn into_loaded(
+        self,
+        has_user_config: bool,
+        skills_dir: Option<PathBuf>,
+        prompts_dir: Option<PathBuf>,
+        instructions_file: Option<PathBuf>,
+    ) -> Result<LoadedConfig, ConfigError> {
+        let config: Config = toml::Value::Table(self.table)
+            .try_into()
+            .map_err(|err| ConfigError::Toml(format_toml_parse_error(None, &err)))?;
+        Ok(LoadedConfig {
+            config,
+            sources: self.sources,
+            package_roots: self.package_roots,
+            has_user_config,
+            themes: self.themes,
+            tui_presets: self.tui_presets,
+            skills_dir,
+            prompts_dir,
+            instructions_file,
+        })
+    }
+}
+
 pub(super) fn load_bundled_only(bundled_packages: &[PathBuf]) -> Result<LoadedConfig, ConfigError> {
-    let mut final_table = toml::Table::new();
-    let mut all_sources = Vec::new();
-    let mut all_themes = BTreeMap::new();
-    let mut all_tui_presets = BTreeMap::new();
-    let mut discovered_packages = Vec::new();
-    let mut seen_canonical = BTreeSet::new();
-
-    load_bundled_package_list(
-        bundled_packages,
-        &BTreeSet::new(),
-        &mut seen_canonical,
-        &mut final_table,
-        &mut all_sources,
-        &mut all_themes,
-        &mut all_tui_presets,
-        &mut discovered_packages,
-    )?;
-
-    let final_cfg: Config = toml::Value::Table(final_table)
-        .try_into()
-        .map_err(|err| ConfigError::Toml(format_toml_parse_error(None, &err)))?;
-
-    Ok(LoadedConfig {
-        config: final_cfg,
-        sources: all_sources,
-        package_roots: discovered_packages,
-        has_user_config: false,
-        themes: all_themes,
-        tui_presets: all_tui_presets,
-        skills_dir: None,
-        prompts_dir: None,
-        instructions_file: None,
-    })
+    let mut acc = ConfigAccumulator::default();
+    acc.load_bundled_packages(bundled_packages, &BTreeSet::new())?;
+    acc.into_loaded(false, None, None, None)
 }
 
 fn load_layered_root(
@@ -398,13 +447,6 @@ fn load_layered_root(
         || !user_themes.is_empty()
         || !user_tui_presets.is_empty();
 
-    let mut final_table = toml::Table::new();
-    let mut all_sources = Vec::new();
-    let mut all_themes = BTreeMap::new();
-    let mut all_tui_presets = BTreeMap::new();
-    let mut discovered_packages = Vec::new();
-    let mut seen_canonical = BTreeSet::new();
-
     let mut resolved_explicit = Vec::with_capacity(user_package_roots.len());
     let mut explicit_canonical = BTreeSet::new();
     for raw_pkg_path in &user_package_roots {
@@ -421,100 +463,25 @@ fn load_layered_root(
         resolved_explicit.push((resolved, canonical));
     }
 
-    load_bundled_package_list(
-        bundled_packages,
-        &explicit_canonical,
-        &mut seen_canonical,
-        &mut final_table,
-        &mut all_sources,
-        &mut all_themes,
-        &mut all_tui_presets,
-        &mut discovered_packages,
-    )?;
+    let mut acc = ConfigAccumulator::default();
+    acc.load_bundled_packages(bundled_packages, &explicit_canonical)?;
 
     for (resolved, canonical) in resolved_explicit {
-        if !seen_canonical.insert(canonical.clone()) {
+        if !acc.seen_canonical.insert(canonical.clone()) {
             continue;
         }
-
-        let pkg = load_package_root(
-            &resolved,
-            canonical,
-            PackageOrigin::Explicit,
-            &mut final_table,
-            &mut all_sources,
-        )?;
-        all_themes.extend(pkg.themes.clone());
-        all_tui_presets.extend(pkg.tui_presets.clone());
-        discovered_packages.push(pkg);
+        acc.load_package(&resolved, canonical, PackageOrigin::Explicit)?;
     }
 
-    merge_config_table(&mut final_table, user_table);
-    all_sources.extend(user_sources);
-    all_themes.extend(user_themes);
-    all_tui_presets.extend(user_tui_presets);
+    merge_config_table(&mut acc.table, user_table);
+    acc.sources.extend(user_sources);
+    acc.themes.extend(user_themes);
+    acc.tui_presets.extend(user_tui_presets);
 
-    let final_cfg: Config = toml::Value::Table(final_table)
-        .try_into()
-        .map_err(|err| ConfigError::Toml(format_toml_parse_error(None, &err)))?;
     let skills_dir = existing_dir(root_dir.join("skills"));
     let prompts_dir = existing_dir(root_dir.join("prompts"));
     let instructions_file = existing_file(root_dir.join(AGENTS_FILENAME));
-
-    Ok(LoadedConfig {
-        config: final_cfg,
-        sources: all_sources,
-        package_roots: discovered_packages,
-        has_user_config,
-        themes: all_themes,
-        tui_presets: all_tui_presets,
-        skills_dir,
-        prompts_dir,
-        instructions_file,
-    })
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "loader accumulates merged config tables, sources, themes, presets, and packages together"
-)]
-fn load_bundled_package_list(
-    bundled_packages: &[PathBuf],
-    skip_canonical: &BTreeSet<PathBuf>,
-    seen_canonical: &mut BTreeSet<PathBuf>,
-    target_table: &mut toml::Table,
-    sources: &mut Vec<PathBuf>,
-    themes: &mut BTreeMap<String, PathBuf>,
-    tui_presets: &mut BTreeMap<String, PathBuf>,
-    discovered_packages: &mut Vec<PackageRoot>,
-) -> Result<(), ConfigError> {
-    for pkg_path in bundled_packages {
-        let canonical = match fs::canonicalize(pkg_path) {
-            Ok(canonical) => canonical,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(source) => {
-                return Err(ConfigError::ReadDir {
-                    path: pkg_path.clone(),
-                    source,
-                });
-            }
-        };
-        if skip_canonical.contains(&canonical) || !seen_canonical.insert(canonical.clone()) {
-            continue;
-        }
-
-        let pkg = load_package_root(
-            pkg_path,
-            canonical,
-            PackageOrigin::Bundled,
-            target_table,
-            sources,
-        )?;
-        themes.extend(pkg.themes.clone());
-        tui_presets.extend(pkg.tui_presets.clone());
-        discovered_packages.push(pkg);
-    }
-    Ok(())
+    acc.into_loaded(has_user_config, skills_dir, prompts_dir, instructions_file)
 }
 
 fn load_package_root(
@@ -797,7 +764,7 @@ fn reject_package_scalars(
 }
 
 fn read_toml_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ConfigError> {
-    let raw = fs::read_to_string(path).map_err(|source| ConfigError::ReadFile {
+    let raw = crate::read_regular_to_string(path).map_err(|source| ConfigError::ReadFile {
         path: path.to_path_buf(),
         source,
     })?;

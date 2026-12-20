@@ -1022,6 +1022,43 @@ async fn set_plugins_updates_active_attachment_resolver() {
 }
 
 #[tokio::test]
+async fn set_attachment_resolver_none_preserves_config_across_apply_model_target() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = Arc::new(ScriptedWire::from_turns([]));
+
+    let resolver = Arc::new(AttachmentResolver::new(
+        AttachmentsConfig::default(),
+        text_only_model(),
+    ));
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .build()
+        .with_attachment_resolver(resolver);
+
+    agent.set_attachment_resolver(None);
+    assert!(agent.attachment_resolver().is_none());
+
+    let target = crate::subagent::ResolvedModelTarget {
+        wire: Arc::clone(&wire) as Arc<dyn Wire>,
+        model: crate::test_support::TEST_MODEL_ALT.to_owned(),
+        provider: Some(crate::test_support::TEST_PROVIDER.to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: Some(128_000),
+        max_output_tokens: Some(16_384),
+        reasoning_effort: None,
+        catalog_model: None,
+    };
+    agent.apply_model_target(&target, Some(&text_only_model()));
+
+    assert_eq!(
+        agent.attachment_resolver().map(|r| r.model().id.as_str()),
+        Some("text-only"),
+        "clearing the active resolver on an uncataloged model must still restore resolution on cataloged model switch"
+    );
+}
+
+#[tokio::test]
 async fn multiple_usage_events_in_single_turn_emit_turn_usage_once_with_final_usage() {
     let final_usage = Usage {
         input_tokens: 100,

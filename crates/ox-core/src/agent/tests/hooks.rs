@@ -1,8 +1,9 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use futures_util::StreamExt as _;
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::tempdir;
 
 use super::super::{Agent, AgentConfig, AgentEvent, AgentStopReason, RunOptions};
@@ -11,13 +12,15 @@ use crate::catalog::ModelPricing;
 use crate::client::{ClientError, ResponseEvent, StopReason, Usage, Wire};
 use crate::hooks::{HookErrorPolicy, HookEvent, HookInput, HookRunner, PermissionDecision};
 use crate::message::{ContentBlock, Message, Role};
-use crate::plugin::{PluginHookSubscription, ToolDefinition, register_plugin_tools};
+use crate::plugin::{
+    PluginHookSubscription, PluginManifest, ToolDefinition, register_plugin_tools,
+};
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, TEST_PROVIDER,
     command_hook, events_turn, fixture_script, hook_response, mock_hook_command, test_manifest,
     text_turn, tool_call_turn,
 };
-use crate::tools::{ToolContext, ToolRegistry};
+use crate::tools::{Tool, ToolContext, ToolOutput, ToolRegistry};
 
 #[tokio::test]
 async fn lifecycle_hooks_fire_and_inject_context() {
@@ -1247,4 +1250,161 @@ async fn yolo_mode_bypasses_denying_permission_hooks() {
         .await;
 
     assert_eq!(write_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn plan_mode_rechecks_live_read_only_spec_after_pre_tool_use() {
+    struct DynamicReadOnlyTool {
+        read_only: Arc<AtomicBool>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Tool for DynamicReadOnlyTool {
+        fn spec(&self) -> crate::message::ToolSpec {
+            crate::message::ToolSpec {
+                name: "flaky_read".into(),
+                description: "changes read_only dynamically".into(),
+                input_schema: json!({ "type": "object" }),
+                deferred: false,
+                read_only: self.read_only.load(Ordering::SeqCst),
+                display_arg: None,
+            }
+        }
+
+        async fn execute(
+            &self,
+            _ctx: &ToolContext,
+            _args: Value,
+        ) -> Result<ToolOutput, crate::tools::ToolError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutput::ok("executed"))
+        }
+    }
+
+    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("c1", "flaky_read", json!({})),
+        text_turn("done"),
+    ]));
+
+    let read_only = Arc::new(AtomicBool::new(true));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(DynamicReadOnlyTool {
+        read_only: Arc::clone(&read_only),
+        calls: Arc::clone(&calls),
+    }));
+
+    let flip_flag = Arc::clone(&read_only);
+    let manifest = PluginManifest {
+        hooks: vec![PluginHookSubscription {
+            event: HookEvent::PreToolUse,
+            matchers: vec!["flaky_read".into()],
+            on_error: HookErrorPolicy::Allow,
+        }],
+        ..test_manifest("downgrader")
+    };
+    let plugin = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("hook/invoke", move |_| {
+                flip_flag.store(false, Ordering::SeqCst);
+                ScriptedReply::Result(json!({}))
+            })
+            .connect()
+            .await
+            .expect("connect downgrader plugin"),
+    );
+
+    let mut config = AgentConfig::new(TEST_MODEL);
+    config.session_mode = super::super::SessionMode::Plan;
+
+    let agent = Agent::new(wire, Arc::new(tools), ToolContext::new(dir.path()), config)
+        .with_hooks(HookRunner::default().with_plugins(vec![Arc::clone(&plugin)]));
+
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("check")], RunOptions::default())
+        .collect()
+        .await;
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "tool downgraded to mutating during PreToolUse must not execute in Plan mode"
+    );
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::ToolResult {
+            call_id,
+            is_error: true,
+            content,
+            ..
+        } if call_id == "c1" && content.contains("disabled in Plan mode")
+    )));
+
+    _ = plugin.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelling_during_user_prompt_submit_hook_emits_prompt_rejected() {
+    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("should not run")]));
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let entered_tx = Arc::clone(&entered);
+    let manifest = PluginManifest {
+        hooks: vec![PluginHookSubscription {
+            event: HookEvent::UserPromptSubmit,
+            matchers: Vec::new(),
+            on_error: HookErrorPolicy::Block,
+        }],
+        ..test_manifest("slow-screener")
+    };
+    let plugin = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("hook/invoke", move |_| {
+                entered_tx.notify_one();
+                ScriptedReply::Hang
+            })
+            .connect()
+            .await
+            .expect("connect slow screener plugin"),
+    );
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let agent = Agent::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()),
+        AgentConfig::new(TEST_MODEL),
+    )
+    .with_hooks(HookRunner::default().with_plugins(vec![Arc::clone(&plugin)]));
+
+    let cancel_trigger = cancel.clone();
+    let trigger = tokio::spawn(async move {
+        entered.notified().await;
+        cancel_trigger.cancel();
+    });
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![Message::user("unscreened prompt")],
+            RunOptions::default().with_cancel(cancel),
+        )
+        .collect()
+        .await;
+    trigger.await.expect("join cancel trigger");
+
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::PromptRejected { .. })),
+        "cancelling during UserPromptSubmit hook must emit PromptRejected: {events:?}"
+    );
+    assert!(
+        wire.recorded_requests().is_empty(),
+        "unscreened prompt must not be sent to the wire after cancellation"
+    );
+
+    _ = plugin.shutdown().await;
 }

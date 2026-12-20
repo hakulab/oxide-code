@@ -99,21 +99,15 @@ pub enum ProcessOutput {
 /// is still un-reaped and its process group ID cannot be recycled. Declare this guard after the
 /// child handle as a local variable, or before the child field in a struct.
 #[derive(Debug)]
-pub struct ProcessGroupGuard {
+struct ProcessGroupGuard {
     pgid: Option<Pid>,
 }
 
 impl ProcessGroupGuard {
     /// Creates a guard targeting the process group equal to `raw` (as returned by `Child::id`).
     #[must_use]
-    pub fn from_raw_pid(raw: u32) -> Self {
+    fn from_raw_pid(raw: u32) -> Self {
         let pgid = i32::try_from(raw).ok().and_then(Pid::from_raw);
-        Self { pgid }
-    }
-
-    /// Creates a guard from an already-resolved [`Pid`].
-    #[must_use]
-    const fn from_pid(pgid: Option<Pid>) -> Self {
         Self { pgid }
     }
 
@@ -125,7 +119,7 @@ impl ProcessGroupGuard {
 
     /// Disarms the guard after the child has been reaped so `Drop` will not signal a recycled
     /// process group ID.
-    pub const fn disarm(&mut self) {
+    const fn disarm(&mut self) {
         self.pgid = None;
     }
 }
@@ -156,7 +150,7 @@ impl ProcessGroupChild {
         cmd.process_group(0).kill_on_drop(true);
         let child = cmd.spawn()?;
         let guard = child.id().map_or(
-            ProcessGroupGuard::from_pid(None),
+            ProcessGroupGuard { pgid: None },
             ProcessGroupGuard::from_raw_pid,
         );
         Ok(Self { guard, child })
@@ -340,7 +334,6 @@ mod tests {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    use rustix::process::Pid;
     use tempfile::tempdir;
     use tokio::process::Command;
     use tokio_util::sync::CancellationToken;
@@ -388,8 +381,7 @@ mod tests {
 
         let mut disarmed_child = disarmed_cmd.spawn().expect("spawn disarmed child");
         let disarmed_raw = disarmed_child.id().expect("child id");
-        let disarmed_pid = i32::try_from(disarmed_raw).ok().and_then(Pid::from_raw);
-        let mut disarmed_guard = ProcessGroupGuard::from_pid(disarmed_pid);
+        let mut disarmed_guard = ProcessGroupGuard::from_raw_pid(disarmed_raw);
         let disarmed_grandchild = wait_for_pid_file(&disarmed_pid_file).await;
 
         disarmed_guard.disarm();
@@ -399,7 +391,7 @@ mod tests {
             "dropping disarmed ProcessGroupGuard must not signal process group"
         );
 
-        drop(ProcessGroupGuard::from_pid(disarmed_pid));
+        drop(ProcessGroupGuard::from_raw_pid(disarmed_raw));
         assert_process_exits(disarmed_grandchild, "cleanup guard should kill grandchild").await;
         _ = disarmed_child.wait().await;
     }

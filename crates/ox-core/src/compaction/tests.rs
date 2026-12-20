@@ -193,6 +193,17 @@ fn parse_compaction_summary_handles_plain_archived_and_non_summary_text() {
         })
     );
 
+    let non_trailing = r#"Discussed `<archived-transcript session="s1" seq="0..=2" />` in prose."#;
+    let wrapped_non_trailing = format!("<compaction-summary>{non_trailing}</compaction-summary>");
+    assert_eq!(
+        parse_compaction_summary(&wrapped_non_trailing),
+        Some(CompactionSummaryView {
+            summary: non_trailing.to_owned(),
+            archived_session_id: None,
+            archived_seq_range: None,
+        })
+    );
+
     assert_eq!(parse_compaction_summary("ordinary user message"), None);
     assert_eq!(
         parse_compaction_summary("<compaction-summary>unclosed"),

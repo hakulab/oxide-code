@@ -17,7 +17,7 @@ use crate::compaction::{
     MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS, attach_archive_pointer, compact_messages,
     extract_prior_summary, find_cut_point, prune_deferred_tools,
 };
-use crate::hooks::{HookInput, HookOutcome, HookRunner};
+use crate::hooks::{HookEvent, HookInput, HookOutcome, HookRunner};
 use crate::message::Message;
 use crate::plugin::PluginManager;
 use crate::retry::exponential_backoff;
@@ -93,8 +93,7 @@ impl AutoCompactionGuard {
 }
 
 impl Agent {
-    /// Fires [`HookEvent::PreCompact`](crate::hooks::HookEvent::PreCompact) hooks and returns any
-    /// injected compaction guidance.
+    /// Fires [`HookEvent::PreCompact`] hooks and returns any injected compaction guidance.
     pub async fn run_pre_compact_hooks(
         &self,
         trigger: CompactionTrigger,
@@ -121,25 +120,15 @@ impl Agent {
         trigger: CompactionTrigger,
         focus: Option<&str>,
     ) -> Result<CompactionOutcome, CompactionError> {
-        let (mut next_messages, mut outcome) =
-            run_compaction(&self.runtime, &self.config, messages, trigger, focus).await?;
-
-        if let Some((store, session_id)) = &self.runtime.session {
-            persist_compaction(
-                store,
-                session_id,
-                messages,
-                None,
-                &mut outcome,
-                &mut next_messages,
-            )?;
-        }
-
-        *messages = next_messages;
-        self.reset_context_fill();
-        _ = refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
-
-        Ok(outcome)
+        let (next_messages, outcome) = Box::pin(run_compaction(
+            &self.runtime,
+            &self.config,
+            messages,
+            trigger,
+            focus,
+        ))
+        .await?;
+        self.apply_and_persist_compaction(None, next_messages, outcome, messages)
     }
 
     /// Runs cancellable compaction without borrowing `self`, returning a [`PreparedCompaction`]
@@ -155,14 +144,14 @@ impl Agent {
         let runtime = self.runtime.clone();
         let config = self.config.clone();
         async move {
-            let result = run_compaction_cancellable(
+            let result = Box::pin(run_compaction_cancellable(
                 &runtime,
                 &config,
                 &messages,
                 trigger,
                 focus.as_deref(),
                 Some(&cancel),
-            )
+            ))
             .await?;
             Some(result.map(|(next_messages, outcome)| PreparedCompaction {
                 original_messages: messages,
@@ -180,15 +169,29 @@ impl Agent {
     ) -> Result<CompactionOutcome, CompactionError> {
         let PreparedCompaction {
             original_messages,
-            mut next_messages,
-            mut outcome,
+            next_messages,
+            outcome,
         } = prepared;
+        self.apply_and_persist_compaction(
+            Some(&original_messages),
+            next_messages,
+            outcome,
+            messages,
+        )
+    }
 
+    fn apply_and_persist_compaction(
+        &mut self,
+        original_messages: Option<&[Message]>,
+        mut next_messages: Vec<Message>,
+        mut outcome: CompactionOutcome,
+        messages: &mut Vec<Message>,
+    ) -> Result<CompactionOutcome, CompactionError> {
         if let Some((store, session_id)) = &self.runtime.session {
             persist_compaction(
                 store,
                 session_id,
-                &original_messages,
+                original_messages.unwrap_or(messages.as_slice()),
                 None,
                 &mut outcome,
                 &mut next_messages,
@@ -419,7 +422,7 @@ async fn run_compaction(
     let req = CompactRequest {
         model: &config.model,
         cwd: &runtime.tool_ctx.cwd,
-        trusted: runtime.trusted,
+        trusted: runtime.tool_ctx.trusted.unwrap_or(false),
         config: &config.compaction,
         skills: &runtime.skills,
         pinned_skills: &config.pinned_skills,
@@ -463,7 +466,7 @@ async fn run_pre_compact_hooks_inner(
     trigger: CompactionTrigger,
     custom_instructions: Option<&str>,
 ) -> Option<String> {
-    if hooks.is_empty() {
+    if !hooks.has_hooks_for(HookEvent::PreCompact) {
         return None;
     }
     let input = HookInput::pre_compact(

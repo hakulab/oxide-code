@@ -33,7 +33,7 @@ use crate::attachments::AttachmentResolver;
 use crate::catalog::{CatalogModel, ModelPricing};
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
 use crate::compaction::CompactionTrigger;
-use crate::config::CompactionConfig;
+use crate::config::{AttachmentsConfig, CompactionConfig};
 use crate::hooks::{HookOutcome, HookRunner, HookUsage, PermissionDecision};
 use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
 use crate::message::{Message, Role, ToolSpec};
@@ -291,14 +291,13 @@ pub(super) struct AgentRuntime {
     pub(super) wire: Arc<dyn Wire>,
     pub(super) tools: Arc<ToolRegistry>,
     pub(super) tool_ctx: ToolContext,
-    pub(super) trusted: bool,
     pub(super) hooks: HookRunner,
     pub(super) skills: Arc<SkillRegistry>,
     pub(super) plugins: Option<Arc<PluginManager>>,
     pub(super) system_refresher: Option<SystemPromptRefresher>,
     pub(super) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(super) attachment_resolver: Option<Arc<AttachmentResolver>>,
-    pub(super) attachment_resolver_template: Option<Arc<AttachmentResolver>>,
+    pub(super) attachments_config: Option<AttachmentsConfig>,
     pub(super) session: Option<(Arc<Mutex<SessionStore>>, String)>,
     pub(super) session_lease: Option<Arc<SessionLease>>,
     pub(super) persist_steering_messages: bool,
@@ -334,21 +333,19 @@ impl Agent {
         if tool_ctx.agent_id.is_none() {
             tool_ctx.agent_id = Some(ROOT_AGENT_ID.to_owned());
         }
-        let trusted = tool_ctx.trusted.unwrap_or(false);
         let session_mode = Arc::new(RwLock::new(config.session_mode));
         Self {
             runtime: AgentRuntime {
                 wire,
                 tools,
                 tool_ctx,
-                trusted,
                 hooks: HookRunner::default(),
                 skills: Arc::new(SkillRegistry::new()),
                 plugins: None,
                 system_refresher: None,
                 permission_handler: None,
                 attachment_resolver: None,
-                attachment_resolver_template: None,
+                attachments_config: None,
                 session: None,
                 session_lease: None,
                 persist_steering_messages: true,
@@ -385,7 +382,6 @@ impl Agent {
     /// Marks whether the agent's working directory is trusted to load project-local extensions.
     #[must_use]
     pub fn with_workspace_trust(mut self, trusted: bool) -> Self {
-        self.runtime.trusted = trusted;
         self.runtime.tool_ctx.trusted = Some(trusted);
         self
     }
@@ -428,7 +424,7 @@ impl Agent {
     /// the provider wire.
     #[must_use]
     pub fn with_attachment_resolver(mut self, resolver: Arc<AttachmentResolver>) -> Self {
-        self.runtime.attachment_resolver_template = Some(Arc::clone(&resolver));
+        self.runtime.attachments_config = Some(resolver.config().clone());
         self.runtime.attachment_resolver = Some(resolver);
         self
     }
@@ -575,17 +571,13 @@ impl Agent {
             self.runtime.attachment_resolver =
                 Some(Arc::new(resolver.with_optional_plugins(plugins.clone())));
         }
-        if let Some(template) = &self.runtime.attachment_resolver_template {
-            self.runtime.attachment_resolver_template =
-                Some(Arc::new(template.with_optional_plugins(plugins.clone())));
-        }
         self.runtime.plugins = plugins;
     }
 
     /// Replaces the optional [`AttachmentResolver`] attached to this agent.
     pub fn set_attachment_resolver(&mut self, resolver: Option<Arc<AttachmentResolver>>) {
-        if let Some(ref template) = resolver {
-            self.runtime.attachment_resolver_template = Some(Arc::clone(template));
+        if let Some(ref resolver) = resolver {
+            self.runtime.attachments_config = Some(resolver.config().clone());
         }
         self.runtime.attachment_resolver = resolver;
     }
@@ -606,14 +598,17 @@ impl Agent {
         self.config.context_window = target.context_window;
         self.config.max_output_tokens = target.max_output_tokens;
         self.config.reasoning_effort = target.reasoning_effort;
-        let updated = self
-            .runtime
-            .attachment_resolver
-            .as_ref()
-            .or(self.runtime.attachment_resolver_template.as_ref())
-            .and_then(|existing| existing.for_optional_model(catalog_model))
-            .map(Arc::new);
-        self.set_attachment_resolver(updated);
+        self.runtime.attachment_resolver =
+            self.runtime.attachments_config.as_ref().and_then(|config| {
+                let plugins = self.runtime.plugins.clone().or_else(|| {
+                    self.runtime
+                        .attachment_resolver
+                        .as_ref()
+                        .and_then(|resolver| resolver.plugins().cloned())
+                });
+                AttachmentResolver::from_optional_model(config.clone(), catalog_model.cloned())
+                    .map(|resolver| Arc::new(resolver.with_optional_plugins(plugins)))
+            });
         if model_changed {
             self.refresh_system_prompt();
         }
@@ -802,7 +797,13 @@ impl LoopState {
             &mut self.loaded_skills,
         );
 
-        let start = run_session_start_hooks(&self.ctx, &mut self.config, &mut self.messages).await;
+        let start = run_session_start_hooks(
+            &self.ctx,
+            &mut self.config,
+            &mut self.messages,
+            self.external_cancel.as_ref(),
+        )
+        .await;
         if !start.proceed {
             return;
         }
