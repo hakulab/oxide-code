@@ -440,6 +440,67 @@ fn check_schema_compatibility_allows_additive_and_rejects_breaking_changes() {
     }
 }
 
+#[test]
+fn check_schema_compatibility_rejects_unconstrained_narrowing_and_allows_widening() {
+    let wrap = |prop: Value| {
+        json!({
+            "Demo": {
+                "type": "object",
+                "properties": { "arguments": prop }
+            }
+        })
+    };
+
+    for (label, golden, current) in [
+        (
+            "empty_object_to_string",
+            json!({}),
+            json!({ "type": "string" }),
+        ),
+        (
+            "bool_true_to_string",
+            json!(true),
+            json!({ "type": "string" }),
+        ),
+        (
+            "described_unconstrained_to_string",
+            json!({ "description": "arbitrary JSON" }),
+            json!({ "type": "string" }),
+        ),
+        (
+            "unconstrained_array_items_to_string",
+            json!({ "type": "array", "items": true }),
+            json!({ "type": "array", "items": { "type": "string" } }),
+        ),
+    ] {
+        assert_ne!(
+            check_schema_compatibility(&wrap(golden), &wrap(current)),
+            Vec::new(),
+            "unconstrained narrowing case `{label}` must fail compatibility check"
+        );
+    }
+
+    for (label, golden, current) in [
+        (
+            "string_to_empty_object",
+            json!({ "type": "string" }),
+            json!({}),
+        ),
+        (
+            "string_to_bool_true",
+            json!({ "type": "string" }),
+            json!(true),
+        ),
+        ("bool_true_to_empty_object", json!(true), json!({})),
+    ] {
+        assert_eq!(
+            check_schema_compatibility(&wrap(golden), &wrap(current)),
+            Vec::new(),
+            "widening or equivalent unconstrained case `{label}` must pass compatibility check"
+        );
+    }
+}
+
 fn current_v1_wire_schema() -> Value {
     let mut schemas = BTreeMap::new();
 
@@ -615,6 +676,10 @@ impl<'a> SchemaCompareCtx<'a> {
             return;
         }
         if is_unconstrained_schema(current) {
+            return;
+        }
+        if is_unconstrained_schema(golden) {
+            self.push(path, "narrowed unconstrained schema to constrained schema");
             return;
         }
 
@@ -832,8 +897,15 @@ fn is_unconstrained_schema(schema: &Value) -> bool {
                 && !obj.contains_key("enum")
                 && !obj.contains_key("oneOf")
                 && !obj.contains_key("anyOf")
+                && !obj.contains_key("allOf")
                 && !obj.contains_key("properties")
+                && !obj.contains_key("required")
+                && !obj.contains_key("items")
+                && !obj.contains_key("prefixItems")
                 && !obj.contains_key("$ref")
+                && obj
+                    .get("additionalProperties")
+                    .is_none_or(|v| v == &Value::Bool(true))
         }
         _ => false,
     }

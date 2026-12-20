@@ -77,13 +77,26 @@ pub(super) fn build_system_prompt_and_refresher(
     Option<PromptTokenBreakdown>,
     SystemPromptRefresher,
 ) {
-    let (system, breakdown) = build_system_prompt_with_breakdown(&inputs);
-    let refresher = Arc::new(move || build_system_prompt_with_breakdown(&inputs));
+    let (system, breakdown) = build_system_prompt_with_model(&inputs, inputs.model.as_deref());
+    let refresher = Arc::new(move |model: &str| {
+        let active_model = (!model.is_empty())
+            .then_some(model)
+            .or(inputs.model.as_deref());
+        build_system_prompt_with_model(&inputs, active_model)
+    });
     (system, breakdown, refresher)
 }
 
+#[cfg(test)]
 fn build_system_prompt_with_breakdown(
     inputs: &SystemPromptInputs,
+) -> (Option<String>, Option<PromptTokenBreakdown>) {
+    build_system_prompt_with_model(inputs, inputs.model.as_deref())
+}
+
+fn build_system_prompt_with_model(
+    inputs: &SystemPromptInputs,
+    model: Option<&str>,
 ) -> (Option<String>, Option<PromptTokenBreakdown>) {
     let mut builder = SystemPromptBuilder::new();
 
@@ -130,7 +143,7 @@ fn build_system_prompt_with_breakdown(
     if !prompt_dirs.is_empty() {
         let cwd = inputs.workdir.to_string_lossy();
         let mut vars = vec![("cwd", cwd.as_ref())];
-        if let Some(model) = inputs.model.as_deref() {
+        if let Some(model) = model {
             vars.push(("model", model));
         }
 
@@ -177,7 +190,7 @@ mod tests {
 
     use indoc::{formatdoc, indoc};
     use ox_core::skills::SkillRegistry;
-    use ox_core::test_support::TEST_MODEL;
+    use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
     use ox_core::trust::TrustDecision;
     use tempfile::TempDir;
 
@@ -336,9 +349,19 @@ mod tests {
         assert!(trusted_breakdown.instructions_tokens > 0);
         assert!(trusted_breakdown.skills_tokens > 0);
         assert_eq!(
-            refresher(),
+            refresher(TEST_MODEL),
             (Some(trusted_prompt.clone()), Some(trusted_breakdown))
         );
+        let (switched_prompt, _) = refresher(TEST_MODEL_ALT);
+        let switched_prompt = switched_prompt.expect("refreshed prompt for switched model");
+        assert!(switched_prompt.contains(&format!(
+            "Overridden base for {TEST_MODEL_ALT} in {}",
+            dir.path().display()
+        )));
+        assert!(!switched_prompt.contains(&format!(
+            "Overridden base for {TEST_MODEL} in {}",
+            dir.path().display()
+        )));
         assert!(trusted_prompt.contains(&format!(
             "Overridden base for {TEST_MODEL} in {}",
             dir.path().display()

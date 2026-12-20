@@ -25,9 +25,10 @@ use crate::plugin::{PluginManager, PluginManifest, RpcError};
 use crate::prompt::PromptTokenBreakdown;
 use crate::session::{ForkPoint, RewindTarget, SessionStore};
 use crate::skills::SkillRegistry;
+use crate::subagent::ResolvedModelTarget;
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedTurn, ScriptedWire, SessionSeed,
-    TEST_MODEL, command_hook, events_turn, hook_response, test_manifest, text_turn,
+    TEST_MODEL, TEST_MODEL_ALT, command_hook, events_turn, hook_response, test_manifest, text_turn,
     text_turn_with_usage,
 };
 
@@ -53,7 +54,7 @@ async fn manual_compact_persists_refreshes_system_and_dispatches_to_plugin() {
         .build()
         .with_session(Arc::clone(&store), "session-compact")
         .with_plugins(plugins)
-        .with_system_refresher(Arc::new(|| (Some("refreshed system".into()), None)));
+        .with_system_refresher(Arc::new(|_| (Some("refreshed system".into()), None)));
 
     let outcome = agent
         .compact(
@@ -209,7 +210,7 @@ async fn detached_compact_and_commit_compaction_persists_epoch_and_updates_messa
         .build()
         .with_session(Arc::clone(&store), "session-detached")
         .with_plugins(plugins)
-        .with_system_refresher(Arc::new(|| {
+        .with_system_refresher(Arc::new(|_| {
             (Some("refreshed detached system".into()), None)
         }));
 
@@ -338,7 +339,7 @@ async fn auto_compact_respects_threshold_and_enabled_flag() {
             .build()
             .with_plugins(plugins);
         if refresh_system {
-            agent = agent.with_system_refresher(Arc::new(|| (Some("fresh-sys".into()), None)));
+            agent = agent.with_system_refresher(Arc::new(|_| (Some("fresh-sys".into()), None)));
         }
 
         let events: Vec<AgentEvent> = agent
@@ -555,7 +556,7 @@ async fn auto_compact_re_injects_pinned_skills_and_deduplicates_against_always_a
         .build()
         .with_skills(skills)
         .with_plugins(plugins)
-        .with_system_refresher(Arc::new(|| (Some("fresh-sys".to_owned()), None)));
+        .with_system_refresher(Arc::new(|_| (Some("fresh-sys".to_owned()), None)));
 
     let events: Vec<AgentEvent> = agent
         .run(
@@ -930,7 +931,7 @@ async fn session_start_context_persists_across_auto_compaction_without_duplicati
         .build()
         .with_hooks(hooks)
         .with_plugins(compactor_plugin("## Goal\nCompacted summary").await)
-        .with_system_refresher(Arc::new(|| (Some("REFRESHED_BASE_SYSTEM".into()), None)));
+        .with_system_refresher(Arc::new(|_| (Some("REFRESHED_BASE_SYSTEM".into()), None)));
 
     let events: Vec<AgentEvent> = agent
         .run(
@@ -1327,7 +1328,7 @@ async fn compaction_preserves_refreshed_prompt_token_breakdown() {
         .config(cfg)
         .build()
         .with_plugins(plugins)
-        .with_system_refresher(Arc::new(move || {
+        .with_system_refresher(Arc::new(move |_| {
             (Some("refreshed system".into()), Some(refreshed_breakdown))
         }));
 
@@ -1340,6 +1341,64 @@ async fn compaction_preserves_refreshed_prompt_token_breakdown() {
     assert_eq!(agent.config.system_breakdown, Some(refreshed_breakdown));
     let metadata = compute_agent_context_metadata(&agent);
     assert_eq!(metadata.prompt_breakdown, refreshed_breakdown);
+}
+
+#[tokio::test]
+async fn switch_model_and_compact_pass_active_model_to_system_refresher() {
+    let dir = tempdir().expect("create tempdir");
+    let mut history = vec![
+        Message::user("first"),
+        Message::assistant("reply"),
+        Message::user("second"),
+    ];
+    let plugins = compactor_plugin("## Goal\nCompacted summary").await;
+
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.system = Some(format!("system for {TEST_MODEL}"));
+    cfg.compaction.keep_recent_tokens = 0;
+
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .config(cfg)
+        .build()
+        .with_plugins(plugins)
+        .with_system_refresher(Arc::new(|model| {
+            (Some(format!("system for {model}")), None)
+        }));
+
+    let target = ResolvedModelTarget {
+        wire: Arc::new(ScriptedWire::from_turns([])),
+        model: TEST_MODEL_ALT.to_owned(),
+        provider: None,
+        pricing: None,
+        display_name: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort: None,
+        catalog_model: None,
+    };
+    agent.apply_model_target(&target, None);
+
+    assert_eq!(
+        agent.config.system.as_deref(),
+        Some(format!("system for {TEST_MODEL_ALT}").as_str())
+    );
+
+    _ = agent
+        .compact(&mut history, CompactionTrigger::Manual, None)
+        .await
+        .expect("manual compact after model switch");
+
+    assert_eq!(
+        agent.config.system.as_deref(),
+        Some(format!("system for {TEST_MODEL_ALT}").as_str())
+    );
+
+    agent.refresh_system_prompt();
+
+    assert_eq!(
+        agent.config.system.as_deref(),
+        Some(format!("system for {TEST_MODEL_ALT}").as_str())
+    );
 }
 
 #[tokio::test]

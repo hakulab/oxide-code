@@ -266,9 +266,10 @@ pub trait PermissionHandler: Send + Sync {
     async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision;
 }
 
-/// Callback invoked after compaction to rebuild the base system prompt and its token breakdown.
+/// Callback invoked to rebuild the base system prompt and its token breakdown for the active wire
+/// model identifier.
 pub type SystemPromptRefresher =
-    Arc<dyn Fn() -> (Option<String>, Option<PromptTokenBreakdown>) + Send + Sync>;
+    Arc<dyn Fn(&str) -> (Option<String>, Option<PromptTokenBreakdown>) + Send + Sync>;
 
 /// Shared runtime dependencies cloned once per [`Agent`] run.
 #[derive(Clone)]
@@ -559,12 +560,14 @@ impl Agent {
     }
 
     /// Replaces the active wire and model parameters from a resolved target, refreshing or
-    /// clearing any attached [`AttachmentResolver`] to match `catalog_model`.
+    /// clearing any attached [`AttachmentResolver`] to match `catalog_model` and refreshing the
+    /// system prompt when the wire model identifier changes.
     pub fn apply_model_target(
         &mut self,
         target: &ResolvedModelTarget,
         catalog_model: Option<&CatalogModel>,
     ) {
+        let model_changed = self.config.model != target.model;
         self.runtime.wire = Arc::clone(&target.wire);
         self.config.model.clone_from(&target.model);
         self.config.provider.clone_from(&target.provider);
@@ -580,6 +583,9 @@ impl Agent {
             .and_then(|existing| existing.for_optional_model(catalog_model))
             .map(Arc::new);
         self.set_attachment_resolver(updated);
+        if model_changed {
+            self.refresh_system_prompt();
+        }
     }
 
     /// Updates the active reasoning effort level used on subsequent turns.

@@ -446,7 +446,7 @@ fn refresh_system_prompt(
     config: &mut AgentConfig,
 ) -> bool {
     if let Some(refresher) = refresher {
-        let (system, breakdown) = refresher();
+        let (system, breakdown) = refresher(&config.model);
         config.system = system;
         config.system_breakdown = breakdown;
         true

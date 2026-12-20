@@ -3084,7 +3084,7 @@ mod tests {
                 mcp_index_tokens: 5,
                 total_tokens: 65,
             }),
-            Some(Arc::new(move || {
+            Some(Arc::new(move |_| {
                 (Some("refreshed system".into()), Some(refreshed_breakdown))
             })),
         );
