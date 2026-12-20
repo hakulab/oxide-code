@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: auth_counter.sh <counter_file> [--sleep <seconds>] [--expires-at <epoch>] [--bad-first-header]
+# Count credential requests and return a token for each attempt.
 
 set -eu
 
@@ -36,7 +36,10 @@ if [ -n "$sleep_secs" ]; then
 fi
 
 printf 'x\n' >>"$counter_file"
-count="$(wc -l <"$counter_file" | tr -d '[:space:]')"
+count="$(
+  wc -l <"$counter_file" \
+    | tr -d '[:space:]'
+)"
 
 if [ "$bad_first_header" -eq 1 ] && [ "$count" -eq 1 ]; then
   printf '%s\n' '{"token":"tok-1","headers":{"X-Bad":"line1\r\nline2"}}'

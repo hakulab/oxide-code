@@ -26,7 +26,7 @@ async fn run_text_and_tool_roundtrip() {
         [[hooks]]
         event = "PermissionRequest"
         matchers = ["write"]
-        command = ["sh", "-c", "printf '{\"hookSpecificOutput\":{\"permissionDecision\":\"allow\"}}\n'"]
+        command = ["printf", '%s\n', '{"hookSpecificOutput":{"permissionDecision":"allow"}}']
     "#})
     .await;
 
@@ -202,12 +202,13 @@ async fn run_with_hooks() {
     ensure_tools_plugin_built();
     let harness = CliHarness::with_extra_toml_fn(|dir| {
         let marker = dir.join("hook-ran.txt");
-        let marker_str = marker.display().to_string();
+        let marker = marker.display();
+        let hook = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/block_hook.sh");
         formatdoc! {r#"
             [[hooks]]
             event = "PreToolUse"
             matchers = ["write"]
-            command = ["sh", "-c", "echo blocked > '{marker_str}'; echo 'write blocked by hook' >&2; exit 2"]
+            command = ["sh", "{hook}", "write blocked by hook", "--marker", "{marker}"]
         "#}
     })
     .await;

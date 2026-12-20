@@ -5164,7 +5164,7 @@
         "type": "array"
       },
       "preview": {
-        "description": "Optional compact single-line status or result preview (for example `\"+4 -2\"` or `\"42 lines\"`).",
+        "description": "Optional compact single-line status or result preview\n(for example `\"+4 -2\"` or `\"42 lines\"`).",
         "type": ["string", "null"]
       },
       "summary": {

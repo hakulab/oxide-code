@@ -165,7 +165,7 @@ fn write_named_config(dir: &Path, filename: &str, base_url: &str) -> PathBuf {
         [[hooks]]
         event = "PermissionRequest"
         matchers = ["send_message"]
-        command = ["sh", "-c", "printf '{\"hookSpecificOutput\":{\"permissionDecision\":\"allow\"}}\n'"]
+        command = ["printf", '%s\n', '{"hookSpecificOutput":{"permissionDecision":"allow"}}']
     "#};
     let default_path = write_mock_config(dir, "anthropic", base_url, extra);
     let target = dir.join(filename);

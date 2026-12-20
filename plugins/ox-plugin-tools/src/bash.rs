@@ -818,61 +818,44 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
-    use crate::test_support::{format_snapshot_matrix, format_tool_output};
-
-    fn extract_spill_path(output: &str) -> Option<PathBuf> {
-        let marker = "full output saved to ";
-        let rest = output.split_once(marker)?.1;
-        let end = rest.find([']', ' '])?;
-        Some(PathBuf::from(&rest[..end]))
-    }
+    use crate::test_support::{
+        bash_fixture_dir, display_field, format_snapshot_matrix, format_tool_output,
+    };
 
     #[tokio::test]
     async fn bash_spills_oversized_stdout_to_temp_file() {
-        let dir = tempdir().expect("tempdir");
+        let dir = bash_fixture_dir();
         let ctx = ToolContext::new(dir.path());
 
-        let out = execute(
-            &ctx,
-            json!({ "command": r#"awk 'BEGIN { for (i = 0; i < 80000; i++) printf "a" }'"# }),
-        )
-        .await
-        .expect("oversized stdout");
+        let out = execute(&ctx, json!({ "command": "sh command.sh large-stdout" }))
+            .await
+            .expect("oversized stdout");
         assert!(!out.is_error);
         assert!(out.content.contains(TRUNCATION_NOTICE));
-        let spill_path = extract_spill_path(&out.content).expect("spill path in notice");
-        let spilled = fs::read(&spill_path).expect("read spill file");
+        let spill_path = display_field(&out, "stdout log");
+        assert!(out.content.contains(spill_path));
+        let spilled = fs::read(spill_path).expect("read spill file");
         assert_eq!(spilled.len(), 80_000);
-        _ = fs::remove_file(&spill_path);
+        fs::remove_file(spill_path).expect("remove spill file");
     }
 
     #[tokio::test]
     async fn bash_spills_oversized_stderr_with_tail_truncation() {
-        let dir = tempdir().expect("tempdir");
+        let dir = bash_fixture_dir();
         let ctx = ToolContext::new(dir.path());
 
-        let out = execute(
-            &ctx,
-            json!({
-                "command": indoc! {r#"
-                    awk 'BEGIN {
-                        for (i = 0; i < 80000; i++) printf "e" > "/dev/stderr"
-                        printf "TAIL_MARKER" > "/dev/stderr"
-                    }'
-                    exit 1"#
-                }
-            }),
-        )
-        .await
-        .expect("oversized stderr");
+        let out = execute(&ctx, json!({ "command": "sh command.sh large-stderr" }))
+            .await
+            .expect("oversized stderr");
         assert!(out.is_error);
         assert!(out.content.contains("... [stderr truncated]\n"));
         assert!(out.content.contains("TAIL_MARKER"));
         assert!(out.content.contains("[exit status: 1]"));
-        let spill_path = extract_spill_path(&out.content).expect("spill path in notice");
-        let spilled = fs::read(&spill_path).expect("read spill file");
+        let spill_path = display_field(&out, "stderr log");
+        assert!(out.content.contains(spill_path));
+        let spilled = fs::read(spill_path).expect("read spill file");
         assert_eq!(spilled.len(), 80_000 + "TAIL_MARKER".len());
-        _ = fs::remove_file(&spill_path);
+        fs::remove_file(spill_path).expect("remove spill file");
     }
 
     #[test]
@@ -967,10 +950,10 @@ mod tests {
 
     #[tokio::test]
     async fn bash_reports_signal_terminated_command() {
-        let dir = tempdir().expect("tempdir");
+        let dir = bash_fixture_dir();
         let ctx = ToolContext::new(dir.path());
 
-        let out = execute(&ctx, json!({ "command": "echo before; kill -9 $$" }))
+        let out = execute(&ctx, json!({ "command": "exec sh command.sh signal" }))
             .await
             .expect("signaled command");
         assert!(out.is_error);
@@ -979,7 +962,7 @@ mod tests {
 
     #[tokio::test]
     async fn bash_preserves_early_closed_stream_output_on_timeout() {
-        let dir = tempdir().expect("tempdir");
+        let dir = bash_fixture_dir();
         let ctx = ToolContext::new(dir.path());
 
         let timed_out = execute(
@@ -1007,7 +990,7 @@ mod tests {
 
     #[tokio::test]
     async fn bash_handles_timeout_and_pre_cancellation() {
-        let dir = tempdir().expect("tempdir");
+        let dir = bash_fixture_dir();
         let ctx = ToolContext::new(dir.path());
 
         let timed_out = execute(&ctx, json!({ "command": "sleep 10", "timeout_secs": 1 }))
@@ -1020,7 +1003,7 @@ mod tests {
         cancel.cancel();
         let pre_cancelled = execute(
             &ctx.clone().with_cancel(cancel),
-            json!({ "command": "echo hi" }),
+            json!({ "command": "sh command.sh stdout" }),
         )
         .await
         .expect("pre-cancelled");
@@ -1083,7 +1066,7 @@ mod tests {
         );
         assert!(output.is_error);
         assert!(!spill_path.exists(), "cancelled spill file must be deleted");
-        assert!(!output.content.contains("Full output saved to"));
+        assert_eq!(output.content, "partial output\n[cancelled]");
     }
 
     #[tokio::test]
@@ -1110,22 +1093,20 @@ mod tests {
 
     #[tokio::test]
     async fn bash_contract_snapshot() {
-        let dir = tempdir().expect("tempdir");
+        let dir = bash_fixture_dir();
         let ctx = ToolContext::new(dir.path());
 
-        let stdout_only = execute(&ctx, json!({ "command": r"printf 'hello\nworld\n'" }))
+        let stdout_only = execute(&ctx, json!({ "command": "sh command.sh stdout" }))
             .await
             .expect("stdout only");
 
-        let stdout_stderr_nonzero = execute(
-            &ctx,
-            json!({ "command": r"printf 'out line\n'; printf 'err line\n' >&2; exit 3" }),
-        )
-        .await
-        .expect("stdout stderr nonzero");
+        let stdout_stderr_nonzero =
+            execute(&ctx, json!({ "command": "sh command.sh mixed-failure" }))
+                .await
+                .expect("stdout stderr nonzero");
 
         let stderr_only_nonzero =
-            execute(&ctx, json!({ "command": r"printf 'failed\n' >&2; exit 2" }))
+            execute(&ctx, json!({ "command": "sh command.sh stderr-failure" }))
                 .await
                 .expect("stderr only nonzero");
 
@@ -1144,8 +1125,8 @@ mod tests {
 
     #[tokio::test]
     async fn bash_exposes_ox_session_id_only_when_present() {
-        let dir = tempdir().expect("tempdir");
-        let cmd = json!({ "command": "printf '%s' \"${OX_SESSION_ID-unset}\"" });
+        let dir = bash_fixture_dir();
+        let cmd = json!({ "command": "sh command.sh session" });
 
         let with_session = execute(
             &ToolContext::new(dir.path()).with_session_id("session-42"),
@@ -1166,17 +1147,20 @@ mod tests {
         let started = execute(
             &bg_ctx,
             json!({
-                "command": "printf '%s' \"${OX_SESSION_ID-unset}\"",
+                "command": "sh command.sh session",
                 "run_in_background": true
             }),
         )
         .await
         .expect("background bash with session_id");
         assert!(!started.is_error);
+        let task_id = display_field(&started, "task_id");
+        let output_path = display_field(&started, "output_path");
         let bg_output =
-            crate::tasks::execute_output(&bg_ctx, json!({ "task_id": "bash-1", "wait_secs": 5 }))
+            crate::tasks::execute_output(&bg_ctx, json!({ "task_id": task_id, "wait_secs": 5 }))
                 .await
                 .expect("wait for background bash");
+        fs::remove_file(output_path).expect("remove background log");
         assert!(!bg_output.is_error);
         assert!(
             bg_output.content.contains("session-42"),

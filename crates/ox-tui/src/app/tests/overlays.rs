@@ -188,10 +188,9 @@ async fn permission_overlay_allows_and_denies_without_caching_allowlists() {
         event: HookEvent::PermissionRequest,
         matchers: vec!["bash".into()],
         command: vec![
-            "sh".into(),
-            "-c".into(),
-            r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm shell"}}\n'"#
-                .into(),
+            "printf".into(),
+            r"%s\n".into(),
+            r#"{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm shell"}}"#.into(),
         ],
         timeout_ms: Some(5_000),
         on_error: HookErrorPolicy::default(),

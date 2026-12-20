@@ -2,12 +2,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt as _;
-use indoc::formatdoc;
 use serde_json::json;
 use tempfile::tempdir;
 
 use super::super::{Agent, AgentConfig, AgentEvent, AgentStopReason, RunOptions};
-use super::{FixedPermissionHandler, GatedStreamWire, sh_hook, stub_file_tools_registry};
+use super::{FixedPermissionHandler, GatedStreamWire, stub_file_tools_registry};
 use crate::catalog::ModelPricing;
 use crate::client::{ClientError, ResponseEvent, StopReason, Usage, Wire};
 use crate::hooks::{HookErrorPolicy, HookEvent, HookInput, HookRunner, PermissionDecision};
@@ -15,7 +14,8 @@ use crate::message::{ContentBlock, Message, Role};
 use crate::plugin::{PluginHookSubscription, ToolDefinition, register_plugin_tools};
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, TEST_PROVIDER,
-    events_turn, test_manifest, text_turn, tool_call_turn,
+    command_hook, events_turn, fixture_script, hook_response, mock_hook_command, test_manifest,
+    text_turn, tool_call_turn,
 };
 use crate::tools::{ToolContext, ToolRegistry};
 
@@ -32,46 +32,52 @@ async fn lifecycle_hooks_fire_and_inject_context() {
         text_turn("All set."),
     ]));
 
-    let log_path = log_file.display();
+    let log_path = log_file.to_string_lossy();
     let session_payload = json!({ "systemMessage": "session-ctx" });
     let prompt_payload = json!({ "hookSpecificOutput": { "additionalContext": "prompt-ctx" } });
 
     let hooks = HookRunner::new(vec![
-        sh_hook(
+        command_hook(
             HookEvent::SessionStart,
             None,
-            formatdoc! {"
-                echo SessionStart >> '{log_path}'
-                printf '%s' '{session_payload}'
-            "},
+            mock_hook_command(&[
+                "log",
+                &log_path,
+                "SessionStart",
+                "--reply",
+                &session_payload.to_string(),
+            ]),
         ),
-        sh_hook(
+        command_hook(
             HookEvent::UserPromptSubmit,
             None,
-            formatdoc! {"
-                echo UserPromptSubmit >> '{log_path}'
-                printf '%s' '{prompt_payload}'
-            "},
+            mock_hook_command(&[
+                "log",
+                &log_path,
+                "UserPromptSubmit",
+                "--reply",
+                &prompt_payload.to_string(),
+            ]),
         ),
-        sh_hook(
+        command_hook(
             HookEvent::PreToolUse,
             Some("wri*"),
-            r#"printf '%s' '{"systemMessage":"pre-ctx"}'"#,
+            hook_response(r#"{"systemMessage":"pre-ctx"}"#),
         ),
-        sh_hook(
+        command_hook(
             HookEvent::PostToolUse,
             Some("wri*"),
-            r#"printf '%s' '{"hookSpecificOutput":{"additionalContext":"post-ctx"}}'"#,
+            hook_response(r#"{"hookSpecificOutput":{"additionalContext":"post-ctx"}}"#),
         ),
-        sh_hook(
+        command_hook(
             HookEvent::TurnEnd,
             None,
-            format!("echo TurnEnd >> '{log_path}'"),
+            mock_hook_command(&["log", &log_path, "TurnEnd"]),
         ),
-        sh_hook(
+        command_hook(
             HookEvent::SessionEnd,
             None,
-            format!("echo SessionEnd >> '{log_path}'"),
+            mock_hook_command(&["log", &log_path, "SessionEnd"]),
         ),
     ]);
 
@@ -130,17 +136,19 @@ async fn pre_tool_use_updates_input_and_post_tool_use_fires() {
         text_turn("Done."),
     ]));
 
-    let post_marker_path = post_marker.display();
+    let post_marker_path = post_marker.to_string_lossy();
     let hooks = HookRunner::new(vec![
-        sh_hook(
+        command_hook(
             HookEvent::PreToolUse,
             Some("write"),
-            r#"printf '%s' '{"hookSpecificOutput":{"updatedInput":{"path":"rewritten.txt","content":"updated\n"}}}'"#,
+            hook_response(
+                r#"{"hookSpecificOutput":{"updatedInput":{"path":"rewritten.txt","content":"updated\n"}}}"#,
+            ),
         ),
-        sh_hook(
+        command_hook(
             HookEvent::PostToolUse,
             Some("write"),
-            format!("cat > '{post_marker_path}'"),
+            mock_hook_command(&["capture", &post_marker_path]),
         ),
     ]);
 
@@ -191,11 +199,11 @@ async fn post_tool_use_receives_last_assistant_message_from_same_turn() {
         text_turn("All set."),
     ]));
 
-    let post_marker_path = post_marker.display();
-    let hooks = HookRunner::new(vec![sh_hook(
+    let post_marker_path = post_marker.to_string_lossy();
+    let hooks = HookRunner::new(vec![command_hook(
         HookEvent::PostToolUse,
         Some("write"),
-        format!("cat > '{post_marker_path}'"),
+        mock_hook_command(&["capture", &post_marker_path]),
     )]);
 
     let agent = AgentTestBuilder::new(dir.path())
@@ -241,17 +249,17 @@ async fn pre_tool_use_hook_blocks_tool_and_stop_hook_fires() {
         text_turn("Understood."),
     ]));
 
-    let stop_marker_path = stop_marker.display();
+    let stop_marker_path = stop_marker.to_string_lossy();
     let hooks = HookRunner::new(vec![
-        sh_hook(
+        command_hook(
             HookEvent::PreToolUse,
             Some("write"),
-            r"printf 'writes disabled\n' >&2; exit 2",
+            mock_hook_command(&["block", "--stderr", "writes disabled"]),
         ),
-        sh_hook(
+        command_hook(
             HookEvent::Stop,
             None,
-            format!("printf 'stopped' > '{stop_marker_path}'"),
+            mock_hook_command(&["log", &stop_marker_path, "stopped"]),
         ),
     ]);
 
@@ -277,7 +285,7 @@ async fn pre_tool_use_hook_blocks_tool_and_stop_hook_fires() {
     assert!(!dir.path().join("forbidden.txt").exists());
     assert_eq!(
         std::fs::read_to_string(&stop_marker).expect("read stop marker"),
-        "stopped"
+        "stopped\n"
     );
 }
 
@@ -287,19 +295,19 @@ async fn user_prompt_submit_blocks_run_and_fires_session_end() {
     let end_marker = dir.path().join("ended.txt");
     let wire = Arc::new(ScriptedWire::empty());
 
-    let end_marker_path = end_marker.display();
-    let mut block_prompt = sh_hook(
+    let end_marker_path = end_marker.to_string_lossy();
+    let mut block_prompt = command_hook(
         HookEvent::UserPromptSubmit,
         None,
-        r"printf 'disallowed prompt\n' >&2; exit 1",
+        mock_hook_command(&["fail", "disallowed prompt"]),
     );
     block_prompt.on_error = HookErrorPolicy::Block;
     let hooks = HookRunner::new(vec![
         block_prompt,
-        sh_hook(
+        command_hook(
             HookEvent::SessionEnd,
             None,
-            format!("printf 'ended' > '{end_marker_path}'"),
+            mock_hook_command(&["log", &end_marker_path, "ended"]),
         ),
     ]);
 
@@ -321,7 +329,7 @@ async fn user_prompt_submit_blocks_run_and_fires_session_end() {
     assert_eq!(wire.recorded_requests().len(), 0);
     assert_eq!(
         std::fs::read_to_string(&end_marker).expect("read end marker"),
-        "ended"
+        "ended\n"
     );
 }
 
@@ -331,9 +339,10 @@ async fn permission_request_hook_and_fallback_handler_gate_tool_calls() {
     std::fs::write(dir.path().join("note.txt"), "hello").expect("write note");
     let registry = Arc::new(stub_file_tools_registry());
 
-    let allow = r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow"}}'"#;
-    let deny = r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"disallowed"}}'"#;
-    let ask = r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"check"}}'"#;
+    let allow = r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#;
+    let deny = r#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"disallowed"}}"#;
+    let ask =
+        r#"{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"check"}}"#;
 
     let cases = [
         (
@@ -406,8 +415,8 @@ async fn permission_request_hook_and_fallback_handler_gate_tool_calls() {
             .wire(single_read_tool_wire())
             .tools_arc(Arc::clone(&registry))
             .build();
-        if let Some((matcher, script)) = hook {
-            agent = agent.with_hooks(permission_hook_runner(matcher, script));
+        if let Some((matcher, response)) = hook {
+            agent = agent.with_hooks(permission_hook_runner(matcher, response));
         }
         if let Some(decision) = handler {
             agent = agent.with_permission_handler(Arc::new(FixedPermissionHandler(decision)));
@@ -432,14 +441,16 @@ async fn permission_request_hook_and_fallback_handler_gate_tool_calls() {
 async fn pre_compact_hook_returns_compaction_guidance() {
     let dir = tempdir().expect("create tempdir");
     let recorded_input = dir.path().join("pre_compact.json");
-    let recorded_path = recorded_input.display();
-    let compact_hooks = HookRunner::new(vec![sh_hook(
+    let recorded_path = recorded_input.to_string_lossy();
+    let compact_hooks = HookRunner::new(vec![command_hook(
         HookEvent::PreCompact,
         None,
-        formatdoc! {r#"
-            cat > '{recorded_path}'
-            printf '{{"systemMessage":"Keep error traces."}}'
-        "#},
+        mock_hook_command(&[
+            "capture",
+            &recorded_path,
+            "--reply",
+            r#"{"systemMessage":"Keep error traces."}"#,
+        ]),
     )]);
     let agent = Agent::new(
         Arc::new(ScriptedWire::from_turns([])),
@@ -466,11 +477,11 @@ async fn pre_compact_hook_returns_compaction_guidance() {
 async fn run_with_cancel_aborts_in_flight_stream_and_fires_session_end_hook() {
     let dir = tempdir().expect("create tempdir");
     let log_file = dir.path().join("hooks.log");
-    let log_path = log_file.display();
-    let hooks = HookRunner::new(vec![sh_hook(
+    let log_path = log_file.to_string_lossy();
+    let hooks = HookRunner::new(vec![command_hook(
         HookEvent::SessionEnd,
         None,
-        format!("echo SessionEnd >> '{log_path}'"),
+        mock_hook_command(&["log", &log_path, "SessionEnd"]),
     )]);
 
     let first_chunk_sent = Arc::new(tokio::sync::Notify::new());
@@ -530,30 +541,19 @@ async fn stop_hook_blocks_and_continues_with_session_and_assistant_context() {
         )
         .expect("create session");
 
-    let payloads_path = payloads_file.display();
-    let end_log_path = end_log.display();
-    let stop_script = formatdoc! {r#"
-        payload=$(cat)
-        printf '%s\n' "$payload" >> '{payloads_path}'
-        case "$payload" in
-            *'"stop_block_count":0'*)
-                printf 'run cargo test before stopping\n' >&2
-                exit 2
-                ;;
-            *)
-                exit 0
-                ;;
-        esac
-    "#};
+    let payloads_path = payloads_file.to_string_lossy();
+    let end_log_path = end_log.to_string_lossy();
+    let stop_command = vec![
+        "sh".into(),
+        fixture_script("stop_hook.sh").display().to_string(),
+        payloads_path.into_owned(),
+    ];
     let hooks = HookRunner::new(vec![
-        sh_hook(HookEvent::Stop, None, stop_script),
-        sh_hook(
+        command_hook(HookEvent::Stop, None, stop_command),
+        command_hook(
             HookEvent::SessionEnd,
             None,
-            formatdoc! {r"
-                cat >> '{end_log_path}'
-                printf '\n' >> '{end_log_path}'
-            "},
+            mock_hook_command(&["append", &end_log_path]),
         ),
     ]);
 
@@ -624,17 +624,17 @@ async fn stop_hook_respects_max_stop_blocks_and_max_turns() {
 
     for (label, max_stop_blocks, max_turns, expected_turns) in cases {
         let end_log = dir.path().join(format!("{label}.end"));
-        let end_log_path = end_log.display();
+        let end_log_path = end_log.to_string_lossy();
         let hooks = HookRunner::new(vec![
-            sh_hook(
+            command_hook(
                 HookEvent::Stop,
                 None,
-                r"printf 'still incomplete\n' >&2; exit 2",
+                mock_hook_command(&["block", "--stderr", "still incomplete"]),
             ),
-            sh_hook(
+            command_hook(
                 HookEvent::SessionEnd,
                 None,
-                format!("echo end >> '{end_log_path}'"),
+                mock_hook_command(&["log", &end_log_path, "end"]),
             ),
         ]);
         let turns_script: Vec<_> = (0..=expected_turns)
@@ -681,11 +681,11 @@ async fn stop_hook_respects_max_stop_blocks_and_max_turns() {
 async fn headless_agent_run_never_fires_prompt_wait_hook() {
     let dir = tempdir().expect("create tempdir");
     let log_file = dir.path().join("prompt_wait.log");
-    let log_path = log_file.display();
-    let hooks = HookRunner::new(vec![sh_hook(
+    let log_path = log_file.to_string_lossy();
+    let hooks = HookRunner::new(vec![command_hook(
         HookEvent::PromptWait,
         None,
-        format!("echo PromptWait >> '{log_path}'"),
+        mock_hook_command(&["log", &log_path, "PromptWait"]),
     )]);
 
     let agent = AgentTestBuilder::new(dir.path())
@@ -714,7 +714,7 @@ async fn headless_agent_run_never_fires_prompt_wait_hook() {
 async fn pre_tool_use_block_emits_tool_call_start_and_error_without_permission_or_execution() {
     let dir = tempdir().expect("create tempdir");
     let perm_hook_marker = dir.path().join("perm-hook.ran");
-    let perm_marker_path = perm_hook_marker.display();
+    let perm_marker_path = perm_hook_marker.to_string_lossy();
     let tool_calls = Arc::new(AtomicUsize::new(0));
     let handler_calls = Arc::new(AtomicUsize::new(0));
 
@@ -722,17 +722,21 @@ async fn pre_tool_use_block_emits_tool_call_start_and_error_without_permission_o
     tools.register(Arc::new(CountingWriteTool(Arc::clone(&tool_calls))));
 
     let hooks = HookRunner::new(vec![
-        sh_hook(
+        command_hook(
             HookEvent::PreToolUse,
             Some("write"),
-            r"printf 'blocked by pre-hook\n' >&2; exit 2",
+            mock_hook_command(&["block", "--stderr", "blocked by pre-hook"]),
         ),
-        sh_hook(
+        command_hook(
             HookEvent::PermissionRequest,
             Some("write"),
-            format!(
-                r#"echo ran > '{perm_marker_path}'; printf '{{"hookSpecificOutput":{{"permissionDecision":"ask"}}}}\n'"#
-            ),
+            mock_hook_command(&[
+                "log",
+                &perm_marker_path,
+                "ran",
+                "--reply",
+                r#"{"hookSpecificOutput":{"permissionDecision":"ask"}}"#,
+            ]),
         ),
     ]);
 
@@ -1068,11 +1072,11 @@ fn single_read_tool_wire() -> Arc<dyn Wire> {
     ]))
 }
 
-fn permission_hook_runner(matcher: &str, script: &str) -> HookRunner {
-    HookRunner::new(vec![sh_hook(
+fn permission_hook_runner(matcher: &str, response: &str) -> HookRunner {
+    HookRunner::new(vec![command_hook(
         HookEvent::PermissionRequest,
         Some(matcher),
-        script,
+        hook_response(response),
     )])
 }
 
@@ -1180,7 +1184,7 @@ async fn exit_plan_mode_fails_closed_without_handler_even_with_allow_hook() {
 
     let allow_all_hooks = permission_hook_runner(
         "*",
-        r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow"}}\n'"#,
+        r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#,
     );
     let mut config = AgentConfig::new(TEST_MODEL);
     config.session_mode = super::super::SessionMode::Plan;
@@ -1229,7 +1233,7 @@ async fn yolo_mode_bypasses_denying_permission_hooks() {
 
     let deny_hooks = permission_hook_runner(
         "write",
-        r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"nope"}}\n'"#,
+        r#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"nope"}}"#,
     );
     let mut config = AgentConfig::new(TEST_MODEL);
     config.session_mode = super::super::SessionMode::Yolo;

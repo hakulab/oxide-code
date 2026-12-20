@@ -244,7 +244,7 @@ async fn initialize_merges_inline_timeout_defaults_and_applies_them_to_servers()
                     "startup_timeout_ms": 150,
                     "servers": {
                         "slow_srv": {
-                            "command": ["sh", "-c", "sleep 5"]
+                            "command": ["sleep", "5"]
                         }
                     }
                 }
@@ -330,7 +330,7 @@ async fn initialize_isolates_failed_server_and_serves_healthy_server_tools() {
     servers.insert(
         "b_bad".to_owned(),
         McpServerConfig::Stdio(StdioServerConfig {
-            command: CommandSpec::List(vec!["sh".into(), "-c".into(), "exit 1".into()]),
+            command: CommandSpec::List(vec!["false".into()]),
             args: Vec::new(),
             env: BTreeMap::new(),
             env_files: BTreeMap::new(),
@@ -412,7 +412,7 @@ async fn initialize_connects_in_parallel_and_bounds_stalled_server_by_startup_ti
         servers.insert(
             name.to_owned(),
             McpServerConfig::Stdio(StdioServerConfig {
-                command: CommandSpec::List(vec!["sh".into(), "-c".into(), "sleep 5".into()]),
+                command: CommandSpec::List(vec!["sleep".into(), "5".into()]),
                 args: Vec::new(),
                 env: BTreeMap::new(),
                 env_files: BTreeMap::new(),
@@ -1311,16 +1311,7 @@ async fn serve_isolates_stdio_server_stderr_and_emits_host_log_warn_on_startup_f
     servers.insert(
         "chrome".to_owned(),
         McpServerConfig::Stdio(StdioServerConfig {
-            command: CommandSpec::List(vec![
-                "sh".to_owned(),
-                "-c".to_owned(),
-                indoc! {"
-                    printf 'starting chrome-devtools-mcp\n' >&2
-                    printf \"Error: No such option '--executable-path'\n\" >&2
-                    exit 2
-                "}
-                .to_owned(),
-            ]),
+            command: CommandSpec::List(mock_mcp_command("startup-failure")),
             args: Vec::new(),
             env: BTreeMap::new(),
             env_files: BTreeMap::new(),
@@ -1387,11 +1378,7 @@ async fn serve_with_socket_omits_host_log_notifications_on_socket_stream() {
     servers.insert(
         "broken".to_owned(),
         McpServerConfig::Stdio(StdioServerConfig {
-            command: CommandSpec::List(vec![
-                "sh".to_owned(),
-                "-c".to_owned(),
-                "printf 'broken child stderr\\n' >&2; exit 2".to_owned(),
-            ]),
+            command: CommandSpec::List(mock_mcp_command("startup-failure")),
             args: Vec::new(),
             env: BTreeMap::new(),
             env_files: BTreeMap::new(),

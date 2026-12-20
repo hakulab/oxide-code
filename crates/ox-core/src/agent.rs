@@ -438,7 +438,7 @@ impl Agent {
 
     /// Returns the active [`AgentConfig`] for this agent.
     ///
-    /// [`AgentConfig::session_mode`] records the initial or last explicitly set posture; call
+    /// [`AgentConfig::session_mode`] records the initial or last explicitly set posture. Call
     /// [`Agent::session_mode`] for the live mode after in-turn transitions such as
     /// `exit_plan_mode`.
     pub const fn config(&self) -> &AgentConfig {

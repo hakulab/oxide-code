@@ -1,27 +1,14 @@
 #!/usr/bin/env bash
 
 # ==================================================================================================
-# Measure PTY Idle RSS
-#
-# Launch a command inside a PTY via `script`, sample its resident set size (in KiB) after
-# `wait_sec` seconds, tear down the session, and print the sampled KiB value.
-#
-# Usage: measure-pty-idle-rss.sh <is_macos> <wait_sec> <linux_cmd> <binary> [args...]
+# Measure a command's idle resident set size in KiB inside a PTY.
 # ==================================================================================================
 
 set -euo pipefail
 
-is_macos="$1"
-wait_sec="$2"
-linux_cmd="$3"
-shift 3
-
-child_pid=""
-script_pid=""
-cleaned=0
-
 find_child_pid() {
-  ps -eo pid=,ppid= | awk -v p="$1" '$2 == p && !found { print $1; found = 1 }'
+  ps -eo pid=,ppid= \
+    | awk -v p="$1" '$2 == p && !found { print $1; found = 1 }'
 }
 
 signal_processes() {
@@ -48,6 +35,15 @@ cleanup() {
   fi
 }
 
+is_macos="$1"
+wait_sec="$2"
+linux_cmd="$3"
+shift 3
+
+child_pid=""
+script_pid=""
+cleaned=0
+
 if [[ "$is_macos" == "true" ]]; then
   script_args=(/dev/null "$@")
 else
@@ -55,7 +51,7 @@ else
 fi
 
 SHELL=/bin/sh TERM=xterm-256color script -q "${script_args[@]}" </dev/null >/dev/null 2>&1 &
-script_pid=$!
+script_pid="$!"
 trap cleanup EXIT INT TERM
 
 sleep "$wait_sec"
@@ -63,7 +59,13 @@ sleep "$wait_sec"
 child_pid="$(find_child_pid "$script_pid")"
 rss=""
 if [[ -n "$child_pid" ]]; then
-  rss="$(ps -o rss= -p "$child_pid" 2>/dev/null || true)"
+  rss="$(
+    ps \
+      -o rss= \
+      -p "$child_pid" \
+      2>/dev/null \
+      || true
+  )"
   rss="${rss//[[:space:]]/}"
 fi
 

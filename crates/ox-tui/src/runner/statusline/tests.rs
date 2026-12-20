@@ -83,7 +83,7 @@ async fn refresher_skips_when_disabled_and_debounces_width_only_changes() {
     assert!(!refresher.in_flight);
     assert!(refresher.debounce_deadline().is_none());
 
-    let cmd = vec!["sh".into(), "-c".into(), "printf 'ok'".into()];
+    let cmd = vec!["printf".into(), "ok".into()];
     let mut app = test_app().with_statusline(StatusLineConfig::with_command(cmd));
     refresher.poll_refresh(&app, 80);
     assert!(refresher.in_flight);
@@ -269,7 +269,7 @@ async fn connect_transport_with_handles_daemon_spawn_stdio_fallback_and_missing_
     .await
     .expect("fallback stdio transport");
     assert!(!missing_flag);
-    let output = fallback.render(1, &input).await.expect("stdio render");
+    let output = fallback.render(41, &input).await.expect("stdio render");
     assert_eq!(output.lines, vec!["from-stdio"]);
 
     let non_socket = dir.path().join("not-a-socket");
@@ -295,7 +295,7 @@ async fn connect_transport_with_handles_daemon_spawn_stdio_fallback_and_missing_
 
 #[tokio::test(start_paused = true)]
 async fn hung_custom_statusline_command_times_out_and_clears_in_flight() {
-    let cmd = vec!["sh".into(), "-c".into(), "sleep 60".into()];
+    let cmd = vec!["sleep".into(), "60".into()];
     let app = test_app().with_statusline(StatusLineConfig::with_command(cmd));
     let mut refresher = StatuslineRefresher::new();
 

@@ -739,11 +739,11 @@ mod tests {
             [[hooks]]
             event = "PreToolUse"
             matchers = ["bash"]
-            command = ["sh", "-c", "exit 0"]
+            command = ["true"]
 
             [[plugins]]
             name = "demo"
-            command = ["sh", "-c", "exit 0"]
+            command = ["true"]
         "#};
 
         let runtime = resolve_provider_from_toml(

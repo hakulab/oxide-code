@@ -227,7 +227,9 @@ mod tests {
     use std::time::Duration;
 
     use ox_core::plugin::{NoopHostCallback, PluginClient, PluginError, ToolCallOptions};
-    use ox_core::test_support::{assert_process_exits, fixture_script, wait_for_pid_file};
+    use ox_core::test_support::{
+        GrandchildMode, assert_process_exits, grandchild_command, wait_for_pid_file,
+    };
     use ox_jsonrpc::{
         INVALID_PARAMS, METHOD_NOT_FOUND, Notification, PARSE_ERROR, Request, Response, read_line,
         write_message,
@@ -243,6 +245,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::serve;
+    use crate::test_support::bash_fixture_dir;
 
     async fn connect_client() -> (PluginClient, tokio::task::JoinHandle<anyhow::Result<()>>) {
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
@@ -261,15 +264,6 @@ mod tests {
         .expect("connect PluginClient");
 
         (client, server_task)
-    }
-
-    fn trapped_grandchild_command(pid_file: &Path) -> String {
-        let fixture = fixture_script("spawn_grandchild.sh");
-        format!(
-            "sh '{}' --trapped '{}'",
-            fixture.display(),
-            pid_file.display()
-        )
     }
 
     fn assert_manifest_contract(manifest: &ox_protocol::plugin::PluginManifest) {
@@ -479,11 +473,11 @@ mod tests {
         let (client, server_task) = connect_client().await;
         let client = Arc::new(client);
 
-        let dir = tempdir().expect("tempdir");
+        let dir = bash_fixture_dir();
         fs::write(dir.path().join("fast.txt"), "quick\n").expect("write fast");
         let trapped_pid_file = dir.path().join("trapped.pid");
 
-        let script = trapped_grandchild_command(&trapped_pid_file);
+        let script = grandchild_command(&trapped_pid_file, GrandchildMode::Trapped);
 
         let cancel = CancellationToken::new();
         let bash_client = Arc::clone(&client);
@@ -708,7 +702,7 @@ mod tests {
         W: tokio::io::AsyncWrite + Unpin,
         R: AsyncBufRead + Unpin,
     {
-        let script = trapped_grandchild_command(pid_file);
+        let script = grandchild_command(pid_file, GrandchildMode::Trapped);
         write_message(
             writer,
             &Request::new(
@@ -781,7 +775,7 @@ mod tests {
         let mut client_lines = BufReader::new(client_read);
         let server_task = tokio::spawn(serve(server_read, server_write));
 
-        let dir = tempdir().expect("tempdir");
+        let dir = bash_fixture_dir();
         write_message(
             &mut client_write,
             &Request::new(
@@ -790,7 +784,7 @@ mod tests {
                 json!({
                     "name": "bash",
                     "arguments": {
-                        "command": "printf 'line1\\nline2\\n'; printf 'err1\\n' >&2",
+                        "command": "sh command.sh streams",
                         "run_in_background": true,
                         "description": "emit sample streams"
                     },
@@ -981,8 +975,8 @@ mod tests {
         let client = Arc::new(client);
 
         let dir = tempdir().expect("tempdir");
-        let pid_file = dir.path().join("shutdown.pid");
-        let script = trapped_grandchild_command(&pid_file);
+        let pid_file = dir.path().join("child's shutdown.pid");
+        let script = grandchild_command(&pid_file, GrandchildMode::Trapped);
 
         let bash_client = Arc::clone(&client);
         let bash_cwd = dir.path().to_path_buf();

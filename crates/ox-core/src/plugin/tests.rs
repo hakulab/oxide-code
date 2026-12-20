@@ -2,7 +2,6 @@ use std::path::PathBuf;
 use std::sync::{Mutex as StdMutex, OnceLock};
 
 use futures_util::StreamExt as _;
-use indoc::{formatdoc, indoc};
 use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
 use tempfile::tempdir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -1305,14 +1304,7 @@ fn resolve_plugin_binary_in_prefers_exe_dir_skips_relative_path_and_checks_exec_
 
     let write_bin = |dir: &std::path::Path, name: &str, mode: u32| {
         let path = dir.join(name);
-        std::fs::write(
-            &path,
-            indoc! {"
-                #!/bin/sh
-                exit 0
-            "},
-        )
-        .expect("write stub");
+        std::fs::write(&path, []).expect("write stub");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("chmod");
         path
     };
@@ -1424,6 +1416,28 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
 }
 
 #[tokio::test]
+async fn reload_refreshes_negotiated_protocol_capabilities() {
+    let dir = tempdir().expect("tempdir");
+    let cfg = RestartPluginFixture::new("cap-shift", dir.path().join("plugin's count"))
+        .change_capabilities()
+        .build();
+
+    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        .await
+        .expect("initial spawn");
+    let initial = client.negotiated_protocol();
+    assert!(!initial.capabilities.dynamic_commands);
+    assert!(!initial.capabilities.service_restart);
+
+    client.reload().await.expect("reload should succeed");
+    let reloaded = client.negotiated_protocol();
+    assert!(reloaded.capabilities.dynamic_commands);
+    assert!(reloaded.capabilities.service_restart);
+
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn call_raw_and_notify_exchange_arbitrary_jsonrpc_messages() {
     let (client_io, server_io) = tokio::io::duplex(4096);
     let (client_read, client_write) = tokio::io::split(client_io);
@@ -1528,7 +1542,7 @@ async fn idle_dead_plugin_restarts_before_sending_next_request() {
         .expect("next RPC should restart closed transport and succeed");
     assert_eq!(out, ToolOutput::ok("recovered-idle-2"));
     assert!(!client.is_unavailable());
-    assert_eq!(read_spawn_count(&count_file), "2");
+    assert_eq!(read_spawn_count(&count_file), 2);
 
     let mut events = Vec::new();
     while let Ok(event) = lifecycle_rx.try_recv() {
@@ -1579,7 +1593,7 @@ async fn crashed_plugin_restarts_with_backoff_and_retries_call() {
     assert_eq!(out, ToolOutput::ok("recovered-on-spawn-2"));
     assert!(!client.is_unavailable());
     assert_eq!(client.unavailable_reason(), None);
-    assert_eq!(read_spawn_count(&count_file), "2");
+    assert_eq!(read_spawn_count(&count_file), 2);
 
     let mut events = Vec::new();
     while let Ok(event) = lifecycle_rx.try_recv() {
@@ -1646,7 +1660,7 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
     assert!(client.unavailable_reason().is_some());
     assert_eq!(manager.unavailable_count(), 1);
     assert_eq!(manager.unavailable_plugins(), vec!["flaky".to_owned()]);
-    assert_eq!(read_spawn_count(&count_file), "4");
+    assert_eq!(read_spawn_count(&count_file), 4);
 
     assert_exhausted_lifecycle_events(&mut lifecycle_rx, "flaky");
 
@@ -1669,7 +1683,7 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
     assert!(client.is_unavailable());
     assert!(client.unavailable_reason().is_some());
     assert_eq!(manager.unavailable_count(), 1);
-    assert_eq!(read_spawn_count(&count_file), "5");
+    assert_eq!(read_spawn_count(&count_file), 5);
     assert!(matches!(
         lifecycle_rx.try_recv(),
         Ok(PluginLifecycleEvent::Unavailable { ref plugin, .. }) if plugin == "flaky"
@@ -1680,7 +1694,7 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
     assert_eq!(client.unavailable_reason(), None);
     assert_eq!(manager.unavailable_count(), 0);
     assert_eq!(manager.unavailable_plugins(), Vec::<String>::new());
-    assert_eq!(read_spawn_count(&count_file), "6");
+    assert_eq!(read_spawn_count(&count_file), 6);
     assert_eq!(
         lifecycle_rx.try_recv().ok(),
         Some(PluginLifecycleEvent::Restarted {
@@ -1729,7 +1743,7 @@ async fn assert_unavailable_fast_fails(client: &Arc<PluginClient>, dir: &Path, c
         .await
         .expect_err("unavailable plugin should fast-fail");
     assert!(matches!(fast_fail, PluginError::Unavailable { .. }));
-    assert_eq!(read_spawn_count(count_file), "4");
+    assert_eq!(read_spawn_count(count_file), 4);
 
     let tool = PluginTool::new(Arc::clone(client), client.manifest().tools[0].clone());
     let tool_err = tool
@@ -1747,7 +1761,7 @@ async fn assert_unavailable_fast_fails(client: &Arc<PluginClient>, dir: &Path, c
         .expect_err("unavailable plugin command should fast-fail");
     assert!(matches!(cmd_err, PluginError::Unavailable { .. }));
     assert!(cmd_err.to_string().contains("/plugin reload"));
-    assert_eq!(read_spawn_count(count_file), "4");
+    assert_eq!(read_spawn_count(count_file), 4);
 }
 
 #[tokio::test]
@@ -1775,7 +1789,7 @@ async fn concurrent_callers_share_single_restart_attempt() {
     );
     assert_eq!(first.expect("first call"), ToolOutput::ok("ok-2"));
     assert_eq!(second.expect("second call"), ToolOutput::ok("ok-2"));
-    assert_eq!(read_spawn_count(&count_file), "2");
+    assert_eq!(read_spawn_count(&count_file), 2);
 
     client.shutdown().await.expect("shutdown");
 }
@@ -1835,7 +1849,7 @@ async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
         .expect_err("cancelled backoff should return Cancelled");
     assert!(matches!(err, PluginError::Cancelled), "got {err:?}");
     assert!(!client.is_unavailable());
-    assert_eq!(read_spawn_count(&count_file), "1");
+    assert_eq!(read_spawn_count(&count_file), 1);
 
     let cancelled = tokio::time::timeout(Duration::from_secs(2), lifecycle_rx.recv())
         .await
@@ -1865,7 +1879,7 @@ async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
         "got {pre_cancelled:?}"
     );
     assert_eq!(lifecycle_rx.try_recv().ok(), None);
-    assert_eq!(read_spawn_count(&count_file), "1");
+    assert_eq!(read_spawn_count(&count_file), 1);
 
     client.shutdown().await.expect("shutdown");
 }
@@ -1996,7 +2010,7 @@ async fn shutdown_aborts_in_progress_restart_backoff_promptly() {
         .expect("call task should join")
         .expect_err("call aborted by shutdown should return Closed");
     assert!(matches!(call_err, PluginError::Closed), "got {call_err:?}");
-    assert_eq!(read_spawn_count(&count_file), "1");
+    assert_eq!(read_spawn_count(&count_file), 1);
 }
 
 #[tokio::test]
@@ -2077,11 +2091,14 @@ async fn shutdown_prevents_subsequent_restart() {
         matches!(reload_err, PluginError::Closed),
         "got {reload_err:?}"
     );
-    assert_eq!(read_spawn_count(&count_file), "1");
+    assert_eq!(read_spawn_count(&count_file), 1);
 }
 
-fn read_spawn_count(path: &Path) -> String {
-    std::fs::read_to_string(path).expect("read count")
+fn read_spawn_count(path: &Path) -> usize {
+    std::fs::read_to_string(path)
+        .expect("read spawn log")
+        .lines()
+        .count()
 }
 
 struct RecordingCallback {
@@ -2383,57 +2400,4 @@ async fn restart_service_updates_cached_manifest_in_place_and_full_replace() {
         client.manifest().services[1].summary.as_deref(),
         Some("3 tools")
     );
-}
-
-#[tokio::test]
-async fn reload_refreshes_negotiated_protocol_capabilities() {
-    let dir = tempdir().expect("tempdir");
-    let count_file = dir.path().join("spawn-count");
-    let count_path = count_file.display();
-    let script = formatdoc! {r#"
-        count=0
-        if [ -f '{count_path}' ]; then
-            count=$(cat '{count_path}')
-        fi
-        count=$((count + 1))
-        printf '%s' "$count" > '{count_path}'
-        if [ "$count" -eq 1 ]; then
-            caps='{{"dynamic_commands":false,"service_restart":false}}'
-        else
-            caps='{{"dynamic_commands":true,"service_restart":true}}'
-        fi
-        while IFS= read -r line; do
-            case "$line" in
-                *'"method":"initialize"'*)
-                    printf '{{"jsonrpc":"2.0","id":1,"result":{{"protocol_version":1,"name":"cap-shift","version":"0.1.0","capabilities":%s}}}}\n' "$caps"
-                    ;;
-                *'"method":"shutdown"'*)
-                    exit 0
-                    ;;
-            esac
-        done
-    "#};
-    let cfg = PluginConfig {
-        name: "cap-shift".into(),
-        command: vec!["sh".into(), "-c".into(), script],
-        config: json!({}),
-        env: std::collections::BTreeMap::new(),
-        enabled: Some(true),
-        timeout_ms: Some(5_000),
-        startup_timeout_ms: None,
-    };
-
-    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
-        .await
-        .expect("initial spawn");
-    let initial = client.negotiated_protocol();
-    assert!(!initial.capabilities.dynamic_commands);
-    assert!(!initial.capabilities.service_restart);
-
-    client.reload().await.expect("reload should succeed");
-    let reloaded = client.negotiated_protocol();
-    assert!(reloaded.capabilities.dynamic_commands);
-    assert!(reloaded.capabilities.service_restart);
-
-    client.shutdown().await.expect("shutdown");
 }

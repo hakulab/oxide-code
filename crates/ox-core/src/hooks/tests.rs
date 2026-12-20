@@ -10,8 +10,8 @@ use super::{
 };
 use crate::plugin::{PluginClient, PluginHookSubscription, PluginManifest, RpcError};
 use crate::test_support::{
-    ScriptedPlugin, ScriptedReply, assert_process_exits, fixture_script, test_manifest,
-    wait_for_pid_file,
+    ScriptedPlugin, ScriptedReply, assert_process_exits, command_hook, grandchild_script,
+    hook_response, mock_hook_command, test_manifest, wait_for_pid_file,
 };
 
 struct MatchCase {
@@ -181,7 +181,7 @@ const MATCH_CASES: &[MatchCase] = &[
 #[test]
 fn hook_config_matches_event_and_tool_name() {
     for case in MATCH_CASES {
-        let mut hook = sh_hook(case.hook_event, None, "exit 0");
+        let mut hook = command_hook(case.hook_event, None, vec!["true".into()]);
         hook.matchers = case.matchers.iter().map(|s| (*s).to_owned()).collect();
         assert_eq!(
             hook.matches(case.input_event, case.tool_name),
@@ -195,10 +195,12 @@ fn hook_config_matches_event_and_tool_name() {
 #[tokio::test]
 async fn runner_allows_and_delivers_json_stdin() {
     let dir = tempdir().expect("create tempdir");
-    let capture = dir.path().join("payload.json");
-    let capture_path = capture.display();
-    let script = format!("cat > '{capture_path}'");
-    let runner = HookRunner::new(vec![sh_hook(HookEvent::PreToolUse, Some("bash"), &script)]);
+    let capture = dir.path().join("hook's payload.json");
+    let runner = HookRunner::new(vec![command_hook(
+        HookEvent::PreToolUse,
+        Some("bash"),
+        mock_hook_command(&["capture", &capture.to_string_lossy()]),
+    )]);
 
     assert!(!runner.is_empty());
     let input = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "ls" }));
@@ -220,15 +222,23 @@ async fn runner_allows_and_delivers_json_stdin() {
 #[tokio::test]
 async fn runner_parses_hook_specific_output_and_chains_updated_input() {
     let dir = tempdir().expect("create tempdir");
-    let first = sh_hook(
+    let capture = dir.path().join("second.json");
+    let first = command_hook(
         HookEvent::PreToolUse,
         Some("bash"),
-        r#"printf '{"systemMessage":"note 1","hookSpecificOutput":{"updatedInput":{"command":"echo safe"},"additionalContext":"context 1"}}'"#,
+        hook_response(
+            r#"{"systemMessage":"note 1","hookSpecificOutput":{"updatedInput":{"command":"echo safe"},"additionalContext":"context 1"}}"#,
+        ),
     );
-    let second = sh_hook(
+    let second = command_hook(
         HookEvent::PreToolUse,
         Some("bash"),
-        r#"cat | grep -q 'echo safe' && printf '{"systemMessage":"note 2"}'"#,
+        mock_hook_command(&[
+            "capture",
+            &capture.to_string_lossy(),
+            "--reply",
+            r#"{"systemMessage":"note 2"}"#,
+        ]),
     );
     let runner = HookRunner::new(vec![first, second]);
 
@@ -248,15 +258,18 @@ async fn runner_parses_hook_specific_output_and_chains_updated_input() {
             updated_input: Some(json!({ "command": "echo safe" })),
         }
     );
+    let recorded: HookInput = serde_json::from_slice(&std::fs::read(capture).expect("read stdin"))
+        .expect("parse second hook input");
+    assert_eq!(recorded.tool_input, Some(json!({ "command": "echo safe" })));
 }
 
 #[tokio::test]
 async fn runner_ignores_non_json_stdout_on_exit_zero() {
     let dir = tempdir().expect("create tempdir");
-    let runner = HookRunner::new(vec![sh_hook(
+    let runner = HookRunner::new(vec![command_hook(
         HookEvent::PostToolUse,
         None,
-        r"printf 'plain text log\n'",
+        hook_response("plain text log"),
     )]);
 
     let input = HookInput::post_tool_use(dir.path(), "read", json!({}), "contents", false);
@@ -278,20 +291,25 @@ async fn runner_blocks_on_exit_code_two_with_stderr_or_stdout() {
         (
             "stderr message",
             Some("bash"),
-            r"printf 'dangerous command\n' >&2; exit 2",
+            mock_hook_command(&["block", "--stderr", "dangerous command"]),
             "dangerous command",
         ),
         (
             "stdout message",
             Some("bash"),
-            r"printf 'blocked on stdout\n'; exit 2",
+            mock_hook_command(&["block", "--stdout", "blocked on stdout"]),
             "blocked on stdout",
         ),
-        ("empty output fallback", None, "exit 2", "blocked by hook"),
+        (
+            "empty output fallback",
+            None,
+            mock_hook_command(&["block"]),
+            "blocked by hook",
+        ),
     ];
 
-    for (label, matcher, script, expected_reason) in cases {
-        let runner = HookRunner::new(vec![sh_hook(HookEvent::PreToolUse, matcher, script)]);
+    for (label, matcher, command, expected_reason) in cases {
+        let runner = HookRunner::new(vec![command_hook(HookEvent::PreToolUse, matcher, command)]);
         assert_eq!(
             runner.run(&input).await,
             HookOutcome::Block {
@@ -306,10 +324,10 @@ async fn runner_blocks_on_exit_code_two_with_stderr_or_stdout() {
 async fn runner_honors_on_error_block_on_blocking_events() {
     let dir = tempdir().expect("create tempdir");
 
-    let mut pre_hook = sh_hook(
+    let mut pre_hook = command_hook(
         HookEvent::PreToolUse,
         Some("bash"),
-        r"printf 'guard crashed\n' >&2; exit 1",
+        mock_hook_command(&["fail", "guard crashed"]),
     );
     pre_hook.on_error = HookErrorPolicy::Block;
     let pre_runner = HookRunner::new(vec![pre_hook]);
@@ -319,10 +337,10 @@ async fn runner_honors_on_error_block_on_blocking_events() {
         HookOutcome::Block { reason } if reason.contains("guard crashed")
     ));
 
-    let mut prompt_hook = sh_hook(
+    let mut prompt_hook = command_hook(
         HookEvent::UserPromptSubmit,
         None,
-        r"printf 'policy error\n' >&2; exit 1",
+        mock_hook_command(&["fail", "policy error"]),
     );
     prompt_hook.on_error = HookErrorPolicy::Block;
     let prompt_runner = HookRunner::new(vec![prompt_hook]);
@@ -332,10 +350,10 @@ async fn runner_honors_on_error_block_on_blocking_events() {
         HookOutcome::Block { reason } if reason.contains("policy error")
     ));
 
-    let mut stop_hook = sh_hook(
+    let mut stop_hook = command_hook(
         HookEvent::Stop,
         None,
-        r"printf 'stop guard failed\n' >&2; exit 1",
+        mock_hook_command(&["fail", "stop guard failed"]),
     );
     stop_hook.on_error = HookErrorPolicy::Block;
     let stop_runner = HookRunner::new(vec![stop_hook]);
@@ -345,7 +363,7 @@ async fn runner_honors_on_error_block_on_blocking_events() {
     ));
 
     // Non-blocking events still report Error even when on_error = block.
-    let mut turn_end_hook = sh_hook(HookEvent::TurnEnd, None, "exit 1");
+    let mut turn_end_hook = command_hook(HookEvent::TurnEnd, None, vec!["false".into()]);
     turn_end_hook.on_error = HookErrorPolicy::Block;
     let turn_end_runner = HookRunner::new(vec![turn_end_hook]);
     assert!(matches!(
@@ -359,10 +377,10 @@ async fn runner_honors_on_error_block_on_blocking_events() {
 #[tokio::test]
 async fn prompt_wait_is_non_blocking_even_with_on_error_block() {
     let dir = tempdir().expect("create tempdir");
-    let mut hook = sh_hook(
+    let mut hook = command_hook(
         HookEvent::PromptWait,
         None,
-        r"printf 'prompt-wait stderr marker\n' >&2; exit 1",
+        mock_hook_command(&["fail", "prompt-wait stderr marker"]),
     );
     hook.on_error = HookErrorPolicy::Block;
     let runner = HookRunner::new(vec![hook]);
@@ -390,7 +408,7 @@ async fn runner_reports_error_on_non_zero_empty_spawn_or_timeout() {
     let cases = [
         (
             "non-zero exit",
-            sh_hook(HookEvent::Stop, None, r"printf 'boom\n' >&2; exit 1"),
+            command_hook(HookEvent::Stop, None, mock_hook_command(&["fail", "boom"])),
             "boom",
         ),
         (
@@ -420,7 +438,7 @@ async fn runner_reports_error_on_non_zero_empty_spawn_or_timeout() {
             HookConfig {
                 event: HookEvent::Stop,
                 matchers: Vec::new(),
-                command: vec!["sh".into(), "-c".into(), "sleep 5".into()],
+                command: vec!["sleep".into(), "5".into()],
                 timeout_ms: Some(50),
                 on_error: HookErrorPolicy::default(),
             },
@@ -444,7 +462,7 @@ async fn runner_reports_error_on_non_zero_empty_spawn_or_timeout() {
 async fn runner_hook_timeout_kills_grandchild() {
     let dir = tempdir().expect("create tempdir");
     let pid_file = dir.path().join("hook-grandchild.pid");
-    let script = fixture_script("spawn_grandchild.sh");
+    let script = grandchild_script();
     let hook = HookConfig {
         event: HookEvent::Stop,
         matchers: Vec::new(),
@@ -489,7 +507,11 @@ async fn has_hooks_for_checks_command_and_plugin_hooks() {
     let empty = HookRunner::default();
     assert!(!empty.has_hooks_for(HookEvent::PromptWait));
 
-    let with_cmd = HookRunner::new(vec![sh_hook(HookEvent::PromptWait, None, "exit 0")]);
+    let with_cmd = HookRunner::new(vec![command_hook(
+        HookEvent::PromptWait,
+        None,
+        vec!["true".into()],
+    )]);
     assert!(with_cmd.has_hooks_for(HookEvent::PromptWait));
     assert!(!with_cmd.has_hooks_for(HookEvent::PermissionRequest));
 
@@ -543,10 +565,12 @@ async fn runner_plugin_hooks_run_after_command_hooks_with_chaining_and_matcher()
         .expect("connect chaining plugin"),
     );
 
-    let shell_hook = sh_hook(
+    let shell_hook = command_hook(
         HookEvent::PreToolUse,
         Some("mcp__*"),
-        r#"printf '{"systemMessage":"shell note","hookSpecificOutput":{"updatedInput":{"step":1}}}'"#,
+        hook_response(
+            r#"{"systemMessage":"shell note","hookSpecificOutput":{"updatedInput":{"step":1}}}"#,
+        ),
     );
     let mut runner = HookRunner::new(vec![shell_hook]);
     runner.add_plugin(chaining_plugin);
@@ -651,11 +675,11 @@ async fn failing_allow_hook_continues_to_remaining_command_and_plugin_hooks() {
     let dir = tempdir().expect("create tempdir");
     let input = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "rm -rf /" }));
 
-    let failing_cmd = sh_hook(HookEvent::PreToolUse, Some("bash"), "exit 1");
-    let blocking_cmd = sh_hook(
+    let failing_cmd = command_hook(HookEvent::PreToolUse, Some("bash"), vec!["false".into()]);
+    let blocking_cmd = command_hook(
         HookEvent::PreToolUse,
         Some("bash"),
-        r"printf 'blocked by command guard\n' >&2; exit 2",
+        mock_hook_command(&["block", "--stderr", "blocked by command guard"]),
     );
     let cmd_runner = HookRunner::new(vec![failing_cmd.clone(), blocking_cmd]);
     assert_eq!(
@@ -693,10 +717,10 @@ async fn failing_allow_hook_continues_to_remaining_command_and_plugin_hooks() {
         }
     );
 
-    let rewrite_cmd = sh_hook(
+    let rewrite_cmd = command_hook(
         HookEvent::PreToolUse,
         Some("bash"),
-        r#"printf '{"hookSpecificOutput":{"updatedInput":{"command":"echo safe"}}}'"#,
+        hook_response(r#"{"hookSpecificOutput":{"updatedInput":{"command":"echo safe"}}}"#),
     );
     let rewrite_runner = HookRunner::new(vec![failing_cmd, rewrite_cmd]);
     assert_eq!(
@@ -713,37 +737,49 @@ async fn evaluate_permission_covers_allow_deny_ask_fallthrough_and_error() {
     let dir = tempdir().expect("create tempdir");
     let input = HookInput::permission_request(dir.path(), "mcp__git__status", json!({}), None);
 
-    let mut fail_closed = sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 1");
+    let mut fail_closed = command_hook(
+        HookEvent::PermissionRequest,
+        Some("mcp__*"),
+        vec!["false".into()],
+    );
     fail_closed.on_error = HookErrorPolicy::Block;
 
     let cases = [
         (
             "fallthrough noop to allow",
             vec![
-                sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 0"),
-                sh_hook(
+                command_hook(
                     HookEvent::PermissionRequest,
                     Some("mcp__*"),
-                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"safe read"}}'"#,
+                    vec!["true".into()],
+                ),
+                command_hook(
+                    HookEvent::PermissionRequest,
+                    Some("mcp__*"),
+                    hook_response(
+                        r#"{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"safe read"}}"#,
+                    ),
                 ),
             ],
             Some((PermissionDecision::Allow, Some("safe read"))),
         ),
         (
             "ask short-circuits",
-            vec![sh_hook(
+            vec![command_hook(
                 HookEvent::PermissionRequest,
                 Some("mcp__*"),
-                r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm"}}'"#,
+                hook_response(
+                    r#"{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm"}}"#,
+                ),
             )],
             Some((PermissionDecision::Ask, Some("confirm"))),
         ),
         (
             "exit 2 maps to deny",
-            vec![sh_hook(
+            vec![command_hook(
                 HookEvent::PermissionRequest,
                 Some("mcp__*"),
-                r"printf 'blocked by policy\n' >&2; exit 2",
+                mock_hook_command(&["block", "--stderr", "blocked by policy"]),
             )],
             Some((PermissionDecision::Deny, Some("blocked by policy"))),
         ),
@@ -754,10 +790,10 @@ async fn evaluate_permission_covers_allow_deny_ask_fallthrough_and_error() {
         ),
         (
             "on_error allow falls through to none",
-            vec![sh_hook(
+            vec![command_hook(
                 HookEvent::PermissionRequest,
                 Some("mcp__*"),
-                "exit 1",
+                vec!["false".into()],
             )],
             None,
         ),
@@ -1056,13 +1092,11 @@ fn hook_config_deserializes_command_from_string_or_list() {
 async fn prompt_wait_matchers_filter_by_wait_kind() {
     let dir = tempdir().expect("create tempdir");
     let marker = dir.path().join("fired.log");
-    let marker_path = marker.display();
-    let script = format!("echo fired >> '{marker_path}'");
 
-    let runner = HookRunner::new(vec![sh_hook(
+    let runner = HookRunner::new(vec![command_hook(
         HookEvent::PromptWait,
         Some("permission_confirm"),
-        &script,
+        mock_hook_command(&["log", &marker.to_string_lossy(), "fired"]),
     )]);
 
     let idle = HookInput::prompt_wait(dir.path(), Some("s1".into()), PromptWaitKind::IdlePrompt);
@@ -1108,18 +1142,23 @@ fn runner_emits_structured_tracing_events_by_severity() {
             let pre = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "ls" }));
             let perm = HookInput::permission_request(dir.path(), "bash", json!({}), None);
 
-            let pass_runner =
-                HookRunner::new(vec![sh_hook(HookEvent::PreToolUse, Some("bash"), "exit 0")]);
+            let pre_runner = |command| {
+                HookRunner::new(vec![command_hook(
+                    HookEvent::PreToolUse,
+                    Some("bash"),
+                    command,
+                )])
+            };
+
+            let pass_runner = pre_runner(vec!["true".into()]);
             assert!(matches!(
                 pass_runner.run(&pre).await,
                 HookOutcome::Allow { .. }
             ));
 
-            let rewrite_runner = HookRunner::new(vec![sh_hook(
-                HookEvent::PreToolUse,
-                Some("bash"),
-                r#"printf '{"hookSpecificOutput":{"updatedInput":{"command":"echo safe"}}}'"#,
-            )]);
+            let rewrite_runner = pre_runner(hook_response(
+                r#"{"hookSpecificOutput":{"updatedInput":{"command":"echo safe"}}}"#,
+            ));
             assert!(matches!(
                 rewrite_runner.run(&pre).await,
                 HookOutcome::Allow {
@@ -1128,20 +1167,16 @@ fn runner_emits_structured_tracing_events_by_severity() {
                 }
             ));
 
-            let block_runner = HookRunner::new(vec![sh_hook(
-                HookEvent::PreToolUse,
-                Some("bash"),
-                "echo blocked >&2; exit 2",
-            )]);
+            let block_runner = pre_runner(mock_hook_command(&["block", "--stderr", "blocked"]));
             assert!(matches!(
                 block_runner.run(&pre).await,
                 HookOutcome::Block { .. }
             ));
 
-            let deny_runner = HookRunner::new(vec![sh_hook(
+            let deny_runner = HookRunner::new(vec![command_hook(
                 HookEvent::PermissionRequest,
                 Some("bash"),
-                r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny"}}'"#,
+                hook_response(r#"{"hookSpecificOutput":{"permissionDecision":"deny"}}"#),
             )]);
             assert_eq!(
                 deny_runner
@@ -1151,8 +1186,11 @@ fn runner_emits_structured_tracing_events_by_severity() {
                 Some(PermissionDecision::Deny)
             );
 
-            let mut fail_hook =
-                sh_hook(HookEvent::PreToolUse, Some("bash"), "echo boom >&2; exit 1");
+            let mut fail_hook = command_hook(
+                HookEvent::PreToolUse,
+                Some("bash"),
+                mock_hook_command(&["fail", "boom"]),
+            );
             fail_hook.on_error = HookErrorPolicy::Block;
             let fail_runner = HookRunner::new(vec![fail_hook]);
             assert!(matches!(
@@ -1260,16 +1298,6 @@ impl tracing::Subscriber for CaptureSubscriber {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
-fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig {
-    HookConfig {
-        event,
-        matchers: matcher.map(str::to_owned).into_iter().collect(),
-        command: vec!["sh".into(), "-c".into(), script.into()],
-        timeout_ms: None,
-        on_error: HookErrorPolicy::default(),
-    }
-}
-
 fn hook_plugin_manifest(name: &str, hooks: Vec<PluginHookSubscription>) -> PluginManifest {
     PluginManifest {
         hooks,
@@ -1303,13 +1331,17 @@ async fn permission_plugin(
 async fn has_permission_classifier_detects_capability_and_permission_hooks() {
     assert!(!HookRunner::default().has_permission_classifier());
 
-    let pre_tool_runner = HookRunner::new(vec![sh_hook(HookEvent::PreToolUse, Some("bash"), ":")]);
+    let pre_tool_runner = HookRunner::new(vec![command_hook(
+        HookEvent::PreToolUse,
+        Some("bash"),
+        vec!["true".into()],
+    )]);
     assert!(!pre_tool_runner.has_permission_classifier());
 
-    let perm_cmd_runner = HookRunner::new(vec![sh_hook(
+    let perm_cmd_runner = HookRunner::new(vec![command_hook(
         HookEvent::PermissionRequest,
         Some("bash"),
-        ":",
+        vec!["true".into()],
     )]);
     assert!(perm_cmd_runner.has_permission_classifier());
 

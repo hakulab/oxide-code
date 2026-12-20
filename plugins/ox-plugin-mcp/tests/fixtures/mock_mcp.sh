@@ -1,12 +1,11 @@
 #!/bin/sh
-# Usage: mock_mcp.sh <noisy|empty|prompts|echo>
+# Simulate an MCP server over stdio.
 
 set -eu
 
-mode=$1
-
 extract_id() {
-  printf '%s' "$1" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'
+  printf '%s' "$1" \
+    | sed -n 's/.*"id":\([0-9]*\).*/\1/p'
 }
 
 reply() {
@@ -65,15 +64,21 @@ handle_echo() {
   esac
 }
 
+[ "$#" -eq 1 ] || exit 2
+mode="$1"
 case "$mode" in
   noisy | empty | prompts | echo) ;;
+  startup-failure)
+    printf '%s\n' 'starting chrome-devtools-mcp' "Error: No such option '--executable-path'" >&2
+    exit 2
+    ;;
   *)
     printf 'unknown mock_mcp mode: %s\n' "$mode" >&2
-    exit 1
+    exit 2
     ;;
 esac
 
 while IFS= read -r line; do
-  id=$(extract_id "$line")
+  id="$(extract_id "$line")"
   "handle_$mode" "$id" "$line"
 done

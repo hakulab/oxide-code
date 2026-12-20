@@ -5,8 +5,6 @@ use std::path::{Path, PathBuf};
 
 const FORBIDDEN_MODEL_PREFIXES: &[&str] = &["claude-", "gpt-", "gemini-"];
 
-/// Workspace-relative paths permitted to reference real provider model IDs (wire-protocol tests,
-/// this guard, and preview showcase constants validated against `ModelCatalog::builtin()`).
 const ALLOWED_MODEL_AWARE_FILES: &[&str] = &[
     "crates/ox-core/src/client/anthropic/tests.rs",
     "crates/ox-core/src/client/google/tests.rs",
@@ -15,6 +13,61 @@ const ALLOWED_MODEL_AWARE_FILES: &[&str] = &[
     // Validated directly against `ModelCatalog::builtin()` by `showcase_model`.
     "crates/ox-tui-previews/src/lib.rs",
 ];
+
+#[test]
+fn workspace_sources_and_snapshots_use_synthetic_model_names_outside_allowlist() {
+    let root = workspace_root();
+
+    for allowed in ALLOWED_MODEL_AWARE_FILES {
+        assert!(
+            root.join(allowed).is_file(),
+            "stale allowlist entry `{allowed}` does not exist on disk"
+        );
+    }
+
+    let mut files = Vec::new();
+    for top_dir in ["crates", "plugins"] {
+        collect_scanned_files(&root.join(top_dir), &mut files);
+    }
+    files.sort();
+    assert!(!files.is_empty(), "expected workspace .rs and .snap files");
+
+    let mut violations = Vec::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(&root)
+            .expect("scanned file must be under workspace root")
+            .to_string_lossy();
+
+        if ALLOWED_MODEL_AWARE_FILES.contains(&rel.as_ref()) {
+            continue;
+        }
+
+        let is_rust = path.extension().is_some_and(|ext| ext == "rs");
+        let content = fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+
+        for (idx, line) in content.lines().enumerate() {
+            if is_rust && line.trim_start().starts_with("//") {
+                continue;
+            }
+            if let Some(prefix) = find_forbidden_prefix(line) {
+                let line_num = idx + 1;
+                violations.push(format!(
+                    "{rel}:{line_num}: matched `{prefix}` in `{}`",
+                    line.trim()
+                ));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "hardcoded real model names found outside ALLOWED_MODEL_AWARE_FILES. Use \
+         `ox_core::test_support::TEST_MODEL` (`\"test-model\"`) for model-agnostic tests:\n{}",
+        violations.join("\n")
+    );
+}
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -49,60 +102,4 @@ fn find_forbidden_prefix(line: &str) -> Option<&'static str> {
         .iter()
         .copied()
         .find(|prefix| lower.contains(prefix))
-}
-
-#[test]
-fn workspace_tests_and_snapshots_do_not_hardcode_real_model_names() {
-    let root = workspace_root();
-
-    for allowed in ALLOWED_MODEL_AWARE_FILES {
-        assert!(
-            root.join(allowed).is_file(),
-            "stale allowlist entry `{allowed}` does not exist on disk"
-        );
-    }
-
-    let mut files = Vec::new();
-    for top_dir in ["crates", "plugins"] {
-        collect_scanned_files(&root.join(top_dir), &mut files);
-    }
-    files.sort();
-    assert!(!files.is_empty(), "expected workspace .rs and .snap files");
-
-    let mut violations = Vec::new();
-    for path in files {
-        let rel = path
-            .strip_prefix(&root)
-            .expect("scanned file must be under workspace root")
-            .to_string_lossy()
-            .replace('\\', "/");
-
-        if ALLOWED_MODEL_AWARE_FILES.contains(&rel.as_str()) {
-            continue;
-        }
-
-        let is_rust = path.extension().is_some_and(|ext| ext == "rs");
-        let content = fs::read_to_string(&path)
-            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
-
-        for (idx, line) in content.lines().enumerate() {
-            if is_rust && line.trim_start().starts_with("//") {
-                continue;
-            }
-            if let Some(prefix) = find_forbidden_prefix(line) {
-                let line_num = idx + 1;
-                violations.push(format!(
-                    "{rel}:{line_num}: matched `{prefix}` in `{}`",
-                    line.trim()
-                ));
-            }
-        }
-    }
-
-    assert!(
-        violations.is_empty(),
-        "hardcoded real model names found outside ALLOWED_MODEL_AWARE_FILES. Use \
-         `ox_core::test_support::TEST_MODEL` (`\"test-model\"`) for model-agnostic tests:\n{}",
-        violations.join("\n")
-    );
 }

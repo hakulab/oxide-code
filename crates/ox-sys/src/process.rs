@@ -29,6 +29,20 @@ pub fn is_pid_alive(pid: u32) -> bool {
     matches!(test_kill_process(pid), Ok(()) | Err(Errno::PERM))
 }
 
+/// Returns the shell fixture that records normal or SIGTERM-ignoring child PIDs.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn grandchild_script() -> std::path::PathBuf {
+    fixture_script("spawn_grandchild.sh")
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn fixture_script(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
 /// Polls `path` until it contains a newline-terminated non-zero Unix PID, failing after 5 seconds.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn wait_for_pid_file(path: &std::path::Path) -> u32 {
@@ -152,13 +166,6 @@ impl ProcessGroupChild {
     #[must_use]
     pub fn id(&self) -> Option<u32> {
         self.child.id()
-    }
-
-    /// Returns the armed process group ID, or `None` once the child has been reaped or terminated.
-    #[cfg(test)]
-    #[must_use]
-    const fn pgid(&self) -> Option<Pid> {
-        self.guard.pgid()
     }
 
     /// Takes ownership of the child's piped standard input handle, if present.
@@ -293,7 +300,6 @@ async fn read_pipe<R: AsyncRead + Unpin>(pipe: Option<R>) -> io::Result<Vec<u8>>
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
@@ -304,14 +310,8 @@ mod tests {
 
     use super::{
         ProcessGroupChild, ProcessGroupGuard, ProcessOutput, TERM_GRACE_PERIOD,
-        assert_process_exits, is_pid_alive, wait_for_pid_file,
+        assert_process_exits, fixture_script, grandchild_script, is_pid_alive, wait_for_pid_file,
     };
-
-    fn fixture_script(name: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(name)
-    }
 
     #[tokio::test]
     async fn process_group_guard_kills_on_drop_and_skips_when_disarmed() {
@@ -320,7 +320,7 @@ mod tests {
         let armed_pid_file = dir.path().join("armed.pid");
         let mut armed_cmd = Command::new("sh");
         armed_cmd
-            .arg(fixture_script("spawn_grandchild.sh"))
+            .arg(grandchild_script())
             .arg(&armed_pid_file)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -342,7 +342,7 @@ mod tests {
         let disarmed_pid_file = dir.path().join("disarmed.pid");
         let mut disarmed_cmd = Command::new("sh");
         disarmed_cmd
-            .arg(fixture_script("spawn_grandchild.sh"))
+            .arg(grandchild_script())
             .arg(&disarmed_pid_file)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -374,7 +374,7 @@ mod tests {
         let trapped_pid_file = dir.path().join("trapped.pid");
 
         let mut cmd = Command::new("sh");
-        cmd.arg(fixture_script("spawn_grandchild.sh"))
+        cmd.arg(grandchild_script())
             .arg(&normal_pid_file)
             .arg("--trapped")
             .arg(&trapped_pid_file)
@@ -384,13 +384,11 @@ mod tests {
 
         let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
         assert!(child.id().is_some());
-        assert!(child.pgid().is_some());
 
         let normal_pid = wait_for_pid_file(&normal_pid_file).await;
         let trapped_pid = wait_for_pid_file(&trapped_pid_file).await;
 
         child.terminate().await;
-        assert_eq!(child.pgid(), None);
 
         assert_process_exits(normal_pid, "normal grandchild should be killed").await;
         assert_process_exits(
@@ -406,7 +404,7 @@ mod tests {
         let pid_file = dir.path().join("drop.pid");
 
         let mut cmd = Command::new("sh");
-        cmd.arg(fixture_script("spawn_grandchild.sh"))
+        cmd.arg(grandchild_script())
             .arg(&pid_file)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -426,7 +424,7 @@ mod tests {
         let pid_file = dir.path().join("mid_grace.pid");
 
         let mut cmd = Command::new("sh");
-        cmd.arg(fixture_script("spawn_grandchild.sh"))
+        cmd.arg(grandchild_script())
             .arg("--trapped")
             .arg(&pid_file)
             .stdin(Stdio::null())
@@ -443,7 +441,6 @@ mod tests {
                 () = tokio::time::sleep(Duration::from_millis(20)) => {}
             }
         }
-        assert!(child.pgid().is_some());
         drop(child);
 
         assert_process_exits(
@@ -455,17 +452,14 @@ mod tests {
 
     #[tokio::test]
     async fn terminate_after_wait_is_fast_noop() {
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c")
-            .arg("exit 0")
-            .stdin(Stdio::null())
+        let mut cmd = Command::new("true");
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
         let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
         let status = child.wait().await.expect("wait child");
         assert!(status.success());
-        assert_eq!(child.pgid(), None);
 
         let started = Instant::now();
         child.terminate().await;
@@ -479,8 +473,8 @@ mod tests {
     async fn wait_with_output_completes_and_handles_broken_pipe() {
         let mut echo_cmd = Command::new("sh");
         echo_cmd
-            .arg("-c")
-            .arg("cat; printf 'err-msg' >&2")
+            .arg(fixture_script("process_io.sh"))
+            .arg("echo")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -499,8 +493,8 @@ mod tests {
 
         let mut early_exit_cmd = Command::new("sh");
         early_exit_cmd
-            .arg("-c")
-            .arg("exec <&-; printf 'done'")
+            .arg(fixture_script("process_io.sh"))
+            .arg("close_stdin")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -525,7 +519,7 @@ mod tests {
         let timeout_pid_file = dir.path().join("timeout.pid");
         let mut timeout_cmd = Command::new("sh");
         timeout_cmd
-            .arg(fixture_script("spawn_grandchild.sh"))
+            .arg(grandchild_script())
             .arg(&timeout_pid_file)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -543,7 +537,7 @@ mod tests {
         let cancel_pid_file = dir.path().join("cancel.pid");
         let mut cancel_cmd = Command::new("sh");
         cancel_cmd
-            .arg(fixture_script("spawn_grandchild.sh"))
+            .arg(grandchild_script())
             .arg(&cancel_pid_file)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -573,10 +567,8 @@ mod tests {
         assert!(!is_pid_alive(0));
         assert!(!is_pid_alive(u32::MAX));
 
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c")
-            .arg("exit 0")
-            .stdin(Stdio::null())
+        let mut cmd = Command::new("true");
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");

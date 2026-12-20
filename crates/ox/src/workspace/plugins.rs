@@ -665,8 +665,7 @@ pub(crate) async fn collect_plugin_prompt_sections(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::os::unix::fs::PermissionsExt as _;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::Arc;
 
     use async_trait::async_trait;
@@ -686,7 +685,7 @@ mod tests {
         SubagentWiring, build_tool_registry, collect_plugin_prompt_sections, shutdown_plugins,
         spawn_plugins, spawn_plugins_best_effort,
     };
-    use crate::test_support::mock_plugin_command;
+    use crate::test_support::{mock_plugin_command, write_executable};
     use crate::workspace::callback::WorkspaceHostCallback;
     use crate::workspace::prompt::{
         SystemPromptInputs, build_system_prompt_and_refresher, discover_skills,
@@ -1723,21 +1722,6 @@ mod tests {
         async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
             Ok(Box::pin(stream::empty()))
         }
-    }
-
-    fn write_executable(dir: &Path, name: &str) -> PathBuf {
-        let path = dir.join(name);
-        std::fs::write(
-            &path,
-            indoc! {"
-                #!/bin/sh
-                exit 0
-            "},
-        )
-        .expect("write plugin stub");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod executable");
-        path
     }
 
     fn plugin_entry(name: &str) -> PluginConfig {

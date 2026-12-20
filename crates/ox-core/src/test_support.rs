@@ -17,6 +17,8 @@ use crate::client::{ClientError, EventStream, Request, ResponseEvent, StopReason
 #[cfg(test)]
 use crate::config::ProviderConfig;
 use crate::config::ProviderWire;
+#[cfg(test)]
+use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent};
 use crate::message::{Message, ToolSpec};
 use crate::plugin::{
     HostCallback, NoopHostCallback, PluginClient, PluginConfig, PluginError, PluginManifest,
@@ -25,7 +27,7 @@ use crate::plugin::{
 use crate::session::{SessionRecord, SessionStore};
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
-pub use ox_sys::process::{assert_process_exits, wait_for_pid_file};
+pub use ox_sys::process::{assert_process_exits, grandchild_script, wait_for_pid_file};
 
 /// Synthetic model identifier for model-agnostic tests.
 pub const TEST_MODEL: &str = "test-model";
@@ -560,116 +562,103 @@ impl ScriptedPlugin {
     }
 }
 
-/// Returns the path to a shared test fixture script under `crates/ox-core/tests/fixtures/`.
-pub fn fixture_script(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
+/// How the grandchild handles SIGTERM.
+#[derive(Clone, Copy)]
+pub enum GrandchildMode {
+    Normal,
+    Trapped,
+}
+
+/// Builds a shell command that records a grandchild's PID.
+pub fn grandchild_command(pid_file: &Path, mode: GrandchildMode) -> String {
+    let quote = |path: &Path| path.to_string_lossy().replace('\'', r"'\''");
+    let fixture = quote(&grandchild_script());
+    let pid_file = quote(pid_file);
+    match mode {
+        GrandchildMode::Normal => format!("sh '{fixture}' '{pid_file}'"),
+        GrandchildMode::Trapped => format!("sh '{fixture}' --trapped '{pid_file}'"),
+    }
 }
 
 /// Builder for a [`PluginConfig`] backed by `tests/fixtures/restart_plugin.sh`.
 pub struct RestartPluginFixture {
     name: String,
-    count_file: PathBuf,
-    fail_spawns: Option<(u32, u32)>,
-    crash_first_tool: bool,
-    exit_after_first_init: bool,
-    hang_init_after_first: Option<PathBuf>,
-    content_prefix: Option<String>,
-    with_ping_tool: bool,
+    command: Vec<String>,
 }
 
 impl RestartPluginFixture {
     /// Creates a fixture config for `name` recording spawn counts in `count_file`.
     pub fn new(name: impl Into<String>, count_file: impl Into<PathBuf>) -> Self {
-        Self {
-            name: name.into(),
-            count_file: count_file.into(),
-            fail_spawns: None,
-            crash_first_tool: false,
-            exit_after_first_init: false,
-            hang_init_after_first: None,
-            content_prefix: None,
-            with_ping_tool: false,
-        }
+        let name = name.into();
+        let command = vec![
+            "sh".to_owned(),
+            fixture_script("restart_plugin.sh")
+                .to_string_lossy()
+                .into_owned(),
+            name.clone(),
+            count_file.into().to_string_lossy().into_owned(),
+        ];
+        Self { name, command }
     }
 
     /// Exits with status 1 immediately on spawns within `min..=max`.
     #[must_use]
     pub fn fail_spawns(mut self, min: u32, max: u32) -> Self {
-        self.fail_spawns = Some((min, max));
+        self.command.push("--fail-spawns".to_owned());
+        self.command.push(format!("{min}-{max}"));
         self
     }
 
     /// Exits with status 1 on the first spawn's `tool/call` request.
     #[must_use]
     pub fn crash_first_tool(mut self) -> Self {
-        self.crash_first_tool = true;
+        self.command.push("--crash-first-tool".to_owned());
         self
     }
 
     /// Exits immediately after replying to `initialize` on the first spawn.
     #[must_use]
     pub fn exit_after_first_init(mut self) -> Self {
-        self.exit_after_first_init = true;
+        self.command.push("--exit-after-first-init".to_owned());
         self
     }
 
     /// Writes `marker_file` and hangs before replying to `initialize` on spawns after the first.
     #[must_use]
     pub fn hang_init_after_first(mut self, marker_file: impl Into<PathBuf>) -> Self {
-        self.hang_init_after_first = Some(marker_file.into());
+        self.command.push("--hang-init-after-first".to_owned());
+        self.command
+            .push(marker_file.into().to_string_lossy().into_owned());
         self
     }
 
     /// Sets the prefix returned in `tool/call` results (`"{prefix}-{spawn_count}"`).
     #[must_use]
     pub fn content_prefix(mut self, prefix: impl Into<String>) -> Self {
-        self.content_prefix = Some(prefix.into());
+        self.command.push("--content-prefix".to_owned());
+        self.command.push(prefix.into());
         self
     }
 
     /// Advertises a `ping` tool in the plugin's `initialize` manifest.
     #[must_use]
     pub fn with_ping_tool(mut self) -> Self {
-        self.with_ping_tool = true;
+        self.command.push("--with-ping-tool".to_owned());
+        self
+    }
+
+    /// Advertises additional capabilities after the first launch.
+    #[must_use]
+    pub fn change_capabilities(mut self) -> Self {
+        self.command.push("--change-capabilities".to_owned());
         self
     }
 
     /// Builds the [`PluginConfig`] for spawning the fixture script.
     pub fn build(self) -> PluginConfig {
-        let mut command = vec![
-            "sh".to_owned(),
-            fixture_script("restart_plugin.sh")
-                .to_string_lossy()
-                .into_owned(),
-            self.name.clone(),
-            self.count_file.to_string_lossy().into_owned(),
-        ];
-        if let Some((min, max)) = self.fail_spawns {
-            command.push("--fail-spawns".to_owned());
-            command.push(format!("{min}-{max}"));
-        }
-        if self.crash_first_tool {
-            command.push("--crash-first-tool".to_owned());
-        }
-        if self.exit_after_first_init {
-            command.push("--exit-after-first-init".to_owned());
-        }
-        if let Some(marker) = self.hang_init_after_first {
-            command.push("--hang-init-after-first".to_owned());
-            command.push(marker.to_string_lossy().into_owned());
-        }
-        if let Some(prefix) = self.content_prefix {
-            command.push("--content-prefix".to_owned());
-            command.push(prefix);
-        }
-        if self.with_ping_tool {
-            command.push("--with-ping-tool".to_owned());
-        }
         PluginConfig {
             name: self.name,
-            command,
+            command: self.command,
             enabled: None,
             timeout_ms: Some(5_000),
             startup_timeout_ms: None,
@@ -677,6 +666,43 @@ impl RestartPluginFixture {
             config: Value::Null,
         }
     }
+}
+
+/// Returns the path to a shared test fixture script under `crates/ox-core/tests/fixtures/`.
+pub fn fixture_script(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+#[cfg(test)]
+pub(crate) fn command_hook(
+    event: HookEvent,
+    matcher: Option<&str>,
+    command: Vec<String>,
+) -> HookConfig {
+    HookConfig {
+        event,
+        matchers: matcher.map(str::to_owned).into_iter().collect(),
+        command,
+        timeout_ms: None,
+        on_error: HookErrorPolicy::default(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn hook_response(response: &str) -> Vec<String> {
+    vec!["printf".into(), "%s".into(), response.into()]
+}
+
+#[cfg(test)]
+pub(crate) fn mock_hook_command(args: &[&str]) -> Vec<String> {
+    let mut command = vec![
+        "sh".into(),
+        fixture_script("mock_hook.sh").display().to_string(),
+    ];
+    command.extend(args.iter().map(|arg| (*arg).to_owned()));
+    command
 }
 
 /// Returns a minimal [`CatalogModel`] using [`TEST_MODEL`] and [`ProviderWire::OpenAi`].

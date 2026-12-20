@@ -12,23 +12,13 @@ use serde_json::{Value, json};
 
 use super::PermissionHandler;
 use crate::client::{ClientError, ResponseEvent, StopReason, Usage, Wire};
-use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, PermissionDecision};
+use crate::hooks::PermissionDecision;
 use crate::message::ToolSpec;
 use crate::plugin::{PluginManager, PluginManifest};
 use crate::test_support::{
     ScriptedPlugin, ScriptedReply, ScriptedTurn, events_turn, test_manifest,
 };
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
-
-fn sh_hook(event: HookEvent, matcher: Option<&str>, script: impl Into<String>) -> HookConfig {
-    HookConfig {
-        event,
-        matchers: matcher.map(str::to_owned).into_iter().collect(),
-        command: vec!["sh".into(), "-c".into(), script.into()],
-        timeout_ms: None,
-        on_error: HookErrorPolicy::default(),
-    }
-}
 
 async fn compactor_plugin(summary: &'static str) -> Arc<PluginManager> {
     let plugin = Arc::new(

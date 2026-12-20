@@ -1,19 +1,31 @@
 #!/bin/sh
-# Usage: spawn_grandchild.sh [--trapped <pid_file> | <pid_file>]...
+# Record the PIDs of long-lived children for process group tests.
 
 set -eu
 
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --trapped)
-      sh -c 'trap "" TERM; printf "%s\n" "$$" >"$1"; sleep 30' _ "$2" &
-      shift 2
-      ;;
-    *)
-      sleep 30 &
-      printf '%s\n' "$!" >"$1"
-      shift
-      ;;
+cleanup() {
+  for pid in $children; do
+    kill -KILL "$pid" 2>/dev/null || :
+  done
+}
+
+[ "$#" -gt 0 ] || exit 2
+children=''
+trap cleanup EXIT
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --trapped ]; then
+    shift
+    # The child must inherit ignored SIGTERM before the test sees its PID.
+    trap '' TERM
+  fi
+  case "${1:-}" in
+    '' | -*) exit 2 ;;
   esac
+  sleep 30 &
+  trap - TERM
+  children="$children $!"
+  printf '%s\n' "$!" >"$1"
+  shift
 done
+trap - EXIT
 wait

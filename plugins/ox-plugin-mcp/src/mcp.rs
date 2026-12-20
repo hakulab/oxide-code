@@ -1214,11 +1214,7 @@ mod tests {
         let mut auth_header_file = NamedTempFile::new().expect("temp auth header file");
         writeln!(auth_header_file, "Bearer from-header-file").expect("write auth header");
 
-        let auth_cmd = vec![
-            "sh".to_owned(),
-            "-c".to_owned(),
-            r"printf ' token-from-cmd \n'".to_owned(),
-        ];
+        let auth_cmd = vec!["echo".to_owned(), " token-from-cmd ".to_owned()];
 
         let cmd_cfg = HttpServerConfig {
             header_files: BTreeMap::from([("X-Api-Key".to_owned(), key_file.path().to_path_buf())]),
@@ -1241,7 +1237,7 @@ mod tests {
 
         let bearer_cfg = HttpServerConfig {
             bearer_token_file: Some(bearer_file.path().to_path_buf()),
-            auth_command: Some(vec!["sh".to_owned(), "-c".to_owned(), "exit 1".to_owned()]),
+            auth_command: Some(vec!["false".to_owned()]),
             ..test_http_config("https://mcp.example.com/rpc")
         };
         let bearer_headers = resolve_http_headers(&bearer_cfg)
@@ -1323,8 +1319,10 @@ mod tests {
         let failing_cmd_cfg = HttpServerConfig {
             auth_command: Some(vec![
                 "sh".to_owned(),
-                "-c".to_owned(),
-                "printf 'leaked-stdout-secret'; printf 'auth denied' >&2; exit 2".to_owned(),
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/auth_failure.sh")
+                    .to_string_lossy()
+                    .into_owned(),
             ]),
             ..test_http_config("https://mcp.example.com/rpc")
         };
@@ -1343,11 +1341,7 @@ mod tests {
         }
 
         let empty_cmd_cfg = HttpServerConfig {
-            auth_command: Some(vec![
-                "sh".to_owned(),
-                "-c".to_owned(),
-                r"printf '   \n'".to_owned(),
-            ]),
+            auth_command: Some(vec!["echo".to_owned(), "   ".to_owned()]),
             ..test_http_config("https://mcp.example.com/rpc")
         };
         assert!(matches!(
@@ -1356,7 +1350,7 @@ mod tests {
         ));
 
         let timeout_cmd_cfg = HttpServerConfig {
-            auth_command: Some(vec!["sh".to_owned(), "-c".to_owned(), "sleep 5".to_owned()]),
+            auth_command: Some(vec!["sleep".to_owned(), "5".to_owned()]),
             timeout_ms: Some(100),
             ..test_http_config("https://mcp.example.com/rpc")
         };
@@ -1442,11 +1436,8 @@ mod tests {
 
     #[tokio::test]
     async fn stdio_client_fails_on_premature_eof() {
-        let eof_cfg = McpServerConfig::Stdio(test_stdio_config(CommandSpec::List(vec![
-            "sh".into(),
-            "-c".into(),
-            "exit 0".into(),
-        ])));
+        let eof_cfg =
+            McpServerConfig::Stdio(test_stdio_config(CommandSpec::List(vec!["true".into()])));
 
         let err = McpClient::connect("eof", &eof_cfg, None)
             .await
@@ -1459,11 +1450,7 @@ mod tests {
     async fn stdio_client_times_out_on_stalled_server() {
         let timeout_cfg = McpServerConfig::Stdio(StdioServerConfig {
             timeout_ms: Some(50),
-            ..test_stdio_config(CommandSpec::List(vec![
-                "sh".into(),
-                "-c".into(),
-                "sleep 5".into(),
-            ]))
+            ..test_stdio_config(CommandSpec::List(vec!["sleep".into(), "5".into()]))
         });
 
         let err = McpClient::connect("timeout", &timeout_cfg, None)

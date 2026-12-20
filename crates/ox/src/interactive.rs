@@ -1412,9 +1412,9 @@ mod tests {
             event: ox_core::hooks::HookEvent::PermissionRequest,
             matchers: vec!["load_skill".to_owned()],
             command: vec![
-                "sh".to_owned(),
-                "-c".to_owned(),
-                r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow"}}\n'"#.to_owned(),
+                "printf".into(),
+                r"%s\n".into(),
+                r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#.into(),
             ],
             timeout_ms: Some(5_000),
             on_error: ox_core::hooks::HookErrorPolicy::default(),
@@ -2439,12 +2439,12 @@ mod tests {
 
             [[plugins]]
             name = "plugin-a"
-            command = ["sh", "{script_display}", "chat_prompt_shutdown", "{pa}", "{sa}", "plugin-a"]
+            command = ["sh", "{script_display}", "chat_prompt_shutdown", "{pa}", "{sa}", "--plugin-name", "plugin-a"]
             timeout_ms = 5000
 
             [[plugins]]
             name = "plugin-b"
-            command = ["sh", "{script_display}", "chat_prompt_shutdown", "{pb}", "{sb}", "plugin-b"]
+            command = ["sh", "{script_display}", "chat_prompt_shutdown", "{pb}", "{sb}", "--plugin-name", "plugin-b"]
             timeout_ms = 5000
 
             {DISABLE_OFFICIAL_PLUGINS_TOML}"#,

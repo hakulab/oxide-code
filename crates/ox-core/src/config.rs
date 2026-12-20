@@ -337,12 +337,12 @@ mod tests {
             [[hooks]]
             event = "PreToolUse"
             matchers = ["bash"]
-            command = ["/bin/sh", "-c", "exit 0"]
+            command = ["true"]
             timeout_ms = 5000
 
             [[plugins]]
             name = "demo"
-            command = ["/bin/sh", "-c", "exit 0"]
+            command = ["true"]
             timeout_ms = 10000
             env = {{ DEMO_FLAG = "1" }}
         "#};

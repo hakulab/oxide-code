@@ -153,7 +153,7 @@ async fn run_statusline_command_passes_json_and_reads_stdout() {
 async fn run_statusline_command_ignores_broken_pipe_and_reports_errors() {
     let input = sample_input(format!("/tmp/{}", "a".repeat(128 * 1024)));
     let out = run_statusline_command(
-        &["sh".into(), "-c".into(), "printf 'ok'".into()],
+        &["printf".into(), "ok".into()],
         &input,
         Duration::from_secs(5),
     )
@@ -167,13 +167,9 @@ async fn run_statusline_command_ignores_broken_pipe_and_reports_errors() {
             .is_err()
     );
     assert!(
-        run_statusline_command(
-            &["sh".into(), "-c".into(), "exit 1".into()],
-            &input,
-            Duration::from_secs(5),
-        )
-        .await
-        .is_err()
+        run_statusline_command(&["false".into()], &input, Duration::from_secs(5))
+            .await
+            .is_err()
     );
 }
 

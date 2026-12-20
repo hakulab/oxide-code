@@ -1,6 +1,30 @@
 use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+
+use tempfile::{TempDir, tempdir};
 
 use crate::{DisplayBlock, ToolDisplay, ToolError, ToolOutput};
+
+/// Keep shell commands and their display summaries independent of the checkout path.
+pub(crate) fn bash_fixture_dir() -> TempDir {
+    let dir = tempdir().expect("tempdir");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/command.sh");
+    fs::copy(fixture, dir.path().join("command.sh")).expect("copy shell fixture");
+    dir
+}
+
+pub(crate) fn display_field<'a>(output: &'a ToolOutput, key: &str) -> &'a str {
+    let display = output.display.as_ref().expect("bash display");
+    for block in &display.blocks {
+        if let DisplayBlock::Fields { fields, .. } = block
+            && let Some(field) = fields.iter().find(|field| field.key == key)
+        {
+            return &field.value;
+        }
+    }
+    panic!("missing bash display field: {key}");
+}
 
 /// Joins labeled snapshot cases with `=== <label> ===` headers.
 pub(crate) fn format_snapshot_matrix<'a>(

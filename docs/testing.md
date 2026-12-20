@@ -55,7 +55,7 @@ Organize shared test helpers into these layers:
 2. **Crate-local test helpers**: place shared unit-test fixtures under `#[cfg(test)] pub(crate) mod test_support` and helpers shared across `tests/*.rs` under `tests/common/mod.rs`.
 3. **Internal cross-target crates**: extract an internal workspace crate (`publish = false`) when a generator binary and integration tests share implementation code.
 
-Write multi-line test fixtures and inline shell scripts with `indoc!` or `formatdoc!`, using named captures for interpolation and raw strings (`r"..."`, `r#"..."#`) to avoid escaping. Never build them from `\n`-chained literals or `concat!(...)` fragments, and extract longer or reused scripts into `tests/fixtures/*.sh`.
+Keep shell test fixtures in `tests/fixtures/*.sh`. Pass paths and other dynamic inputs as arguments and use named flags for optional behavior. For multiline text fixtures in Rust, use `indoc!` or `formatdoc!` with named captures for interpolation and raw strings (`r"..."`, `r#"..."#`) to avoid escaping. Never build them from `\n`-chained literals or `concat!(...)` fragments.
 
 ## Benchmarks
 

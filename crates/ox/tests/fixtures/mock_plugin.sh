@@ -1,10 +1,12 @@
 #!/bin/sh
+# Simulate plugin interactions for CLI integration tests.
+
 set -eu
 
-mode=$1
-
 extract_id() {
-  printf '%s' "$1" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'
+  rest="${1#*\"id\":}"
+  rest="${rest#"${rest%%[![:space:]]*}"}"
+  printf '%s' "${rest%%[!0-9]*}"
 }
 
 reply() {
@@ -16,9 +18,9 @@ reply_error() {
 }
 
 run_echo_shutdown() {
-  shutdown_path=$1
+  shutdown_path="$1"
   while IFS= read -r line; do
-    id=$(extract_id "$line")
+    id="$(extract_id "$line")"
     case "$line" in
       *'"method":"initialize"'*)
         reply "$id" '{"name":"demo","version":"0.1.0","tools":[{"name":"echo_plugin","description":"Echo text","input_schema":{"type":"object"}}]}'
@@ -39,10 +41,10 @@ run_echo_shutdown() {
 }
 
 run_ext_hook_log() {
-  mutated_path=$1
-  host_log_ack_path=$2
+  mutated_path="$1"
+  host_log_ack_path="$2"
   while IFS= read -r line; do
-    id=$(extract_id "$line")
+    id="$(extract_id "$line")"
     case "$line" in
       *'"method":"initialize"'*)
         reply "$id" '{"name":"ext","version":"0.1.0","tools":[{"name":"echo_plugin","description":"Echo text","input_schema":{"type":"object"}}],"hooks":[{"event":"PreToolUse","matchers":["echo_plugin"]}]}'
@@ -73,11 +75,12 @@ run_ext_hook_log() {
 }
 
 run_chat_prompt_shutdown() {
-  prompt_path=$1
-  shutdown_path=$2
-  plugin_name=${3:-chat-plugin}
+  prompt_path="$1"
+  shutdown_path="$2"
+  plugin_name="${3-chat-plugin}"
+
   while IFS= read -r line; do
-    id=$(extract_id "$line")
+    id="$(extract_id "$line")"
     case "$line" in
       *'"method":"initialize"'*)
         reply "$id" "{\"name\":\"$plugin_name\",\"version\":\"0.1.0\",\"capabilities\":{\"dynamic_prompt_sections\":true}}"
@@ -97,13 +100,16 @@ run_chat_prompt_shutdown() {
 
 run_dynamic_prompt() {
   while IFS= read -r line; do
-    id=$(extract_id "$line")
+    id="$(extract_id "$line")"
     case "$line" in
       *'"method":"initialize"'*)
         reply "$id" '{"name":"dyn-prompt","version":"0.1.0"}'
         ;;
       *'"method":"prompt/sections"'*)
-        cwd=$(printf '%s\n' "$line" | sed -n 's/.*"cwd":"\([^"]*\)".*/\1/p')
+        cwd="$(
+          printf '%s\n' "$line" \
+            | sed -n 's/.*"cwd":"\([^"]*\)".*/\1/p'
+        )"
         reply "$id" "{\"sections\":[{\"name\":\"dynamic\",\"content\":\"DYNAMIC_CWD=$cwd\"}]}"
         ;;
       *'"method":"shutdown"'*)
@@ -114,13 +120,18 @@ run_dynamic_prompt() {
   done
 }
 
-case "$mode" in
-  echo_shutdown) run_echo_shutdown "$2" ;;
-  ext_hook_log) run_ext_hook_log "$2" "$3" ;;
-  chat_prompt_shutdown) run_chat_prompt_shutdown "$2" "$3" "${4:-chat-plugin}" ;;
-  dynamic_prompt) run_dynamic_prompt ;;
+mode="${1-}"
+case "$mode:$#" in
+  echo_shutdown:2) run_echo_shutdown "$2" ;;
+  ext_hook_log:3) run_ext_hook_log "$2" "$3" ;;
+  chat_prompt_shutdown:3) run_chat_prompt_shutdown "$2" "$3" ;;
+  chat_prompt_shutdown:5)
+    [ "$4" = --plugin-name ] || exit 2
+    run_chat_prompt_shutdown "$2" "$3" "$5"
+    ;;
+  dynamic_prompt:1) run_dynamic_prompt ;;
   *)
-    printf 'unknown mock_plugin mode: %s\n' "$mode" >&2
-    exit 1
+    printf 'invalid mock_plugin arguments for mode: %s\n' "$mode" >&2
+    exit 2
     ;;
 esac

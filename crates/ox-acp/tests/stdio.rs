@@ -1115,17 +1115,7 @@ async fn cancel_drains_session_end_hook_and_closed_stdout_exits_cleanly() -> Res
     let wire_entered_clone = Arc::clone(&wire_entered);
 
     let mut harness = TestHarness::spawn_with_factory(move |req| {
-        let hooks = HookRunner::new(vec![HookConfig {
-            event: HookEvent::SessionEnd,
-            matchers: Vec::new(),
-            command: vec![
-                "sh".to_owned(),
-                "-c".to_owned(),
-                format!("printf ended > '{}'", marker_for_hook.display()),
-            ],
-            timeout_ms: Some(5_000),
-            on_error: HookErrorPolicy::default(),
-        }]);
+        let hooks = session_end_marker_hooks(&marker_for_hook);
         Ok(AcpSession::new(
             make_agent(
                 Arc::new(NotifyingBlockingWire(Arc::clone(&wire_entered_clone))),
@@ -1151,7 +1141,7 @@ async fn cancel_drains_session_end_hook_and_closed_stdout_exits_cleanly() -> Res
     assert_eq!(resp["result"]["stopReason"], "cancelled");
     assert_eq!(
         std::fs::read_to_string(&marker)?,
-        "ended",
+        "ended\n",
         "SessionEnd hook should finish during cancel drain before prompt response"
     );
 
@@ -4916,14 +4906,13 @@ impl ox_core::tools::Tool for GatedTool {
 }
 
 fn session_end_marker_hooks(marker: &std::path::Path) -> HookRunner {
-    let marker_path = marker.display();
     HookRunner::new(vec![HookConfig {
         event: HookEvent::SessionEnd,
         matchers: Vec::new(),
         command: vec![
             "sh".to_owned(),
-            "-c".to_owned(),
-            format!(r"printf 'ended\n' >> '{marker_path}'"),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/session_end.sh").to_owned(),
+            marker.display().to_string(),
         ],
         timeout_ms: Some(5_000),
         on_error: HookErrorPolicy::default(),

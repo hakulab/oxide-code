@@ -1,7 +1,13 @@
 #!/bin/sh
-# Usage: restart_plugin.sh <plugin_name> <count_file> [--fail-spawns <min>-<max>] [--crash-first-tool] [--exit-after-first-init] [--hang-init-after-first <marker_file>] [--content-prefix <prefix>] [--with-ping-tool]
+# Simulate plugin failures and restarts across successive launches.
 
 set -eu
+
+extract_id() {
+  rest="${1#*\"id\":}"
+  rest="${rest#"${rest%%[![:space:]]*}"}"
+  printf '%s' "${rest%%[!0-9]*}"
+}
 
 plugin_name="$1"
 count_file="$2"
@@ -14,6 +20,7 @@ exit_after_first_init=0
 hang_init_marker=
 content_prefix="ok"
 tools_json=
+change_capabilities=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -42,6 +49,10 @@ while [ "$#" -gt 0 ]; do
       tools_json=',"tools":[{"name":"ping","description":"Ping","input_schema":{"type":"object"}}]'
       shift
       ;;
+    --change-capabilities)
+      change_capabilities=1
+      shift
+      ;;
     *)
       printf 'unexpected argument: %s\n' "$1" >&2
       exit 2
@@ -49,12 +60,21 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-count=0
-if [ -f "$count_file" ]; then
-  count=$(cat "$count_file")
+printf 'x\n' >>"$count_file"
+count="$(
+  wc -l <"$count_file" \
+    | tr -d '[:space:]'
+)"
+
+caps_json=
+if [ "$change_capabilities" -eq 1 ]; then
+  enabled=false
+  if [ "$count" -gt 1 ]; then
+    enabled=true
+  fi
+  caps_json="$(printf ',"protocol_version":1,"capabilities":{"dynamic_commands":%s,"service_restart":%s}' \
+    "$enabled" "$enabled")"
 fi
-count=$((count + 1))
-printf '%s' "$count" >"$count_file"
 
 if [ "$fail_min" -gt 0 ] && [ "$count" -ge "$fail_min" ] && [ "$count" -le "$fail_max" ]; then
   exit 1
@@ -66,23 +86,12 @@ if [ -n "$hang_init_marker" ] && [ "$count" -ge 2 ]; then
   exit 0
 fi
 
-extract_id() {
-  id_key='"id":'
-  case "$1" in
-    *"$id_key"*)
-      rest=${1#*"$id_key"}
-      rest=${rest#"${rest%%[![:space:]]*}"}
-      printf '%s' "${rest%%[!0-9]*}"
-      ;;
-  esac
-}
-
 while IFS= read -r line; do
-  id=$(extract_id "$line")
+  id="$(extract_id "$line")"
   case "$line" in
     *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"name":"%s","version":"0.1.0"%s}}\n' \
-        "$id" "$plugin_name" "$tools_json"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"name":"%s","version":"0.1.0"%s%s}}\n' \
+        "$id" "$plugin_name" "$tools_json" "$caps_json"
       if [ "$exit_after_first_init" -eq 1 ] && [ "$count" -eq 1 ]; then
         exit 0
       fi

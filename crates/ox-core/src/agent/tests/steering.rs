@@ -9,7 +9,7 @@ use super::super::{
     AgentConfig, AgentEvent, AgentStopReason, CancellationToken, RunOptions, SteeringMessage,
     SteeringMode, SteeringSender, steering_channel,
 };
-use super::{GatedStreamWire, sh_hook, stub_file_tools_registry};
+use super::{GatedStreamWire, stub_file_tools_registry};
 use crate::attachments::attachment_from_bytes;
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::hooks::{HookEvent, HookRunner};
@@ -18,7 +18,7 @@ use crate::plugin::{PluginManager, PluginManifest};
 use crate::session::SessionStore;
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, TEST_MODEL,
-    events_turn, test_manifest, text_turn, tool_call_turn,
+    command_hook, events_turn, mock_hook_command, test_manifest, text_turn, tool_call_turn,
 };
 use crate::tools::{ToolContext, ToolRegistry};
 
@@ -844,11 +844,11 @@ async fn queued_steering_does_not_interrupt_in_flight_tool_call() {
 async fn steering_interrupt_during_auto_compaction_injects_without_burning_turn_or_turn_end() {
     let dir = tempdir().expect("create tempdir");
     let turn_end_log = dir.path().join("turn-end.log");
-    let turn_end_log_path = turn_end_log.display();
-    let hooks = HookRunner::new(vec![sh_hook(
+    let turn_end_log_path = turn_end_log.to_string_lossy();
+    let hooks = HookRunner::new(vec![command_hook(
         HookEvent::TurnEnd,
         None,
-        format!("printf 'turn\\n' >> '{turn_end_log_path}'"),
+        mock_hook_command(&["log", &turn_end_log_path, "turn"]),
     )]);
 
     let (tx, rx) = steering_channel();

@@ -1,19 +1,12 @@
 #!/bin/sh
-# Usage: mock_plugin.sh <echo|crash|hang|cancel|grandchild>
+# Simulate plugin behavior over stdio for client tests.
 
 set -eu
 
-mode=$1
-
 extract_id() {
-  id_key='"id":'
-  case "$1" in
-    *"$id_key"*)
-      rest=${1#*"$id_key"}
-      rest=${rest#"${rest%%[![:space:]]*}"}
-      printf '%s' "${rest%%[!0-9]*}"
-      ;;
-  esac
+  rest="${1#*\"id\":}"
+  rest="${rest#"${rest%%[![:space:]]*}"}"
+  printf '%s' "${rest%%[!0-9]*}"
 }
 
 reply() {
@@ -22,7 +15,7 @@ reply() {
 
 run_echo() {
   while IFS= read -r line; do
-    id=$(extract_id "$line")
+    id="$(extract_id "$line")"
     case "$line" in
       *'"method":"initialize"'*)
         reply "$id" '{"name":"sh-echo","version":"0.1.0","tools":[{"name":"env_echo","description":"Echoes OX_TEST_ENV","input_schema":{"type":"object"}}]}'
@@ -51,14 +44,15 @@ run_hang() {
 }
 
 run_cancel() {
+  cancel_log="$1"
   while IFS= read -r line; do
-    id=$(extract_id "$line")
+    id="$(extract_id "$line")"
     case "$line" in
       *'"method":"initialize"'*)
         reply "$id" '{"name":"sh-cancel","version":"0.1.0","tools":[{"name":"hang","description":"Hangs","input_schema":{"type":"object"}},{"name":"ping","description":"Pings","input_schema":{"type":"object"}}]}'
         ;;
-      *'"method":"$/cancelRequest"'*)
-        printf '%s\n' "$line" >>"$OX_CANCEL_LOG"
+      *'"name":"hang"'* | *'"method":"$/cancelRequest"'*)
+        printf '%s\n' "$line" >>"$cancel_log"
         ;;
       *'"name":"ping"'*)
         reply "$id" '{"content":"pong-after-timeout","is_error":false}'
@@ -72,21 +66,23 @@ run_cancel() {
 }
 
 run_grandchild() {
+  pid_file="$1"
   IFS= read -r line
   sleep 30 &
-  printf '%s\n' "$!" >"$OX_PID_FILE"
+  printf '%s\n' "$!" >"$pid_file"
   reply "$(extract_id "$line")" '{"name":"sh-drop-gc","version":"0.1.0"}'
   wait
 }
 
-case "$mode" in
-  echo) run_echo ;;
-  crash) run_crash ;;
-  hang) run_hang ;;
-  cancel) run_cancel ;;
-  grandchild) run_grandchild ;;
+mode="${1-}"
+case "$mode:$#" in
+  echo:1) run_echo ;;
+  crash:1) run_crash ;;
+  hang:1) run_hang ;;
+  cancel:2) run_cancel "$2" ;;
+  grandchild:2) run_grandchild "$2" ;;
   *)
-    printf 'unknown mock_plugin mode: %s\n' "$mode" >&2
-    exit 1
+    printf 'invalid mock_plugin arguments for mode: %s\n' "$mode" >&2
+    exit 2
     ;;
 esac

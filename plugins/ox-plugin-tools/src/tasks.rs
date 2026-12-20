@@ -1068,6 +1068,7 @@ mod tests {
 
     use super::*;
     use crate::bash;
+    use crate::test_support::display_field;
 
     const CLOSE_STDOUT: &str = include_str!("../tests/fixtures/close_stdout.sh");
 
@@ -1259,26 +1260,20 @@ mod tests {
         .await
         .expect("start background bash");
         assert!(!started.is_error);
-        let task_id = started
-            .content
-            .split('`')
-            .nth(1)
-            .expect("task id in summary")
-            .to_owned();
+        let task_id = display_field(&started, "task_id");
+        let output_path = display_field(&started, "output_path");
 
         let output = execute_output(&ctx, json!({ "task_id": task_id, "wait_secs": 5 }))
             .await
             .expect("wait for timeout");
+        fs::remove_file(output_path).expect("remove background log");
+
         assert!(
             output
                 .content
                 .contains("status: failed (timed out after 1s)")
         );
         assert!(output.content.contains("stdout:\nearly\n"));
-
-        if let Some(entry) = ctx.tasks.get_entry(&task_id) {
-            _ = fs::remove_file(&entry.output_path);
-        }
     }
 
     #[tokio::test]

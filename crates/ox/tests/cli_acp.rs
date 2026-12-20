@@ -531,8 +531,10 @@ async fn acp_dynamic_prompt_sections_and_session_lifecycle_hooks() {
     let session_dir = tmp.path().join("session-cwd");
     std::fs::create_dir_all(&default_dir).expect("create default dir");
     std::fs::create_dir_all(&session_dir).expect("create session dir");
-    let hook_log = tmp.path().join("hooks.log");
-    let plugin_script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_plugin.sh");
+    let hook_log = tmp.path().join("session's hooks.log");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let plugin_script = fixtures.join("mock_plugin.sh");
+    let hook_script = fixtures.join("log_hook.sh");
 
     let extra_toml = formatdoc! {r#"
         [[plugins]]
@@ -541,13 +543,14 @@ async fn acp_dynamic_prompt_sections_and_session_lifecycle_hooks() {
 
         [[hooks]]
         event = "SessionStart"
-        command = ["sh", "-c", "cat >> '{log}'; printf '\n' >> '{log}'"]
+        command = ["sh", "{hook}", "{log}"]
 
         [[hooks]]
         event = "SessionEnd"
-        command = ["sh", "-c", "cat >> '{log}'; printf '\n' >> '{log}'"]
+        command = ["sh", "{hook}", "{log}"]
     "#,
         plugin = plugin_script.display(),
+        hook = hook_script.display(),
         log = hook_log.display(),
     };
     let config = write_mock_config(tmp.path(), "anthropic", &server.uri(), &extra_toml);

@@ -12,7 +12,7 @@ use super::super::{
     AgentConfig, AgentEvent, CancellationToken, RunOptions, SteeringMode, SteeringSender,
     steering_channel,
 };
-use super::{compactor_plugin, high_usage_write_turn, sh_hook, stub_file_tools_registry};
+use super::{compactor_plugin, high_usage_write_turn, stub_file_tools_registry};
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{
     CompactionError, CompactionTrigger, SUMMARY_OPEN_TAG, extract_prior_summary,
@@ -27,7 +27,7 @@ use crate::session::{ForkPoint, RewindTarget, SessionStore};
 use crate::skills::SkillRegistry;
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedTurn, ScriptedWire, SessionSeed,
-    TEST_MODEL, events_turn, test_manifest, text_turn,
+    TEST_MODEL, command_hook, events_turn, hook_response, test_manifest, text_turn,
 };
 
 #[tokio::test]
@@ -882,10 +882,10 @@ async fn session_start_context_persists_across_auto_compaction_without_duplicati
         high_usage_write_turn("startup.txt"),
         text_turn("Finished."),
     ]));
-    let hooks = HookRunner::new(vec![sh_hook(
+    let hooks = HookRunner::new(vec![command_hook(
         HookEvent::SessionStart,
         None,
-        r#"printf '{"systemMessage":"STARTUP_PACKET_MARKER"}'"#,
+        hook_response(r#"{"systemMessage":"STARTUP_PACKET_MARKER"}"#),
     )]);
 
     let agent = AgentTestBuilder::new(dir.path())
@@ -955,10 +955,10 @@ async fn auto_compact_without_system_refresher_does_not_duplicate_pinned_skills_
         high_usage_write_turn("startup.txt"),
         text_turn("Finished."),
     ]));
-    let hooks = HookRunner::new(vec![sh_hook(
+    let hooks = HookRunner::new(vec![command_hook(
         HookEvent::SessionStart,
         None,
-        r#"printf '{"systemMessage":"STARTUP_PACKET_MARKER"}'"#,
+        hook_response(r#"{"systemMessage":"STARTUP_PACKET_MARKER"}"#),
     )]);
 
     let mut cfg = auto_compact_config(true, 80);

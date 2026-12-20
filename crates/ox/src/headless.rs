@@ -746,11 +746,7 @@ mod tests {
         let hooks = vec![HookConfig {
             event: HookEvent::PreToolUse,
             matchers: vec!["echo_plugin".into()],
-            command: vec![
-                "sh".into(),
-                "-c".into(),
-                format!("touch '{}'", hook_marker.display()),
-            ],
+            command: vec!["touch".into(), hook_marker.display().to_string()],
             timeout_ms: Some(5_000),
             on_error: HookErrorPolicy::default(),
         }];
@@ -1168,9 +1164,9 @@ mod tests {
                 event: ox_core::hooks::HookEvent::PermissionRequest,
                 matchers: vec!["invoke_subagent".into()],
                 command: vec![
-                    "sh".into(),
-                    "-c".into(),
-                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow"}}\n'"#.into(),
+                    "printf".into(),
+                    r"%s\n".into(),
+                    r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#.into(),
                 ],
                 timeout_ms: Some(5_000),
                 on_error: ox_core::hooks::HookErrorPolicy::default(),
@@ -1338,9 +1334,9 @@ mod tests {
             event: HookEvent::PermissionRequest,
             matchers: Vec::new(),
             command: vec![
-                "sh".into(),
-                "-c".into(),
-                r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow"}}\n'"#.into(),
+                "printf".into(),
+                r"%s\n".into(),
+                r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#.into(),
             ],
             timeout_ms: Some(5_000),
             on_error: HookErrorPolicy::default(),

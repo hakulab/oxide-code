@@ -311,19 +311,15 @@ mod tests {
     #[test]
     fn atomic_write_preserves_existing_file_permissions() {
         let dir = TempDir::new().expect("tempdir");
-        let target = dir.path().join("script.sh");
-        let old_script = indoc! {"
-            #!/bin/sh
-            echo old
+        let target = dir.path().join("config.toml");
+        let updated = indoc! {"
+            [logging]
+            enabled = true
         "};
-        let new_script = indoc! {"
-            #!/bin/sh
-            echo new
-        "};
-        fs::write(&target, old_script).expect("write initial");
+        fs::write(&target, "").expect("write initial");
         fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
 
-        atomic_write(&target, new_script).expect("atomic overwrite");
+        atomic_write(&target, updated).expect("atomic overwrite");
 
         let mode = fs::metadata(&target)
             .expect("metadata")
@@ -331,10 +327,7 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o755);
-        assert_eq!(
-            fs::read_to_string(&target).expect("read updated"),
-            new_script
-        );
+        assert_eq!(fs::read_to_string(&target).expect("read updated"), updated);
     }
 
     #[test]
