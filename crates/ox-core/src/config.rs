@@ -36,7 +36,7 @@ pub const MODEL_SWITCHING_UNAVAILABLE_MESSAGE: &str =
 pub enum ConfigError {
     /// Failed to parse TOML configuration.
     #[error("failed to parse configuration: {0}")]
-    Toml(#[from] toml::de::Error),
+    Toml(String),
     /// Failed to read a configuration or manifest file.
     #[error("failed to read configuration file {path}: {source}")]
     ReadFile {
@@ -54,12 +54,12 @@ pub enum ConfigError {
         source: std::io::Error,
     },
     /// Failed to parse a specific TOML configuration file.
-    #[error("failed to parse configuration file {path}: {source}")]
+    #[error("failed to parse configuration file {path}: {message}")]
     ParseFile {
         /// Path to the malformed TOML file.
         path: PathBuf,
-        /// Underlying TOML parse error.
-        source: toml::de::Error,
+        /// Redacted TOML parse error summary without raw source excerpts.
+        message: String,
     },
     /// Failed to read or parse a Markdown profile file.
     #[error(transparent)]
@@ -235,7 +235,8 @@ pub struct Config {
 impl Config {
     /// Parses a [`Config`] from a TOML string.
     pub fn from_toml(input: &str) -> Result<Self, ConfigError> {
-        Ok(toml::from_str(input)?)
+        toml::from_str(input)
+            .map_err(|err| ConfigError::Toml(format_toml_parse_error(Some(input), &err)))
     }
 
     /// Loads a config file, `config.d/*.toml`, per-kind directories (`providers/`, `models/`,
@@ -299,6 +300,35 @@ pub fn deep_merge_table(base: &mut toml::Table, overlay: toml::Table) {
             }
         }
     }
+}
+
+pub(super) fn format_toml_parse_error(input: Option<&str>, err: &toml::de::Error) -> String {
+    let message = err.message();
+    match (input, err.span()) {
+        (Some(raw), Some(span)) => {
+            let (line, col) = line_col_at_offset(raw, span.start);
+            format!("line {line}, column {col}: {message}")
+        }
+        _ => message.to_owned(),
+    }
+}
+
+fn line_col_at_offset(input: &str, byte_offset: usize) -> (usize, usize) {
+    let clamped = byte_offset.min(input.len());
+    let mut line = 1usize;
+    let mut col = 1usize;
+    for (idx, ch) in input.char_indices() {
+        if idx >= clamped {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
 }
 
 #[cfg(test)]
@@ -451,5 +481,32 @@ mod tests {
         assert!(cfg.plugins[1].is_enabled());
         assert_eq!(cfg.plugins[1].timeout_ms, Some(60_000));
         assert_eq!(cfg.plugins[1].config["max_tokens"], 2048);
+    }
+
+    #[test]
+    fn from_toml_redacts_source_line_excerpts_on_parse_error() {
+        let secret = "sk-synthetic-inline-credential-987654";
+        let raw = formatdoc! {r#"
+            [providers.demo]
+            wire = "openai"
+            api_key = "{secret}" trailing_garbage
+        "#};
+
+        let err = Config::from_toml(&raw).expect_err("malformed TOML must fail");
+        let display = err.to_string();
+        let debug = format!("{err:?}");
+
+        assert!(
+            display.contains("line 3, column "),
+            "expected 1-based line and column in error: {display}"
+        );
+        assert!(
+            !display.contains(secret),
+            "TOML parse error Display leaked inline credential: {display}"
+        );
+        assert!(
+            !debug.contains(secret),
+            "TOML parse error Debug leaked inline credential: {debug}"
+        );
     }
 }

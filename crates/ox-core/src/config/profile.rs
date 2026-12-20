@@ -9,6 +9,7 @@ use serde::de::{self, MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
+use super::format_toml_parse_error;
 use crate::client::ReasoningEffort;
 use crate::frontmatter::{self, Frontmatter, FrontmatterError};
 
@@ -154,12 +155,12 @@ pub enum ProfileError {
     },
 
     /// TOML profile file failed to parse or validate.
-    #[error("failed to parse TOML profile file {path}: {source}")]
+    #[error("failed to parse TOML profile file {path}: {message}")]
     Toml {
         /// Path to the malformed TOML file.
         path: PathBuf,
-        /// Underlying TOML parse error.
-        source: toml::de::Error,
+        /// Redacted TOML parse error summary without raw source excerpts.
+        message: String,
     },
 }
 
@@ -409,9 +410,9 @@ fn parse_toml_profile_file(path: &Path) -> Result<AgentProfile, ProfileError> {
         path: path.to_path_buf(),
         source,
     })?;
-    toml::from_str(&raw).map_err(|source| ProfileError::Toml {
+    toml::from_str(&raw).map_err(|err| ProfileError::Toml {
         path: path.to_path_buf(),
-        source,
+        message: format_toml_parse_error(Some(&raw), &err),
     })
 }
 
@@ -613,6 +614,61 @@ mod tests {
             vec!["rust".to_owned(), "testing".to_owned()]
         );
         assert_eq!(parsed_csv.system_prompt, None);
+    }
+
+    #[test]
+    fn markdown_profile_honors_empty_tools_as_empty_allowlist() {
+        let empty_cases = [
+            (
+                "empty string",
+                indoc! {r#"
+                    ---
+                    tools: ""
+                    ---
+                "#},
+            ),
+            (
+                "whitespace string",
+                indoc! {r#"
+                    ---
+                    tools: "   "
+                    ---
+                "#},
+            ),
+            (
+                "bare null key",
+                indoc! {"
+                    ---
+                    tools:
+                    ---
+                "},
+            ),
+            (
+                "empty sequence",
+                indoc! {"
+                    ---
+                    tools: []
+                    ---
+                "},
+            ),
+        ];
+
+        for (label, doc) in empty_cases {
+            let (_, parsed) = parse_profile_content(Path::new("locked.md"), doc)
+                .unwrap_or_else(|err| panic!("case `{label}` failed: {err}"));
+            assert_eq!(parsed.tools, Some(Vec::new()), "case `{label}`");
+        }
+
+        let (_, unrestricted) = parse_profile_content(
+            Path::new("open.md"),
+            indoc! {"
+                ---
+                model: fast
+                ---
+            "},
+        )
+        .expect("parse profile without tools key");
+        assert_eq!(unrestricted.tools, None);
     }
 
     #[test]

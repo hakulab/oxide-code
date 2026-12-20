@@ -54,7 +54,7 @@ impl Frontmatter<'_> {
             return Some(list);
         }
 
-        self.get(key).map(|raw| {
+        self.fields.get(key).map(|raw| {
             raw.split(',')
                 .map(str::trim)
                 .filter(|item| !item.is_empty())
@@ -258,16 +258,19 @@ mod tests {
             Some(vec!["*.rs".to_owned(), "Cargo.toml".to_owned()])
         );
         assert_eq!(parsed.get_string_list("missing"), None);
-        let csv_parsed = parse(indoc! {"
+        assert_eq!(parsed.get_string_list("empty_scalar"), Some(Vec::new()));
+        let csv_parsed = parse(indoc! {r#"
             ---
             tools: read, , edit
+            empty_str: ""
             ---
-        "})
+        "#})
         .expect("parse csv scalar");
         assert_eq!(
             csv_parsed.get_string_list("tools"),
             Some(vec!["read".to_owned(), "edit".to_owned()])
         );
+        assert_eq!(csv_parsed.get_string_list("empty_str"), Some(Vec::new()));
         assert_eq!(
             parsed.body,
             indoc! {"

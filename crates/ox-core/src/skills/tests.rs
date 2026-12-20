@@ -189,6 +189,78 @@ fn parse_skill_content_validates_required_fields_and_maps_errors() {
 }
 
 #[test]
+fn parse_skill_content_rejects_non_scalar_values_for_scalar_fields() {
+    let path = Path::new("/tmp/skills/bad/SKILL.md");
+    let non_scalar_cases = [
+        (
+            "sequence user-invocable",
+            indoc! {"
+                ---
+                name: list-invocable
+                description: Non-scalar user-invocable
+                user-invocable: [false]
+                ---
+            "},
+            "user-invocable",
+        ),
+        (
+            "sequence activation",
+            indoc! {"
+                ---
+                name: list-activation
+                description: Non-scalar activation
+                activation: [always]
+                ---
+            "},
+            "activation",
+        ),
+    ];
+
+    for (label, doc, expected_key) in non_scalar_cases {
+        assert!(
+            matches!(
+                parse_skill_content(path, doc),
+                Err(SkillError::MalformedFrontmatter { reason, .. })
+                    if reason.contains(expected_key) && reason.contains("scalar")
+            ),
+            "case `{label}`"
+        );
+    }
+}
+
+#[test]
+fn parse_skill_content_ignores_unknown_nested_metadata() {
+    let path = Path::new("/tmp/skills/nested/SKILL.md");
+    let (skill, body) = parse_skill_content(
+        path,
+        indoc! {"
+            ---
+            name: portable-skill
+            description: Skill with nested third-party metadata
+            metadata:
+              author: team
+              tags:
+                - rust
+                - security
+            hooks:
+              PreToolUse:
+                - matcher: Bash
+                  command: echo check
+            ---
+
+            Follow the checklist.
+        "},
+    )
+    .expect("unknown nested metadata must be ignored");
+
+    assert_eq!(skill.name, "portable-skill");
+    assert_eq!(skill.description, "Skill with nested third-party metadata");
+    assert_eq!(skill.activation, SkillActivation::OnDemand);
+    assert!(skill.user_invocable);
+    assert_eq!(body, "Follow the checklist.\n");
+}
+
+#[test]
 fn format_skill_prompt_handles_empty_and_non_empty_args() {
     let cases = [
         (
@@ -446,6 +518,61 @@ fn discover_with_diagnostics_isolates_malformed_and_dangling_symlinks_while_load
             .diagnostics
             .iter()
             .any(|err| matches!(err, SkillError::Io { path, .. } if path == &broken_skill_file))
+    );
+}
+
+#[test]
+fn discover_with_diagnostics_skips_fifo_skill_without_blocking() {
+    let temp = TempDir::new().expect("tempdir");
+    let root = temp.path().join("skills");
+    write_skill(
+        &root,
+        "valid",
+        indoc! {"
+            ---
+            name: valid
+            description: Regular skill
+            ---
+
+            Regular body.
+        "},
+    );
+
+    let fifo_dir = root.join("fifo-skill");
+    std::fs::create_dir_all(&fifo_dir).expect("create fifo skill dir");
+    let fifo_skill = fifo_dir.join(SKILL_FILENAME);
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo_skill)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "mkfifo failed");
+
+    let linked_fifo_dir = root.join("linked-fifo-skill");
+    std::fs::create_dir_all(&linked_fifo_dir).expect("create linked fifo skill dir");
+    let linked_fifo_skill = linked_fifo_dir.join(SKILL_FILENAME);
+    std::os::unix::fs::symlink(&fifo_skill, &linked_fifo_skill).expect("symlink to fifo");
+
+    let discovery = SkillRegistry::discover_with_diagnostics(&[root]);
+
+    assert_eq!(discovery.registry.len(), 1);
+    assert!(discovery.registry.get("valid").is_some());
+    assert!(
+        discovery.diagnostics.iter().any(|err| matches!(
+            err,
+            SkillError::Io { path, source }
+                if path == &fifo_skill && source.kind() == std::io::ErrorKind::InvalidInput
+        )),
+        "expected non-regular file diagnostic for direct FIFO: {:?}",
+        discovery.diagnostics
+    );
+    assert!(
+        discovery.diagnostics.iter().any(|err| matches!(
+            err,
+            SkillError::Io { path, source }
+                if path == &linked_fifo_skill && source.kind() == std::io::ErrorKind::InvalidInput
+        )),
+        "expected non-regular file diagnostic for symlinked FIFO: {:?}",
+        discovery.diagnostics
     );
 }
 

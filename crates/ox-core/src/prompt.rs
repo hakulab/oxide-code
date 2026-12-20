@@ -319,7 +319,7 @@ pub fn load_instructions(paths: &[PathBuf]) -> LoadedInstructions {
             }
         }
 
-        match fs::read_to_string(path) {
+        match crate::read_regular_to_string(path) {
             Ok(raw) => {
                 let trimmed = raw.trim();
                 if !trimmed.is_empty() {

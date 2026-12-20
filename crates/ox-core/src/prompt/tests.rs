@@ -349,6 +349,30 @@ fn load_instructions_reports_dangling_symlink_and_fault_isolated_overrides_conti
 }
 
 #[test]
+fn load_instructions_skips_fifo_without_blocking() {
+    let dir = TempDir::new().unwrap();
+    let fifo = dir.path().join("AGENTS.md");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "mkfifo failed");
+    let good = dir.path().join("good-agents.md");
+    fs::write(&good, "Valid instructions.\n").unwrap();
+
+    let loaded = load_instructions(&[fifo.clone(), good.clone()]);
+
+    assert_eq!(loaded.content.as_deref(), Some("Valid instructions."));
+    assert_eq!(loaded.loaded_paths, vec![good]);
+    assert_eq!(loaded.errors.len(), 1);
+    assert!(matches!(
+        &loaded.errors[0],
+        PromptError::ReadFile { path, source }
+            if path == &fifo && source.kind() == std::io::ErrorKind::InvalidInput
+    ));
+}
+
+#[test]
 fn token_breakdown_classifies_sections_and_skips_blank_entries() {
     let builder = SystemPromptBuilder::new()
         .with_section("base", "abcd1234")

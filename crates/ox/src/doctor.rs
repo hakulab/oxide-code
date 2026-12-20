@@ -793,7 +793,10 @@ async fn check_plugins(plugins: &[PluginConfig]) -> (Vec<DiagnosticCheck>, usize
                     summary: format!(
                         "{manifest_name} v{version} ({tool_count} tool(s), {hook_count} hook(s))"
                     ),
-                    details: vec![format!("command: {}", cfg.command.join(" "))],
+                    details: vec![format!(
+                        "command: {}",
+                        format_plugin_command_for_diagnostics(&cfg.command)
+                    )],
                 });
             }
             Err(err) => {
@@ -802,7 +805,10 @@ async fn check_plugins(plugins: &[PluginConfig]) -> (Vec<DiagnosticCheck>, usize
                     status: CheckStatus::Fail,
                     summary: "failed to start or initialize plugin".to_owned(),
                     details: vec![
-                        format!("command: {}", cfg.command.join(" ")),
+                        format!(
+                            "command: {}",
+                            format_plugin_command_for_diagnostics(&cfg.command)
+                        ),
                         err.to_string(),
                     ],
                 });
@@ -811,6 +817,17 @@ async fn check_plugins(plugins: &[PluginConfig]) -> (Vec<DiagnosticCheck>, usize
     }
 
     (checks, total_plugin_hooks)
+}
+
+fn format_plugin_command_for_diagnostics(command: &[String]) -> String {
+    let Some((program, args)) = command.split_first() else {
+        return String::new();
+    };
+    if args.is_empty() {
+        program.clone()
+    } else {
+        format!("{program} ({} arg(s) redacted)", args.len())
+    }
 }
 
 fn check_hooks(
@@ -2287,5 +2304,113 @@ mod tests {
             redact_proxy_url("socks5://user@127.0.0.1:1080"),
             "socks5://[REDACTED]@127.0.0.1:1080"
         );
+    }
+
+    #[tokio::test]
+    async fn run_doctor_redacts_inline_credentials_from_malformed_toml_in_text_and_json() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("work");
+        std::fs::create_dir_all(&workdir).expect("create workdir");
+        let secret = "sk-synthetic-doctor-toml-secret-12345";
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            formatdoc! {r#"
+                [providers.openai]
+                wire = "openai"
+                api_key = "{secret}" trailing_syntax_error
+            "#},
+        )
+        .expect("write malformed config");
+
+        let session_db = dir.path().join("missing-sessions.db");
+        let stats_db = dir.path().join("missing-stats.db");
+
+        for json in [false, true] {
+            let mut out = Vec::new();
+            let _err = run_doctor(
+                DoctorArgs {
+                    config: Some(config_path.clone()),
+                    cwd: Some(workdir.clone()),
+                    trust: false,
+                    session_db: Some(session_db.clone()),
+                    stats_db: Some(stats_db.clone()),
+                    json,
+                },
+                &mut out,
+            )
+            .await
+            .expect_err("malformed config must fail doctor");
+
+            let rendered = String::from_utf8(out).expect("utf-8 doctor output");
+            assert!(
+                rendered.contains("line 3, column "),
+                "expected redacted line/column location (json={json}): {rendered}"
+            );
+            assert!(
+                !rendered.contains(secret),
+                "doctor output leaked inline TOML credential (json={json}): {rendered}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn run_doctor_redacts_plugin_command_arguments_in_diagnostics() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("work");
+        std::fs::create_dir_all(&workdir).expect("create workdir");
+        let secret_arg = "sk-synthetic-plugin-arg-secret-67890";
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            formatdoc! {r#"
+                default_model = "fast"
+
+                [providers.openai]
+                wire = "openai"
+                api_key = "test-key"
+
+                [models.fast]
+                provider = "openai"
+                model = "{TEST_MODEL}"
+
+                [[plugins]]
+                name = "secret-args"
+                command = ["false", "--api-key", "{secret_arg}"]
+
+                {DISABLE_OFFICIAL_PLUGINS_TOML}
+            "#},
+        )
+        .expect("write config");
+
+        let session_db = dir.path().join("missing-sessions.db");
+        let stats_db = dir.path().join("missing-stats.db");
+
+        for json in [false, true] {
+            let mut out = Vec::new();
+            let _err = run_doctor(
+                DoctorArgs {
+                    config: Some(config_path.clone()),
+                    cwd: Some(workdir.clone()),
+                    trust: false,
+                    session_db: Some(session_db.clone()),
+                    stats_db: Some(stats_db.clone()),
+                    json,
+                },
+                &mut out,
+            )
+            .await
+            .expect_err("broken plugin must fail doctor");
+
+            let rendered = String::from_utf8(out).expect("utf-8 doctor output");
+            assert!(
+                rendered.contains("command: false (2 arg(s) redacted)"),
+                "expected redacted plugin command line (json={json}): {rendered}"
+            );
+            assert!(
+                !rendered.contains("--api-key") && !rendered.contains(secret_arg),
+                "doctor output leaked plugin command arguments (json={json}): {rendered}"
+            );
+        }
     }
 }
