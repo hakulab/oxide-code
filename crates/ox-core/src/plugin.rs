@@ -228,8 +228,9 @@ struct SpawnSource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CrashReplay {
+enum CrashReplay<'a> {
     Allow,
+    AllowIfReadOnlyTool(&'a str),
     Forbid,
 }
 
@@ -517,7 +518,7 @@ impl PluginClient {
         })?;
 
         let replay = if self.is_read_only_tool(name) {
-            CrashReplay::Allow
+            CrashReplay::AllowIfReadOnlyTool(name)
         } else {
             CrashReplay::Forbid
         };
@@ -537,7 +538,16 @@ impl PluginClient {
             .manifest
             .tools
             .iter()
-            .any(|tool| tool.name == name && tool.read_only)
+            .rfind(|tool| tool.name == name)
+            .is_some_and(|tool| tool.read_only)
+    }
+
+    fn allows_crash_replay(&self, replay: CrashReplay<'_>) -> bool {
+        match replay {
+            CrashReplay::Allow => true,
+            CrashReplay::AllowIfReadOnlyTool(name) => self.is_read_only_tool(name),
+            CrashReplay::Forbid => false,
+        }
     }
 
     /// Queries the plugin's current slash commands via optional `command/list`.
@@ -738,7 +748,7 @@ impl PluginClient {
         &self,
         method: &str,
         params: Value,
-        replay: CrashReplay,
+        replay: CrashReplay<'_>,
     ) -> Result<Value, PluginError> {
         self.request_with_cancel(method, params, None, replay).await
     }
@@ -748,7 +758,7 @@ impl PluginClient {
         method: &str,
         params: Value,
         cancel: Option<&CancellationToken>,
-        replay: CrashReplay,
+        replay: CrashReplay<'_>,
     ) -> Result<Value, PluginError> {
         let (generation, transport) = {
             let slot = crate::lock_unpoisoned(&self.slot);
@@ -804,7 +814,7 @@ impl PluginClient {
                     return Err(failure.error);
                 }
                 let new_transport = self.ensure_restarted(generation, cancel).await?;
-                if failure.sent && replay == CrashReplay::Forbid {
+                if failure.sent && !self.allows_crash_replay(replay) {
                     return Err(failure.error);
                 }
                 let retry_id = self.next_id.fetch_add(1, Ordering::Relaxed);

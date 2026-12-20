@@ -495,11 +495,11 @@ where
         self.read_raw_line().await
     }
 
-    pub(crate) async fn read_raw_line(&mut self) -> io::Result<Option<String>> {
+    async fn read_raw_line(&mut self) -> io::Result<Option<String>> {
         read_line_into(&mut self.reader, &mut self.buf).await
     }
 
-    pub(crate) fn enqueue_line(&mut self, line: String) {
+    fn enqueue_line(&mut self, line: String) {
         self.queued.push_back(line);
     }
 }
@@ -507,8 +507,9 @@ where
 /// Sends a JSON-RPC 2.0 request to the peer over NDJSON and awaits the matching [`Response`].
 ///
 /// Interleaved requests and notifications arriving while awaiting the response are queued on
-/// `reader` so subsequent [`LineReader::read_line`] calls (such as the [`serve_ndjson`] loop)
-/// dispatch them in arrival order. Invalid lines and responses for other request IDs are skipped.
+/// `reader` and yielded in FIFO arrival order by subsequent [`LineReader::read_line`] calls
+/// (`serve_ndjson` continues to ignore notifications while dispatching requests). Invalid lines
+/// and responses for other request IDs are skipped.
 ///
 /// Serialization, I/O, EOF, and result-deserialization failures are returned as
 /// [`RpcError::internal_error`], while peer RPC errors are propagated verbatim.

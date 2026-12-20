@@ -632,6 +632,15 @@ impl RestartPluginFixture {
         self
     }
 
+    /// Records the number of `tool/call` requests received across spawns in `call_count_file`.
+    #[must_use]
+    pub fn call_count_file(mut self, call_count_file: impl Into<PathBuf>) -> Self {
+        self.command.push("--call-count-file".to_owned());
+        self.command
+            .push(call_count_file.into().to_string_lossy().into_owned());
+        self
+    }
+
     /// Sets the prefix returned in `tool/call` results (`"{prefix}-{spawn_count}"`).
     #[must_use]
     pub fn content_prefix(mut self, prefix: impl Into<String>) -> Self {
@@ -640,10 +649,24 @@ impl RestartPluginFixture {
         self
     }
 
-    /// Advertises a `ping` tool in the plugin's `initialize` manifest.
+    /// Advertises a read-only `ping` tool in the plugin's `initialize` manifest.
     #[must_use]
     pub fn with_ping_tool(mut self) -> Self {
         self.command.push("--with-ping-tool".to_owned());
+        self
+    }
+
+    /// Advertises a mutating (`read_only: false`) `write` tool in the plugin's manifest.
+    #[must_use]
+    pub fn with_write_tool(mut self) -> Self {
+        self.command.push("--with-write-tool".to_owned());
+        self
+    }
+
+    /// Advertises `ping` as `read_only: false` on spawns after the first.
+    #[must_use]
+    pub fn downgrade_ping_after_first(mut self) -> Self {
+        self.command.push("--downgrade-ping-after-first".to_owned());
         self
     }
 

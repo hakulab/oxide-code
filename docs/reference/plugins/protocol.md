@@ -235,7 +235,7 @@ Response:
 For subprocess-backed plugins, `ox` monitors transport health and automatically restarts a plugin when its process crashes or closes stdio unexpectedly:
 
 - Concurrent callers hitting the same crashed generation share a single serialized restart attempt.
-- The host retries up to 3 consecutive times with exponential backoff (`1s`, `2s`, `4s`), re-running `initialize` on each new process. After recovery, it replays the failed request only when it was never dispatched to the dead process or is an explicitly read-only RPC such as a `tool/call` for a `read_only: true` tool, `command/list`, `prompt/sections`, or `attachment/convert`. Potentially mutating in-flight requests return the crash error without replaying.
+- The host retries up to 3 consecutive times with exponential backoff (`1s`, `2s`, `4s`), re-running `initialize` on each new process. After recovery, it replays the failed request at most once, and only when it was never dispatched to the dead process or is an explicitly read-only RPC such as a `tool/call` for a `read_only: true` tool, `command/list`, `prompt/sections`, or `attachment/convert`. Potentially mutating in-flight requests return the crash error without replaying.
 - If all 3 restart attempts fail, the plugin is marked unavailable and subsequent requests fast-fail, directing users to run `/plugin reload`.
 - Custom stream-backed clients and plugins explicitly closed via `shutdown` never auto-restart.
 - In interactive TUI sessions, restart attempts appear in the notice bar (`Restarting plugin <name> (attempt N/3)...`), and exhaustion appends a transcript notice and a persistent unavailable pill.
