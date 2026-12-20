@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use tokio::process::Command;
 
 const MAX_DIFF_BYTES: usize = 512 * 1024;
@@ -283,19 +284,26 @@ async fn run_git_status_ok(cwd: &Path, args: &[&str]) -> bool {
 }
 
 async fn run_git_stdout(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    let fut = Command::new("git")
-        .args(args)
+    let mut cmd = Command::new("git");
+    cmd.args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .output();
+        .stderr(Stdio::piped());
 
-    let output = tokio::time::timeout(GIT_COMMAND_TIMEOUT, fut)
+    let mut child =
+        ProcessGroupChild::spawn(&mut cmd).map_err(|err| format!("failed to run git: {err}"))?;
+
+    let output = match child
+        .wait_with_bounded_output(None, Some(GIT_COMMAND_TIMEOUT), None, MAX_DIFF_BYTES + 4)
         .await
-        .map_err(|_| "git diff timed out".to_owned())?
-        .map_err(|err| format!("failed to run git: {err}"))?;
+        .map_err(|err| format!("failed to run git: {err}"))?
+    {
+        ProcessOutput::Completed(output) => output,
+        ProcessOutput::TimedOut | ProcessOutput::Cancelled => {
+            return Err("git diff timed out".to_owned());
+        }
+    };
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

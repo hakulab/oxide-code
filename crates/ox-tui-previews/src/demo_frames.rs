@@ -5,7 +5,8 @@ use indoc::{formatdoc, indoc};
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
-use ox_tui::{ActiveTrigger, App, Overlay, TriggerCandidate};
+use ox_tui::App;
+use ox_tui::preview_support::{ActiveTrigger, Overlay, TriggerCandidate};
 use serde_json::json;
 
 use crate::animated::{AnimatedPreview, FrameRecorder};

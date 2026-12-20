@@ -1,12 +1,15 @@
 //! Hyperlink extraction and autolink detection.
 
+#[cfg(test)]
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use ratatui::style::Style;
 use ratatui::text::Span;
 
+#[cfg(test)]
 use super::parser_options;
 use crate::style::theme::Theme;
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hyperlink {
     pub label: String,
@@ -15,6 +18,7 @@ pub struct Hyperlink {
 
 /// Extracts Markdown links, bare URLs, and `owner/repo#123` references, skipping code blocks and
 /// inline code.
+#[cfg(test)]
 pub fn extract_links(text: &str) -> Vec<Hyperlink> {
     let mut links = Vec::new();
     let mut in_code_block = false;
@@ -66,6 +70,7 @@ pub fn extract_links(text: &str) -> Vec<Hyperlink> {
     links
 }
 
+#[cfg(test)]
 enum AutolinkKind<'a> {
     BareUrl,
     IssueRef {
@@ -79,9 +84,11 @@ struct AutolinkMatch<'a> {
     start: usize,
     end: usize,
     label: &'a str,
+    #[cfg(test)]
     kind: AutolinkKind<'a>,
 }
 
+#[cfg(test)]
 impl AutolinkMatch<'_> {
     fn into_url(self) -> String {
         match self.kind {
@@ -95,6 +102,7 @@ impl AutolinkMatch<'_> {
     }
 }
 
+#[cfg(test)]
 fn extract_autolinks(text: &str, out: &mut Vec<Hyperlink>) {
     let mut rest = text;
     while let Some(m) = next_autolink(rest) {
@@ -170,6 +178,7 @@ fn find_next_bare_url(s: &str) -> Option<AutolinkMatch<'_>> {
             start,
             end: start + trimmed.len(),
             label: trimmed,
+            #[cfg(test)]
             kind: AutolinkKind::BareUrl,
         });
     }
@@ -222,6 +231,7 @@ fn find_next_issue_ref(s: &str) -> Option<AutolinkMatch<'_>> {
 
         let owner = &s[owner_start..slash];
         let repo = &s[repo_start..hash];
+        #[cfg(test)]
         let number = &s[hash + 1..end];
         if owner.starts_with('.') || owner.ends_with('.') || repo.starts_with('.') {
             continue;
@@ -231,6 +241,7 @@ fn find_next_issue_ref(s: &str) -> Option<AutolinkMatch<'_>> {
             start: owner_start,
             end,
             label: &s[owner_start..end],
+            #[cfg(test)]
             kind: AutolinkKind::IssueRef {
                 owner,
                 repo,

@@ -1,7 +1,5 @@
 //! Inline overlay and command palette rendering.
 
-use std::cell::Cell;
-
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
@@ -11,9 +9,9 @@ use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use super::hint_bar::hint_separator;
 use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
-use crate::app::App;
+use crate::app::{App, TopScrollState};
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
-use crate::input::overlay::{Overlay, PaletteEntry, PermissionChoice, PromptScroll};
+use crate::input::overlay::{Overlay, PaletteEntry, PermissionChoice};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::wrapping::{truncate_to_width, wrap_lines};
@@ -312,7 +310,7 @@ struct ConfirmView<'a> {
     selected: bool,
     confirm_label: &'a str,
     cancel_label: &'a str,
-    scroll: &'a PromptScroll,
+    scroll: &'a TopScrollState,
 }
 
 #[derive(Clone, Copy)]
@@ -323,7 +321,7 @@ struct PermissionView<'a> {
     session_rule: Option<&'a str>,
     allow_session: bool,
     selected: PermissionChoice,
-    scroll: &'a PromptScroll,
+    scroll: &'a TopScrollState,
 }
 
 const CONFIRM_BUTTON_GAP: &str = "  ";
@@ -393,7 +391,7 @@ struct ButtonPromptView<'a, T> {
     arguments: Option<&'a str>,
     session_rule: Option<&'a str>,
     selected: T,
-    scroll: &'a PromptScroll,
+    scroll: &'a TopScrollState,
     button_rows: Vec<Vec<(T, String)>>,
 }
 
@@ -490,7 +488,7 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
     let max_scroll = total_body_rows.saturating_sub(visible_body_rows);
     let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
     let visible_u16 = u16::try_from(visible_body_rows).unwrap_or(u16::MAX);
-    let clamped_scroll = view.scroll.sync_viewport(max_scroll_u16, visible_u16);
+    let clamped_scroll = view.scroll.record_viewport(visible_u16, max_scroll_u16);
 
     if total_body_rows > visible_body_rows && visible_body_rows > 0 {
         let indicator = scroll_position_indicator(
@@ -610,7 +608,7 @@ fn confirm_message_lines(
             ))],
             usize::from(content_width),
         );
-        if wrapped.len() == 1 {
+        if !wrapped.is_empty() && !wrapped.last().is_some_and(|l| l.spans.is_empty()) {
             wrapped.push(Line::default());
         }
         wrapped.extend(arg_lines);
@@ -803,7 +801,7 @@ struct InfoView<'a> {
     title: &'a str,
     body: &'a str,
     streaming: bool,
-    scroll: &'a Cell<u16>,
+    scroll: &'a TopScrollState,
     spinner: &'a str,
 }
 
@@ -904,7 +902,7 @@ fn render_inspector_overlay(
             .iter()
             .find(|(idx, _, _)| *idx == selected_idx)
     {
-        let mut scroll = usize::from(state.scroll.get().min(max_scroll_u16));
+        let mut scroll = usize::from(state.scroll.offset().min(max_scroll_u16));
         if start_line < scroll {
             scroll = start_line;
         } else if end_line > scroll + visible_lines {
@@ -916,7 +914,7 @@ fn render_inspector_overlay(
         }
         state
             .scroll
-            .set(u16::try_from(scroll.min(max_scroll)).unwrap_or(u16::MAX));
+            .set_offset(u16::try_from(scroll.min(max_scroll)).unwrap_or(u16::MAX));
     }
 
     let footer = format_inspector_footer(state, chrome.ascii);
@@ -934,7 +932,7 @@ fn render_inspector_overlay(
     );
 
     if visible_lines > 0 && area.width > 2 {
-        let clamped_scroll = usize::from(state.scroll.get());
+        let clamped_scroll = usize::from(state.scroll.offset());
         let inner = Rect::new(
             area.x.saturating_add(1),
             area.y.saturating_add(1),
@@ -991,7 +989,7 @@ fn format_inspector_footer(state: &InspectorState, ascii: bool) -> String {
 struct ScrollableOverlay<'a> {
     title: &'a str,
     lines: Vec<Line<'static>>,
-    scroll: &'a Cell<u16>,
+    scroll: &'a TopScrollState,
     ctx: RenderCtx<'a>,
     ascii: bool,
 }
@@ -1013,8 +1011,8 @@ fn render_scrollable_overlay(
     let visible_lines = usize::from(area.height.saturating_sub(2));
     let max_scroll = total_lines.saturating_sub(visible_lines);
     let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
-    let clamped_scroll = scroll.get().min(max_scroll_u16);
-    scroll.set(clamped_scroll);
+    let visible_u16 = u16::try_from(visible_lines).unwrap_or(u16::MAX);
+    let clamped_scroll = scroll.record_viewport(visible_u16, max_scroll_u16);
     let scrollable = total_lines > visible_lines;
 
     let border_budget = usize::from(area.width.saturating_sub(2));
@@ -1636,23 +1634,23 @@ mod tests {
         assert!(text.contains("↑/↓ scroll · c copy · Esc close"));
         assert!(text.contains("↓ 1-12/29"));
 
-        loaded.scroll_info(4, false);
+        loaded.scroll(4, false);
         let text = draw_overlay_text(&app, &loaded, ctx, 60, h);
         assert!(text.contains("c copy"));
         assert!(text.contains("↑↓ 5-16/29"));
         assert!(!text.contains("Line 1\n"));
         assert!(text.contains("Line 3"));
 
-        loaded.scroll_info(500, false);
+        loaded.scroll(500, false);
         let text = draw_overlay_text(&app, &loaded, ctx, 60, h);
         assert!(text.contains("↑ 18-29/29"));
         let clamped = match &loaded {
-            Overlay::Info { scroll, .. } => scroll.get(),
+            Overlay::Info { scroll, .. } => scroll.offset(),
             _ => unreachable!(),
         };
         assert!(clamped < 500);
-        loaded.scroll_info(1, true);
-        assert!(matches!(&loaded, Overlay::Info { scroll, .. } if scroll.get() == clamped - 1));
+        loaded.scroll(1, true);
+        assert!(matches!(&loaded, Overlay::Info { scroll, .. } if scroll.offset() == clamped - 1));
     }
 
     #[test]
@@ -1848,7 +1846,8 @@ mod tests {
         assert!(expanded_text.contains("check binary permissions"));
         assert!(expanded_text.contains("Enter collapse"));
 
-        expanded_overlay.scroll_info(2, false);
+        _ = draw_overlay_text(&app, &expanded_overlay, ctx, 84, 6);
+        expanded_overlay.scroll(2, false);
         let scrolled = draw_overlay_text(&app, &expanded_overlay, ctx, 84, 6);
         assert!(scrolled.contains("↑↓ 3-6/"));
         assert!(!scrolled.contains("Reloading plugins..."));

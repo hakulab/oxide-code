@@ -1,48 +1,19 @@
-//! Synchronous private stdio `ox-plugin-statusline` helper for deterministic TUI preview scenes.
+//! In-process `ox-plugin-statusline` helper for deterministic TUI preview scenes.
 
-use std::env;
-use std::io::{BufRead as _, BufReader, Write as _};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
 
-use ox_jsonrpc::{Request, Response};
-use ox_tui::{App, StatusLineInput, StatusLineOutput, parse_ansi_lines};
+use ox_plugin_statusline::protocol::parse_statusline_config;
+use ox_plugin_statusline::render::render_statusline_line;
+use ox_tui::App;
+use ox_tui::preview_support::{StatusLineInput, parse_ansi_lines};
 use ratatui::text::Line;
 
-const PLUGIN_BINARY_BASE: &str = "ox-plugin-statusline";
-
-pub struct StatuslineHelper {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
-    next_id: u64,
-}
+#[derive(Debug, Default)]
+pub struct StatuslineHelper;
 
 impl StatuslineHelper {
-    /// Panics if `ox-plugin-statusline` cannot be found or spawned (build it first with
-    /// `cargo build -p ox-plugin-statusline`).
     pub fn spawn() -> Self {
-        let bin = locate_statusline_binary().unwrap_or_else(|| {
-            panic!(
-                "could not locate `{PLUGIN_BINARY_BASE}` binary. Run \
-                 `cargo build -p ox-plugin-statusline` first or set OX_PLUGIN_STATUSLINE_BIN"
-            )
-        });
-        let mut child = Command::new(&bin)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap_or_else(|err| panic!("failed to spawn {}: {err}", bin.display()));
-        let stdin = child.stdin.take().expect("piped stdin must be available");
-        let stdout = child.stdout.take().expect("piped stdout must be available");
-        Self {
-            child,
-            stdin: Some(stdin),
-            stdout: BufReader::new(stdout),
-            next_id: 1,
-        }
+        Self
     }
 
     pub fn populate(&mut self, app: &mut App, width: u16) {
@@ -52,113 +23,8 @@ impl StatuslineHelper {
     }
 
     pub fn render_lines(&mut self, input: &StatusLineInput) -> Vec<Line<'static>> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let params = serde_json::to_value(input).expect("StatusLineInput must serialize");
-        let request = Request::new(id, "render", params);
-        let mut payload = serde_json::to_vec(&request).expect("JSON-RPC request must serialize");
-        payload.push(b'\n');
-
-        let stdin = self.stdin.as_mut().expect("helper stdin must stay open");
-        stdin
-            .write_all(&payload)
-            .and_then(|()| stdin.flush())
-            .expect("writing to ox-plugin-statusline stdin must succeed");
-
-        let mut line = String::new();
-        let n = self
-            .stdout
-            .read_line(&mut line)
-            .expect("reading from ox-plugin-statusline stdout must succeed");
-        assert!(n > 0, "ox-plugin-statusline closed stdout unexpectedly");
-
-        let response: Response =
-            serde_json::from_str(line.trim()).expect("valid JSON-RPC response");
-        let result = response
-            .into_result()
-            .expect("ox-plugin-statusline render returned an RPC error");
-        let output: StatusLineOutput =
-            serde_json::from_value(result).expect("valid StatusLineOutput payload");
-        parse_ansi_lines(&output.lines)
+        let config = parse_statusline_config(input).expect("valid statusline config");
+        let line = render_statusline_line(&config, input, &BTreeMap::new());
+        parse_ansi_lines([line])
     }
-}
-
-impl Drop for StatuslineHelper {
-    fn drop(&mut self) {
-        _ = self.stdin.take();
-        _ = self.child.kill();
-        _ = self.child.wait();
-    }
-}
-
-fn locate_statusline_binary() -> Option<PathBuf> {
-    if let Some(explicit) = env::var_os("OX_PLUGIN_STATUSLINE_BIN")
-        && !explicit.is_empty()
-    {
-        let path = PathBuf::from(explicit);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-
-    if let Ok(exe) = env::current_exe() {
-        for dir in exe.ancestors().skip(1).take(6) {
-            let candidate = dir.join(PLUGIN_BINARY_BASE);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    if let Some(path_var) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_var) {
-            let candidate = dir.join(PLUGIN_BINARY_BASE);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    ensure_workspace_statusline_binary()
-}
-
-fn ensure_workspace_statusline_binary() -> Option<PathBuf> {
-    static BUILT_BIN: OnceLock<Option<PathBuf>> = OnceLock::new();
-    BUILT_BIN
-        .get_or_init(|| {
-            let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .and_then(Path::parent)?;
-
-            let default_bin = workspace_root.join("target/debug").join(PLUGIN_BINARY_BASE);
-            if default_bin.is_file() {
-                return Some(default_bin);
-            }
-
-            let target_dir = workspace_root.join("target/statusline-test-bin");
-            let built_bin = target_dir.join("debug").join(PLUGIN_BINARY_BASE);
-            if built_bin.is_file() {
-                return Some(built_bin);
-            }
-
-            let status = Command::new(env!("CARGO"))
-                .args([
-                    "build",
-                    "--quiet",
-                    "--locked",
-                    "-p",
-                    PLUGIN_BINARY_BASE,
-                    "--target-dir",
-                ])
-                .arg(&target_dir)
-                .env_remove("CARGO_TARGET_DIR")
-                .env_remove("RUSTFLAGS")
-                .env_remove("CARGO_ENCODED_RUSTFLAGS")
-                .current_dir(workspace_root)
-                .status()
-                .ok()?;
-
-            (status.success() && built_bin.is_file()).then_some(built_bin)
-        })
-        .clone()
 }

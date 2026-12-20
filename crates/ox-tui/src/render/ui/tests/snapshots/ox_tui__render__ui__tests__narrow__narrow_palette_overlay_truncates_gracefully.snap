@@ -46,50 +46,6 @@ begin (/help for commands).
 ❯ Ask anything... (/help)
 ────────────────────────────────────────
 
-=== width 50 ===
-Type a prompt below and press Enter to begin
-(/help for commands).
-
-
-
-
-
-╭ Command Palette (Enter run, Esc cancel) ───────╮
-│ ⌕  Type to filter...                           │
-│ ────────────────────────────────────────────── │
-│ >  /archive       Archive the current session… │
-│    /btw           Ask an ephemeral read-only … │
-│    /clear         Clear the transcript and st… │
-│    /clear-screen  Redraw screen and hide earl… │
-│    /compact       Compact conversation histor… │
-│    /context       Show current context window… │
-╰────────────────────────────────────────────────╯
-──────────────────────────────────────────[MANUAL]
-❯ Ask anything... (/help)
-──────────────────────────────────────────────────
-
-=== width 60 ===
-Type a prompt below and press Enter to begin (/help for
-commands).
-
-
-
-
-
-╭ Command Palette (Enter run, Esc cancel) ─────────────────╮
-│ ⌕  Type to filter...                                     │
-│ ──────────────────────────────────────────────────────── │
-│ >  /archive       Archive the current session and start… │
-│    /btw           Ask an ephemeral read-only side quest… │
-│    /clear         Clear the transcript and start a new … │
-│    /clear-screen  Redraw screen and hide earlier turns … │
-│    /compact       Compact conversation history ([focus]) │
-│    /context       Show current context window token bre… │
-╰──────────────────────────────────────────────────────────╯
-────────────────────────────────────────────────────[MANUAL]
-❯ Ask anything... (/help)
-────────────────────────────────────────────────────────────
-
 === width 80 ===
 Type a prompt below and press Enter to begin (/help for commands).
 
@@ -111,25 +67,3 @@ Type a prompt below and press Enter to begin (/help for commands).
 ────────────────────────────────────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────
-
-=== width 100 ===
-Type a prompt below and press Enter to begin (/help for commands).
-
-
-
-
-
-
-╭ Command Palette (Enter run, Esc cancel) ─────────────────────────────────────────────────────────╮
-│ ⌕  Type to filter...                                                                             │
-│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
-│ >  /archive       Archive the current session and start a new session                            │
-│    /btw           Ask an ephemeral read-only side question without changing history              │
-│    /clear         Clear the transcript and start a new session                                   │
-│    /clear-screen  Redraw screen and hide earlier turns (keeps history)                           │
-│    /compact       Compact conversation history ([focus])                                         │
-│    /context       Show current context window token breakdown                                    │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-────────────────────────────────────────────────────────────────────────────────────────────[MANUAL]
-❯ Ask anything... (/help)
-────────────────────────────────────────────────────────────────────────────────────────────────────

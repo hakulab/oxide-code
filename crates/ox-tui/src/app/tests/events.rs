@@ -15,10 +15,10 @@ use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
+use super::super::tasks::{MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES};
 use super::super::{
-    AppAction, AppStatus, FullscreenMode, MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES,
-    MAX_TASK_PREVIEW_ENTRIES, TaskId, TaskKind, TaskState, ToolCallStatus, TranscriptEntry,
-    format_elapsed_compact,
+    AppAction, AppStatus, FullscreenMode, TaskId, TaskKind, TaskState, ToolCallStatus,
+    TranscriptEntry, format_elapsed_compact,
 };
 use super::{ctrl, key, super_key, test_app, type_text};
 use crate::notices::NoticeSeverity;
@@ -834,7 +834,7 @@ fn apply_agent_event_compaction_spinner_failure_and_warning() {
     );
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("test terminal");
     terminal
-        .draw(|frame| crate::render(&app, frame))
+        .draw(|frame| crate::render::ui::render(&app, frame))
         .expect("draw attempt 1");
     let first_frame = crate::test_support::buffer_text(terminal.backend().buffer());
     assert!(first_frame.contains("Compacting context..."));
@@ -845,7 +845,7 @@ fn apply_agent_event_compaction_spinner_failure_and_warning() {
         max_attempts: 3,
     });
     terminal
-        .draw(|frame| crate::render(&app, frame))
+        .draw(|frame| crate::render::ui::render(&app, frame))
         .expect("draw attempt 2");
     let retry_frame = crate::test_support::buffer_text(terminal.backend().buffer());
     assert!(retry_frame.contains("Compacting context (attempt 2/3)..."));

@@ -16,10 +16,12 @@ use ox_plugin_stats::{
     StatsReport, UsageSummary, build_stats_view,
 };
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
+use ox_tui::preview_support::{
+    ActiveTrigger, CachedPluginView, DiffFile, DiffFileStatus, DiffScope, DiffSnapshot,
+    HintContext, Overlay, PendingAttachment, TriggerCandidate, render, render_statusline,
+};
 use ox_tui::{
-    ActiveTrigger, App, CachedPluginView, DiffFile, DiffFileStatus, DiffScope, DiffSnapshot,
-    HintContext, ModePolicySummary, Overlay, PendingAttachment, StatusLineConfig, Theme,
-    TriggerCandidate, load_builtin_tui_preset, render, render_statusline, resolve_tui_config,
+    App, ModePolicySummary, StatusLineConfig, Theme, load_builtin_tui_preset, resolve_tui_config,
 };
 use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;

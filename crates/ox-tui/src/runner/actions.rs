@@ -67,9 +67,9 @@ where
         AppAction::Submit { text, attachments } => handle_submit_action(ctx, text, attachments),
         AppAction::Steer { message, mode } => handle_steer_action(ctx, message, mode),
         AppAction::AskSideQuestion(question) => {
-            start_btw_question(ctx.app, &question, ctx.active_btw, ctx.host);
+            start_btw_question(ctx.app, &question, &mut ctx.state.active_btw, ctx.host);
         }
-        AppAction::CancelSideQuestion => ctx.active_btw.cancel_and_clear(),
+        AppAction::CancelSideQuestion => ctx.state.active_btw.cancel_and_clear(),
         AppAction::Rewind {
             turn_index,
             prefill,
@@ -85,19 +85,21 @@ where
             ctx.app,
             topic.as_deref(),
             session_id.as_deref(),
-            ctx.active_side,
+            &mut ctx.state.active_side,
             ctx.host,
         ),
         AppAction::SubmitSideChat { prompt } => {
-            start_side_chat_turn(ctx.app, prompt, ctx.active_side, ctx.host);
+            start_side_chat_turn(ctx.app, prompt, &mut ctx.state.active_side, ctx.host);
         }
-        AppAction::CancelSideChat => ctx.active_side.cancel_and_clear(),
+        AppAction::CancelSideChat => ctx.state.active_side.cancel_and_clear(),
         AppAction::RefreshDiff {
             scope,
             generation,
             manual,
-        } => spawn_diff_refresh(ctx.app, scope, generation, manual, ctx.background_tx),
-        AppAction::CancelTask(task_id) => handle_cancel_task(ctx.app, task_id, ctx.background_tx),
+        } => spawn_diff_refresh(ctx.app, scope, generation, manual, &ctx.state.background_tx),
+        AppAction::CancelTask(task_id) => {
+            handle_cancel_task(ctx.app, task_id, &ctx.state.background_tx);
+        }
         AppAction::SendSubagentMessage { to, body } => {
             handle_send_subagent_message(ctx.app, &to, &body);
         }
@@ -110,29 +112,12 @@ where
             at,
             title,
         } => handle_fork_session_action(ctx, &session_id, at, title.as_deref()),
-        AppAction::Compact(focus) => {
-            ctx.active_idle_compact.cancel_and_clear();
-            spawn_manual_compact(
-                ctx.app,
-                ctx.active_manual_compact,
-                ctx.host,
-                ctx.background_tx,
-                focus,
-            );
-        }
-        AppAction::RequestRecap { manual } => {
-            spawn_recap(
-                ctx.app,
-                ctx.active_recap,
-                ctx.host,
-                ctx.background_tx,
-                manual,
-            );
-        }
+        AppAction::Compact(focus) => handle_compact_action(ctx, focus),
+        AppAction::RequestRecap { manual } => handle_recap_action(ctx, manual),
         AppAction::RunShell { command, inject } => handle_run_shell_action(ctx, command, inject),
         AppAction::CopyToClipboard(text) => copy_and_report(ctx.app, &text, None),
         AppAction::CopyCodeBlock { block, text } => copy_and_report(ctx.app, &text, Some(block)),
-        AppAction::PasteClipboard => spawn_clipboard_paste(ctx.background_tx),
+        AppAction::PasteClipboard => spawn_clipboard_paste(&ctx.state.background_tx),
         AppAction::WriteFile { path, content } => write_file_and_report(ctx.app, &path, &content),
         AppAction::InvokePluginCommand {
             plugin,
@@ -151,9 +136,9 @@ where
         AppAction::InterruptTurn => {
             handle_interrupt_turn(
                 ctx.app,
-                ctx.turn_persistence,
-                ctx.active_turn,
-                ctx.active_manual_compact,
+                &mut ctx.state.turn_persistence,
+                &mut ctx.state.active_turn,
+                &mut ctx.state.active_manual_compact,
             );
         }
         AppAction::Suspend => handle_suspend_action(ctx)?,
@@ -161,6 +146,33 @@ where
     }
 
     Ok(LoopControl::Continue)
+}
+
+fn handle_compact_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    focus: Option<String>,
+) {
+    ctx.state.active_idle_compact.cancel_and_clear();
+    spawn_manual_compact(
+        ctx.app,
+        &mut ctx.state.active_manual_compact,
+        ctx.host,
+        &ctx.state.background_tx,
+        focus,
+    );
+}
+
+fn handle_recap_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    manual: bool,
+) {
+    spawn_recap(
+        ctx.app,
+        &mut ctx.state.active_recap,
+        ctx.host,
+        &ctx.state.background_tx,
+        manual,
+    );
 }
 
 fn handle_submit_action<B, H>(
@@ -171,13 +183,13 @@ fn handle_submit_action<B, H>(
     B: Backend,
     H: RunnerHost<B>,
 {
-    ctx.active_idle_compact.cancel_and_clear();
-    cancel_active_recap(ctx.app, ctx.active_recap);
+    ctx.state.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
     if ctx.app.is_loading_plugins() {
         ctx.app.queue_pending_submit(text, attachments);
     } else {
         let messages = ctx.app.submit_user_message(text, attachments);
-        start_agent_turn(ctx.app, messages, ctx.active_turn, ctx.host);
+        start_agent_turn(ctx.app, messages, &mut ctx.state.active_turn, ctx.host);
     }
 }
 
@@ -247,7 +259,7 @@ fn handle_steer_action<B: Backend, H: RunnerHost<B>>(
     message: SteeringMessage,
     mode: SteeringMode,
 ) {
-    if let Some(ref tx) = ctx.active_turn.steering
+    if let Some(ref tx) = ctx.state.active_turn.steering
         && tx.send(message, mode).is_err()
     {
         ctx.app
@@ -291,7 +303,7 @@ fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
     }
     let needs_store_rewind = match (
         ctx.app.rewind_turn_message_index(turn_index),
-        effective_persisted_prefix_len(ctx.app, *ctx.turn_persistence),
+        effective_persisted_prefix_len(ctx.app, ctx.state.turn_persistence),
     ) {
         (Some(msg_idx), Some(persisted_len)) => msg_idx < persisted_len,
         _ => true,
@@ -304,12 +316,14 @@ fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
         );
         return;
     }
-    ctx.active_idle_compact.cancel_and_clear();
-    cancel_active_recap(ctx.app, ctx.active_recap);
+    ctx.state.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
     if ctx.app.apply_rewind(turn_index, prefill).is_some() {
         ctx.host.reset_context_fill();
     }
-    ctx.turn_persistence.clamp_to(ctx.app.messages().len());
+    ctx.state
+        .turn_persistence
+        .clamp_to(ctx.app.messages().len());
 }
 
 fn effective_persisted_prefix_len(app: &App, turn_persistence: TurnPersistence) -> Option<usize> {
@@ -331,7 +345,7 @@ fn guard_no_active_turn<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     action_label: &str,
 ) -> bool {
-    let reason = if ctx.active_turn.stream.is_some() || ctx.app.is_busy() {
+    let reason = if ctx.state.active_turn.stream.is_some() || ctx.app.is_busy() {
         "the agent is busy"
     } else if ctx.app.pending_submit().is_some() {
         "a prompt is queued"
@@ -389,9 +403,9 @@ fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B
         }
     };
     ctx.host.reset_context_fill();
-    ctx.active_idle_compact.cancel_and_clear();
-    cancel_active_recap(ctx.app, ctx.active_recap);
-    ctx.turn_persistence.reset(0);
+    ctx.state.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
+    ctx.state.turn_persistence.reset(0);
     ctx.app.clear_transcript();
     if let Some(new_id) = new_id {
         ctx.app.clear_permission_cache();
@@ -411,19 +425,19 @@ fn retry_unsaved_turn_before_transition<B: Backend, H: RunnerHost<B>>(
     notice_key: &'static str,
     action_gerund: &str,
 ) -> bool {
-    let Some(compacted) = ctx.turn_persistence.unsaved_compacted() else {
+    let Some(compacted) = ctx.state.turn_persistence.unsaved_compacted() else {
         return true;
     };
-    if ctx.app.messages().len() <= ctx.turn_persistence.prefix_len() {
+    if ctx.app.messages().len() <= ctx.state.turn_persistence.prefix_len() {
         return true;
     }
     match ctx.host.persist_turn_messages(
         ctx.app.messages(),
-        ctx.turn_persistence.prefix_len(),
+        ctx.state.turn_persistence.prefix_len(),
         compacted,
     ) {
         Ok(()) => {
-            ctx.turn_persistence.reset(ctx.app.messages().len());
+            ctx.state.turn_persistence.reset(ctx.app.messages().len());
             true
         }
         Err(err) => {
@@ -467,8 +481,8 @@ fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
     if !retry_unsaved_turn_before_transition(ctx, SESSION_FORK_NOTICE_KEY, "forking") {
         return;
     }
-    ctx.active_idle_compact.cancel_and_clear();
-    cancel_active_recap(ctx.app, ctx.active_recap);
+    ctx.state.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
     if let Some(len) = fork_and_switch_session(
         ctx.app,
         None,
@@ -477,7 +491,7 @@ fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
         turn_index.is_some(),
         ctx.host,
     ) {
-        ctx.turn_persistence.reset(len);
+        ctx.state.turn_persistence.reset(len);
         if let Some(text) = prefill {
             ctx.app.set_input(text);
         }
@@ -762,8 +776,8 @@ fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCon
     if !retry_unsaved_turn_before_transition(ctx, SESSION_ARCHIVE_NOTICE_KEY, "archiving") {
         return;
     }
-    ctx.active_idle_compact.cancel_and_clear();
-    cancel_active_recap(ctx.app, ctx.active_recap);
+    ctx.state.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
 
     let (Some(store), Some(session_id)) = (
         ctx.app.session_store().cloned(),
@@ -804,7 +818,7 @@ fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCon
     ctx.app.reset_usage_context();
     ctx.app.set_session_id(new_id.clone());
     ctx.app.replace_transcript_from_messages(Vec::new());
-    ctx.turn_persistence.reset(0);
+    ctx.state.turn_persistence.reset(0);
     sync_peer_session_metadata(ctx.app, &new_id, None);
     ctx.app.push_notice(
         SESSION_ARCHIVE_NOTICE_KEY,
@@ -837,13 +851,13 @@ fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
     if !retry_unsaved_turn_before_transition(ctx, SESSION_RESUME_NOTICE_KEY, "resuming") {
         return;
     }
-    ctx.active_idle_compact.cancel_and_clear();
-    cancel_active_recap(ctx.app, ctx.active_recap);
+    ctx.state.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
     let resumed_updated_at = session_updated_at(ctx.app, session_id);
     if !handle_switch_session(ctx.app, session_id, &mut |sid| ctx.host.switch_session(sid)) {
         return;
     }
-    ctx.turn_persistence.reset(ctx.app.messages().len());
+    ctx.state.turn_persistence.reset(ctx.app.messages().len());
     ctx.app
         .record_activity(tokio::time::Instant::now().into_std());
     if let (Some(threshold), Some(updated_at)) = (
@@ -855,9 +869,9 @@ fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
         ctx.app.mark_recapped_this_window();
         spawn_recap(
             ctx.app,
-            ctx.active_recap,
+            &mut ctx.state.active_recap,
             ctx.host,
-            ctx.background_tx,
+            &ctx.state.background_tx,
             false,
         );
     }
@@ -939,10 +953,10 @@ fn handle_fork_session_action<B: Backend, H: RunnerHost<B>>(
     if !retry_unsaved_turn_before_transition(ctx, SESSION_FORK_NOTICE_KEY, "forking") {
         return;
     }
-    ctx.active_idle_compact.cancel_and_clear();
-    cancel_active_recap(ctx.app, ctx.active_recap);
+    ctx.state.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
     if let Some(len) = handle_fork_session(ctx.app, session_id, at, title, ctx.host) {
-        ctx.turn_persistence.reset(len);
+        ctx.state.turn_persistence.reset(len);
     }
 }
 
@@ -1309,8 +1323,8 @@ fn handle_run_shell_action<B: Backend, H: RunnerHost<B>>(
 ) {
     spawn_shell_command(
         ctx.app,
-        ctx.background_tx,
-        ctx.shell_cancel.child_token(),
+        &ctx.state.background_tx,
+        ctx.state.shell_cancel.child_token(),
         command,
         inject,
     );
@@ -1518,11 +1532,11 @@ fn handle_invoke_plugin_action<B: Backend, H: RunnerHost<B>>(
 ) {
     spawn_plugin_command(
         ctx.app,
-        ctx.background_tx,
+        &ctx.state.background_tx,
         plugin,
         command,
         args,
-        *ctx.terminal_size,
+        ctx.state.terminal_size,
     );
 }
 
@@ -1696,8 +1710,8 @@ where
     _ = spawn_plugin_load(
         ctx.app,
         ctx.host,
-        ctx.background_tx,
-        ctx.active_plugin_load,
+        &ctx.state.background_tx,
+        &mut ctx.state.active_plugin_load,
         PluginLoadKind::Reload,
     );
 }
@@ -1882,7 +1896,7 @@ where
     B: Backend,
     H: RunnerHost<B>,
 {
-    spawn_single_plugin_reload(ctx.app, ctx.host, ctx.background_tx, name);
+    spawn_single_plugin_reload(ctx.app, ctx.host, &ctx.state.background_tx, name);
 }
 
 pub(super) fn spawn_single_plugin_reload<B, H>(
@@ -1986,7 +2000,7 @@ fn handle_restart_plugin_service<B, H>(
     B: Backend,
     H: RunnerHost<B>,
 {
-    spawn_service_restart(ctx.app, ctx.host, ctx.background_tx, plugin, service);
+    spawn_service_restart(ctx.app, ctx.host, &ctx.state.background_tx, plugin, service);
 }
 
 pub(super) fn spawn_service_restart<B, H>(
@@ -2100,7 +2114,7 @@ where
         ctx.app.apply_doctor_unavailable(generation);
         return;
     };
-    let tx = ctx.background_tx.clone();
+    let tx = ctx.state.background_tx.clone();
     tokio::spawn(async move {
         let result = runner.run().await;
         _ = tx.send(BackgroundEvent::Doctor(DoctorRunOutcome {
@@ -2285,7 +2299,7 @@ where
 {
     ctx.host.on_suspend(ctx.terminal)?;
     let size = ctx.terminal.size()?;
-    *ctx.terminal_size = (size.width, size.height);
+    ctx.state.terminal_size = (size.width, size.height);
     Ok(())
 }
 

@@ -1134,7 +1134,7 @@ fn quit_confirm_notice_surfaces_above_active_error_notices() {
         "urgent quit confirmation must surface above persistent Error notice in:\n{after}"
     );
 
-    let expire_at = Instant::now() + crate::QUIT_CONFIRM_WINDOW + Duration::from_secs(10);
+    let expire_at = Instant::now() + crate::app::QUIT_CONFIRM_WINDOW + Duration::from_secs(10);
     assert!(app.expire_pending_quit(expire_at));
     assert!(
         !app.prune_expired_notices(expire_at),
@@ -1146,7 +1146,7 @@ fn quit_confirm_notice_surfaces_above_active_error_notices() {
     );
     assert_eq!(
         app.notices().next_expiry(),
-        Some(expire_at + crate::DEFAULT_TOAST_DURATION)
+        Some(expire_at + crate::notices::DEFAULT_TOAST_DURATION)
     );
 }
 

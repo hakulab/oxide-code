@@ -25,7 +25,7 @@ use super::super::{
 use super::{
     TestHost, fork_from_store, run_loop_with_noop_handlers, run_test_loop, test_forked_session,
 };
-use crate::AppAction;
+use crate::app::AppAction;
 use crate::app::{PluginLoadKind, TranscriptEntry};
 use crate::notices::NoticeSeverity;
 use crate::style::config::TuiConfig;

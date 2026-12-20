@@ -60,10 +60,7 @@ use self::state::{
 };
 pub use self::state::{ScrollState, TopScrollState};
 use self::tasks::BackgroundTaskStripState;
-pub use self::tasks::{
-    BackgroundTaskRecord, MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES,
-    TaskKind, format_elapsed_compact,
-};
+pub use self::tasks::{BackgroundTaskRecord, TaskKind, format_elapsed_compact};
 use self::theme_picker::TuiOverrideLayers;
 use self::types::{
     ActiveOverlay, CopiedCodeBlock, LastClick, OverlayKind, PendingChord, PendingQuit,
@@ -1558,8 +1555,8 @@ impl App {
         self.composer.expanded_input()
     }
 
-    /// Replaces the input buffer, moves the cursor to the end, and clears history browsing,
-    /// active triggers, and folded paste state.
+    /// Replaces the input buffer, moves the cursor to the end, clears history browsing and
+    /// active triggers, and prunes unreferenced folded paste entries.
     pub fn set_input(&mut self, text: String) {
         self.composer.set_input(text);
     }

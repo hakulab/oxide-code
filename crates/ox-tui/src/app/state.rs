@@ -129,6 +129,15 @@ impl TopScrollState {
         self.max_scroll.get()
     }
 
+    #[must_use]
+    pub fn is_scrollable(&self) -> bool {
+        self.max_scroll.get() > 0
+    }
+
+    pub fn set_offset(&self, offset: u16) {
+        self.offset.set(offset);
+    }
+
     /// Last rendered viewport inner height in lines, or `0` before the first frame.
     #[must_use]
     pub fn viewport_height(&self) -> u16 {

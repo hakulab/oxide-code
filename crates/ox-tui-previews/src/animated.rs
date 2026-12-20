@@ -12,9 +12,8 @@ use ox_core::plugin::PluginTaskEvent;
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ox_protocol::plugin::TaskStartedParams;
-use ox_tui::{
-    App, DoctorCheck, DoctorCheckStatus, DoctorReport, Notice, NoticeAction, NoticeSeverity,
-};
+use ox_tui::preview_support::{Notice, NoticeAction, NoticeSeverity};
+use ox_tui::{App, DoctorCheck, DoctorCheckStatus, DoctorReport};
 use ox_tui_svg::CanvasPalette;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};

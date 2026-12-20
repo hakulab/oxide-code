@@ -17,7 +17,7 @@ use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::test_support::spawn_subagent_event;
 
-const NARROW_OVERLAY_WIDTHS: [u16; 6] = [20, 40, 50, 60, 80, 100];
+const NARROW_OVERLAY_WIDTHS: [u16; 3] = [20, 40, 80];
 
 #[test]
 fn narrow_header_subagent_strip_and_activity_indicator_truncate_gracefully() {

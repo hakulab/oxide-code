@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::overlay::{INFO_PAGE_SCROLL_STEP, OverlayOutcome, clamp_move};
+use super::overlay::{OverlayOutcome, clamp_move};
+use crate::app::TopScrollState;
 
 /// Stable identifier for an inspector row that survives live refreshes.
 ///
@@ -82,7 +83,7 @@ pub struct InspectorState {
     /// Set of expanded item IDs.
     pub expanded: BTreeSet<InspectorItemId>,
     /// Vertical scroll offset in rendered lines, clamped during render.
-    pub scroll: Cell<u16>,
+    pub scroll: TopScrollState,
     /// When `true`, render auto-scrolls the viewport to keep the selected row visible and resets
     /// this flag to `false`.
     pub follow_selection: Cell<bool>,
@@ -107,7 +108,7 @@ impl InspectorState {
             global_actions,
             selected_id,
             expanded: BTreeSet::new(),
-            scroll: Cell::new(0),
+            scroll: TopScrollState::new(),
             follow_selection: Cell::new(true),
         }
     }
@@ -263,12 +264,7 @@ impl InspectorState {
     /// Scrolls the viewport vertically by `lines` without moving selection.
     pub fn scroll_by(&self, lines: u16, up: bool) {
         self.follow_selection.set(false);
-        let next = if up {
-            self.scroll.get().saturating_sub(lines)
-        } else {
-            self.scroll.get().saturating_add(lines)
-        };
-        self.scroll.set(next);
+        self.scroll.scroll_by(lines, up);
     }
 
     /// Formats the selected item's name, summary, and full details for clipboard copying.
@@ -305,12 +301,12 @@ impl InspectorState {
             }
 
             (KeyCode::PageUp, KeyModifiers::NONE) => {
-                self.scroll_by(INFO_PAGE_SCROLL_STEP, true);
+                self.scroll_by(self.scroll.page_scroll_step(), true);
                 return None;
             }
 
             (KeyCode::PageDown, KeyModifiers::NONE) => {
-                self.scroll_by(INFO_PAGE_SCROLL_STEP, false);
+                self.scroll_by(self.scroll.page_scroll_step(), false);
                 return None;
             }
 
@@ -584,10 +580,10 @@ mod tests {
         assert!(empty.is_expanded("service:mcp:github"));
 
         assert_eq!(empty.handle_key(key(KeyCode::PageDown)), None);
-        assert_eq!(empty.scroll.get(), 5);
+        assert_eq!(empty.scroll.offset(), 10);
         assert!(!empty.follow_selection.get());
         assert_eq!(empty.handle_key(key(KeyCode::PageUp)), None);
-        assert_eq!(empty.scroll.get(), 0);
+        assert_eq!(empty.scroll.offset(), 0);
 
         assert_eq!(empty.handle_key(key(' ')), None);
         assert!(!empty.is_expanded("service:mcp:github"));

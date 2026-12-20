@@ -21,7 +21,7 @@ use crate::app::{
 use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::statusline::parse_ansi_lines;
-use crate::test_support::{buffer_text, spawn_subagent_event};
+use crate::test_support::{buffer_text, find_text, spawn_subagent_event, try_find_text};
 
 #[test]
 fn confirm_overlay_clicks_buttons_ignores_wheel_and_dismisses_without_click_through() {
@@ -1123,39 +1123,6 @@ fn push_completed_tool_turn(app: &mut App, prompt: &str, tool_name: &str, output
         turns: 1,
         messages,
     });
-}
-
-fn find_text(buf: &Buffer, needle: &str) -> (u16, u16) {
-    try_find_text(buf, needle).unwrap_or_else(|| {
-        panic!(
-            "text {needle:?} not found in rendered buffer:\n{}",
-            buffer_text(buf)
-        )
-    })
-}
-
-fn try_find_text(buf: &Buffer, needle: &str) -> Option<(u16, u16)> {
-    for y in 0..buf.area.height {
-        if let Some(x) = try_find_text_in_row(buf, y, needle) {
-            return Some((x, y));
-        }
-    }
-    None
-}
-
-fn try_find_text_in_row(buf: &Buffer, row: u16, needle: &str) -> Option<u16> {
-    let mut text = String::new();
-    let mut col_starts = Vec::with_capacity(usize::from(buf.area.width));
-    for x in 0..buf.area.width {
-        col_starts.push((text.len(), x));
-        text.push_str(buf[(x, row)].symbol());
-    }
-    let byte_idx = text.find(needle)?;
-    col_starts
-        .iter()
-        .rev()
-        .find(|&&(start, _)| start <= byte_idx)
-        .map(|&(_, x)| x)
 }
 
 fn left_click(col: u16, row: u16) -> MouseEvent {

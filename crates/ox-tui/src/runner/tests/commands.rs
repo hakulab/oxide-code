@@ -324,7 +324,7 @@ fn copy_and_report_to_formats_counts_warns_on_large_payload_and_reports_errors()
     );
 
     let mut fs_app = App::new("test-model");
-    let view = crate::CachedPluginView::from_value(serde_json::json!({
+    let view = crate::render::plugin_view_types::CachedPluginView::from_value(serde_json::json!({
         "title": "Stats",
         "lines": ["hello"],
     }))
@@ -365,8 +365,8 @@ fn copy_and_report_to_marks_code_block_copied_only_on_success() {
         }
     }
 
-    let block = crate::CodeBlockId {
-        surface: crate::CodeBlockSurface::Transcript,
+    let block = crate::app::CodeBlockId {
+        surface: crate::app::CodeBlockSurface::Transcript,
         entry_idx: 1,
         block_idx: 0,
     };

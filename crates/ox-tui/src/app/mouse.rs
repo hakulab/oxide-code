@@ -411,7 +411,7 @@ impl App {
                         | Overlay::Confirm { .. }
                         | Overlay::Permission { .. } => {
                             let step = self.tui_config.input.mouse.scroll_lines;
-                            active.overlay.scroll_info(step, up);
+                            active.overlay.scroll(step, up);
                         }
                         Overlay::Input { .. } => {}
                     }
