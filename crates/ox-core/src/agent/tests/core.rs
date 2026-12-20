@@ -811,6 +811,73 @@ async fn apply_model_target_refreshes_clears_and_restores_attachment_resolver() 
 }
 
 #[tokio::test]
+async fn apply_model_target_enforces_error_attachment_policy_without_catalog_model() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = Arc::new(ScriptedWire::from_turns([]));
+
+    let catalog_model = CatalogModel {
+        id: TEST_MODEL.to_owned(),
+        name: None,
+        wire: crate::config::ProviderWire::OpenAi,
+        context_window: 128_000,
+        max_output_tokens: 16_384,
+        supports_reasoning: false,
+        supported_efforts: Vec::new(),
+        input_modalities: vec![InputModality::Text, InputModality::Image],
+        max_attachment_bytes: None,
+        pricing: None,
+    };
+    let error_config = AttachmentsConfig {
+        policy: crate::config::AttachmentPolicy::Error,
+        ..AttachmentsConfig::default()
+    };
+    let resolver = Arc::new(AttachmentResolver::new(error_config, catalog_model));
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .build()
+        .with_attachment_resolver(resolver);
+
+    let uncataloged_target = crate::subagent::ResolvedModelTarget {
+        wire: Arc::clone(&wire) as Arc<dyn Wire>,
+        model: crate::test_support::TEST_MODEL_ALT.to_owned(),
+        provider: Some(crate::test_support::TEST_PROVIDER.to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: Some(128_000),
+        max_output_tokens: Some(16_384),
+        reasoning_effort: None,
+        catalog_model: None,
+    };
+    agent.apply_model_target(&uncataloged_target, None);
+    assert!(
+        agent.attachment_resolver().is_some(),
+        "policy = error must keep an attachment resolver after switching to an uncataloged model"
+    );
+
+    let image_msg = Message {
+        role: Role::User,
+        content: vec![ContentBlock::Attachment {
+            media_type: "image/png".to_owned(),
+            filename: Some("shot.png".to_owned()),
+            source: AttachmentSource::Base64 {
+                data: "iVBORw0KGgo=".to_owned(),
+            },
+        }],
+    };
+    let events: Vec<AgentEvent> = agent
+        .run(vec![image_msg], RunOptions::default())
+        .collect()
+        .await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Error(msg) if msg.contains("image/png"))),
+        "uncataloged model must still reject non-text attachments under policy = error: {events:?}"
+    );
+    assert_eq!(wire.recorded_requests().len(), 0);
+}
+
+#[tokio::test]
 async fn set_plugins_updates_attachment_resolver_template_across_uncataloged_model_switch() {
     let dir = tempdir().expect("create tempdir");
     let wire = Arc::new(ScriptedWire::from_turns([text_turn("converted-ok")]));

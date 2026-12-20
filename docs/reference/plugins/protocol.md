@@ -192,7 +192,7 @@ During `initialize`, the host resolves a shared protocol version from the plugin
 
 1. If `protocol_version` is present, the host accepts it when supported by the host (`[1]`) and rejects startup otherwise.
 2. Otherwise, if `supported_protocol_versions` is non-empty, the host selects the highest version present in both lists and rejects startup if the sets are disjoint.
-3. Otherwise, the manifest is treated as a legacy v1 plugin and accepted whenever the host supports v1.
+3. Otherwise, the host rejects startup because the manifest advertises no protocol version.
 
 On version mismatch, `ox` terminates the child process and reports an incompatible-protocol error. Optional `capabilities` flags all default to `false` when omitted:
 

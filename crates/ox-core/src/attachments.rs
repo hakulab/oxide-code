@@ -8,8 +8,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use thiserror::Error;
 
-use crate::catalog::CatalogModel;
-use crate::config::{AttachmentPolicy, AttachmentsConfig};
+use crate::catalog::{CatalogModel, InputModality};
+use crate::config::{AttachmentPolicy, AttachmentsConfig, ProviderWire};
 use crate::message::{AttachmentSource, ContentBlock, Message};
 use crate::plugin::{AttachmentConvertParams, PluginError, PluginManager};
 
@@ -303,6 +303,21 @@ pub(crate) fn strip_mime_params(raw: &str) -> &str {
     raw.split(';').next().unwrap_or("").trim()
 }
 
+fn uncataloged_text_only_model() -> CatalogModel {
+    CatalogModel {
+        id: String::new(),
+        name: None,
+        wire: ProviderWire::OpenAi,
+        context_window: 0,
+        max_output_tokens: 0,
+        supports_reasoning: false,
+        supported_efforts: Vec::new(),
+        input_modalities: vec![InputModality::Text],
+        max_attachment_bytes: None,
+        pricing: None,
+    }
+}
+
 /// Resolves [`ContentBlock::Attachment`] blocks against model capabilities and converter plugins.
 #[derive(Debug, Clone)]
 pub struct AttachmentResolver {
@@ -320,6 +335,28 @@ impl AttachmentResolver {
             model,
             plugins: None,
         }
+    }
+
+    /// Creates an [`AttachmentResolver`] for an optional [`CatalogModel`], falling back to a
+    /// text-only placeholder model when `catalog_model` is `None` and [`AttachmentPolicy::Error`]
+    /// is configured.
+    #[must_use]
+    pub fn from_optional_model(
+        config: AttachmentsConfig,
+        catalog_model: Option<CatalogModel>,
+    ) -> Option<Self> {
+        let model = match catalog_model {
+            Some(model) => model,
+            None if config.policy == AttachmentPolicy::Error => uncataloged_text_only_model(),
+            None => return None,
+        };
+        Some(Self::new(config, model))
+    }
+
+    /// Returns the attachment handling configuration used by this resolver.
+    #[must_use]
+    pub const fn config(&self) -> &AttachmentsConfig {
+        &self.config
     }
 
     /// Attaches a [`PluginManager`] used to look up and invoke `attachment/convert` plugins.
@@ -353,6 +390,22 @@ impl AttachmentResolver {
             config: self.config.clone(),
             model,
             plugins: self.plugins.clone(),
+        }
+    }
+
+    /// Returns a clone of this resolver targeting `catalog_model`, or a text-only fallback when
+    /// `catalog_model` is `None` and [`AttachmentPolicy::Error`] is active.
+    ///
+    /// Returns `None` when `catalog_model` is `None` and the policy is not
+    /// [`AttachmentPolicy::Error`].
+    #[must_use]
+    pub fn for_optional_model(&self, catalog_model: Option<&CatalogModel>) -> Option<Self> {
+        match catalog_model {
+            Some(model) => Some(self.with_model(model.clone())),
+            None if self.config.policy == AttachmentPolicy::Error => {
+                Some(self.with_model(uncataloged_text_only_model()))
+            }
+            None => None,
         }
     }
 

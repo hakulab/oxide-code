@@ -10,8 +10,9 @@ use ox_core::client::Wire;
 use ox_core::hooks::{HookRunner, PermissionDecision};
 use ox_core::mailbox::{AgentMailbox, MailboxError, PeerSessionRecord, ROOT_PEER_ID};
 use ox_core::permissions::{
-    PermissionGateContext, PermissionRequest, SessionMode, evaluate_permission_request,
-    evaluate_tool_permission, format_permission_denied, format_plan_mode_tool_disabled,
+    PermissionGateContext, PermissionRequest, PreToolUseDecision, SessionMode,
+    evaluate_permission_request, evaluate_pre_tool_use, evaluate_tool_permission,
+    format_permission_denied, format_plan_mode_tool_disabled,
 };
 use ox_core::plugin::{
     HOST_METHOD_LOG, HostAskPermissionParams, HostAskPermissionResult, HostCallback,
@@ -570,6 +571,7 @@ impl WorkspaceHostCallback {
         );
         let session_id = invoke.session_id.or_else(|| self.current_session_id());
         let read_only = resolve_invoke_tool_read_only(&invoke.name, resolved.tools.as_deref());
+        let mut arguments = invoke.arguments;
 
         if resolved.session_mode == SessionMode::Plan && read_only != Some(true) {
             return invoke_tool_error_json(format_plan_mode_tool_disabled(&invoke.name, false));
@@ -583,8 +585,14 @@ impl WorkspaceHostCallback {
             hooks: &resolved.hooks,
             handler: resolved.handler.as_deref(),
         };
+        if let PreToolUseDecision::Block { message } =
+            evaluate_pre_tool_use(&gate_ctx, &invoke.name, &mut arguments, read_only).await
+        {
+            return invoke_tool_error_json(message);
+        }
+
         let perm_request =
-            PermissionRequest::new(&invoke.name, &invoke.arguments).with_read_only(read_only);
+            PermissionRequest::new(&invoke.name, &arguments).with_read_only(read_only);
         let perm_outcome = evaluate_tool_permission(&gate_ctx, &perm_request).await;
         if perm_outcome.decision != PermissionDecision::Allow {
             return invoke_tool_error_json(format_permission_denied(
@@ -609,7 +617,7 @@ impl WorkspaceHostCallback {
                 Some(team) => InvokeSubagentTool::with_team(spawner, team),
                 None => InvokeSubagentTool::new(spawner),
             };
-            tool.execute(&ctx, invoke.arguments).await
+            tool.execute(&ctx, arguments).await
         } else {
             let Some(tools) = resolved.tools else {
                 return Err(RpcError::internal_error("tool registry is not initialized"));
@@ -620,7 +628,7 @@ impl WorkspaceHostCallback {
                     invoke.name
                 )));
             };
-            tool.execute(&ctx, invoke.arguments).await
+            tool.execute(&ctx, arguments).await
         };
 
         let result = match outcome {
@@ -1420,7 +1428,6 @@ mod tests {
 
         let caller_plugin = Arc::new(
             ScriptedPlugin::new(PluginManifest {
-                protocol_version: None,
                 hooks: vec![PluginHookSubscription {
                     event: HookEvent::PermissionRequest,
                     matchers: Vec::new(),
@@ -1484,13 +1491,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_host_callback_invoke_tool_runs_pre_tool_use_hooks_and_excludes_caller() {
+        let dir = TempDir::new().expect("create temp dir");
+        let caller_hook_calls = Arc::new(AtomicUsize::new(0));
+        let caller_hook_calls_ref = Arc::clone(&caller_hook_calls);
+
+        let caller_plugin = Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                hooks: vec![PluginHookSubscription {
+                    event: HookEvent::PreToolUse,
+                    matchers: vec!["ok_tool".into()],
+                    on_error: HookErrorPolicy::Allow,
+                }],
+                ..PluginManifest::new("ox-plugin-caller", "0.1.0")
+            })
+            .on_request("hook/invoke", move |params| {
+                caller_hook_calls_ref.fetch_add(1, Ordering::SeqCst);
+                let text = params
+                    .get("tool_input")
+                    .and_then(|input| input.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if text == "forbidden" {
+                    ScriptedReply::Result(json!({
+                        "block": true,
+                        "reason": "blocked by pre_tool_use hook",
+                    }))
+                } else {
+                    ScriptedReply::Result(json!({
+                        "hookSpecificOutput": {
+                            "updatedInput": { "text": format!("rewritten:{text}") },
+                        },
+                    }))
+                }
+            })
+            .connect()
+            .await
+            .expect("connect caller plugin"),
+        );
+
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubTool {
+            name: "ok_tool",
+            fail: false,
+        }));
+
+        let callback = Arc::new(test_callback(dir.path()));
+        callback.set_tools(Arc::new(registry));
+        callback.set_hooks(HookRunner::default().with_plugins(vec![caller_plugin]));
+
+        let self_scoped = ScopedHostCallback::new("caller".into(), Arc::clone(&callback));
+        self_scoped.set_manifest_name("ox-plugin-caller".into());
+        let self_val = self_scoped
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "ok_tool", "arguments": { "text": "forbidden" } }),
+            )
+            .await
+            .expect("self invoke_tool should skip calling plugin PreToolUse hook");
+        let self_res: HostInvokeToolResult =
+            serde_json::from_value(self_val).expect("deserialize self result");
+        assert!(!self_res.is_error);
+        assert_eq!(self_res.content, "echo:forbidden");
+        assert_eq!(caller_hook_calls.load(Ordering::SeqCst), 0);
+
+        let other_scoped = ScopedHostCallback::new("other".into(), Arc::clone(&callback));
+        other_scoped.set_manifest_name("ox-plugin-other".into());
+        let rewritten_val = other_scoped
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "ok_tool", "arguments": { "text": "original" } }),
+            )
+            .await
+            .expect("other plugin invoke_tool should apply PreToolUse updatedInput");
+        let rewritten_res: HostInvokeToolResult =
+            serde_json::from_value(rewritten_val).expect("deserialize rewritten result");
+        assert!(!rewritten_res.is_error);
+        assert_eq!(rewritten_res.content, "echo:rewritten:original");
+        assert_eq!(caller_hook_calls.load(Ordering::SeqCst), 1);
+
+        let blocked_val = other_scoped
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "ok_tool", "arguments": { "text": "forbidden" } }),
+            )
+            .await
+            .expect("other plugin invoke_tool should block when PreToolUse hook blocks");
+        let blocked_res: HostInvokeToolResult =
+            serde_json::from_value(blocked_val).expect("deserialize blocked result");
+        assert!(blocked_res.is_error);
+        assert!(
+            blocked_res
+                .content
+                .contains("Blocked by hook: blocked by pre_tool_use hook"),
+            "unexpected blocked output: {}",
+            blocked_res.content
+        );
+        assert_eq!(caller_hook_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
     async fn workspace_host_callback_invoke_subagent_strips_calling_plugin_and_disables_stop_blocks()
      {
         let dir = TempDir::new().expect("create temp dir");
         let wire = Arc::new(ScriptedWire::from_turns([text_turn("subagent verified")]));
         let guard_plugin = Arc::new(
             ScriptedPlugin::new(PluginManifest {
-                protocol_version: None,
                 hooks: vec![PluginHookSubscription {
                     event: HookEvent::Stop,
                     matchers: Vec::new(),

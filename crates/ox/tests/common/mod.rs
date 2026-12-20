@@ -1,5 +1,6 @@
 //! Shared helpers for `ox` CLI integration tests.
 
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -26,14 +27,39 @@ pub fn isolated_ox_cmd(root: &Path) -> Command {
     cmd
 }
 
-/// Isolates `HOME`, XDG directories, and plugin overrides for an `ox` child process under `root`.
+/// Isolates `HOME`, XDG directories, `PATH` (stripping host-installed `ox-plugin-*` binaries),
+/// and plugin overrides for an `ox` child process under `root`.
 pub fn isolate_xdg_env(cmd: &mut Command, root: &Path) {
     for (key, path) in prepare_xdg_sandbox(root) {
         cmd.env(key, path);
     }
+    if let Some(path) = isolated_path() {
+        cmd.env("PATH", path);
+    }
     for key in ISOLATED_ENV_REMOVALS {
         cmd.env_remove(key);
     }
+}
+
+/// Returns `PATH` with any directory containing a host-installed `ox-plugin-*` binary removed, so
+/// offline CLI tests only discover plugins built alongside `CARGO_BIN_EXE_ox` or configured
+/// explicitly.
+#[must_use]
+pub fn isolated_path() -> Option<OsString> {
+    let raw = std::env::var_os("PATH")?;
+    let filtered = std::env::split_paths(&raw).filter(|dir| !dir_has_ox_plugin(dir));
+    std::env::join_paths(filtered).ok()
+}
+
+fn dir_has_ox_plugin(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("ox-plugin-"))
+        })
+    })
 }
 
 /// Creates isolated `HOME` and XDG subdirectories under `root` and returns their env pairs.

@@ -9,9 +9,9 @@ use anyhow::{Context as _, Result, bail};
 use futures_util::future::join_all;
 use ox_core::agent::{Agent, PermissionHandler};
 use ox_core::attachments::AttachmentResolver;
-use ox_core::catalog::{CatalogModel, InputModality};
+use ox_core::catalog::CatalogModel;
 use ox_core::client::Wire;
-use ox_core::config::{AgentProfile, AttachmentPolicy, AttachmentsConfig, ProviderWire};
+use ox_core::config::{AgentProfile, AttachmentsConfig};
 use ox_core::hooks::{HookConfig, HookRunner};
 use ox_core::mailbox::{AgentMailbox, ListPeersTool, ROOT_PEER_ID, SendMessageTool};
 use ox_core::permissions::SessionMode;
@@ -619,23 +619,7 @@ pub(crate) fn build_attachment_resolver(
     catalog_model: Option<CatalogModel>,
     plugins: &[Arc<PluginClient>],
 ) -> Option<Arc<AttachmentResolver>> {
-    let model = match catalog_model {
-        Some(model) => model,
-        None if attachments_cfg.policy == AttachmentPolicy::Error => CatalogModel {
-            id: String::new(),
-            name: None,
-            wire: ProviderWire::OpenAi,
-            context_window: 0,
-            max_output_tokens: 0,
-            supports_reasoning: false,
-            supported_efforts: Vec::new(),
-            input_modalities: vec![InputModality::Text],
-            max_attachment_bytes: None,
-            pricing: None,
-        },
-        None => return None,
-    };
-    let mut resolver = AttachmentResolver::new(attachments_cfg, model);
+    let mut resolver = AttachmentResolver::from_optional_model(attachments_cfg, catalog_model)?;
     if !plugins.is_empty() {
         resolver = resolver.with_plugins(Arc::new(PluginManager::from_clients(plugins.to_vec())));
     }
@@ -1613,33 +1597,29 @@ mod tests {
         let callback: Arc<dyn HostCallback> = test_callback(dir.path());
 
         let dyn_client = Arc::new(
-            ScriptedPlugin::new(PluginManifest {
-                protocol_version: None,
-                ..PluginManifest::new("dyn", "0.1.0")
-            })
-            .with_callback(Arc::clone(&callback))
-            .on_request("prompt/sections", move |params| {
-                assert_eq!(
-                    params.get("cwd").and_then(Value::as_str),
-                    Some(expected_cwd.as_str())
-                );
-                let content = match params.get("trusted").and_then(Value::as_bool) {
-                    Some(true) => "Dynamic plugin section",
-                    Some(false) => "Untrusted dynamic plugin section",
-                    None => panic!("expected trusted bool in prompt/sections params"),
-                };
-                ScriptedReply::Result(json!({
-                    "sections": [{ "name": "dyn_sec", "content": content }],
-                }))
-            })
-            .connect()
-            .await
-            .expect("connect dyn plugin"),
+            ScriptedPlugin::new(PluginManifest::new("dyn", "0.1.0"))
+                .with_callback(Arc::clone(&callback))
+                .on_request("prompt/sections", move |params| {
+                    assert_eq!(
+                        params.get("cwd").and_then(Value::as_str),
+                        Some(expected_cwd.as_str())
+                    );
+                    let content = match params.get("trusted").and_then(Value::as_bool) {
+                        Some(true) => "Dynamic plugin section",
+                        Some(false) => "Untrusted dynamic plugin section",
+                        None => panic!("expected trusted bool in prompt/sections params"),
+                    };
+                    ScriptedReply::Result(json!({
+                        "sections": [{ "name": "dyn_sec", "content": content }],
+                    }))
+                })
+                .connect()
+                .await
+                .expect("connect dyn plugin"),
         );
 
         let static_client = Arc::new(
             ScriptedPlugin::new(PluginManifest {
-                protocol_version: None,
                 prompt_sections: vec![PromptSection::new(
                     "static_sec",
                     "Manifest fallback section",

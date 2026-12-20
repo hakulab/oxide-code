@@ -689,6 +689,8 @@ impl AgentSpawner {
                 || (self.model_resolver.is_none() && target.model == self.default_model)
             {
                 agent = agent.with_attachment_resolver(Arc::clone(resolver));
+            } else if let Some(fallback) = resolver.for_optional_model(None) {
+                agent = agent.with_attachment_resolver(Arc::new(fallback));
             }
         }
         if let Some(handler) = &self.permission_handler {

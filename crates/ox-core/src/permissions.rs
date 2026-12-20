@@ -13,7 +13,7 @@ pub use cache::{
 pub use ox_protocol::plugin::SessionMode;
 
 use crate::agent::PermissionHandler;
-use crate::hooks::{HookInput, HookRunner, PermissionDecision};
+use crate::hooks::{HookInput, HookOutcome, HookRunner, PermissionDecision};
 use crate::tools::EXIT_PLAN_MODE_TOOL_NAME;
 
 /// User-facing guidance emitted when [`SessionMode::Auto`] is requested without an active
@@ -104,6 +104,62 @@ pub struct PermissionCheckOutcome {
     pub decision: PermissionDecision,
     /// Optional human-readable reason for the decision.
     pub reason: Option<String>,
+}
+
+/// Result returned by [`evaluate_pre_tool_use`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreToolUseDecision {
+    /// Allow the tool invocation to proceed, optionally appending `system_message`.
+    Allow {
+        /// Optional context string returned by a hook.
+        system_message: Option<String>,
+    },
+    /// Block the tool invocation with a formatted error message.
+    Block {
+        /// Human-readable reason returned to the caller.
+        message: String,
+    },
+}
+
+/// Evaluates [`HookEvent::PreToolUse`](crate::hooks::HookEvent::PreToolUse) hooks for a tool
+/// invocation, updating `arguments` in place when a hook rewrites the tool input.
+pub async fn evaluate_pre_tool_use(
+    ctx: &PermissionGateContext<'_>,
+    tool_name: &str,
+    arguments: &mut Value,
+    read_only: Option<bool>,
+) -> PreToolUseDecision {
+    if ctx.hooks.is_empty() {
+        return PreToolUseDecision::Allow {
+            system_message: None,
+        };
+    }
+
+    let pre_input = HookInput::pre_tool_use(ctx.cwd, tool_name, arguments.clone())
+        .with_trusted(ctx.trusted)
+        .with_session_id(ctx.session_id.map(str::to_owned))
+        .with_session_mode(ctx.session_mode)
+        .with_tool_read_only(read_only);
+
+    match ctx.hooks.run(&pre_input).await {
+        HookOutcome::Block { reason } => PreToolUseDecision::Block {
+            message: format!("Blocked by hook: {reason}"),
+        },
+
+        HookOutcome::Allow {
+            system_message,
+            updated_input,
+        } => {
+            if let Some(updated) = updated_input {
+                *arguments = updated;
+            }
+            PreToolUseDecision::Allow { system_message }
+        }
+
+        HookOutcome::Error { .. } => PreToolUseDecision::Allow {
+            system_message: None,
+        },
+    }
 }
 
 /// Evaluates whether `request` may execute.

@@ -533,6 +533,18 @@ impl PluginClient {
         })
     }
 
+    /// Returns the current [`ToolDefinition`] advertised by the plugin's live manifest for `name`,
+    /// or `None` if the tool is not advertised (for example after a restart removed it).
+    #[must_use]
+    pub fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
+        crate::lock_unpoisoned(&self.handshake)
+            .manifest
+            .tools
+            .iter()
+            .rfind(|tool| tool.name == name)
+            .cloned()
+    }
+
     fn is_read_only_tool(&self, name: &str) -> bool {
         crate::lock_unpoisoned(&self.handshake)
             .manifest
@@ -783,6 +795,11 @@ impl PluginClient {
                 return Err(PluginError::Closed);
             }
             let new_transport = self.ensure_restarted(generation, cancel).await?;
+            if matches!(replay, CrashReplay::AllowIfReadOnlyTool(_))
+                && !self.allows_crash_replay(replay)
+            {
+                return Err(PluginError::Closed);
+            }
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
             return new_transport
                 .send_request(RpcCall {
@@ -1234,23 +1251,40 @@ fn lifecycle_timeout(timeout: Option<Duration>) -> Duration {
 /// [`Tool`] adapter backed by a remote tool hosted in a [`PluginClient`].
 pub struct PluginTool {
     client: Arc<PluginClient>,
-    spec: ToolDefinition,
+    fallback_spec: ToolDefinition,
 }
 
 impl PluginTool {
     /// Creates a new [`PluginTool`] delegating `spec` to `client`.
     pub fn new(client: Arc<PluginClient>, spec: ToolDefinition) -> Self {
-        Self { client, spec }
+        Self {
+            client,
+            fallback_spec: spec,
+        }
     }
 }
 
 #[async_trait]
 impl Tool for PluginTool {
     fn spec(&self) -> ToolSpec {
-        self.spec.clone()
+        self.client
+            .tool_definition(&self.fallback_spec.name)
+            .unwrap_or_else(|| {
+                let mut removed = self.fallback_spec.clone();
+                removed.read_only = false;
+                removed
+            })
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        if self
+            .client
+            .tool_definition(&self.fallback_spec.name)
+            .is_none()
+        {
+            return Err(ToolError::NotFound(self.fallback_spec.name.clone()));
+        }
+
         let options = ToolCallOptions {
             cwd: Some(ctx.cwd.as_path()),
             trusted: ctx.trusted,
@@ -1259,7 +1293,11 @@ impl Tool for PluginTool {
             agent_id: ctx.agent_id.as_deref(),
         };
 
-        match self.client.call_tool(&self.spec.name, args, options).await {
+        match self
+            .client
+            .call_tool(&self.fallback_spec.name, args, options)
+            .await
+        {
             Ok(output) => Ok(output),
 
             Err(PluginError::Cancelled) => Ok(ToolOutput::error(crate::CANCELLED_BY_USER_MESSAGE)),

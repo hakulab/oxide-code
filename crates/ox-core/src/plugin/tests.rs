@@ -11,9 +11,10 @@ use super::*;
 use crate::agent::{AgentEvent, RunOptions};
 use crate::hooks::PermissionDecision;
 use crate::message::Message;
+use crate::permissions::SessionMode;
 use crate::test_support::{
-    AgentTestBuilder, RestartPluginFixture, ScriptedPlugin, ScriptedReply, TEST_MODEL,
-    TEST_PROVIDER, test_manifest, tool_call_turn,
+    AgentTestBuilder, RestartPluginFixture, ScriptedPlugin, ScriptedReply, ScriptedWire,
+    TEST_MODEL, TEST_PROVIDER, test_manifest, text_turn, tool_call_turn,
 };
 
 #[tokio::test]
@@ -1871,6 +1872,113 @@ async fn crash_recovery_skips_replay_when_restarted_manifest_withdraws_read_only
     assert_eq!(follow_up, ToolOutput::ok("ok-2"));
     assert_eq!(read_spawn_count(&spawns), 2);
     assert_eq!(read_spawn_count(&calls), 2);
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn plan_mode_rejects_plugin_tool_after_restart_downgrades_read_only() {
+    let dir = tempdir().expect("tempdir");
+    let spawns = dir.path().join("plan-downgrade-spawns");
+    let calls = dir.path().join("plan-downgrade-calls");
+    let cfg = RestartPluginFixture::new("plan-downgrade", &spawns)
+        .call_count_file(&calls)
+        .with_ping_tool()
+        .downgrade_ping_after_first()
+        .build();
+
+    let client = Arc::new(
+        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+            .await
+            .expect("spawn plan-downgrade fixture"),
+    );
+
+    let mut registry = ToolRegistry::new();
+    register_plugin_tools(&mut registry, &client);
+    assert_eq!(registry.is_read_only("ping"), Some(true));
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call-1", "ping", json!({})),
+        text_turn("before-restart-done"),
+        tool_call_turn("call-2", "ping", json!({})),
+        text_turn("after-restart-done"),
+    ]));
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(registry)
+        .build();
+    agent.set_session_mode(SessionMode::Plan);
+
+    let first_events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("run ping")], RunOptions::default())
+        .collect()
+        .await;
+    assert!(
+        first_events.iter().any(|event| matches!(
+            event,
+            AgentEvent::ToolResult {
+                name,
+                content,
+                is_error: false,
+                ..
+            } if name == "ping" && content == "ok-1"
+        )),
+        "expected read-only ping to succeed in Plan mode before restart: {first_events:?}"
+    );
+    assert_eq!(read_spawn_count(&calls), 1);
+
+    client.reload().await.expect("restart plugin");
+    assert_eq!(agent.tools().is_read_only("ping"), Some(false));
+
+    let second_events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("run ping again")], RunOptions::default())
+        .collect()
+        .await;
+    assert!(
+        second_events.iter().any(|event| matches!(
+            event,
+            AgentEvent::ToolResult {
+                name,
+                content,
+                is_error: true,
+                ..
+            } if name == "ping" && content.contains("disabled in Plan mode")
+        )),
+        "expected downgraded ping tool to be blocked in Plan mode after restart: {second_events:?}"
+    );
+    assert_eq!(read_spawn_count(&calls), 1);
+
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn plugin_tool_fails_cleanly_when_restart_removes_tool() {
+    let dir = tempdir().expect("tempdir");
+    let spawns = dir.path().join("remove-spawns");
+    let cfg = RestartPluginFixture::new("remove-tool", &spawns)
+        .with_ping_tool()
+        .remove_ping_after_first()
+        .build();
+
+    let client = Arc::new(
+        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+            .await
+            .expect("spawn remove-tool fixture"),
+    );
+    let tool = PluginTool::new(Arc::clone(&client), client.manifest().tools[0].clone());
+    assert!(tool.spec().read_only);
+
+    client.reload().await.expect("restart plugin");
+    assert!(!tool.spec().read_only);
+
+    let err = tool
+        .execute(&ToolContext::new(dir.path()), json!({}))
+        .await
+        .expect_err("removed tool must fail cleanly");
+    assert!(
+        matches!(err, ToolError::NotFound(ref name) if name == "ping"),
+        "expected ToolError::NotFound(\"ping\"), got: {err:?}"
+    );
+
     client.shutdown().await.expect("shutdown");
 }
 

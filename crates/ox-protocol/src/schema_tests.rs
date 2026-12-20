@@ -86,7 +86,7 @@ fn wire_schema_matches_golden() {
 }
 
 #[test]
-fn negotiate_protocol_handles_explicit_supported_legacy_and_mismatches() {
+fn negotiate_protocol_handles_explicit_supported_and_mismatches() {
     let base_manifest = |protocol_version: Option<u32>, supported: Vec<u32>| PluginManifest {
         protocol_version,
         supported_protocol_versions: supported,
@@ -140,20 +140,21 @@ fn negotiate_protocol_handles_explicit_supported_legacy_and_mismatches() {
         })
     );
 
-    let legacy = base_manifest(None, Vec::new());
+    let versionless = base_manifest(None, Vec::new());
+    let versionless_err = negotiate_protocol(&[PROTOCOL_VERSION], &versionless)
+        .expect_err("versionless manifest must be rejected");
     assert_eq!(
-        negotiate_protocol(&[PROTOCOL_VERSION], &legacy),
-        Ok(NegotiatedProtocol {
-            version: PROTOCOL_VERSION,
-            capabilities: legacy.capabilities.clone(),
-        })
+        versionless_err,
+        ProtocolVersionMismatch {
+            host_versions: vec![PROTOCOL_VERSION],
+            plugin_versions: Vec::new(),
+        }
     );
-    assert_eq!(
-        negotiate_protocol(&[2], &legacy),
-        Err(ProtocolVersionMismatch {
-            host_versions: vec![2],
-            plugin_versions: vec![PROTOCOL_VERSION],
-        })
+    assert!(
+        versionless_err
+            .to_string()
+            .contains("advertised no protocol versions"),
+        "unexpected mismatch display: {versionless_err}"
     );
 }
 
