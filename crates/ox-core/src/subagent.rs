@@ -1,48 +1,46 @@
 //! Unified subagent spawning (`Agent` + [`SpawnSpec`]) and the `invoke_subagent` tool.
 
 mod resolver;
+mod spec;
 pub mod team;
+mod tool;
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
-use async_trait::async_trait;
 use futures_util::StreamExt as _;
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned};
-use serde::Deserialize;
-use serde_json::{Value, json};
-use thiserror::Error;
 
 use crate::agent::{
-    Agent, AgentConfig, AgentEvent, AgentEventStream, AgentStopReason, DEFAULT_MAX_STOP_BLOCKS,
-    PermissionHandler, ROOT_AGENT_ID, RunOptions,
+    Agent, AgentConfig, AgentEvent, DEFAULT_MAX_STOP_BLOCKS, PermissionHandler, RunOptions,
 };
 use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Usage, Wire};
 use crate::config::{AgentProfile, CompactionConfig};
 use crate::hooks::{HookEvent, HookInput, HookRunner};
-use crate::mailbox::{ROOT_PEER_ID, SEND_MESSAGE_TOOL_NAME};
-use crate::message::{ContentBlock, Message, Role, ToolSpec};
+use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
+#[cfg(doc)]
+use crate::message::ToolSpec;
+use crate::message::{ContentBlock, Message, Role};
 use crate::permissions::SessionMode;
 use crate::plugin::PluginManager;
-use crate::session::{ForkPoint, SessionError, SessionRecord, SessionStore, generate_session_id};
+use crate::session::{ForkPoint, SessionError, SessionStore, generate_session_id};
 use crate::skills::SkillRegistry;
-use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
+use crate::tools::{ToolContext, ToolRegistry};
 
 pub use self::resolver::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
+pub use self::spec::{
+    DEFAULT_MAX_DEPTH, ForkedSession, SpawnContext, SpawnError, SpawnLifecycle, SpawnPersistence,
+    SpawnResult, SpawnRun, SpawnSpec,
+};
 pub use self::team::{TeamEvent, TeamHandle, TeamSpawnOptions, TeammateSnapshot, TeammateState};
+pub use self::tool::{INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool};
 
 const MAX_SPAWN_TITLE_CHARS: usize = 80;
 
 static SUBAGENT_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-/// Default maximum nesting depth for subagent delegation.
-pub const DEFAULT_MAX_DEPTH: usize = 3;
-
-/// Tool name registered by [`InvokeSubagentTool`].
-pub const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
 
 /// Clones `tools` keeping only entries permitted by `allowed_tools` and `read_only`.
 ///
@@ -77,222 +75,6 @@ pub fn filter_tool_registry(
     }
 
     filtered
-}
-
-/// Initial conversation context for a spawned [`Agent`].
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub enum SpawnContext {
-    /// Start with a clean conversation containing only the spawn prompt.
-    #[default]
-    Fresh,
-    /// Continue from an existing message history with the spawn prompt appended.
-    Fork(Vec<Message>),
-}
-
-/// Lifecycle policy for a spawned [`Agent`].
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum SpawnLifecycle {
-    /// Run to completion and return the final output.
-    #[default]
-    OneShot,
-    /// Run to completion and preserve the full message history for follow-up turns.
-    Persistent,
-}
-
-/// Persistence policy for a spawned [`Agent`] run.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub enum SpawnPersistence {
-    /// Run in memory without writing to any [`SessionStore`].
-    #[default]
-    Ephemeral,
-    /// Create a new persisted session, optionally linked under `parent_session_id`.
-    PersistNew {
-        /// Parent session identifier for lineage tracking, if any.
-        parent_session_id: Option<String>,
-        /// Optional session title. Defaults to a concise summary of the spawn prompt.
-        title: Option<String>,
-    },
-    /// Append new messages from this run to an existing persisted session.
-    AttachSession(String),
-}
-
-/// Specification describing how to spawn an [`Agent`] for a delegated task.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpawnSpec {
-    /// User prompt that starts the spawned agent's run.
-    pub prompt: String,
-    /// Whether the subagent starts with an empty history or forks the parent conversation.
-    pub context: SpawnContext,
-    /// Whether the subagent exits after one task or stays alive for follow-up messages.
-    pub lifecycle: SpawnLifecycle,
-    /// Whether and how the subagent's conversation is saved to a session store.
-    pub persistence: SpawnPersistence,
-    /// Working directory for tool execution.
-    pub cwd: PathBuf,
-    /// Optional named profile override resolved from `[profiles]`.
-    pub profile: Option<String>,
-    /// Optional model override. Falls back to the spawner's default model.
-    pub model: Option<String>,
-    /// Optional reasoning effort override.
-    pub reasoning_effort: Option<ReasoningEffort>,
-    /// Optional system instruction override.
-    pub system_prompt: Option<String>,
-    /// Skill names pinned at session start from the spawner's [`SkillRegistry`].
-    pub pinned_skills: Vec<String>,
-    /// Optional allowlist of tool names exposed to the spawned agent.
-    pub allowed_tools: Option<Vec<String>>,
-    /// Keeps only tools declaring [`ToolSpec::read_only`] as `true` before `allowed_tools` is
-    /// applied when `true`.
-    pub read_only: bool,
-    /// Whether lifecycle and subagent hooks fire for this run. Defaults to `true`.
-    pub fire_hooks: bool,
-    /// Optional turn cap override. Falls back to the spawner's default turn cap.
-    pub max_turns: Option<usize>,
-    /// Optional `Stop` hook block cap override. Falls back to the spawner's default.
-    pub max_stop_blocks: Option<usize>,
-    /// Optional nesting depth cap override. Falls back to the spawner's default depth cap.
-    pub max_depth: Option<usize>,
-    /// Optional workspace trust state propagated to the spawned agent's [`ToolContext`].
-    pub trusted: Option<bool>,
-    /// Optional session identifier propagated to the spawned agent's [`ToolContext`] when the run
-    /// does not create or attach a persisted session.
-    pub session_id: Option<String>,
-    /// Optional calling agent identifier assigned to the spawned agent's [`ToolContext`]. Defaults
-    /// to a generated `"subagent-<N>"` identifier.
-    pub agent_id: Option<String>,
-}
-
-impl SpawnSpec {
-    /// Creates a [`SpawnSpec`] with [`SpawnContext::Fresh`], [`SpawnLifecycle::OneShot`], and
-    /// [`SpawnPersistence::Ephemeral`].
-    pub fn new(prompt: impl Into<String>, cwd: impl Into<PathBuf>) -> Self {
-        Self {
-            prompt: prompt.into(),
-            context: SpawnContext::Fresh,
-            lifecycle: SpawnLifecycle::OneShot,
-            persistence: SpawnPersistence::Ephemeral,
-            cwd: cwd.into(),
-            profile: None,
-            model: None,
-            reasoning_effort: None,
-            system_prompt: None,
-            pinned_skills: Vec::new(),
-            allowed_tools: None,
-            read_only: false,
-            fire_hooks: true,
-            max_turns: None,
-            max_stop_blocks: None,
-            max_depth: None,
-            trusted: None,
-            session_id: None,
-            agent_id: None,
-        }
-    }
-
-    /// Creates a single-turn, read-only, tool-free, hook-free ephemeral fork over `history`.
-    pub fn ephemeral_fork(
-        prompt: impl Into<String>,
-        cwd: impl Into<PathBuf>,
-        history: Vec<Message>,
-    ) -> Self {
-        Self {
-            context: SpawnContext::Fork(history),
-            lifecycle: SpawnLifecycle::OneShot,
-            persistence: SpawnPersistence::Ephemeral,
-            allowed_tools: Some(Vec::new()),
-            read_only: true,
-            fire_hooks: false,
-            max_turns: Some(1),
-            max_stop_blocks: Some(0),
-            ..Self::new(prompt, cwd)
-        }
-    }
-}
-
-/// Errors produced when spawning or running a subagent.
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum SpawnError {
-    /// Spawning would exceed the configured nesting depth limit.
-    #[error("subagent depth limit reached ({depth} >= {max_depth})")]
-    MaxDepthExceeded {
-        /// Current nesting depth of the caller.
-        depth: usize,
-        /// Configured maximum nesting depth.
-        max_depth: usize,
-    },
-
-    /// Requested profile name was not found in configuration.
-    #[error("unknown profile `{0}`")]
-    UnknownProfile(String),
-
-    /// Configured model entry referenced a provider missing from `[providers]`.
-    #[error("model `{model}` references unknown provider `{provider}`")]
-    UnknownProvider {
-        /// Model key in `[models]`.
-        model: String,
-        /// Missing provider key.
-        provider: String,
-    },
-
-    /// Building a provider wire client failed.
-    #[error("failed to initialize provider wire: {0}")]
-    WireError(String),
-
-    /// Creating, attaching, or updating a persisted session failed.
-    #[error("subagent session error: {0}")]
-    SessionError(String),
-
-    /// The spawned agent reported a runtime or wire error.
-    #[error("subagent error: {0}")]
-    AgentError(String),
-
-    /// The agent event stream ended before emitting a terminal event.
-    #[error("subagent stream ended unexpectedly without completion")]
-    UnexpectedEnd,
-
-    /// Teammate name was empty, whitespace-only, or reserved.
-    #[error("invalid teammate name `{0}`")]
-    InvalidTeammateName(String),
-
-    /// A teammate with the given name is already registered in the team.
-    #[error("duplicate teammate name `{0}`")]
-    DuplicateTeammate(String),
-}
-
-/// Outcome of a completed subagent run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpawnResult {
-    /// Final assistant text produced by the spawned agent.
-    pub text: String,
-    /// Total token usage summed across all turns of the run.
-    pub usage: Usage,
-    /// Total number of model turns executed.
-    pub turns: usize,
-    /// Reason the spawned agent loop terminated.
-    pub stop_reason: AgentStopReason,
-    /// Full conversation history from the run.
-    pub messages: Vec<Message>,
-    /// Persisted session identifier when the run was backed by a [`SessionStore`].
-    pub session_id: Option<String>,
-}
-
-/// Active streaming subagent run returned by [`AgentSpawner::spawn_stream`].
-pub struct SpawnRun {
-    /// Incremental event stream emitted by the spawned [`Agent`].
-    pub stream: AgentEventStream,
-    /// Persisted session identifier when the run is backed by a [`SessionStore`].
-    pub session_id: Option<String>,
-    /// Resolved human-friendly model display name (falling back to wire model identifier).
-    pub model: String,
-}
-
-/// Persisted session fork returned by [`AgentSpawner::fork_session`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForkedSession {
-    /// Metadata record for the newly created child session.
-    pub record: SessionRecord,
-    /// Hydrated active conversation history of the forked session.
-    pub messages: Vec<Message>,
 }
 
 /// Factory that spawns real [`Agent`] instances from a [`SpawnSpec`].
@@ -771,7 +553,7 @@ impl AgentSpawner {
             .map_err(|err| SpawnError::SessionError(err.to_string()))
     }
 
-    pub(super) async fn run_subagent_stop_hook(
+    async fn run_subagent_stop_hook(
         &self,
         cwd: &Path,
         trusted: Option<bool>,
@@ -948,294 +730,6 @@ impl AgentSpawner {
     }
 }
 
-/// Built-in tool that delegates a self-contained task to a spawned [`Agent`].
-pub struct InvokeSubagentTool {
-    spawner: AgentSpawner,
-    team: Option<Arc<TeamHandle>>,
-}
-
-impl InvokeSubagentTool {
-    /// Creates an [`InvokeSubagentTool`] backed by `spawner` for foreground subagents only.
-    pub fn new(spawner: AgentSpawner) -> Self {
-        Self {
-            spawner,
-            team: None,
-        }
-    }
-
-    /// Creates an [`InvokeSubagentTool`] backed by `spawner` and a shared [`TeamHandle`] for
-    /// background subagents and persistent teammates.
-    pub fn with_team(mut spawner: AgentSpawner, team: Arc<TeamHandle>) -> Self {
-        spawner.team = Some(Arc::downgrade(&team));
-        Self {
-            spawner,
-            team: Some(team),
-        }
-    }
-
-    fn execute_background(
-        &self,
-        ctx: &ToolContext,
-        mut spec: SpawnSpec,
-        persistent: bool,
-        name: Option<String>,
-        description: Option<&str>,
-        notify_on_complete: Option<bool>,
-    ) -> ToolOutput {
-        let Some(team) = &self.team else {
-            return ToolOutput::error(
-                "background subagents are not supported in this runtime".to_owned(),
-            );
-        };
-
-        let description = description
-            .map(str::trim)
-            .filter(|desc| !desc.is_empty())
-            .map(str::to_owned);
-
-        spec.lifecycle = if persistent {
-            SpawnLifecycle::Persistent
-        } else {
-            SpawnLifecycle::OneShot
-        };
-        if self.spawner.session_store.is_some() {
-            spec.persistence = SpawnPersistence::PersistNew {
-                parent_session_id: ctx.session_id.clone(),
-                title: description.clone(),
-            };
-        }
-
-        let notify_peer = if persistent || notify_on_complete == Some(false) {
-            None
-        } else {
-            Some(derive_notify_peer(ctx.agent_id.as_deref()))
-        };
-
-        let options = TeamSpawnOptions {
-            name,
-            description,
-            notify_peer,
-            spawner_override: Some(self.spawner.clone()),
-        };
-        match team.spawn_agent(options, spec) {
-            Ok(name) => {
-                let kind = if persistent {
-                    "persistent teammate"
-                } else {
-                    "background subagent"
-                };
-                ToolOutput::ok(format!(
-                    "Spawned {kind} `{name}`. It is running in the background."
-                ))
-            }
-            Err(err) => ToolOutput::error(err.to_string()),
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InvokeSubagentArgs {
-    prompt: String,
-    description: Option<String>,
-    profile: Option<String>,
-    model: Option<String>,
-    reasoning_effort: Option<ReasoningEffort>,
-    system_prompt: Option<String>,
-    allowed_tools: Option<Vec<String>>,
-    max_turns: Option<usize>,
-    background: Option<bool>,
-    persistent: Option<bool>,
-    name: Option<String>,
-    notify_on_complete: Option<bool>,
-}
-
-#[async_trait]
-impl Tool for InvokeSubagentTool {
-    fn spec(&self) -> ToolSpec {
-        let mut description =
-            "Delegate a self-contained task to a fresh subagent and return its final response."
-                .to_owned();
-        let described: Vec<(&str, &str)> = self
-            .spawner
-            .profiles
-            .iter()
-            .filter_map(|(name, profile)| {
-                profile
-                    .description
-                    .as_deref()
-                    .map(|desc| (name.as_str(), desc))
-            })
-            .collect();
-        if !described.is_empty() {
-            description.push_str("\n\nAvailable profiles:");
-            for (name, desc) in described {
-                description.push_str("\n- ");
-                description.push_str(name);
-                description.push_str(": ");
-                description.push_str(desc);
-            }
-        }
-
-        ToolSpec {
-            name: INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
-            description,
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "prompt": {
-                        "type": "string",
-                        "description": "Self-contained task instructions for the subagent."
-                    },
-                    "description": {
-                        "type": "string",
-                        "description": "Optional short human-readable task description for status surfaces."
-                    },
-                    "profile": {
-                        "type": "string",
-                        "description": "Optional named agent profile providing default model, prompt, skills, and tool constraints."
-                    },
-                    "model": {
-                        "type": "string",
-                        "description": "Optional model key or wire model identifier override for the subagent."
-                    },
-                    "reasoning_effort": {
-                        "type": "string",
-                        "enum": ["off", "low", "medium", "high", "xhigh", "max"],
-                        "description": "Optional reasoning effort level override for the subagent."
-                    },
-                    "system_prompt": {
-                        "type": "string",
-                        "description": "Optional system prompt override for the subagent."
-                    },
-                    "allowed_tools": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Optional allowlist of tool names available to the subagent."
-                    },
-                    "max_turns": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "Optional maximum number of model turns for the subagent."
-                    },
-                    "background": {
-                        "type": "boolean",
-                        "description": "When true, run asynchronously in the background and return immediately with the assigned agent name."
-                    },
-                    "persistent": {
-                        "type": "boolean",
-                        "description": "When true, keep the background agent alive as a teammate that receives follow-up mailbox messages (implies background: true)."
-                    },
-                    "name": {
-                        "type": "string",
-                        "description": "Optional unique name for a background agent (auto-generated when omitted)."
-                    },
-                    "notify_on_complete": {
-                        "type": "boolean",
-                        "description": "Whether to send a mailbox notification to the caller when a one-shot background subagent completes (default true)."
-                    }
-                },
-                "required": ["prompt"],
-                "additionalProperties": false
-            }),
-            deferred: false,
-            read_only: false,
-            display_arg: Some("prompt".to_owned()),
-        }
-    }
-
-    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-        let parsed: InvokeSubagentArgs =
-            serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
-
-        if parsed.prompt.trim().is_empty() {
-            return Err(ToolError::InvalidArgs(
-                "prompt must not be empty".to_owned(),
-            ));
-        }
-
-        if let Some(0) = parsed.max_turns {
-            return Err(ToolError::InvalidArgs(
-                "max_turns must be at least 1".to_owned(),
-            ));
-        }
-
-        let persistent = parsed.persistent.unwrap_or(false);
-        if persistent && parsed.background == Some(false) {
-            return Err(ToolError::InvalidArgs(
-                "persistent subagents require background execution (cannot set background: false)"
-                    .to_owned(),
-            ));
-        }
-        let background = parsed.background.unwrap_or(persistent);
-
-        if !background && parsed.name.is_some() {
-            return Err(ToolError::InvalidArgs(
-                "name is only supported for background subagents".to_owned(),
-            ));
-        }
-
-        let (profile_name, profile) = match parsed.profile.as_deref() {
-            Some(raw_profile) => {
-                let name = raw_profile.trim();
-                if name.is_empty() {
-                    return Err(ToolError::InvalidArgs(
-                        "profile must not be empty".to_owned(),
-                    ));
-                }
-                match self.spawner.profiles.get(name) {
-                    Some(found) => (Some(name.to_owned()), Some(found)),
-                    None => {
-                        return Ok(ToolOutput::error(format_unknown_profile_error(
-                            name,
-                            &self.spawner.profiles,
-                        )));
-                    }
-                }
-            }
-            None => (None, None),
-        };
-
-        let mut spec = SpawnSpec::new(parsed.prompt, ctx.cwd.clone());
-        spec.trusted = ctx.trusted;
-        spec.session_id.clone_from(&ctx.session_id);
-        spec.profile = profile_name;
-        spec.model = parsed.model;
-        spec.reasoning_effort = parsed
-            .reasoning_effort
-            .or_else(|| profile.and_then(|p| p.reasoning_effort));
-        spec.system_prompt = parsed
-            .system_prompt
-            .or_else(|| profile.and_then(|p| p.system_prompt.clone()));
-        spec.pinned_skills = profile.map(|p| p.skills.clone()).unwrap_or_default();
-        spec.allowed_tools = intersect_allowed_tools(
-            profile.and_then(|p| p.tools.as_deref()),
-            parsed.allowed_tools,
-        );
-        spec.read_only = profile.is_some_and(|p| p.read_only);
-        spec.max_turns = parsed
-            .max_turns
-            .or_else(|| profile.and_then(|p| p.max_turns));
-
-        if background {
-            return Ok(self.execute_background(
-                ctx,
-                spec,
-                persistent,
-                parsed.name,
-                parsed.description.as_deref(),
-                parsed.notify_on_complete,
-            ));
-        }
-
-        let options = RunOptions::default().with_cancel(ctx.cancel.clone());
-        match self.spawner.spawn_with_options(spec, options).await {
-            Ok(result) => Ok(ToolOutput::ok(result.text)),
-            Err(err) => Ok(ToolOutput::error(err.to_string())),
-        }
-    }
-}
-
 fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {
     let assistant = messages.iter().rev().find(|m| m.role == Role::Assistant)?;
     let parts: Vec<&str> = assistant
@@ -1258,48 +752,6 @@ fn derive_spawn_title(prompt: &str) -> String {
     ox_protocol::display::sanitize_single_line_checked(prompt, MAX_SPAWN_TITLE_CHARS)
         .0
         .unwrap_or_else(|| "Untitled".to_owned())
-}
-
-fn derive_notify_peer(agent_id: Option<&str>) -> String {
-    let Some(raw) = agent_id.map(str::trim).filter(|id| !id.is_empty()) else {
-        return ROOT_PEER_ID.to_owned();
-    };
-    if raw == ROOT_AGENT_ID {
-        return ROOT_PEER_ID.to_owned();
-    }
-    raw.strip_prefix("teammate:")
-        .or_else(|| raw.strip_prefix("subagent:"))
-        .filter(|stripped| !stripped.is_empty())
-        .map_or_else(|| ROOT_PEER_ID.to_owned(), str::to_owned)
-}
-
-fn format_unknown_profile_error(name: &str, profiles: &BTreeMap<String, AgentProfile>) -> String {
-    if profiles.is_empty() {
-        format!("unknown profile `{name}` (no profiles configured)")
-    } else {
-        let available: Vec<&str> = profiles.keys().map(String::as_str).collect();
-        let available = available.join(", ");
-        format!("unknown profile `{name}` (available profiles: {available})")
-    }
-}
-
-fn intersect_allowed_tools(
-    profile_tools: Option<&[String]>,
-    call_tools: Option<Vec<String>>,
-) -> Option<Vec<String>> {
-    match (profile_tools, call_tools) {
-        (Some(profile_list), Some(call_list)) => {
-            let allowed: HashSet<&str> = profile_list.iter().map(String::as_str).collect();
-            Some(
-                call_list
-                    .into_iter()
-                    .filter(|tool| allowed.contains(tool.as_str()))
-                    .collect(),
-            )
-        }
-        (Some(profile_list), None) => Some(profile_list.to_vec()),
-        (None, call_list) => call_list,
-    }
 }
 
 #[cfg(test)]

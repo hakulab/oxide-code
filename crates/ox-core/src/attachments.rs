@@ -42,172 +42,6 @@ pub enum AttachmentLoadError {
     },
 }
 
-fn format_too_large(path: Option<&Path>, size_bytes: u64, max_bytes: usize) -> String {
-    match path {
-        Some(path) => format!(
-            "attachment `{}` ({size_bytes} bytes) exceeds max size ({max_bytes} bytes)",
-            path.display()
-        ),
-        None => format!("attachment ({size_bytes} bytes) exceeds max size ({max_bytes} bytes)"),
-    }
-}
-
-/// Infers a MIME media type using magic bytes first, then file extension, then a UTF-8 heuristic.
-#[must_use]
-pub fn infer_media_type(path: Option<&Path>, bytes: &[u8]) -> String {
-    if let Some(sniffed) = sniff_magic_bytes(bytes) {
-        return sniffed.to_owned();
-    }
-    if let Some(ext) = path.and_then(|p| p.extension()).and_then(|e| e.to_str())
-        && let Some(from_ext) = media_type_from_extension(ext)
-    {
-        return from_ext.to_owned();
-    }
-    if std::str::from_utf8(bytes).is_ok() {
-        return "text/plain".to_owned();
-    }
-    "application/octet-stream".to_owned()
-}
-
-fn sniff_magic_bytes(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        return Some("image/png");
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Some("image/jpeg");
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return Some("image/gif");
-    }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp");
-    }
-    if bytes.starts_with(b"%PDF-") {
-        return Some("application/pdf");
-    }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
-        return Some("audio/wav");
-    }
-    if bytes.starts_with(b"ID3")
-        || (bytes.len() >= 2 && bytes[0] == 0xFF && matches!(bytes[1], 0xFB | 0xF3 | 0xF2 | 0xFA))
-    {
-        return Some("audio/mpeg");
-    }
-    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
-        return match &bytes[8..12] {
-            b"M4A " => Some("audio/mp4"),
-            b"qt  " => Some("video/quicktime"),
-            b"isom" | b"iso2" | b"mp41" | b"mp42" | b"M4V " => Some("video/mp4"),
-            _ => None,
-        };
-    }
-    None
-}
-
-fn media_type_from_extension(ext: &str) -> Option<&'static str> {
-    match ext.to_ascii_lowercase().as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        "svg" => Some("image/svg+xml"),
-        "pdf" => Some("application/pdf"),
-        "wav" => Some("audio/wav"),
-        "mp3" => Some("audio/mpeg"),
-        "ogg" => Some("audio/ogg"),
-        "flac" => Some("audio/flac"),
-        "m4a" => Some("audio/mp4"),
-        "mp4" => Some("video/mp4"),
-        "webm" => Some("video/webm"),
-        "mov" => Some("video/quicktime"),
-        "json" => Some("application/json"),
-        "xml" => Some("application/xml"),
-        "html" | "htm" => Some("text/html"),
-        "css" => Some("text/css"),
-        "csv" => Some("text/csv"),
-        "md" | "markdown" => Some("text/markdown"),
-        "txt" => Some("text/plain"),
-        _ => None,
-    }
-}
-
-/// Loads a regular file into a base64 [`ContentBlock::Attachment`], validating type and size first.
-///
-/// Opens the file once (following symlinks), checks `metadata.is_file()` and `len() <= max_bytes`,
-/// and caps the read at `max_bytes + 1` bytes so a growing file cannot cause an unbounded read.
-pub fn load_attachment_from_path(
-    path: &Path,
-    max_bytes: usize,
-) -> Result<ContentBlock, AttachmentLoadError> {
-    let Some(file) =
-        ox_sys::fs::open_regular_nonblocking(path).map_err(|source| AttachmentLoadError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?
-    else {
-        return Err(AttachmentLoadError::NotAFile {
-            path: path.to_path_buf(),
-        });
-    };
-    let metadata = file.metadata().map_err(|source| AttachmentLoadError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let size_bytes = metadata.len();
-    if size_bytes > max_bytes as u64 {
-        return Err(AttachmentLoadError::TooLarge {
-            path: Some(path.to_path_buf()),
-            size_bytes,
-            max_bytes,
-        });
-    }
-
-    let mut bytes = Vec::with_capacity(usize::try_from(size_bytes).unwrap_or(0).min(max_bytes));
-    let limit = (max_bytes as u64).saturating_add(1);
-    file.take(limit)
-        .read_to_end(&mut bytes)
-        .map_err(|source| AttachmentLoadError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    if bytes.len() > max_bytes {
-        return Err(AttachmentLoadError::TooLarge {
-            path: Some(path.to_path_buf()),
-            size_bytes: bytes.len() as u64,
-            max_bytes,
-        });
-    }
-
-    let media_type = infer_media_type(Some(path), &bytes);
-    let filename = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned());
-    attachment_from_bytes(&bytes, media_type, filename, max_bytes)
-}
-
-/// Encodes raw bytes into a base64 [`ContentBlock::Attachment`] after checking `max_bytes`.
-pub fn attachment_from_bytes(
-    bytes: &[u8],
-    media_type: impl Into<String>,
-    filename: Option<String>,
-    max_bytes: usize,
-) -> Result<ContentBlock, AttachmentLoadError> {
-    if bytes.len() > max_bytes {
-        return Err(AttachmentLoadError::TooLarge {
-            path: None,
-            size_bytes: bytes.len() as u64,
-            max_bytes,
-        });
-    }
-    Ok(ContentBlock::Attachment {
-        media_type: media_type.into(),
-        filename,
-        source: AttachmentSource::Base64 {
-            data: BASE64_STANDARD.encode(bytes),
-        },
-    })
-}
-
 /// Errors produced while resolving message attachments for a target model.
 #[derive(Debug, Error)]
 pub enum AttachmentError {
@@ -273,49 +107,6 @@ pub enum AttachmentError {
         /// Underlying plugin RPC error.
         source: PluginError,
     },
-}
-
-/// Returns `true` when `media_type` matches `pattern` (exact MIME match, `type/*`, `*/*`, or `*`).
-///
-/// MIME parameters (such as `; charset=utf-8`) are ignored and matching is ASCII case-insensitive.
-#[must_use]
-pub fn media_type_matches(pattern: &str, media_type: &str) -> bool {
-    let pat = strip_mime_params(pattern);
-    let mt = strip_mime_params(media_type);
-    if pat.is_empty() || mt.is_empty() {
-        return false;
-    }
-    if pat == "*" || pat == "*/*" {
-        return true;
-    }
-    if let Some((pat_type, pat_sub)) = pat.split_once('/')
-        && let Some((mt_type, mt_sub)) = mt.split_once('/')
-    {
-        if pat_sub == "*" {
-            return pat_type.eq_ignore_ascii_case(mt_type);
-        }
-        return pat_type.eq_ignore_ascii_case(mt_type) && pat_sub.eq_ignore_ascii_case(mt_sub);
-    }
-    false
-}
-
-pub(crate) fn strip_mime_params(raw: &str) -> &str {
-    raw.split(';').next().unwrap_or("").trim()
-}
-
-fn uncataloged_text_only_model() -> CatalogModel {
-    CatalogModel {
-        id: String::new(),
-        name: None,
-        wire: ProviderWire::OpenAi,
-        context_window: 0,
-        max_output_tokens: 0,
-        supports_reasoning: false,
-        supported_efforts: Vec::new(),
-        input_modalities: vec![InputModality::Text],
-        max_attachment_bytes: None,
-        pricing: None,
-    }
 }
 
 /// Resolves [`ContentBlock::Attachment`] blocks against model capabilities and converter plugins.
@@ -597,6 +388,193 @@ impl AttachmentResolver {
     }
 }
 
+/// Infers a MIME media type using magic bytes first, then file extension, then a UTF-8 heuristic.
+#[must_use]
+pub fn infer_media_type(path: Option<&Path>, bytes: &[u8]) -> String {
+    if let Some(sniffed) = sniff_magic_bytes(bytes) {
+        return sniffed.to_owned();
+    }
+    if let Some(ext) = path.and_then(|p| p.extension()).and_then(|e| e.to_str())
+        && let Some(from_ext) = media_type_from_extension(ext)
+    {
+        return from_ext.to_owned();
+    }
+    if std::str::from_utf8(bytes).is_ok() {
+        return "text/plain".to_owned();
+    }
+    "application/octet-stream".to_owned()
+}
+
+/// Loads a regular file into a base64 [`ContentBlock::Attachment`], validating type and size first.
+///
+/// Opens the file once (following symlinks), checks `metadata.is_file()` and `len() <= max_bytes`,
+/// and caps the read at `max_bytes + 1` bytes so a growing file cannot cause an unbounded read.
+pub fn load_attachment_from_path(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<ContentBlock, AttachmentLoadError> {
+    let Some(file) =
+        ox_sys::fs::open_regular_nonblocking(path).map_err(|source| AttachmentLoadError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?
+    else {
+        return Err(AttachmentLoadError::NotAFile {
+            path: path.to_path_buf(),
+        });
+    };
+    let metadata = file.metadata().map_err(|source| AttachmentLoadError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let size_bytes = metadata.len();
+    if size_bytes > max_bytes as u64 {
+        return Err(AttachmentLoadError::TooLarge {
+            path: Some(path.to_path_buf()),
+            size_bytes,
+            max_bytes,
+        });
+    }
+
+    let mut bytes = Vec::with_capacity(usize::try_from(size_bytes).unwrap_or(0).min(max_bytes));
+    let limit = (max_bytes as u64).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|source| AttachmentLoadError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if bytes.len() > max_bytes {
+        return Err(AttachmentLoadError::TooLarge {
+            path: Some(path.to_path_buf()),
+            size_bytes: bytes.len() as u64,
+            max_bytes,
+        });
+    }
+
+    let media_type = infer_media_type(Some(path), &bytes);
+    let filename = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
+    attachment_from_bytes(&bytes, media_type, filename, max_bytes)
+}
+
+/// Encodes raw bytes into a base64 [`ContentBlock::Attachment`] after checking `max_bytes`.
+pub fn attachment_from_bytes(
+    bytes: &[u8],
+    media_type: impl Into<String>,
+    filename: Option<String>,
+    max_bytes: usize,
+) -> Result<ContentBlock, AttachmentLoadError> {
+    if bytes.len() > max_bytes {
+        return Err(AttachmentLoadError::TooLarge {
+            path: None,
+            size_bytes: bytes.len() as u64,
+            max_bytes,
+        });
+    }
+    Ok(ContentBlock::Attachment {
+        media_type: media_type.into(),
+        filename,
+        source: AttachmentSource::Base64 {
+            data: BASE64_STANDARD.encode(bytes),
+        },
+    })
+}
+
+/// Returns `true` when `media_type` matches `pattern` (exact MIME match, `type/*`, `*/*`, or `*`).
+///
+/// MIME parameters (such as `; charset=utf-8`) are ignored and matching is ASCII case-insensitive.
+#[must_use]
+pub fn media_type_matches(pattern: &str, media_type: &str) -> bool {
+    let pat = strip_mime_params(pattern);
+    let mt = strip_mime_params(media_type);
+    if pat.is_empty() || mt.is_empty() {
+        return false;
+    }
+    if pat == "*" || pat == "*/*" {
+        return true;
+    }
+    if let Some((pat_type, pat_sub)) = pat.split_once('/')
+        && let Some((mt_type, mt_sub)) = mt.split_once('/')
+    {
+        if pat_sub == "*" {
+            return pat_type.eq_ignore_ascii_case(mt_type);
+        }
+        return pat_type.eq_ignore_ascii_case(mt_type) && pat_sub.eq_ignore_ascii_case(mt_sub);
+    }
+    false
+}
+
+/// Returns the decoded byte length of a base64 string, ignoring ASCII whitespace and handling
+/// inputs with or without `=` padding.
+#[must_use]
+pub fn decoded_base64_len(data: &str) -> usize {
+    let trimmed = data.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let non_ws = trimmed.bytes().filter(|b| !b.is_ascii_whitespace()).count();
+    let padding = trimmed
+        .bytes()
+        .rev()
+        .filter(|b| !b.is_ascii_whitespace())
+        .take_while(|&b| b == b'=')
+        .count()
+        .min(2);
+    let full_quads = non_ws / 4;
+    let tail_bytes = match non_ws % 4 {
+        2 => 1,
+        3 => 2,
+        _ => 0,
+    };
+    (full_quads * 3 + tail_bytes).saturating_sub(padding)
+}
+
+pub(crate) fn strip_mime_params(raw: &str) -> &str {
+    raw.split(';').next().unwrap_or("").trim()
+}
+
+pub(crate) fn is_text_media_type(media_type: &str) -> bool {
+    media_type_matches("text/*", media_type)
+        || media_type_matches("application/json", media_type)
+        || media_type_matches("application/xml", media_type)
+}
+
+fn format_too_large(path: Option<&Path>, size_bytes: u64, max_bytes: usize) -> String {
+    match path {
+        Some(path) => format!(
+            "attachment `{}` ({size_bytes} bytes) exceeds max size ({max_bytes} bytes)",
+            path.display()
+        ),
+        None => format!("attachment ({size_bytes} bytes) exceeds max size ({max_bytes} bytes)"),
+    }
+}
+
+fn uncataloged_text_only_model() -> CatalogModel {
+    CatalogModel {
+        id: String::new(),
+        name: None,
+        wire: ProviderWire::OpenAi,
+        context_window: 0,
+        max_output_tokens: 0,
+        supports_reasoning: false,
+        supported_efforts: Vec::new(),
+        input_modalities: vec![InputModality::Text],
+        max_attachment_bytes: None,
+        pricing: None,
+    }
+}
+
+fn attachment_size_bytes(source: &AttachmentSource) -> usize {
+    match source {
+        AttachmentSource::Base64 { data } => decoded_base64_len(data),
+        AttachmentSource::BlobRef { size_bytes, .. } => {
+            usize::try_from(*size_bytes).unwrap_or(usize::MAX)
+        }
+    }
+}
+
 fn decode_text_or_passthrough(
     block: &ContentBlock,
     media_type: &str,
@@ -627,44 +605,66 @@ fn decode_text_or_passthrough(
     Ok(vec![ContentBlock::Text { text }])
 }
 
-pub(crate) fn is_text_media_type(media_type: &str) -> bool {
-    media_type_matches("text/*", media_type)
-        || media_type_matches("application/json", media_type)
-        || media_type_matches("application/xml", media_type)
+fn sniff_magic_bytes(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"%PDF-") {
+        return Some("application/pdf");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        return Some("audio/wav");
+    }
+    if bytes.starts_with(b"ID3")
+        || (bytes.len() >= 2 && bytes[0] == 0xFF && matches!(bytes[1], 0xFB | 0xF3 | 0xF2 | 0xFA))
+    {
+        return Some("audio/mpeg");
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        return match &bytes[8..12] {
+            b"M4A " => Some("audio/mp4"),
+            b"qt  " => Some("video/quicktime"),
+            b"isom" | b"iso2" | b"mp41" | b"mp42" | b"M4V " => Some("video/mp4"),
+            _ => None,
+        };
+    }
+    None
 }
 
-fn attachment_size_bytes(source: &AttachmentSource) -> usize {
-    match source {
-        AttachmentSource::Base64 { data } => decoded_base64_len(data),
-        AttachmentSource::BlobRef { size_bytes, .. } => {
-            usize::try_from(*size_bytes).unwrap_or(usize::MAX)
-        }
+fn media_type_from_extension(ext: &str) -> Option<&'static str> {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "svg" => Some("image/svg+xml"),
+        "pdf" => Some("application/pdf"),
+        "wav" => Some("audio/wav"),
+        "mp3" => Some("audio/mpeg"),
+        "ogg" => Some("audio/ogg"),
+        "flac" => Some("audio/flac"),
+        "m4a" => Some("audio/mp4"),
+        "mp4" => Some("video/mp4"),
+        "webm" => Some("video/webm"),
+        "mov" => Some("video/quicktime"),
+        "json" => Some("application/json"),
+        "xml" => Some("application/xml"),
+        "html" | "htm" => Some("text/html"),
+        "css" => Some("text/css"),
+        "csv" => Some("text/csv"),
+        "md" | "markdown" => Some("text/markdown"),
+        "txt" => Some("text/plain"),
+        _ => None,
     }
-}
-
-/// Returns the decoded byte length of a base64 string, ignoring ASCII whitespace and handling
-/// inputs with or without `=` padding.
-#[must_use]
-pub fn decoded_base64_len(data: &str) -> usize {
-    let trimmed = data.trim();
-    if trimmed.is_empty() {
-        return 0;
-    }
-    let non_ws = trimmed.bytes().filter(|b| !b.is_ascii_whitespace()).count();
-    let padding = trimmed
-        .bytes()
-        .rev()
-        .filter(|b| !b.is_ascii_whitespace())
-        .take_while(|&b| b == b'=')
-        .count()
-        .min(2);
-    let full_quads = non_ws / 4;
-    let tail_bytes = match non_ws % 4 {
-        2 => 1,
-        3 => 2,
-        _ => 0,
-    };
-    (full_quads * 3 + tail_bytes).saturating_sub(padding)
 }
 
 #[cfg(test)]

@@ -111,12 +111,12 @@ pub struct Usage {
     pub input_tokens: u64,
     /// Output / candidate tokens generated.
     pub output_tokens: u64,
-    /// Reasoning / thought tokens generated, if reported separately.
-    pub reasoning_tokens: u64,
     /// Prompt tokens served from provider cache, if reported.
     pub cache_read_tokens: u64,
     /// Prompt tokens written into provider cache, if reported.
     pub cache_write_tokens: u64,
+    /// Reasoning / thought tokens generated, if reported separately.
+    pub reasoning_tokens: u64,
 }
 
 impl Usage {
@@ -134,9 +134,9 @@ impl AddAssign for Usage {
     fn add_assign(&mut self, rhs: Self) {
         self.input_tokens += rhs.input_tokens;
         self.output_tokens += rhs.output_tokens;
-        self.reasoning_tokens += rhs.reasoning_tokens;
         self.cache_read_tokens += rhs.cache_read_tokens;
         self.cache_write_tokens += rhs.cache_write_tokens;
+        self.reasoning_tokens += rhs.reasoning_tokens;
     }
 }
 

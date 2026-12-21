@@ -187,17 +187,6 @@ impl ToolRegistry {
         }
     }
 
-    fn allows_in_mode(&self, spec: &ToolSpec, read_only: bool) -> bool {
-        (!read_only || spec.read_only)
-            && (!self.read_only_only
-                || spec.read_only
-                || self.read_only_exempt.contains(&spec.name))
-    }
-
-    fn is_visible(&self, tool: &dyn Tool) -> bool {
-        tool.is_available() && self.allows_in_mode(&tool.spec(), false)
-    }
-
     /// Registers a tool under its [`ToolSpec::name`], replacing any prior entry with the same name.
     pub fn register(&mut self, tool: Arc<dyn Tool>) {
         let name = tool.spec().name;
@@ -312,6 +301,17 @@ impl ToolRegistry {
             .get(name)
             .ok_or_else(|| ToolError::NotFound(name.to_owned()))?;
         tool.execute(ctx, args).await
+    }
+
+    fn is_visible(&self, tool: &dyn Tool) -> bool {
+        tool.is_available() && self.allows_in_mode(&tool.spec(), false)
+    }
+
+    fn allows_in_mode(&self, spec: &ToolSpec, read_only: bool) -> bool {
+        (!read_only || spec.read_only)
+            && (!self.read_only_only
+                || spec.read_only
+                || self.read_only_exempt.contains(&spec.name))
     }
 }
 
