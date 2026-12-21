@@ -116,7 +116,7 @@ Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` gl
   - `--archived-only`: Restrict pruning to archived sessions only.
   - `--dry-run`: Print matching sessions and orphaned blobs read-only without creating a missing database or modifying session data.
 
-- `ox sessions vacuum`: Compact `sessions.db`, truncate its `-wal` sidecar, and print before/after sizes and reclaimed bytes.
+- `ox sessions vacuum`: Compact `sessions.db`, truncate its `-wal` sidecar, and print before / after sizes and reclaimed bytes.
 
 ### `ox mcp`
 

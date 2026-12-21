@@ -9,16 +9,16 @@ Plugins can send standardized `host/*` JSON-RPC requests or notifications back t
 
 | Method                                       | Purpose                                                                |
 | -------------------------------------------- | ---------------------------------------------------------------------- |
-| [`host/log`](#hostlog)                       | Emit structured diagnostic logs to the host log stream                 |
-| [`host/ask_permission`](#hostask_permission) | Prompt the unified host permission gate before sensitive operations    |
-| [`host/invoke_tool`](#hostinvoke_tool)       | Invoke another registered tool through the host tool registry          |
-| [`host/complete`](#hostcomplete)             | Request a one-shot LLM completion using host profiles or models        |
-| [`host/emit_hint`](#hostemit_hint)           | Queue a dynamic contextual hint for the TUI hint bar                   |
-| [`host/send_message`](#hostsend_message)     | Deliver a direct or broadcast message through the active agent mailbox |
-| [`host/list_peers`](#hostlist_peers)         | List registered peer identifiers and live cross-process `ox` sessions  |
-| [`task/started`](#taskstarted)               | Notify the host that a plugin background task has started              |
-| [`task/output`](#taskoutput)                 | Stream incremental stdout or stderr chunks for a background task       |
-| [`task/finished`](#taskfinished)             | Notify the host that a plugin background task has terminated           |
+| [`host/log`][host-log]                       | Emit structured diagnostic logs to the host log stream                 |
+| [`host/ask_permission`][host-ask-permission] | Prompt the unified host permission gate before sensitive operations    |
+| [`host/invoke_tool`][host-invoke-tool]       | Invoke another registered tool through the host tool registry          |
+| [`host/complete`][host-complete]             | Request a one-shot LLM completion using host profiles or models        |
+| [`host/emit_hint`][host-emit-hint]           | Queue a dynamic contextual hint for the TUI hint bar                   |
+| [`host/send_message`][host-send-message]     | Deliver a direct or broadcast message through the active agent mailbox |
+| [`host/list_peers`][host-list-peers]         | List registered peer identifiers and live cross-process `ox` sessions  |
+| [`task/started`][task-started]               | Notify the host that a plugin background task has started              |
+| [`task/output`][task-output]                 | Stream incremental stdout or stderr chunks for a background task       |
+| [`task/finished`][task-finished]             | Notify the host that a plugin background task has terminated           |
 
 ## `host/log`
 
@@ -328,6 +328,16 @@ Notification:
 }
 ```
 
+[host-ask-permission]: #hostask_permission
+[host-complete]: #hostcomplete
+[host-emit-hint]: #hostemit_hint
+[host-invoke-tool]: #hostinvoke_tool
+[host-list-peers]: #hostlist_peers
+[host-log]: #hostlog
+[host-send-message]: #hostsend_message
 [Permissions]: ../core/permissions.md
 [Plugin Methods]: methods.md
 [Plugin Protocol]: protocol.md#plugin-to-host-callbacks
+[task-finished]: #taskfinished
+[task-output]: #taskoutput
+[task-started]: #taskstarted
