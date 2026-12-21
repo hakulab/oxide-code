@@ -1,5 +1,5 @@
 ---
-source: plugins/ox-plugin-tools/src/bash.rs
+source: plugins/ox-plugin-tools/src/bash/tests.rs
 expression: "format_snapshot_matrix([(\"stdout_only\", format_tool_output(&stdout_only)),\n(\"stdout_stderr_nonzero\", format_tool_output(&stdout_stderr_nonzero),),\n(\"stderr_only_nonzero\", format_tool_output(&stderr_only_nonzero),),])"
 ---
 === stdout_only ===

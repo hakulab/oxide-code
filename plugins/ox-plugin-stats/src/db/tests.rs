@@ -1,0 +1,341 @@
+use std::path::Path;
+
+use tempfile::TempDir;
+
+use super::queries::{compute_streaks, format_days_to_ymd, quantize_intensity};
+use super::{
+    HEATMAP_DAYS, MS_PER_DAY, StatsDbError, StatsRange, StatsReport, StatsStore, ToolEvent,
+    UsageEvent, parse_ymd, query_stats_report, resolve_db_path,
+};
+
+#[test]
+fn parse_range_accepts_supported_tokens_and_rejects_unknown() {
+    let valid_cases = [
+        ("", StatsRange::Month),
+        ("30d", StatsRange::Month),
+        ("month", StatsRange::Month),
+        ("7d", StatsRange::Week),
+        (" week ", StatsRange::Week),
+        ("all", StatsRange::All),
+        ("DAY", StatsRange::Day),
+        ("today", StatsRange::Day),
+        ("1d", StatsRange::Day),
+        ("24h", StatsRange::Day),
+    ];
+
+    for (raw, expected) in valid_cases {
+        assert_eq!(StatsRange::parse(raw), Ok(expected), "raw `{raw}`");
+    }
+    assert!(StatsRange::parse("year").is_err());
+}
+
+#[test]
+fn resolve_db_path_prefers_config_path_and_ignores_empty() {
+    let config = Path::new("/tmp/config-stats.db");
+
+    assert_eq!(resolve_db_path(Some(config)).as_deref(), Some(config));
+    assert_eq!(resolve_db_path(Some(Path::new(""))), resolve_db_path(None));
+}
+
+#[test]
+fn stats_store_rejects_future_schema_version() {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let db_path = dir.path().join("future.db");
+    let conn = rusqlite::Connection::open(&db_path).expect("open raw sqlite");
+    conn.pragma_update(None, "user_version", 99)
+        .expect("set future user_version");
+    drop(conn);
+
+    let err = StatsStore::open(&db_path).expect_err("future schema version should fail");
+    assert!(matches!(
+        err,
+        StatsDbError::UnsupportedSchemaVersion { version: 99, .. }
+    ));
+
+    let query_err = query_stats_report(&db_path, StatsRange::All, 0)
+        .expect_err("query_stats_report should reject future schema version");
+    assert!(matches!(
+        query_err,
+        StatsDbError::UnsupportedSchemaVersion { version: 99, .. }
+    ));
+
+    let uninit_path = dir.path().join("uninitialized.db");
+    let conn = rusqlite::Connection::open(&uninit_path).expect("open empty sqlite");
+    drop(conn);
+    let empty = query_stats_report(&uninit_path, StatsRange::All, 0)
+        .expect("uninitialized db should return default report");
+    assert_eq!(empty, StatsReport::default());
+}
+
+#[test]
+fn query_stats_report_aggregates_usage_and_tool_events() {
+    let now_ms = 1_750_000_000_000;
+    let (_dir, db_path) = seed_state_store(now_ms);
+
+    let report = query_stats_report(&db_path, StatsRange::Week, now_ms)
+        .expect("report query should succeed");
+
+    assert_eq!(report.usage.sessions, 2);
+    assert_eq!(report.usage.turns, 2);
+    assert_eq!(report.usage.error_turns, 1);
+    assert_eq!(report.usage.input_tokens, 1_500);
+    assert_eq!(report.usage.output_tokens, 1_000);
+    assert_eq!(report.usage.cache_read_tokens, 3_000);
+    assert_eq!(report.usage.cost_micros, Some(15_000));
+    assert_eq!(report.usage.avg_duration_ms, Some(2_500.0));
+    assert_eq!(report.usage.avg_ttft_ms, Some(300.0));
+    assert!((report.usage.output_tps.expect("tps should be present") - 200.0).abs() < 1e-6);
+    assert!(
+        (report
+            .usage
+            .cache_hit_pct
+            .expect("cache hit pct should be present")
+            - (3_000.0 / 4_500.0) * 100.0)
+            .abs()
+            < 1e-6
+    );
+
+    assert_eq!(report.usage.by_model.len(), 2);
+    assert_eq!(report.usage.by_model[0].model, "test-model");
+    assert_eq!(report.usage.by_model[1].model, "test-model-alt");
+    assert_eq!(
+        report.favorite_model.as_ref().map(|(m, _)| m.as_str()),
+        Some("test-model")
+    );
+
+    assert_eq!(report.heatmap.len(), HEATMAP_DAYS);
+    assert!(report.current_streak_days >= 2);
+    assert!(report.longest_streak_days >= 2);
+    assert!(report.peak_day.is_some());
+
+    assert_eq!(report.tools.len(), 2);
+    assert_eq!(report.tools[0].tool_name, "read");
+    assert_eq!(report.tools[0].calls, 2);
+    assert_eq!(report.tools[0].error_count, 0);
+    assert_eq!(report.tools[0].avg_duration_ms, Some(30.0));
+    assert_eq!(report.tools[0].avg_output_bytes, Some(1_536.0));
+    assert_eq!(report.tools[1].tool_name, "bash");
+    assert_eq!(report.tools[1].calls, 1);
+    assert_eq!(report.tools[1].error_count, 1);
+    assert!((report.tools[1].error_pct - 100.0).abs() < 1e-6);
+}
+
+#[test]
+fn query_stats_report_excludes_rows_without_duration_from_output_tps() {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let db_path = dir.path().join("mixed-timing.db");
+    let store = StatsStore::open(&db_path).expect("stats store should open");
+    let now_ms = 1_750_000_000_000;
+
+    store
+        .record_usage(&UsageEvent {
+            ts_ms: now_ms - 2_000,
+            session_id: Some("s1".to_owned()),
+            provider: "test-provider".to_owned(),
+            model: "test-model".to_owned(),
+            input_tokens: 100,
+            output_tokens: 200,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            cost_micros: None,
+            duration_ms: Some(2_000),
+            ttft_ms: None,
+            is_error: false,
+        })
+        .expect("timed usage event should record");
+
+    store
+        .record_usage(&UsageEvent {
+            ts_ms: now_ms - 1_000,
+            session_id: Some("s1".to_owned()),
+            provider: "test-provider".to_owned(),
+            model: "test-model".to_owned(),
+            input_tokens: 100,
+            output_tokens: 10_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            cost_micros: None,
+            duration_ms: None,
+            ttft_ms: None,
+            is_error: false,
+        })
+        .expect("usage event without duration should record");
+
+    let report = query_stats_report(&db_path, StatsRange::All, now_ms)
+        .expect("mixed-timing report should succeed");
+
+    assert_eq!(report.usage.output_tokens, 10_200);
+    assert!((report.usage.output_tps.expect("overall tps") - 100.0).abs() < 1e-6);
+    assert!((report.usage.by_model[0].output_tps.expect("model tps") - 100.0).abs() < 1e-6);
+}
+
+#[test]
+fn query_stats_report_returns_default_when_db_missing() {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let missing = dir.path().join("does-not-exist.db");
+
+    let report = query_stats_report(&missing, StatsRange::Month, 1_700_000_000_000)
+        .expect("missing DB should return default");
+    assert_eq!(report, StatsReport::default());
+}
+
+#[test]
+fn quantize_intensity_handles_sparse_and_quartile_distributions() {
+    let cases: &[(&str, u64, &[u64], u8)] = &[
+        ("zero", 0, &[10, 20, 30, 40], 0),
+        ("q1", 10, &[10, 20, 30, 40], 1),
+        ("q2", 20, &[10, 20, 30, 40], 2),
+        ("q3", 30, &[10, 20, 30, 40], 3),
+        ("q4", 40, &[10, 20, 30, 40], 4),
+        ("sparse_low", 25, &[25, 100], 1),
+        ("sparse_high", 100, &[25, 100], 4),
+    ];
+
+    for &(name, value, dist, expected) in cases {
+        assert_eq!(quantize_intensity(value, dist), expected, "case `{name}`");
+    }
+}
+
+#[test]
+fn streaks_count_consecutive_days_and_allow_yesterday_anchor() {
+    let (today, _) = parse_ymd("2026-06-10").expect("date should parse");
+    let yesterday_anchored = [
+        today - 10,
+        today - 9,
+        today - 8,
+        today - 7,
+        today - 2,
+        today - 1,
+    ];
+    let broken = [today - 5, today - 4];
+
+    let cases: &[(&str, &[i64], (u64, u64))] = &[
+        ("yesterday_anchored", &yesterday_anchored, (2, 4)),
+        ("broken", &broken, (0, 2)),
+        ("empty", &[], (0, 0)),
+    ];
+
+    for &(name, days, expected) in cases {
+        assert_eq!(compute_streaks(days, today), expected, "case `{name}`");
+    }
+}
+
+#[test]
+fn zero_token_days_are_excluded_from_streaks() {
+    let now_ms = 1_767_225_600_000_i64;
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("stats.db");
+    let store = StatsStore::open(&db_path).expect("open store");
+
+    store
+        .record_usage(&UsageEvent {
+            ts_ms: now_ms - 1_000,
+            session_id: Some("s1".to_owned()),
+            provider: "test-provider".to_owned(),
+            model: "test-model".to_owned(),
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            cost_micros: None,
+            duration_ms: Some(100),
+            ttft_ms: None,
+            is_error: true,
+        })
+        .expect("record zero-token event");
+
+    let report = query_stats_report(&db_path, StatsRange::Month, now_ms).expect("query report");
+    assert_eq!(report.current_streak_days, 0);
+    assert_eq!(report.longest_streak_days, 0);
+    assert!(report.heatmap.iter().all(|d| d.value == 0));
+}
+
+#[test]
+fn civil_date_roundtrip_handles_leap_years_and_boundaries() {
+    for date in [
+        "1970-01-01",
+        "2024-02-29",
+        "2024-03-01",
+        "2025-12-31",
+        "2026-01-01",
+    ] {
+        let (days, _) = parse_ymd(date).expect("valid date should parse");
+        assert_eq!(format_days_to_ymd(days), date);
+    }
+    for invalid in [
+        "not-a-date",
+        "2026-02-31",
+        "2025-02-29",
+        "2026-04-31",
+        "2026-13-01",
+    ] {
+        assert!(
+            parse_ymd(invalid).is_none(),
+            "impossible date `{invalid}` must be rejected"
+        );
+    }
+}
+
+fn seed_state_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let db_path = dir.path().join("stats.db");
+    let store = StatsStore::open(&db_path).expect("stats store should open");
+
+    store
+        .record_usage(&UsageEvent {
+            ts_ms: now_ms - 1_000,
+            session_id: Some("s1".to_owned()),
+            provider: "test-provider".to_owned(),
+            model: "test-model".to_owned(),
+            input_tokens: 1_000,
+            output_tokens: 500,
+            cache_read_tokens: 3_000,
+            cache_write_tokens: 0,
+            reasoning_tokens: 100,
+            cost_micros: Some(15_000),
+            duration_ms: Some(2_000),
+            ttft_ms: Some(200),
+            is_error: false,
+        })
+        .expect("usage event 1 should record");
+
+    store
+        .record_usage(&UsageEvent {
+            ts_ms: now_ms - MS_PER_DAY,
+            session_id: Some("s2".to_owned()),
+            provider: "test-provider".to_owned(),
+            model: "test-model-alt".to_owned(),
+            input_tokens: 500,
+            output_tokens: 500,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            cost_micros: None,
+            duration_ms: Some(3_000),
+            ttft_ms: Some(400),
+            is_error: true,
+        })
+        .expect("usage event 2 should record");
+
+    for (offset, name, is_error, duration_ms, output_bytes) in [
+        (500, "read", false, 20, 1_024),
+        (400, "bash", true, 100, 256),
+        (300, "read", false, 40, 2_048),
+    ] {
+        store
+            .record_tool_event(&ToolEvent {
+                ts_ms: now_ms - offset,
+                session_id: Some("s1".to_owned()),
+                tool_name: name.to_owned(),
+                is_error,
+                duration_ms: Some(duration_ms),
+                output_bytes: Some(output_bytes),
+            })
+            .expect("tool event should record");
+    }
+
+    (dir, db_path)
+}
