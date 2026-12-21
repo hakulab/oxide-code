@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
@@ -28,11 +28,9 @@ fn narrow_header_subagent_strip_and_activity_indicator_truncate_gracefully() {
         LayoutSlot::Input,
         LayoutSlot::Statusline,
     ];
-    let now = Instant::now();
     let mut app = test_app()
         .with_cwd("/home/u/projects/oxide-code-workspace")
         .with_tui_config(cfg);
-    app.set_task_clock_override(Some(now));
     app.apply_team_event(spawn_subagent_event(
         "reviewer",
         "auditing narrow width rendering",
@@ -46,7 +44,7 @@ fn narrow_header_subagent_strip_and_activity_indicator_truncate_gracefully() {
         arguments: serde_json::json!({}),
         summary: None,
     });
-    app.set_turn_started_at(now.checked_sub(Duration::from_secs(12)));
+    app.set_turn_started_at(app.task_clock_now().checked_sub(Duration::from_secs(12)));
 
     let with_elapsed = render_to_string(&app, 30, 16);
     let activity_row = with_elapsed

@@ -6,4 +6,5 @@ disallowed-types = [
 ]
 disallowed-methods = [
   { path = "tokio::process::Command::output", reason = "use `ox_sys::process::ProcessGroupChild::wait_with_bounded_output` to enforce process-group cleanup and bounded output capture" },
+  { path = "tokio::process::Child::wait_with_output", reason = "use `ox_sys::process::ProcessGroupChild::wait_with_bounded_output` to enforce process-group cleanup and bounded output capture" },
 ]

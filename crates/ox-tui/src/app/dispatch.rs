@@ -177,7 +177,7 @@ impl App {
         match self.keymap.resolve(&key) {
             Some(CommandId::Quit) => {
                 self.pending_chord = None;
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 self.should_quit = true;
                 return Some(AppAction::Quit);
             }
@@ -187,7 +187,7 @@ impl App {
             }
             Some(CommandId::Suspend) => {
                 self.pending_chord = None;
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 return Some(AppAction::Suspend);
             }
             _ => {}
@@ -196,26 +196,26 @@ impl App {
         match self.focus_target() {
             FocusTarget::Fullscreen => {
                 self.pending_chord = None;
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 return self.handle_fullscreen_key(key);
             }
             FocusTarget::Overlay => {
                 self.pending_chord = None;
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 return self.handle_overlay_key(key, now);
             }
             FocusTarget::Normal(NormalFocus::SideChat) => {
                 self.pending_chord = None;
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 return self.handle_side_chat_key(key);
             }
             FocusTarget::Normal(NormalFocus::DiffPane) => {
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 return self.handle_diff_pane_key(key, now);
             }
             FocusTarget::Normal(NormalFocus::TaskStrip) => {
                 self.pending_chord = None;
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 return self.handle_task_strip_key(key);
             }
             FocusTarget::Normal(NormalFocus::Composer) => {}
@@ -223,7 +223,7 @@ impl App {
 
         if self.composer.active_trigger.is_some() {
             self.pending_chord = None;
-            self.clear_pending_quit();
+            _ = self.clear_pending_quit_at(now);
             if self.handle_trigger_key(key) {
                 return None;
             }
@@ -233,7 +233,7 @@ impl App {
             return action;
         }
 
-        self.clear_pending_quit();
+        _ = self.clear_pending_quit_at(now);
         self.insert_plain_char(key);
         None
     }
@@ -257,7 +257,7 @@ impl App {
     fn handle_interrupt_key(&mut self, now: Instant) -> Option<AppAction> {
         match self.focus_target() {
             FocusTarget::Fullscreen => {
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 match self.fullscreen.as_mut() {
                     Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
                     Some(FullscreenMode::Resume(_) | FullscreenMode::PluginView(_)) => {
@@ -277,19 +277,19 @@ impl App {
                 return None;
             }
             FocusTarget::Overlay => {
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 return self.complete_overlay(&OverlayOutcome::Dismissed, now);
             }
             FocusTarget::Normal(NormalFocus::SideChat) => {
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 return self.handle_side_chat_interrupt();
             }
             FocusTarget::Normal(NormalFocus::DiffPane) => {
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 return self.handle_diff_pane_interrupt();
             }
             FocusTarget::Normal(NormalFocus::TaskStrip) => {
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 self.unfocus_task_strip();
                 return None;
             }
@@ -297,24 +297,24 @@ impl App {
         }
 
         if self.composer.active_trigger.is_some() {
-            self.clear_pending_quit();
+            _ = self.clear_pending_quit_at(now);
             self.composer.clear_trigger();
             return None;
         }
 
         if self.is_busy() {
-            self.clear_pending_quit();
+            _ = self.clear_pending_quit_at(now);
             self.interrupt_active_turn();
             return Some(AppAction::InterruptTurn);
         }
 
         if self.cancel_pending_submit() {
-            self.clear_pending_quit();
+            _ = self.clear_pending_quit_at(now);
             return None;
         }
 
         if !self.composer.is_empty() {
-            self.clear_pending_quit();
+            _ = self.clear_pending_quit_at(now);
             self.composer.clear_all();
             return None;
         }
@@ -326,7 +326,7 @@ impl App {
         if let Some(pending) = self.pending_quit
             && pending.key == key
         {
-            self.clear_pending_quit();
+            _ = self.clear_pending_quit_at(now);
             self.should_quit = true;
             return Some(AppAction::Quit);
         }
@@ -687,7 +687,7 @@ impl App {
         match self.resolve_chord_step(key, now) {
             ChordStep::Exact(command) => {
                 if !matches!(command, CommandId::Interrupt | CommandId::DeleteOrEof) {
-                    self.clear_pending_quit();
+                    _ = self.clear_pending_quit_at(now);
                 }
                 let action = self.execute_command_id(command, now);
                 self.refresh_trigger();
@@ -697,7 +697,7 @@ impl App {
                 command: CommandId::DismissOverlay,
                 chords,
             } => {
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 if self.is_manual_compacting() {
                     self.interrupt_active_turn();
                     return ChordDispatch::Handled(Some(AppAction::InterruptTurn));
@@ -716,7 +716,7 @@ impl App {
                 ChordDispatch::Handled(None)
             }
             ChordStep::ExactAndPrefix { command, chords } => {
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 self.pending_chord = Some(PendingChord {
                     chords,
                     started_at: now,
@@ -725,14 +725,14 @@ impl App {
                 ChordDispatch::Handled(None)
             }
             ChordStep::Prefix => {
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 ChordDispatch::Handled(None)
             }
             ChordStep::None {
                 had_pending: true,
                 fallback,
             } => {
-                self.clear_pending_quit();
+                _ = self.clear_pending_quit_at(now);
                 if let Some(command) = fallback {
                     let action = self.execute_command_id(command, now);
                     self.refresh_trigger();
@@ -855,14 +855,14 @@ impl App {
 
     fn handle_delete_or_eof_key(&mut self, now: Instant) -> Option<AppAction> {
         if !self.composer.input.is_empty() {
-            self.clear_pending_quit();
+            _ = self.clear_pending_quit_at(now);
             self.composer.delete_at_cursor();
             self.composer.reset_history_browsing();
             return None;
         }
 
         if self.is_busy() || !self.composer.pending_attachments.is_empty() {
-            self.clear_pending_quit();
+            _ = self.clear_pending_quit_at(now);
             return None;
         }
 

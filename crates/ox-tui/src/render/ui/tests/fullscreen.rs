@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
 use ox_core::message::Message;
@@ -14,6 +12,7 @@ use super::{
 };
 use crate::app::{App, FullscreenMode, ResumeState};
 use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
+use crate::test_support::TEST_WALL_CLOCK_MS;
 
 #[test]
 fn render_fullscreen_rewind_shows_transcript_and_footer() {
@@ -239,9 +238,12 @@ fn render_fullscreen_resume_collapsible_tree_and_compacted_epochs() {
                 "s-root",
             )
             .unwrap();
+        guard.set_updated_at("s-root", TEST_WALL_CLOCK_MS).unwrap();
+        guard
+            .set_updated_at("s-branch", TEST_WALL_CLOCK_MS)
+            .unwrap();
     }
     app = app.with_cwd("/work/ox").with_session_id("s-root");
-    app.set_wall_clock_ms_override(Some(ox_core::sqlite::now_millis()));
 
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
@@ -271,12 +273,12 @@ fn open_ascii_resume_app() -> (App, String) {
             .working_dir("/a/b/c/ox")
             .message(Message::user("only one")),
     ]);
-    let fork_id = store
-        .lock()
-        .unwrap()
-        .fork_session("s-active", ForkPoint::Head)
-        .unwrap()
-        .id;
+    let fork_id = {
+        let guard = store.lock().unwrap();
+        let fork_id = guard.fork_session("s-active", ForkPoint::Head).unwrap().id;
+        guard.set_updated_at(&fork_id, TEST_WALL_CLOCK_MS).unwrap();
+        fork_id
+    };
 
     let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii preset");
     let ascii_cfg = resolve_tui_config(None, Some(&ascii_preset), &toml::Table::new())
@@ -286,7 +288,6 @@ fn open_ascii_resume_app() -> (App, String) {
         .with_tui_config(ascii_cfg)
         .with_cwd("/a/b/c/ox")
         .with_session_id("s-active");
-    app.set_wall_clock_ms_override(Some(ox_core::sqlite::now_millis()));
 
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
@@ -303,7 +304,6 @@ fn resume_state(app: &App) -> &ResumeState {
 #[test]
 fn fullscreen_subagent_preview_snapshot() {
     let mut app = test_app();
-    app.set_task_clock_override(Some(Instant::now()));
     app.apply_team_event(ox_core::subagent::TeamEvent::Spawned(
         ox_core::subagent::TeammateSnapshot {
             name: "reviewer".into(),

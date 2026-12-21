@@ -1663,17 +1663,17 @@ impl App {
         &mut self.notices
     }
 
-    pub(super) fn upsert_notice(&mut self, notice: Notice) {
+    pub(crate) fn upsert_notice(&mut self, notice: Notice) {
         let now = self.task_clock_now();
         self.notices.upsert_at(notice, now);
     }
 
-    pub(super) fn remove_notice(&mut self, key: &str) {
+    pub(crate) fn remove_notice(&mut self, key: &str) {
         let now = self.task_clock_now();
         _ = self.notices.remove_at(key, now);
     }
 
-    pub(super) fn remove_notice_prefix(&mut self, prefix: &str) {
+    pub(crate) fn remove_notice_prefix(&mut self, prefix: &str) {
         let now = self.task_clock_now();
         _ = self.notices.remove_prefix_at(prefix, now);
     }
@@ -1930,7 +1930,7 @@ impl App {
     }
 
     #[must_use]
-    pub fn wall_clock_now_ms(&self) -> i64 {
+    pub(crate) fn wall_clock_now_ms(&self) -> i64 {
         self.activity.wall_clock_now_ms()
     }
 

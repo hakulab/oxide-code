@@ -237,11 +237,12 @@ mod tests {
         let first = cache.resolve_commands(&cwd, &[cmd.as_slice()]).await;
         assert_eq!(first.get(&cmd).map(String::as_str), Some("run-1"));
 
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(30)).await;
         let second = cache.resolve_commands(&cwd, &[cmd.as_slice()]).await;
         assert_eq!(second.get(&cmd).map(String::as_str), Some("run-1"));
 
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::advance(Duration::from_secs(31)).await;
         tokio::time::resume();
 
         let third = cache.resolve_commands(&cwd, &[cmd.as_slice()]).await;

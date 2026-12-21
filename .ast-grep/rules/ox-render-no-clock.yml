@@ -2,6 +2,7 @@ id: ox-render-no-clock
 language: Rust
 severity: error
 files:
+  - crates/ox-tui/src/render.rs
   - crates/ox-tui/src/render/**/*.rs
 ignores:
   - '**/tests/**'
@@ -14,18 +15,35 @@ rule:
   any:
     - kind: scoped_identifier
       regex: '(^|::)(Instant|SystemTime)::now$'
-    - kind: call_expression
-      has:
-        field: function
+    - kind: scoped_identifier
+      regex: '::now_millis$'
+      not:
+        inside:
+          kind: use_declaration
+          stopBy: end
+    - kind: identifier
+      regex: '^now_millis$'
+      not:
         any:
-          - kind: identifier
-            regex: '^now_millis$'
-          - kind: scoped_identifier
-            regex: '::now_millis$'
+          - inside:
+              kind: use_declaration
+              stopBy: end
+          - inside:
+              kind: function_item
+          - inside:
+              kind: scoped_identifier
   not:
     inside:
-      kind: mod_item
+      any:
+        - kind: mod_item
+        - kind: function_item
       stopBy: end
       follows:
         kind: attribute_item
         regex: '^#\[cfg\(test\)\]$'
+        stopBy:
+          not:
+            any:
+              - kind: attribute_item
+              - kind: line_comment
+              - kind: block_comment

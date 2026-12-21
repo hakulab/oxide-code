@@ -74,7 +74,8 @@
               enable = true;
               package = pkgs.ast-grep;
               entry = "${pkgs.lib.getExe pkgs.ast-grep} scan";
-              types = [ "rust" ];
+              files = "(\\.rs$|^(sgconfig\\.yml|\\.ast-grep/))";
+              pass_filenames = false;
             };
             ast-grep-tests = {
               enable = true;
@@ -147,7 +148,6 @@
             ]
             ++ builtins.attrValues dk.nodeToolchain
             ++ (with pkgs; [
-              ast-grep
               cargo-deny
               cargo-insta
               cargo-llvm-cov

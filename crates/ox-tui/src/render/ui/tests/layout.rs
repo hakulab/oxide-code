@@ -409,10 +409,8 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
     assert!(!idle_screen.contains("Thinking..."));
     assert!(!idle_screen.contains('⣾'));
 
-    let now = Instant::now();
-    app.set_task_clock_override(Some(now));
     app.submit_user_message("check status".into(), Vec::new());
-    app.set_turn_started_at(now.checked_sub(Duration::from_secs(4)));
+    app.set_turn_started_at(app.task_clock_now().checked_sub(Duration::from_secs(4)));
 
     let thinking_screen = render_to_string(&app, 80, 14);
     let rows: Vec<&str> = thinking_screen.lines().collect();
@@ -491,10 +489,8 @@ fn render_activity_indicator_hides_when_disabled_in_chrome_config() {
     cfg.chrome.activity_indicator = false;
     let mut app = test_app().with_tui_config(cfg);
 
-    let now = Instant::now();
-    app.set_task_clock_override(Some(now));
     app.submit_user_message("check status".into(), Vec::new());
-    app.set_turn_started_at(now.checked_sub(Duration::from_secs(4)));
+    app.set_turn_started_at(app.task_clock_now().checked_sub(Duration::from_secs(4)));
     assert!(!app.needs_spinner());
 
     let thinking_screen = render_to_string(&app, 80, 14);
@@ -1493,10 +1489,11 @@ fn find_row(screen: &str, needle: &str) -> usize {
 
 fn assert_spinner_frames(cfg: TuiConfig, prompt: &str, elapsed_secs: u64, frames: &[&str]) {
     let mut app = test_app().with_tui_config(cfg);
-    let now = Instant::now();
-    app.set_task_clock_override(Some(now));
     app.submit_user_message(prompt.into(), Vec::new());
-    app.set_turn_started_at(now.checked_sub(Duration::from_secs(elapsed_secs)));
+    app.set_turn_started_at(
+        app.task_clock_now()
+            .checked_sub(Duration::from_secs(elapsed_secs)),
+    );
 
     for expected_frame in frames {
         let screen = render_to_string(&app, 80, 14);

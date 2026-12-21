@@ -509,6 +509,7 @@ mod tests {
         DiffFileStatus, DiffScope, DiffSnapshot, clamp_utf8_output, load_diff_snapshot,
         parse_unified_diff, unquote_git_path,
     };
+    use crate::test_support::run_git as git;
 
     #[test]
     fn parse_unified_diff_extracts_modified_added_deleted_and_renamed_files() {
@@ -614,23 +615,6 @@ mod tests {
             unquote_git_path(r#""dir\\sub\"quote.rs""#),
             r#"dir\sub"quote.rs"#
         );
-    }
-
-    #[expect(
-        clippy::disallowed_types,
-        reason = "synchronous git fixture setup in unit test"
-    )]
-    fn git(dir: &std::path::Path, args: &[&str]) {
-        let status = std::process::Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_AUTHOR_NAME", "Test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "Test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .status()
-            .expect("git command should spawn");
-        assert!(status.success(), "git {args:?} failed");
     }
 
     #[tokio::test]

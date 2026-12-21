@@ -6,6 +6,12 @@ valid:
         app.wall_clock_now_ms()
     }
   - |
+    use ox_core::sqlite::now_millis;
+
+    fn now_millis() -> i64 {
+        0
+    }
+  - |
     // Instant::now(), SystemTime::now(), and now_millis() in comments are ignored.
     const LABEL: &str = "Instant::now()";
   - |
@@ -16,6 +22,19 @@ valid:
             let _s = SystemTime::now();
             let _m = now_millis();
         }
+    }
+  - |
+    #[cfg(test)]
+    #[allow(dead_code)]
+    mod stacked_tests {
+        fn fixture() {
+            let _t = Instant::now();
+        }
+    }
+  - |
+    #[cfg(test)]
+    fn test_helper() -> Instant {
+        Instant::now()
     }
 invalid:
   - |
@@ -45,4 +64,21 @@ invalid:
   - |
     fn render_fallback(override_now: Option<Instant>) -> Instant {
         override_now.unwrap_or_else(Instant::now)
+    }
+  - |
+    fn render_wall_fallback(override_ms: Option<i64>) -> i64 {
+        override_ms.unwrap_or_else(now_millis)
+    }
+  - |
+    fn render_qualified_wall_fallback(override_ms: Option<i64>) -> i64 {
+        override_ms.unwrap_or_else(ox_core::sqlite::now_millis)
+    }
+  - |
+    #[cfg(test)]
+    mod tests {}
+
+    mod prod {
+        fn render_age() -> i64 {
+            now_millis()
+        }
     }

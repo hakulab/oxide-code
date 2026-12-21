@@ -39,6 +39,7 @@ use crate::{
 pub(crate) const PREVIEW_COLS: u16 = 104;
 const THEME_ROWS: u16 = 28;
 pub(crate) const CONTEXT_TOKENS_26_PCT: u64 = 52_000;
+const PREVIEW_RESUME_NOW_MS: i64 = 1_760_000_000_000;
 
 pub struct StaticPreviews {
     /// Sorted `(relative_svg_path, svg_content)` pairs.
@@ -744,8 +745,6 @@ fn build_recap_card_svg() -> String {
 
     render_app_svg(&mut app, PREVIEW_COLS, 15, "ox - /recap", mocha_canvas())
 }
-
-const PREVIEW_RESUME_NOW_MS: i64 = 1_760_000_000_000;
 
 fn build_resume_picker_svg() -> String {
     let store = Arc::new(Mutex::new(
