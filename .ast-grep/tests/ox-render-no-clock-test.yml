@@ -6,8 +6,15 @@ valid:
         app.wall_clock_now_ms()
     }
   - |
-    use ox_core::sqlite::now_millis;
-
+    fn render_age(app: &App, updated: i64) -> String {
+        let now_millis = app.wall_clock_now_ms();
+        format_relative_age(now_millis, updated)
+    }
+  - |
+    fn render_with_param(now_millis: i64) -> i64 {
+        now_millis
+    }
+  - |
     fn now_millis() -> i64 {
         0
     }
@@ -17,6 +24,8 @@ valid:
   - |
     #[cfg(test)]
     mod tests {
+        use ox_core::sqlite::now_millis;
+
         fn fixture() {
             _ = Instant::now();
             _ = SystemTime::now();
@@ -37,6 +46,12 @@ valid:
         Instant::now()
     }
 invalid:
+  - |
+    use ox_core::sqlite::now_millis;
+  - |
+    use ox_core::sqlite::{SessionStore, now_millis};
+  - |
+    use ox_core::sqlite::{SessionStore, now_millis as wall_now};
   - |
     fn render_elapsed() -> Instant {
         Instant::now()
@@ -64,10 +79,6 @@ invalid:
   - |
     fn render_fallback(override_now: Option<Instant>) -> Instant {
         override_now.unwrap_or_else(Instant::now)
-    }
-  - |
-    fn render_wall_fallback(override_ms: Option<i64>) -> i64 {
-        override_ms.unwrap_or_else(now_millis)
     }
   - |
     fn render_qualified_wall_fallback(override_ms: Option<i64>) -> i64 {
