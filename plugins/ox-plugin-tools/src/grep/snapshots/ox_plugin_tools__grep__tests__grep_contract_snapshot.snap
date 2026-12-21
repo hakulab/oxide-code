@@ -1,5 +1,5 @@
 ---
-source: plugins/ox-plugin-tools/src/grep.rs
+source: plugins/ox-plugin-tools/src/grep/tests.rs
 expression: "format_snapshot_matrix([(\"matches\", format_tool_output(&matches)),\n(\"context\", format_tool_output(&context)),\n(\"files_only\", format_tool_output(&files_only)),\n(\"empty\", format_tool_output(&empty)),\n(\"bad_regex\", format_tool_error(&bad_regex)),])"
 ---
 === matches ===
