@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthStr as _;
 use super::{OVERLAY_HORIZONTAL_CHROME, OverlayChrome, format_overlay_title, overlay_block};
 use crate::input::overlay::PaletteEntry;
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::ui::{
+use crate::render::ui::primitives::{
     list_item_prefix, place_line_cursor, search_icon_prefix, slice_horizontal_input_window,
     slice_sanitized_input_window, visible_window,
 };
@@ -63,9 +63,6 @@ pub(super) fn render_select_overlay(
             ascii: chrome.ascii,
         },
         ctx,
-        frame,
-        area,
-        hits,
         |visible, local_selected, inner_width, gutter_width| {
             visible
                 .iter()
@@ -91,6 +88,9 @@ pub(super) fn render_select_overlay(
                 })
                 .collect()
         },
+        frame,
+        area,
+        hits,
     );
 }
 
@@ -141,9 +141,6 @@ pub(super) fn render_palette_overlay(
             ascii: chrome.ascii,
         },
         ctx,
-        frame,
-        area,
-        hits,
         |visible, local_selected, inner_width, gutter_width| {
             let name_col_width = visible
                 .iter()
@@ -178,6 +175,9 @@ pub(super) fn render_palette_overlay(
                 })
                 .collect()
         },
+        frame,
+        area,
+        hits,
     );
 }
 
@@ -248,10 +248,10 @@ struct SearchableListSpec<'a, T> {
 fn render_searchable_list_overlay<T>(
     spec: &SearchableListSpec<'_, T>,
     ctx: RenderCtx<'_>,
+    render_rows: impl FnOnce(&[T], usize, usize, usize) -> Vec<Line<'static>>,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
-    render_rows: impl FnOnce(&[T], usize, usize, usize) -> Vec<Line<'static>>,
 ) {
     let title = format_overlay_title(
         spec.title,

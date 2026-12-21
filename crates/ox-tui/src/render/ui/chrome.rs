@@ -12,7 +12,7 @@ use unicode_width::UnicodeWidthStr as _;
 use super::hint_bar::{HintItem, fit_hint_bar};
 use super::primitives::format_session_mode_badge;
 use crate::app::{App, AppStatus, YOLO_MODE_NOTICE_KEY, format_attachment_label};
-use crate::notices::NoticeSeverity;
+use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{
     WrapOptions, clamp_wrapped_lines, truncate_to_width, wrap_line, wrap_raw_line_ranges,
@@ -532,28 +532,8 @@ pub(super) fn render_notice_bar(
     frame.render_widget(Paragraph::new(Line::from(spans)), pill_area);
 }
 
-fn build_notice_spans(
-    parts: &NoticeBarParts<'_>,
-    message: String,
-    include_hint: bool,
-    include_extra: bool,
-    muted_style: Style,
-) -> Vec<Span<'static>> {
-    let mut spans = vec![
-        Span::styled(parts.prefix.clone(), parts.indicator_style),
-        Span::styled(message, parts.message_style),
-    ];
-    if include_hint && let Some(hint) = &parts.hint_text {
-        spans.push(Span::styled(hint.clone(), muted_style));
-    }
-    if include_extra && let Some(badge) = &parts.extra_text {
-        spans.push(Span::styled(badge.clone(), muted_style));
-    }
-    spans
-}
-
 fn notice_indicator_and_styles<'a>(
-    notice: &crate::notices::Notice,
+    notice: &Notice,
     ctx: RenderCtx<'_>,
     config: &'a TuiConfig,
     spinner_tick: usize,
@@ -590,4 +570,24 @@ fn notice_indicator_and_styles<'a>(
         NoticeSeverity::Info => "·",
     };
     (glyph, message_style, message_style)
+}
+
+fn build_notice_spans(
+    parts: &NoticeBarParts<'_>,
+    message: String,
+    include_hint: bool,
+    include_extra: bool,
+    muted_style: Style,
+) -> Vec<Span<'static>> {
+    let mut spans = vec![
+        Span::styled(parts.prefix.clone(), parts.indicator_style),
+        Span::styled(message, parts.message_style),
+    ];
+    if include_hint && let Some(hint) = &parts.hint_text {
+        spans.push(Span::styled(hint.clone(), muted_style));
+    }
+    if include_extra && let Some(badge) = &parts.extra_text {
+        spans.push(Span::styled(badge.clone(), muted_style));
+    }
+    spans
 }

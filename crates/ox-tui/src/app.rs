@@ -490,15 +490,6 @@ impl App {
         self.pending_compact.as_ref()
     }
 
-    pub(crate) fn push_notice(
-        &mut self,
-        key: &'static str,
-        severity: NoticeSeverity,
-        message: impl Into<String>,
-    ) {
-        self.upsert_notice(Notice::new(key, severity, message).queued());
-    }
-
     pub(crate) fn queue_pending_compact(&mut self, focus: Option<String>) {
         let already_queued = self.pending_compact.is_some();
         self.pending_compact = Some(PendingCompact { focus });

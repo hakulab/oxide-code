@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{bordered_block, format_session_mode_badge};
+use super::primitives::{bordered_block, format_session_mode_badge};
 use crate::app::{App, FocusTarget, NormalFocus, PendingAttachment};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{wrap_lines, wrap_raw_line_ranges};

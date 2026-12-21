@@ -6,13 +6,10 @@ use ox_sys::sync::lock_unpoisoned;
 use ratatui::backend::Backend;
 
 use super::compact::{cancel_active_recap, spawn_recap};
-use super::{
-    effective_persisted_prefix_len, guard_no_active_turn, retry_unsaved_turn_before_transition,
-};
-use crate::app::{App, SESSION_ARCHIVE_NOTICE_KEY, with_session_store};
+use crate::app::{App, BUSY_COMMAND_NOTICE_KEY, SESSION_ARCHIVE_NOTICE_KEY, with_session_store};
 use crate::notices::NoticeSeverity;
 use crate::runner::recap::{current_unix_ms, is_session_older_than};
-use crate::runner::{LoopContext, RunnerHost};
+use crate::runner::{LoopContext, RunnerHost, TurnPersistence};
 
 const SESSION_CLEAR_NOTICE_KEY: &str = "session.clear";
 const SESSION_FORK_NOTICE_KEY: &str = "session.fork";
@@ -438,5 +435,70 @@ fn sync_peer_session_metadata(app: &mut App, session_id: &str, title: Option<Str
             error = %err,
             "failed to sync peer session metadata"
         );
+    }
+}
+
+fn guard_no_active_turn<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    action_label: &str,
+) -> bool {
+    let reason = if ctx.state.active_turn.stream.is_some() || ctx.app.is_busy() {
+        "the agent is busy"
+    } else if ctx.app.pending_submit().is_some() {
+        "a prompt is queued"
+    } else {
+        return true;
+    };
+    ctx.app.push_notice(
+        BUSY_COMMAND_NOTICE_KEY,
+        NoticeSeverity::Warn,
+        format!("Cannot {action_label} while {reason}."),
+    );
+    false
+}
+
+fn effective_persisted_prefix_len(app: &App, turn_persistence: TurnPersistence) -> Option<usize> {
+    let base = turn_persistence.prefix_len();
+    if !turn_persistence.has_unsaved_turn() {
+        return Some(base);
+    }
+    let (Some(store), Some(session_id)) = (app.session_store(), app.session_id()) else {
+        return Some(base);
+    };
+    with_session_store(store, |s| {
+        Ok::<_, SessionError>(s.load_active_messages(session_id)?.len())
+    })
+    .ok()
+    .map(|store_len| base.max(store_len))
+}
+
+fn retry_unsaved_turn_before_transition<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    notice_key: &'static str,
+    action_gerund: &str,
+) -> bool {
+    let Some(compacted) = ctx.state.turn_persistence.unsaved_compacted() else {
+        return true;
+    };
+    if ctx.app.messages().len() <= ctx.state.turn_persistence.prefix_len() {
+        return true;
+    }
+    match ctx.host.persist_turn_messages(
+        ctx.app.messages(),
+        ctx.state.turn_persistence.prefix_len(),
+        compacted,
+    ) {
+        Ok(()) => {
+            ctx.state.turn_persistence.reset(ctx.app.messages().len());
+            true
+        }
+        Err(err) => {
+            ctx.app.push_notice(
+                notice_key,
+                NoticeSeverity::Error,
+                format!("Failed to persist session before {action_gerund}: {err}"),
+            );
+            false
+        }
     }
 }

@@ -10,11 +10,11 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
-use super::transcript::{EntriesView, render_entries};
-use super::{
+use super::primitives::{
     InlineDraftFooter, render_divider, render_fullscreen_notice_footer, render_inline_draft_footer,
     split_fullscreen_content,
 };
+use super::transcript::{EntriesView, render_entries};
 use crate::app::{
     App, BackgroundTaskRecord, TaskKind, TaskPreviewState, TaskState, format_elapsed_compact,
 };

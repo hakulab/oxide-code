@@ -1,3 +1,5 @@
+//! Plugin loading, reload, lifecycle, and context snapshot helpers for [`App`].
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;

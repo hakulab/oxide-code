@@ -7,7 +7,9 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
-use super::{inset_x, render_divider, render_fullscreen_notice_footer, split_fullscreen_content};
+use super::primitives::{
+    inset_x, render_divider, render_fullscreen_notice_footer, split_fullscreen_content,
+};
 use crate::app::{FullscreenNotice, PluginViewState};
 use crate::render::hit_map::{HitMap, HitTarget, PluginViewFooterAction};
 use crate::render::plugin_render::PLUGIN_VIEW_BODY_PAD_X;

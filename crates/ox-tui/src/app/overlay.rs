@@ -1,3 +1,5 @@
+//! Overlay stack and permission request queue management for [`App`].
+
 use std::mem;
 
 use ox_core::hooks::PermissionDecision;
@@ -309,18 +311,6 @@ impl App {
         }
     }
 
-    fn close_fullscreen(&mut self) {
-        match self.fullscreen {
-            Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
-            Some(FullscreenMode::TaskPreview(_)) => self.close_task_preview(),
-            Some(FullscreenMode::Resume(_) | FullscreenMode::PluginView(_)) => {
-                _ = self.take_fullscreen();
-                self.last_click = None;
-            }
-            None => {}
-        }
-    }
-
     fn activate_permission_request(&mut self, request: PendingPermissionRequest) {
         let id = self.next_permission_id;
         self.next_permission_id = self.next_permission_id.wrapping_add(1);
@@ -346,6 +336,18 @@ impl App {
         self.active_permission = Some((id, request));
         self.close_fullscreen();
         self.open_overlay_with_kind(overlay, OverlayKind::PermissionConfirm);
+    }
+
+    fn close_fullscreen(&mut self) {
+        match self.fullscreen {
+            Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
+            Some(FullscreenMode::TaskPreview(_)) => self.close_task_preview(),
+            Some(FullscreenMode::Resume(_) | FullscreenMode::PluginView(_)) => {
+                _ = self.take_fullscreen();
+                self.last_click = None;
+            }
+            None => {}
+        }
     }
 
     /// Refreshes any open snapshot-backed overlay in place after live session state updates.

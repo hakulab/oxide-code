@@ -790,7 +790,7 @@ pub(super) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-pub(super) fn apply_shell_command_outcome(app: &mut App, outcome: ShellCommandOutcome) {
+fn apply_shell_command_outcome(app: &mut App, outcome: ShellCommandOutcome) {
     app.record_shell_result(
         outcome.command,
         outcome.output,

@@ -33,10 +33,10 @@ use self::actions::{
     start_mailbox_turn, switch_agent_session, write_file_and_report,
 };
 #[cfg(test)]
-use self::events::{FRAME_INTERVAL, handle_agent_event, handle_background_event};
+use self::events::{FRAME_INTERVAL, handle_agent_event};
 use self::events::{
     apply_statusline_result, drain_btw_events, drain_side_events,
-    flush_plugin_view_resize_debounce, handle_agent_select, handle_background_event as on_bg_event,
+    flush_plugin_view_resize_debounce, handle_agent_select, handle_background_event,
     handle_mailbox_notify, handle_notice_expiry, handle_optional_event, handle_plugin_hint_event,
     handle_plugin_task_select, handle_signal_event, handle_team_select, handle_terminal_select,
     idle_compaction_deadline, next_agent_event, next_from_rx, next_spinner_tick,
@@ -217,13 +217,13 @@ where
         let idle_compact_deadline = idle_compaction_deadline(app, &state, &host);
         tokio::select! {
             maybe_signal = signals.next(), if !state.signals_closed => {
-                if matches!(handle_signal_event(maybe_signal, terminal, app, &mut state, &mut host)?, self::state::LoopControl::Break) {
+                if matches!(handle_signal_event(maybe_signal, terminal, app, &mut state, &mut host)?, LoopControl::Break) {
                     break;
                 }
             }
 
             maybe_event = events.next() => {
-                if matches!(handle_terminal_select(maybe_event, terminal, app, &mut state, &mut host).await?, self::state::LoopControl::Break) {
+                if matches!(handle_terminal_select(maybe_event, terminal, app, &mut state, &mut host).await?, LoopControl::Break) {
                     break;
                 }
             }
@@ -253,7 +253,7 @@ where
             }
 
             Some(event) = state.background_rx.recv() => {
-                on_bg_event(event, app, &mut state, &mut host);
+                handle_background_event(event, app, &mut state, &mut host);
                 state.redraw.needs_redraw = true;
             }
 

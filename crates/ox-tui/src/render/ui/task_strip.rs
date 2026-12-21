@@ -171,51 +171,38 @@ pub(super) fn render_background_task_strip(
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn build_task_strip_footer_line(
-    focused: bool,
-    hidden_below: usize,
-    ctx: RenderCtx<'_>,
-    width: usize,
-    ascii: bool,
-) -> Line<'static> {
-    let muted = ctx.theme.chrome.muted;
-    let down_arrow = if ascii { "v" } else { "↓" };
-
-    if !focused {
-        let prefix = format!("  {down_arrow} {hidden_below} more");
-        let focus_hint = if ascii {
-            "Down to focus"
-        } else {
-            "↓ to focus"
-        };
-        let items = [HintItem::new(focus_hint, 0)];
-        return fit_hint_bar(Some((&prefix, muted)), &items, muted, width, ascii);
-    }
-
-    let select_hint = if ascii {
-        "Up/Down select"
-    } else {
-        "↑/↓ select"
+fn measure_task_row_core_width(
+    task: &BackgroundTaskRecord,
+    config: &TuiConfig,
+    running_glyph: &str,
+    elapsed_text: &str,
+) -> usize {
+    let icon_w = match &task.state {
+        TaskState::Running(_) => running_glyph.width() + 1,
+        TaskState::Waiting => 0,
+        TaskState::Completed => config.glyphs.tool_ok.width() + 1,
+        TaskState::Cancelled | TaskState::Failed(_) => config.glyphs.tool_error.width() + 1,
     };
-    let items = [
-        HintItem::new(select_hint, 2),
-        HintItem::new("Enter open", 0),
-        HintItem::new("k cancel", 3),
-        HintItem::new("x dismiss", 4),
-        HintItem::new("Esc back", 1),
-    ];
-    if hidden_below > 0 {
-        let prefix = format!("  {down_arrow} {hidden_below} more");
-        fit_hint_bar(Some((&prefix, muted)), &items, muted, width, ascii)
-    } else if width <= 2 {
-        Line::default()
-    } else {
-        let inner = fit_hint_bar(None, &items, muted, width - 2, ascii);
-        let mut spans = Vec::with_capacity(inner.spans.len() + 1);
-        spans.push(Span::styled("  ", muted));
-        spans.extend(inner.spans);
-        Line::from(spans)
+    let mut width = icon_w + crate::sanitize_body_line(&task.name).width();
+    for &segment in &config.tasks.segments {
+        match segment {
+            TaskStripSegment::Model => {
+                if let Some(model) = task.model() {
+                    width += 3 + crate::sanitize_body_line(model).width();
+                }
+            }
+            TaskStripSegment::Elapsed => {
+                width += 1 + elapsed_text.width();
+            }
+            TaskStripSegment::Summary => {}
+        }
     }
+    match &task.state {
+        TaskState::Waiting => width += " (waiting)".width(),
+        TaskState::Cancelled => width += " (cancelled)".width(),
+        TaskState::Running(_) | TaskState::Completed | TaskState::Failed(_) => {}
+    }
+    width
 }
 
 #[derive(Clone, Copy)]
@@ -324,36 +311,49 @@ fn build_task_row_spans(view: TaskRowView<'_>) -> Vec<Span<'static>> {
     spans
 }
 
-fn measure_task_row_core_width(
-    task: &BackgroundTaskRecord,
-    config: &TuiConfig,
-    running_glyph: &str,
-    elapsed_text: &str,
-) -> usize {
-    let icon_w = match &task.state {
-        TaskState::Running(_) => running_glyph.width() + 1,
-        TaskState::Waiting => 0,
-        TaskState::Completed => config.glyphs.tool_ok.width() + 1,
-        TaskState::Cancelled | TaskState::Failed(_) => config.glyphs.tool_error.width() + 1,
+fn build_task_strip_footer_line(
+    focused: bool,
+    hidden_below: usize,
+    ctx: RenderCtx<'_>,
+    width: usize,
+    ascii: bool,
+) -> Line<'static> {
+    let muted = ctx.theme.chrome.muted;
+    let down_arrow = if ascii { "v" } else { "↓" };
+
+    if !focused {
+        let prefix = format!("  {down_arrow} {hidden_below} more");
+        let focus_hint = if ascii {
+            "Down to focus"
+        } else {
+            "↓ to focus"
+        };
+        let items = [HintItem::new(focus_hint, 0)];
+        return fit_hint_bar(Some((&prefix, muted)), &items, muted, width, ascii);
+    }
+
+    let select_hint = if ascii {
+        "Up/Down select"
+    } else {
+        "↑/↓ select"
     };
-    let mut width = icon_w + crate::sanitize_body_line(&task.name).width();
-    for &segment in &config.tasks.segments {
-        match segment {
-            TaskStripSegment::Model => {
-                if let Some(model) = task.model() {
-                    width += 3 + crate::sanitize_body_line(model).width();
-                }
-            }
-            TaskStripSegment::Elapsed => {
-                width += 1 + elapsed_text.width();
-            }
-            TaskStripSegment::Summary => {}
-        }
+    let items = [
+        HintItem::new(select_hint, 2),
+        HintItem::new("Enter open", 0),
+        HintItem::new("k cancel", 3),
+        HintItem::new("x dismiss", 4),
+        HintItem::new("Esc back", 1),
+    ];
+    if hidden_below > 0 {
+        let prefix = format!("  {down_arrow} {hidden_below} more");
+        fit_hint_bar(Some((&prefix, muted)), &items, muted, width, ascii)
+    } else if width <= 2 {
+        Line::default()
+    } else {
+        let inner = fit_hint_bar(None, &items, muted, width - 2, ascii);
+        let mut spans = Vec::with_capacity(inner.spans.len() + 1);
+        spans.push(Span::styled("  ", muted));
+        spans.extend(inner.spans);
+        Line::from(spans)
     }
-    match &task.state {
-        TaskState::Waiting => width += " (waiting)".width(),
-        TaskState::Cancelled => width += " (cancelled)".width(),
-        TaskState::Running(_) | TaskState::Completed | TaskState::Failed(_) => {}
-    }
-    width
 }

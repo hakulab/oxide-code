@@ -1,3 +1,5 @@
+//! Quit confirmation, notice center, and copied-code-block TTL helpers for [`App`].
+
 use std::time::{Duration, Instant};
 
 use super::App;
@@ -67,6 +69,15 @@ impl App {
 
     pub const fn notices_mut(&mut self) -> &mut NoticeCenter {
         &mut self.notices
+    }
+
+    pub(crate) fn push_notice(
+        &mut self,
+        key: &'static str,
+        severity: NoticeSeverity,
+        message: impl Into<String>,
+    ) {
+        self.upsert_notice(Notice::new(key, severity, message).queued());
     }
 
     pub(crate) fn upsert_notice(&mut self, notice: Notice) {

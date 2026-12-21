@@ -1113,44 +1113,6 @@ impl PluginReloader for FallbackReloader {
     }
 }
 
-fn service_manifest(
-    name: &str,
-    service_restart: bool,
-    service: PluginServiceStatus,
-) -> PluginManifest {
-    PluginManifest {
-        name: name.into(),
-        version: "0.1.0".into(),
-        protocol_version: Some(PROTOCOL_VERSION),
-        supported_protocol_versions: Vec::new(),
-        capabilities: PluginCapabilities {
-            service_restart,
-            ..PluginCapabilities::default()
-        },
-        tools: Vec::new(),
-        commands: Vec::new(),
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
-        services: vec![service],
-    }
-}
-
-async fn connect_service_plugin(
-    name: &str,
-    service_restart: bool,
-    service: PluginServiceStatus,
-) -> Arc<PluginClient> {
-    Arc::new(
-        ScriptedPlugin::new(service_manifest(name, service_restart, service))
-            .connect()
-            .await
-            .expect("connect scripted plugin"),
-    )
-}
-
 async fn connect_restartable_service_plugin() -> Arc<PluginClient> {
     let manifest = service_manifest(
         "bridge",
@@ -1182,4 +1144,42 @@ async fn connect_restartable_service_plugin() -> Arc<PluginClient> {
             .await
             .expect("connect mcp_client"),
     )
+}
+
+async fn connect_service_plugin(
+    name: &str,
+    service_restart: bool,
+    service: PluginServiceStatus,
+) -> Arc<PluginClient> {
+    Arc::new(
+        ScriptedPlugin::new(service_manifest(name, service_restart, service))
+            .connect()
+            .await
+            .expect("connect scripted plugin"),
+    )
+}
+
+fn service_manifest(
+    name: &str,
+    service_restart: bool,
+    service: PluginServiceStatus,
+) -> PluginManifest {
+    PluginManifest {
+        name: name.into(),
+        version: "0.1.0".into(),
+        protocol_version: Some(PROTOCOL_VERSION),
+        supported_protocol_versions: Vec::new(),
+        capabilities: PluginCapabilities {
+            service_restart,
+            ..PluginCapabilities::default()
+        },
+        tools: Vec::new(),
+        commands: Vec::new(),
+        hooks: Vec::new(),
+        prompt_sections: Vec::new(),
+        attachment_converters: Vec::new(),
+        hints: Vec::new(),
+        compaction: false,
+        services: vec![service],
+    }
 }

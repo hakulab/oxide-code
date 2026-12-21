@@ -17,7 +17,6 @@ use crate::app::{App, PluginLoadKind};
 use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget, PermissionChoice};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::statusline::parse_ansi_lines;
-use crate::render::ui::slice_horizontal_input_window;
 use crate::style::theme::{RenderCtx, Theme};
 use crate::test_support::{buffer_text, line_text};
 
@@ -289,21 +288,6 @@ async fn plugin_status_overlay_renders_loading_plugins_services_statusline_and_s
     let scrolled = draw_overlay_text(&app, &expanded_overlay, ctx, 84, 6);
     assert!(scrolled.contains("↑↓ 3-6/"));
     assert!(!scrolled.contains("Reloading plugins..."));
-}
-
-#[test]
-fn slice_horizontal_input_window_handles_wide_chars_at_narrow_width() {
-    let (visible, cursor_col) = slice_horizontal_input_window("中", "中".len(), 2);
-    assert_eq!(visible, "");
-    assert_eq!(cursor_col, 0);
-
-    let (visible, cursor_col) = slice_horizontal_input_window("中a", "中a".len(), 2);
-    assert_eq!(visible, "a");
-    assert_eq!(cursor_col, 1);
-
-    let (visible, cursor_col) = slice_horizontal_input_window("中文", "中文".len(), 4);
-    assert_eq!(visible, "文");
-    assert_eq!(cursor_col, 2);
 }
 
 #[test]

@@ -28,12 +28,7 @@ use self::chrome::{
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, render_interactive_hint_bar};
 pub(crate) use self::primitives::WIDE_SPLIT_MIN_WIDTH;
-use self::primitives::{
-    InlineDraftFooter, bordered_block, fg_only, format_session_mode_badge, inset_x,
-    list_item_prefix, place_line_cursor, render_divider, render_fullscreen_notice_footer,
-    render_inline_draft_footer, search_icon_prefix, slice_horizontal_input_window,
-    slice_sanitized_input_window, split_fullscreen_content, visible_window,
-};
+use self::primitives::render_fullscreen_notice_footer;
 use self::task_strip::{plan_task_strip_for_viewport, render_background_task_strip};
 use crate::app::{App, FullscreenMode, RewindState};
 use crate::input::trigger::ActiveTrigger;
@@ -93,158 +88,8 @@ pub fn render(app: &App, frame: &mut Frame) {
     }
 
     let show_side_badge = app.side_chat().is_some() || app.is_diff_pane_open();
-    render_main_layout(app, config, frame, frame_area, &mut hits, show_side_badge);
+    render_main_layout(app, config, show_side_badge, frame, frame_area, &mut hits);
     app.set_hit_map(hits);
-}
-
-fn render_main_layout(
-    app: &App,
-    config: &TuiConfig,
-    frame: &mut Frame,
-    root_area: Rect,
-    hits: &mut HitMap,
-    show_side_badge: bool,
-) {
-    let ctx = RenderCtx {
-        width: root_area.width,
-        theme: app.theme(),
-        expanded: app.expanded(),
-    };
-    let ascii = config.glyphs.is_ascii();
-    let input_height = input::compute_input_height(
-        app.input(),
-        app.pending_attachments(),
-        &config.input,
-        &config.glyphs.attachment,
-        root_area.width,
-    );
-    let hint_height = compute_hint_height(app, root_area.width);
-    let statusline_height = statusline_height(app);
-    let completion = if app.overlay().is_none() {
-        app.active_trigger()
-    } else {
-        None
-    };
-
-    let overlay_height = app
-        .overlay()
-        .map(|overlay| overlay::overlay_height(app, overlay, ctx, root_area.height, ascii));
-    let pending_steering = app.pending_steering();
-    let pending_steering_rows = pending_steering_height(&pending_steering);
-    let activity_parts = (app.is_busy() && config.chrome.activity_indicator)
-        .then(|| build_activity_parts(app, config))
-        .flatten();
-    let notice_parts = build_notice_bar_parts(app, ctx, config, ascii);
-    let activity_notice = resolve_activity_notice_layout(
-        activity_parts.as_ref(),
-        notice_parts.as_ref(),
-        root_area.width,
-    );
-
-    let mut layout_inputs = LayoutPlanInputs {
-        config,
-        overlay_height,
-        completion,
-        task_strip_height: 0,
-        has_active_hint: app.active_hint().is_some(),
-        hint_height,
-        activity_notice,
-        pending_steering_rows,
-        input_height,
-        statusline_height,
-    };
-    let task_strip_plan = plan_task_strip_for_viewport(app, root_area.height, &mut layout_inputs);
-    let hint_top_pad = apply_optional_hint_top_pad(app, root_area.height, &mut layout_inputs);
-    let (slots, constraints) = build_layout_plan(&layout_inputs);
-    let areas = Layout::vertical(constraints).split(root_area);
-
-    for (slot, area) in slots.into_iter().zip(areas.iter().copied()) {
-        match slot {
-            ResolvedSlot::Configured(LayoutSlot::Header) => {
-                render_header(app, ctx, config, show_side_badge, frame, area);
-            }
-
-            ResolvedSlot::Configured(LayoutSlot::Transcript) => {
-                transcript::render_transcript(app, ctx, config, frame, area, hits);
-            }
-
-            ResolvedSlot::Configured(LayoutSlot::Input) => {
-                input::render_input(app, ctx, config, frame, area, hits);
-            }
-
-            ResolvedSlot::Configured(LayoutSlot::Statusline) => {
-                render_statusline(app, frame, area);
-            }
-
-            ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
-                render_hints(app, ctx, config, hint_top_pad, frame, area);
-            }
-
-            ResolvedSlot::Overlay => {
-                render_overlay_slot(app, ctx, config, ascii, frame, area, hits);
-            }
-
-            ResolvedSlot::CompletionPopup => {
-                if let Some(trigger) = completion {
-                    render_completion_popup(trigger, ctx, config, frame, area, hits);
-                }
-            }
-
-            ResolvedSlot::BackgroundTaskStrip => {
-                if let Some(plan) = &task_strip_plan {
-                    render_background_task_strip(app, ctx, config, plan, frame, area, hits);
-                }
-            }
-
-            ResolvedSlot::ActivityNoticeRow => {
-                if let (Some(activity), Some(notice)) = (&activity_parts, &notice_parts) {
-                    render_activity_and_notice_row(activity, notice, ctx, ascii, frame, area, hits);
-                }
-            }
-
-            ResolvedSlot::ActivityIndicator => {
-                if let Some(activity) = &activity_parts {
-                    render_activity_indicator(activity, ctx, ascii, frame, area);
-                }
-            }
-
-            ResolvedSlot::PendingSteering => {
-                render_pending_steering(&pending_steering, ctx, ascii, frame, area);
-            }
-
-            ResolvedSlot::NoticeBar => {
-                if let Some(notice) = &notice_parts {
-                    render_notice_bar(notice, ctx, ascii, frame, area, hits);
-                }
-            }
-        }
-    }
-}
-
-fn render_overlay_slot(
-    app: &App,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    ascii: bool,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    if let Some(overlay) = app.overlay() {
-        overlay::render_overlay(
-            app,
-            overlay,
-            ctx,
-            overlay::OverlayChrome {
-                search_icon: &config.glyphs.search,
-                spinner: config.glyphs.spinner_frame(app.spinner_tick()),
-                ascii,
-            },
-            frame,
-            area,
-            hits,
-        );
-    }
 }
 
 fn render_fullscreen(
@@ -362,6 +207,130 @@ fn render_rewind_footer(
         area,
         hits,
     );
+}
+
+fn render_main_layout(
+    app: &App,
+    config: &TuiConfig,
+    show_side_badge: bool,
+    frame: &mut Frame,
+    root_area: Rect,
+    hits: &mut HitMap,
+) {
+    let ctx = RenderCtx {
+        width: root_area.width,
+        theme: app.theme(),
+        expanded: app.expanded(),
+    };
+    let ascii = config.glyphs.is_ascii();
+    let input_height = input::compute_input_height(
+        app.input(),
+        app.pending_attachments(),
+        &config.input,
+        &config.glyphs.attachment,
+        root_area.width,
+    );
+    let hint_height = compute_hint_height(app, root_area.width);
+    let statusline_height = statusline_height(app);
+    let completion = if app.overlay().is_none() {
+        app.active_trigger()
+    } else {
+        None
+    };
+
+    let overlay_height = app
+        .overlay()
+        .map(|overlay| overlay::overlay_height(app, overlay, ctx, root_area.height, ascii));
+    let pending_steering = app.pending_steering();
+    let pending_steering_rows = pending_steering_height(&pending_steering);
+    let activity_parts = (app.is_busy() && config.chrome.activity_indicator)
+        .then(|| build_activity_parts(app, config))
+        .flatten();
+    let notice_parts = build_notice_bar_parts(app, ctx, config, ascii);
+    let activity_notice = resolve_activity_notice_layout(
+        activity_parts.as_ref(),
+        notice_parts.as_ref(),
+        root_area.width,
+    );
+
+    let mut layout_inputs = LayoutPlanInputs {
+        config,
+        overlay_height,
+        completion,
+        task_strip_height: 0,
+        has_active_hint: app.active_hint().is_some(),
+        hint_height,
+        activity_notice,
+        pending_steering_rows,
+        input_height,
+        statusline_height,
+    };
+    let task_strip_plan = plan_task_strip_for_viewport(app, root_area.height, &mut layout_inputs);
+    let hint_top_pad = apply_optional_hint_top_pad(app, root_area.height, &mut layout_inputs);
+    let (slots, constraints) = build_layout_plan(&layout_inputs);
+    let areas = Layout::vertical(constraints).split(root_area);
+
+    for (slot, area) in slots.into_iter().zip(areas.iter().copied()) {
+        match slot {
+            ResolvedSlot::Configured(LayoutSlot::Header) => {
+                render_header(app, ctx, config, show_side_badge, frame, area);
+            }
+
+            ResolvedSlot::Configured(LayoutSlot::Transcript) => {
+                transcript::render_transcript(app, ctx, config, frame, area, hits);
+            }
+
+            ResolvedSlot::Configured(LayoutSlot::Input) => {
+                input::render_input(app, ctx, config, frame, area, hits);
+            }
+
+            ResolvedSlot::Configured(LayoutSlot::Statusline) => {
+                render_statusline(app, frame, area);
+            }
+
+            ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
+                render_hints(app, ctx, config, hint_top_pad, frame, area);
+            }
+
+            ResolvedSlot::Overlay => {
+                render_overlay_slot(app, ctx, config, ascii, frame, area, hits);
+            }
+
+            ResolvedSlot::CompletionPopup => {
+                if let Some(trigger) = completion {
+                    render_completion_popup(trigger, ctx, config, frame, area, hits);
+                }
+            }
+
+            ResolvedSlot::BackgroundTaskStrip => {
+                if let Some(plan) = &task_strip_plan {
+                    render_background_task_strip(app, ctx, config, plan, frame, area, hits);
+                }
+            }
+
+            ResolvedSlot::ActivityNoticeRow => {
+                if let (Some(activity), Some(notice)) = (&activity_parts, &notice_parts) {
+                    render_activity_and_notice_row(activity, notice, ctx, ascii, frame, area, hits);
+                }
+            }
+
+            ResolvedSlot::ActivityIndicator => {
+                if let Some(activity) = &activity_parts {
+                    render_activity_indicator(activity, ctx, ascii, frame, area);
+                }
+            }
+
+            ResolvedSlot::PendingSteering => {
+                render_pending_steering(&pending_steering, ctx, ascii, frame, area);
+            }
+
+            ResolvedSlot::NoticeBar => {
+                if let Some(notice) = &notice_parts {
+                    render_notice_bar(notice, ctx, ascii, frame, area, hits);
+                }
+            }
+        }
+    }
 }
 
 fn apply_optional_hint_top_pad(
@@ -511,6 +480,32 @@ fn extend_active_slots(slots: &mut Vec<ResolvedSlot>, entries: &[(bool, Resolved
             .filter(|&&(active, _)| active)
             .map(|&(_, slot)| slot),
     );
+}
+
+fn render_overlay_slot(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    if let Some(overlay) = app.overlay() {
+        overlay::render_overlay(
+            app,
+            overlay,
+            ctx,
+            overlay::OverlayChrome {
+                search_icon: &config.glyphs.search,
+                spinner: config.glyphs.spinner_frame(app.spinner_tick()),
+                ascii,
+            },
+            frame,
+            area,
+            hits,
+        );
+    }
 }
 
 #[cfg(test)]

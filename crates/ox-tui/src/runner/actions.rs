@@ -8,7 +8,6 @@ mod shell_clipboard;
 mod turns;
 
 use anyhow::Result;
-use ox_core::session::SessionError;
 use ratatui::backend::Backend;
 
 #[cfg(test)]
@@ -61,8 +60,7 @@ use super::{
     ActiveBackgroundOp, ActiveTurn, EditorOutcome, LoopContext, LoopControl, RunnerHost,
     TurnPersistence, prune_injected_peer_mail, reconcile_persisted_history_after_incomplete_turn,
 };
-use crate::app::{App, AppAction, BUSY_COMMAND_NOTICE_KEY, with_session_store};
-use crate::notices::NoticeSeverity;
+use crate::app::{App, AppAction};
 
 pub(super) async fn handle_app_action<B, H>(
     ctx: &mut LoopContext<'_, B, H>,
@@ -156,71 +154,6 @@ where
     }
 
     Ok(LoopControl::Continue)
-}
-
-fn guard_no_active_turn<B: Backend, H: RunnerHost<B>>(
-    ctx: &mut LoopContext<'_, B, H>,
-    action_label: &str,
-) -> bool {
-    let reason = if ctx.state.active_turn.stream.is_some() || ctx.app.is_busy() {
-        "the agent is busy"
-    } else if ctx.app.pending_submit().is_some() {
-        "a prompt is queued"
-    } else {
-        return true;
-    };
-    ctx.app.push_notice(
-        BUSY_COMMAND_NOTICE_KEY,
-        NoticeSeverity::Warn,
-        format!("Cannot {action_label} while {reason}."),
-    );
-    false
-}
-
-fn effective_persisted_prefix_len(app: &App, turn_persistence: TurnPersistence) -> Option<usize> {
-    let base = turn_persistence.prefix_len();
-    if !turn_persistence.has_unsaved_turn() {
-        return Some(base);
-    }
-    let (Some(store), Some(session_id)) = (app.session_store(), app.session_id()) else {
-        return Some(base);
-    };
-    with_session_store(store, |s| {
-        Ok::<_, SessionError>(s.load_active_messages(session_id)?.len())
-    })
-    .ok()
-    .map(|store_len| base.max(store_len))
-}
-
-fn retry_unsaved_turn_before_transition<B: Backend, H: RunnerHost<B>>(
-    ctx: &mut LoopContext<'_, B, H>,
-    notice_key: &'static str,
-    action_gerund: &str,
-) -> bool {
-    let Some(compacted) = ctx.state.turn_persistence.unsaved_compacted() else {
-        return true;
-    };
-    if ctx.app.messages().len() <= ctx.state.turn_persistence.prefix_len() {
-        return true;
-    }
-    match ctx.host.persist_turn_messages(
-        ctx.app.messages(),
-        ctx.state.turn_persistence.prefix_len(),
-        compacted,
-    ) {
-        Ok(()) => {
-            ctx.state.turn_persistence.reset(ctx.app.messages().len());
-            true
-        }
-        Err(err) => {
-            ctx.app.push_notice(
-                notice_key,
-                NoticeSeverity::Error,
-                format!("Failed to persist session before {action_gerund}: {err}"),
-            );
-            false
-        }
-    }
 }
 
 fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) -> Result<()> {

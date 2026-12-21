@@ -21,7 +21,7 @@ use self::prompts::{
 use self::scrollable::{
     InfoView, build_inspector_lines, info_body_lines, render_info_overlay, render_inspector_overlay,
 };
-use super::bordered_block;
+use super::primitives::bordered_block;
 use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::render::hit_map::{HitMap, HitTarget};

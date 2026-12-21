@@ -10,7 +10,7 @@ use super::input::{
     CursorLayout, build_prompted_input_lines, compute_input_cursor, compute_vertical_scroll,
     count_prompted_visual_lines, place_input_cursor,
 };
-use super::render_divider;
+use super::primitives::render_divider;
 use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_side_pane_frame};
 use super::transcript::{EntriesView, render_entries};
 use crate::app::{App, SideChatState, SidePane};

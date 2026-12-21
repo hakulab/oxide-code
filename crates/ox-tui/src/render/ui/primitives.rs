@@ -18,7 +18,7 @@ use crate::style::theme::RenderCtx;
 
 pub(crate) const WIDE_SPLIT_MIN_WIDTH: u16 = 100;
 
-pub(super) const ASCII_BORDER_SET: symbols::border::Set = symbols::border::Set {
+const ASCII_BORDER_SET: symbols::border::Set = symbols::border::Set {
     top_left: "+",
     top_right: "+",
     bottom_left: "+",
@@ -327,4 +327,24 @@ pub(super) fn render_fullscreen_notice_footer(
     let text = format!("{glyph} {}", notice.message);
     let line = Line::from(Span::styled(truncate_to_width(&text, width, ascii), style));
     frame.render_widget(Paragraph::new(line), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slice_horizontal_input_window;
+
+    #[test]
+    fn slice_horizontal_input_window_handles_wide_chars_at_narrow_width() {
+        let (visible, cursor_col) = slice_horizontal_input_window("中", "中".len(), 2);
+        assert_eq!(visible, "");
+        assert_eq!(cursor_col, 0);
+
+        let (visible, cursor_col) = slice_horizontal_input_window("中a", "中a".len(), 2);
+        assert_eq!(visible, "a");
+        assert_eq!(cursor_col, 1);
+
+        let (visible, cursor_col) = slice_horizontal_input_window("中文", "中文".len(), 4);
+        assert_eq!(visible, "文");
+        assert_eq!(cursor_col, 2);
+    }
 }
