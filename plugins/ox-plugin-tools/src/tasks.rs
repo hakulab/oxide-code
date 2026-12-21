@@ -15,6 +15,7 @@ use ox_protocol::plugin::{
     TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolDefinition,
 };
 use ox_sys::process::ProcessGroupChild;
+use ox_sys::sync::lock_unpoisoned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
@@ -28,7 +29,7 @@ use crate::bash::{
 use crate::display::clamped_text_block;
 use crate::{
     BoundedLogWriter, DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, ToolContext, ToolDisplay,
-    ToolError, ToolOutput, lock_unpoisoned, parse_args, sanitize_single_line,
+    ToolError, ToolOutput, parse_args, sanitize_single_line,
 };
 
 /// Maximum number of concurrently running background bash tasks.

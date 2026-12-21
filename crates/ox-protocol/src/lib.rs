@@ -2,6 +2,7 @@
 
 pub mod display;
 pub mod plugin;
+pub mod tui;
+
 #[cfg(test)]
 mod schema_tests;
-pub mod tui;

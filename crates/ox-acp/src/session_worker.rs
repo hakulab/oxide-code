@@ -2,12 +2,10 @@
 
 mod commands;
 mod registry;
-#[cfg(test)]
-mod tests;
 mod wire;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -23,6 +21,7 @@ use ox_core::message::{ContentBlock, Message};
 use ox_core::session::{SessionLease, SessionStore, derive_session_title};
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::RpcError;
+use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -998,12 +997,6 @@ enum PromptOutcome {
     },
 }
 
-pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 fn is_assistant_output(event: &AgentEvent) -> bool {
     matches!(
         event,
@@ -1035,3 +1028,6 @@ fn map_stop_reason(reason: &AgentStopReason) -> &'static str {
         AgentStopReason::MaxTurnsReached => "max_turn_requests",
     }
 }
+
+#[cfg(test)]
+mod tests;

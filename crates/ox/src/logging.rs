@@ -16,6 +16,7 @@ use file_rotate::compression::Compression;
 use file_rotate::suffix::AppendCount;
 use file_rotate::{ContentLimit, FileRotate};
 use ox_core::diagnostics::format_internal_bug_hint;
+use ox_sys::sync::lock_unpoisoned;
 use ox_sys::{fs as ox_fs, xdg};
 use regex::Regex;
 use tracing_subscriber::EnvFilter;
@@ -210,7 +211,7 @@ impl ScrubbingLineWriter {
                     Err(TryLockError::WouldBlock) => {}
                 }
             } else {
-                let mut guard = crate::lock_unpoisoned(file);
+                let mut guard = lock_unpoisoned(file);
                 if let Err(err) = guard.write_all(bytes) {
                     first_err = Some(err);
                 }

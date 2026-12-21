@@ -40,7 +40,7 @@ use super::super::{
 };
 use super::{
     QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost,
-    run_loop_with_noop_handlers, run_test_loop,
+    delegate_test_backend_methods, run_loop_with_noop_handlers, run_test_loop,
 };
 use crate::app::{AppStatus, TaskState, TranscriptEntry};
 use crate::notices::{Notice, NoticeAction, NoticeSeverity};

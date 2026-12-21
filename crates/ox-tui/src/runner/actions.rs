@@ -22,6 +22,7 @@ use ox_core::plugin::{
 use ox_core::session::{ForkPoint, RewindTarget, SessionError, generate_session_id};
 use ox_core::subagent::{ConfigModelResolver, ModelResolver as _};
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
+use ox_sys::sync::lock_unpoisoned;
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
@@ -899,9 +900,7 @@ pub(super) fn switch_agent_session(
         .into());
     };
     let history = {
-        let guard = store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = lock_unpoisoned(store);
         if guard.get_session(session_id)?.is_none() {
             return Err(SessionError::NotFound {
                 id: session_id.to_owned(),
@@ -1015,9 +1014,7 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
 fn sync_peer_session_metadata(app: &mut App, session_id: &str, title: Option<String>) {
     let resolved_title = title.or_else(|| {
         let store = app.session_store()?;
-        let guard = store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = lock_unpoisoned(store);
         guard
             .get_session(session_id)
             .ok()

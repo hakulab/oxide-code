@@ -3,6 +3,7 @@ use std::sync::{Mutex as StdMutex, OnceLock};
 
 use futures_util::StreamExt as _;
 use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
+use ox_sys::sync::lock_unpoisoned;
 use tempfile::tempdir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::Notify;
@@ -1968,7 +1969,7 @@ async fn pre_send_restart_rejects_downgraded_read_only_tool() {
         .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS]);
 
     tokio::time::timeout(Duration::from_secs(2), async {
-        while !crate::lock_unpoisoned(&client.state).transport.is_closed() {
+        while !lock_unpoisoned(&client.state).transport.is_closed() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })

@@ -3,8 +3,6 @@
 mod acp;
 mod chat;
 mod guard_summary;
-#[cfg(test)]
-mod tests;
 mod tui_config;
 
 use async_trait::async_trait;
@@ -55,3 +53,6 @@ impl DoctorRunner for WorkspaceDoctorRunner {
         Ok(DoctorReport { checks })
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,14 +1,14 @@
 //! Deterministic SVG preview and animated demo generator for `ox-tui`.
 
-use std::sync::LazyLock;
-
-use ox_core::catalog::{CatalogModel, ModelCatalog};
-
 pub mod animated;
 pub mod cursor_backend;
 pub mod demo_frames;
 pub mod preview_scenes;
 pub mod statusline_helper;
+
+use std::sync::LazyLock;
+
+use ox_core::catalog::{CatalogModel, ModelCatalog};
 
 pub const SHOWCASE_MODEL_ANTHROPIC: &str = "claude-opus-5-5";
 pub const SHOWCASE_MODEL_OPENAI: &str = "gpt-6.3-astra";

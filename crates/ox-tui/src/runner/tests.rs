@@ -1,3 +1,11 @@
+mod btw_side;
+mod commands;
+mod idle_recap;
+mod loop_events;
+mod plugin_loading;
+mod prompt_wait;
+mod sessions;
+
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -80,13 +88,7 @@ macro_rules! delegate_test_backend_methods {
     };
 }
 
-mod btw_side;
-mod commands;
-mod idle_recap;
-mod loop_events;
-mod plugin_loading;
-mod prompt_wait;
-mod sessions;
+use delegate_test_backend_methods;
 
 const RUN_LOOP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
 

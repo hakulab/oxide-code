@@ -1,11 +1,5 @@
 //! Wire-neutral core types, configuration, and streaming LLM clients for `oxide-code`.
 
-use std::io::{self, Read as _};
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
-
-use tokio_util::sync::CancellationToken;
-
 pub mod agent;
 pub mod attachments;
 pub mod budget;
@@ -34,6 +28,11 @@ pub mod test_support;
 pub mod tools;
 pub mod trust;
 
+use std::io::{self, Read as _};
+use std::path::{Path, PathBuf};
+
+use tokio_util::sync::CancellationToken;
+
 /// Error message emitted when a tool call or turn is cancelled by a user interrupt.
 pub const CANCELLED_BY_USER_MESSAGE: &str = "Cancelled by user interrupt";
 
@@ -49,22 +48,6 @@ pub(crate) fn escape_xml_attr(value: &str) -> String {
         }
     }
     out
-}
-
-/// Acquires `mutex`, recovering the inner value if a previous holder panicked.
-pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Acquires a shared read guard on `lock`, recovering the inner value if a previous writer panicked.
-pub(crate) fn read_unpoisoned<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
-    lock.read().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Acquires an exclusive write guard on `lock`, recovering the inner value if a previous writer
-/// panicked.
-pub(crate) fn write_unpoisoned<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
-    lock.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Waits for `cancel` to be triggered, or pends forever when no token is provided.

@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ox_sys::sync::lock_unpoisoned;
 use tokio_util::sync::CancellationToken;
 
 use super::tools::{inject_pinned_skills, preloaded_skills};
@@ -222,7 +223,7 @@ impl LoopState {
         };
         let threshold_tokens = self.config.compaction.effective_threshold(context_window);
         {
-            let state = crate::lock_unpoisoned(&self.ctx.runtime.auto_compaction_state);
+            let state = lock_unpoisoned(&self.ctx.runtime.auto_compaction_state);
             if threshold_tokens == 0
                 || state.last_context_fill < threshold_tokens
                 || !state.guard.can_attempt()
@@ -292,7 +293,7 @@ impl LoopState {
                             return;
                         }
                     } else {
-                        crate::lock_unpoisoned(&self.ctx.runtime.auto_compaction_state)
+                        lock_unpoisoned(&self.ctx.runtime.auto_compaction_state)
                             .guard
                             .trip_high_water();
                         tracing::warn!(
@@ -327,7 +328,7 @@ impl LoopState {
             ) {
                 Ok(()) => self.persisted_prefix_len = next_messages.len(),
                 Err(err) => {
-                    crate::lock_unpoisoned(&self.ctx.runtime.auto_compaction_state)
+                    lock_unpoisoned(&self.ctx.runtime.auto_compaction_state)
                         .guard
                         .trip_high_water();
                     tracing::warn!(error = %err, "failed to persist auto-compaction record");
@@ -365,7 +366,7 @@ impl LoopState {
             }
         }
         {
-            let mut state = crate::lock_unpoisoned(&self.ctx.runtime.auto_compaction_state);
+            let mut state = lock_unpoisoned(&self.ctx.runtime.auto_compaction_state);
             state.last_context_fill = 0;
             state.guard.record_compacted();
         }
@@ -433,7 +434,7 @@ async fn run_compaction(
     };
     let stored;
     let prior_summary = if let Some((store, id)) = &runtime.session {
-        stored = crate::lock_unpoisoned(store).latest_compaction(id)?;
+        stored = lock_unpoisoned(store).latest_compaction(id)?;
         stored
             .as_ref()
             .filter(|record| messages.first() == Some(&Message::user(&record.summary)))
@@ -490,7 +491,7 @@ fn persist_compaction(
     outcome: &mut CompactionOutcome,
     next_messages: &mut [Message],
 ) -> Result<(), SessionError> {
-    let guard = crate::lock_unpoisoned(store);
+    let guard = lock_unpoisoned(store);
     let already_persisted = match persisted_prefix_len {
         Some(len) => len,
         None => guard.load_active_messages(session_id)?.len(),

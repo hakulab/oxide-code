@@ -5,6 +5,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures_util::stream;
 use indoc::indoc;
+use ox_sys::sync::lock_unpoisoned;
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -334,7 +335,7 @@ async fn persistent_teammate_persists_new_session_and_attaches_across_wake_ups()
         Some(session_id.as_str())
     );
 
-    let store = crate::lock_unpoisoned(&store);
+    let store = lock_unpoisoned(&store);
     let sessions = store
         .list_sessions(crate::session::SessionArchiveFilter::Active)
         .unwrap();
@@ -727,7 +728,7 @@ impl RoutingWire {
     }
 
     fn recorded_for(&self, key: &str) -> Vec<Request> {
-        crate::lock_unpoisoned(&self.recorded)
+        lock_unpoisoned(&self.recorded)
             .get(key)
             .cloned()
             .unwrap_or_default()
@@ -741,12 +742,12 @@ impl Wire for RoutingWire {
             .system
             .clone()
             .expect("RoutingWire expects system prompt to identify peer");
-        crate::lock_unpoisoned(&self.recorded)
+        lock_unpoisoned(&self.recorded)
             .entry(key.clone())
             .or_default()
             .push(req);
 
-        let turn = crate::lock_unpoisoned(&self.queues)
+        let turn = lock_unpoisoned(&self.queues)
             .get_mut(&key)
             .and_then(VecDeque::pop_front)
             .unwrap_or_else(|| panic!("no scripted turn remaining for peer `{key}`"));
@@ -797,7 +798,7 @@ impl GatedWire {
     }
 
     fn recorded_requests(&self) -> Vec<Request> {
-        crate::lock_unpoisoned(&self.requests).clone()
+        lock_unpoisoned(&self.requests).clone()
     }
 }
 
@@ -805,7 +806,7 @@ impl GatedWire {
 impl Wire for GatedWire {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
         let turn_index = {
-            let mut requests = crate::lock_unpoisoned(&self.requests);
+            let mut requests = lock_unpoisoned(&self.requests);
             requests.push(req);
             requests.len()
         };
@@ -815,7 +816,7 @@ impl Wire for GatedWire {
             self.release_first_turn.notified().await;
         }
 
-        let turn = crate::lock_unpoisoned(&self.turns)
+        let turn = lock_unpoisoned(&self.turns)
             .pop_front()
             .expect("GatedWire ran out of turns");
         turn.map(|events| Box::pin(stream::iter(events)) as EventStream)

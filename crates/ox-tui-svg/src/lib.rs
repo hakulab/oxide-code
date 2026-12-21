@@ -1,8 +1,6 @@
 //! Deterministic [`ratatui::buffer::Buffer`] to SVG terminal window renderer.
 
 mod color;
-#[cfg(test)]
-mod tests;
 mod vector;
 
 use std::fmt::Write as _;
@@ -325,3 +323,6 @@ fn write_escaped_xml(out: &mut String, input: &str) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

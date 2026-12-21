@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 
+use ox_sys::sync::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
+
 use super::SpawnError;
 use crate::catalog::{CatalogModel, ModelCatalog, ModelPricing};
 use crate::client::{ReasoningEffort, Wire, build_wire};
 use crate::config::{AgentProfile, ModelConfig, ProviderConfig};
-use crate::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 
 /// Resolved streaming wire and model parameters for a spawned subagent.
 #[derive(Clone)]

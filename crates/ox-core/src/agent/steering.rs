@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use ox_sys::sync::lock_unpoisoned;
 use tokio_util::sync::CancellationToken;
 
 use super::hooks::{UserPromptHookOutcome, run_user_prompt_submit_hook};
@@ -116,7 +117,7 @@ impl SteeringSender {
         mode: SteeringMode,
     ) -> Result<(), SteeringMessage> {
         let message = message.into();
-        let mut state = crate::lock_unpoisoned(&self.state);
+        let mut state = lock_unpoisoned(&self.state);
         if state.closed {
             return Err(message);
         }
@@ -131,12 +132,12 @@ impl SteeringSender {
 
     /// Atomically removes and returns the most recently queued steering message, if any.
     pub fn pop_last(&self) -> Option<(SteeringMessage, SteeringMode)> {
-        crate::lock_unpoisoned(&self.state).queue.pop_back()
+        lock_unpoisoned(&self.state).queue.pop_back()
     }
 
     /// Returns a FIFO snapshot of currently queued steering messages.
     pub fn snapshot(&self) -> Vec<SteeringMessage> {
-        crate::lock_unpoisoned(&self.state)
+        lock_unpoisoned(&self.state)
             .queue
             .iter()
             .map(|(msg, _)| msg.clone())
@@ -145,17 +146,17 @@ impl SteeringSender {
 
     /// Returns `true` when no steering messages are queued.
     pub fn is_empty(&self) -> bool {
-        crate::lock_unpoisoned(&self.state).queue.is_empty()
+        lock_unpoisoned(&self.state).queue.is_empty()
     }
 
     /// Returns the number of currently queued steering messages.
     pub fn len(&self) -> usize {
-        crate::lock_unpoisoned(&self.state).queue.len()
+        lock_unpoisoned(&self.state).queue.len()
     }
 
     /// Returns `true` when the corresponding [`SteeringReceiver`] has been dropped.
     pub fn is_closed(&self) -> bool {
-        crate::lock_unpoisoned(&self.state).closed
+        lock_unpoisoned(&self.state).closed
     }
 }
 
@@ -169,18 +170,18 @@ pub struct SteeringReceiver {
 
 impl Drop for SteeringReceiver {
     fn drop(&mut self) {
-        crate::lock_unpoisoned(&self.state).closed = true;
+        lock_unpoisoned(&self.state).closed = true;
     }
 }
 
 impl SteeringReceiver {
     /// Removes and returns the next queued steering message, if any.
     pub fn try_recv(&mut self) -> Option<(SteeringMessage, SteeringMode)> {
-        crate::lock_unpoisoned(&self.state).queue.pop_front()
+        lock_unpoisoned(&self.state).queue.pop_front()
     }
 
     pub(super) fn attach_parent_cancel(&mut self, parent: CancellationToken) {
-        let mut state = crate::lock_unpoisoned(&self.state);
+        let mut state = lock_unpoisoned(&self.state);
         let child = parent.child_token();
         if state.cancel.is_cancelled() {
             child.cancel();
@@ -190,11 +191,11 @@ impl SteeringReceiver {
     }
 
     pub(super) fn active_token(&self) -> CancellationToken {
-        crate::lock_unpoisoned(&self.state).cancel.clone()
+        lock_unpoisoned(&self.state).cancel.clone()
     }
 
     pub(super) fn drain_and_reset(&mut self) -> Vec<(SteeringMessage, SteeringMode)> {
-        let mut state = crate::lock_unpoisoned(&self.state);
+        let mut state = lock_unpoisoned(&self.state);
         let drained = state
             .queue
             .drain(..)
@@ -265,7 +266,7 @@ pub(super) async fn inject_steering(
         if ctx.runtime.persist_steering_messages
             && let Some((store, session_id)) = &ctx.runtime.session
         {
-            let guard = crate::lock_unpoisoned(store);
+            let guard = lock_unpoisoned(store);
             for pending in messages.iter().skip(*persisted_prefix_len) {
                 if let Err(err) = guard.append_message(session_id, pending) {
                     _ = ctx.tx.send(AgentEvent::Error(err.to_string()));

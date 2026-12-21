@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use ox_jsonrpc::{CANCEL_REQUEST_METHOD, CancelRequestParams, RpcError};
 use ox_sys::process::{ProcessGroupChild, TERM_GRACE_PERIOD};
+use ox_sys::sync::lock_unpoisoned;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{
@@ -106,7 +107,7 @@ impl Drop for PluginTransport {
         self.reader_task.abort();
         self.writer_task.abort();
         _ = self.stderr_task.get_mut().take();
-        *crate::lock_unpoisoned(&self.writer_tx) = None;
+        *lock_unpoisoned(&self.writer_tx) = None;
     }
 }
 
@@ -226,7 +227,7 @@ impl PluginTransport {
     }
 
     pub(super) fn stderr_tail(&self) -> Option<String> {
-        let guard = crate::lock_unpoisoned(&self.stderr_tail);
+        let guard = lock_unpoisoned(&self.stderr_tail);
         if guard.is_empty() {
             return None;
         }
@@ -234,7 +235,7 @@ impl PluginTransport {
     }
 
     pub(super) fn is_closed(&self) -> bool {
-        crate::lock_unpoisoned(&self.pending).closed
+        lock_unpoisoned(&self.pending).closed
     }
 
     pub(super) async fn send_request(&self, call: RpcCall<'_>) -> Result<Value, PluginError> {
@@ -262,7 +263,7 @@ impl PluginTransport {
 
         let (tx, rx) = oneshot::channel();
         {
-            let mut state = crate::lock_unpoisoned(&self.pending);
+            let mut state = lock_unpoisoned(&self.pending);
             if state.closed {
                 return Err(SendFailure {
                     error: PluginError::Closed,
@@ -275,9 +276,7 @@ impl PluginTransport {
         let mut guard = PendingGuard::new(call.id, &self.pending, &self.writer_tx);
         if !enqueue_bytes(&self.writer_tx, bytes) {
             guard.disarm();
-            _ = crate::lock_unpoisoned(&self.pending)
-                .requests
-                .remove(&call.id);
+            _ = lock_unpoisoned(&self.pending).requests.remove(&call.id);
             return Err(SendFailure {
                 error: PluginError::Closed,
                 sent: false,
@@ -317,7 +316,7 @@ impl PluginTransport {
 
     pub(super) async fn shutdown_child(&self) -> Option<ExitStatus> {
         fail_all_pending(&self.pending, PluginError::Closed);
-        *crate::lock_unpoisoned(&self.writer_tx) = None;
+        *lock_unpoisoned(&self.writer_tx) = None;
         let mut child_guard = self.child.lock().await;
         let exit_status = if let Some(mut child) = child_guard.take() {
             match tokio::time::timeout(TERM_GRACE_PERIOD, child.wait()).await {
@@ -370,7 +369,7 @@ impl<'a> PendingGuard<'a> {
         }
         self.armed = false;
         let removed = {
-            let mut state = crate::lock_unpoisoned(self.pending);
+            let mut state = lock_unpoisoned(self.pending);
             let removed = state.requests.remove(&self.id).is_some();
             if removed {
                 state.record_cancelled(self.id);
@@ -503,7 +502,7 @@ fn dispatch_response(pending: &StdMutex<PendingState>, mut msg: Value) -> Result
     };
 
     let tx = {
-        let mut state = crate::lock_unpoisoned(pending);
+        let mut state = lock_unpoisoned(pending);
         if let Some(tx) = state.requests.remove(&id) {
             tx
         } else if state.take_cancelled(id) {
@@ -540,7 +539,7 @@ fn parse_response_payload(msg: &mut Value) -> Result<Value, PluginError> {
 
 fn fail_all_pending(pending: &StdMutex<PendingState>, first_err: PluginError) {
     let waiters: Vec<_> = {
-        let mut state = crate::lock_unpoisoned(pending);
+        let mut state = lock_unpoisoned(pending);
         state.closed = true;
         state.requests.drain().map(|(_, tx)| tx).collect()
     };
@@ -555,7 +554,7 @@ fn enqueue_bytes(
     writer_tx: &StdMutex<Option<mpsc::UnboundedSender<Vec<u8>>>>,
     bytes: Vec<u8>,
 ) -> bool {
-    let guard = crate::lock_unpoisoned(writer_tx);
+    let guard = lock_unpoisoned(writer_tx);
     guard.as_ref().is_some_and(|tx| tx.send(bytes).is_ok())
 }
 
@@ -642,7 +641,7 @@ fn log_stderr_line(
     }
 
     {
-        let mut guard = crate::lock_unpoisoned(tail);
+        let mut guard = lock_unpoisoned(tail);
         if guard.len() >= MAX_STDERR_TAIL_LINES {
             _ = guard.pop_front();
         }

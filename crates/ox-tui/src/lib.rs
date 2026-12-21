@@ -1,9 +1,5 @@
 //! Terminal user interface for `oxide-code`.
 
-use std::borrow::Cow;
-use std::iter::Peekable;
-use std::str::Chars;
-
 mod app;
 mod clipboard;
 mod diff;
@@ -18,6 +14,10 @@ mod style;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod transcript;
+
+use std::borrow::Cow;
+use std::iter::Peekable;
+use std::str::Chars;
 
 pub use app::{App, ModePolicySummary};
 pub use doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};

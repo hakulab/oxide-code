@@ -16,6 +16,7 @@ use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::{SessionLease, SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{TeamEvent, TeamHandle};
+use ox_sys::sync::lock_unpoisoned;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
@@ -323,7 +324,7 @@ fn prepare_headless_session(
     let Some((store, session_mode)) = session else {
         return Ok(PreparedHeadlessSession::empty());
     };
-    let guard = crate::lock_unpoisoned(store);
+    let guard = lock_unpoisoned(store);
     let session = prepare_session(&guard, session_mode, ctx, stderr)?;
     let session_lease = guard
         .acquire_lease(&session.id)
@@ -339,7 +340,7 @@ fn prepare_headless_session(
 }
 
 fn cleanup_empty_new_session(store: &Arc<Mutex<SessionStore>>, session_id: &str) {
-    let guard = crate::lock_unpoisoned(store);
+    let guard = lock_unpoisoned(store);
     let has_messages = guard
         .load_messages(session_id)
         .map_or(true, |msgs| !msgs.is_empty());
@@ -358,7 +359,7 @@ fn persist_run_messages(
     prior_count: usize,
     compacted: bool,
 ) -> Result<()> {
-    let guard = crate::lock_unpoisoned(store);
+    let guard = lock_unpoisoned(store);
     guard
         .append_turn_messages(session_id, final_messages, prior_count, compacted)
         .with_context(|| format!("failed to persist messages to session {session_id}"))

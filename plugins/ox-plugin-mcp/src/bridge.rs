@@ -1,8 +1,6 @@
 //! Plugin JSON-RPC 2.0 server loop bridging `oxide-code` to MCP servers.
 
 mod server;
-#[cfg(test)]
-mod tests;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -978,3 +976,6 @@ fn build_mcp_tools_prompt_section(tools: &[ToolDefinition]) -> Option<PromptSect
         content,
     })
 }
+
+#[cfg(test)]
+mod tests;

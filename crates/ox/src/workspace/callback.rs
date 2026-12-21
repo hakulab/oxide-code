@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use async_trait::async_trait;
 use ox_core::agent::PermissionHandler;
@@ -25,6 +25,7 @@ use ox_core::subagent::{
     AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, ModelResolver, TeamHandle,
 };
 use ox_core::tools::{Tool as _, ToolContext, ToolRegistry};
+use ox_sys::sync::{read_unpoisoned, write_unpoisoned};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -94,10 +95,7 @@ struct ResolvedInvokeToolContext {
 
 impl ResolvedInvokeToolContext {
     fn current_session_mode(&self) -> SessionMode {
-        *self
-            .session_mode
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+        *read_unpoisoned(&self.session_mode)
     }
 }
 
@@ -150,21 +148,19 @@ impl WorkspaceHostCallback {
     }
 
     fn read_state(&self) -> RwLockReadGuard<'_, WorkspaceState> {
-        self.state.read().unwrap_or_else(PoisonError::into_inner)
+        read_unpoisoned(&self.state)
     }
 
     fn write_state(&self) -> RwLockWriteGuard<'_, WorkspaceState> {
-        self.state.write().unwrap_or_else(PoisonError::into_inner)
+        write_unpoisoned(&self.state)
     }
 
     fn read_sessions(&self) -> RwLockReadGuard<'_, HashMap<String, SessionCallbackContext>> {
-        self.sessions.read().unwrap_or_else(PoisonError::into_inner)
+        read_unpoisoned(&self.sessions)
     }
 
     fn write_sessions(&self) -> RwLockWriteGuard<'_, HashMap<String, SessionCallbackContext>> {
-        self.sessions
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
+        write_unpoisoned(&self.sessions)
     }
 
     pub(crate) fn register_session(
@@ -275,10 +271,7 @@ impl WorkspaceHostCallback {
     }
 
     fn current_session_id(&self) -> Option<String> {
-        self.session_id
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        read_unpoisoned(&self.session_id).clone()
     }
 
     pub(crate) fn fail_plugin_tasks(&self, plugin_name: &str, reason: &str) {
@@ -495,11 +488,7 @@ impl WorkspaceHostCallback {
                 .map(|runner| runner.without_plugin(plugin_name))
                 .unwrap_or_default();
             if let Some(ctx) = session_ctx {
-                let mode = *ctx
-                    .context
-                    .session_mode
-                    .read()
-                    .unwrap_or_else(PoisonError::into_inner);
+                let mode = *read_unpoisoned(&ctx.context.session_mode);
                 (
                     ctx.context.workdir,
                     ctx.context.trusted,
@@ -508,10 +497,7 @@ impl WorkspaceHostCallback {
                     mode,
                 )
             } else {
-                let mode = *state
-                    .session_mode
-                    .read()
-                    .unwrap_or_else(PoisonError::into_inner);
+                let mode = *read_unpoisoned(&state.session_mode);
                 (
                     state.workdir.clone(),
                     state.trusted,

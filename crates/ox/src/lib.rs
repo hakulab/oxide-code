@@ -13,7 +13,6 @@ pub(crate) mod test_support;
 mod workspace;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
@@ -34,11 +33,6 @@ use crate::sessions::{
     run_sessions_vacuum,
 };
 use crate::workspace::resolve_workspace_trust;
-
-/// Acquires a [`Mutex`] lock, recovering the inner value if a previous holder panicked.
-pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// Terminal-based AI coding assistant.
 #[derive(Debug, Parser)]

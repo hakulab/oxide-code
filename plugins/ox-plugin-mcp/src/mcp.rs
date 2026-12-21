@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
+use ox_sys::sync::lock_unpoisoned;
 use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ContentBlock,
@@ -695,7 +696,7 @@ where
                 let line = String::from_utf8_lossy(&buf);
                 if !line.trim().is_empty() {
                     {
-                        let mut guard = tail.lock().unwrap_or_else(PoisonError::into_inner);
+                        let mut guard = lock_unpoisoned(&tail);
                         if guard.len() >= MAX_STDERR_TAIL_LINES {
                             _ = guard.pop_front();
                         }
@@ -745,7 +746,7 @@ async fn drain_stderr_task(stderr_task: &mut Option<AbortOnDrop>) {
 }
 
 fn snapshot_stderr_tail(tail: &StdMutex<VecDeque<String>>) -> Option<String> {
-    let guard = tail.lock().unwrap_or_else(PoisonError::into_inner);
+    let guard = lock_unpoisoned(tail);
     if guard.is_empty() {
         return None;
     }

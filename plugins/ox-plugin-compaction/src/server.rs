@@ -15,9 +15,6 @@ use crate::protocol::{
 };
 use crate::transcript::{extract_files, format_summary, format_transcript, sanitize_model_summary};
 
-#[cfg(test)]
-mod tests;
-
 const PLUGIN_NAME: &str = "ox-plugin-compaction";
 
 /// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
@@ -154,3 +151,6 @@ where
 
     Ok(CompactionRpcResult { summary })
 }
+
+#[cfg(test)]
+mod tests;

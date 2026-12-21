@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
+use ox_sys::sync::{lock_unpoisoned, read_unpoisoned};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -662,9 +663,7 @@ impl AgentSpawner {
         let effective_mode = self
             .session_mode
             .as_ref()
-            .map_or_else(SessionMode::default, |handle| {
-                *crate::read_unpoisoned(handle)
-            });
+            .map_or_else(SessionMode::default, |handle| *read_unpoisoned(handle));
         let child_read_only = spec.read_only
             || (spec.lifecycle != SpawnLifecycle::Persistent
                 && effective_mode == SessionMode::Plan);
@@ -741,7 +740,7 @@ impl AgentSpawner {
                 "no session store attached to spawner".to_owned(),
             ));
         };
-        let store = crate::lock_unpoisoned(store);
+        let store = lock_unpoisoned(store);
         let record = store
             .fork_session_with_title(source_id, at, title)
             .map_err(|err| SpawnError::SessionError(err.to_string()))?;
@@ -766,7 +765,7 @@ impl AgentSpawner {
         let (Some(store), Some(session_id)) = (&self.session_store, session_id) else {
             return Ok(());
         };
-        let store = crate::lock_unpoisoned(store);
+        let store = lock_unpoisoned(store);
         store
             .append_turn_messages(session_id, messages, prefix_len, compacted)
             .map_err(|err| SpawnError::SessionError(err.to_string()))
@@ -852,7 +851,7 @@ impl AgentSpawner {
                 let id = generate_session_id();
                 let title = title.clone().unwrap_or_else(|| derive_spawn_title(prompt));
                 let working_dir = cwd.to_string_lossy();
-                let store = crate::lock_unpoisoned(store);
+                let store = lock_unpoisoned(store);
                 match parent_session_id.as_deref() {
                     Some(parent_id) => store
                         .create_child_session(&id, &title, model, &working_dir, parent_id)
@@ -870,7 +869,7 @@ impl AgentSpawner {
                         "no session store attached to spawner".to_owned(),
                     ));
                 };
-                let store = crate::lock_unpoisoned(store);
+                let store = lock_unpoisoned(store);
                 let exists = store
                     .get_session(session_id)
                     .map_err(|err| SpawnError::SessionError(err.to_string()))?

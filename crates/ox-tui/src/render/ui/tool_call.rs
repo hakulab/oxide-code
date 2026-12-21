@@ -1,5 +1,7 @@
 //! Unified semantic renderer for tool call transcript entries.
 
+mod blocks;
+
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
@@ -18,8 +20,6 @@ use crate::app::ToolCallStatus;
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_owned_line};
 use crate::style::config::TuiGlyphsConfig;
 use crate::style::theme::{RenderCtx, Theme};
-
-mod blocks;
 
 const MAX_INLINE_SUMMARY_KEYS: usize = 3;
 const MIN_TARGET_COLS: usize = 4;
