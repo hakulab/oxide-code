@@ -1,12 +1,14 @@
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use indoc::indoc;
 use ox_core::message::Message;
+use ratatui::layout::Rect;
 
 use super::{render_buffer, render_to_string, row_text, test_app};
 use crate::app::{App, AppAction, SidePane};
 use crate::diff::{DiffFile, DiffFileStatus, DiffScope, DiffSnapshot};
 use crate::input::overlay::Overlay;
 use crate::render::hit_map::HitTarget;
+use crate::render::ui::side_pane::split_wide;
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::test_support::key;
 
@@ -361,6 +363,127 @@ fn diff_pane_sanitizes_escape_and_control_sequences_in_paths_and_patches() {
         })
         .expect("sanitized added line keeps diff style");
     assert_eq!(added_cell.style().fg, app.theme().diff.added.fg);
+}
+
+#[test]
+fn diff_pane_wraps_long_hunk_lines_with_hanging_indent_and_preserves_style() {
+    let mut app = test_app();
+    _ = app.open_diff_pane(true);
+    let snap = DiffSnapshot::from_files(
+        "main".into(),
+        None,
+        DiffScope::WorkingTree,
+        vec![DiffFile {
+            path: "src/lib.rs".into(),
+            status: DiffFileStatus::Modified,
+            additions: 1,
+            deletions: 1,
+            patch: indoc! {"
+                @@ -1,2 +1,2 @@
+                -let old_value = compute_something_very_long_for_wrapping();
+                +let new_value = compute_something_very_long_for_wrapping();
+            "}
+            .into(),
+        }],
+        false,
+    );
+    app.set_diff_snapshot(snap);
+
+    let buf = render_buffer(&app, 104, 20);
+    let split_x = (0..104)
+        .find(|&x| buf[(x, 0)].symbol() == "╭")
+        .expect("diff border");
+    let inner_x = split_x + 2;
+
+    let added_y = (0..20)
+        .find(|&y| buf[(inner_x, y)].symbol() == "+" && row_text(&buf, y).contains("let new_value"))
+        .expect("added diff row");
+    let cont_y = added_y + 1;
+    assert_eq!(
+        buf[(inner_x, cont_y)].symbol(),
+        " ",
+        "wrapped continuation row should indent 1 col under code text, not under `+`"
+    );
+    assert_eq!(
+        buf[(inner_x, cont_y)].style().fg,
+        app.theme().diff.added.fg,
+        "wrapped continuation indent should preserve diff added style"
+    );
+    assert_eq!(
+        buf[(inner_x, cont_y)].style().bg,
+        app.theme().diff.added.bg,
+        "wrapped continuation indent should preserve diff added background"
+    );
+    assert_ne!(
+        buf[(inner_x + 1, cont_y)].symbol(),
+        " ",
+        "wrapped code text should start at column 1 right under `l` in `let`"
+    );
+}
+
+#[test]
+fn diff_pane_footer_shows_q_close_on_wide_and_narrow_panes() {
+    let mut app = test_app().with_messages(vec![Message::user("hello")]);
+    _ = app.open_diff_pane(true);
+    app.set_diff_snapshot(sample_snapshot(DiffScope::WorkingTree));
+
+    let wide = render_to_string(&app, 104, 20);
+    let wide_footer = wide
+        .lines()
+        .find(|line| line.contains("←/→ file"))
+        .expect("wide diff footer");
+    assert!(
+        wide_footer.contains("Tab scope") && wide_footer.contains("q close"),
+        "wide diff pane footer must show q close alongside core hints, got: {wide_footer:?}"
+    );
+
+    let extra_wide = render_to_string(&app, 140, 20);
+    let extra_wide_footer = extra_wide
+        .lines()
+        .find(|line| line.contains("←/→ file"))
+        .expect("extra wide diff footer");
+    assert!(
+        extra_wide_footer.contains("r refresh") && extra_wide_footer.contains("q close"),
+        "42+ col diff footer must fit r refresh and q close, got: {extra_wide_footer:?}"
+    );
+
+    let narrow = render_to_string(&app, 80, 20);
+    let narrow_footer = narrow
+        .lines()
+        .find(|line| line.contains("←/→ file"))
+        .expect("narrow diff footer");
+    assert!(
+        narrow_footer.contains("Tab scope") && narrow_footer.contains("q close"),
+        "narrow diff pane footer must show q close, got: {narrow_footer:?}"
+    );
+}
+
+#[test]
+fn wide_side_pane_split_leaves_one_column_gap_for_diff_and_chat() {
+    for pane in [SidePane::Diff, SidePane::Chat] {
+        let [main_area, side_area] = split_wide(pane, Rect::new(0, 0, 120, 24));
+        assert_eq!(
+            side_area.x,
+            main_area.right() + 1,
+            "{pane:?}: expected 1-column gutter between main ({main_area:?}) and side ({side_area:?})"
+        );
+    }
+
+    let mut app = test_app().with_messages(vec![Message::user("hello")]);
+    _ = app.open_diff_pane(true);
+    app.set_diff_snapshot(sample_snapshot(DiffScope::WorkingTree));
+    let buf = render_buffer(&app, 120, 20);
+    let split_x = (0..120)
+        .find(|&x| buf[(x, 0)].symbol() == "╭")
+        .expect("diff border");
+    let gap_x = split_x - 1;
+    for y in 0..20 {
+        assert_eq!(
+            buf[(gap_x, y)].symbol(),
+            " ",
+            "column {gap_x} row {y} should remain a clean 1-col gap beside the side pane border"
+        );
+    }
 }
 
 fn find_hit(app: &App, width: u16, height: u16, target: HitTarget) -> (u16, u16) {

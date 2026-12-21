@@ -1,20 +1,23 @@
 //! Inline overlay and command palette rendering.
 
 use ratatui::Frame;
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
-use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::hint_separator;
-use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
+use super::{
+    bordered_block, list_item_prefix, place_line_cursor, search_icon_prefix,
+    slice_horizontal_input_window, slice_sanitized_input_window, visible_window,
+};
 use crate::app::{App, TopScrollState};
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::{Overlay, PaletteEntry, PermissionChoice};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
-use crate::render::wrapping::{truncate_to_width, wrap_lines};
+use crate::render::wrapping::{truncate_to_width, wrap_lines, wrap_markdown_lines};
 use crate::style::theme::RenderCtx;
 
 const MAX_OVERLAY_ITEMS: u16 = 6;
@@ -172,6 +175,7 @@ pub(super) fn render_overlay(
             let view = ListView {
                 title,
                 query: &list.query,
+                cursor: list.cursor,
                 selected: list.selected,
                 items: &items,
                 details,
@@ -232,6 +236,7 @@ pub(super) fn render_overlay(
             let view = ListView {
                 title,
                 query: &list.query,
+                cursor: list.cursor,
                 selected: list.selected,
                 items: &entries,
                 details: &[],
@@ -265,6 +270,7 @@ pub(super) fn render_overlay(
 struct ListView<'a, T> {
     title: &'a str,
     query: &'a str,
+    cursor: usize,
     selected: usize,
     items: &'a [T],
     details: &'a [String],
@@ -283,6 +289,7 @@ fn render_select_overlay(
             title: view.title,
             hint: "Enter select, Esc cancel",
             query: view.query,
+            cursor: view.cursor,
             empty_label: "(no matches)",
             selected: view.selected,
             items: view.items,
@@ -624,7 +631,7 @@ fn confirm_message_lines(
         .width(width_opt)
         .ascii(ascii);
     let rendered = render_markdown(message, &md_opts);
-    let mut wrapped = wrap_lines(&rendered, usize::from(content_width));
+    let mut wrapped = wrap_markdown_lines(&rendered, usize::from(content_width));
     if let Some(arguments) = arguments {
         let clean_args = crate::sanitize_body_line(arguments);
         let arg_lines = wrap_lines(
@@ -671,47 +678,7 @@ fn render_input_overlay(
     let widget = Paragraph::new(visible).block(block);
     frame.render_widget(widget, area);
 
-    if inner.width > 0 && inner.height > 0 {
-        let max_x = inner.x.saturating_add(inner.width.saturating_sub(1));
-        let cursor_x = inner
-            .x
-            .saturating_add(u16::try_from(cursor_col).unwrap_or(u16::MAX))
-            .min(max_x);
-        frame.set_cursor_position(Position::new(cursor_x, inner.y));
-    }
-}
-
-fn slice_horizontal_input_window(value: &str, cursor: usize, max_width: usize) -> (String, usize) {
-    if max_width == 0 {
-        return (String::new(), 0);
-    }
-    let cursor_byte = value.floor_char_boundary(cursor.min(value.len()));
-    let cursor_col = value[..cursor_byte].width();
-    let scroll_x = cursor_col.saturating_sub(max_width.saturating_sub(1));
-
-    let mut col = 0usize;
-    let mut start_col = None;
-    let mut visible_width = 0usize;
-    let mut visible = String::new();
-    for ch in value.chars() {
-        let ch_width = ch.width().unwrap_or(0);
-        if start_col.is_none() {
-            if col < scroll_x {
-                col += ch_width;
-                continue;
-            }
-            start_col = Some(col);
-        }
-        if visible_width + ch_width > max_width {
-            break;
-        }
-        visible.push(ch);
-        visible_width += ch_width;
-        col += ch_width;
-    }
-
-    let rel_cursor = start_col.map_or(0, |origin| cursor_col.saturating_sub(origin));
-    (visible, rel_cursor)
+    place_line_cursor(inner, cursor_col, frame);
 }
 
 fn render_palette_overlay(
@@ -727,6 +694,7 @@ fn render_palette_overlay(
             title: view.title,
             hint: "Enter run, Esc cancel",
             query: view.query,
+            cursor: view.cursor,
             empty_label: "(no matching commands)",
             selected: view.selected,
             items: view.items,
@@ -1391,7 +1359,7 @@ fn info_body_lines(
         .width(width_opt)
         .ascii(ascii);
     let rendered = render_markdown(body, &md_opts);
-    let wrapped = wrap_lines(&rendered, usize::from(content_width));
+    let wrapped = wrap_markdown_lines(&rendered, usize::from(content_width));
     if wrapped.is_empty() {
         vec![Line::default()]
     } else {
@@ -1403,6 +1371,7 @@ struct SearchableListSpec<'a, T> {
     title: &'a str,
     hint: &'a str,
     query: &'a str,
+    cursor: usize,
     empty_label: &'a str,
     selected: usize,
     items: &'a [T],
@@ -1428,8 +1397,9 @@ fn render_searchable_list_overlay<T>(
     let block = overlay_block(title, ctx.theme.chrome.border_focused, spec.ascii);
     let inner = block.inner(area);
     let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
-    let mut lines = search_bar_lines(
+    let (mut lines, cursor_col) = search_bar_lines(
         spec.query,
+        spec.cursor,
         SEARCH_PLACEHOLDER,
         inner_width,
         ctx,
@@ -1480,39 +1450,47 @@ fn render_searchable_list_overlay<T>(
     }
     let widget = Paragraph::new(lines).block(block);
     frame.render_widget(widget, area);
+
+    place_line_cursor(inner, cursor_col, frame);
 }
 
 fn search_bar_lines(
     query: &str,
+    cursor: usize,
     placeholder: &str,
     inner_width: usize,
     ctx: RenderCtx<'_>,
     search_icon: &str,
     ascii: bool,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, usize) {
     let icon_prefix = search_icon_prefix(search_icon);
-    let query_budget = inner_width.saturating_sub(icon_prefix.width());
-    let query_span = if query.is_empty() {
-        Span::styled(
-            truncate_to_width(placeholder, query_budget, ascii),
-            ctx.theme.chrome.muted,
+    let icon_w = icon_prefix.width();
+    let query_budget = inner_width.saturating_sub(icon_w);
+    let (query_span, rel_cursor) = if query.is_empty() {
+        (
+            Span::styled(
+                truncate_to_width(placeholder, query_budget, ascii),
+                ctx.theme.chrome.muted,
+            ),
+            0,
         )
     } else {
-        Span::styled(
-            truncate_to_width(query, query_budget, ascii),
-            ctx.theme.overlay.item,
-        )
+        let (visible, rel_cursor) = slice_sanitized_input_window(query, cursor, query_budget);
+        (Span::styled(visible, ctx.theme.overlay.item), rel_cursor)
     };
     let divider_ch = if ascii { "-" } else { "─" };
     let divider = divider_ch.repeat(inner_width);
 
-    vec![
-        Line::from(vec![
-            Span::styled(icon_prefix, ctx.theme.chrome.border_focused),
-            query_span,
-        ]),
-        Line::from(Span::styled(divider, ctx.theme.chrome.border)),
-    ]
+    (
+        vec![
+            Line::from(vec![
+                Span::styled(icon_prefix, ctx.theme.chrome.border_focused),
+                query_span,
+            ]),
+            Line::from(Span::styled(divider, ctx.theme.chrome.border)),
+        ],
+        icon_w.saturating_add(rel_cursor),
+    )
 }
 
 fn format_overlay_title(title: &str, hint: &str, max_width: usize, ascii: bool) -> String {

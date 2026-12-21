@@ -122,7 +122,7 @@ fn render_markdown_styles_ordered_nested_and_task_lists() {
     insta::assert_snapshot!(rendered_text(&lines), @"
     1. First
     2. Second
-      • Nested bullet
+       • Nested bullet
     • [x] Done
     • [ ] Pending
     ");
@@ -1206,6 +1206,35 @@ fn assert_incremental_matches_full(cases: &[(&str, &str)]) {
             }
         }
     }
+}
+
+#[test]
+fn render_markdown_multi_paragraph_and_nested_lists_use_exact_cumulative_indent() {
+    let theme = Theme::default();
+    let md = indoc! {"
+        10. Tenth item first paragraph.
+
+            Tenth item second paragraph.
+
+            - Nested bullet
+              continuation line.
+
+        - [ ] Task first line.
+
+          Task second paragraph.
+    "};
+
+    let lines = render_markdown(md, &MarkdownOptions::new(&theme));
+    let expected = indoc! {"
+        10. Tenth item first paragraph.
+            Tenth item second paragraph.
+            • Nested bullet
+              continuation line.
+
+        • [ ] Task first line.
+              Task second paragraph."
+    };
+    assert_eq!(rendered_text(&lines), expected);
 }
 
 fn rendered_text(lines: &[Line<'_>]) -> String {

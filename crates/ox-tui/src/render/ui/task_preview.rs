@@ -12,8 +12,8 @@ use unicode_width::UnicodeWidthStr as _;
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
 use super::transcript::{EntriesView, render_entries};
 use super::{
-    DraftOverflow, InlineDraftFooter, render_divider, render_fullscreen_notice_footer,
-    render_inline_draft_footer, split_fullscreen_content,
+    InlineDraftFooter, render_divider, render_fullscreen_notice_footer, render_inline_draft_footer,
+    split_fullscreen_content,
 };
 use crate::app::{
     App, BackgroundTaskRecord, TaskKind, TaskPreviewState, TaskState, format_elapsed_compact,
@@ -269,7 +269,6 @@ fn render_footer(
                 draft,
                 cursor: view.state.message_cursor,
                 submit_verb: "send",
-                overflow: DraftOverflow::Tail,
             },
             view.render,
             ascii,
