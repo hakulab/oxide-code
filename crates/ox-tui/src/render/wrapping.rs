@@ -49,7 +49,7 @@ impl<'a> WrapOptions<'a> {
 /// Returns the hanging indent width in display columns for a rendered Markdown list item
 /// (`• `, `* `, `<n>. `, optional `[ ] ` / `[x] `) or its indented continuation paragraph,
 /// or `0` when the line has no hanging indent.
-pub(crate) fn list_hanging_indent_width(text: &str) -> usize {
+fn list_hanging_indent_width(text: &str) -> usize {
     let leading_spaces = text.bytes().take_while(|&b| b == b' ').count();
     let after_spaces = &text[leading_spaces..];
     if after_spaces.is_empty() {
@@ -165,23 +165,6 @@ pub(crate) fn truncate_styled_spans(
         out.push(Span::styled(ellipsis.to_owned(), ellipsis_style));
     }
     out
-}
-
-pub(crate) fn tail_to_width(text: &str, max_width: usize) -> String {
-    if max_width == 0 {
-        return String::new();
-    }
-    let mut used = 0usize;
-    let mut start = text.len();
-    for (idx, ch) in text.char_indices().rev() {
-        let ch_w = ch.width().unwrap_or(0);
-        if used + ch_w > max_width {
-            break;
-        }
-        used += ch_w;
-        start = idx;
-    }
-    text[start..].to_owned()
 }
 
 /// Returns `(start, end)` byte ranges into `raw_line` for each wrapped row.
@@ -366,9 +349,10 @@ fn wrap_line_slow(
     }
 
     let base_subsequent_w = spans_width(&options.subsequent_indent);
+    // Require at least 2 remaining columns so 2-column CJK characters are never dropped.
     let extra_hanging_w = if options.hanging_indent {
         let hanging = list_hanging_indent_width(&full_text);
-        if base_subsequent_w.saturating_add(hanging) < options.width {
+        if base_subsequent_w.saturating_add(hanging).saturating_add(2) <= options.width {
             hanging
         } else {
             0
@@ -878,6 +862,15 @@ mod tests {
             plain_texts,
             vec!["1. alpha beta", "gamma"],
             "plain wrap_lines must not apply markdown hanging indent"
+        );
+
+        // When hanging indent would leave only 1 column, skip it so 2-col CJK chars are preserved.
+        let narrow_cjk = wrap_markdown_lines(&[Line::from("• 你好世界")], 3);
+        let cjk_rows: Vec<String> = narrow_cjk.iter().map(line_text).collect();
+        assert_eq!(
+            cjk_rows,
+            vec!["•", "你", "好", "世", "界"],
+            "narrow CJK list item must not drop 2-column characters"
         );
     }
 }

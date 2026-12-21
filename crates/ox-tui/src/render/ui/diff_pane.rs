@@ -469,8 +469,9 @@ fn wrap_diff_line(line: &str, width: usize, theme: &Theme) -> Vec<Line<'static>>
         _ => None,
     };
 
+    // Require > 2 columns so a 1-col sigil indent still leaves room for 2-column CJK characters.
     if let Some((sigil, style)) = sigil_and_style
-        && width > 1
+        && width > 2
     {
         let body = Line::from(Span::styled(clean[1..].to_owned(), style));
         let options = WrapOptions::new(width)

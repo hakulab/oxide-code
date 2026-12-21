@@ -601,6 +601,21 @@ fn resume_places_cursor_on_search_bar_and_rename_footer() {
         "/resume search cursor should retreat on Backspace"
     );
 
+    // Overflowing query scrolls horizontally and keeps cursor strictly left of badges/count.
+    type_text(&mut app, "abcdefghijklmnopqrstuvwxyz0123456789");
+    let (overflow_buf, overflow_cursor) = render_frame(&app, 60, 14);
+    let overflow_row = row_text(&overflow_buf, 0);
+    let count_x =
+        u16::try_from(overflow_row[..overflow_row.find(" (").expect("count suffix")].width())
+            .expect("count x fits in u16");
+    assert!(
+        overflow_row.contains("789") && overflow_cursor.x < count_x,
+        "/resume overflowing query must show tail and keep cursor left of count: row={overflow_row:?}, cursor={overflow_cursor:?}, count_x={count_x}"
+    );
+
+    // Clear query so the session row is visible again before testing rename mode.
+    app.handle_key(ctrl('u'));
+
     // Entering rename mode moves cursor to the inline rename footer on the bottom row.
     app.handle_key(ctrl('r'));
     let (rename_buf, rename_cursor) = render_frame(&app, 100, 14);

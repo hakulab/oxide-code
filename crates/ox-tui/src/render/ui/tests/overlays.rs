@@ -898,4 +898,21 @@ fn searchable_overlays_place_cursor_on_search_bar_for_select_and_palette() {
         Position::new(p_start_x + 5, p_typed_search_y),
         "Palette overlay should advance cursor with typed query"
     );
+
+    // Overflowing wide CJK query scrolls horizontally so cursor stays inside inner area without
+    // landing on an ellipsis.
+    let mut cjk_app = test_app();
+    cjk_app.open_overlay(Overlay::select("Select", vec!["item".into()]));
+    type_text(&mut cjk_app, "你好世界测试查询溢出");
+    let (cjk_buf, cjk_cursor) = render_frame(&cjk_app, 20, 16);
+    let cjk_row = row_text(&cjk_buf, cjk_cursor.y);
+    assert!(
+        cjk_row.contains('溢') && cjk_row.contains('出') && !cjk_row.contains('…'),
+        "overflowing search query should scroll horizontally to show the active tail: {cjk_row:?}"
+    );
+    assert!(
+        cjk_cursor.x < 18,
+        "cursor must stay inside overlay inner width, got x={}",
+        cjk_cursor.x
+    );
 }

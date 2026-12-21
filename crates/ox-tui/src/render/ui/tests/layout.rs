@@ -1719,6 +1719,7 @@ fn contextual_hint_adds_top_blank_row_when_transcript_non_empty() {
         Message::user("first question"),
         Message::assistant("line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8"),
     ]);
+    app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
     activate_dynamic_hint(&mut app, "test.pad", "Try /diff to inspect changes");
 
     let screen = render_to_string(&app, 80, 12);
@@ -1729,14 +1730,33 @@ fn contextual_hint_adds_top_blank_row_when_transcript_non_empty() {
         "non-empty transcript must leave 1 blank row above ContextualHint:\n{screen}"
     );
 
+    // At a cramped 80x8 terminal, optional top padding is dropped so transcript keeps its minimum
+    // rows and Tip: still sits directly above the composer.
+    let cramped = render_to_string(&app, 80, 8);
+    let cramped_tip_y = find_row(&cramped, "Tip: Try /diff to inspect changes");
+    let cramped_above = cramped
+        .lines()
+        .nth(cramped_tip_y - 1)
+        .expect("row above cramped tip");
+    assert!(
+        !cramped_above.trim().is_empty(),
+        "cramped 80x8 viewport should omit optional top pad above Tip::\n{cramped}"
+    );
+
+    // On an empty transcript (only the 1-row placeholder), no extra top pad row is reserved:
+    // the hint takes 1 row instead of 2, leaving 1 more row for the transcript area.
     let mut empty_app = test_app();
+    let without_tip = render_to_string(&empty_app, 80, 12);
+    let input_y_without = find_row(&without_tip, "Ask anything...");
     activate_dynamic_hint(&mut empty_app, "test.pad", "Try /diff to inspect changes");
     let empty_screen = render_to_string(&empty_app, 80, 12);
     let empty_tip_y = find_row(&empty_screen, "Tip: Try /diff to inspect changes");
     let empty_input_y = find_row(&empty_screen, "Ask anything...");
-    assert!(
-        empty_tip_y < empty_input_y,
-        "empty transcript tip should still render above composer:\n{empty_screen}"
+    assert_eq!(empty_input_y, input_y_without);
+    assert_eq!(
+        empty_tip_y + 2,
+        empty_input_y,
+        "empty transcript tip should occupy 1 row directly above composer top border:\n{empty_screen}"
     );
 }
 

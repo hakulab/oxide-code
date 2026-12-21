@@ -1225,19 +1225,16 @@ fn render_markdown_multi_paragraph_and_nested_lists_use_exact_cumulative_indent(
     "};
 
     let lines = render_markdown(md, &MarkdownOptions::new(&theme));
-    let rendered = rendered_text(&lines);
-    assert!(
-        rendered.contains("10. Tenth item first paragraph.\n    Tenth item second paragraph."),
-        "double-digit ordered continuation must align at 4 cols:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("    • Nested bullet\n      continuation line."),
-        "nested bullet under 10. must indent at 4 cols and its continuation at 6 cols:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("• [ ] Task first line.\n      Task second paragraph."),
-        "task item continuation paragraph must align at 6 cols:\n{rendered}"
-    );
+    let expected = indoc! {"
+        10. Tenth item first paragraph.
+            Tenth item second paragraph.
+            • Nested bullet
+              continuation line.
+
+        • [ ] Task first line.
+              Task second paragraph."
+    };
+    assert_eq!(rendered_text(&lines), expected);
 }
 
 fn rendered_text(lines: &[Line<'_>]) -> String {

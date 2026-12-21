@@ -25,7 +25,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph};
-use unicode_width::UnicodeWidthStr as _;
+use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, fit_hint_bar, render_interactive_hint_bar};
@@ -38,8 +38,8 @@ use crate::notices::NoticeSeverity;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
 use crate::render::statusline::{render_statusline, statusline_height};
 use crate::render::wrapping::{
-    WrapOptions, clamp_wrapped_lines, ellipsis_for_width, tail_to_width, truncate_styled_spans,
-    truncate_to_width, wrap_line, wrap_raw_line_ranges,
+    WrapOptions, clamp_wrapped_lines, ellipsis_for_width, truncate_styled_spans, truncate_to_width,
+    wrap_line, wrap_raw_line_ranges,
 };
 use crate::style::config::{LayoutSlot, TaskStripSegment, TuiConfig};
 use crate::style::theme::RenderCtx;
@@ -79,12 +79,58 @@ pub(super) fn place_line_cursor(area: Rect, col_offset: usize, frame: &mut Frame
     frame.set_cursor_position(Position::new(cursor_x, area.y));
 }
 
-/// Computes the display column offset for a byte `cursor` within `text` after a `prefix_width`-wide
-/// prefix, sanitized for single-line rendering.
-pub(super) fn line_cursor_col(prefix_width: usize, text: &str, cursor: usize) -> usize {
-    let cursor_byte = text.floor_char_boundary(cursor.min(text.len()));
-    let before = crate::sanitize_body_line(&text[..cursor_byte]);
-    prefix_width.saturating_add(before.width())
+/// Computes a horizontal window of `value` keeping the byte `cursor` visible within `max_width`
+/// display columns, returning `(visible_slice, cursor_col_offset)`.
+pub(super) fn slice_horizontal_input_window(
+    value: &str,
+    cursor: usize,
+    max_width: usize,
+) -> (String, usize) {
+    if max_width == 0 {
+        return (String::new(), 0);
+    }
+    let cursor_byte = value.floor_char_boundary(cursor.min(value.len()));
+    let cursor_col = value[..cursor_byte].width();
+    let scroll_x = cursor_col.saturating_sub(max_width.saturating_sub(1));
+
+    let mut col = 0usize;
+    let mut start_col = None;
+    let mut visible_width = 0usize;
+    let mut visible = String::new();
+    for ch in value.chars() {
+        let ch_width = ch.width().unwrap_or(0);
+        if start_col.is_none() {
+            if col < scroll_x {
+                col += ch_width;
+                continue;
+            }
+            start_col = Some(col);
+        }
+        if visible_width + ch_width > max_width {
+            break;
+        }
+        visible.push(ch);
+        visible_width += ch_width;
+        col += ch_width;
+    }
+
+    let rel_cursor = start_col.map_or(0, |origin| cursor_col.saturating_sub(origin));
+    (visible, rel_cursor)
+}
+
+/// Sanitizes `value` for single-line rendering and slices a cursor-relative horizontal window
+/// fitting within `max_width` display columns.
+pub(super) fn slice_sanitized_input_window(
+    value: &str,
+    cursor: usize,
+    max_width: usize,
+) -> (String, usize) {
+    let clean = crate::sanitize_body_line(value);
+    let cursor_byte = value.floor_char_boundary(cursor.min(value.len()));
+    let clean_cursor = crate::sanitize_body_line(&value[..cursor_byte])
+        .len()
+        .min(clean.len());
+    slice_horizontal_input_window(&clean, clean_cursor, max_width)
 }
 
 pub(super) fn list_item_prefix(is_selected: bool, gutter_width: usize) -> String {
@@ -173,19 +219,12 @@ pub(super) fn fg_only(style: Style) -> Style {
         .map_or_else(Style::default, |fg| Style::default().fg(fg))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DraftOverflow {
-    Tail,
-    Truncate,
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct InlineDraftFooter<'a> {
     pub(super) prefix: &'a str,
     pub(super) draft: &'a str,
     pub(super) cursor: usize,
     pub(super) submit_verb: &'a str,
-    pub(super) overflow: DraftOverflow,
 }
 
 pub(super) fn render_inline_draft_footer(
@@ -218,17 +257,8 @@ pub(super) fn render_inline_draft_footer(
         )
     } else if prefix_w < width {
         let rem = width - prefix_w;
-        let (fitted_draft, rel_cursor) = match footer.overflow {
-            DraftOverflow::Tail => {
-                let fitted = tail_to_width(&draft_text, rem);
-                let rel = fitted.width().saturating_sub(after.width() + 1);
-                (fitted, rel)
-            }
-            DraftOverflow::Truncate => {
-                let fitted = truncate_to_width(&draft_text, rem, ascii);
-                (fitted, before.width().min(rem.saturating_sub(1)))
-            }
-        };
+        let (fitted_draft, rel_cursor) =
+            slice_horizontal_input_window(&draft_text, before.len(), rem);
         (
             Line::from(vec![
                 Span::styled(footer.prefix.to_owned(), ctx.theme.overlay.title),
@@ -382,7 +412,7 @@ fn render_main_layout(
         &config.glyphs.attachment,
         root_area.width,
     );
-    let hint_height = compute_hint_height(app, config, root_area.width);
+    let hint_height = compute_hint_height(app, root_area.width);
     let statusline_height = statusline_height(app);
     let completion = if app.overlay().is_none() {
         app.active_trigger()
@@ -418,6 +448,7 @@ fn render_main_layout(
         statusline_height,
     };
     let task_strip_plan = plan_task_strip_for_viewport(app, root_area.height, &mut layout_inputs);
+    let hint_top_pad = apply_optional_hint_top_pad(app, root_area.height, &mut layout_inputs);
     let (slots, constraints) = build_layout_plan(&layout_inputs);
     let areas = Layout::vertical(constraints).split(root_area);
 
@@ -440,7 +471,7 @@ fn render_main_layout(
             }
 
             ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
-                render_hints(app, ctx, config, frame, area);
+                render_hints(app, ctx, config, hint_top_pad, frame, area);
             }
 
             ResolvedSlot::Overlay => {
@@ -909,24 +940,30 @@ fn contextual_hint_has_top_pad(app: &App, config: &TuiConfig) -> bool {
         && !app.entries().is_empty()
 }
 
-fn compute_hint_height(app: &App, config: &TuiConfig, area_width: u16) -> u16 {
+fn compute_hint_height(app: &App, area_width: u16) -> u16 {
     let Some(hint) = app.active_hint() else {
         return 1;
     };
     let rows =
         wrap_raw_line_ranges(&contextual_hint_text(&hint.text), usize::from(area_width)).len();
-    let text_rows = u16::try_from(rows)
+    u16::try_from(rows)
         .unwrap_or(MAX_HINT_ROWS)
-        .clamp(1, MAX_HINT_ROWS);
-    text_rows.saturating_add(u16::from(contextual_hint_has_top_pad(app, config)))
+        .clamp(1, MAX_HINT_ROWS)
 }
 
-fn render_hints(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
+fn render_hints(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    top_pad: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
     let width = usize::from(area.width);
     let ascii = config.glyphs.is_ascii();
     if let Some(hint) = app.active_hint() {
         let mut lines = Vec::new();
-        if contextual_hint_has_top_pad(app, config) {
+        if top_pad {
             lines.push(Line::default());
         }
         lines.extend(wrap_contextual_hint(
@@ -971,6 +1008,21 @@ fn plan_task_strip_for_viewport(
     let plan = plan_task_strip(app, inputs.config, budget);
     inputs.task_strip_height = plan.as_ref().map_or(0, TaskStripPlan::height);
     plan
+}
+
+fn apply_optional_hint_top_pad(
+    app: &App,
+    viewport_height: u16,
+    inputs: &mut LayoutPlanInputs<'_>,
+) -> bool {
+    let min_rows =
+        reserved_rows_without_task_strip(inputs).saturating_add(inputs.task_strip_height);
+    let fits = contextual_hint_has_top_pad(app, inputs.config)
+        && min_rows.saturating_add(1) <= viewport_height;
+    if fits {
+        inputs.hint_height = inputs.hint_height.saturating_add(1);
+    }
+    fits
 }
 
 fn reserved_rows_without_task_strip(inputs: &LayoutPlanInputs<'_>) -> u16 {

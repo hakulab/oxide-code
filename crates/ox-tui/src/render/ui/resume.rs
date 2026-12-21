@@ -11,9 +11,9 @@ use unicode_width::UnicodeWidthStr as _;
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
 use super::transcript::render_preview_entries;
 use super::{
-    DraftOverflow, InlineDraftFooter, WIDE_SPLIT_MIN_WIDTH, bordered_block, line_cursor_col,
-    list_item_prefix, place_line_cursor, render_divider, render_fullscreen_notice_footer,
-    render_inline_draft_footer, search_icon_prefix, split_fullscreen_content, visible_window,
+    InlineDraftFooter, WIDE_SPLIT_MIN_WIDTH, bordered_block, list_item_prefix, place_line_cursor,
+    render_divider, render_fullscreen_notice_footer, render_inline_draft_footer,
+    search_icon_prefix, slice_sanitized_input_window, split_fullscreen_content, visible_window,
 };
 use crate::app::{App, ResumeRow, ResumeState};
 use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
@@ -168,12 +168,15 @@ fn render_search_bar(
 
     let min_query_w = if is_empty { "Search...".width() } else { 4 };
     let mut spans = vec![Span::styled(icon_prefix, view.render.theme.overlay.title)];
-    let query_budget = fit_search_bar_content(
+    let rel_cursor = fit_search_bar_content(
         SearchBarFit {
             area,
             icon_w,
             after_icon,
+            both_badges_and_count_w,
+            is_empty,
             query,
+            cursor: view.state.query_cursor,
             query_style,
             min_query_w,
             scope_badge,
@@ -189,13 +192,7 @@ fn render_search_bar(
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 
     if view.state.renaming.is_none() && view.state.confirm_delete.is_none() {
-        let cursor_col = if is_empty {
-            icon_w
-        } else {
-            line_cursor_col(icon_w, &view.state.query, view.state.query_cursor)
-                .min(icon_w + query_budget)
-        };
-        place_line_cursor(area, cursor_col, frame);
+        place_line_cursor(area, icon_w.saturating_add(rel_cursor), frame);
     }
 }
 
@@ -203,7 +200,10 @@ struct SearchBarFit<'a> {
     area: Rect,
     icon_w: usize,
     after_icon: usize,
+    both_badges_and_count_w: usize,
+    is_empty: bool,
     query: &'a str,
+    cursor: usize,
     query_style: ratatui::style::Style,
     min_query_w: usize,
     scope_badge: &'a str,
@@ -218,13 +218,18 @@ fn fit_search_bar_content<'a>(
     spans: &mut Vec<Span<'a>>,
     hits: &mut HitMap,
 ) -> usize {
-    let both_badges_and_count_w =
-        2 + fit.scope_badge.width() + 1 + fit.archive_badge.width() + fit.count_text.width();
     let badge_and_count_w = 2 + fit.scope_badge.width() + fit.count_text.width();
+    let fit_query = |budget: usize| -> (String, usize) {
+        if fit.is_empty {
+            (truncate_to_width(fit.query, budget, fit.ascii), 0)
+        } else {
+            slice_sanitized_input_window(fit.query, fit.cursor, budget)
+        }
+    };
 
-    if both_badges_and_count_w + fit.min_query_w <= fit.after_icon {
-        let budget = fit.after_icon - both_badges_and_count_w;
-        let fitted_query = truncate_to_width(fit.query, budget, fit.ascii);
+    if fit.both_badges_and_count_w + fit.min_query_w <= fit.after_icon {
+        let budget = fit.after_icon - fit.both_badges_and_count_w;
+        let (fitted_query, rel_cursor) = fit_query(budget);
         push_search_badges(
             SearchBarBadges {
                 area: fit.area,
@@ -239,10 +244,10 @@ fn fit_search_bar_content<'a>(
             spans,
             hits,
         );
-        budget
+        rel_cursor
     } else if badge_and_count_w + 4 <= fit.after_icon {
         let budget = fit.after_icon - badge_and_count_w;
-        let fitted_query = truncate_to_width(fit.query, budget, fit.ascii);
+        let (fitted_query, rel_cursor) = fit_query(budget);
         push_search_badges(
             SearchBarBadges {
                 area: fit.area,
@@ -257,21 +262,17 @@ fn fit_search_bar_content<'a>(
             spans,
             hits,
         );
-        budget
+        rel_cursor
     } else if fit.count_text.width() + 4 <= fit.after_icon {
         let budget = fit.after_icon - fit.count_text.width();
-        spans.push(Span::styled(
-            truncate_to_width(fit.query, budget, fit.ascii),
-            fit.query_style,
-        ));
+        let (fitted_query, rel_cursor) = fit_query(budget);
+        spans.push(Span::styled(fitted_query, fit.query_style));
         spans.push(Span::styled(fit.count_text, view.render.theme.chrome.muted));
-        budget
+        rel_cursor
     } else {
-        spans.push(Span::styled(
-            truncate_to_width(fit.query, fit.after_icon, fit.ascii),
-            fit.query_style,
-        ));
-        fit.after_icon
+        let (fitted_query, rel_cursor) = fit_query(fit.after_icon);
+        spans.push(Span::styled(fitted_query, fit.query_style));
+        rel_cursor
     }
 }
 
@@ -897,7 +898,6 @@ fn render_resume_footer(
                 draft,
                 cursor: view.state.rename_cursor,
                 submit_verb: "save",
-                overflow: DraftOverflow::Truncate,
             },
             view.render,
             ascii,

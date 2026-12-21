@@ -15,7 +15,7 @@ use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_s
 use super::transcript::{EntriesView, render_entries};
 use crate::app::{App, SideChatState, SidePane};
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::wrapping::{truncate_to_width, wrap_markdown_lines};
+use crate::render::wrapping::{truncate_to_width, wrap_lines};
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 
@@ -252,7 +252,7 @@ fn render_side_composer(
         0
     };
 
-    let wrapped = wrap_markdown_lines(&raw_lines, usize::from(area.width));
+    let wrapped = wrap_lines(&raw_lines, usize::from(area.width));
     let visible: Vec<Line<'static>> = wrapped
         .into_iter()
         .skip(scroll_y)

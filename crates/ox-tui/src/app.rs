@@ -359,7 +359,7 @@ impl App {
     /// Returns the mode to display in header/composer badges, suppressing the transient default
     /// `Manual` state during initial startup plugin loading unless the user explicitly selected it.
     #[must_use]
-    pub const fn visible_session_mode(&self) -> Option<SessionMode> {
+    pub(crate) const fn visible_session_mode(&self) -> Option<SessionMode> {
         let mode = self.session.session_mode;
         if matches!(mode, SessionMode::Manual)
             && matches!(self.plugin_load_kind, Some(PluginLoadKind::Startup))
