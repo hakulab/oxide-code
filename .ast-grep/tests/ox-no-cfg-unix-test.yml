@@ -1,0 +1,22 @@
+id: ox-no-cfg-unix
+valid:
+  - |
+    #[cfg(target_os = "macos")]
+    fn macos_only() {}
+  - |
+    #[cfg(test)]
+    mod tests {}
+  - |
+    // Avoid #[cfg(unix)] and #[cfg(not(windows))] in comments.
+    const DOC: &str = "#[cfg(unix)]";
+invalid:
+  - |
+    #[cfg(unix)]
+    fn posix_only() {}
+  - |
+    #![cfg(unix)]
+  - |
+    #[cfg(not(windows))]
+    fn also_posix_only() {}
+  - |
+    #![cfg(not(windows))]

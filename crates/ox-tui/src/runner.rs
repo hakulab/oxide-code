@@ -1559,9 +1559,8 @@ fn handle_notice_expiry(
     notice_deadline: Option<(Instant, std::time::Instant)>,
     redraw: &mut RedrawState,
 ) {
-    let prune_at = notice_deadline.map_or_else(std::time::Instant::now, |(_, expires_at)| {
-        std::time::Instant::now().max(expires_at)
-    });
+    let now = app.task_clock_now();
+    let prune_at = notice_deadline.map_or(now, |(_, expires_at)| now.max(expires_at));
     app.expire_pending_quit(prune_at);
     app.prune_expired_notices(prune_at);
     app.expire_copied_code_block(prune_at);
@@ -1649,7 +1648,7 @@ fn prepare_and_render<B: SyncOutputBackend>(
 where
     B::Error: Send + Sync + 'static,
 {
-    let now = std::time::Instant::now();
+    let now = app.task_clock_now();
     let expired_quit = app.expire_pending_quit(now);
     let expired_notices = app.prune_expired_notices(now);
     let expired_copied = app.expire_copied_code_block(now);
@@ -1688,7 +1687,7 @@ fn flush_plugin_view_resize_debounce(
 }
 
 fn notice_expiry_deadline(app: &App) -> Option<(Instant, std::time::Instant)> {
-    let now = std::time::Instant::now();
+    let now = app.task_clock_now();
     let expires_at = [
         app.next_notice_expiry(),
         app.quit_confirm_remaining(now)

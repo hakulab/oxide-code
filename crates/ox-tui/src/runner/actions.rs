@@ -1260,7 +1260,7 @@ pub(super) fn spawn_recap<B: Backend, H: RunnerHost<B>>(
         return;
     };
     if manual {
-        app.notices_mut().upsert(Notice::new(
+        app.upsert_notice(Notice::new(
             RECAP_NOTICE_KEY,
             NoticeSeverity::Info,
             "Generating session recap...",
@@ -1280,7 +1280,7 @@ pub(super) fn spawn_recap<B: Backend, H: RunnerHost<B>>(
 
 pub(super) fn cancel_active_recap(app: &mut App, active_recap: &mut ActiveBackgroundOp) {
     active_recap.cancel_and_clear();
-    _ = app.notices_mut().remove(RECAP_NOTICE_KEY);
+    app.remove_notice(RECAP_NOTICE_KEY);
 }
 
 pub(super) fn apply_recap_outcome(
@@ -1291,7 +1291,7 @@ pub(super) fn apply_recap_outcome(
     if !active_recap.take_if_matching(outcome.generation) {
         return;
     }
-    _ = app.notices_mut().remove(RECAP_NOTICE_KEY);
+    app.remove_notice(RECAP_NOTICE_KEY);
     if !outcome.manual && app.is_busy() {
         return;
     }
@@ -1454,7 +1454,7 @@ pub(super) fn copy_and_report_to<W: io::Write>(
     if app.fullscreen().is_some() {
         app.set_fullscreen_notice(severity, msg, CLIPBOARD_NOTICE_TTL);
     } else {
-        app.notices_mut().upsert(
+        app.upsert_notice(
             Notice::new(CLIPBOARD_COPY_NOTICE_KEY, severity, msg)
                 .with_default_action_hint()
                 .queued_for(CLIPBOARD_NOTICE_TTL),
@@ -2187,8 +2187,7 @@ fn upsert_model_notice(
     severity: NoticeSeverity,
     message: String,
 ) {
-    app.notices_mut()
-        .upsert(Notice::new(key, severity, message).queued_for(MODEL_NOTICE_TTL));
+    app.upsert_notice(Notice::new(key, severity, message).queued_for(MODEL_NOTICE_TTL));
 }
 
 pub(super) fn switch_agent_model(

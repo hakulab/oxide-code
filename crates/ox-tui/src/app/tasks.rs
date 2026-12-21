@@ -728,7 +728,7 @@ impl App {
         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
             state.notice = Some(message);
         } else {
-            self.notices.upsert(
+            self.upsert_notice(
                 Notice::new(TASK_CANCEL_ERROR_NOTICE_KEY, NoticeSeverity::Error, message)
                     .with_default_action_hint()
                     .queued_for(TASK_CANCEL_ERROR_TTL),

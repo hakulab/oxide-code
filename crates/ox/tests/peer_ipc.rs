@@ -7,7 +7,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -214,7 +214,11 @@ async fn mount_receiver_mock(
     (ready_rx, release_tx, turns)
 }
 
-fn isolated_peer_cmd(workdir: &Path, sandbox_root: &Path) -> Command {
+#[expect(
+    clippy::disallowed_types,
+    reason = "CLI integration test spawns isolated ox subprocess synchronously"
+)]
+fn isolated_peer_cmd(workdir: &Path, sandbox_root: &Path) -> std::process::Command {
     let mut cmd = isolated_ox_cmd(sandbox_root);
     cmd.current_dir(workdir).env("OX_LOG", "error");
     cmd

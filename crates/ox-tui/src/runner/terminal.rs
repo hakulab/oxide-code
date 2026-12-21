@@ -3,7 +3,6 @@
 use std::env;
 use std::fs;
 use std::io;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result, bail};
@@ -248,6 +247,10 @@ fn resolve_editor_command() -> String {
     "vi".to_owned()
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "interactive external editor inherits foreground terminal synchronously"
+)]
 fn open_in_external_editor_with(editor_cmd: &str, initial: &str) -> Result<String> {
     let mut parts = editor_cmd.split_whitespace();
     let Some(program) = parts.next() else {
@@ -261,7 +264,7 @@ fn open_in_external_editor_with(editor_cmd: &str, initial: &str) -> Result<Strin
         .context("create temporary prompt file")?;
     fs::write(temp.path(), initial).context("write initial prompt to temporary file")?;
 
-    let status = Command::new(program)
+    let status = std::process::Command::new(program)
         .args(parts)
         .arg(temp.path())
         .status()

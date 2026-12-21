@@ -14,6 +14,7 @@ use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginClient;
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
+use ox_core::sqlite::now_millis;
 use ratatui::text::Line;
 
 use super::events::{
@@ -730,6 +731,7 @@ pub(super) struct ActivityState {
     turn_started_at: Option<Instant>,
     elapsed_turn_secs_override: Option<u64>,
     task_clock_override: Option<Instant>,
+    wall_clock_ms_override: Option<i64>,
     spinner_tick: usize,
     active_steering: Option<SteeringSender>,
     last_activity_at: Instant,
@@ -744,6 +746,7 @@ impl Default for ActivityState {
             turn_started_at: None,
             elapsed_turn_secs_override: None,
             task_clock_override: None,
+            wall_clock_ms_override: None,
             spinner_tick: 0,
             active_steering: None,
             last_activity_at: Instant::now(),
@@ -864,6 +867,14 @@ impl ActivityState {
 
     pub(super) const fn set_task_clock_override(&mut self, now: Option<Instant>) {
         self.task_clock_override = now;
+    }
+
+    pub(super) fn wall_clock_now_ms(&self) -> i64 {
+        self.wall_clock_ms_override.unwrap_or_else(now_millis)
+    }
+
+    pub(super) const fn set_wall_clock_ms_override(&mut self, now_ms: Option<i64>) {
+        self.wall_clock_ms_override = now_ms;
     }
 
     pub(super) const fn spinner_tick(&self) -> usize {

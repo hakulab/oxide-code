@@ -354,22 +354,14 @@ fn load_instructions_reports_dangling_symlink_and_fault_isolated_overrides_conti
 fn load_instructions_and_overrides_skip_fifo_without_blocking() {
     let dir = TempDir::new().unwrap();
     let fifo = dir.path().join("AGENTS.md");
-    let status = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .expect("run mkfifo");
-    assert!(status.success(), "mkfifo failed");
+    mkfifo(&fifo);
     let good = dir.path().join("good-agents.md");
     fs::write(&good, "Valid instructions.\n").unwrap();
 
     let overrides_dir = dir.path().join("prompts");
     fs::create_dir(&overrides_dir).unwrap();
     let fifo_override = overrides_dir.join("base.md");
-    let status = std::process::Command::new("mkfifo")
-        .arg(&fifo_override)
-        .status()
-        .expect("run mkfifo for override");
-    assert!(status.success(), "mkfifo failed for override");
+    mkfifo(&fifo_override);
     fs::write(overrides_dir.join("skills.md"), "Valid override.\n").unwrap();
 
     let (tx, rx) = std::sync::mpsc::channel();
@@ -417,4 +409,16 @@ fn token_breakdown_classifies_sections_and_skips_blank_entries() {
     assert_eq!(breakdown.skills_tokens, 3);
     assert_eq!(breakdown.mcp_index_tokens, 7);
     assert_eq!(breakdown.total_tokens, 14);
+}
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "synchronous mkfifo fixture setup in unit test"
+)]
+fn mkfifo(path: &std::path::Path) {
+    let status = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "mkfifo failed");
 }

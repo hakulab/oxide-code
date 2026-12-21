@@ -161,7 +161,7 @@ impl App {
     }
 
     fn queue_theme_notice(&mut self, severity: NoticeSeverity, message: String) {
-        self.notices.upsert(
+        self.upsert_notice(
             Notice::new(THEME_SWITCH_NOTICE_KEY, severity, message).queued_for(THEME_NOTICE_TTL),
         );
     }

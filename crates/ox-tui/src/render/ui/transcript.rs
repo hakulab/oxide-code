@@ -246,6 +246,7 @@ pub(super) fn render_preview_entries(
     render: RenderCtx<'_>,
     config: &TuiConfig,
     inner_width: u16,
+    now: Instant,
 ) -> Vec<Line<'static>> {
     if entries.is_empty() {
         return Vec::new();
@@ -264,7 +265,7 @@ pub(super) fn render_preview_entries(
         copied_label: None,
         surface: CodeBlockSurface::Transcript,
         copied_block: None,
-        now: Instant::now(),
+        now,
         show_expand_hint: false,
     };
     let mut caches = Vec::new();

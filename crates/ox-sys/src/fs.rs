@@ -218,7 +218,6 @@ mod tests {
     use std::io::{ErrorKind, Read as _};
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
-    use std::process::Command;
 
     use indoc::indoc;
     use tempfile::TempDir;
@@ -405,11 +404,7 @@ mod tests {
         );
 
         let fifo = dir.path().join("pipe.fifo");
-        let status = Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .expect("run mkfifo");
-        assert!(status.success(), "mkfifo failed");
+        mkfifo(&fifo);
 
         assert!(
             open_regular_nonblocking(&fifo)
@@ -450,13 +445,21 @@ mod tests {
         );
 
         let fifo = dir.path().join("pipe.lock");
-        let status = Command::new("mkfifo")
-            .arg(&fifo)
+        mkfifo(&fifo);
+        let err = open_private_lock_file(&fifo).expect_err("FIFO lock path must be rejected");
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
+
+    #[expect(
+        clippy::disallowed_types,
+        reason = "synchronous mkfifo fixture setup in unit test"
+    )]
+    fn mkfifo(path: &Path) {
+        let status = std::process::Command::new("mkfifo")
+            .arg(path)
             .status()
             .expect("run mkfifo");
         assert!(status.success(), "mkfifo failed");
-        let err = open_private_lock_file(&fifo).expect_err("FIFO lock path must be rejected");
-        assert_eq!(err.kind(), ErrorKind::InvalidInput);
     }
 
     #[test]

@@ -594,7 +594,7 @@ mod tests {
             .expect("server ok");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn serve_unix_socket_accepts_a_waiting_client_at_the_idle_deadline() {
         let dir = tempdir().expect("tempdir");
         let sock_path = dir.path().join("deadline.sock");
@@ -625,7 +625,7 @@ mod tests {
         assert_eq!(&reply, b"ok");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn accepts_a_waiting_client_when_backoff_overlaps_the_idle_deadline() {
         let (mut client, stream) = UnixStream::pair().expect("socket pair");
         let mut attempts = [Err(Errno::MFILE.into()), Ok(stream)].into_iter();
@@ -646,7 +646,7 @@ mod tests {
         assert_eq!(&reply, b"ok");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn transient_accept_errors_do_not_extend_the_idle_timeout() {
         let idle_timeout = Duration::from_millis(30);
         let server = serve_connections(

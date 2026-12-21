@@ -1,4 +1,6 @@
+use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::plugin::{
@@ -68,8 +70,12 @@ pub(crate) fn type_text(app: &mut App, text: &str) {
     }
 }
 
+pub(crate) const TEST_WALL_CLOCK_MS: i64 = 1_760_000_000_000;
+
 pub(crate) fn test_app() -> App {
-    App::new(TEST_MODEL)
+    let mut app = App::new(TEST_MODEL);
+    app.set_task_clock_override(Some(Instant::now()));
+    app
 }
 
 pub(crate) fn spawn_subagent_event(
@@ -136,11 +142,32 @@ pub(crate) fn test_app_with_sessions(
 ) -> (App, Arc<Mutex<SessionStore>>) {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     for seed in sessions {
-        _ = seed.seed_into(&store);
+        let record = seed.seed_into(&store);
+        store
+            .set_updated_at(&record.id, TEST_WALL_CLOCK_MS)
+            .expect("pin seeded session updated_at");
     }
     let store = Arc::new(Mutex::new(store));
-    let app = test_app().with_session_store(Arc::clone(&store));
+    let mut app = test_app().with_session_store(Arc::clone(&store));
+    app.set_wall_clock_ms_override(Some(TEST_WALL_CLOCK_MS));
     (app, store)
+}
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "synchronous git fixture setup in unit test"
+)]
+pub(crate) fn run_git(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .status()
+        .expect("git command should spawn");
+    assert!(status.success(), "git {args:?} failed");
 }
 
 pub(crate) fn line_text(line: &Line<'_>) -> String {

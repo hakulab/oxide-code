@@ -81,6 +81,7 @@ rustls
 saphyr
 schemars
 serde
+sgconfig
 shfmt
 SIGABRT
 SIGALRM

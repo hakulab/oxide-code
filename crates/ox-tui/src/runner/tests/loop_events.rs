@@ -2180,12 +2180,7 @@ async fn run_loop_streams_plugin_task_events_and_cancels_plugin_task_on_k() {
 async fn run_loop_auto_opens_diff_pane_only_on_wide_terminal_when_configured() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    let git_init = std::process::Command::new("git")
-        .args(["init", "-b", "main"])
-        .current_dir(root)
-        .status()
-        .expect("git init");
-    assert!(git_init.success());
+    crate::test_support::run_git(root, &["init", "-b", "main"]);
 
     let mut cfg = crate::style::config::TuiConfig::default();
     cfg.layout.diff_pane = true;
@@ -2246,37 +2241,10 @@ async fn run_loop_auto_opens_diff_pane_only_on_wide_terminal_when_configured() {
 async fn run_loop_refreshes_diff_pane_asynchronously_after_write_edit_and_bash_tools() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    for args in [
-        &["init", "-b", "main"][..],
-        &["config", "user.name", "Test"][..],
-        &["config", "user.email", "test@example.com"][..],
-    ] {
-        assert!(
-            std::process::Command::new("git")
-                .args(args)
-                .current_dir(root)
-                .status()
-                .expect("git")
-                .success()
-        );
-    }
+    crate::test_support::run_git(root, &["init", "-b", "main"]);
     std::fs::write(root.join("app.txt"), "before\n").expect("write");
-    assert!(
-        std::process::Command::new("git")
-            .args(["add", "app.txt"])
-            .current_dir(root)
-            .status()
-            .expect("git add")
-            .success()
-    );
-    assert!(
-        std::process::Command::new("git")
-            .args(["commit", "-m", "init"])
-            .current_dir(root)
-            .status()
-            .expect("git commit")
-            .success()
-    );
+    crate::test_support::run_git(root, &["add", "app.txt"]);
+    crate::test_support::run_git(root, &["commit", "-m", "init"]);
 
     let mut cfg = crate::style::config::TuiConfig::default();
     cfg.layout.diff_pane = true;

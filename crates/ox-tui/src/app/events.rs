@@ -7,7 +7,6 @@ use ox_core::compaction::{extract_prior_summary, parse_compaction_summary};
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::PluginHint;
 use ox_core::session::is_user_turn;
-use ox_core::sqlite::now_millis;
 use ox_protocol::display::ToolDisplay;
 
 use super::{App, AppStatus, FullscreenMode, ToolCallStatus, TranscriptEntry};
@@ -389,7 +388,7 @@ impl App {
             has_tool_error,
             has_collapsed_tools,
             has_long_input,
-            now_ms: u64::try_from(now_millis()).unwrap_or(0),
+            now_ms: u64::try_from(self.wall_clock_now_ms()).unwrap_or(0),
         };
 
         _ = self

@@ -1,7 +1,6 @@
 //! Fullscreen searchable `/resume` session picker rendering.
 
 use ox_core::session::{SessionArchiveFilter, SessionEpoch, SessionSummary};
-use ox_core::sqlite::now_millis;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
@@ -365,7 +364,7 @@ fn render_session_list(
     }
 
     let range = visible_window(rows.len(), selected_idx, max_rows);
-    let now = now_millis();
+    let now = view.app.wall_clock_now_ms();
     let sep = hint_separator(ascii);
     let gutter_width = search_icon_prefix(&view.config.glyphs.search).width();
     let meta_indent = list_item_prefix(false, gutter_width);
@@ -786,6 +785,7 @@ fn render_preview_pane(
             view.render,
             view.config,
             inner.width,
+            view.app.task_clock_now(),
         ));
     }
 

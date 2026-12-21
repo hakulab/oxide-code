@@ -3,7 +3,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -372,7 +372,11 @@ impl CliHarness {
         &self.server
     }
 
-    fn run_cmd(&self, prompt: &str) -> Command {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "CLI integration test spawns isolated ox subprocess synchronously"
+    )]
+    fn run_cmd(&self, prompt: &str) -> std::process::Command {
         let mut cmd = isolated_ox_cmd(self.sandbox.path());
         cmd.args(["run", "-p", prompt])
             .arg("--config")

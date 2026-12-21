@@ -25,3 +25,4 @@ tokio-util = { workspace = true, optional = true }
 [dev-dependencies]
 indoc.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

@@ -577,6 +577,10 @@ fn discover_with_diagnostics_skips_fifo_skill_without_blocking() {
     let fifo_dir = root.join("fifo-skill");
     std::fs::create_dir_all(&fifo_dir).expect("create fifo skill dir");
     let fifo_skill = fifo_dir.join(SKILL_FILENAME);
+    #[expect(
+        clippy::disallowed_types,
+        reason = "synchronous mkfifo fixture setup in unit test"
+    )]
     let status = std::process::Command::new("mkfifo")
         .arg(&fifo_skill)
         .status()
