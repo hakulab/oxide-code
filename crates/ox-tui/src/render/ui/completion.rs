@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{bordered_block, visible_window};
+use super::primitives::{bordered_block, visible_window};
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::truncate_to_width;

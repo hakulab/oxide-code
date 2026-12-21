@@ -1,0 +1,593 @@
+use std::borrow::Cow;
+
+use ox_core::agent::SteeringMessage;
+use ox_core::message::ContentBlock;
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr as _;
+
+use super::hint_bar::{HintItem, fit_hint_bar};
+use super::primitives::format_session_mode_badge;
+use crate::app::{App, AppStatus, YOLO_MODE_NOTICE_KEY, format_attachment_label};
+use crate::notices::{Notice, NoticeSeverity};
+use crate::render::hit_map::{HitMap, HitTarget};
+use crate::render::wrapping::{
+    WrapOptions, clamp_wrapped_lines, truncate_to_width, wrap_line, wrap_raw_line_ranges,
+};
+use crate::style::config::{LayoutSlot, TuiConfig};
+use crate::style::theme::RenderCtx;
+
+const HINT_ITEMS: &[HintItem<'static>] = &[
+    HintItem::new("Enter send", 0),
+    HintItem::new("Shift+Enter newline", 3),
+    HintItem::new("Ctrl+O expand", 4),
+    HintItem::new("/help", 2),
+    HintItem::new("Ctrl+C quit", 1),
+];
+
+const MAX_HINT_ROWS: u16 = 2;
+const MAX_PENDING_STEERING_ROWS: usize = 3;
+const ACTIVITY_NOTICE_GAP: usize = 2;
+const MIN_NOTICE_MESSAGE_COLS: usize = 12;
+const MIN_NARROW_NOTICE_MESSAGE_COLS: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActivityNoticeLayout {
+    None,
+    NoticeOnly,
+    ActivityOnly,
+    CoLocated,
+    Stacked,
+}
+
+pub(super) fn render_header(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    show_side_badge: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let width = usize::from(area.width);
+    if width == 0 {
+        return;
+    }
+    let ascii = config.glyphs.is_ascii();
+    let sep = &config.glyphs.status_separator;
+    let model = crate::sanitize_body_line(app.model_display_name());
+    let ox_w = "ox".width();
+
+    let side_badge = show_side_badge
+        .then(|| {
+            let bullet = if ascii { " * " } else { " • " };
+            if let Some(diff) = app.diff_pane() {
+                if diff.loading {
+                    let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+                    Some(format!("{bullet}{spinner} Diff"))
+                } else {
+                    Some(format!("{bullet}Diff"))
+                }
+            } else {
+                app.side_chat().map(|side| {
+                    if side.streaming {
+                        let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+                        format!("{bullet}{spinner} Side")
+                    } else {
+                        format!("{bullet}Side")
+                    }
+                })
+            }
+        })
+        .flatten();
+    let mode_badge = app
+        .visible_session_mode()
+        .and_then(|mode| format_session_mode_badge(mode, ctx, ascii));
+    let mode_badge_w = mode_badge.as_ref().map_or(0, |(text, _)| 1 + text.width());
+    let side_badge_w = side_badge.as_deref().map_or(0, str::width);
+
+    if ox_w + sep.width() >= width {
+        let fitted = truncate_to_width("ox", width, ascii);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(fitted, ctx.theme.overlay.title))),
+            area,
+        );
+        return;
+    }
+
+    let mut spans = vec![
+        Span::styled("ox", ctx.theme.overlay.title),
+        Span::styled(sep.clone(), ctx.theme.chrome.muted),
+    ];
+    let reserve_mode = mode_badge_w > 0 && ox_w + sep.width() + mode_badge_w <= width;
+    let mode_reserved = if reserve_mode { mode_badge_w } else { 0 };
+    let reserve_side =
+        side_badge_w > 0 && ox_w + sep.width() + mode_reserved + side_badge_w + 4 <= width;
+    let side_reserved = if reserve_side { side_badge_w } else { 0 };
+    let after_ox = width - ox_w - sep.width() - mode_reserved - side_reserved;
+    let cwd = app.cwd().map(crate::sanitize_body_line);
+    if let Some(cwd) = cwd.as_deref()
+        && (model.width() + sep.width() + cwd.width() <= after_ox
+            || model.width() + sep.width() + 4 <= after_ox)
+    {
+        let cwd_budget = after_ox - model.width() - sep.width();
+        spans.push(Span::styled(model.into_owned(), ctx.theme.chrome.muted));
+        spans.push(Span::styled(sep.clone(), ctx.theme.chrome.muted));
+        spans.push(Span::styled(
+            truncate_to_width(cwd, cwd_budget, ascii),
+            ctx.theme.chrome.muted,
+        ));
+    } else if after_ox > 0 {
+        spans.push(Span::styled(
+            truncate_to_width(&model, after_ox, ascii),
+            ctx.theme.chrome.muted,
+        ));
+    }
+    if reserve_side && let Some(badge) = side_badge {
+        let badge_style = if app.side_chat().is_some_and(|side| side.streaming) {
+            ctx.theme.tool.running
+        } else {
+            ctx.theme.overlay.title
+        };
+        spans.push(Span::styled(badge, badge_style));
+    }
+    if reserve_mode && let Some((text, style)) = mode_badge {
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(text, style));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+pub(super) fn contextual_hint_has_top_pad(app: &App, config: &TuiConfig) -> bool {
+    app.active_hint().is_some()
+        && !config.layout.slots.contains(&LayoutSlot::Hints)
+        && !app.entries().is_empty()
+}
+
+pub(super) fn compute_hint_height(app: &App, area_width: u16) -> u16 {
+    let Some(hint) = app.active_hint() else {
+        return 1;
+    };
+    let rows =
+        wrap_raw_line_ranges(&contextual_hint_text(&hint.text), usize::from(area_width)).len();
+    u16::try_from(rows)
+        .unwrap_or(MAX_HINT_ROWS)
+        .clamp(1, MAX_HINT_ROWS)
+}
+
+pub(super) fn render_hints(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    top_pad: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let width = usize::from(area.width);
+    let ascii = config.glyphs.is_ascii();
+    if let Some(hint) = app.active_hint() {
+        let mut lines = Vec::new();
+        if top_pad {
+            lines.push(Line::default());
+        }
+        lines.extend(wrap_contextual_hint(
+            &contextual_hint_text(&hint.text),
+            width,
+            ctx.theme.chrome.muted,
+            ascii,
+        ));
+        frame.render_widget(Paragraph::new(lines), area);
+    } else {
+        let line = fit_hint_bar(None, HINT_ITEMS, ctx.theme.chrome.muted, width, ascii);
+        frame.render_widget(Paragraph::new(line), area);
+    }
+}
+
+fn contextual_hint_text(hint_text: &str) -> String {
+    format!("Tip: {hint_text}  (Esc to dismiss)")
+}
+
+fn wrap_contextual_hint(text: &str, width: usize, style: Style, ascii: bool) -> Vec<Line<'static>> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let line = Line::from(Span::styled(text.to_owned(), style));
+    let mut wrapped = wrap_line(&line, &WrapOptions::new(width));
+    clamp_wrapped_lines(
+        &mut wrapped,
+        usize::from(MAX_HINT_ROWS),
+        width,
+        style,
+        ascii,
+    );
+    wrapped
+}
+
+pub(super) struct ActivityParts<'a> {
+    spinner: &'a str,
+    spinner_prefix: String,
+    label: String,
+    elapsed: Option<String>,
+}
+
+impl ActivityParts<'_> {
+    fn natural_width(&self) -> usize {
+        self.spinner_prefix.width()
+            + self.label.width()
+            + self.elapsed.as_deref().map_or(0, str::width)
+    }
+}
+
+pub(super) fn build_activity_parts<'a>(
+    app: &App,
+    config: &'a TuiConfig,
+) -> Option<ActivityParts<'a>> {
+    let label = match app.status() {
+        AppStatus::Idle => return None,
+        AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
+        AppStatus::RunningTool(name) => {
+            let name = crate::sanitize_body_line(name);
+            format!("Running {name}...")
+        }
+        AppStatus::Compacting {
+            attempt,
+            max_attempts,
+            ..
+        } => {
+            if *attempt <= 1 {
+                "Compacting context...".to_owned()
+            } else {
+                format!("Compacting context (attempt {attempt}/{max_attempts})...")
+            }
+        }
+    };
+    let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+    Some(ActivityParts {
+        spinner,
+        spinner_prefix: format!("{spinner} "),
+        label,
+        elapsed: app.elapsed_turn_secs().map(|secs| format!(" ({secs}s)")),
+    })
+}
+
+pub(super) fn resolve_activity_notice_layout(
+    activity: Option<&ActivityParts<'_>>,
+    notice: Option<&NoticeBarParts<'_>>,
+    width: u16,
+) -> ActivityNoticeLayout {
+    match (activity, notice) {
+        (None, None) => ActivityNoticeLayout::None,
+        (None, Some(_)) => ActivityNoticeLayout::NoticeOnly,
+        (Some(_), None) => ActivityNoticeLayout::ActivityOnly,
+        (Some(activity), Some(notice)) => {
+            if activity.natural_width() + ACTIVITY_NOTICE_GAP + notice.natural_width()
+                <= usize::from(width)
+            {
+                ActivityNoticeLayout::CoLocated
+            } else {
+                ActivityNoticeLayout::Stacked
+            }
+        }
+    }
+}
+
+pub(super) fn render_activity_and_notice_row(
+    activity: &ActivityParts<'_>,
+    notice: &NoticeBarParts<'_>,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let activity_w = u16::try_from(activity.natural_width())
+        .unwrap_or(area.width)
+        .min(area.width);
+    let activity_area = Rect::new(area.x, area.y, activity_w, area.height);
+    render_activity_indicator(activity, ctx, ascii, frame, activity_area);
+
+    let gap = u16::try_from(ACTIVITY_NOTICE_GAP).unwrap_or(0);
+    let notice_offset = activity_w.saturating_add(gap).min(area.width);
+    let notice_area = Rect::new(
+        area.x.saturating_add(notice_offset),
+        area.y,
+        area.width.saturating_sub(notice_offset),
+        area.height,
+    );
+    render_notice_bar(notice, ctx, ascii, frame, notice_area, hits);
+}
+
+pub(super) fn render_activity_indicator(
+    parts: &ActivityParts<'_>,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let width = usize::from(area.width);
+    if width == 0 {
+        return;
+    }
+    let prefix_w = parts.spinner_prefix.width();
+    if prefix_w >= width {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_to_width(parts.spinner, width, ascii),
+                ctx.theme.tool.running,
+            ))),
+            area,
+        );
+        return;
+    }
+
+    let remaining = width - prefix_w;
+    let mut spans = vec![Span::styled(
+        parts.spinner_prefix.clone(),
+        ctx.theme.tool.running,
+    )];
+    if let Some(secs_text) = &parts.elapsed
+        && (parts.label.width() + secs_text.width() <= remaining
+            || secs_text.width() + 4 <= remaining)
+    {
+        let label_budget = remaining - secs_text.width();
+        spans.push(Span::styled(
+            truncate_to_width(&parts.label, label_budget, ascii),
+            ctx.theme.overlay.title,
+        ));
+        spans.push(Span::styled(secs_text.clone(), ctx.theme.chrome.muted));
+    } else {
+        spans.push(Span::styled(
+            truncate_to_width(&parts.label, remaining, ascii),
+            ctx.theme.overlay.title,
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+pub(super) fn pending_steering_height(queued: &[SteeringMessage]) -> u16 {
+    u16::try_from(queued.len().min(MAX_PENDING_STEERING_ROWS)).unwrap_or(u16::MAX)
+}
+
+pub(super) fn render_pending_steering(
+    queued: &[SteeringMessage],
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let width = usize::from(area.width);
+    if queued.is_empty() || width == 0 {
+        return;
+    }
+
+    let style = ctx.theme.chrome.muted;
+    let visible_items = if queued.len() > MAX_PENDING_STEERING_ROWS {
+        MAX_PENDING_STEERING_ROWS - 1
+    } else {
+        queued.len()
+    };
+
+    let mut lines = Vec::with_capacity(queued.len().min(MAX_PENDING_STEERING_ROWS));
+    for item in &queued[..visible_items] {
+        let row = format_pending_steering_row(item, ascii);
+        let fitted = truncate_to_width(&row, width, ascii);
+        lines.push(Line::from(Span::styled(fitted, style)));
+    }
+
+    if queued.len() > MAX_PENDING_STEERING_ROWS {
+        let extra = queued.len() - visible_items;
+        let overflow = if ascii {
+            format!("  ... +{extra} more queued")
+        } else {
+            format!("  … +{extra} more queued")
+        };
+        let fitted = truncate_to_width(&overflow, width, ascii);
+        lines.push(Line::from(Span::styled(fitted, style)));
+    }
+
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn format_pending_steering_row(msg: &SteeringMessage, ascii: bool) -> String {
+    let prefix = if ascii { "> Queued: " } else { "↳ Queued: " };
+    let clean_text = crate::sanitize_body_line(&msg.text);
+    let collapsed: String = clean_text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let attachment_tag = match msg.attachments.as_slice() {
+        [] => None,
+        [
+            ContentBlock::Attachment {
+                media_type,
+                filename,
+                ..
+            },
+        ] => Some(format_attachment_label(media_type, filename.as_deref())),
+        [_] => Some("[1 attachment]".to_owned()),
+        many => Some(format!("[{} attachments]", many.len())),
+    };
+
+    match (collapsed.is_empty(), attachment_tag) {
+        (false, Some(tag)) => format!("{prefix}{collapsed} {tag}"),
+        (false, None) => format!("{prefix}{collapsed}"),
+        (true, Some(tag)) => format!("{prefix}{tag}"),
+        (true, None) => prefix.trim_end().to_owned(),
+    }
+}
+
+pub(super) struct NoticeBarParts<'a> {
+    prefix: String,
+    message: Cow<'a, str>,
+    hint_text: Option<String>,
+    extra_text: Option<String>,
+    indicator_style: Style,
+    message_style: Style,
+}
+
+impl NoticeBarParts<'_> {
+    fn natural_width(&self) -> usize {
+        self.prefix.width()
+            + self.message.width()
+            + self.hint_text.as_deref().map_or(0, str::width)
+            + self.extra_text.as_deref().map_or(0, str::width)
+            + 1
+    }
+}
+
+pub(super) fn build_notice_bar_parts<'a>(
+    app: &'a App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    ascii: bool,
+) -> Option<NoticeBarParts<'a>> {
+    let primary = app.notices().primary()?;
+    let (indicator, indicator_style, message_style) =
+        notice_indicator_and_styles(primary, ctx, config, app.spinner_tick(), ascii);
+    let sep = &config.glyphs.status_separator;
+    let hint_text = primary
+        .action_hint
+        .as_deref()
+        .map(|hint| format!("{sep}{}", crate::sanitize_body_line(hint)));
+    let extra = app.notices().len().saturating_sub(1);
+    let extra_text = (extra > 0).then(|| format!(" (+{extra})"));
+    Some(NoticeBarParts {
+        prefix: format!("{indicator} "),
+        message: crate::sanitize_body_line(&primary.message),
+        hint_text,
+        extra_text,
+        indicator_style,
+        message_style,
+    })
+}
+
+pub(super) fn render_notice_bar(
+    parts: &NoticeBarParts<'_>,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let area_width = usize::from(area.width);
+    if area_width == 0 || area.height == 0 {
+        return;
+    }
+
+    // Reserve 1 trailing column when space allows so wide glyphs in `prefix` never clip the last
+    // character off the right edge.
+    let right_margin = usize::from(area_width > 1);
+    let width = area_width - right_margin;
+    let prefix_w = parts.prefix.width();
+    let msg_w = parts.message.width();
+    let hint_w = parts.hint_text.as_deref().map_or(0, str::width);
+    let extra_w = parts.extra_text.as_deref().map_or(0, str::width);
+    let muted = ctx.theme.chrome.muted;
+
+    let spans = if prefix_w + msg_w + hint_w + extra_w <= width {
+        build_notice_spans(parts, parts.message.as_ref().to_owned(), true, true, muted)
+    } else if hint_w > 0 && prefix_w + MIN_NOTICE_MESSAGE_COLS + hint_w + extra_w <= width {
+        let msg_budget = width - prefix_w - hint_w - extra_w;
+        build_notice_spans(
+            parts,
+            truncate_to_width(&parts.message, msg_budget, ascii),
+            true,
+            true,
+            muted,
+        )
+    } else if prefix_w + msg_w + extra_w <= width {
+        build_notice_spans(parts, parts.message.as_ref().to_owned(), false, true, muted)
+    } else if extra_w > 0 && prefix_w + MIN_NARROW_NOTICE_MESSAGE_COLS + extra_w <= width {
+        let msg_budget = width - prefix_w - extra_w;
+        build_notice_spans(
+            parts,
+            truncate_to_width(&parts.message, msg_budget, ascii),
+            false,
+            true,
+            muted,
+        )
+    } else if prefix_w < width {
+        let msg_budget = width - prefix_w;
+        build_notice_spans(
+            parts,
+            truncate_to_width(&parts.message, msg_budget, ascii),
+            false,
+            false,
+            muted,
+        )
+    } else {
+        vec![Span::styled(
+            truncate_to_width(&format!("{}{}", parts.prefix, parts.message), width, ascii),
+            parts.indicator_style,
+        )]
+    };
+
+    let content_w: usize = spans.iter().map(Span::width).sum();
+    let max_pill_w = area.width.saturating_sub(u16::from(area.width > 1));
+    let pill_w = u16::try_from(content_w)
+        .unwrap_or(max_pill_w)
+        .min(max_pill_w);
+    let pill_x = area.x.saturating_add(max_pill_w.saturating_sub(pill_w));
+    let pill_area = Rect::new(pill_x, area.y, pill_w, 1);
+    hits.push(pill_area, HitTarget::NoticeBar);
+    frame.render_widget(Paragraph::new(Line::from(spans)), pill_area);
+}
+
+fn notice_indicator_and_styles<'a>(
+    notice: &Notice,
+    ctx: RenderCtx<'_>,
+    config: &'a TuiConfig,
+    spinner_tick: usize,
+    ascii: bool,
+) -> (&'a str, Style, Style) {
+    let message_style = match notice.severity {
+        NoticeSeverity::Error if notice.key == YOLO_MODE_NOTICE_KEY => ctx
+            .theme
+            .tool
+            .error
+            .add_modifier(Modifier::BOLD | Modifier::REVERSED),
+        NoticeSeverity::Error => ctx.theme.tool.error,
+        NoticeSeverity::Warn => ctx.theme.tool.running,
+        NoticeSeverity::Info if notice.spinner => ctx.theme.overlay.title,
+        NoticeSeverity::Info => ctx.theme.chrome.muted,
+    };
+    if notice.spinner {
+        let indicator_style = if notice.severity == NoticeSeverity::Error {
+            ctx.theme.tool.error
+        } else {
+            ctx.theme.tool.running
+        };
+        return (
+            config.glyphs.spinner_frame(spinner_tick),
+            indicator_style,
+            message_style,
+        );
+    }
+    let glyph = match notice.severity {
+        NoticeSeverity::Error => config.glyphs.tool_error.as_str(),
+        NoticeSeverity::Warn if ascii => "!",
+        NoticeSeverity::Warn => "⚠",
+        NoticeSeverity::Info if ascii => "*",
+        NoticeSeverity::Info => "·",
+    };
+    (glyph, message_style, message_style)
+}
+
+fn build_notice_spans(
+    parts: &NoticeBarParts<'_>,
+    message: String,
+    include_hint: bool,
+    include_extra: bool,
+    muted_style: Style,
+) -> Vec<Span<'static>> {
+    let mut spans = vec![
+        Span::styled(parts.prefix.clone(), parts.indicator_style),
+        Span::styled(message, parts.message_style),
+    ];
+    if include_hint && let Some(hint) = &parts.hint_text {
+        spans.push(Span::styled(hint.clone(), muted_style));
+    }
+    if include_extra && let Some(badge) = &parts.extra_text {
+        spans.push(Span::styled(badge.clone(), muted_style));
+    }
+    spans
+}

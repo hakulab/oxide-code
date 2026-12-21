@@ -26,12 +26,6 @@ pub(crate) const ASCII_UNORDERED_BULLET: &str = "* ";
 pub(crate) const TASK_UNCHECKED: &str = "[ ] ";
 pub(crate) const TASK_CHECKED: &str = "[x] ";
 
-const fn parser_options() -> Options {
-    Options::ENABLE_TABLES
-        .union(Options::ENABLE_STRIKETHROUGH)
-        .union(Options::ENABLE_TASKLISTS)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeBlockSnippet {
     /// Fence language tag, or empty if unspecified.
@@ -293,10 +287,6 @@ impl<'a> MarkdownRenderer<'a> {
         }
     }
 
-    fn current_style(&self) -> Style {
-        self.style_stack.last().copied().unwrap_or(self.base_style)
-    }
-
     fn render(&mut self) {
         let parser = Parser::new_ext(self.source, parser_options()).into_offset_iter();
         for (event, range) in parser {
@@ -316,16 +306,6 @@ impl<'a> MarkdownRenderer<'a> {
             lines: self.out,
             copy_anchors: self.copy_anchors,
             fenced_code_blocks: self.fenced_code_blocks,
-        }
-    }
-
-    fn maybe_insert_blank_line(&mut self, start: usize) {
-        if self.block_depth == 0
-            && let Some(prev_end) = self.last_top_block_end
-            && start >= prev_end
-            && has_blank_line(&self.source[prev_end..start])
-        {
-            self.push_line(Vec::new());
         }
     }
 
@@ -520,16 +500,14 @@ impl<'a> MarkdownRenderer<'a> {
         }
     }
 
-    fn code_block_chrome_style(&self) -> Style {
-        self.theme
-            .markdown
-            .code_fence
-            .remove_modifier(Modifier::ITALIC)
-    }
-
-    fn code_block_gutter_span(&self) -> Span<'static> {
-        let gutter = if self.ascii { "| " } else { "│ " };
-        Span::styled(gutter, self.code_block_chrome_style())
+    fn maybe_insert_blank_line(&mut self, start: usize) {
+        if self.block_depth == 0
+            && let Some(prev_end) = self.last_top_block_end
+            && start >= prev_end
+            && has_blank_line(&self.source[prev_end..start])
+        {
+            self.push_line(Vec::new());
+        }
     }
 
     fn start_code_block(&mut self, kind: CodeBlockKind<'_>, start: usize) {
@@ -627,6 +605,18 @@ impl<'a> MarkdownRenderer<'a> {
         self.push_line(spans);
     }
 
+    fn code_block_chrome_style(&self) -> Style {
+        self.theme
+            .markdown
+            .code_fence
+            .remove_modifier(Modifier::ITALIC)
+    }
+
+    fn code_block_gutter_span(&self) -> Span<'static> {
+        let gutter = if self.ascii { "| " } else { "│ " };
+        Span::styled(gutter, self.code_block_chrome_style())
+    }
+
     fn finish_table(&mut self) {
         let Some(builder) = self.table.take() else {
             return;
@@ -643,18 +633,18 @@ impl<'a> MarkdownRenderer<'a> {
         }
     }
 
-    fn record_top_block_end(&mut self, end: usize) {
-        let trimmed_end = self.source[..end]
-            .trim_end_matches([' ', '\t', '\r', '\n'])
-            .len();
-        self.last_top_block_end = Some(trimmed_end);
-    }
-
     fn finish_block(&mut self, end: usize) {
         self.block_depth = self.block_depth.saturating_sub(1);
         if self.block_depth == 0 {
             self.record_top_block_end(end);
         }
+    }
+
+    fn record_top_block_end(&mut self, end: usize) {
+        let trimmed_end = self.source[..end]
+            .trim_end_matches([' ', '\t', '\r', '\n'])
+            .len();
+        self.last_top_block_end = Some(trimmed_end);
     }
 
     fn handle_text(&mut self, text: &str) {
@@ -730,33 +720,8 @@ impl<'a> MarkdownRenderer<'a> {
         self.line_has_content = true;
     }
 
-    fn parent_list_indent(&self) -> usize {
-        self.list_stack
-            .iter()
-            .take(self.list_stack.len().saturating_sub(1))
-            .map(|state| {
-                if state.item_indent > 0 {
-                    state.item_indent
-                } else {
-                    UNORDERED_BULLET.width()
-                }
-            })
-            .sum()
-    }
-
-    fn blockquote_prefix_spans(&self) -> Vec<Span<'static>> {
-        if self.blockquote_depth == 0 {
-            return Vec::new();
-        }
-        let gutter = if self.ascii { "| " } else { "│ " };
-        let gutter_style = self
-            .theme
-            .markdown
-            .blockquote
-            .remove_modifier(Modifier::ITALIC);
-        (0..self.blockquote_depth)
-            .map(|_| Span::styled(gutter, gutter_style))
-            .collect()
+    fn current_style(&self) -> Style {
+        self.style_stack.last().copied().unwrap_or(self.base_style)
     }
 
     fn ensure_line_prefix(&mut self) {
@@ -796,6 +761,35 @@ impl<'a> MarkdownRenderer<'a> {
         }
     }
 
+    fn parent_list_indent(&self) -> usize {
+        self.list_stack
+            .iter()
+            .take(self.list_stack.len().saturating_sub(1))
+            .map(|state| {
+                if state.item_indent > 0 {
+                    state.item_indent
+                } else {
+                    UNORDERED_BULLET.width()
+                }
+            })
+            .sum()
+    }
+
+    fn blockquote_prefix_spans(&self) -> Vec<Span<'static>> {
+        if self.blockquote_depth == 0 {
+            return Vec::new();
+        }
+        let gutter = if self.ascii { "| " } else { "│ " };
+        let gutter_style = self
+            .theme
+            .markdown
+            .blockquote
+            .remove_modifier(Modifier::ITALIC);
+        (0..self.blockquote_depth)
+            .map(|_| Span::styled(gutter, gutter_style))
+            .collect()
+    }
+
     fn flush_line(&mut self) {
         if !self.line_has_content {
             return;
@@ -811,6 +805,12 @@ impl<'a> MarkdownRenderer<'a> {
         }
         self.out.push(Line::from(spans));
     }
+}
+
+const fn parser_options() -> Options {
+    Options::ENABLE_TABLES
+        .union(Options::ENABLE_STRIKETHROUGH)
+        .union(Options::ENABLE_TASKLISTS)
 }
 
 fn has_blank_line(gap: &str) -> bool {

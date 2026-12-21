@@ -15,7 +15,7 @@ use serde_json::Value;
 use unicode_width::UnicodeWidthStr as _;
 
 use self::blocks::{is_block_empty, render_display_blocks};
-use super::fg_only;
+use super::primitives::fg_only;
 use crate::app::ToolCallStatus;
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_owned_line};
 use crate::style::config::TuiGlyphsConfig;

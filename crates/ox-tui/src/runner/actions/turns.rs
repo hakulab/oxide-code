@@ -1,0 +1,383 @@
+use ox_core::agent::{
+    Agent, AgentEvent, CancellationToken, SteeringMessage, SteeringMode, SteeringReceiver,
+    SteeringSender, steering_channel,
+};
+use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
+use ox_core::message::{ContentBlock, Message};
+use ox_core::session::{ForkPoint, SessionError};
+use ratatui::backend::Backend;
+use tokio::sync::mpsc;
+
+use super::compact::cancel_active_recap;
+use crate::app::{App, SideChatState, TaskId, with_session_store};
+use crate::runner::{
+    ActiveBtw, ActiveSideTurn, ActiveTurn, BackgroundEvent, LoopContext, RunnerHost,
+};
+
+pub(super) fn handle_submit_action<B, H>(
+    ctx: &mut LoopContext<'_, B, H>,
+    text: String,
+    attachments: Vec<ContentBlock>,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    ctx.state.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
+    if ctx.app.is_loading_plugins() {
+        ctx.app.queue_pending_submit(text, attachments);
+    } else {
+        let messages = ctx.app.submit_user_message(text, attachments);
+        start_agent_turn(ctx.app, messages, &mut ctx.state.active_turn, ctx.host);
+    }
+}
+
+pub(super) fn start_agent_turn<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    messages: Vec<Message>,
+    active_turn: &mut ActiveTurn,
+    host: &mut H,
+) {
+    let (tx, rx) = steering_channel();
+    if let Some(mailbox) = app.mailbox() {
+        mailbox.rebind_and_replay(ROOT_PEER_ID, tx.clone());
+    }
+    start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host);
+}
+
+pub(in crate::runner) fn start_mailbox_turn<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    pending: &[PeerMessage],
+    active_turn: &mut ActiveTurn,
+    host: &mut H,
+) {
+    let (tx, rx) = steering_channel();
+    if let Some(mailbox) = app.mailbox() {
+        mailbox.rebind_and_replay(ROOT_PEER_ID, tx.clone());
+    }
+    let prompt = PeerMessage::format_messages_for_agent(pending);
+    let messages = app.submit_user_message(prompt, Vec::new());
+    start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host);
+}
+
+fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    messages: Vec<Message>,
+    tx: SteeringSender,
+    rx: SteeringReceiver,
+    active_turn: &mut ActiveTurn,
+    host: &mut H,
+) {
+    let cancel = CancellationToken::new();
+    app.set_active_steering(Some(tx.clone()));
+    active_turn.steering = Some(tx);
+    active_turn.cancel = Some(cancel.clone());
+    active_turn.peer_steering_injected = 0;
+    active_turn.compacted = false;
+    active_turn.active_tool_calls.clear();
+    active_turn.reset_model_turn();
+    active_turn.stream = Some(host.start_turn(messages, rx, cancel));
+}
+
+pub(in crate::runner) fn persist_agent_turn_messages(
+    agent: &Agent,
+    messages: &[Message],
+    persisted_prefix_len: usize,
+    compacted: bool,
+) -> Result<(), String> {
+    let Some((store, session_id)) = agent.session() else {
+        return Ok(());
+    };
+    with_session_store(store, |s| {
+        s.append_turn_messages(session_id, messages, persisted_prefix_len, compacted)
+    })
+}
+
+pub(super) fn handle_steer_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    message: SteeringMessage,
+    mode: SteeringMode,
+) {
+    if let Some(ref tx) = ctx.state.active_turn.steering
+        && tx.send(message, mode).is_err()
+    {
+        ctx.app
+            .push_system_message("failed to send steering message: agent turn ended");
+    }
+}
+
+pub(super) fn start_btw_question<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    question: &str,
+    active_btw: &mut ActiveBtw,
+    host: &mut H,
+) {
+    if app.has_active_permission_overlay() {
+        app.notify_permission_pending();
+        return;
+    }
+    active_btw.cancel_and_clear();
+    let cancel = CancellationToken::new();
+    let history = app.messages().to_vec();
+    match host.start_ephemeral_fork(history, question.to_owned(), cancel.clone()) {
+        Ok(stream) => {
+            app.open_side_question(question);
+            active_btw.cancel = Some(cancel);
+            active_btw.stream = Some(stream);
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("side question failed: {err}"));
+        }
+    }
+}
+
+pub(super) fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    topic: Option<&str>,
+    session_id: Option<&str>,
+    active_side: &mut ActiveSideTurn,
+    host: &mut H,
+) {
+    active_side.cancel_and_clear();
+
+    if let Some(target_id) = session_id {
+        open_persisted_side_chat(app, target_id);
+        return;
+    }
+
+    let title = topic.unwrap_or("Side chat").to_owned();
+    let fork_result = app
+        .session_id()
+        .map(ToOwned::to_owned)
+        .map(|current_id| host.fork_session(Some(&current_id), ForkPoint::Head, Some(&title)));
+
+    match fork_result {
+        Some(Ok(Some(forked))) => {
+            let prefix_len = forked.messages.len();
+            app.open_side_chat(Some(forked.record.id), title, forked.messages, prefix_len);
+        }
+
+        None | Some(Ok(None)) => {
+            let messages = app.messages().to_vec();
+            let prefix_len = messages.len();
+            app.open_side_chat(None, title, messages, prefix_len);
+        }
+
+        Some(Err(err)) => {
+            app.push_system_message(format!("failed to open side chat: {err}"));
+        }
+    }
+}
+
+fn open_persisted_side_chat(app: &mut App, session_id: &str) {
+    let Some(store) = app.session_store().cloned() else {
+        app.push_system_message("Session persistence is disabled, cannot load side chat.");
+        return;
+    };
+    let loaded = with_session_store(&store, |guard| {
+        let Some(record) = guard
+            .get_session(session_id)
+            .map_err(|err| err.to_string())?
+        else {
+            return Err(SessionError::NotFound {
+                id: session_id.to_owned(),
+            }
+            .to_string());
+        };
+        let (messages, has_summary) = guard
+            .load_hydrated_active_history(session_id)
+            .map_err(|err| err.to_string())?;
+        let prefix_len = match record.forked_from_seq {
+            Some(fork_seq) => {
+                let stored = guard
+                    .load_messages(session_id)
+                    .map_err(|err| err.to_string())?;
+                let side_count = stored.iter().filter(|m| m.seq > fork_seq).count();
+                messages.len().saturating_sub(side_count)
+            }
+            None => 0,
+        };
+        Ok((record.title, messages, prefix_len, has_summary))
+    });
+
+    match loaded {
+        Ok((raw_title, messages, prefix_len, has_summary)) => {
+            let title = if raw_title.trim().is_empty() {
+                "Side chat".to_owned()
+            } else {
+                raw_title
+            };
+            app.show_side_chat(SideChatState::new(
+                Some(session_id.to_owned()),
+                title,
+                messages,
+                prefix_len,
+                has_summary,
+            ));
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("failed to load side chat {session_id}: {err}"));
+        }
+    }
+}
+
+pub(super) fn start_side_chat_turn<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    prompt: String,
+    active_side: &mut ActiveSideTurn,
+    host: &mut H,
+) {
+    active_side.cancel_and_clear();
+    let Some((history, session_id)) = app
+        .side_chat()
+        .map(|side| (side.messages.clone(), side.session_id.clone()))
+    else {
+        return;
+    };
+    let prefix_len = history.len();
+    let cancel = CancellationToken::new();
+    match host.start_side_turn(history, prompt, session_id, cancel.clone()) {
+        Ok(run) => {
+            active_side.stream = Some(run.stream);
+            active_side.cancel = Some(cancel);
+            active_side.session_id = run.session_id;
+            active_side.prefix_len = prefix_len;
+        }
+
+        Err(err) => {
+            app.apply_side_chat_event(AgentEvent::Error(err));
+        }
+    }
+}
+
+pub(super) fn handle_cancel_task(
+    app: &mut App,
+    target: TaskId,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
+) {
+    match target {
+        TaskId::Subagent(name) => {
+            if let Some(team) = app.team() {
+                _ = team.cancel_agent(&name);
+            } else {
+                app.report_task_cancel_error("team unavailable");
+            }
+        }
+
+        TaskId::Plugin {
+            plugin_name,
+            task_id,
+        } => {
+            let Some(client) = app.plugin_by_name(&plugin_name) else {
+                tracing::warn!(
+                    plugin = %plugin_name,
+                    task_id = %task_id,
+                    "cannot cancel plugin task: plugin not found"
+                );
+                app.report_task_cancel_error(format!(
+                    "Failed to cancel task: plugin `{plugin_name}` unavailable"
+                ));
+                return;
+            };
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                if let Err(err) = client.cancel_task(&task_id).await {
+                    tracing::warn!(
+                        plugin = %plugin_name,
+                        task_id = %task_id,
+                        error = %err,
+                        "failed to cancel plugin background task"
+                    );
+                    _ = tx.send(BackgroundEvent::TaskCancelNotice(format!(
+                        "Failed to cancel task: {err}"
+                    )));
+                }
+            });
+        }
+    }
+}
+
+pub(super) fn handle_send_subagent_message(app: &mut App, to: &str, body: &str) {
+    let mailbox = app
+        .mailbox()
+        .cloned()
+        .or_else(|| app.team().map(|team| std::sync::Arc::clone(team.mailbox())));
+    let Some(mailbox) = mailbox else {
+        app.set_task_preview_notice("mailbox unavailable");
+        return;
+    };
+    match mailbox.send(ROOT_PEER_ID, to, body) {
+        Ok(_) => app.set_task_preview_notice(format!("Sent message to {to}")),
+        Err(err) => app.set_task_preview_notice(format!("Failed to send message: {err}")),
+    }
+}
+
+pub(super) fn handle_side_list(app: &mut App) {
+    let Some(store) = app.session_store().cloned() else {
+        app.push_system_message("Session persistence is disabled, cannot list side chats.");
+        return;
+    };
+    let Some(current_id) = app.session_id().map(ToOwned::to_owned) else {
+        app.push_system_message("Session persistence is disabled, cannot list side chats.");
+        return;
+    };
+    let children = with_session_store(&store, |guard| guard.list_child_sessions(&current_id));
+    match children {
+        Ok(list) if list.is_empty() => {
+            app.push_system_message("No side chats for this session.");
+        }
+
+        Ok(list) => {
+            app.open_side_chat_list(&list);
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("failed to list side chats: {err}"));
+        }
+    }
+}
+
+pub(super) async fn handle_list_peers(app: &mut App) {
+    let Some(mailbox) = app.mailbox().cloned() else {
+        app.push_system_message("Peer messaging is not active in this session.");
+        return;
+    };
+    let peer_list = mailbox.list_all_peers().await;
+    if peer_list.local.is_empty() && peer_list.sessions.is_empty() {
+        app.push_system_message("No active peers or other running ox sessions.");
+        return;
+    }
+
+    let mut lines = Vec::new();
+    if !peer_list.local.is_empty() {
+        lines.push("**In-process peers**".to_owned());
+        for peer in &peer_list.local {
+            lines.push(format!("- `{peer}`"));
+        }
+    }
+    if !peer_list.sessions.is_empty() {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.push("**Live ox sessions**".to_owned());
+        for session in &peer_list.sessions {
+            let mut details = Vec::new();
+            if let Some(name) = session.repo_name() {
+                details.push(format!("repo `{name}`"));
+            }
+            details.push(format!("cwd `{}`", session.cwd.display()));
+            details.push(format!("pid {}", session.pid));
+            let details = details.join(", ");
+            let peer_id = session.peer_id();
+            let title = session
+                .title
+                .as_deref()
+                .map(|title| format!(" ({title})"))
+                .unwrap_or_default();
+            lines.push(format!("- `{peer_id}` ({details}){title}"));
+        }
+    }
+    app.push_markdown_message(lines.join("\n"));
+}

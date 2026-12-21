@@ -10,8 +10,9 @@ use ratatui::widgets::Borders;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::diff_pane::{DiffPaneRenderCtx, render_diff_pane};
+use super::primitives::{WIDE_SPLIT_MIN_WIDTH, bordered_block};
+use super::render_main_layout;
 use super::side_chat::{SideChatRenderCtx, render_side_chat};
-use super::{WIDE_SPLIT_MIN_WIDTH, bordered_block, render_main_layout};
 use crate::app::{App, FocusTarget, NormalFocus, SidePane};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::statusline::{render_statusline, statusline_height};
@@ -177,7 +178,7 @@ pub(super) fn render_side_pane_layout(
     };
     if is_wide {
         let [main_area, side_area] = split_wide(pane, frame_area);
-        render_main_layout(app, config, frame, main_area, hits, false);
+        render_main_layout(app, config, false, frame, main_area, hits);
         render_pane_content(pane_ctx, frame, side_area, hits);
         return true;
     }
@@ -188,7 +189,7 @@ pub(super) fn render_side_pane_layout(
                 let [main_area, side_area] =
                     Layout::vertical([Constraint::Percentage(35), Constraint::Percentage(65)])
                         .areas(frame_area);
-                render_main_layout(app, config, frame, main_area, hits, false);
+                render_main_layout(app, config, false, frame, main_area, hits);
                 render_pane_content(pane_ctx, frame, side_area, hits);
             } else {
                 render_narrow_fullscreen(pane_ctx, frame, frame_area, hits);

@@ -1,0 +1,657 @@
+use std::any::Any;
+use std::fmt;
+use std::future::Future;
+use std::io;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use ox_core::agent::{
+    Agent, AgentEventStream, CancellationToken, PreparedCompaction, RunOptions, SteeringReceiver,
+};
+use ox_core::client::ReasoningEffort;
+use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
+use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
+use ox_core::context::compute_agent_context_metadata;
+use ox_core::hooks::{HookEvent, HookInput, HookOutcome, HookRunner};
+use ox_core::message::Message;
+use ox_core::permissions::SessionMode;
+use ox_core::plugin::PluginClient;
+use ox_core::prompt::PromptSection;
+use ox_core::session::ForkPoint;
+use ox_core::subagent::{
+    AgentSpawner, ConfigModelResolver, ForkedSession, ResolvedModelTarget, SpawnContext,
+    SpawnLifecycle, SpawnPersistence, SpawnRun, SpawnSpec,
+};
+use ox_protocol::plugin::{HostCompleteParams, HostCompleteResult};
+use ratatui::Terminal;
+use ratatui::backend::{Backend, CrosstermBackend};
+
+use super::actions::{
+    persist_agent_turn_messages, rewind_agent_session, set_agent_reasoning_effort,
+    switch_agent_model, switch_agent_session,
+};
+use super::terminal::{resume_terminal, suspend_and_edit, suspend_and_resume};
+use crate::app::App;
+use crate::doctor::DoctorRunner;
+
+/// Opaque payload handed from [`PluginReloader::prepare`] to [`PluginReloader::apply`].
+pub struct PreparedPlugins(Box<dyn Any + Send>);
+
+impl PreparedPlugins {
+    #[must_use]
+    pub fn new<T: Any + Send + 'static>(payload: T) -> Self {
+        Self(Box::new(payload))
+    }
+
+    pub fn downcast<T: Any + Send + 'static>(self) -> std::result::Result<T, Self> {
+        self.0.downcast::<T>().map(|boxed| *boxed).map_err(Self)
+    }
+}
+
+impl fmt::Debug for PreparedPlugins {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PreparedPlugins(..)")
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct PluginReloadOutcome {
+    pub plugins: Vec<Arc<PluginClient>>,
+    /// `(plugin_name, error_message)` pairs.
+    pub failed: Vec<(String, String)>,
+    pub guard_rules: Option<Vec<String>>,
+}
+
+/// Result of reloading a single plugin in place.
+#[derive(Debug)]
+pub enum SinglePluginReloadOutcome {
+    /// Replaced or removed only the targeted plugin.
+    Single {
+        client: Option<Arc<PluginClient>>,
+        error: Option<String>,
+    },
+    /// Host fell back to reloading all configured plugins.
+    Full(PluginReloadOutcome),
+}
+
+impl Default for SinglePluginReloadOutcome {
+    fn default() -> Self {
+        Self::Single {
+            client: None,
+            error: None,
+        }
+    }
+}
+
+/// Two-phase plugin reloader: `prepare` runs off the TUI event loop without borrowing [`Agent`],
+/// and `apply` swaps the prepared plugins onto [`Agent`] synchronously.
+#[async_trait]
+pub trait PluginReloader: Send + Sync {
+    async fn prepare(&self) -> Result<PreparedPlugins>;
+
+    fn apply(&self, agent: &mut Agent, prepared: PreparedPlugins) -> PluginReloadOutcome;
+
+    /// Discovers, spawns, and queries a single plugin matching `name` off the TUI event loop.
+    async fn prepare_one(&self, _name: &str) -> Result<PreparedPlugins> {
+        self.prepare().await
+    }
+
+    /// Synchronously swaps a single prepared plugin onto `agent`.
+    fn apply_one(
+        &self,
+        agent: &mut Agent,
+        _name: &str,
+        prepared: PreparedPlugins,
+    ) -> SinglePluginReloadOutcome {
+        SinglePluginReloadOutcome::Full(self.apply(agent, prepared))
+    }
+
+    /// Rebuilds agent tools, hooks, attachments, and system prompt synchronously after a plugin
+    /// refreshed its cached manifest via `service/restart`.
+    fn apply_service_restart(
+        &self,
+        _agent: &mut Agent,
+        _plugin_name: &str,
+        _refreshed_prompt_sections: Option<Vec<PromptSection>>,
+    ) {
+    }
+}
+
+pub(super) type CompactResult =
+    std::result::Result<(Vec<Message>, CompactionOutcome), CompactionError>;
+
+pub(super) enum CompactPrepared {
+    Agent(PreparedCompaction),
+    #[cfg(test)]
+    Mock {
+        original_messages: Vec<Message>,
+        next_messages: Vec<Message>,
+        outcome: CompactionOutcome,
+    },
+}
+
+impl CompactPrepared {
+    pub(super) fn matches_history(&self, messages: &[Message]) -> bool {
+        match self {
+            Self::Agent(prepared) => prepared.matches_history(messages),
+            #[cfg(test)]
+            Self::Mock {
+                original_messages, ..
+            } => original_messages.as_slice() == messages,
+        }
+    }
+}
+
+pub(super) type DetachedCompactFuture = Pin<
+    Box<
+        dyn Future<Output = Option<std::result::Result<CompactPrepared, CompactionError>>>
+            + Send
+            + 'static,
+    >,
+>;
+
+pub(super) type CompleteFuture = Pin<
+    Box<
+        dyn Future<Output = Option<std::result::Result<HostCompleteResult, String>>>
+            + Send
+            + 'static,
+    >,
+>;
+
+pub(super) struct ModelSwitchOutcome {
+    pub(super) target: ResolvedModelTarget,
+    pub(super) active_model_key: Option<String>,
+    pub(super) requested_effort: Option<ReasoningEffort>,
+}
+
+pub(super) enum EditorOutcome {
+    Updated(String),
+    Failed(anyhow::Error),
+}
+
+pub(super) trait RunnerHost<B: Backend> {
+    fn start_turn(
+        &mut self,
+        messages: Vec<Message>,
+        steering: SteeringReceiver,
+        cancel: CancellationToken,
+    ) -> AgentEventStream;
+
+    fn start_ephemeral_fork(
+        &mut self,
+        history: Vec<Message>,
+        prompt: String,
+        cancel: CancellationToken,
+    ) -> std::result::Result<AgentEventStream, String>;
+
+    fn start_side_turn(
+        &mut self,
+        history: Vec<Message>,
+        prompt: String,
+        session_id: Option<String>,
+        cancel: CancellationToken,
+    ) -> std::result::Result<SpawnRun, String>;
+
+    fn persist_turn_messages(
+        &mut self,
+        messages: &[Message],
+        persisted_prefix_len: usize,
+        compacted: bool,
+    ) -> std::result::Result<(), String>;
+
+    fn persist_side_messages(
+        &mut self,
+        session_id: Option<&str>,
+        messages: &[Message],
+        prefix_len: usize,
+        compacted: bool,
+    ) -> std::result::Result<(), String>;
+
+    fn on_rewind(&mut self, turn_index: usize) -> std::result::Result<(), String>;
+
+    fn reset_context_fill(&mut self) {}
+
+    fn open_editor(&mut self, terminal: &mut Terminal<B>, initial: &str) -> Result<EditorOutcome>;
+
+    fn fork_session(
+        &mut self,
+        source_id: Option<&str>,
+        at: ForkPoint,
+        title: Option<&str>,
+    ) -> Result<Option<ForkedSession>>;
+
+    fn switch_session(&mut self, session_id: &str) -> Result<(Vec<Message>, bool)>;
+
+    fn idle_compaction_config(&self) -> Option<(Duration, u64)> {
+        None
+    }
+
+    fn compaction_keep_recent_tokens(&self) -> u64 {
+        0
+    }
+
+    fn start_compact(
+        &mut self,
+        _messages: Vec<Message>,
+        _trigger: CompactionTrigger,
+        _focus: Option<String>,
+        _cancel: CancellationToken,
+    ) -> Option<DetachedCompactFuture> {
+        None
+    }
+
+    fn commit_compact(
+        &mut self,
+        _prepared: CompactPrepared,
+        _messages: &mut Vec<Message>,
+    ) -> std::result::Result<CompactionOutcome, CompactionError> {
+        Err(CompactionError::NothingToCompact)
+    }
+
+    fn start_complete(
+        &mut self,
+        _params: HostCompleteParams,
+        _cancel: CancellationToken,
+    ) -> Option<CompleteFuture> {
+        None
+    }
+
+    fn switch_model(
+        &mut self,
+        _target: &str,
+        _current_effort: Option<ReasoningEffort>,
+    ) -> std::result::Result<ModelSwitchOutcome, String> {
+        Err(MODEL_SWITCHING_UNAVAILABLE_MESSAGE.to_owned())
+    }
+
+    fn set_reasoning_effort(
+        &mut self,
+        requested: ReasoningEffort,
+        _active_model_key: Option<&str>,
+    ) -> Option<ReasoningEffort> {
+        Some(requested)
+    }
+
+    fn plugin_reloader(&self) -> Option<Arc<dyn PluginReloader>> {
+        None
+    }
+
+    fn doctor_runner(&self) -> Option<Arc<dyn DoctorRunner>> {
+        None
+    }
+
+    fn apply_prepared_plugins(&mut self, _prepared: PreparedPlugins) -> PluginReloadOutcome {
+        PluginReloadOutcome::default()
+    }
+
+    fn apply_prepared_single_plugin(
+        &mut self,
+        _name: &str,
+        _prepared: PreparedPlugins,
+    ) -> SinglePluginReloadOutcome {
+        SinglePluginReloadOutcome::default()
+    }
+
+    fn apply_service_restart(
+        &mut self,
+        _plugin_name: &str,
+        _refreshed_prompt_sections: Option<Vec<PromptSection>>,
+    ) {
+    }
+
+    fn sync_context_metadata(&self, _app: &mut App) {}
+
+    fn set_session_mode(&mut self, _mode: SessionMode) {}
+
+    fn on_auto_compacted(&mut self, _app: &mut App) {}
+
+    fn on_suspend(&mut self, terminal: &mut Terminal<B>) -> Result<()>;
+
+    fn on_resume(&mut self, terminal: &mut Terminal<B>) -> Result<()>;
+
+    fn on_prompt_wait(&mut self, input: HookInput);
+}
+
+pub(super) struct AgentHost {
+    pub(super) agent: Agent,
+    pub(super) model_resolver: Option<Arc<ConfigModelResolver>>,
+    pub(super) plugin_reloader: Option<Arc<dyn PluginReloader>>,
+    pub(super) doctor_runner: Option<Arc<dyn DoctorRunner>>,
+    pub(super) cwd: PathBuf,
+    pub(super) mouse_capture: bool,
+    pub(super) keyboard_enhancement: bool,
+}
+
+impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
+    fn start_turn(
+        &mut self,
+        messages: Vec<Message>,
+        steering: SteeringReceiver,
+        cancel: CancellationToken,
+    ) -> AgentEventStream {
+        self.agent.run(
+            messages,
+            RunOptions::default()
+                .with_steering(steering)
+                .with_cancel(cancel),
+        )
+    }
+
+    fn start_ephemeral_fork(
+        &mut self,
+        history: Vec<Message>,
+        prompt: String,
+        cancel: CancellationToken,
+    ) -> std::result::Result<AgentEventStream, String> {
+        let spec = SpawnSpec::ephemeral_fork(prompt, self.cwd.clone(), history);
+        AgentSpawner::from_agent(&self.agent)
+            .spawn_stream(spec, RunOptions::default().with_cancel(cancel))
+            .map(|run| run.stream)
+            .map_err(|err| err.to_string())
+    }
+
+    fn start_side_turn(
+        &mut self,
+        history: Vec<Message>,
+        prompt: String,
+        session_id: Option<String>,
+        cancel: CancellationToken,
+    ) -> std::result::Result<SpawnRun, String> {
+        let persistence =
+            session_id.map_or(SpawnPersistence::Ephemeral, SpawnPersistence::AttachSession);
+        let spec = SpawnSpec {
+            context: SpawnContext::Fork(history),
+            lifecycle: SpawnLifecycle::Persistent,
+            persistence,
+            read_only: true,
+            fire_hooks: false,
+            ..SpawnSpec::new(prompt, self.cwd.clone())
+        };
+        AgentSpawner::from_agent(&self.agent)
+            .spawn_stream(spec, RunOptions::default().with_cancel(cancel))
+            .map_err(|err| err.to_string())
+    }
+
+    fn persist_turn_messages(
+        &mut self,
+        messages: &[Message],
+        persisted_prefix_len: usize,
+        compacted: bool,
+    ) -> std::result::Result<(), String> {
+        persist_agent_turn_messages(&self.agent, messages, persisted_prefix_len, compacted)
+    }
+
+    fn persist_side_messages(
+        &mut self,
+        session_id: Option<&str>,
+        messages: &[Message],
+        prefix_len: usize,
+        compacted: bool,
+    ) -> std::result::Result<(), String> {
+        AgentSpawner::from_agent(&self.agent)
+            .persist_spawn_messages_with_compaction(session_id, messages, prefix_len, compacted)
+            .map_err(|err| err.to_string())
+    }
+
+    fn on_rewind(&mut self, turn_index: usize) -> std::result::Result<(), String> {
+        rewind_agent_session(&mut self.agent, turn_index)
+    }
+
+    fn reset_context_fill(&mut self) {
+        self.agent.reset_context_fill();
+    }
+
+    fn open_editor(
+        &mut self,
+        terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+        initial: &str,
+    ) -> Result<EditorOutcome> {
+        suspend_and_edit(
+            terminal,
+            initial,
+            self.mouse_capture,
+            self.keyboard_enhancement,
+        )
+    }
+
+    fn fork_session(
+        &mut self,
+        source_id: Option<&str>,
+        at: ForkPoint,
+        title: Option<&str>,
+    ) -> Result<Option<ForkedSession>> {
+        let Some((_, active_id)) = self.agent.session() else {
+            return Ok(None);
+        };
+        let source_id = source_id.unwrap_or(active_id);
+        let forked = AgentSpawner::from_agent(&self.agent).fork_session(source_id, at, title)?;
+        Ok(Some(forked))
+    }
+
+    fn switch_session(&mut self, session_id: &str) -> Result<(Vec<Message>, bool)> {
+        switch_agent_session(&mut self.agent, session_id)
+    }
+
+    fn idle_compaction_config(&self) -> Option<(Duration, u64)> {
+        let compaction = &self.agent.config().compaction;
+        compaction
+            .effective_idle_timeout()
+            .map(|timeout| (timeout, compaction.keep_recent_tokens))
+    }
+
+    fn compaction_keep_recent_tokens(&self) -> u64 {
+        self.agent.config().compaction.keep_recent_tokens
+    }
+
+    fn start_compact(
+        &mut self,
+        messages: Vec<Message>,
+        trigger: CompactionTrigger,
+        focus: Option<String>,
+        cancel: CancellationToken,
+    ) -> Option<DetachedCompactFuture> {
+        let fut = self
+            .agent
+            .compact_detached(messages, trigger, focus, cancel);
+        Some(Box::pin(async move {
+            fut.await.map(|result| result.map(CompactPrepared::Agent))
+        }))
+    }
+
+    fn commit_compact(
+        &mut self,
+        prepared: CompactPrepared,
+        messages: &mut Vec<Message>,
+    ) -> std::result::Result<CompactionOutcome, CompactionError> {
+        match prepared {
+            CompactPrepared::Agent(prepared) => self.agent.commit_compaction(prepared, messages),
+            #[cfg(test)]
+            CompactPrepared::Mock {
+                next_messages,
+                outcome,
+                ..
+            } => {
+                *messages = next_messages;
+                Ok(outcome)
+            }
+        }
+    }
+
+    fn start_complete(
+        &mut self,
+        params: HostCompleteParams,
+        cancel: CancellationToken,
+    ) -> Option<CompleteFuture> {
+        let resolver = self
+            .model_resolver
+            .as_deref()
+            .map(|resolver| resolver as &dyn ox_core::subagent::ModelResolver);
+        Some(Box::pin(
+            self.agent.complete_detached(&params, resolver, cancel),
+        ))
+    }
+
+    fn switch_model(
+        &mut self,
+        target: &str,
+        current_effort: Option<ReasoningEffort>,
+    ) -> std::result::Result<ModelSwitchOutcome, String> {
+        switch_agent_model(
+            &mut self.agent,
+            self.model_resolver.as_deref(),
+            target,
+            current_effort,
+        )
+    }
+
+    fn set_reasoning_effort(
+        &mut self,
+        requested: ReasoningEffort,
+        active_model_key: Option<&str>,
+    ) -> Option<ReasoningEffort> {
+        set_agent_reasoning_effort(
+            &mut self.agent,
+            self.model_resolver.as_deref(),
+            active_model_key,
+            requested,
+        )
+    }
+
+    fn plugin_reloader(&self) -> Option<Arc<dyn PluginReloader>> {
+        self.plugin_reloader.clone()
+    }
+
+    fn doctor_runner(&self) -> Option<Arc<dyn DoctorRunner>> {
+        self.doctor_runner.clone()
+    }
+
+    fn apply_prepared_plugins(&mut self, prepared: PreparedPlugins) -> PluginReloadOutcome {
+        if let Some(reloader) = &self.plugin_reloader {
+            return reloader.apply(&mut self.agent, prepared);
+        }
+        PluginReloadOutcome::default()
+    }
+
+    fn apply_prepared_single_plugin(
+        &mut self,
+        name: &str,
+        prepared: PreparedPlugins,
+    ) -> SinglePluginReloadOutcome {
+        if let Some(reloader) = &self.plugin_reloader {
+            return reloader.apply_one(&mut self.agent, name, prepared);
+        }
+        SinglePluginReloadOutcome::default()
+    }
+
+    fn apply_service_restart(
+        &mut self,
+        plugin_name: &str,
+        refreshed_prompt_sections: Option<Vec<PromptSection>>,
+    ) {
+        if let Some(reloader) = &self.plugin_reloader {
+            reloader.apply_service_restart(&mut self.agent, plugin_name, refreshed_prompt_sections);
+        }
+    }
+
+    fn sync_context_metadata(&self, app: &mut App) {
+        sync_agent_context_metadata(&self.agent, app);
+    }
+
+    fn set_session_mode(&mut self, mode: SessionMode) {
+        self.agent.set_session_mode(mode);
+    }
+
+    fn on_auto_compacted(&mut self, app: &mut App) {
+        self.agent.refresh_system_prompt();
+        sync_agent_context_metadata(&self.agent, app);
+    }
+
+    fn on_suspend(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
+        suspend_and_resume(terminal, self.mouse_capture, self.keyboard_enhancement)
+    }
+
+    fn on_resume(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
+        resume_terminal(terminal, self.mouse_capture, self.keyboard_enhancement)
+    }
+
+    fn on_prompt_wait(&mut self, input: HookInput) {
+        spawn_prompt_wait_hooks(self.agent.hooks(), input);
+    }
+}
+
+pub(super) async fn reload_plugins_in_place(
+    plugins: Vec<Arc<PluginClient>>,
+) -> PluginReloadOutcome {
+    let mut retained = Vec::with_capacity(plugins.len());
+    let mut failed = Vec::new();
+    for client in plugins {
+        if let Err(err) = client.reload().await {
+            failed.push((client.manifest().name.clone(), err.to_string()));
+        }
+        retained.push(client);
+    }
+    PluginReloadOutcome {
+        plugins: retained,
+        failed,
+        guard_rules: None,
+    }
+}
+
+pub(super) fn spawn_prompt_wait_hooks(hooks: &HookRunner, input: HookInput) {
+    if !hooks.has_hooks_for(HookEvent::PromptWait) {
+        return;
+    }
+    let hooks = hooks.clone();
+    tokio::spawn(async move {
+        match hooks.run(&input).await {
+            HookOutcome::Allow { .. } | HookOutcome::Block { .. } => {}
+            HookOutcome::Error { message } => {
+                tracing::warn!(error = %message, "PromptWait hook failed");
+            }
+        }
+    });
+}
+
+pub(super) fn sync_agent_context_metadata(agent: &Agent, app: &mut App) {
+    let meta = compute_agent_context_metadata(agent);
+    app.set_context_metadata(
+        meta.prompt_breakdown.total_tokens,
+        meta.tool_schema_tokens,
+        meta.tool_count,
+    );
+    app.set_prompt_breakdown(meta.prompt_breakdown);
+    app.set_auto_compact_threshold_pct(meta.auto_compact_threshold_pct);
+    app.set_compaction_threshold_tokens(meta.compaction_threshold_tokens);
+    let mut policy = app.mode_policy().clone();
+    policy.hooks = summarize_hook_runner(agent.hooks());
+    app.set_mode_policy(policy);
+    app.set_permission_classifier(agent.hooks().has_permission_classifier());
+}
+
+fn summarize_hook_runner(hooks: &HookRunner) -> Vec<String> {
+    let mut entries = Vec::new();
+    for hook in hooks.command_hooks() {
+        let matchers = if hook.matchers.is_empty() {
+            "*".to_owned()
+        } else {
+            hook.matchers.join(", ")
+        };
+        entries.push(format!("{:?} [{matchers}]", hook.event));
+    }
+    for plugin in hooks.plugin_clients() {
+        let manifest = plugin.manifest();
+        for sub in &manifest.hooks {
+            let matchers = if sub.matchers.is_empty() {
+                "*".to_owned()
+            } else {
+                sub.matchers.join(", ")
+            };
+            entries.push(format!("{}: {:?} [{matchers}]", manifest.name, sub.event));
+        }
+    }
+    entries
+}

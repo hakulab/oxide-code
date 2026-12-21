@@ -10,11 +10,11 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
-use super::transcript::{EntriesView, render_entries};
-use super::{
+use super::primitives::{
     InlineDraftFooter, render_divider, render_fullscreen_notice_footer, render_inline_draft_footer,
     split_fullscreen_content,
 };
+use super::transcript::{EntriesView, render_entries};
 use crate::app::{
     App, BackgroundTaskRecord, TaskKind, TaskPreviewState, TaskState, format_elapsed_compact,
 };
@@ -66,11 +66,11 @@ pub(super) fn render_task_preview(
     let now = view.app.task_clock_now();
     render_header(view, record, index, total, now, frame, header_area);
     if let Some(area) = top_divider {
-        render_divider(frame, area, view.render.theme.chrome.border, ascii, None);
+        render_divider(view.render.theme.chrome.border, ascii, None, frame, area);
     }
     render_body(view, record, frame, body_area, hits);
     if let Some(area) = bottom_divider {
-        render_divider(frame, area, view.render.theme.chrome.border, ascii, None);
+        render_divider(view.render.theme.chrome.border, ascii, None, frame, area);
     }
     render_footer(view, Some(record), total, frame, footer_area, hits);
 }

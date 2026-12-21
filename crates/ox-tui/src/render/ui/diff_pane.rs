@@ -8,8 +8,8 @@ use ratatui::widgets::Paragraph;
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use super::hint_bar::{HintItem, fit_hint_bar};
+use super::primitives::{fg_only, render_divider};
 use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_side_pane_frame};
-use super::{fg_only, render_divider};
 use crate::app::{App, DiffPaneState, SidePane};
 use crate::diff::{DiffFile, DiffScope};
 use crate::render::hit_map::{HitMap, HitTarget};
@@ -113,9 +113,9 @@ fn render_diff_pane_empty_files(
         ])
         .areas(inner);
         render_diff_header(view, ctx, chrome.focused, frame, header_area, hits);
-        render_divider(frame, top_div, chrome.border_style, chrome.ascii, None);
+        render_divider(chrome.border_style, chrome.ascii, None, frame, top_div);
         render_diff_body(view.diff, ctx.theme, frame, body_area);
-        render_divider(frame, bottom_div, chrome.border_style, chrome.ascii, None);
+        render_divider(chrome.border_style, chrome.ascii, None, frame, bottom_div);
         render_diff_footer(view, ctx.theme, frame, footer_area);
     } else {
         let [header_area, body_area] =
@@ -154,11 +154,11 @@ fn render_diff_pane_with_files(
         ])
         .areas(inner);
         render_diff_header(view, ctx, chrome.focused, frame, header_area, hits);
-        render_divider(frame, top_div, chrome.border_style, chrome.ascii, None);
+        render_divider(chrome.border_style, chrome.ascii, None, frame, top_div);
         render_file_list(view.diff, ctx.theme, chrome.ascii, frame, files_area, hits);
-        render_divider(frame, mid_div, chrome.border_style, chrome.ascii, None);
+        render_divider(chrome.border_style, chrome.ascii, None, frame, mid_div);
         render_diff_body(view.diff, ctx.theme, frame, body_area);
-        render_divider(frame, bottom_div, chrome.border_style, chrome.ascii, None);
+        render_divider(chrome.border_style, chrome.ascii, None, frame, bottom_div);
         render_diff_footer(view, ctx.theme, frame, footer_area);
     } else if inner.height >= file_rows_u16 + 2 {
         let [header_area, files_area, body_area] = Layout::vertical([

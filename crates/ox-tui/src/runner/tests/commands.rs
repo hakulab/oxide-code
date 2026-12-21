@@ -581,6 +581,7 @@ fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() 
         let mut handlers = TestHost::<TestBackend>::default();
 
         apply_plugin_command_outcome(
+            &mut app,
             PluginCommandOutcome {
                 plugin: "ox-stats".into(),
                 command: "stats".into(),
@@ -590,7 +591,6 @@ fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() 
                 parsed_view: None,
                 result,
             },
-            &mut app,
             &mut active_turn,
             &mut handlers,
         );
@@ -627,6 +627,7 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
     };
 
     apply_plugin_command_outcome(
+        &mut app,
         PluginCommandOutcome {
             plugin: "ox-prompts".into(),
             command: "review".into(),
@@ -641,7 +642,6 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
                 view: None,
             }),
         },
-        &mut app,
         &mut active_turn,
         &mut host,
     );
@@ -681,8 +681,8 @@ fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_p
     };
 
     apply_plugin_command_outcome(
-        prompt_outcome("Review this PR"),
         &mut busy_app,
+        prompt_outcome("Review this PR"),
         &mut active_turn,
         &mut busy_host,
     );
@@ -714,8 +714,8 @@ fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_p
     };
 
     apply_plugin_command_outcome(
-        prompt_outcome("Queued plugin prompt"),
         &mut loading_app,
+        prompt_outcome("Queued plugin prompt"),
         &mut idle_turn,
         &mut loading_host,
     );
@@ -748,6 +748,7 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
     };
 
     apply_plugin_command_outcome(
+        &mut app,
         PluginCommandOutcome {
             plugin: "ox-stats".into(),
             command: "stats".into(),
@@ -762,7 +763,6 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
                 view: None,
             }),
         },
-        &mut app,
         &mut active_turn,
         &mut handlers,
     );
@@ -779,6 +779,7 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
 
     app.handle_key(crate::test_support::key('2'));
     apply_plugin_command_outcome(
+        &mut app,
         PluginCommandOutcome {
             plugin: "ox-stats".into(),
             command: "stats".into(),
@@ -793,7 +794,6 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
                 view: None,
             }),
         },
-        &mut app,
         &mut active_turn,
         &mut handlers,
     );
@@ -815,6 +815,7 @@ fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
     let mut handlers = TestHost::<TestBackend>::default();
 
     apply_plugin_command_outcome(
+        &mut app,
         PluginCommandOutcome {
             plugin: "ox-stats".into(),
             command: "stats".into(),
@@ -829,7 +830,6 @@ fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
                 view: None,
             }),
         },
-        &mut app,
         &mut active_turn,
         &mut handlers,
     );
@@ -885,8 +885,8 @@ fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
         };
 
     assert!(!apply_plugin_command_outcome(
-        resize_outcome(current_gen - 1, "stale", (80, 20)),
         &mut app,
+        resize_outcome(current_gen - 1, "stale", (80, 20)),
         &mut active_turn,
         &mut host,
     ));
@@ -899,8 +899,8 @@ fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
     ));
 
     assert!(apply_plugin_command_outcome(
-        resize_outcome(current_gen, "resized", (120, 30)),
         &mut app,
+        resize_outcome(current_gen, "resized", (120, 30)),
         &mut active_turn,
         &mut host,
     ));
@@ -1138,340 +1138,6 @@ async fn reload_plugins_in_place_retains_failed_plugin_for_subsequent_retry() {
     client.shutdown().await.expect("shutdown");
 }
 
-async fn mock_command_plugin(
-    name: &str,
-    command: &str,
-    response: PluginCommandOutput,
-) -> Arc<PluginClient> {
-    let (client_write, server_read) = tokio::io::duplex(4096);
-    let (server_write, client_read) = tokio::io::duplex(4096);
-    let manifest = PluginManifest {
-        commands: vec![PluginCommand {
-            name: command.into(),
-            description: "Mock command".into(),
-            default_keybinding: None,
-            arguments: Vec::new(),
-        }],
-        ..PluginManifest::new(name, "0.1.0")
-    };
-    tokio::spawn(async move {
-        let mut reader = BufReader::new(server_read);
-        let mut server_write = server_write;
-        let mut line = String::new();
-        if reader.read_line(&mut line).await.unwrap_or(0) > 0 {
-            let init_resp = serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "result": manifest,
-            });
-            let mut raw = serde_json::to_string(&init_resp).expect("serialize init response");
-            raw.push('\n');
-            _ = server_write.write_all(raw.as_bytes()).await;
-            _ = server_write.flush().await;
-        }
-        line.clear();
-        if reader.read_line(&mut line).await.unwrap_or(0) > 0 {
-            let invoke_resp = serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "result": response,
-            });
-            let mut raw = serde_json::to_string(&invoke_resp).expect("serialize invoke response");
-            raw.push('\n');
-            _ = server_write.write_all(raw.as_bytes()).await;
-            _ = server_write.flush().await;
-        }
-    });
-    Arc::new(
-        PluginClient::from_io(
-            client_read,
-            client_write,
-            serde_json::Value::Null,
-            Duration::from_secs(2),
-            Arc::new(NoopHostCallback),
-        )
-        .await
-        .expect("connect mock command plugin"),
-    )
-}
-
-fn test_provider_config(
-    wire: ox_core::config::ProviderWire,
-    api_key: &str,
-) -> ox_core::config::ProviderConfig {
-    ox_core::config::ProviderConfig {
-        wire,
-        base_url: Some("http://127.0.0.1:9".to_owned()),
-        api_key: Some(api_key.to_owned()),
-        api_key_file: None,
-        auth_command: None,
-        extra_headers: std::collections::BTreeMap::new(),
-        extra_ca_certs: Vec::new(),
-        no_proxy: false,
-        timeout_ms: None,
-        max_retries: None,
-        retry_base_delay_ms: None,
-    }
-}
-
-fn test_model_config(
-    provider: &str,
-    model: &str,
-    reasoning_effort: Option<ox_core::client::ReasoningEffort>,
-) -> ox_core::config::ModelConfig {
-    ox_core::config::ModelConfig {
-        provider: provider.to_owned(),
-        model: model.to_owned(),
-        extends: None,
-        context_window: None,
-        max_output_tokens: None,
-        reasoning_effort,
-        pricing: None,
-    }
-}
-
-const TEST_SWITCHING_CATALOG: &str = indoc! {r#"
-    [[models]]
-    id = "test-model"
-    name = "OpenAI Reasoning"
-    provider_wire = "openai"
-    context_window = 128000
-    max_output_tokens = 16384
-    supports_reasoning = true
-    supported_efforts = ["low", "medium", "high", "xhigh"]
-
-    [models.pricing]
-    input = 2.0
-    output = 8.0
-
-    [[models]]
-    id = "test-model-alt"
-    name = "Anthropic Bounded"
-    provider_wire = "anthropic"
-    context_window = 200000
-    max_output_tokens = 32768
-    supports_reasoning = true
-    supported_efforts = ["low", "medium"]
-
-    [models.pricing]
-    input = 3.0
-    output = 15.0
-    cache_read = 0.3
-    cache_write = 3.75
-
-    [[models]]
-    id = "plain-model"
-    name = "Plain Model"
-    provider_wire = "google"
-    context_window = 64000
-    max_output_tokens = 8192
-    supports_reasoning = false
-"#};
-
-fn test_switching_fixture() -> (Agent, Arc<ConfigModelResolver>) {
-    let catalog = ModelCatalog::from_toml(TEST_SWITCHING_CATALOG).expect("parse catalog");
-
-    let providers = BTreeMap::from([
-        (
-            "openai".to_owned(),
-            test_provider_config(ProviderWire::OpenAi, "openai-key"),
-        ),
-        (
-            "anthropic".to_owned(),
-            test_provider_config(ProviderWire::Anthropic, "anthropic-key"),
-        ),
-        (
-            "google".to_owned(),
-            test_provider_config(ProviderWire::Google, "google-key"),
-        ),
-    ]);
-    let models = BTreeMap::from([
-        (
-            "primary".to_owned(),
-            test_model_config("openai", TEST_MODEL, Some(ReasoningEffort::Xhigh)),
-        ),
-        (
-            "alt".to_owned(),
-            test_model_config("anthropic", TEST_MODEL_ALT, None),
-        ),
-        (
-            "plain".to_owned(),
-            test_model_config("google", "plain-model", None),
-        ),
-        (
-            "broken".to_owned(),
-            test_model_config("missing-provider", "broken-model", None),
-        ),
-    ]);
-
-    let parent_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-    let default_target = ResolvedModelTarget {
-        wire: Arc::clone(&parent_wire),
-        model: TEST_MODEL.to_owned(),
-        provider: Some("openai".to_owned()),
-        pricing: Some(ModelPricing {
-            input: 2.0,
-            output: 8.0,
-            cache_read: 0.0,
-            cache_write: 0.0,
-        }),
-        display_name: Some("OpenAI Reasoning".to_owned()),
-        context_window: Some(128_000),
-        max_output_tokens: Some(16_384),
-        reasoning_effort: Some(ReasoningEffort::Xhigh),
-        catalog_model: None,
-    };
-    let resolver = Arc::new(ConfigModelResolver::new(
-        Arc::clone(&parent_wire),
-        Some("openai".to_owned()),
-        default_target,
-        providers,
-        models,
-        BTreeMap::new(),
-        catalog,
-    ));
-
-    let mut agent_cfg = AgentConfig::new(TEST_MODEL);
-    agent_cfg.provider = Some("openai".to_owned());
-    agent_cfg.context_window = Some(128_000);
-    agent_cfg.reasoning_effort = Some(ReasoningEffort::Xhigh);
-    let agent = Agent::new(
-        parent_wire,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(std::path::PathBuf::from(".")),
-        agent_cfg,
-    );
-    (agent, resolver)
-}
-
-struct SwitchingHost {
-    agent: ox_core::agent::Agent,
-    resolver: Arc<ox_core::subagent::ConfigModelResolver>,
-}
-
-impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
-    fn start_turn(
-        &mut self,
-        _messages: Vec<ox_core::message::Message>,
-        _steering: ox_core::agent::SteeringReceiver,
-        _cancel: ox_core::agent::CancellationToken,
-    ) -> ox_core::agent::AgentEventStream {
-        Box::pin(futures_util::stream::empty())
-    }
-
-    fn start_ephemeral_fork(
-        &mut self,
-        _history: Vec<ox_core::message::Message>,
-        _prompt: String,
-        _cancel: ox_core::agent::CancellationToken,
-    ) -> std::result::Result<ox_core::agent::AgentEventStream, String> {
-        Err("unused".into())
-    }
-
-    fn start_side_turn(
-        &mut self,
-        _history: Vec<ox_core::message::Message>,
-        _prompt: String,
-        _session_id: Option<String>,
-        _cancel: ox_core::agent::CancellationToken,
-    ) -> std::result::Result<ox_core::subagent::SpawnRun, String> {
-        Err("unused".into())
-    }
-
-    fn persist_turn_messages(
-        &mut self,
-        _messages: &[ox_core::message::Message],
-        _persisted_prefix_len: usize,
-        _compacted: bool,
-    ) -> std::result::Result<(), String> {
-        Ok(())
-    }
-
-    fn persist_side_messages(
-        &mut self,
-        _session_id: Option<&str>,
-        _messages: &[ox_core::message::Message],
-        _prefix_len: usize,
-        _compacted: bool,
-    ) -> std::result::Result<(), String> {
-        Ok(())
-    }
-
-    fn on_rewind(&mut self, _turn_index: usize) -> std::result::Result<(), String> {
-        Ok(())
-    }
-
-    fn open_editor(
-        &mut self,
-        _terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
-        initial: &str,
-    ) -> anyhow::Result<super::super::EditorOutcome> {
-        Ok(super::super::EditorOutcome::Updated(initial.to_owned()))
-    }
-
-    fn fork_session(
-        &mut self,
-        _source_id: Option<&str>,
-        _at: ox_core::session::ForkPoint,
-        _title: Option<&str>,
-    ) -> anyhow::Result<Option<ox_core::subagent::ForkedSession>> {
-        Ok(None)
-    }
-
-    fn switch_session(
-        &mut self,
-        _session_id: &str,
-    ) -> anyhow::Result<(Vec<ox_core::message::Message>, bool)> {
-        Ok((Vec::new(), false))
-    }
-
-    fn switch_model(
-        &mut self,
-        target: &str,
-        current_effort: Option<ox_core::client::ReasoningEffort>,
-    ) -> std::result::Result<super::super::ModelSwitchOutcome, String> {
-        super::super::actions::switch_agent_model(
-            &mut self.agent,
-            Some(&self.resolver),
-            target,
-            current_effort,
-        )
-    }
-
-    fn set_reasoning_effort(
-        &mut self,
-        requested: ox_core::client::ReasoningEffort,
-        active_model_key: Option<&str>,
-    ) -> Option<ox_core::client::ReasoningEffort> {
-        super::super::actions::set_agent_reasoning_effort(
-            &mut self.agent,
-            Some(&self.resolver),
-            active_model_key,
-            requested,
-        )
-    }
-
-    fn sync_context_metadata(&self, app: &mut App) {
-        super::super::sync_agent_context_metadata(&self.agent, app);
-    }
-
-    fn on_suspend(
-        &mut self,
-        _terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
-    ) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    fn on_resume(
-        &mut self,
-        _terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
-    ) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    fn on_prompt_wait(&mut self, _input: ox_core::hooks::HookInput) {}
-}
-
 #[test]
 fn switch_agent_model_and_effort_rebuild_wire_clamp_and_preserve_on_error() {
     let (mut agent, resolver) = test_switching_fixture();
@@ -1703,24 +1369,6 @@ async fn run_loop_model_and_effort_commands_update_state_and_notice_bar() {
     assert!(effort_notice.message.contains("clamped from max"));
 }
 
-fn push_command_events(events: &mut Vec<io::Result<crossterm::event::Event>>, lines: &[&str]) {
-    for line in lines {
-        for ch in line.chars() {
-            events.push(Ok(crossterm::event::Event::Key(crate::test_support::key(
-                crossterm::event::KeyCode::Char(ch),
-            ))));
-        }
-        events.push(Ok(crossterm::event::Event::Key(crate::test_support::key(
-            crossterm::event::KeyCode::Enter,
-        ))));
-    }
-}
-
-fn submit_command(app: &mut App, cmd: &str) -> Option<AppAction> {
-    crate::test_support::type_text(app, cmd);
-    app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Enter))
-}
-
 #[tokio::test]
 async fn picker_confirmation_rechecks_for_a_turn_started_by_peer_mail() {
     for (command, confirm) in [
@@ -1756,8 +1404,8 @@ async fn picker_confirmation_rechecks_for_a_turn_started_by_peer_mail() {
 
         let action = app.handle_key(confirm).expect("picker action");
         handle_app_action(
-            action,
             &mut state.context(&mut terminal, &mut app, &mut host),
+            action,
         )
         .await
         .expect("handle picker confirmation");
@@ -1809,8 +1457,8 @@ async fn rewind_fork_prefills_the_prompt_only_after_switching_sessions() {
 
         let action = app.handle_key(key('f')).expect("fork selected prompt");
         handle_app_action(
-            action,
             &mut state.context(&mut terminal, &mut app, &mut host),
+            action,
         )
         .await
         .expect("handle fork");
@@ -2119,4 +1767,356 @@ async fn archive_command_handles_missing_session_and_rolls_back_failed_switch() 
             .is_empty(),
         "failed switch_session must delete the newly created orphan session"
     );
+}
+
+async fn mock_command_plugin(
+    name: &str,
+    command: &str,
+    response: PluginCommandOutput,
+) -> Arc<PluginClient> {
+    let (client_write, server_read) = tokio::io::duplex(4096);
+    let (server_write, client_read) = tokio::io::duplex(4096);
+    let manifest = PluginManifest {
+        commands: vec![PluginCommand {
+            name: command.into(),
+            description: "Mock command".into(),
+            default_keybinding: None,
+            arguments: Vec::new(),
+        }],
+        ..PluginManifest::new(name, "0.1.0")
+    };
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(server_read);
+        let mut server_write = server_write;
+        let mut line = String::new();
+        if reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+            let init_resp = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": manifest,
+            });
+            let mut raw = serde_json::to_string(&init_resp).expect("serialize init response");
+            raw.push('\n');
+            _ = server_write.write_all(raw.as_bytes()).await;
+            _ = server_write.flush().await;
+        }
+        line.clear();
+        if reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+            let invoke_resp = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": response,
+            });
+            let mut raw = serde_json::to_string(&invoke_resp).expect("serialize invoke response");
+            raw.push('\n');
+            _ = server_write.write_all(raw.as_bytes()).await;
+            _ = server_write.flush().await;
+        }
+    });
+    Arc::new(
+        PluginClient::from_io(
+            client_read,
+            client_write,
+            serde_json::Value::Null,
+            Duration::from_secs(2),
+            Arc::new(NoopHostCallback),
+        )
+        .await
+        .expect("connect mock command plugin"),
+    )
+}
+
+const TEST_SWITCHING_CATALOG: &str = indoc! {r#"
+    [[models]]
+    id = "test-model"
+    name = "OpenAI Reasoning"
+    provider_wire = "openai"
+    context_window = 128000
+    max_output_tokens = 16384
+    supports_reasoning = true
+    supported_efforts = ["low", "medium", "high", "xhigh"]
+
+    [models.pricing]
+    input = 2.0
+    output = 8.0
+
+    [[models]]
+    id = "test-model-alt"
+    name = "Anthropic Bounded"
+    provider_wire = "anthropic"
+    context_window = 200000
+    max_output_tokens = 32768
+    supports_reasoning = true
+    supported_efforts = ["low", "medium"]
+
+    [models.pricing]
+    input = 3.0
+    output = 15.0
+    cache_read = 0.3
+    cache_write = 3.75
+
+    [[models]]
+    id = "plain-model"
+    name = "Plain Model"
+    provider_wire = "google"
+    context_window = 64000
+    max_output_tokens = 8192
+    supports_reasoning = false
+"#};
+
+fn test_switching_fixture() -> (Agent, Arc<ConfigModelResolver>) {
+    let catalog = ModelCatalog::from_toml(TEST_SWITCHING_CATALOG).expect("parse catalog");
+
+    let providers = BTreeMap::from([
+        (
+            "openai".to_owned(),
+            test_provider_config(ProviderWire::OpenAi, "openai-key"),
+        ),
+        (
+            "anthropic".to_owned(),
+            test_provider_config(ProviderWire::Anthropic, "anthropic-key"),
+        ),
+        (
+            "google".to_owned(),
+            test_provider_config(ProviderWire::Google, "google-key"),
+        ),
+    ]);
+    let models = BTreeMap::from([
+        (
+            "primary".to_owned(),
+            test_model_config("openai", TEST_MODEL, Some(ReasoningEffort::Xhigh)),
+        ),
+        (
+            "alt".to_owned(),
+            test_model_config("anthropic", TEST_MODEL_ALT, None),
+        ),
+        (
+            "plain".to_owned(),
+            test_model_config("google", "plain-model", None),
+        ),
+        (
+            "broken".to_owned(),
+            test_model_config("missing-provider", "broken-model", None),
+        ),
+    ]);
+
+    let parent_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&parent_wire),
+        model: TEST_MODEL.to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: Some(ModelPricing {
+            input: 2.0,
+            output: 8.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+        }),
+        display_name: Some("OpenAI Reasoning".to_owned()),
+        context_window: Some(128_000),
+        max_output_tokens: Some(16_384),
+        reasoning_effort: Some(ReasoningEffort::Xhigh),
+        catalog_model: None,
+    };
+    let resolver = Arc::new(ConfigModelResolver::new(
+        Arc::clone(&parent_wire),
+        Some("openai".to_owned()),
+        default_target,
+        providers,
+        models,
+        BTreeMap::new(),
+        catalog,
+    ));
+
+    let mut agent_cfg = AgentConfig::new(TEST_MODEL);
+    agent_cfg.provider = Some("openai".to_owned());
+    agent_cfg.context_window = Some(128_000);
+    agent_cfg.reasoning_effort = Some(ReasoningEffort::Xhigh);
+    let agent = Agent::new(
+        parent_wire,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(std::path::PathBuf::from(".")),
+        agent_cfg,
+    );
+    (agent, resolver)
+}
+
+fn test_provider_config(
+    wire: ox_core::config::ProviderWire,
+    api_key: &str,
+) -> ox_core::config::ProviderConfig {
+    ox_core::config::ProviderConfig {
+        wire,
+        base_url: Some("http://127.0.0.1:9".to_owned()),
+        api_key: Some(api_key.to_owned()),
+        api_key_file: None,
+        auth_command: None,
+        extra_headers: std::collections::BTreeMap::new(),
+        extra_ca_certs: Vec::new(),
+        no_proxy: false,
+        timeout_ms: None,
+        max_retries: None,
+        retry_base_delay_ms: None,
+    }
+}
+
+fn test_model_config(
+    provider: &str,
+    model: &str,
+    reasoning_effort: Option<ox_core::client::ReasoningEffort>,
+) -> ox_core::config::ModelConfig {
+    ox_core::config::ModelConfig {
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+        extends: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort,
+        pricing: None,
+    }
+}
+
+struct SwitchingHost {
+    agent: ox_core::agent::Agent,
+    resolver: Arc<ox_core::subagent::ConfigModelResolver>,
+}
+
+impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
+    fn start_turn(
+        &mut self,
+        _messages: Vec<ox_core::message::Message>,
+        _steering: ox_core::agent::SteeringReceiver,
+        _cancel: ox_core::agent::CancellationToken,
+    ) -> ox_core::agent::AgentEventStream {
+        Box::pin(futures_util::stream::empty())
+    }
+
+    fn start_ephemeral_fork(
+        &mut self,
+        _history: Vec<ox_core::message::Message>,
+        _prompt: String,
+        _cancel: ox_core::agent::CancellationToken,
+    ) -> std::result::Result<ox_core::agent::AgentEventStream, String> {
+        Err("unused".into())
+    }
+
+    fn start_side_turn(
+        &mut self,
+        _history: Vec<ox_core::message::Message>,
+        _prompt: String,
+        _session_id: Option<String>,
+        _cancel: ox_core::agent::CancellationToken,
+    ) -> std::result::Result<ox_core::subagent::SpawnRun, String> {
+        Err("unused".into())
+    }
+
+    fn persist_turn_messages(
+        &mut self,
+        _messages: &[ox_core::message::Message],
+        _persisted_prefix_len: usize,
+        _compacted: bool,
+    ) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
+    fn persist_side_messages(
+        &mut self,
+        _session_id: Option<&str>,
+        _messages: &[ox_core::message::Message],
+        _prefix_len: usize,
+        _compacted: bool,
+    ) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
+    fn on_rewind(&mut self, _turn_index: usize) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
+    fn open_editor(
+        &mut self,
+        _terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+        initial: &str,
+    ) -> anyhow::Result<super::super::EditorOutcome> {
+        Ok(super::super::EditorOutcome::Updated(initial.to_owned()))
+    }
+
+    fn fork_session(
+        &mut self,
+        _source_id: Option<&str>,
+        _at: ox_core::session::ForkPoint,
+        _title: Option<&str>,
+    ) -> anyhow::Result<Option<ox_core::subagent::ForkedSession>> {
+        Ok(None)
+    }
+
+    fn switch_session(
+        &mut self,
+        _session_id: &str,
+    ) -> anyhow::Result<(Vec<ox_core::message::Message>, bool)> {
+        Ok((Vec::new(), false))
+    }
+
+    fn switch_model(
+        &mut self,
+        target: &str,
+        current_effort: Option<ox_core::client::ReasoningEffort>,
+    ) -> std::result::Result<super::super::ModelSwitchOutcome, String> {
+        super::super::actions::switch_agent_model(
+            &mut self.agent,
+            Some(&self.resolver),
+            target,
+            current_effort,
+        )
+    }
+
+    fn set_reasoning_effort(
+        &mut self,
+        requested: ox_core::client::ReasoningEffort,
+        active_model_key: Option<&str>,
+    ) -> Option<ox_core::client::ReasoningEffort> {
+        super::super::actions::set_agent_reasoning_effort(
+            &mut self.agent,
+            Some(&self.resolver),
+            active_model_key,
+            requested,
+        )
+    }
+
+    fn sync_context_metadata(&self, app: &mut App) {
+        super::super::sync_agent_context_metadata(&self.agent, app);
+    }
+
+    fn on_suspend(
+        &mut self,
+        _terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn on_resume(
+        &mut self,
+        _terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn on_prompt_wait(&mut self, _input: ox_core::hooks::HookInput) {}
+}
+
+fn submit_command(app: &mut App, cmd: &str) -> Option<AppAction> {
+    crate::test_support::type_text(app, cmd);
+    app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Enter))
+}
+
+fn push_command_events(events: &mut Vec<io::Result<crossterm::event::Event>>, lines: &[&str]) {
+    for line in lines {
+        for ch in line.chars() {
+            events.push(Ok(crossterm::event::Event::Key(crate::test_support::key(
+                crossterm::event::KeyCode::Char(ch),
+            ))));
+        }
+        events.push(Ok(crossterm::event::Event::Key(crate::test_support::key(
+            crossterm::event::KeyCode::Enter,
+        ))));
+    }
 }

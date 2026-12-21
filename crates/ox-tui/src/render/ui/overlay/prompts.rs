@@ -1,0 +1,342 @@
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr as _;
+
+use super::{
+    OVERLAY_HORIZONTAL_CHROME, format_overlay_title, overlay_block, scroll_position_indicator,
+};
+use crate::app::TopScrollState;
+use crate::input::overlay::PermissionChoice;
+use crate::render::hit_map::{HitMap, HitTarget};
+use crate::render::markdown::{MarkdownOptions, render_markdown};
+use crate::render::wrapping::{truncate_to_width, wrap_lines, wrap_markdown_lines};
+use crate::style::theme::RenderCtx;
+
+const CONFIRM_BUTTON_GAP: &str = "  ";
+
+#[derive(Clone, Copy)]
+pub(super) struct ConfirmView<'a> {
+    pub(super) title: &'a str,
+    pub(super) message: &'a str,
+    pub(super) selected: bool,
+    pub(super) confirm_label: &'a str,
+    pub(super) cancel_label: &'a str,
+    pub(super) scroll: &'a TopScrollState,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PermissionView<'a> {
+    pub(super) title: &'a str,
+    pub(super) message: &'a str,
+    pub(super) arguments: Option<&'a str>,
+    pub(super) session_rule: Option<&'a str>,
+    pub(super) allow_session: bool,
+    pub(super) selected: PermissionChoice,
+    pub(super) scroll: &'a TopScrollState,
+}
+
+struct ButtonPromptView<'a, T> {
+    title: &'a str,
+    hint: &'a str,
+    message: &'a str,
+    arguments: Option<&'a str>,
+    session_rule: Option<&'a str>,
+    selected: T,
+    scroll: &'a TopScrollState,
+    button_rows: Vec<Vec<(T, String)>>,
+}
+
+pub(super) fn render_confirm_overlay(
+    view: ConfirmView<'_>,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let prompt = ButtonPromptView {
+        title: view.title,
+        hint: "y/n, Esc cancel",
+        message: view.message,
+        arguments: None,
+        session_rule: None,
+        selected: view.selected,
+        scroll: view.scroll,
+        button_rows: confirm_button_rows(
+            view.confirm_label,
+            view.cancel_label,
+            area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME),
+        ),
+    };
+    render_button_prompt_overlay(
+        prompt,
+        HitTarget::ConfirmButton,
+        ctx,
+        ascii,
+        frame,
+        area,
+        hits,
+    );
+}
+
+pub(super) fn render_permission_overlay(
+    view: PermissionView<'_>,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let prompt = ButtonPromptView {
+        title: view.title,
+        hint: if view.allow_session {
+            "y/a/n/d, Esc cancel"
+        } else {
+            "y/n, Esc cancel"
+        },
+        message: view.message,
+        arguments: view.arguments,
+        session_rule: view.session_rule,
+        selected: view.selected,
+        scroll: view.scroll,
+        button_rows: permission_button_rows(
+            view.allow_session,
+            area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME),
+        ),
+    };
+    render_button_prompt_overlay(
+        prompt,
+        HitTarget::PermissionButton,
+        ctx,
+        ascii,
+        frame,
+        area,
+        hits,
+    );
+}
+
+fn render_button_prompt_overlay<T: Copy + Eq>(
+    view: ButtonPromptView<'_, T>,
+    to_hit_target: impl Fn(T) -> HitTarget,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let border_budget = usize::from(area.width.saturating_sub(2));
+    let block_title = format_overlay_title(view.title, view.hint, border_budget, ascii);
+    let mut block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
+    let inner = block.inner(area);
+
+    let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
+    let rule_rows = if view.session_rule.is_some() { 2 } else { 0 };
+    let footer_rows = rule_rows + 1 + view.button_rows.len();
+    let visible_body_rows = usize::from(inner.height).saturating_sub(footer_rows);
+    let message_lines = confirm_message_lines(
+        view.message,
+        view.arguments,
+        content_width,
+        visible_body_rows,
+        ctx,
+        ascii,
+    );
+    let total_body_rows = message_lines.len();
+    let max_scroll = total_body_rows.saturating_sub(visible_body_rows);
+    let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
+    let visible_u16 = u16::try_from(visible_body_rows).unwrap_or(u16::MAX);
+    let clamped_scroll = view.scroll.record_viewport(visible_u16, max_scroll_u16);
+
+    if total_body_rows > visible_body_rows && visible_body_rows > 0 {
+        let indicator = scroll_position_indicator(
+            clamped_scroll,
+            max_scroll_u16,
+            visible_body_rows,
+            total_body_rows,
+            ascii,
+        );
+        let scroll_hint = if ascii {
+            " Up/Down scroll "
+        } else {
+            " ↑/↓ scroll "
+        };
+        let hint_budget = border_budget.saturating_sub(indicator.width());
+        if hint_budget >= scroll_hint.width() {
+            block = block.title_bottom(Line::from(Span::styled(
+                scroll_hint,
+                ctx.theme.chrome.muted,
+            )));
+        }
+        if indicator.width() <= border_budget {
+            block = block.title_bottom(
+                Line::from(Span::styled(indicator, ctx.theme.chrome.muted)).right_aligned(),
+            );
+        }
+    }
+
+    let mut lines: Vec<Line<'static>> = message_lines
+        .into_iter()
+        .skip(usize::from(clamped_scroll))
+        .take(visible_body_rows)
+        .collect();
+    if let Some(rule) = view.session_rule {
+        lines.push(Line::default());
+        lines.push(session_rule_line(rule, content_width, ctx, ascii));
+    }
+    lines.push(Line::default());
+
+    let gap_width = CONFIRM_BUTTON_GAP.width();
+    for row in view.button_rows {
+        let row_offset = lines.len();
+        let mut spans = Vec::new();
+        let mut col_offset = 0usize;
+        for (idx, (choice, label)) in row.into_iter().enumerate() {
+            if idx > 0 {
+                spans.push(Span::raw(CONFIRM_BUTTON_GAP));
+                col_offset += gap_width;
+            }
+            let style = if view.selected == choice {
+                ctx.theme.overlay.selected
+            } else {
+                ctx.theme.overlay.item
+            };
+            let label_width = label.width();
+            spans.push(Span::styled(label, style));
+            hits.push_row_span(
+                inner,
+                row_offset,
+                col_offset,
+                label_width,
+                to_hit_target(choice),
+            );
+            col_offset += label_width;
+        }
+        lines.push(Line::from(spans));
+    }
+
+    let widget = Paragraph::new(lines).block(block);
+    frame.render_widget(widget, area);
+}
+
+pub(super) fn confirm_button_rows(
+    confirm_label: &str,
+    cancel_label: &str,
+    content_width: u16,
+) -> Vec<Vec<(bool, String)>> {
+    let buttons = vec![
+        (true, format!(" {confirm_label} ")),
+        (false, format!(" {cancel_label} ")),
+    ];
+    wrap_button_rows(buttons, content_width)
+}
+
+pub(super) fn permission_button_rows(
+    allow_session: bool,
+    content_width: u16,
+) -> Vec<Vec<(PermissionChoice, String)>> {
+    let buttons = PermissionChoice::options(allow_session)
+        .iter()
+        .map(|&choice| {
+            let label = choice.label();
+            (choice, format!(" {label} "))
+        })
+        .collect();
+    wrap_button_rows(buttons, content_width)
+}
+
+fn wrap_button_rows<T: Copy>(
+    buttons: Vec<(T, String)>,
+    content_width: u16,
+) -> Vec<Vec<(T, String)>> {
+    let max_width = usize::from(content_width);
+    let gap_width = CONFIRM_BUTTON_GAP.width();
+    let mut rows: Vec<Vec<(T, String)>> = Vec::new();
+    let mut current_row: Vec<(T, String)> = Vec::new();
+    let mut current_width = 0usize;
+
+    for (choice, label) in buttons {
+        let label_width = label.width();
+        let added = if current_row.is_empty() {
+            label_width
+        } else {
+            gap_width + label_width
+        };
+        if !current_row.is_empty() && current_width + added > max_width {
+            rows.push(current_row);
+            current_row = vec![(choice, label)];
+            current_width = label_width;
+        } else {
+            current_row.push((choice, label));
+            current_width += added;
+        }
+    }
+    if !current_row.is_empty() {
+        rows.push(current_row);
+    }
+    rows
+}
+
+pub(super) fn confirm_message_lines(
+    message: &str,
+    arguments: Option<&str>,
+    content_width: u16,
+    max_body_rows: usize,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+) -> Vec<Line<'static>> {
+    let width_opt = (content_width > 0).then_some(content_width);
+    let md_opts = MarkdownOptions::new(ctx.theme)
+        .base_style(ctx.theme.overlay.title)
+        .width(width_opt)
+        .ascii(ascii);
+    let rendered = render_markdown(message, &md_opts);
+    let mut wrapped = wrap_markdown_lines(&rendered, usize::from(content_width));
+    if let Some(arguments) = arguments {
+        let clean_args = crate::sanitize_body_line(arguments);
+        let arg_lines = wrap_lines(
+            &[Line::from(Span::styled(
+                clean_args,
+                ctx.theme.markdown.inline_code,
+            ))],
+            usize::from(content_width),
+        );
+        let needs_separator =
+            !wrapped.is_empty() && !wrapped.last().is_some_and(|l| l.spans.is_empty());
+        let fits_with_separator = wrapped.len() + 1 + arg_lines.len() <= max_body_rows;
+        let already_overflows = wrapped.len() + arg_lines.len() > max_body_rows;
+        if needs_separator && (fits_with_separator || already_overflows) {
+            wrapped.push(Line::default());
+        }
+        wrapped.extend(arg_lines);
+    }
+    if wrapped.is_empty() {
+        return vec![Line::default()];
+    }
+    wrapped
+}
+
+fn session_rule_line(
+    rule: &str,
+    content_width: u16,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+) -> Line<'static> {
+    const PREFIX: &str = "Session rule: ";
+    let max_width = usize::from(content_width);
+    let prefix_width = PREFIX.width();
+    if max_width <= prefix_width {
+        return Line::from(Span::styled(
+            truncate_to_width(PREFIX, max_width, ascii),
+            ctx.theme.chrome.muted,
+        ));
+    }
+    let rule_budget = max_width - prefix_width;
+    let clean_rule = crate::sanitize_body_line(rule);
+    let truncated_rule = truncate_to_width(&clean_rule, rule_budget, ascii);
+    Line::from(vec![
+        Span::styled(PREFIX, ctx.theme.chrome.muted),
+        Span::styled(truncated_rule, ctx.theme.overlay.title),
+    ])
+}

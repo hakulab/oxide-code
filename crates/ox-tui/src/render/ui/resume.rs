@@ -8,12 +8,12 @@ use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
-use super::transcript::render_preview_entries;
-use super::{
+use super::primitives::{
     InlineDraftFooter, WIDE_SPLIT_MIN_WIDTH, bordered_block, list_item_prefix, place_line_cursor,
     render_divider, render_fullscreen_notice_footer, render_inline_draft_footer,
     search_icon_prefix, slice_sanitized_input_window, split_fullscreen_content, visible_window,
 };
+use super::transcript::render_preview_entries;
 use crate::app::{App, ResumeRow, ResumeState};
 use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
 use crate::render::wrapping::{truncate_to_width, wrap_markdown_lines};
@@ -72,20 +72,20 @@ pub(super) fn render_resume(
     let ascii = view.config.glyphs.is_ascii();
     if let Some(area) = top_divider {
         render_divider(
-            frame,
-            area,
             view.render.theme.chrome.border,
             ascii,
             junction_x.map(|x| (x, true)),
+            frame,
+            area,
         );
     }
     if let Some(area) = bottom_divider {
         render_divider(
-            frame,
-            area,
             view.render.theme.chrome.border,
             ascii,
             junction_x.map(|x| (x, false)),
+            frame,
+            area,
         );
     }
 

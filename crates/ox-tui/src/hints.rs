@@ -112,26 +112,6 @@ pub fn sanitize_plugin_hint_text(raw: &str) -> Option<String> {
     sanitize_single_line_text(raw).map(|text| text.chars().take(PLUGIN_HINT_MAX_CHARS).collect())
 }
 
-fn prepare_plugin_hint(
-    plugin_name: &str,
-    hint: &PluginHint,
-) -> Result<(String, String, i32), &'static str> {
-    let plugin = plugin_name.trim();
-    if plugin.is_empty() || plugin.chars().any(char::is_control) {
-        return Err("invalid plugin name");
-    }
-
-    let id = hint.id.trim();
-    if id.is_empty() || id.chars().any(char::is_control) {
-        return Err("invalid hint id");
-    }
-
-    let text = sanitize_plugin_hint_text(&hint.text).ok_or("empty hint text")?;
-    let namespaced_id = format!("{plugin}:{id}");
-    let priority = hint.priority.clamp(0, PLUGIN_HINT_MAX_PRIORITY);
-    Ok((namespaced_id, text, priority))
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HintTrigger {
     Always,
@@ -363,32 +343,6 @@ impl HintEngine {
         now_ms.saturating_sub(last) >= min_interval_ms
     }
 
-    fn is_eligible(&self, spec: &HintSpec, ctx: &HintContext) -> bool {
-        if !matches_trigger(&spec.trigger, ctx) {
-            return false;
-        }
-        let Some(record) = self.records.get(&spec.id) else {
-            return self.config.max_shows_per_hint > 0;
-        };
-        if record.dismissed || record.shown_count >= self.config.max_shows_per_hint {
-            return false;
-        }
-        if record.last_shown_ms == 0 {
-            return true;
-        }
-        let cooldown_ms = self.config.cooldown_secs.saturating_mul(1000);
-        ctx.now_ms.saturating_sub(record.last_shown_ms) >= cooldown_ms
-    }
-
-    fn best_eligible_index(&self, specs: &[HintSpec], ctx: &HintContext) -> Option<(usize, i32)> {
-        specs
-            .iter()
-            .enumerate()
-            .filter(|(_, spec)| self.is_eligible(spec, ctx))
-            .max_by_key(|(_, spec)| spec.priority)
-            .map(|(idx, spec)| (idx, spec.priority))
-    }
-
     fn select_best(&mut self, ctx: &HintContext) -> Option<HintSpec> {
         let best_dynamic = self.best_eligible_index(&self.dynamic, ctx);
         let best_catalog = self.best_eligible_index(&self.catalog, ctx);
@@ -404,15 +358,31 @@ impl HintEngine {
             (None, None) => None,
         }
     }
-}
 
-const fn matches_trigger(trigger: &HintTrigger, ctx: &HintContext) -> bool {
-    match trigger {
-        HintTrigger::Always | HintTrigger::Plugin => true,
-        HintTrigger::AfterTurnCount(min_turns) => ctx.turn_count >= *min_turns,
-        HintTrigger::OnToolError => ctx.has_tool_error,
-        HintTrigger::OnCollapsedTools => ctx.has_collapsed_tools,
-        HintTrigger::OnLongInput => ctx.has_long_input,
+    fn best_eligible_index(&self, specs: &[HintSpec], ctx: &HintContext) -> Option<(usize, i32)> {
+        specs
+            .iter()
+            .enumerate()
+            .filter(|(_, spec)| self.is_eligible(spec, ctx))
+            .max_by_key(|(_, spec)| spec.priority)
+            .map(|(idx, spec)| (idx, spec.priority))
+    }
+
+    fn is_eligible(&self, spec: &HintSpec, ctx: &HintContext) -> bool {
+        if !matches_trigger(&spec.trigger, ctx) {
+            return false;
+        }
+        let Some(record) = self.records.get(&spec.id) else {
+            return self.config.max_shows_per_hint > 0;
+        };
+        if record.dismissed || record.shown_count >= self.config.max_shows_per_hint {
+            return false;
+        }
+        if record.last_shown_ms == 0 {
+            return true;
+        }
+        let cooldown_ms = self.config.cooldown_secs.saturating_mul(1000);
+        ctx.now_ms.saturating_sub(record.last_shown_ms) >= cooldown_ms
     }
 }
 
@@ -444,6 +414,36 @@ fn builtin_hints() -> Vec<HintSpec> {
             trigger: HintTrigger::AfterTurnCount(1),
         },
     ]
+}
+
+fn prepare_plugin_hint(
+    plugin_name: &str,
+    hint: &PluginHint,
+) -> Result<(String, String, i32), &'static str> {
+    let plugin = plugin_name.trim();
+    if plugin.is_empty() || plugin.chars().any(char::is_control) {
+        return Err("invalid plugin name");
+    }
+
+    let id = hint.id.trim();
+    if id.is_empty() || id.chars().any(char::is_control) {
+        return Err("invalid hint id");
+    }
+
+    let text = sanitize_plugin_hint_text(&hint.text).ok_or("empty hint text")?;
+    let namespaced_id = format!("{plugin}:{id}");
+    let priority = hint.priority.clamp(0, PLUGIN_HINT_MAX_PRIORITY);
+    Ok((namespaced_id, text, priority))
+}
+
+const fn matches_trigger(trigger: &HintTrigger, ctx: &HintContext) -> bool {
+    match trigger {
+        HintTrigger::Always | HintTrigger::Plugin => true,
+        HintTrigger::AfterTurnCount(min_turns) => ctx.turn_count >= *min_turns,
+        HintTrigger::OnToolError => ctx.has_tool_error,
+        HintTrigger::OnCollapsedTools => ctx.has_collapsed_tools,
+        HintTrigger::OnLongInput => ctx.has_long_input,
+    }
 }
 
 #[cfg(test)]

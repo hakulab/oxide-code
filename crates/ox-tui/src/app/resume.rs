@@ -353,54 +353,6 @@ impl ResumeState {
         rows
     }
 
-    fn expand_ancestors(&mut self, session_id: &str, store: Option<&Arc<Mutex<SessionStore>>>) {
-        let mut current = Some(session_id.to_owned());
-        let mut visited = HashSet::new();
-        let mut compacted_ancestors = Vec::new();
-
-        while let Some(id) = current {
-            if !visited.insert(id.clone()) {
-                break;
-            }
-            let Some(parent_id) = self
-                .sessions
-                .iter()
-                .find(|s| s.id == id)
-                .and_then(|s| s.parent_session_id.clone())
-            else {
-                break;
-            };
-            if let Some(parent) = self.sessions.iter().find(|s| s.id == parent_id) {
-                self.expanded_sessions.insert(parent_id.clone());
-                if parent.compaction_count > 0 {
-                    compacted_ancestors.push(parent_id.clone());
-                }
-                current = Some(parent_id);
-            } else {
-                break;
-            }
-        }
-
-        for ancestor_id in compacted_ancestors {
-            self.ensure_epochs_loaded(&ancestor_id, store);
-        }
-    }
-
-    fn ensure_epochs_loaded(&mut self, session_id: &str, store: Option<&Arc<Mutex<SessionStore>>>) {
-        if self.cached_epochs.contains_key(session_id) {
-            return;
-        }
-        let Some(store) = store else {
-            return;
-        };
-        let Ok(guard) = store.lock() else {
-            return;
-        };
-        if let Ok(epochs) = guard.list_session_epochs(session_id) {
-            self.cached_epochs.insert(session_id.to_owned(), epochs);
-        }
-    }
-
     fn handle_key(
         &mut self,
         key: KeyEvent,
@@ -509,6 +461,141 @@ impl ResumeState {
         }
     }
 
+    fn handle_rename_key(
+        &mut self,
+        key: KeyEvent,
+        cwd: Option<&str>,
+        store: Option<&Arc<Mutex<SessionStore>>>,
+    ) {
+        match (key.code, key.modifiers) {
+            (KeyCode::Esc, KeyModifiers::NONE) => {
+                self.renaming = None;
+                self.rename_cursor = 0;
+            }
+
+            (KeyCode::Enter, KeyModifiers::NONE) => {
+                let Some((id, draft)) = self.renaming.take() else {
+                    return;
+                };
+                self.rename_cursor = 0;
+                let title = draft.trim().to_owned();
+                if title.is_empty() {
+                    return;
+                }
+                if let Some(store) = store
+                    && let Err(err) = with_session_store(store, |s| s.update_title(&id, &title))
+                {
+                    self.notice = Some(format!("Rename failed: {err}"));
+                    return;
+                }
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    session.title = title;
+                }
+                self.refresh_preview(cwd, store);
+            }
+
+            _ => {
+                if let Some((_, draft)) = self.renaming.as_mut() {
+                    _ = handle_text_cursor_key(draft, &mut self.rename_cursor, key);
+                }
+            }
+        }
+    }
+
+    fn handle_delete_key(
+        &mut self,
+        key: KeyEvent,
+        cwd: Option<&str>,
+        store: Option<&Arc<Mutex<SessionStore>>>,
+    ) {
+        match (key.code, key.modifiers) {
+            (KeyCode::Char('y' | 'Y'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                self.confirm_delete(true, cwd, store);
+            }
+
+            (KeyCode::Char('n' | 'N'), KeyModifiers::NONE | KeyModifiers::SHIFT)
+            | (KeyCode::Esc, KeyModifiers::NONE) => {
+                self.confirm_delete(false, cwd, store);
+            }
+
+            _ => {}
+        }
+    }
+
+    pub(super) fn confirm_delete(
+        &mut self,
+        confirmed: bool,
+        cwd: Option<&str>,
+        store: Option<&Arc<Mutex<SessionStore>>>,
+    ) {
+        if !confirmed {
+            self.confirm_delete = None;
+            return;
+        }
+        let Some(id) = self.confirm_delete.take() else {
+            return;
+        };
+        if let Some(store) = store
+            && let Err(err) = with_session_store(store, |s| s.delete_session(&id))
+        {
+            self.notice = Some(format!("Delete failed: {err}"));
+            return;
+        }
+        self.sessions.retain(|s| s.id != id);
+        for session in &mut self.sessions {
+            if session.parent_session_id.as_deref() == Some(id.as_str()) {
+                session.parent_session_id = None;
+            }
+        }
+        _ = self.expanded_sessions.remove(&id);
+        _ = self.cached_epochs.remove(&id);
+
+        let remaining = self.visible_rows(cwd).len();
+        if remaining == 0 {
+            self.selected = 0;
+        } else {
+            self.selected = self.selected.min(remaining - 1);
+        }
+
+        let preview_deleted = match &self.preview_target {
+            Some(ResumePreviewTarget::Session(sid)) => sid == &id,
+            Some(ResumePreviewTarget::Epoch { session_id, .. }) => session_id == &id,
+            None => false,
+        };
+        if preview_deleted {
+            self.preview_target = None;
+            self.preview_entries.clear();
+            self.preview_scroll.reset();
+        }
+        self.refresh_preview(cwd, store);
+    }
+
+    pub(super) fn move_selection(
+        &mut self,
+        delta: isize,
+        cwd: Option<&str>,
+        store: Option<&Arc<Mutex<SessionStore>>>,
+    ) {
+        let visible_len = self.visible_rows(cwd).len();
+        self.selected = clamp_move(self.selected, delta, visible_len);
+        self.refresh_preview(cwd, store);
+    }
+
+    pub(super) fn select_row(
+        &mut self,
+        idx: usize,
+        cwd: Option<&str>,
+        store: Option<&Arc<Mutex<SessionStore>>>,
+    ) -> bool {
+        if idx >= self.visible_rows(cwd).len() {
+            return false;
+        }
+        self.notice = None;
+        self.selected = idx;
+        self.refresh_preview(cwd, store);
+        true
+    }
+
     fn expand_or_descend(&mut self, cwd: Option<&str>, store: Option<&Arc<Mutex<SessionStore>>>) {
         let action = {
             let rows = self.visible_rows(cwd);
@@ -549,7 +636,7 @@ impl ResumeState {
                 id,
                 has_compactions,
             }) => {
-                self.expanded_sessions.insert(id.clone());
+                _ = self.expanded_sessions.insert(id.clone());
                 if has_compactions {
                     self.ensure_epochs_loaded(&id, store);
                 }
@@ -588,7 +675,7 @@ impl ResumeState {
 
         match action {
             Some(LeftAction::Collapse(id)) => {
-                self.expanded_sessions.remove(&id);
+                _ = self.expanded_sessions.remove(&id);
             }
             Some(LeftAction::Select(parent_idx)) => {
                 self.selected = parent_idx;
@@ -626,9 +713,9 @@ impl ResumeState {
         self.selected = idx;
         if let Some((id, was_expanded, has_compactions)) = toggle {
             if was_expanded {
-                self.expanded_sessions.remove(&id);
+                _ = self.expanded_sessions.remove(&id);
             } else {
-                self.expanded_sessions.insert(id.clone());
+                _ = self.expanded_sessions.insert(id.clone());
                 if has_compactions {
                     self.ensure_epochs_loaded(&id, store);
                 }
@@ -636,6 +723,46 @@ impl ResumeState {
         }
         self.refresh_preview(cwd, store);
         true
+    }
+
+    pub(super) fn toggle_scope(
+        &mut self,
+        cwd: Option<&str>,
+        store: Option<&Arc<Mutex<SessionStore>>>,
+    ) {
+        self.all_projects = !self.all_projects;
+        self.selected = 0;
+        self.notice = None;
+        self.refresh_preview(cwd, store);
+    }
+
+    pub(super) fn cycle_archive_filter(
+        &mut self,
+        cwd: Option<&str>,
+        store: Option<&Arc<Mutex<SessionStore>>>,
+    ) {
+        self.archive_filter = match self.archive_filter {
+            SessionArchiveFilter::Active => SessionArchiveFilter::Archived,
+            SessionArchiveFilter::Archived => SessionArchiveFilter::All,
+            SessionArchiveFilter::All => SessionArchiveFilter::Active,
+        };
+        self.selected = 0;
+        self.notice = None;
+        self.refresh_preview(cwd, store);
+    }
+
+    pub(super) fn toggle_preview(
+        &mut self,
+        cwd: Option<&str>,
+        store: Option<&Arc<Mutex<SessionStore>>>,
+    ) {
+        self.show_preview = !self.show_preview;
+        self.notice = None;
+        self.refresh_preview(cwd, store);
+    }
+
+    pub(super) fn scroll_preview(&self, lines: u16, up: bool) {
+        self.preview_scroll.scroll_by(lines, up);
     }
 
     pub(super) fn confirm_selected(&self, cwd: Option<&str>) -> ResumeOutcome {
@@ -666,30 +793,15 @@ impl ResumeState {
         }
     }
 
-    pub(super) fn toggle_scope(
-        &mut self,
-        cwd: Option<&str>,
-        store: Option<&Arc<Mutex<SessionStore>>>,
-    ) {
-        self.all_projects = !self.all_projects;
-        self.selected = 0;
-        self.notice = None;
-        self.refresh_preview(cwd, store);
-    }
-
-    pub(super) fn cycle_archive_filter(
-        &mut self,
-        cwd: Option<&str>,
-        store: Option<&Arc<Mutex<SessionStore>>>,
-    ) {
-        self.archive_filter = match self.archive_filter {
-            SessionArchiveFilter::Active => SessionArchiveFilter::Archived,
-            SessionArchiveFilter::Archived => SessionArchiveFilter::All,
-            SessionArchiveFilter::All => SessionArchiveFilter::Active,
-        };
-        self.selected = 0;
-        self.notice = None;
-        self.refresh_preview(cwd, store);
+    pub(super) fn start_rename(&mut self, cwd: Option<&str>) {
+        if let Some((id, title)) = self
+            .selected_session(cwd)
+            .map(|session| (session.id.clone(), session.title.clone()))
+        {
+            self.notice = None;
+            self.rename_cursor = title.len();
+            self.renaming = Some((id, title));
+        }
     }
 
     pub(super) fn toggle_archive_selected(
@@ -741,27 +853,6 @@ impl ResumeState {
         self.refresh_preview(cwd, store);
     }
 
-    pub(super) fn toggle_preview(
-        &mut self,
-        cwd: Option<&str>,
-        store: Option<&Arc<Mutex<SessionStore>>>,
-    ) {
-        self.show_preview = !self.show_preview;
-        self.notice = None;
-        self.refresh_preview(cwd, store);
-    }
-
-    pub(super) fn start_rename(&mut self, cwd: Option<&str>) {
-        if let Some((id, title)) = self
-            .selected_session(cwd)
-            .map(|session| (session.id.clone(), session.title.clone()))
-        {
-            self.notice = None;
-            self.rename_cursor = title.len();
-            self.renaming = Some((id, title));
-        }
-    }
-
     pub(super) fn request_delete(&mut self, cwd: Option<&str>, active_session_id: Option<&str>) {
         if let Some(id) = self.selected_session(cwd).map(|session| session.id.clone()) {
             if active_session_id == Some(id.as_str()) {
@@ -771,84 +862,6 @@ impl ResumeState {
                 self.confirm_delete = Some(id);
             }
         }
-    }
-
-    pub(super) fn confirm_delete(
-        &mut self,
-        confirmed: bool,
-        cwd: Option<&str>,
-        store: Option<&Arc<Mutex<SessionStore>>>,
-    ) {
-        if !confirmed {
-            self.confirm_delete = None;
-            return;
-        }
-        let Some(id) = self.confirm_delete.take() else {
-            return;
-        };
-        if let Some(store) = store
-            && let Err(err) = with_session_store(store, |s| s.delete_session(&id))
-        {
-            self.notice = Some(format!("Delete failed: {err}"));
-            return;
-        }
-        self.sessions.retain(|s| s.id != id);
-        for session in &mut self.sessions {
-            if session.parent_session_id.as_deref() == Some(id.as_str()) {
-                session.parent_session_id = None;
-            }
-        }
-        self.expanded_sessions.remove(&id);
-        self.cached_epochs.remove(&id);
-
-        let remaining = self.visible_rows(cwd).len();
-        if remaining == 0 {
-            self.selected = 0;
-        } else {
-            self.selected = self.selected.min(remaining - 1);
-        }
-
-        let preview_deleted = match &self.preview_target {
-            Some(ResumePreviewTarget::Session(sid)) => sid == &id,
-            Some(ResumePreviewTarget::Epoch { session_id, .. }) => session_id == &id,
-            None => false,
-        };
-        if preview_deleted {
-            self.preview_target = None;
-            self.preview_entries.clear();
-            self.preview_scroll.reset();
-        }
-        self.refresh_preview(cwd, store);
-    }
-
-    pub(super) fn move_selection(
-        &mut self,
-        delta: isize,
-        cwd: Option<&str>,
-        store: Option<&Arc<Mutex<SessionStore>>>,
-    ) {
-        let visible_len = self.visible_rows(cwd).len();
-        self.selected = clamp_move(self.selected, delta, visible_len);
-        self.refresh_preview(cwd, store);
-    }
-
-    pub(super) fn select_row(
-        &mut self,
-        idx: usize,
-        cwd: Option<&str>,
-        store: Option<&Arc<Mutex<SessionStore>>>,
-    ) -> bool {
-        if idx >= self.visible_rows(cwd).len() {
-            return false;
-        }
-        self.notice = None;
-        self.selected = idx;
-        self.refresh_preview(cwd, store);
-        true
-    }
-
-    pub(super) fn scroll_preview(&self, lines: u16, up: bool) {
-        self.preview_scroll.scroll_by(lines, up);
     }
 
     fn refresh_preview(&mut self, cwd: Option<&str>, store: Option<&Arc<Mutex<SessionStore>>>) {
@@ -921,64 +934,51 @@ impl ResumeState {
         }
     }
 
-    fn handle_rename_key(
-        &mut self,
-        key: KeyEvent,
-        cwd: Option<&str>,
-        store: Option<&Arc<Mutex<SessionStore>>>,
-    ) {
-        match (key.code, key.modifiers) {
-            (KeyCode::Esc, KeyModifiers::NONE) => {
-                self.renaming = None;
-                self.rename_cursor = 0;
-            }
+    fn expand_ancestors(&mut self, session_id: &str, store: Option<&Arc<Mutex<SessionStore>>>) {
+        let mut current = Some(session_id.to_owned());
+        let mut visited = HashSet::new();
+        let mut compacted_ancestors = Vec::new();
 
-            (KeyCode::Enter, KeyModifiers::NONE) => {
-                let Some((id, draft)) = self.renaming.take() else {
-                    return;
-                };
-                self.rename_cursor = 0;
-                let title = draft.trim().to_owned();
-                if title.is_empty() {
-                    return;
-                }
-                if let Some(store) = store
-                    && let Err(err) = with_session_store(store, |s| s.update_title(&id, &title))
-                {
-                    self.notice = Some(format!("Rename failed: {err}"));
-                    return;
-                }
-                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
-                    session.title = title;
-                }
-                self.refresh_preview(cwd, store);
+        while let Some(id) = current {
+            if !visited.insert(id.clone()) {
+                break;
             }
+            let Some(parent_id) = self
+                .sessions
+                .iter()
+                .find(|s| s.id == id)
+                .and_then(|s| s.parent_session_id.clone())
+            else {
+                break;
+            };
+            if let Some(parent) = self.sessions.iter().find(|s| s.id == parent_id) {
+                _ = self.expanded_sessions.insert(parent_id.clone());
+                if parent.compaction_count > 0 {
+                    compacted_ancestors.push(parent_id.clone());
+                }
+                current = Some(parent_id);
+            } else {
+                break;
+            }
+        }
 
-            _ => {
-                if let Some((_, draft)) = self.renaming.as_mut() {
-                    _ = handle_text_cursor_key(draft, &mut self.rename_cursor, key);
-                }
-            }
+        for ancestor_id in compacted_ancestors {
+            self.ensure_epochs_loaded(&ancestor_id, store);
         }
     }
 
-    fn handle_delete_key(
-        &mut self,
-        key: KeyEvent,
-        cwd: Option<&str>,
-        store: Option<&Arc<Mutex<SessionStore>>>,
-    ) {
-        match (key.code, key.modifiers) {
-            (KeyCode::Char('y' | 'Y'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                self.confirm_delete(true, cwd, store);
-            }
-
-            (KeyCode::Char('n' | 'N'), KeyModifiers::NONE | KeyModifiers::SHIFT)
-            | (KeyCode::Esc, KeyModifiers::NONE) => {
-                self.confirm_delete(false, cwd, store);
-            }
-
-            _ => {}
+    fn ensure_epochs_loaded(&mut self, session_id: &str, store: Option<&Arc<Mutex<SessionStore>>>) {
+        if self.cached_epochs.contains_key(session_id) {
+            return;
+        }
+        let Some(store) = store else {
+            return;
+        };
+        let Ok(guard) = store.lock() else {
+            return;
+        };
+        if let Ok(epochs) = guard.list_session_epochs(session_id) {
+            _ = self.cached_epochs.insert(session_id.to_owned(), epochs);
         }
     }
 }

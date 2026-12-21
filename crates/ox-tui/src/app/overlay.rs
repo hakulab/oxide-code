@@ -1,0 +1,421 @@
+//! Overlay stack and permission request queue management for [`App`].
+
+use std::mem;
+
+use ox_core::hooks::PermissionDecision;
+use ox_core::permissions::{PermissionDecisionScope, SessionMode};
+use ox_core::session::SessionSummary;
+use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
+use serde_json::Value;
+
+use super::App;
+use super::types::{ActiveOverlay, FullscreenMode, ModePolicySummary, OverlayKind};
+use crate::input::inspector::{InspectorItem, InspectorStatus};
+use crate::input::keymap::CommandId;
+#[cfg(test)]
+use crate::input::overlay::OverlayOutcome;
+use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget};
+use crate::notices::NoticeSeverity;
+use crate::permissions::PendingPermissionRequest;
+
+const PERMISSION_PENDING_NOTICE_KEY: &str = "permission.pending";
+
+impl App {
+    pub fn overlay(&self) -> Option<&Overlay> {
+        self.overlay.as_ref().map(|active| &active.overlay)
+    }
+
+    pub fn open_overlay(&mut self, overlay: Overlay) {
+        self.open_overlay_with_kind(overlay, OverlayKind::Generic);
+    }
+
+    pub fn open_mode_picker(&mut self) {
+        let current = self.session.session_mode;
+        let modes = SessionMode::available(self.session.has_permission_classifier).to_vec();
+        let selected = modes.iter().position(|&mode| mode == current).unwrap_or(0);
+        let items: Vec<String> = modes
+            .iter()
+            .map(|&mode| {
+                let marker = if mode == current { " (active)" } else { "" };
+                format!("{}{} — {}", mode.display_name(), marker, mode.description())
+            })
+            .collect();
+        let details = format_mode_policy_details(&self.session.mode_policy);
+        let title = format!("Session Mode (current: {})", current.display_name());
+        self.open_overlay_with_kind(
+            Overlay::select_with_details(title, items, selected, details),
+            OverlayKind::SessionModeSelect { modes },
+        );
+    }
+
+    pub fn open_plugin_status_overlay(&mut self) {
+        let state = self.build_plugin_inspector_state();
+        self.open_overlay_with_kind(Overlay::inspector(state), OverlayKind::PluginInspector);
+    }
+
+    pub fn open_side_question(&mut self, question: &str) {
+        let title = format!("btw: {question}");
+        self.open_overlay_with_kind(Overlay::info(title, "", true), OverlayKind::SideQuestion);
+    }
+
+    pub fn append_side_question_delta(&mut self, delta: &str) {
+        if let Some(ActiveOverlay {
+            overlay: Overlay::Info { body, .. },
+            kind: OverlayKind::SideQuestion,
+        }) = self.overlay.as_mut()
+        {
+            body.push_str(delta);
+        }
+    }
+
+    pub fn finish_side_question(&mut self, error: Option<&str>) {
+        if let Some(ActiveOverlay {
+            overlay: Overlay::Info {
+                body, streaming, ..
+            },
+            kind: OverlayKind::SideQuestion,
+        }) = self.overlay.as_mut()
+        {
+            *streaming = false;
+            if let Some(err) = error {
+                if !body.is_empty() {
+                    body.push_str("\n\n");
+                }
+                body.push_str("Error: ");
+                body.push_str(err);
+            } else if body.is_empty() {
+                body.push_str("(no response)");
+            }
+        }
+    }
+
+    #[must_use]
+    pub const fn has_side_question_overlay(&self) -> bool {
+        matches!(
+            self.overlay,
+            Some(ActiveOverlay {
+                kind: OverlayKind::SideQuestion,
+                ..
+            })
+        )
+    }
+
+    pub fn open_side_chat_list(&mut self, sessions: &[SessionSummary]) {
+        let mut items = Vec::with_capacity(sessions.len());
+        let mut session_ids = Vec::with_capacity(sessions.len());
+        for session in sessions {
+            let title = if session.title.trim().is_empty() {
+                "(untitled)"
+            } else {
+                session.title.as_str()
+            };
+            let msg_word = crate::pluralize(session.message_count, "msg", "msgs");
+            let count = session.message_count;
+            let id = &session.id;
+            items.push(format!("{title} ({count} {msg_word}) [{id}]"));
+            session_ids.push(session.id.clone());
+        }
+        self.open_overlay_with_kind(
+            Overlay::select("Side chats", items),
+            OverlayKind::SideChatList { session_ids },
+        );
+    }
+
+    pub(super) fn open_overlay_with_kind(&mut self, overlay: Overlay, kind: OverlayKind) {
+        self.last_click = None;
+        self.unfocus_task_strip();
+        self.replace_overlay(Some(ActiveOverlay { overlay, kind }));
+    }
+
+    pub(super) fn sync_inspector(
+        &mut self,
+        matches_kind: impl Fn(&OverlayKind) -> bool,
+        build: impl FnOnce(&Self) -> (Vec<InspectorItem>, Option<(InspectorStatus, String)>),
+    ) {
+        let active = matches!(
+            self.overlay.as_ref(),
+            Some(ActiveOverlay {
+                overlay: Overlay::Inspector(_),
+                kind,
+            }) if matches_kind(kind)
+        );
+        if !active {
+            return;
+        }
+        let (items, banner) = build(self);
+        if let Some(ActiveOverlay {
+            overlay: Overlay::Inspector(state),
+            kind,
+        }) = self.overlay.as_mut()
+            && matches_kind(kind)
+        {
+            state.update_items(items, banner);
+        }
+    }
+
+    pub(super) fn clear_overlay(&mut self) {
+        self.replace_overlay(None);
+    }
+
+    #[must_use]
+    pub(crate) const fn has_active_permission_overlay(&self) -> bool {
+        self.active_permission.is_some()
+            && matches!(
+                self.overlay,
+                Some(ActiveOverlay {
+                    kind: OverlayKind::PermissionConfirm,
+                    ..
+                })
+            )
+    }
+
+    pub(crate) fn notify_permission_pending(&mut self) {
+        self.push_notice(
+            PERMISSION_PENDING_NOTICE_KEY,
+            NoticeSeverity::Warn,
+            "Resolve the pending permission prompt first.",
+        );
+    }
+
+    fn replace_overlay(&mut self, next: Option<ActiveOverlay>) {
+        let replacing_with_permission = matches!(
+            next,
+            Some(ActiveOverlay {
+                kind: OverlayKind::PermissionConfirm,
+                ..
+            })
+        );
+        if self.has_active_permission_overlay() && !replacing_with_permission {
+            self.notify_permission_pending();
+            return;
+        }
+        if let Some(ActiveOverlay {
+            kind: OverlayKind::ThemePicker { previous, .. },
+            ..
+        }) = mem::replace(&mut self.overlay, next)
+        {
+            self.restore_theme(*previous);
+        }
+    }
+
+    pub fn open_palette(&mut self) {
+        let mut entries = Vec::new();
+
+        for spec in self.commands.specs() {
+            entries.push(PaletteEntry {
+                name: format!("/{}", spec.name),
+                description: spec.description.clone(),
+                shortcut: None,
+                target: PaletteTarget::SlashCommand(spec.name.clone()),
+            });
+        }
+
+        for &action in CommandId::ALL {
+            let sequences = self.keymap.sequences_for(action);
+            let shortcut = (!sequences.is_empty()).then(|| {
+                sequences
+                    .into_iter()
+                    .map(|seq| seq.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            });
+            entries.push(PaletteEntry {
+                name: action.name().to_owned(),
+                description: action.description().to_owned(),
+                shortcut,
+                target: PaletteTarget::KeyAction(action),
+            });
+        }
+
+        self.open_overlay(Overlay::palette("Command Palette", entries));
+    }
+
+    #[cfg(test)]
+    pub const fn last_overlay_outcome(&self) -> Option<&OverlayOutcome> {
+        self.last_overlay_outcome.as_ref()
+    }
+
+    /// Opens the permission overlay immediately if no overlay or prompt is active, or queues
+    /// `request` otherwise.
+    pub fn enqueue_permission_request(&mut self, request: PendingPermissionRequest) {
+        if request.is_cancelled() {
+            return;
+        }
+        if let Some(decision) = self
+            .permission_cache
+            .lookup(&request.as_permission_request())
+        {
+            request.respond(decision);
+            return;
+        }
+        if self.active_permission.is_some() || self.overlay.is_some() {
+            self.queued_permissions.push_back(request);
+        } else {
+            self.activate_permission_request(request);
+        }
+    }
+
+    /// Returns `(id, tool_name, arguments, reason)` for the active permission prompt.
+    #[must_use]
+    pub fn active_permission_prompt(&self) -> Option<(u64, &str, &Value, Option<&str>)> {
+        let (id, req) = self.active_permission.as_ref()?;
+        Some((*id, &req.tool_name, &req.arguments, req.reason.as_deref()))
+    }
+
+    /// Denies and clears all active and queued permission requests.
+    pub fn cancel_pending_permissions(&mut self) {
+        if let Some((_, active)) = self.active_permission.take() {
+            active.respond(PermissionDecision::Deny);
+        }
+        while let Some(queued) = self.queued_permissions.pop_front() {
+            queued.respond(PermissionDecision::Deny);
+        }
+        if matches!(
+            self.overlay,
+            Some(ActiveOverlay {
+                kind: OverlayKind::PermissionConfirm,
+                ..
+            })
+        ) {
+            self.overlay = None;
+        }
+    }
+
+    pub(super) fn resolve_active_permission(
+        &mut self,
+        decision: PermissionDecision,
+        scope: PermissionDecisionScope,
+    ) {
+        if let Some((_, active)) = self.active_permission.take() {
+            if scope == PermissionDecisionScope::Session {
+                _ = self
+                    .permission_cache
+                    .record(&active.as_permission_request(), decision);
+            }
+            active.respond(decision);
+        }
+        self.promote_next_permission();
+    }
+
+    pub(super) fn promote_next_permission(&mut self) {
+        while let Some(next) = self.queued_permissions.pop_front() {
+            if next.is_cancelled() {
+                continue;
+            }
+            if let Some(decision) = self.permission_cache.lookup(&next.as_permission_request()) {
+                next.respond(decision);
+                continue;
+            }
+            self.activate_permission_request(next);
+            return;
+        }
+    }
+
+    fn activate_permission_request(&mut self, request: PendingPermissionRequest) {
+        let id = self.next_permission_id;
+        self.next_permission_id = self.next_permission_id.wrapping_add(1);
+        let overlay = if request.tool_name == EXIT_PLAN_MODE_TOOL_NAME {
+            let message = format_exit_plan_mode_prompt(&request);
+            Overlay::confirm_with_labels(
+                "Exit Plan Mode",
+                message,
+                false,
+                "[y] Exit Plan",
+                "[n] Stay in Plan",
+            )
+        } else {
+            let (message, arguments) = format_permission_prompt(&request);
+            Overlay::permission_with_arguments(
+                "Permission Required",
+                message,
+                arguments,
+                request.cache_target.is_cacheable(),
+                request.cache_target.display_summary(),
+            )
+        };
+        self.active_permission = Some((id, request));
+        self.close_fullscreen();
+        self.open_overlay_with_kind(overlay, OverlayKind::PermissionConfirm);
+    }
+
+    fn close_fullscreen(&mut self) {
+        match self.fullscreen {
+            Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
+            Some(FullscreenMode::TaskPreview(_)) => self.close_task_preview(),
+            Some(FullscreenMode::Resume(_) | FullscreenMode::PluginView(_)) => {
+                _ = self.take_fullscreen();
+                self.last_click = None;
+            }
+            None => {}
+        }
+    }
+
+    /// Refreshes any open snapshot-backed overlay in place after live session state updates.
+    pub(super) fn sync_live_overlay(&mut self) {
+        let Some(active) = self.overlay.as_ref() else {
+            return;
+        };
+        if matches!(active.kind, OverlayKind::ContextBreakdown) {
+            let updated_body = crate::render::context::format_context_breakdown_markdown(
+                &self.session_context_snapshot(),
+            );
+            if let Some(ActiveOverlay {
+                overlay: Overlay::Info { body, .. },
+                ..
+            }) = self.overlay.as_mut()
+            {
+                *body = updated_body;
+            }
+        }
+    }
+}
+
+fn format_mode_policy_details(policy: &ModePolicySummary) -> Vec<String> {
+    let hooks_line = if policy.hooks.is_empty() {
+        "Active hooks: (none)".to_owned()
+    } else {
+        format!("Active hooks: {}", policy.hooks.join(", "))
+    };
+    let guard_line = if policy.guard_rules.is_empty() {
+        "Guard rules:  (none)".to_owned()
+    } else {
+        format!(
+            "Guard rules ({}): {}",
+            policy.guard_rules.len(),
+            policy.guard_rules.join(", ")
+        )
+    };
+    vec![hooks_line, guard_line]
+}
+
+fn format_exit_plan_mode_prompt(request: &PendingPermissionRequest) -> String {
+    let mut message = request
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or("Exit Plan mode and enable mutating tools?")
+        .to_owned();
+    if let Some(summary) = request
+        .arguments
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        message.push_str("\n\nPlan summary: ");
+        message.push_str(summary);
+    }
+    message
+}
+
+fn format_permission_prompt(request: &PendingPermissionRequest) -> (String, Option<String>) {
+    let mut message = format!("Allow tool `{}` to run?", request.tool_name);
+    if let Some(reason) = request.reason.as_deref().filter(|r| !r.trim().is_empty()) {
+        message.push_str("\n\n");
+        message.push_str(reason.trim());
+    }
+    let arguments = (!request.arguments.is_null() && request.arguments != serde_json::json!({}))
+        .then(|| request.arguments.to_string());
+    (message, arguments)
+}

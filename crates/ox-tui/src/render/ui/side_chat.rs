@@ -10,7 +10,7 @@ use super::input::{
     CursorLayout, build_prompted_input_lines, compute_input_cursor, compute_vertical_scroll,
     count_prompted_visual_lines, place_input_cursor,
 };
-use super::render_divider;
+use super::primitives::render_divider;
 use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_side_pane_frame};
 use super::transcript::{EntriesView, render_entries};
 use crate::app::{App, SideChatState, SidePane};
@@ -83,9 +83,9 @@ pub(super) fn render_side_chat(
         .areas(inner);
 
         render_side_header(view, ctx, focused, frame, header_area);
-        render_divider(frame, top_div, border_style, ascii, None);
+        render_divider(border_style, ascii, None, frame, top_div);
         render_side_transcript(app, side, ctx, config, frame, transcript_area, hits);
-        render_divider(frame, bottom_div, border_style, ascii, None);
+        render_divider(border_style, ascii, None, frame, bottom_div);
         render_side_composer(side, ctx, config, focused, frame, composer_area);
     } else if inner.height >= 3 {
         let [header_area, transcript_area, composer_area] = Layout::vertical([
