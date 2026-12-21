@@ -430,10 +430,6 @@ mod tests {
     async fn read_rejects_fifo_without_blocking() {
         let dir = tempdir().expect("tempdir");
         let fifo = dir.path().join("pipe.fifo");
-        #[expect(
-            clippy::disallowed_types,
-            reason = "synchronous mkfifo fixture setup in unit test"
-        )]
         let status = std::process::Command::new("mkfifo")
             .arg(&fifo)
             .status()

@@ -1,9 +1,6 @@
 allow-expect-in-tests = true
 allow-unwrap-in-tests = true
 doc-valid-idents = ["OpenAI", ".."]
-disallowed-types = [
-  { path = "std::process::Command", reason = "use `tokio::process::Command` with `ox_sys::process::ProcessGroupChild` in async code, or annotate intentional sync boundaries with `#[expect(clippy::disallowed_types, reason = \"...\")]`" },
-]
 disallowed-methods = [
   { path = "tokio::process::Command::output", reason = "use `ox_sys::process::ProcessGroupChild::wait_with_bounded_output` to enforce process-group cleanup and bounded output capture" },
   { path = "tokio::process::Child::wait_with_output", reason = "use `ox_sys::process::ProcessGroupChild::wait_with_bounded_output` to enforce process-group cleanup and bounded output capture" },

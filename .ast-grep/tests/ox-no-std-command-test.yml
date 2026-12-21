@@ -1,0 +1,62 @@
+id: ox-no-std-command
+valid:
+  - |
+    use tokio::process::Command;
+
+    fn build_cmd() -> Command {
+        Command::new("echo")
+    }
+  - |
+    use std::process::{Child, Output, Stdio};
+  - |
+    // Avoid std::process::Command in production code.
+    const DOC: &str = "std::process::Command::new";
+  - |
+    #[cfg(test)]
+    mod tests {
+        use std::process::Command;
+
+        #[test]
+        fn runs_mkfifo() {
+            _ = Command::new("mkfifo");
+        }
+    }
+  - |
+    #[cfg(test)]
+    #[allow(dead_code)]
+    mod stacked_attr_tests {
+        fn runs_mkfifo() {
+            _ = std::process::Command::new("mkfifo");
+        }
+    }
+  - |
+    #[cfg(test)]
+    #[test]
+    fn inline_test_fn() {
+        _ = std::process::Command::new("mkfifo");
+    }
+invalid:
+  - |
+    use std::process::Command;
+  - |
+    use std::process::{Command, Stdio};
+  - |
+    use std::process::{Command as StdCommand, Stdio};
+  - |
+    use std::{fs, process::Command};
+  - |
+    use std::{fs, process::Command as StdCommand};
+  - |
+    use std::{fs, process::{Command, Stdio}};
+  - |
+    fn spawn_sync() {
+        _ = std::process::Command::new("ls");
+    }
+  - |
+    fn spawn_sync_root() {
+        _ = ::std::process::Command::new("ls");
+    }
+  - |
+    fn return_sync_cmd() -> std::process::Command {
+        todo!()
+    }

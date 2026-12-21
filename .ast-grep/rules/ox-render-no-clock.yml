@@ -17,21 +17,22 @@ rule:
       regex: '(^|::)(Instant|SystemTime)::now$'
     - kind: scoped_identifier
       regex: '::now_millis$'
-      not:
-        inside:
-          kind: use_declaration
-          stopBy: end
-    - kind: identifier
-      regex: '^now_millis$'
-      not:
-        any:
-          - inside:
-              kind: use_declaration
-              stopBy: end
-          - inside:
-              kind: function_item
-          - inside:
-              kind: scoped_identifier
+    - kind: use_list
+      any:
+        - has:
+            kind: identifier
+            regex: '^now_millis$'
+        - has:
+            kind: use_as_clause
+            has:
+              field: path
+              kind: identifier
+              regex: '^now_millis$'
+    - kind: call_expression
+      has:
+        field: function
+        kind: identifier
+        regex: '^now_millis$'
   not:
     inside:
       any:

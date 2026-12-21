@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output};
 use std::sync::Once;
 
 use indoc::formatdoc;
@@ -21,23 +21,14 @@ pub fn ox_bin() -> &'static str {
 pub const ISOLATED_ENV_REMOVALS: &[&str] = &["OX_STATS_DB", "OX_STATUSLINE_SOCK"];
 
 /// Builds an `ox` command isolated to `HOME` and XDG subdirectories under `root`.
-#[expect(
-    clippy::disallowed_types,
-    reason = "CLI integration test harness spawns ox synchronously"
-)]
-pub fn isolated_ox_cmd(root: &Path) -> std::process::Command {
-    let mut cmd = std::process::Command::new(ox_bin());
+pub fn isolated_ox_cmd(root: &Path) -> Command {
+    let mut cmd = Command::new(ox_bin());
     isolate_xdg_env(&mut cmd, root);
     cmd
 }
 
-/// Executes a blocking [`std::process::Command`] on Tokio's blocking thread pool and returns its
-/// [`Output`].
-#[expect(
-    clippy::disallowed_types,
-    reason = "CLI integration test harness executes blocking Command on spawn_blocking"
-)]
-pub async fn run_blocking_output(mut cmd: std::process::Command, context: &'static str) -> Output {
+/// Executes a blocking [`Command`] on Tokio's blocking thread pool and returns its [`Output`].
+pub async fn run_blocking_output(mut cmd: Command, context: &'static str) -> Output {
     tokio::task::spawn_blocking(move || cmd.output().expect(context))
         .await
         .expect("join blocking command")
@@ -45,11 +36,7 @@ pub async fn run_blocking_output(mut cmd: std::process::Command, context: &'stat
 
 /// Isolates `HOME`, XDG directories, `PATH` (stripping host-installed `ox-plugin-*` binaries),
 /// and plugin overrides for an `ox` child process under `root`.
-#[expect(
-    clippy::disallowed_types,
-    reason = "CLI integration test harness configures synchronous Command environment"
-)]
-pub fn isolate_xdg_env(cmd: &mut std::process::Command, root: &Path) {
+pub fn isolate_xdg_env(cmd: &mut Command, root: &Path) {
     for (key, path) in prepare_xdg_sandbox(root) {
         cmd.env(key, path);
     }
@@ -263,17 +250,13 @@ pub fn sse_response(body: String) -> ResponseTemplate {
 
 /// Ensures workspace plugin binary `name` is built beside `ox` so auto-enablement works even when
 /// running `cargo test -p ox` standalone.
-#[expect(
-    clippy::disallowed_types,
-    reason = "CLI integration test harness invokes cargo build synchronously"
-)]
 pub fn build_sibling_plugin(name: &str) {
     let plugin_bin = Path::new(ox_bin()).with_file_name(name);
     if plugin_bin.exists() {
         return;
     }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut cmd = std::process::Command::new(cargo);
+    let mut cmd = Command::new(cargo);
     cmd.args(["build", "-p", name, "--bin", name]);
     if let Some(profile_dir) = plugin_bin.parent() {
         if let Some(target_dir) = profile_dir.parent() {
