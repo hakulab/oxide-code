@@ -17,6 +17,7 @@ use crate::catalog::ModelPricing;
 use crate::client::ReasoningEffort;
 
 const DEFAULT_AUTH_COMMAND_TIMEOUT_MS: u64 = 30_000;
+const MAX_AUTH_COMMAND_OUTPUT_BYTES: usize = 64 * 1024;
 
 /// Wire protocol spoken by a configured provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,7 +190,12 @@ impl ProviderConfig {
             })?;
 
             let output = match child
-                .wait_with_output(None, Some(Duration::from_millis(timeout_ms)), None)
+                .wait_with_bounded_output(
+                    None,
+                    Some(Duration::from_millis(timeout_ms)),
+                    None,
+                    MAX_AUTH_COMMAND_OUTPUT_BYTES + 1,
+                )
                 .await
                 .map_err(|source| ConfigError::AuthCommandSpawn {
                     program: program.clone(),
@@ -209,6 +215,13 @@ impl ProviderConfig {
                     program: program.clone(),
                     status: output.status.to_string(),
                 });
+            }
+
+            if output.stdout.len() > MAX_AUTH_COMMAND_OUTPUT_BYTES {
+                return Err(auth_output_error(
+                    program,
+                    format!("stdout exceeded {MAX_AUTH_COMMAND_OUTPUT_BYTES} byte limit"),
+                ));
             }
 
             let stdout = String::from_utf8(output.stdout).map_err(|source| {
@@ -482,7 +495,7 @@ mod tests {
         type ErrorPredicate = fn(&ConfigError) -> bool;
 
         let base = test_provider_config(ProviderWire::Google);
-        let cases: [(&str, Vec<String>, Option<u64>, ErrorPredicate); 5] = [
+        let cases: [(&str, Vec<String>, Option<u64>, ErrorPredicate); 6] = [
             ("empty command", Vec::new(), None, |err| {
                 matches!(err, ConfigError::EmptyAuthCommand)
             }),
@@ -500,6 +513,25 @@ mod tests {
                 vec!["printf".into(), r"\377\376".into()],
                 None,
                 |err| matches!(err, ConfigError::AuthCommandUtf8 { .. }),
+            ),
+            (
+                "oversized stdout",
+                vec![
+                    "sh".into(),
+                    "-c".into(),
+                    format!(
+                        "head -c {} /dev/zero | tr '\\0' 'a'",
+                        MAX_AUTH_COMMAND_OUTPUT_BYTES + 1
+                    ),
+                ],
+                None,
+                |err| {
+                    matches!(
+                        err,
+                        ConfigError::AuthCommandOutput { message, .. }
+                            if message.contains("byte limit")
+                    )
+                },
             ),
             (
                 "timeout",

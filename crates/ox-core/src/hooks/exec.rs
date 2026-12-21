@@ -13,6 +13,8 @@ use super::{
 };
 use crate::plugin::PluginHookResult;
 
+const MAX_HOOK_OUTPUT_BYTES: usize = 1024 * 1024;
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HookStdoutEnvelope {
@@ -57,7 +59,12 @@ pub(super) async fn execute_hook(
 
     let timeout_ms = hook.timeout_ms.unwrap_or(DEFAULT_HOOK_TIMEOUT_MS);
     let output = match child
-        .wait_with_output(Some(&payload), Some(hook.timeout()), None)
+        .wait_with_bounded_output(
+            Some(&payload),
+            Some(hook.timeout()),
+            None,
+            MAX_HOOK_OUTPUT_BYTES,
+        )
         .await
         .map_err(|source| HookError::Io {
             program: program.clone(),

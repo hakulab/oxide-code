@@ -8,7 +8,8 @@ pub use ox_protocol::plugin::SessionContextSnapshot;
 use crate::agent::Agent;
 use crate::client::Usage;
 use crate::compaction::{
-    estimate_message_tokens, estimate_text_tokens, estimate_tool_spec_tokens, extract_prior_summary,
+    ATTACHMENT_TOKEN_ESTIMATE, estimate_message_tokens, estimate_text_tokens,
+    estimate_tool_spec_tokens, extract_prior_summary,
 };
 use crate::message::{ContentBlock, Message, Role};
 use crate::prompt::PromptTokenBreakdown;
@@ -117,8 +118,6 @@ pub fn accumulate_messages_into_snapshot(
     has_compaction_summary: bool,
     snapshot: &mut SessionContextSnapshot,
 ) {
-    const ATTACHMENT_TOKENS: u64 = 256;
-
     let mut call_names: HashMap<&str, &str> = HashMap::new();
     let mut loaded_deferred: BTreeSet<&str> = BTreeSet::new();
 
@@ -200,14 +199,15 @@ pub fn accumulate_messages_into_snapshot(
                 }
 
                 ContentBlock::Attachment { .. } => {
-                    snapshot.attachment_tokens =
-                        snapshot.attachment_tokens.saturating_add(ATTACHMENT_TOKENS);
+                    snapshot.attachment_tokens = snapshot
+                        .attachment_tokens
+                        .saturating_add(ATTACHMENT_TOKEN_ESTIMATE);
                 }
             }
         }
     }
 
-    snapshot.deferred_tools_loaded = loaded_deferred.len() as u64;
+    snapshot.deferred_tools_loaded = u64::try_from(loaded_deferred.len()).unwrap_or(u64::MAX);
 }
 
 /// Returns the effective context-window usage in tokens for `snapshot`, preferring

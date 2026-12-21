@@ -239,8 +239,7 @@ impl Config {
             .map_err(|err| ConfigError::Toml(format_toml_parse_error(Some(input), &err)))
     }
 
-    /// Loads a config file, `config.d/*.toml`, per-kind directories (`providers/`, `models/`,
-    /// `profiles/`, `hooks/`, `plugins/`, `themes/`, `tui/`), and declared `package_roots`.
+    /// Loads a config file, `config.d/*.toml`, per-kind directories, and declared `package_roots`.
     ///
     /// Strictly read-only: never creates or mutates files in the config directory, so Nix / Home
     /// Manager read-only symlinks work without wrappers.

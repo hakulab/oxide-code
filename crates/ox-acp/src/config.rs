@@ -104,7 +104,7 @@ pub(crate) fn build_mode_state(agent: &Agent) -> SessionModeState {
     }
 }
 
-/// Builds the ACP `configOptions` array (`mode`, `model`, and optional `thought_level`).
+/// Builds the ACP `configOptions` array for `session`.
 #[must_use]
 pub(crate) fn build_config_options(session: &AcpSession) -> Vec<SessionConfigOption> {
     let mut options = Vec::with_capacity(3);

@@ -115,18 +115,16 @@ async fn run_agent_with_io(
         prompt: &prompt,
     };
     let is_new_session = matches!(session, Some((_, SessionMode::New)));
-    let PreparedHeadlessSession {
-        mut messages,
-        prior_count,
-        mut session_id,
-        mut session_title,
-        mut session_lease,
-    } = if is_new_session {
+    let defer_session_prepare = is_new_session
+        || matches!(
+            session,
+            Some((_, SessionMode::Fork(_) | SessionMode::ForkLatest))
+        );
+    let mut prepared = if defer_session_prepare {
         PreparedHeadlessSession::empty()
     } else {
         prepare_headless_session(session, &session_ctx, &mut stderr)?
     };
-    messages.push(build_user_message(prompt.clone(), attachments));
 
     let mailbox = Arc::new(AgentMailbox::new());
     let (steering_tx, steering_rx) = steering_channel();
@@ -147,31 +145,35 @@ async fn run_agent_with_io(
     let mut agent = assembled.agent;
     let plugin_clients = assembled.plugins;
     let team = assembled.team;
-    if is_new_session {
-        let mut sink = std::io::sink();
-        match prepare_headless_session(session, &session_ctx, &mut sink) {
-            Ok(created) => {
-                (session_id, session_title, session_lease) = (
-                    created.session_id,
-                    created.session_title,
-                    created.session_lease,
-                );
-            }
+    if defer_session_prepare {
+        match prepare_deferred_headless_session(session, &session_ctx, is_new_session, &mut stderr)
+        {
+            Ok(created) => prepared = created,
             Err(err) => {
                 shutdown_headless_runtime(team, None, &plugin_clients).await;
                 return Err(err);
             }
         }
     }
-    if let (Some((store, _)), Some(id)) = (session, &session_id) {
+    prepared
+        .messages
+        .push(build_user_message(prompt, attachments));
+    if let (Some((store, _)), Some(id)) = (session, &prepared.session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());
     }
-    let peer_session_id = session_id.clone().unwrap_or_else(generate_session_id);
-    let peer_handle =
-        start_peer_session_handle(mailbox, peer_session_id, ws.workdir.clone(), session_title);
+    let peer_session_id = prepared
+        .session_id
+        .clone()
+        .unwrap_or_else(generate_session_id);
+    let peer_handle = start_peer_session_handle(
+        mailbox,
+        peer_session_id,
+        ws.workdir.clone(),
+        prepared.session_title.take(),
+    );
     let cancel = CancellationToken::new();
     let stream = agent.run(
-        messages,
+        std::mem::take(&mut prepared.messages),
         RunOptions::default()
             .with_steering(steering_rx)
             .with_cancel(cancel.clone()),
@@ -183,10 +185,21 @@ async fn run_agent_with_io(
         drain_active_oneshot_agents(team, &mut team_event_rx).await;
     }
     shutdown_headless_runtime(team, peer_handle, &plugin_clients).await;
+    finalize_headless_session(session, is_new_session, prepared, run_result, &mut stderr)
+}
+
+fn finalize_headless_session(
+    session: SessionArg<'_>,
+    is_new_session: bool,
+    prepared: PreparedHeadlessSession,
+    run_result: Result<(Vec<Message>, bool)>,
+    stderr: &mut impl Write,
+) -> Result<()> {
     let (final_messages, compacted) = match run_result {
         Ok(completed) => completed,
         Err(err) => {
-            if is_new_session && let (Some((store, _)), Some(id)) = (session, session_id.as_deref())
+            if is_new_session
+                && let (Some((store, _)), Some(id)) = (session, prepared.session_id.as_deref())
             {
                 cleanup_empty_new_session(store, id);
             }
@@ -194,13 +207,13 @@ async fn run_agent_with_io(
         }
     };
 
-    if let (Some((store, _)), Some(id)) = (session, session_id) {
-        persist_run_messages(store, &id, &final_messages, prior_count, compacted)?;
+    if let (Some((store, _)), Some(id)) = (session, prepared.session_id) {
+        persist_run_messages(store, &id, &final_messages, prepared.prior_count, compacted)?;
         if is_new_session {
             writeln!(stderr, "[session] created {id}")?;
         }
     }
-    drop(session_lease);
+    drop(prepared.session_lease);
 
     Ok(())
 }
@@ -285,6 +298,20 @@ impl PreparedHeadlessSession {
             session_title: None,
             session_lease: None,
         }
+    }
+}
+
+fn prepare_deferred_headless_session(
+    session: SessionArg<'_>,
+    ctx: &SessionContext<'_>,
+    silence_stderr: bool,
+    stderr: &mut impl Write,
+) -> Result<PreparedHeadlessSession> {
+    if silence_stderr {
+        let mut sink = std::io::sink();
+        prepare_headless_session(session, ctx, &mut sink)
+    } else {
+        prepare_headless_session(session, ctx, stderr)
     }
 }
 
@@ -755,6 +782,76 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn run_agent_with_io_failed_assembly_does_not_create_forked_session() {
+        let dir = TempDir::new().expect("create temp dir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open in-memory store"),
+        ));
+        let source_id = "fork-source";
+        {
+            let guard = store.lock().expect("lock store");
+            guard
+                .create_session(source_id, "Source", TEST_MODEL, "/tmp")
+                .expect("create source session");
+            guard
+                .append_message(source_id, &Message::user("prior"))
+                .expect("append prior user");
+        }
+
+        let wire = Arc::new(ScriptedWire::from_turns([]));
+        let mut ws = test_workspace(&wire, dir.path());
+        ws.runtime.extensions.plugins.push(PluginConfig {
+            name: "broken-plugin".into(),
+            command: vec!["/nonexistent/ox-plugin-binary".into()],
+            enabled: Some(true),
+            timeout_ms: None,
+            startup_timeout_ms: None,
+            env: BTreeMap::new(),
+            config: serde_json::Value::Null,
+        });
+
+        for mode in [
+            SessionMode::Fork(source_id.to_owned()),
+            SessionMode::ForkLatest,
+        ] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let err = run_agent_with_io(
+                &ws,
+                AgentConfig::new(TEST_MODEL),
+                Arc::new(SkillRegistry::new()),
+                HeadlessRunInput {
+                    prompt: "branch prompt".into(),
+                    attachments: Vec::new(),
+                    session: Some((&store, &mode)),
+                },
+                &mut stdout,
+                &mut stderr,
+            )
+            .await
+            .expect_err("broken plugin must fail agent assembly");
+
+            assert!(
+                err.to_string().contains("broken-plugin"),
+                "unexpected error: {err:#}"
+            );
+            assert!(
+                !String::from_utf8(stderr)
+                    .expect("utf8")
+                    .contains("[session] forked"),
+                "failed assembly must not announce a forked session"
+            );
+            let sessions = store
+                .lock()
+                .expect("lock store")
+                .list_sessions(ox_core::session::SessionArchiveFilter::Active)
+                .expect("list sessions");
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions[0].id, source_id);
+        }
     }
 
     #[tokio::test]

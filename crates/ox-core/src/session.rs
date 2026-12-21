@@ -15,7 +15,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{
     STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
 };
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use thiserror::Error;
 
@@ -29,6 +29,8 @@ pub use self::maintenance::{BlobGcReport, PrunePolicy, PruneReport, PrunedSessio
 pub use self::schema::CURRENT_SCHEMA_VERSION;
 pub use self::tree::{SessionTreeNode, build_session_tree};
 pub use crate::sqlite::SqliteInspection;
+
+const MAX_SESSION_TITLE_CHARS: usize = 60;
 
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -468,13 +470,13 @@ impl SessionStore {
         filter: SessionArchiveFilter,
     ) -> Result<Vec<SessionRecord>, SessionError> {
         let predicate = filter.sql_predicate(false);
-        let sql = format!(
-            "SELECT id, title, model, working_dir, parent_session_id, forked_from_seq, \
-                    created_at, updated_at, archived_at \
-             FROM sessions \
-             WHERE {predicate} \
-             ORDER BY updated_at DESC, id ASC"
-        );
+        let sql = formatdoc! {"
+            SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
+                   created_at, updated_at, archived_at
+            FROM sessions
+            WHERE {predicate}
+            ORDER BY updated_at DESC, id ASC
+        "};
         let mut stmt = self.conn.prepare(&sql)?;
 
         let rows = stmt.query_map([], row_to_session)?;
@@ -505,16 +507,16 @@ impl SessionStore {
         let cursor_ts = cursor.map(|c| c.updated_at);
         let cursor_id = cursor.map(|c| c.id.as_str());
         let predicate = filter.sql_predicate(false);
-        let sql = format!(
-            "SELECT id, title, model, working_dir, parent_session_id, forked_from_seq, \
-                    created_at, updated_at, archived_at \
-             FROM sessions \
-             WHERE {predicate} \
-               AND (?1 IS NULL OR working_dir = ?1 OR (?2 IS NOT NULL AND working_dir = ?2)) \
-               AND (?3 IS NULL OR updated_at < ?3 OR (updated_at = ?3 AND id > ?4)) \
-             ORDER BY updated_at DESC, id ASC \
-             LIMIT ?5"
-        );
+        let sql = formatdoc! {"
+            SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
+                   created_at, updated_at, archived_at
+            FROM sessions
+            WHERE {predicate}
+              AND (?1 IS NULL OR working_dir = ?1 OR (?2 IS NOT NULL AND working_dir = ?2))
+              AND (?3 IS NULL OR updated_at < ?3 OR (updated_at = ?3 AND id > ?4))
+            ORDER BY updated_at DESC, id ASC
+            LIMIT ?5
+        "};
         let mut stmt = self.conn.prepare(&sql)?;
 
         let rows = stmt.query_map(
@@ -551,15 +553,15 @@ impl SessionStore {
         filter: SessionArchiveFilter,
     ) -> Result<Vec<SessionSummary>, SessionError> {
         let predicate = filter.sql_predicate(true);
-        let sql = format!(
-            "SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id, \
-                    s.created_at, s.updated_at, s.archived_at, \
-                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id), \
-                    (SELECT COUNT(*) FROM compactions c WHERE c.session_id = s.id) \
-             FROM sessions s \
-             WHERE {predicate} \
-             ORDER BY s.updated_at DESC, s.id ASC"
-        );
+        let sql = formatdoc! {"
+            SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id,
+                   s.created_at, s.updated_at, s.archived_at,
+                   (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
+                   (SELECT COUNT(*) FROM compactions c WHERE c.session_id = s.id)
+            FROM sessions s
+            WHERE {predicate}
+            ORDER BY s.updated_at DESC, s.id ASC
+        "};
         let mut stmt = self.conn.prepare(&sql)?;
 
         let rows = stmt.query_map([], row_to_session_summary)?;
@@ -1175,6 +1177,24 @@ fn trim_trailing_slashes(path: &str) -> &str {
         "/"
     } else {
         trimmed
+    }
+}
+
+/// Derives a compact single-line session title by collapsing whitespace and truncating past 60
+/// Unicode scalar values with `"..."`, falling back to `"Untitled"` for blank input.
+#[must_use]
+pub fn derive_session_title(input: &str) -> String {
+    let normalized = input.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return "Untitled".to_owned();
+    }
+
+    let mut chars = normalized.chars();
+    let prefix: String = chars.by_ref().take(MAX_SESSION_TITLE_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
     }
 }
 

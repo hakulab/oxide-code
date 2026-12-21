@@ -1833,7 +1833,7 @@ mod tests {
         HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams, HostCompleteParams,
         HostInvokeToolParams, HostListPeersParams, HostLogLevel, HostLogParams, HostRequest,
         HostSendMessageParams, InitializeParams, PROTOCOL_VERSION, PluginCapabilities,
-        PluginConfig, PluginHint, ReasoningEffort, ToolCallParams,
+        PluginConfig, PluginHint, ReasoningEffort, SessionMode, ToolCallParams,
     };
 
     #[test]
@@ -1949,6 +1949,60 @@ mod tests {
 
         let err = ReasoningEffort::from_str("turbo").expect_err("unknown effort must fail");
         assert!(err.contains("invalid reasoning effort `turbo`"));
+    }
+
+    #[test]
+    fn session_mode_defaults_cycling_and_from_str() {
+        assert_eq!(SessionMode::default_for_classifier(true), SessionMode::Auto);
+        assert_eq!(
+            SessionMode::default_for_classifier(false),
+            SessionMode::Manual
+        );
+
+        assert_eq!(SessionMode::available(true), SessionMode::ALL);
+        assert_eq!(
+            SessionMode::available(false),
+            SessionMode::WITHOUT_CLASSIFIER
+        );
+
+        assert_eq!(SessionMode::Auto.next(), SessionMode::Plan);
+        assert_eq!(SessionMode::Plan.next(), SessionMode::Manual);
+        assert_eq!(SessionMode::Manual.next(), SessionMode::Yolo);
+        assert_eq!(SessionMode::Yolo.next(), SessionMode::Auto);
+
+        assert_eq!(
+            SessionMode::Auto.next_for_classifier(true),
+            SessionMode::Plan
+        );
+        assert_eq!(
+            SessionMode::Manual.next_for_classifier(false),
+            SessionMode::Plan
+        );
+        assert_eq!(
+            SessionMode::Plan.next_for_classifier(false),
+            SessionMode::Yolo
+        );
+        assert_eq!(
+            SessionMode::Yolo.next_for_classifier(false),
+            SessionMode::Manual
+        );
+        assert_eq!(
+            SessionMode::Auto.next_for_classifier(false),
+            SessionMode::Manual
+        );
+
+        for &mode in SessionMode::ALL {
+            let label = mode.to_string();
+            assert_eq!(SessionMode::from_str(&label).expect("parse mode"), mode);
+            assert_eq!(
+                SessionMode::from_str(&format!("  {}  ", label.to_ascii_uppercase()))
+                    .expect("parse padded uppercase mode"),
+                mode
+            );
+        }
+
+        let err = SessionMode::from_str("turbo").expect_err("unknown mode must fail");
+        assert!(err.contains("unknown session mode `turbo`"));
     }
 
     #[test]

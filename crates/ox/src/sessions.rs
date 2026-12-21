@@ -13,12 +13,11 @@ use ox_core::mailbox::PeerRegistry;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::{
     ForkPoint, PrunePolicy, SessionArchiveFilter, SessionError, SessionLeaseDir, SessionRecord,
-    SessionStore, build_session_tree, generate_session_id,
+    SessionStore, build_session_tree, derive_session_title, generate_session_id,
 };
 
 use crate::{SessionPruneArgs, SessionShowArgs};
 
-const MAX_TITLE_CHARS: usize = 60;
 const SESSION_DB_FILENAME: &str = "sessions.db";
 const SESSION_DIR_NAME: &str = "ox";
 
@@ -141,22 +140,6 @@ fn create_session(
         prior_messages: Vec::new(),
         has_compaction_summary: false,
     })
-}
-
-/// Derives a compact single-line session title from the initial user prompt.
-fn derive_session_title(prompt: &str) -> String {
-    let normalized = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() {
-        return "Untitled".to_owned();
-    }
-
-    let mut chars = normalized.chars();
-    let prefix: String = chars.by_ref().take(MAX_TITLE_CHARS).collect();
-    if chars.next().is_some() {
-        format!("{prefix}...")
-    } else {
-        prefix
-    }
 }
 
 fn resume_session(
@@ -856,9 +839,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        ActiveSession, SessionContext, SessionMode, derive_session_title, format_byte_size,
-        format_timestamp_millis, parse_duration_millis, prepare_session, resolve_session_db_path,
-        run_sessions_archive, run_sessions_delete, run_sessions_list, run_sessions_live_in,
+        ActiveSession, SessionContext, SessionMode, format_byte_size, format_timestamp_millis,
+        parse_duration_millis, prepare_session, resolve_session_db_path, run_sessions_archive,
+        run_sessions_delete, run_sessions_list, run_sessions_live_in,
         run_sessions_prune_with_excluded, run_sessions_prune_with_registry, run_sessions_show,
         run_sessions_unarchive, run_sessions_vacuum,
     };
@@ -1061,29 +1044,6 @@ mod tests {
             assert_eq!(prepared.id == created.id, expect_same_id, "mode `{label}`");
             assert_eq!(prepared.prior_messages, expected, "mode `{label}`");
             assert!(prepared.has_compaction_summary, "mode `{label}`");
-        }
-    }
-
-    #[test]
-    fn derive_session_title_normalizes_and_truncates() {
-        let long_prompt = "a".repeat(80);
-        let expected_long = format!("{}...", "a".repeat(60));
-        let cases = [
-            ("whitespace only", "   \n\t  ", "Untitled"),
-            (
-                "collapses whitespace",
-                "  fix   failing\n tests ",
-                "fix failing tests",
-            ),
-            (
-                "truncates past 60 chars",
-                long_prompt.as_str(),
-                expected_long.as_str(),
-            ),
-        ];
-
-        for (label, prompt, expected) in cases {
-            assert_eq!(derive_session_title(prompt), expected, "case: {label}");
         }
     }
 

@@ -4,7 +4,8 @@ use std::fs::{DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::future::Future;
 use std::io;
 use std::os::unix::fs::{
-    DirBuilderExt as _, FileTypeExt as _, OpenOptionsExt as _, PermissionsExt as _,
+    DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _,
+    PermissionsExt as _,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -86,29 +87,42 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
     }
 
     let lock_path = lock_path_for(path);
-    let lock_file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
-        .open(&lock_path)?;
+    let lock_file = loop {
+        let candidate = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
+            .open(&lock_path)?;
 
-    match lock_file.try_lock() {
-        Ok(()) => {}
+        match candidate.try_lock() {
+            Ok(()) => {}
 
-        Err(TryLockError::WouldBlock) => {
-            return Err(io::Error::new(
-                io::ErrorKind::AddrInUse,
-                format!("Unix socket is already in use: {}", path.display()),
-            ));
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!("Unix socket is already in use: {}", path.display()),
+                ));
+            }
+
+            Err(TryLockError::Error(err)) => return Err(err),
         }
 
-        Err(TryLockError::Error(err)) => return Err(err),
-    }
-
-    let lock_file = LockGuard(lock_file);
+        let candidate = LockGuard(candidate);
+        let fd_meta = candidate.0.metadata()?;
+        match std::fs::symlink_metadata(&lock_path) {
+            Ok(path_meta)
+                if path_meta.dev() == fd_meta.dev() && path_meta.ino() == fd_meta.ino() =>
+            {
+                break candidate;
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    };
     lock_file.0.set_permissions(Permissions::from_mode(0o600))?;
 
     match std::fs::symlink_metadata(path) {

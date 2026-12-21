@@ -103,12 +103,10 @@ pub(super) async fn execute_tools(
 
         let mut call = PreparedToolCall::resolve(ctx, &id, &name);
 
-        let ran_pre_tool_hooks = plan_mode_blocked_output(ctx, call.name, call.read_only())
-            .is_none()
-            && ctx.runtime.hooks.has_hooks_for(HookEvent::PreToolUse);
-        let (pre_blocked, pre_context) = if let Some(blocked) =
-            plan_mode_blocked_output(ctx, call.name, call.read_only())
-        {
+        let plan_blocked = plan_mode_blocked_output(ctx, call.name, call.read_only());
+        let ran_pre_tool_hooks =
+            plan_blocked.is_none() && ctx.runtime.hooks.has_hooks_for(HookEvent::PreToolUse);
+        let (pre_blocked, pre_context) = if let Some(blocked) = plan_blocked {
             (Some(blocked), None)
         } else if ran_pre_tool_hooks {
             tokio::select! {
