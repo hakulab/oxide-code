@@ -19,7 +19,7 @@ The release workflow builds `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin
 2. Draft the `CHANGELOG.md` entry from merged pull requests with devkit's changelog generator:
 
    ```bash
-   nix run github:hakulab/devkit/v9#changelog -- vX.Y.Z
+   nix run github:hakulab/devkit/v11#changelog -- vX.Y.Z
    ```
 
 3. Confirm that the [Release workflow] passes on the release preparation PR. It checks that the workspace and bundled package versions match and builds the archives.
@@ -56,5 +56,5 @@ If recovery or note updates are needed:
 - **Recover a failed tag run**: if `tagged-ci` failed because CI had not passed on the tagged commit, rerun `ci.yml` on that commit and then rerun the failed release jobs. Any source change requires a new version tag.
 
 [Official Plugins]: docs/reference/plugins/index.md
-[release guide]: https://github.com/hakulab/devkit/blob/v9/docs/releasing.md
+[release guide]: https://github.com/hakulab/devkit/blob/v11/docs/releasing.md
 [Release workflow]: https://github.com/hakulab/oxide-code/actions/workflows/release.yml

@@ -12,7 +12,7 @@ jobs:
   cleanup:
     name: Cleanup Preview
     if: github.event.pull_request.head.repo.full_name == github.repository
-    uses: hakulab/devkit/.github/workflows/workers-cleanup.yml@v9
+    uses: hakulab/devkit/.github/workflows/workers-cleanup.yml@v11
     with:
       directory: website
       dev-shell: website

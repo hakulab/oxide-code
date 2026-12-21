@@ -22,7 +22,7 @@
     };
 
     devkit = {
-      url = "github:hakulab/devkit/v9";
+      url = "github:hakulab/devkit/v11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -88,7 +88,6 @@
             };
 
             # Config
-            markdownlint-cli2.settings.configPath = ".markdownlint-cli2.jsonc";
             prettier.enable = true;
             taplo.enable = true;
 
@@ -115,6 +114,11 @@
             ox-plugin-memory = agent-memory.packages.${system}.ox-plugin-memory;
           };
         };
+
+        # ------------------------------------------------------------------------------------------
+        # Checks
+        # ------------------------------------------------------------------------------------------
+        checks.package = self.packages.${system}.default;
 
         # ------------------------------------------------------------------------------------------
         # Dev Shells

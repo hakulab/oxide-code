@@ -54,16 +54,16 @@
         "nixpkgs-unstable": "nixpkgs-unstable_2"
       },
       "locked": {
-        "lastModified": 1797717510,
-        "narHash": "sha256-vRcw6ALfzERw3Mh1QJ61wS9uPndxI4inILwjb9YZDGU=",
+        "lastModified": 1797842196,
+        "narHash": "sha256-tWDbb+FM3GH8m0lCuxnLjeRefY/DSycS+h82schhFvg=",
         "owner": "hakulab",
         "repo": "devkit",
-        "rev": "100433e79f63b66dfaf31bfec81b0f8db9f2f31d",
+        "rev": "4f3fa5082cd0e49c078111652225d46fae969161",
         "type": "github"
       },
       "original": {
         "owner": "hakulab",
-        "ref": "v9",
+        "ref": "v11",
         "repo": "devkit",
         "type": "github"
       }
