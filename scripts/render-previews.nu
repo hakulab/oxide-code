@@ -261,7 +261,11 @@ def main [
     let generated_animated_sha = ($tmp_root | path join "animated-previews.sha256")
     if $only != null {
       merge-sha256-manifest $generated_static_sha "crates/ox-tui-previews/tests/previews.sha256"
-      merge-sha256-manifest $generated_animated_sha "crates/ox-tui-previews/tests/animated-previews.sha256"
+      (
+        merge-sha256-manifest
+          $generated_animated_sha
+          "crates/ox-tui-previews/tests/animated-previews.sha256"
+      )
     } else {
       ^cp $generated_static_sha "crates/ox-tui-previews/tests/previews.sha256"
       ^cp $generated_animated_sha "crates/ox-tui-previews/tests/animated-previews.sha256"
