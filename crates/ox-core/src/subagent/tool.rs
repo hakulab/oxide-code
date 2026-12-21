@@ -1,5 +1,6 @@
 //! Built-in `invoke_subagent` tool implementation and argument schema.
 
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -8,12 +9,12 @@ use serde_json::{Value, json};
 
 use super::{
     AgentSpawner, SpawnLifecycle, SpawnPersistence, SpawnSpec, TeamHandle, TeamSpawnOptions,
-    format_unknown_profile_error, intersect_allowed_tools,
 };
 #[cfg(doc)]
 use crate::agent::Agent;
 use crate::agent::{ROOT_AGENT_ID, RunOptions};
 use crate::client::ReasoningEffort;
+use crate::config::AgentProfile;
 use crate::mailbox::ROOT_PEER_ID;
 use crate::message::ToolSpec;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
@@ -320,4 +321,33 @@ fn derive_notify_peer(agent_id: Option<&str>) -> String {
         .or_else(|| raw.strip_prefix("subagent:"))
         .filter(|stripped| !stripped.is_empty())
         .map_or_else(|| ROOT_PEER_ID.to_owned(), str::to_owned)
+}
+
+fn format_unknown_profile_error(name: &str, profiles: &BTreeMap<String, AgentProfile>) -> String {
+    if profiles.is_empty() {
+        format!("unknown profile `{name}` (no profiles configured)")
+    } else {
+        let available: Vec<&str> = profiles.keys().map(String::as_str).collect();
+        let available = available.join(", ");
+        format!("unknown profile `{name}` (available profiles: {available})")
+    }
+}
+
+fn intersect_allowed_tools(
+    profile_tools: Option<&[String]>,
+    call_tools: Option<Vec<String>>,
+) -> Option<Vec<String>> {
+    match (profile_tools, call_tools) {
+        (Some(profile_list), Some(call_list)) => {
+            let allowed: HashSet<&str> = profile_list.iter().map(String::as_str).collect();
+            Some(
+                call_list
+                    .into_iter()
+                    .filter(|tool| allowed.contains(tool.as_str()))
+                    .collect(),
+            )
+        }
+        (Some(profile_list), None) => Some(profile_list.to_vec()),
+        (None, call_list) => call_list,
+    }
 }

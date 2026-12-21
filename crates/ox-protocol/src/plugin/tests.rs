@@ -15,33 +15,6 @@ use super::{
 };
 
 #[test]
-fn initialize_params_deserializes_typed_config_and_defaults_when_omitted() {
-    #[derive(Debug, Default, PartialEq, Eq, serde::Deserialize)]
-    struct CustomConfig {
-        #[serde(default)]
-        retries: u32,
-    }
-
-    let present: InitializeParams<CustomConfig> =
-        serde_json::from_value(json!({ "config": { "retries": 3 } }))
-            .expect("deserialize present typed config");
-    assert_eq!(present.protocol_version, PROTOCOL_VERSION);
-    assert_eq!(present.config, CustomConfig { retries: 3 });
-
-    let omitted: InitializeParams<CustomConfig> =
-        serde_json::from_value(json!({})).expect("deserialize omitted typed config");
-    assert_eq!(omitted.protocol_version, PROTOCOL_VERSION);
-    assert_eq!(omitted.config, CustomConfig::default());
-}
-
-#[test]
-fn tool_call_params_defaults_missing_arguments_to_empty_object() {
-    let name_only: ToolCallParams =
-        serde_json::from_str(r#"{"name": "echo"}"#).expect("parse params without arguments");
-    assert_eq!(name_only.arguments, json!({}));
-}
-
-#[test]
 fn host_request_parse_handles_mailbox_methods_and_invalid_params() {
     let send_parsed = HostRequest::parse(
         HOST_METHOD_SEND_MESSAGE,
@@ -73,6 +46,101 @@ fn host_request_parse_handles_mailbox_methods_and_invalid_params() {
     let list_err = HostRequest::parse(HOST_METHOD_LIST_PEERS, json!("bad")).unwrap_err();
     assert_eq!(list_err.code, INVALID_PARAMS);
     assert!(list_err.message.contains(HOST_METHOD_LIST_PEERS));
+}
+
+#[test]
+fn host_request_parse_handles_remaining_variants_and_unknown_methods() {
+    assert_eq!(
+        HostRequest::parse(
+            HOST_METHOD_LOG,
+            json!({ "level": "warn", "message": "heads up" }),
+        )
+        .expect("parse host/log"),
+        Some(HostRequest::Log(HostLogParams {
+            level: HostLogLevel::Warn,
+            message: "heads up".into(),
+            target: None,
+        }))
+    );
+
+    assert_eq!(
+        HostRequest::parse(
+            HOST_METHOD_ASK_PERMISSION,
+            json!({ "tool_name": "bash", "arguments": { "cmd": "ls" }, "reason": "inspect" }),
+        )
+        .expect("parse host/ask_permission"),
+        Some(HostRequest::AskPermission(HostAskPermissionParams {
+            tool_name: "bash".into(),
+            arguments: json!({ "cmd": "ls" }),
+            reason: Some("inspect".into()),
+            session_id: None,
+        }))
+    );
+
+    assert_eq!(
+        HostRequest::parse(
+            HOST_METHOD_INVOKE_TOOL,
+            json!({ "name": "read", "arguments": { "path": "a.rs" } }),
+        )
+        .expect("parse host/invoke_tool"),
+        Some(HostRequest::InvokeTool(HostInvokeToolParams {
+            name: "read".into(),
+            arguments: json!({ "path": "a.rs" }),
+            session_id: None,
+        }))
+    );
+
+    assert_eq!(
+        HostRequest::parse(
+            HOST_METHOD_COMPLETE,
+            json!({ "prompt": "summarize", "max_tokens": 64 }),
+        )
+        .expect("parse host/complete"),
+        Some(HostRequest::Complete(HostCompleteParams {
+            prompt: "summarize".into(),
+            system: None,
+            model: None,
+            profile: None,
+            reasoning_effort: None,
+            max_tokens: Some(64),
+            session_id: None,
+        }))
+    );
+
+    assert_eq!(
+        HostRequest::parse(HOST_METHOD_EMIT_HINT, json!({ "id": "h1", "text": "tip" }))
+            .expect("parse host/emit_hint"),
+        Some(HostRequest::EmitHint(PluginHint {
+            id: "h1".into(),
+            text: "tip".into(),
+            priority: 0,
+        }))
+    );
+
+    assert_eq!(
+        HostRequest::parse("custom/unknown", json!({})).expect("unknown method"),
+        None
+    );
+}
+
+#[test]
+fn initialize_params_deserializes_typed_config_and_defaults_when_omitted() {
+    #[derive(Debug, Default, PartialEq, Eq, serde::Deserialize)]
+    struct CustomConfig {
+        #[serde(default)]
+        retries: u32,
+    }
+
+    let present: InitializeParams<CustomConfig> =
+        serde_json::from_value(json!({ "config": { "retries": 3 } }))
+            .expect("deserialize present typed config");
+    assert_eq!(present.protocol_version, PROTOCOL_VERSION);
+    assert_eq!(present.config, CustomConfig { retries: 3 });
+
+    let omitted: InitializeParams<CustomConfig> =
+        serde_json::from_value(json!({})).expect("deserialize omitted typed config");
+    assert_eq!(omitted.protocol_version, PROTOCOL_VERSION);
+    assert_eq!(omitted.config, CustomConfig::default());
 }
 
 #[test]
@@ -278,76 +346,8 @@ fn plugin_config_startup_timeout_resolution() {
 }
 
 #[test]
-fn host_request_parse_handles_remaining_variants_and_unknown_methods() {
-    assert_eq!(
-        HostRequest::parse(
-            HOST_METHOD_LOG,
-            json!({ "level": "warn", "message": "heads up" }),
-        )
-        .expect("parse host/log"),
-        Some(HostRequest::Log(HostLogParams {
-            level: HostLogLevel::Warn,
-            message: "heads up".into(),
-            target: None,
-        }))
-    );
-
-    assert_eq!(
-        HostRequest::parse(
-            HOST_METHOD_ASK_PERMISSION,
-            json!({ "tool_name": "bash", "arguments": { "cmd": "ls" }, "reason": "inspect" }),
-        )
-        .expect("parse host/ask_permission"),
-        Some(HostRequest::AskPermission(HostAskPermissionParams {
-            tool_name: "bash".into(),
-            arguments: json!({ "cmd": "ls" }),
-            reason: Some("inspect".into()),
-            session_id: None,
-        }))
-    );
-
-    assert_eq!(
-        HostRequest::parse(
-            HOST_METHOD_INVOKE_TOOL,
-            json!({ "name": "read", "arguments": { "path": "a.rs" } }),
-        )
-        .expect("parse host/invoke_tool"),
-        Some(HostRequest::InvokeTool(HostInvokeToolParams {
-            name: "read".into(),
-            arguments: json!({ "path": "a.rs" }),
-            session_id: None,
-        }))
-    );
-
-    assert_eq!(
-        HostRequest::parse(
-            HOST_METHOD_COMPLETE,
-            json!({ "prompt": "summarize", "max_tokens": 64 }),
-        )
-        .expect("parse host/complete"),
-        Some(HostRequest::Complete(HostCompleteParams {
-            prompt: "summarize".into(),
-            system: None,
-            model: None,
-            profile: None,
-            reasoning_effort: None,
-            max_tokens: Some(64),
-            session_id: None,
-        }))
-    );
-
-    assert_eq!(
-        HostRequest::parse(HOST_METHOD_EMIT_HINT, json!({ "id": "h1", "text": "tip" }),)
-            .expect("parse host/emit_hint"),
-        Some(HostRequest::EmitHint(PluginHint {
-            id: "h1".into(),
-            text: "tip".into(),
-            priority: 0,
-        }))
-    );
-
-    assert_eq!(
-        HostRequest::parse("custom/unknown", json!({})).expect("unknown method"),
-        None
-    );
+fn tool_call_params_defaults_missing_arguments_to_empty_object() {
+    let name_only: ToolCallParams =
+        serde_json::from_str(r#"{"name": "echo"}"#).expect("parse params without arguments");
+    assert_eq!(name_only.arguments, json!({}));
 }

@@ -166,7 +166,7 @@ command = "/usr/local/bin/notify-permission.sh"
 [^prompt-wait]: `PromptWait` fires only in the interactive TUI and executes asynchronously without blocking input or delaying exit, so it sits outside the core `ox` agent loop diagram below.
 
 [Configuration]: ../core/configuration.md#top-level-fields
-[hook payload schema]: ../../../crates/ox-protocol/src/plugin.rs
+[hook payload schema]: ../../../crates/ox-protocol/src/plugin/hooks.rs
 [Lifecycle Events]: #lifecycle-events
 [Logging]: ../core/cli.md#logging
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md

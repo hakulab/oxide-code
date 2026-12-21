@@ -1692,91 +1692,6 @@ async fn nested_background_subagent_enforces_max_depth() {
     _ = team.shutdown_all().await;
 }
 
-struct MapResolver {
-    parent_wire: Arc<dyn Wire>,
-    fast_wire: Arc<dyn Wire>,
-}
-
-impl ModelResolver for MapResolver {
-    fn resolve(
-        &self,
-        profile: Option<&str>,
-        model: Option<&str>,
-        reasoning_effort: Option<ReasoningEffort>,
-    ) -> Result<ResolvedModelTarget, SpawnError> {
-        match (profile, model) {
-            (Some("explorer"), None) => Ok(ResolvedModelTarget {
-                wire: Arc::clone(&self.fast_wire),
-                model: "fast-wire-model".to_owned(),
-                provider: None,
-                pricing: None,
-                display_name: None,
-                context_window: Some(64_000),
-                max_output_tokens: Some(2048),
-                reasoning_effort,
-                catalog_model: None,
-            }),
-            (_, Some(explicit)) => Ok(ResolvedModelTarget {
-                wire: Arc::clone(&self.parent_wire),
-                model: explicit.to_owned(),
-                provider: None,
-                pricing: None,
-                display_name: None,
-                context_window: None,
-                max_output_tokens: None,
-                reasoning_effort,
-                catalog_model: None,
-            }),
-            (Some(unknown), None) => Err(SpawnError::UnknownProfile(unknown.to_owned())),
-            (None, None) => Ok(ResolvedModelTarget {
-                wire: Arc::clone(&self.parent_wire),
-                model: TEST_MODEL.to_owned(),
-                provider: None,
-                pricing: None,
-                display_name: None,
-                context_window: None,
-                max_output_tokens: None,
-                reasoning_effort,
-                catalog_model: None,
-            }),
-        }
-    }
-}
-
-struct CountingProbeTool(Arc<AtomicUsize>);
-
-#[async_trait]
-impl Tool for CountingProbeTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "probe".into(),
-            description: "counting probe".into(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            read_only: false,
-            display_arg: None,
-        }
-    }
-
-    async fn execute(&self, _ctx: &ToolContext, _input: Value) -> Result<ToolOutput, ToolError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(ToolOutput::ok("probe-ok"))
-    }
-}
-
-struct CountingSubagentPermissionHandler {
-    decision: PermissionDecision,
-    calls: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl PermissionHandler for CountingSubagentPermissionHandler {
-    async fn check(&self, _request: &crate::agent::PermissionRequest<'_>) -> PermissionDecision {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.decision
-    }
-}
-
 #[tokio::test]
 async fn spawned_subagent_inherits_live_session_mode_and_cannot_exit_plan_mode() {
     let dir = tempfile::TempDir::new().expect("create temp dir");
@@ -2035,79 +1950,6 @@ async fn inherited_forked_subagent_refreshes_attachment_resolver_after_default_t
     assert_eq!(switched_uncataloged.text, "switched-uncataloged-ok");
 }
 
-fn vision_and_text_only_spawner(
-    wire: Arc<ScriptedWire>,
-) -> (
-    AgentSpawner,
-    Arc<ConfigModelResolver>,
-    crate::catalog::CatalogModel,
-) {
-    let catalog = ModelCatalog::from_toml(indoc! {r#"
-        [[models]]
-        id = "vision-parent"
-        provider_wire = "openai"
-        context_window = 128000
-        max_output_tokens = 8192
-        input_modalities = ["text", "image"]
-
-        [[models]]
-        id = "text-only-child"
-        provider_wire = "openai"
-        context_window = 64000
-        max_output_tokens = 4096
-        input_modalities = ["text"]
-    "#})
-    .unwrap();
-    let vision_model = catalog.get("vision-parent").unwrap().clone();
-    let text_only_model = catalog.get("text-only-child").unwrap().clone();
-    let default_target = ResolvedModelTarget {
-        wire: Arc::clone(&wire) as Arc<dyn Wire>,
-        model: "vision-parent".to_owned(),
-        provider: Some("openai".to_owned()),
-        pricing: None,
-        display_name: None,
-        context_window: Some(128_000),
-        max_output_tokens: Some(8_192),
-        reasoning_effort: None,
-        catalog_model: Some(vision_model.clone()),
-    };
-    let config_resolver = Arc::new(ConfigModelResolver::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Some("openai".to_owned()),
-        default_target,
-        BTreeMap::new(),
-        BTreeMap::new(),
-        BTreeMap::new(),
-        catalog,
-    ));
-    let resolver: Arc<dyn ModelResolver> = Arc::clone(&config_resolver) as Arc<dyn ModelResolver>;
-    let attachments = Arc::new(crate::attachments::AttachmentResolver::new(
-        crate::config::AttachmentsConfig::default(),
-        vision_model,
-    ));
-    let mut spawner = AgentSpawner::new(
-        wire as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        "vision-parent",
-    )
-    .with_model_resolver(resolver);
-    spawner.attachment_resolver = Some(attachments);
-    (spawner, config_resolver, text_only_model)
-}
-
-fn forked_image_history() -> Vec<Message> {
-    vec![Message {
-        role: crate::message::Role::User,
-        content: vec![crate::message::ContentBlock::Attachment {
-            media_type: "image/png".to_owned(),
-            filename: Some("diagram.png".to_owned()),
-            source: crate::message::AttachmentSource::Base64 {
-                data: "iVBORw0KGgo=".to_owned(),
-            },
-        }],
-    }]
-}
-
 fn stub_registry(names: &[&'static str]) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     for name in names {
@@ -2329,6 +2171,113 @@ async fn run_agent_to_completion(agent: &Agent, prompt: &str) {
     }
 }
 
+struct CountingProbeTool(Arc<AtomicUsize>);
+
+#[async_trait]
+impl Tool for CountingProbeTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "probe".into(),
+            description: "counting probe".into(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, _input: Value) -> Result<ToolOutput, ToolError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(ToolOutput::ok("probe-ok"))
+    }
+}
+
+struct CountingSubagentPermissionHandler {
+    decision: PermissionDecision,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl PermissionHandler for CountingSubagentPermissionHandler {
+    async fn check(&self, _request: &crate::agent::PermissionRequest<'_>) -> PermissionDecision {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.decision
+    }
+}
+
+fn vision_and_text_only_spawner(
+    wire: Arc<ScriptedWire>,
+) -> (
+    AgentSpawner,
+    Arc<ConfigModelResolver>,
+    crate::catalog::CatalogModel,
+) {
+    let catalog = ModelCatalog::from_toml(indoc! {r#"
+        [[models]]
+        id = "vision-parent"
+        provider_wire = "openai"
+        context_window = 128000
+        max_output_tokens = 8192
+        input_modalities = ["text", "image"]
+
+        [[models]]
+        id = "text-only-child"
+        provider_wire = "openai"
+        context_window = 64000
+        max_output_tokens = 4096
+        input_modalities = ["text"]
+    "#})
+    .unwrap();
+    let vision_model = catalog.get("vision-parent").unwrap().clone();
+    let text_only_model = catalog.get("text-only-child").unwrap().clone();
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&wire) as Arc<dyn Wire>,
+        model: "vision-parent".to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: Some(128_000),
+        max_output_tokens: Some(8_192),
+        reasoning_effort: None,
+        catalog_model: Some(vision_model.clone()),
+    };
+    let config_resolver = Arc::new(ConfigModelResolver::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Some("openai".to_owned()),
+        default_target,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        catalog,
+    ));
+    let resolver: Arc<dyn ModelResolver> = Arc::clone(&config_resolver) as Arc<dyn ModelResolver>;
+    let attachments = Arc::new(crate::attachments::AttachmentResolver::new(
+        crate::config::AttachmentsConfig::default(),
+        vision_model,
+    ));
+    let mut spawner = AgentSpawner::new(
+        wire as Arc<dyn Wire>,
+        Arc::new(ToolRegistry::new()),
+        "vision-parent",
+    )
+    .with_model_resolver(resolver);
+    spawner.attachment_resolver = Some(attachments);
+    (spawner, config_resolver, text_only_model)
+}
+
+fn forked_image_history() -> Vec<Message> {
+    vec![Message {
+        role: crate::message::Role::User,
+        content: vec![crate::message::ContentBlock::Attachment {
+            media_type: "image/png".to_owned(),
+            filename: Some("diagram.png".to_owned()),
+            source: crate::message::AttachmentSource::Base64 {
+                data: "iVBORw0KGgo=".to_owned(),
+            },
+        }],
+    }]
+}
+
 fn test_model_cfg(
     provider: &str,
     model: &str,
@@ -2350,5 +2299,56 @@ fn model_profile(model: &str) -> AgentProfile {
     AgentProfile {
         model: Some(model.to_owned()),
         ..AgentProfile::default()
+    }
+}
+
+struct MapResolver {
+    parent_wire: Arc<dyn Wire>,
+    fast_wire: Arc<dyn Wire>,
+}
+
+impl ModelResolver for MapResolver {
+    fn resolve(
+        &self,
+        profile: Option<&str>,
+        model: Option<&str>,
+        reasoning_effort: Option<ReasoningEffort>,
+    ) -> Result<ResolvedModelTarget, SpawnError> {
+        match (profile, model) {
+            (Some("explorer"), None) => Ok(ResolvedModelTarget {
+                wire: Arc::clone(&self.fast_wire),
+                model: "fast-wire-model".to_owned(),
+                provider: None,
+                pricing: None,
+                display_name: None,
+                context_window: Some(64_000),
+                max_output_tokens: Some(2048),
+                reasoning_effort,
+                catalog_model: None,
+            }),
+            (_, Some(explicit)) => Ok(ResolvedModelTarget {
+                wire: Arc::clone(&self.parent_wire),
+                model: explicit.to_owned(),
+                provider: None,
+                pricing: None,
+                display_name: None,
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort,
+                catalog_model: None,
+            }),
+            (Some(unknown), None) => Err(SpawnError::UnknownProfile(unknown.to_owned())),
+            (None, None) => Ok(ResolvedModelTarget {
+                wire: Arc::clone(&self.parent_wire),
+                model: TEST_MODEL.to_owned(),
+                provider: None,
+                pricing: None,
+                display_name: None,
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort,
+                catalog_model: None,
+            }),
+        }
     }
 }

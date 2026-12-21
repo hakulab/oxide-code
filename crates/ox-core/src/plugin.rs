@@ -29,14 +29,6 @@ use crate::message::ContentBlock;
 use crate::prompt::PromptSection;
 use crate::tools::ToolOutput;
 
-pub use self::lifecycle::{
-    DEFAULT_RESTART_BACKOFFS, MAX_PLUGIN_RESTART_ATTEMPTS, PluginLifecycleEvent,
-};
-pub use self::manager::{
-    PluginManager, PluginTool, is_executable_file, register_plugin_tools, resolve_plugin_binary,
-    resolve_plugin_binary_in,
-};
-pub use self::protocol::{CompactionRpcParams, PluginError};
 pub use ox_jsonrpc::{
     INVALID_PARAMS as RPC_INVALID_PARAMS, METHOD_NOT_FOUND as RPC_METHOD_NOT_FOUND, RpcError,
 };
@@ -59,6 +51,15 @@ pub use ox_protocol::plugin::{
     TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult,
     ToolDefinition, negotiate_protocol,
 };
+
+pub use self::lifecycle::{
+    DEFAULT_RESTART_BACKOFFS, MAX_PLUGIN_RESTART_ATTEMPTS, PluginLifecycleEvent,
+};
+pub use self::manager::{
+    PluginManager, PluginTool, is_executable_file, register_plugin_tools, resolve_plugin_binary,
+    resolve_plugin_binary_in,
+};
+pub use self::protocol::{CompactionRpcParams, PluginError};
 
 /// Host-side handler for bidirectional JSON-RPC requests initiated by a plugin.
 #[async_trait]
@@ -592,8 +593,9 @@ impl PluginClient {
         })
     }
 
-    fn manifest_name(&self) -> String {
-        lock_unpoisoned(&self.state).manifest.name.clone()
+    fn is_read_only_tool(&self, name: &str) -> bool {
+        self.with_tool_definition(name, |tool| tool.read_only)
+            .unwrap_or(false)
     }
 
     fn with_tool_definition<T>(
@@ -607,11 +609,6 @@ impl PluginClient {
             .iter()
             .rfind(|tool| tool.name == name)
             .map(f)
-    }
-
-    fn is_read_only_tool(&self, name: &str) -> bool {
-        self.with_tool_definition(name, |tool| tool.read_only)
-            .unwrap_or(false)
     }
 
     async fn request(
@@ -702,6 +699,10 @@ impl PluginClient {
             }
             Err(failure) => Err(failure.error),
         }
+    }
+
+    fn manifest_name(&self) -> String {
+        lock_unpoisoned(&self.state).manifest.name.clone()
     }
 }
 

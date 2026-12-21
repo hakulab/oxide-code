@@ -541,6 +541,70 @@ pub(crate) fn is_text_media_type(media_type: &str) -> bool {
         || media_type_matches("application/xml", media_type)
 }
 
+fn format_too_large(path: Option<&Path>, size_bytes: u64, max_bytes: usize) -> String {
+    match path {
+        Some(path) => format!(
+            "attachment `{}` ({size_bytes} bytes) exceeds max size ({max_bytes} bytes)",
+            path.display()
+        ),
+        None => format!("attachment ({size_bytes} bytes) exceeds max size ({max_bytes} bytes)"),
+    }
+}
+
+fn uncataloged_text_only_model() -> CatalogModel {
+    CatalogModel {
+        id: String::new(),
+        name: None,
+        wire: ProviderWire::OpenAi,
+        context_window: 0,
+        max_output_tokens: 0,
+        supports_reasoning: false,
+        supported_efforts: Vec::new(),
+        input_modalities: vec![InputModality::Text],
+        max_attachment_bytes: None,
+        pricing: None,
+    }
+}
+
+fn attachment_size_bytes(source: &AttachmentSource) -> usize {
+    match source {
+        AttachmentSource::Base64 { data } => decoded_base64_len(data),
+        AttachmentSource::BlobRef { size_bytes, .. } => {
+            usize::try_from(*size_bytes).unwrap_or(usize::MAX)
+        }
+    }
+}
+
+fn decode_text_or_passthrough(
+    block: &ContentBlock,
+    media_type: &str,
+    source: &AttachmentSource,
+) -> Result<Vec<ContentBlock>, AttachmentError> {
+    if !is_text_media_type(media_type) {
+        return Ok(vec![block.clone()]);
+    }
+    let data = match source {
+        AttachmentSource::Base64 { data } => data,
+        AttachmentSource::BlobRef { sha256, .. } => {
+            return Err(AttachmentError::BlobRefUnresolved {
+                sha256: sha256.clone(),
+            });
+        }
+    };
+    let bytes =
+        BASE64_STANDARD
+            .decode(data.trim())
+            .map_err(|err| AttachmentError::InvalidText {
+                media_type: media_type.to_owned(),
+                reason: err.to_string(),
+            })?;
+    let text = String::from_utf8(bytes).map_err(|err| AttachmentError::InvalidText {
+        media_type: media_type.to_owned(),
+        reason: err.to_string(),
+    })?;
+    Ok(vec![ContentBlock::Text { text }])
+}
+
 fn sniff_magic_bytes(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         return Some("image/png");
@@ -600,70 +664,6 @@ fn media_type_from_extension(ext: &str) -> Option<&'static str> {
         "md" | "markdown" => Some("text/markdown"),
         "txt" => Some("text/plain"),
         _ => None,
-    }
-}
-
-fn format_too_large(path: Option<&Path>, size_bytes: u64, max_bytes: usize) -> String {
-    match path {
-        Some(path) => format!(
-            "attachment `{}` ({size_bytes} bytes) exceeds max size ({max_bytes} bytes)",
-            path.display()
-        ),
-        None => format!("attachment ({size_bytes} bytes) exceeds max size ({max_bytes} bytes)"),
-    }
-}
-
-fn uncataloged_text_only_model() -> CatalogModel {
-    CatalogModel {
-        id: String::new(),
-        name: None,
-        wire: ProviderWire::OpenAi,
-        context_window: 0,
-        max_output_tokens: 0,
-        supports_reasoning: false,
-        supported_efforts: Vec::new(),
-        input_modalities: vec![InputModality::Text],
-        max_attachment_bytes: None,
-        pricing: None,
-    }
-}
-
-fn decode_text_or_passthrough(
-    block: &ContentBlock,
-    media_type: &str,
-    source: &AttachmentSource,
-) -> Result<Vec<ContentBlock>, AttachmentError> {
-    if !is_text_media_type(media_type) {
-        return Ok(vec![block.clone()]);
-    }
-    let data = match source {
-        AttachmentSource::Base64 { data } => data,
-        AttachmentSource::BlobRef { sha256, .. } => {
-            return Err(AttachmentError::BlobRefUnresolved {
-                sha256: sha256.clone(),
-            });
-        }
-    };
-    let bytes =
-        BASE64_STANDARD
-            .decode(data.trim())
-            .map_err(|err| AttachmentError::InvalidText {
-                media_type: media_type.to_owned(),
-                reason: err.to_string(),
-            })?;
-    let text = String::from_utf8(bytes).map_err(|err| AttachmentError::InvalidText {
-        media_type: media_type.to_owned(),
-        reason: err.to_string(),
-    })?;
-    Ok(vec![ContentBlock::Text { text }])
-}
-
-fn attachment_size_bytes(source: &AttachmentSource) -> usize {
-    match source {
-        AttachmentSource::Base64 { data } => decoded_base64_len(data),
-        AttachmentSource::BlobRef { size_bytes, .. } => {
-            usize::try_from(*size_bytes).unwrap_or(usize::MAX)
-        }
     }
 }
 
