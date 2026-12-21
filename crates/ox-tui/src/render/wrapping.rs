@@ -8,11 +8,16 @@ use textwrap::wrap_algorithms::Penalties;
 use textwrap::{Options, WordSplitter, WrapAlgorithm};
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
+use crate::render::markdown::{
+    ASCII_UNORDERED_BULLET, TASK_CHECKED, TASK_UNCHECKED, UNORDERED_BULLET,
+};
+
 #[derive(Debug, Clone)]
 pub(crate) struct WrapOptions<'a> {
     width: usize,
     initial_indent: Vec<Span<'a>>,
     subsequent_indent: Vec<Span<'a>>,
+    hanging_indent: bool,
 }
 
 impl<'a> WrapOptions<'a> {
@@ -21,6 +26,7 @@ impl<'a> WrapOptions<'a> {
             width,
             initial_indent: Vec::new(),
             subsequent_indent: Vec::new(),
+            hanging_indent: false,
         }
     }
 
@@ -33,6 +39,50 @@ impl<'a> WrapOptions<'a> {
         self.subsequent_indent = spans;
         self
     }
+
+    pub(crate) fn hanging_indent(mut self, enabled: bool) -> Self {
+        self.hanging_indent = enabled;
+        self
+    }
+}
+
+/// Returns the hanging indent width in display columns for a rendered Markdown list item
+/// (`• `, `* `, `<n>. `, optional `[ ] ` / `[x] `) or its indented continuation paragraph,
+/// or `0` when the line has no hanging indent.
+pub(crate) fn list_hanging_indent_width(text: &str) -> usize {
+    let leading_spaces = text.bytes().take_while(|&b| b == b' ').count();
+    let after_spaces = &text[leading_spaces..];
+    if after_spaces.is_empty() {
+        return 0;
+    }
+
+    if let Some(after_marker) = strip_list_marker(after_spaces) {
+        let after_task = after_marker
+            .strip_prefix(TASK_CHECKED)
+            .or_else(|| after_marker.strip_prefix(TASK_UNCHECKED))
+            .unwrap_or(after_marker);
+        if after_task.is_empty() {
+            return 0;
+        }
+        let prefix_len = text.len() - after_task.len();
+        return text[..prefix_len].width();
+    }
+
+    leading_spaces
+}
+
+fn strip_list_marker(text: &str) -> Option<&str> {
+    if let Some(rest) = text
+        .strip_prefix(UNORDERED_BULLET)
+        .or_else(|| text.strip_prefix(ASCII_UNORDERED_BULLET))
+    {
+        return Some(rest);
+    }
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0 {
+        return text[digits..].strip_prefix(". ");
+    }
+    None
 }
 
 pub(crate) const fn ellipsis_for_width(max_width: usize, ascii: bool) -> &'static str {
@@ -231,10 +281,17 @@ pub(crate) fn wrap_owned_line(
 }
 
 pub(crate) fn wrap_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'static>> {
-    let options = WrapOptions::new(width);
+    wrap_lines_with_options(lines, &WrapOptions::new(width))
+}
+
+pub(crate) fn wrap_markdown_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'static>> {
+    wrap_lines_with_options(lines, &WrapOptions::new(width).hanging_indent(true))
+}
+
+fn wrap_lines_with_options(lines: &[Line<'_>], options: &WrapOptions<'_>) -> Vec<Line<'static>> {
     let mut out = Vec::with_capacity(lines.len());
     for line in lines {
-        out.extend(wrap_line(line, &options));
+        out.extend(wrap_line(line, options));
     }
     out
 }
@@ -308,8 +365,19 @@ fn wrap_line_slow(
         }
     }
 
+    let base_subsequent_w = spans_width(&options.subsequent_indent);
+    let extra_hanging_w = if options.hanging_indent {
+        let hanging = list_hanging_indent_width(&full_text);
+        if base_subsequent_w.saturating_add(hanging) < options.width {
+            hanging
+        } else {
+            0
+        }
+    } else {
+        0
+    };
     let initial_pad = " ".repeat(initial_width);
-    let subsequent_pad = " ".repeat(spans_width(&options.subsequent_indent));
+    let subsequent_pad = " ".repeat(base_subsequent_w + extra_hanging_w);
     let tw_options = Options::new(options.width)
         .initial_indent(&initial_pad)
         .subsequent_indent(&subsequent_pad)
@@ -329,8 +397,12 @@ fn wrap_line_slow(
             } else {
                 &options.subsequent_indent
             };
-            let mut row_spans = Vec::with_capacity(prefix.len() + 1);
+            let has_hanging = row_idx > 0 && extra_hanging_w > 0;
+            let mut row_spans = Vec::with_capacity(prefix.len() + usize::from(has_hanging) + 1);
             push_cloned_spans(prefix, &mut row_spans);
+            if has_hanging {
+                row_spans.push(Span::raw(" ".repeat(extra_hanging_w)));
+            }
             slice_styled_spans(&full_text, &span_bounds, start, end, &mut row_spans);
             build_line(row_spans, line)
         })
@@ -425,8 +497,8 @@ mod tests {
     use ratatui::text::{Line, Span};
 
     use super::{
-        WrapOptions, clamp_wrapped_lines, truncate_to_width, wrap_line, wrap_lines,
-        wrap_owned_line, wrap_raw_line_ranges,
+        WrapOptions, clamp_wrapped_lines, list_hanging_indent_width, truncate_to_width, wrap_line,
+        wrap_lines, wrap_markdown_lines, wrap_owned_line, wrap_raw_line_ranges,
     };
     use crate::test_support::line_text;
 
@@ -719,5 +791,93 @@ mod tests {
         let mut short = vec![Line::from("only")];
         clamp_wrapped_lines(&mut short, 2, 10, style, true);
         assert_eq!(short.len(), 1);
+    }
+
+    #[test]
+    fn wrap_markdown_lines_applies_hanging_indent_for_lists_and_continuations() {
+        let indent_cases = [
+            ("• item", 2),
+            ("* item", 2),
+            ("1. item", 3),
+            ("10. item", 4),
+            ("• [ ] task", 6),
+            ("• [x] done", 6),
+            ("   • nested", 5),
+            ("   continuation", 3),
+            ("plain text", 0),
+            ("• ", 0),
+            ("   ", 0),
+        ];
+        for (input, expected) in indent_cases {
+            assert_eq!(
+                list_hanging_indent_width(input),
+                expected,
+                "input={input:?}"
+            );
+        }
+
+        let wrap_cases = [
+            (
+                "unordered bullet",
+                "• alpha beta gamma",
+                12,
+                vec!["• alpha beta", "  gamma"],
+            ),
+            (
+                "ascii bullet",
+                "* alpha beta gamma",
+                12,
+                vec!["* alpha beta", "  gamma"],
+            ),
+            (
+                "ordered single digit",
+                "1. alpha beta gamma",
+                13,
+                vec!["1. alpha beta", "   gamma"],
+            ),
+            (
+                "ordered double digit",
+                "10. alpha beta gamma",
+                14,
+                vec!["10. alpha beta", "    gamma"],
+            ),
+            (
+                "unchecked task",
+                "• [ ] alpha beta gamma",
+                16,
+                vec!["• [ ] alpha beta", "      gamma"],
+            ),
+            (
+                "checked task",
+                "• [x] alpha beta gamma",
+                16,
+                vec!["• [x] alpha beta", "      gamma"],
+            ),
+            (
+                "nested under ordered",
+                "   • alpha beta gamma",
+                15,
+                vec!["   • alpha beta", "     gamma"],
+            ),
+            (
+                "continuation paragraph",
+                "   alpha beta gamma",
+                13,
+                vec!["   alpha beta", "   gamma"],
+            ),
+        ];
+        for (label, input, width, expected) in wrap_cases {
+            let wrapped = wrap_markdown_lines(&[Line::from(input)], width);
+            let actual: Vec<String> = wrapped.iter().map(line_text).collect();
+            assert_eq!(actual, expected, "{label}");
+        }
+
+        let plain = wrap_lines(&[Line::from("1. alpha beta gamma")], 13);
+        let plain_texts: Vec<String> = plain.iter().map(line_text).collect();
+        assert_eq!(
+            plain_texts,
+            vec!["1. alpha beta", "gamma"],
+            "plain wrap_lines must not apply markdown hanging indent"
+        );
     }
 }

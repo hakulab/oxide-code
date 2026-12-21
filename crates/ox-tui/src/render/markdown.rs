@@ -21,6 +21,10 @@ use crate::style::theme::Theme;
 const THEMATIC_BREAK_RULE: &str = "────────────────────";
 const ASCII_THEMATIC_BREAK_RULE: &str = "--------------------";
 const CODE_COPY_MIN_GAP: usize = 2;
+pub(crate) const UNORDERED_BULLET: &str = "• ";
+pub(crate) const ASCII_UNORDERED_BULLET: &str = "* ";
+pub(crate) const TASK_UNCHECKED: &str = "[ ] ";
+pub(crate) const TASK_CHECKED: &str = "[x] ";
 
 const fn parser_options() -> Options {
     Options::ENABLE_TABLES
@@ -217,6 +221,7 @@ enum ListKind {
 struct ListState {
     kind: ListKind,
     item_pending_marker: bool,
+    item_indent: usize,
 }
 
 struct CodeBlockState {
@@ -368,6 +373,7 @@ impl<'a> MarkdownRenderer<'a> {
                 self.list_stack.push(ListState {
                     kind,
                     item_pending_marker: false,
+                    item_indent: 0,
                 });
             }
 
@@ -375,6 +381,7 @@ impl<'a> MarkdownRenderer<'a> {
                 self.flush_line();
                 if let Some(list) = self.list_stack.last_mut() {
                     list.item_pending_marker = true;
+                    list.item_indent = 0;
                 }
             }
 
@@ -710,10 +717,31 @@ impl<'a> MarkdownRenderer<'a> {
 
     fn handle_task_list_marker(&mut self, checked: bool) {
         self.ensure_line_prefix();
-        let marker = if checked { "[x] " } else { "[ ] " };
+        let marker = if checked {
+            TASK_CHECKED
+        } else {
+            TASK_UNCHECKED
+        };
+        if let Some(list) = self.list_stack.last_mut() {
+            list.item_indent += marker.width();
+        }
         self.current_spans
             .push(Span::styled(marker, self.theme.markdown.bullet));
         self.line_has_content = true;
+    }
+
+    fn parent_list_indent(&self) -> usize {
+        self.list_stack
+            .iter()
+            .take(self.list_stack.len().saturating_sub(1))
+            .map(|state| {
+                if state.item_indent > 0 {
+                    state.item_indent
+                } else {
+                    UNORDERED_BULLET.width()
+                }
+            })
+            .sum()
     }
 
     fn blockquote_prefix_spans(&self) -> Vec<Span<'static>> {
@@ -738,27 +766,32 @@ impl<'a> MarkdownRenderer<'a> {
 
         self.current_spans.extend(self.blockquote_prefix_spans());
 
-        let depth = self.list_stack.len();
-        if let Some(list) = self.list_stack.last_mut() {
-            let indent = "  ".repeat(depth - 1);
+        if !self.list_stack.is_empty() {
+            let parent_indent = self.parent_list_indent();
+            let list = self.list_stack.last_mut().expect("list_stack is non-empty");
             if list.item_pending_marker {
                 list.item_pending_marker = false;
-                let marker = match &mut list.kind {
-                    ListKind::Unordered => {
-                        let bullet = if self.ascii { "* " } else { "• " };
-                        format!("{indent}{bullet}")
+                let bullet = match &mut list.kind {
+                    ListKind::Unordered => if self.ascii {
+                        ASCII_UNORDERED_BULLET
+                    } else {
+                        UNORDERED_BULLET
                     }
+                    .to_owned(),
                     ListKind::Ordered(number) => {
-                        let label = format!("{indent}{number}. ");
+                        let label = format!("{number}. ");
                         *number += 1;
                         label
                     }
                 };
+                list.item_indent = bullet.width();
+                let marker = format!("{}{bullet}", " ".repeat(parent_indent));
                 self.current_spans
                     .push(Span::styled(marker, self.theme.markdown.bullet));
             } else {
+                let total_indent = parent_indent + list.item_indent;
                 self.current_spans
-                    .push(Span::styled("  ".repeat(depth), self.base_style));
+                    .push(Span::styled(" ".repeat(total_indent), self.base_style));
             }
         }
     }

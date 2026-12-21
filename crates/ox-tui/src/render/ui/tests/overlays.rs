@@ -8,16 +8,17 @@ use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use ox_core::message::Message;
 use ox_core::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, text_turn, tool_call_turn};
 use ox_core::tools::{ToolContext, ToolRegistry};
+use ratatui::layout::Position;
 use serde_json::json;
 use tempfile::TempDir;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, row_text,
-    test_app, type_text,
+    key, render_buffer, render_frame, render_snapshot, render_snapshot_matrix, render_to_string,
+    row_text, test_app, type_text,
 };
 use crate::app::App;
-use crate::input::overlay::Overlay;
+use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget};
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::permissions::{PendingPermissionRequest, permission_channel};
 use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
@@ -809,5 +810,92 @@ fn permission_overlay_preserves_arguments_after_html_like_reason() {
     assert!(
         rendered.contains(r#"{"command":"echo visible-after-html"}"#),
         "HTML-like hook reason must not hide serialized arguments:\n{rendered}"
+    );
+}
+
+#[test]
+fn searchable_overlays_place_cursor_on_search_bar_for_select_and_palette() {
+    // Overlay::Select
+    let mut app = test_app();
+    app.open_overlay(Overlay::select(
+        "Select Model",
+        vec!["alpha".into(), "beta".into(), "gamma".into()],
+    ));
+    let (buf, empty_cursor) = render_frame(&app, 80, 16);
+    let search_y = (0..buf.area.height)
+        .find(|&y| row_text(&buf, y).contains("Type to filter..."))
+        .expect("select search row");
+    let search_row = row_text(&buf, search_y);
+    let query_start_x = u16::try_from(
+        search_row[..search_row.find("Type to filter...").expect("placeholder")].width(),
+    )
+    .expect("x fits in u16");
+    assert_eq!(
+        empty_cursor,
+        Position::new(query_start_x, search_y),
+        "Select overlay should place cursor at start of search bar when query is empty"
+    );
+
+    type_text(&mut app, "alp");
+    let (typed_buf, typed_cursor) = render_frame(&app, 80, 16);
+    let typed_search_y = (0..typed_buf.area.height)
+        .find(|&y| row_text(&typed_buf, y).contains("alp"))
+        .expect("filtered select search row");
+    assert_eq!(
+        typed_cursor,
+        Position::new(query_start_x + 3, typed_search_y),
+        "Select overlay should advance cursor with typed query"
+    );
+
+    app.handle_key(key(KeyCode::Left));
+    let (_, moved_cursor) = render_frame(&app, 80, 16);
+    assert_eq!(
+        moved_cursor,
+        Position::new(query_start_x + 2, typed_search_y),
+        "Select overlay cursor should follow Left arrow inside query"
+    );
+
+    // Overlay::Palette
+    let mut palette_app = test_app();
+    palette_app.open_overlay(Overlay::palette(
+        "Command Palette",
+        vec![
+            PaletteEntry {
+                name: "/help".into(),
+                description: "Show help".into(),
+                shortcut: None,
+                target: PaletteTarget::SlashCommand("help".into()),
+            },
+            PaletteEntry {
+                name: "/clear".into(),
+                description: "Clear transcript".into(),
+                shortcut: None,
+                target: PaletteTarget::SlashCommand("clear".into()),
+            },
+        ],
+    ));
+    let (pbuf, p_empty_cursor) = render_frame(&palette_app, 80, 16);
+    let p_search_y = (0..pbuf.area.height)
+        .find(|&y| row_text(&pbuf, y).contains("Type to filter..."))
+        .expect("palette search row");
+    let p_row = row_text(&pbuf, p_search_y);
+    let p_start_x =
+        u16::try_from(p_row[..p_row.find("Type to filter...").expect("placeholder")].width())
+            .expect("x fits in u16");
+    assert_eq!(
+        p_empty_cursor,
+        Position::new(p_start_x, p_search_y),
+        "Palette overlay should place cursor at start of search bar when query is empty"
+    );
+
+    type_text(&mut palette_app, "clear");
+    let (p_typed_buf, p_typed_cursor) = render_frame(&palette_app, 80, 16);
+    let p_typed_search_y = (0..p_typed_buf.area.height)
+        .find(|&y| row_text(&p_typed_buf, y).contains("clear"))
+        .expect("filtered palette search row");
+    assert_eq!(
+        p_typed_cursor,
+        Position::new(p_start_x + 5, p_typed_search_y),
+        "Palette overlay should advance cursor with typed query"
     );
 }

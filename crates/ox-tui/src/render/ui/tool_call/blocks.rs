@@ -9,7 +9,8 @@ use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    DiffStats, GutterCtx, digit_width, push_gutter_line, push_truncated_notice, sanitize_body_line,
+    DiffStats, GutterCtx, digit_width, push_gutter_line, push_gutter_markdown_line,
+    push_truncated_notice, sanitize_body_line,
 };
 use crate::render::highlight::HighlightState;
 use crate::render::markdown::{MarkdownOptions, render_markdown};
@@ -554,7 +555,7 @@ fn render_markdown_block(
             .ascii(gutter_ctx.ascii);
         let md_lines = render_markdown(content, &md_opts);
         for md_line in md_lines {
-            push_gutter_line(out, md_line, gutter_ctx);
+            push_gutter_markdown_line(out, md_line, gutter_ctx);
         }
     }
 

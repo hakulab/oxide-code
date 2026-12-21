@@ -23,7 +23,7 @@ use super::{
     render_to_string, render_with_cursor, shift, test_app, type_text,
 };
 use crate::ModePolicySummary;
-use crate::app::App;
+use crate::app::{App, PluginLoadKind};
 use crate::input::overlay::Overlay;
 use crate::notices::{Notice, NoticeAction, NoticeSeverity};
 use crate::render::hit_map::HitTarget;
@@ -1301,8 +1301,8 @@ fn notice_bar_height_zero_when_empty_right_aligns_above_input_and_truncates_narr
     );
     let notice_row = wide.lines().nth(notice_y).expect("notice row");
     assert!(
-        notice_row.ends_with("✗ proxy/db: failed · click or /plugin (+1)"),
-        "wide NoticeBar should right-align primary notice with hint and (+N), got: {notice_row:?}"
+        notice_row.ends_with("✗ proxy/db: failed · click or /plugin (+1) "),
+        "wide NoticeBar should right-align primary notice with 1-col right margin, hint, and (+N), got: {notice_row:?}"
     );
     assert!(
         notice_row.starts_with("   "),
@@ -1313,9 +1313,10 @@ fn notice_bar_height_zero_when_empty_right_aligns_above_input_and_truncates_narr
     let hits = app.hit_map().borrow();
     assert_eq!(hits.hit_test(0, notice_row_u16), None);
     assert_eq!(
-        hits.hit_test(79, notice_row_u16),
+        hits.hit_test(78, notice_row_u16),
         Some(HitTarget::NoticeBar)
     );
+    assert_eq!(hits.hit_test(79, notice_row_u16), None);
     drop(hits);
 
     let narrow = render_to_string(&app, 24, 12);
@@ -1366,8 +1367,8 @@ fn notice_bar_colocates_with_activity_indicator_on_wide_and_stacks_above_on_narr
     assert!(
         shared_row.starts_with("⣾ Thinking...")
             && shared_row.contains(")  ")
-            && shared_row.ends_with("✗ proxy/db: failed · click or /plugin"),
-        "co-located row should separate left activity indicator and right notice pill, got: {shared_row:?}"
+            && shared_row.ends_with("✗ proxy/db: failed · click or /plugin "),
+        "co-located row should separate left activity indicator and right notice pill with 1-col right margin, got: {shared_row:?}"
     );
 
     let shared_row_u16 = u16::try_from(activity_y).expect("row fits in u16");
@@ -1378,10 +1379,11 @@ fn notice_bar_colocates_with_activity_indicator_on_wide_and_stacks_above_on_narr
         "clicking ActivityIndicator must not hit NoticeBar"
     );
     assert_eq!(
-        hits.hit_test(89, shared_row_u16),
+        hits.hit_test(88, shared_row_u16),
         Some(HitTarget::NoticeBar),
         "clicking right-aligned NoticeBar pill must hit NoticeBar"
     );
+    assert_eq!(hits.hit_test(89, shared_row_u16), None);
     drop(hits);
 
     let narrow = render_to_string(&app, 48, 12);
@@ -1708,5 +1710,121 @@ fn task_strip_and_chrome_sanitize_untrusted_single_line_fields() {
     assert!(
         screen.contains("[image/png: chip    1.png]"),
         "sanitized attachment chip expected in:\n{screen}"
+    );
+}
+
+#[test]
+fn contextual_hint_adds_top_blank_row_when_transcript_non_empty() {
+    let mut app = test_app().with_messages(vec![
+        Message::user("first question"),
+        Message::assistant("line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8"),
+    ]);
+    activate_dynamic_hint(&mut app, "test.pad", "Try /diff to inspect changes");
+
+    let screen = render_to_string(&app, 80, 12);
+    let tip_y = find_row(&screen, "Tip: Try /diff to inspect changes");
+    let row_above_tip = screen.lines().nth(tip_y - 1).expect("row above tip");
+    assert!(
+        row_above_tip.trim().is_empty(),
+        "non-empty transcript must leave 1 blank row above ContextualHint:\n{screen}"
+    );
+
+    let mut empty_app = test_app();
+    activate_dynamic_hint(&mut empty_app, "test.pad", "Try /diff to inspect changes");
+    let empty_screen = render_to_string(&empty_app, 80, 12);
+    let empty_tip_y = find_row(&empty_screen, "Tip: Try /diff to inspect changes");
+    let empty_input_y = find_row(&empty_screen, "Ask anything...");
+    assert!(
+        empty_tip_y < empty_input_y,
+        "empty transcript tip should still render above composer:\n{empty_screen}"
+    );
+}
+
+#[test]
+fn startup_plugin_loading_hides_transient_manual_badge_until_loaded_or_user_selected() {
+    let mut cfg = TuiConfig::default();
+    cfg.layout.slots = vec![
+        LayoutSlot::Header,
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+        LayoutSlot::Statusline,
+    ];
+    let mut app = test_app()
+        .with_tui_config(cfg)
+        .with_session_mode(SessionMode::Manual);
+    app.begin_plugin_load(PluginLoadKind::Startup);
+
+    let during_startup = render_to_string(&app, 90, 14);
+    assert!(
+        !during_startup.contains("[MANUAL]"),
+        "transient startup Manual mode must not render [MANUAL] badge while loading plugins:\n{during_startup}"
+    );
+    assert_eq!(app.visible_session_mode(), None);
+
+    _ = app.finish_plugin_load();
+    let after_startup = render_to_string(&app, 90, 14);
+    assert_eq!(
+        after_startup.matches("[MANUAL]").count(),
+        2,
+        "after startup finishes in Manual mode, both header and composer should show [MANUAL]:\n{after_startup}"
+    );
+    assert_eq!(app.visible_session_mode(), Some(SessionMode::Manual));
+
+    // Reloading plugins after startup must not hide [MANUAL].
+    app.begin_plugin_load(PluginLoadKind::Reload);
+    let during_reload = render_to_string(&app, 90, 14);
+    assert_eq!(
+        during_reload.matches("[MANUAL]").count(),
+        2,
+        "plugin reload must keep [MANUAL] visible:\n{during_reload}"
+    );
+    _ = app.finish_plugin_load();
+
+    // User-selected Manual mode during startup must still display [MANUAL].
+    app.begin_plugin_load(PluginLoadKind::Startup);
+    app.handle_key(shift(KeyCode::BackTab));
+    app.set_session_mode(SessionMode::Manual);
+    let user_selected = render_to_string(&app, 90, 14);
+    assert!(
+        user_selected.contains("[MANUAL]"),
+        "explicit user mode selection during startup must display [MANUAL]:\n{user_selected}"
+    );
+}
+
+#[test]
+fn notice_bar_truncates_message_before_dropping_action_hint_and_leaves_right_margin() {
+    let mut app = test_app();
+    app.notices_mut().upsert(
+        Notice::new(
+            "svc.down",
+            NoticeSeverity::Error,
+            "proxy/very-long-service-name: connection refused",
+        )
+        .with_action(NoticeAction::OpenPluginStatus)
+        .with_action_hint("click or /plugins")
+        .queued(),
+    );
+    app.notices_mut()
+        .upsert(Notice::new("svc.slow", NoticeSeverity::Warn, "proxy/cache: degraded").queued());
+
+    // At 46 cols (45 usable after 1-col right margin): prefix(2) + hint(20) + extra(5) = 27,
+    // leaving 18 cols (>= 12) for the truncated message while preserving hint + (+1).
+    let constrained = render_to_string(&app, 46, 12);
+    let notice_y = find_row(&constrained, "✗ ");
+    let notice_row = constrained.lines().nth(notice_y).expect("notice row");
+    assert!(
+        notice_row.contains('…')
+            && notice_row.contains("· click or /plugins")
+            && notice_row.ends_with("(+1) "),
+        "constrained NoticeBar should truncate message with ellipsis while keeping hint, (+1), and 1-col right margin, got: {notice_row:?}"
+    );
+
+    // At 24 cols, hint no longer fits with 12-col message budget, so fall back to dropping hint.
+    let tiny = render_to_string(&app, 24, 12);
+    let tiny_y = find_row(&tiny, "✗ ");
+    let tiny_row = tiny.lines().nth(tiny_y).expect("tiny notice row");
+    assert!(
+        !tiny_row.contains("click or /plugins") && tiny_row.ends_with("(+1) "),
+        "very narrow NoticeBar should drop hint while keeping (+1) and 1-col right margin, got: {tiny_row:?}"
     );
 }

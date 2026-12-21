@@ -145,7 +145,9 @@ pub(super) fn render_input(
         ctx.theme.chrome.border
     };
 
-    let mode_badge = format_session_mode_badge(app.session_mode(), ctx, ascii);
+    let mode_badge = app
+        .visible_session_mode()
+        .and_then(|mode| format_session_mode_badge(mode, ctx, ascii));
     let content_area =
         render_input_border(cfg.border, border_style, mode_badge, ascii, frame, area);
     let prompt_style = if focused {

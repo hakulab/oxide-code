@@ -134,6 +134,7 @@ pub(super) fn split_wide(pane: SidePane, area: Rect) -> [Rect; 2] {
             Constraint::Percentage(100 - CHAT_PANE_WIDTH_PERCENT),
             Constraint::Percentage(CHAT_PANE_WIDTH_PERCENT),
         ])
+        .spacing(1)
         .areas(area),
         SidePane::Diff => {
             let target =
@@ -141,8 +142,10 @@ pub(super) fn split_wide(pane: SidePane, area: Rect) -> [Rect; 2] {
                     .unwrap_or(DIFF_PANE_MAX_WIDTH);
             let side_width = target
                 .clamp(DIFF_PANE_MIN_WIDTH, DIFF_PANE_MAX_WIDTH)
-                .min(area.width.saturating_sub(1));
-            Layout::horizontal([Constraint::Min(1), Constraint::Length(side_width)]).areas(area)
+                .min(area.width.saturating_sub(2));
+            Layout::horizontal([Constraint::Min(1), Constraint::Length(side_width)])
+                .spacing(1)
+                .areas(area)
         }
     }
 }

@@ -3,11 +3,12 @@ use insta::assert_snapshot;
 use ox_core::message::Message;
 use ox_core::session::ForkPoint;
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
+use ratatui::layout::Position;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, row_text,
-    test_app, test_app_with_sessions, type_text,
+    ctrl, key, render_buffer, render_frame, render_snapshot, render_snapshot_matrix,
+    render_to_string, row_text, test_app, test_app_with_sessions, type_text,
 };
 use crate::app::{App, FullscreenMode, ResumeState};
 use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
@@ -556,5 +557,64 @@ fn resume_picker_and_fullscreen_notice_sanitize_untrusted_fields() {
     assert!(
         notice_frame.contains("notice    msg"),
         "sanitized fullscreen notice expected in:\n{notice_frame}"
+    );
+}
+
+#[test]
+fn resume_places_cursor_on_search_bar_and_rename_footer() {
+    let (mut app, _store) = test_app_with_sessions([SessionSeed::new("s-cursor")
+        .title("Alpha Session")
+        .working_dir("/work/ox")]);
+    app = app.with_cwd("/work/ox");
+
+    type_text(&mut app, "/resume");
+    app.handle_key(key(KeyCode::Enter));
+
+    let (buf, empty_cursor) = render_frame(&app, 100, 14);
+    let search_row = row_text(&buf, 0);
+    let query_start_x = u16::try_from(
+        search_row[..search_row
+            .find("Search sessions")
+            .expect("search placeholder")]
+            .width(),
+    )
+    .expect("x fits in u16");
+    assert_eq!(
+        empty_cursor,
+        Position::new(query_start_x, 0),
+        "/resume should place cursor at start of search bar when query is empty"
+    );
+
+    type_text(&mut app, "Alp");
+    let (_, typed_cursor) = render_frame(&app, 100, 14);
+    assert_eq!(
+        typed_cursor,
+        Position::new(query_start_x + 3, 0),
+        "/resume should advance search cursor as query is typed"
+    );
+
+    app.handle_key(key(KeyCode::Backspace));
+    let (_, moved_cursor) = render_frame(&app, 100, 14);
+    assert_eq!(
+        moved_cursor,
+        Position::new(query_start_x + 2, 0),
+        "/resume search cursor should retreat on Backspace"
+    );
+
+    // Entering rename mode moves cursor to the inline rename footer on the bottom row.
+    app.handle_key(ctrl('r'));
+    let (rename_buf, rename_cursor) = render_frame(&app, 100, 14);
+    let footer_row = row_text(&rename_buf, 13);
+    assert!(
+        footer_row.contains("Rename: Alpha Session_"),
+        "rename footer expected on bottom row, got: {footer_row:?}"
+    );
+    let expected_rename_x =
+        u16::try_from(footer_row[..footer_row.find('_').expect("rename cursor marker")].width())
+            .expect("x fits in u16");
+    assert_eq!(
+        rename_cursor,
+        Position::new(expected_rename_x, 13),
+        "/resume rename mode should place terminal cursor on the rename footer"
     );
 }

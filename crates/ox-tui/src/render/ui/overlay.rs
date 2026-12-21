@@ -1,20 +1,23 @@
 //! Inline overlay and command palette rendering.
 
 use ratatui::Frame;
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use super::hint_bar::hint_separator;
-use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
+use super::{
+    bordered_block, line_cursor_col, list_item_prefix, place_line_cursor, search_icon_prefix,
+    visible_window,
+};
 use crate::app::{App, TopScrollState};
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::{Overlay, PaletteEntry, PermissionChoice};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
-use crate::render::wrapping::{truncate_to_width, wrap_lines};
+use crate::render::wrapping::{truncate_to_width, wrap_lines, wrap_markdown_lines};
 use crate::style::theme::RenderCtx;
 
 const MAX_OVERLAY_ITEMS: u16 = 6;
@@ -172,6 +175,7 @@ pub(super) fn render_overlay(
             let view = ListView {
                 title,
                 query: &list.query,
+                cursor: list.cursor,
                 selected: list.selected,
                 items: &items,
                 details,
@@ -232,6 +236,7 @@ pub(super) fn render_overlay(
             let view = ListView {
                 title,
                 query: &list.query,
+                cursor: list.cursor,
                 selected: list.selected,
                 items: &entries,
                 details: &[],
@@ -265,6 +270,7 @@ pub(super) fn render_overlay(
 struct ListView<'a, T> {
     title: &'a str,
     query: &'a str,
+    cursor: usize,
     selected: usize,
     items: &'a [T],
     details: &'a [String],
@@ -283,6 +289,7 @@ fn render_select_overlay(
             title: view.title,
             hint: "Enter select, Esc cancel",
             query: view.query,
+            cursor: view.cursor,
             empty_label: "(no matches)",
             selected: view.selected,
             items: view.items,
@@ -624,7 +631,7 @@ fn confirm_message_lines(
         .width(width_opt)
         .ascii(ascii);
     let rendered = render_markdown(message, &md_opts);
-    let mut wrapped = wrap_lines(&rendered, usize::from(content_width));
+    let mut wrapped = wrap_markdown_lines(&rendered, usize::from(content_width));
     if let Some(arguments) = arguments {
         let clean_args = crate::sanitize_body_line(arguments);
         let arg_lines = wrap_lines(
@@ -671,14 +678,7 @@ fn render_input_overlay(
     let widget = Paragraph::new(visible).block(block);
     frame.render_widget(widget, area);
 
-    if inner.width > 0 && inner.height > 0 {
-        let max_x = inner.x.saturating_add(inner.width.saturating_sub(1));
-        let cursor_x = inner
-            .x
-            .saturating_add(u16::try_from(cursor_col).unwrap_or(u16::MAX))
-            .min(max_x);
-        frame.set_cursor_position(Position::new(cursor_x, inner.y));
-    }
+    place_line_cursor(inner, cursor_col, frame);
 }
 
 fn slice_horizontal_input_window(value: &str, cursor: usize, max_width: usize) -> (String, usize) {
@@ -727,6 +727,7 @@ fn render_palette_overlay(
             title: view.title,
             hint: "Enter run, Esc cancel",
             query: view.query,
+            cursor: view.cursor,
             empty_label: "(no matching commands)",
             selected: view.selected,
             items: view.items,
@@ -1391,7 +1392,7 @@ fn info_body_lines(
         .width(width_opt)
         .ascii(ascii);
     let rendered = render_markdown(body, &md_opts);
-    let wrapped = wrap_lines(&rendered, usize::from(content_width));
+    let wrapped = wrap_markdown_lines(&rendered, usize::from(content_width));
     if wrapped.is_empty() {
         vec![Line::default()]
     } else {
@@ -1403,6 +1404,7 @@ struct SearchableListSpec<'a, T> {
     title: &'a str,
     hint: &'a str,
     query: &'a str,
+    cursor: usize,
     empty_label: &'a str,
     selected: usize,
     items: &'a [T],
@@ -1480,6 +1482,10 @@ fn render_searchable_list_overlay<T>(
     }
     let widget = Paragraph::new(lines).block(block);
     frame.render_widget(widget, area);
+
+    let icon_w = search_icon_prefix(spec.search_icon).width();
+    let cursor_col = line_cursor_col(icon_w, spec.query, spec.cursor);
+    place_line_cursor(inner, cursor_col, frame);
 }
 
 fn search_bar_lines(

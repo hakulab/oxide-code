@@ -686,9 +686,27 @@ pub(super) fn push_gutter_line(
     line: Line<'static>,
     gutter_ctx: &GutterCtx<'_>,
 ) {
+    push_gutter_line_with_indent(out, line, gutter_ctx, false);
+}
+
+pub(super) fn push_gutter_markdown_line(
+    out: &mut Vec<Line<'static>>,
+    line: Line<'static>,
+    gutter_ctx: &GutterCtx<'_>,
+) {
+    push_gutter_line_with_indent(out, line, gutter_ctx, true);
+}
+
+fn push_gutter_line_with_indent(
+    out: &mut Vec<Line<'static>>,
+    line: Line<'static>,
+    gutter_ctx: &GutterCtx<'_>,
+    hanging_indent: bool,
+) {
     let options = WrapOptions::new(gutter_ctx.width)
         .initial_indent(vec![gutter_ctx.gutter.clone()])
-        .subsequent_indent(vec![gutter_ctx.gutter.clone()]);
+        .subsequent_indent(vec![gutter_ctx.gutter.clone()])
+        .hanging_indent(hanging_indent);
     out.extend(wrap_owned_line(line, &options));
 }
 

@@ -20,7 +20,7 @@ use ox_core::agent::SteeringMessage;
 use ox_core::message::ContentBlock;
 use ox_core::permissions::SessionMode;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
@@ -63,6 +63,28 @@ pub(super) fn search_icon_prefix(search_icon: &str) -> String {
     } else {
         format!("{search_icon}  ")
     }
+}
+
+/// Places the terminal cursor on a single-line input or search bar at `col_offset` columns from
+/// `area.x`, clamped within `area`.
+pub(super) fn place_line_cursor(area: Rect, col_offset: usize, frame: &mut Frame) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let max_x = area.x.saturating_add(area.width.saturating_sub(1));
+    let cursor_x = area
+        .x
+        .saturating_add(u16::try_from(col_offset).unwrap_or(u16::MAX))
+        .min(max_x);
+    frame.set_cursor_position(Position::new(cursor_x, area.y));
+}
+
+/// Computes the display column offset for a byte `cursor` within `text` after a `prefix_width`-wide
+/// prefix, sanitized for single-line rendering.
+pub(super) fn line_cursor_col(prefix_width: usize, text: &str, cursor: usize) -> usize {
+    let cursor_byte = text.floor_char_boundary(cursor.min(text.len()));
+    let before = crate::sanitize_body_line(&text[..cursor_byte]);
+    prefix_width.saturating_add(before.width())
 }
 
 pub(super) fn list_item_prefix(is_selected: bool, gutter_width: usize) -> String {
@@ -185,29 +207,46 @@ pub(super) fn render_inline_draft_footer(
     let suffix = format!("  (Enter {submit_verb}{sep}Esc cancel)");
     let prefix_w = footer.prefix.width();
     let full_w = prefix_w + draft_text.width() + suffix.width();
-    let line = if full_w <= width {
-        Line::from(vec![
-            Span::styled(footer.prefix.to_owned(), ctx.theme.overlay.title),
-            Span::styled(draft_text, ctx.theme.overlay.selected),
-            Span::styled(suffix, ctx.theme.chrome.muted),
-        ])
+    let (line, cursor_col) = if full_w <= width {
+        (
+            Line::from(vec![
+                Span::styled(footer.prefix.to_owned(), ctx.theme.overlay.title),
+                Span::styled(draft_text, ctx.theme.overlay.selected),
+                Span::styled(suffix, ctx.theme.chrome.muted),
+            ]),
+            prefix_w + before.width(),
+        )
     } else if prefix_w < width {
         let rem = width - prefix_w;
-        let fitted_draft = match footer.overflow {
-            DraftOverflow::Tail => tail_to_width(&draft_text, rem),
-            DraftOverflow::Truncate => truncate_to_width(&draft_text, rem, ascii),
+        let (fitted_draft, rel_cursor) = match footer.overflow {
+            DraftOverflow::Tail => {
+                let fitted = tail_to_width(&draft_text, rem);
+                let rel = fitted.width().saturating_sub(after.width() + 1);
+                (fitted, rel)
+            }
+            DraftOverflow::Truncate => {
+                let fitted = truncate_to_width(&draft_text, rem, ascii);
+                (fitted, before.width().min(rem.saturating_sub(1)))
+            }
         };
-        Line::from(vec![
-            Span::styled(footer.prefix.to_owned(), ctx.theme.overlay.title),
-            Span::styled(fitted_draft, ctx.theme.overlay.selected),
-        ])
+        (
+            Line::from(vec![
+                Span::styled(footer.prefix.to_owned(), ctx.theme.overlay.title),
+                Span::styled(fitted_draft, ctx.theme.overlay.selected),
+            ]),
+            prefix_w + rel_cursor,
+        )
     } else {
-        Line::from(Span::styled(
-            truncate_to_width(footer.prefix, width, ascii),
-            ctx.theme.overlay.title,
-        ))
+        (
+            Line::from(Span::styled(
+                truncate_to_width(footer.prefix, width, ascii),
+                ctx.theme.overlay.title,
+            )),
+            width.saturating_sub(1),
+        )
     };
     frame.render_widget(Paragraph::new(line), area);
+    place_line_cursor(area, cursor_col, frame);
 }
 
 pub(super) fn bordered_block<'a>(
@@ -242,6 +281,8 @@ const MAX_HINT_ROWS: u16 = 2;
 const MIN_TRANSCRIPT_ROWS: u16 = 3;
 const MAX_PENDING_STEERING_ROWS: usize = 3;
 const ACTIVITY_NOTICE_GAP: usize = 2;
+const MIN_NOTICE_MESSAGE_COLS: usize = 12;
+const MIN_NARROW_NOTICE_MESSAGE_COLS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedSlot {
@@ -341,7 +382,7 @@ fn render_main_layout(
         &config.glyphs.attachment,
         root_area.width,
     );
-    let hint_height = compute_hint_height(app, root_area.width);
+    let hint_height = compute_hint_height(app, config, root_area.width);
     let statusline_height = statusline_height(app);
     let completion = if app.overlay().is_none() {
         app.active_trigger()
@@ -783,7 +824,9 @@ fn render_header(
             }
         })
         .flatten();
-    let mode_badge = format_session_mode_badge(app.session_mode(), ctx, ascii);
+    let mode_badge = app
+        .visible_session_mode()
+        .and_then(|mode| format_session_mode_badge(mode, ctx, ascii));
     let mode_badge_w = mode_badge.as_ref().map_or(0, |(text, _)| 1 + text.width());
     let side_badge_w = side_badge.as_deref().map_or(0, str::width);
 
@@ -860,27 +903,38 @@ pub(super) fn format_session_mode_badge(
     }
 }
 
-fn compute_hint_height(app: &App, area_width: u16) -> u16 {
+fn contextual_hint_has_top_pad(app: &App, config: &TuiConfig) -> bool {
+    app.active_hint().is_some()
+        && !config.layout.slots.contains(&LayoutSlot::Hints)
+        && !app.entries().is_empty()
+}
+
+fn compute_hint_height(app: &App, config: &TuiConfig, area_width: u16) -> u16 {
     let Some(hint) = app.active_hint() else {
         return 1;
     };
     let rows =
         wrap_raw_line_ranges(&contextual_hint_text(&hint.text), usize::from(area_width)).len();
-    u16::try_from(rows)
+    let text_rows = u16::try_from(rows)
         .unwrap_or(MAX_HINT_ROWS)
-        .clamp(1, MAX_HINT_ROWS)
+        .clamp(1, MAX_HINT_ROWS);
+    text_rows.saturating_add(u16::from(contextual_hint_has_top_pad(app, config)))
 }
 
 fn render_hints(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
     let width = usize::from(area.width);
     let ascii = config.glyphs.is_ascii();
     if let Some(hint) = app.active_hint() {
-        let lines = wrap_contextual_hint(
+        let mut lines = Vec::new();
+        if contextual_hint_has_top_pad(app, config) {
+            lines.push(Line::default());
+        }
+        lines.extend(wrap_contextual_hint(
             &contextual_hint_text(&hint.text),
             width,
             ctx.theme.chrome.muted,
             ascii,
-        );
+        ));
         frame.render_widget(Paragraph::new(lines), area);
     } else {
         let line = fit_hint_bar(None, HINT_ITEMS, ctx.theme.chrome.muted, width, ascii);
@@ -1471,6 +1525,7 @@ impl NoticeBarParts<'_> {
             + self.message.width()
             + self.hint_text.as_deref().map_or(0, str::width)
             + self.extra_text.as_deref().map_or(0, str::width)
+            + 1
     }
 }
 
@@ -1500,6 +1555,26 @@ fn build_notice_bar_parts<'a>(
     })
 }
 
+fn build_notice_spans(
+    parts: &NoticeBarParts<'_>,
+    message: String,
+    include_hint: bool,
+    include_extra: bool,
+    muted_style: Style,
+) -> Vec<Span<'static>> {
+    let mut spans = vec![
+        Span::styled(parts.prefix.clone(), parts.indicator_style),
+        Span::styled(message, parts.message_style),
+    ];
+    if include_hint && let Some(hint) = &parts.hint_text {
+        spans.push(Span::styled(hint.clone(), muted_style));
+    }
+    if include_extra && let Some(badge) = &parts.extra_text {
+        spans.push(Span::styled(badge.clone(), muted_style));
+    }
+    spans
+}
+
 fn render_notice_bar(
     parts: &NoticeBarParts<'_>,
     ctx: RenderCtx<'_>,
@@ -1508,59 +1583,52 @@ fn render_notice_bar(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let width = usize::from(area.width);
-    if width == 0 || area.height == 0 {
+    let area_width = usize::from(area.width);
+    if area_width == 0 || area.height == 0 {
         return;
     }
 
+    // Reserve 1 trailing column when space allows so wide glyphs in `prefix` never clip the last
+    // character off the right edge.
+    let right_margin = usize::from(area_width > 1);
+    let width = area_width - right_margin;
     let prefix_w = parts.prefix.width();
     let msg_w = parts.message.width();
     let hint_w = parts.hint_text.as_deref().map_or(0, str::width);
     let extra_w = parts.extra_text.as_deref().map_or(0, str::width);
+    let muted = ctx.theme.chrome.muted;
 
     let spans = if prefix_w + msg_w + hint_w + extra_w <= width {
-        let mut spans = vec![
-            Span::styled(parts.prefix.clone(), parts.indicator_style),
-            Span::styled(parts.message.as_ref().to_owned(), parts.message_style),
-        ];
-        if let Some(hint) = &parts.hint_text {
-            spans.push(Span::styled(hint.clone(), ctx.theme.chrome.muted));
-        }
-        if let Some(badge) = &parts.extra_text {
-            spans.push(Span::styled(badge.clone(), ctx.theme.chrome.muted));
-        }
-        spans
+        build_notice_spans(parts, parts.message.as_ref().to_owned(), true, true, muted)
+    } else if hint_w > 0 && prefix_w + MIN_NOTICE_MESSAGE_COLS + hint_w + extra_w <= width {
+        let msg_budget = width - prefix_w - hint_w - extra_w;
+        build_notice_spans(
+            parts,
+            truncate_to_width(&parts.message, msg_budget, ascii),
+            true,
+            true,
+            muted,
+        )
     } else if prefix_w + msg_w + extra_w <= width {
-        let mut spans = vec![
-            Span::styled(parts.prefix.clone(), parts.indicator_style),
-            Span::styled(parts.message.as_ref().to_owned(), parts.message_style),
-        ];
-        if let Some(badge) = &parts.extra_text {
-            spans.push(Span::styled(badge.clone(), ctx.theme.chrome.muted));
-        }
-        spans
-    } else if extra_w > 0 && prefix_w + extra_w + 4 <= width {
+        build_notice_spans(parts, parts.message.as_ref().to_owned(), false, true, muted)
+    } else if extra_w > 0 && prefix_w + MIN_NARROW_NOTICE_MESSAGE_COLS + extra_w <= width {
         let msg_budget = width - prefix_w - extra_w;
-        let mut spans = vec![
-            Span::styled(parts.prefix.clone(), parts.indicator_style),
-            Span::styled(
-                truncate_to_width(&parts.message, msg_budget, ascii),
-                parts.message_style,
-            ),
-        ];
-        if let Some(badge) = &parts.extra_text {
-            spans.push(Span::styled(badge.clone(), ctx.theme.chrome.muted));
-        }
-        spans
+        build_notice_spans(
+            parts,
+            truncate_to_width(&parts.message, msg_budget, ascii),
+            false,
+            true,
+            muted,
+        )
     } else if prefix_w < width {
         let msg_budget = width - prefix_w;
-        vec![
-            Span::styled(parts.prefix.clone(), parts.indicator_style),
-            Span::styled(
-                truncate_to_width(&parts.message, msg_budget, ascii),
-                parts.message_style,
-            ),
-        ]
+        build_notice_spans(
+            parts,
+            truncate_to_width(&parts.message, msg_budget, ascii),
+            false,
+            false,
+            muted,
+        )
     } else {
         vec![Span::styled(
             truncate_to_width(&format!("{}{}", parts.prefix, parts.message), width, ascii),
@@ -1569,10 +1637,11 @@ fn render_notice_bar(
     };
 
     let content_w: usize = spans.iter().map(Span::width).sum();
+    let max_pill_w = area.width.saturating_sub(u16::from(area.width > 1));
     let pill_w = u16::try_from(content_w)
-        .unwrap_or(area.width)
-        .min(area.width);
-    let pill_x = area.x.saturating_add(area.width.saturating_sub(pill_w));
+        .unwrap_or(max_pill_w)
+        .min(max_pill_w);
+    let pill_x = area.x.saturating_add(max_pill_w.saturating_sub(pill_w));
     let pill_area = Rect::new(pill_x, area.y, pill_w, 1);
     hits.push(pill_area, HitTarget::NoticeBar);
     frame.render_widget(Paragraph::new(Line::from(spans)), pill_area);

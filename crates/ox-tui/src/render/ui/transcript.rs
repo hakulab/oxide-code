@@ -305,7 +305,7 @@ fn wrap_owned_lines_with_offsets(
     raw_lines: Vec<Line<'static>>,
     width: usize,
 ) -> (Vec<Line<'static>>, Vec<usize>) {
-    let options = WrapOptions::new(width);
+    let options = WrapOptions::new(width).hanging_indent(true);
     let mut wrapped = Vec::with_capacity(raw_lines.len());
     let mut offsets = Vec::with_capacity(raw_lines.len() + 1);
     for line in raw_lines {
@@ -699,6 +699,7 @@ fn render_assistant_entry(
         prefix,
         ctx.render.theme.message.assistant_prefix,
         ctx.inner_width,
+        true,
         Some((&rendered.copy_anchors, ctx.surface, entry_idx, code_hits)),
     );
 }
@@ -1065,7 +1066,7 @@ fn push_gutter_markdown_lines(
             });
             anchor_idx += 1;
         }
-        super::tool_call::push_gutter_line(out, line, gutter_ctx);
+        super::tool_call::push_gutter_markdown_line(out, line, gutter_ctx);
     }
 }
 
@@ -1098,6 +1099,7 @@ fn push_prefixed_text(
         prefix,
         prefix_style,
         width,
+        false,
         None,
     );
 }
@@ -1115,6 +1117,7 @@ fn push_prefixed_wrapped_lines<'a>(
     prefix: &MessagePrefix,
     prefix_style: Style,
     width: u16,
+    hanging_indent: bool,
     mut anchors: Option<PrefixedAnchorSink<'_>>,
 ) {
     let first = prefix.first();
@@ -1135,10 +1138,12 @@ fn push_prefixed_wrapped_lines<'a>(
     let width = usize::from(width);
     let first_options = WrapOptions::new(width)
         .initial_indent(first_indent)
-        .subsequent_indent(cont_indent.clone());
+        .subsequent_indent(cont_indent.clone())
+        .hanging_indent(hanging_indent);
     let rest_options = WrapOptions::new(width)
         .initial_indent(cont_indent.clone())
-        .subsequent_indent(cont_indent);
+        .subsequent_indent(cont_indent)
+        .hanging_indent(hanging_indent);
 
     let mut anchor_idx = 0usize;
     for (idx, line) in lines.into_iter().enumerate() {
