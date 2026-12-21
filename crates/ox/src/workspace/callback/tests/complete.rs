@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::super::{ReloadedRuntimeUpdate, SessionContextUpdate, WorkspaceHostCallback};
-use super::{CountingCallbackHandler, complete_prompt, test_profile_resolver};
+use super::CountingCallbackHandler;
 
 #[tokio::test]
 async fn workspace_host_callback_complete_forwards_request_and_concatenates_deltas() {
@@ -633,4 +633,45 @@ async fn assert_complete_pair(
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].model, expected_models.0);
     assert_eq!(requests[1].model, expected_models.1);
+}
+
+async fn complete_prompt(callback: &WorkspaceHostCallback, params: Value) -> String {
+    let val = callback
+        .handle_request(HOST_METHOD_COMPLETE, params)
+        .await
+        .expect("host/complete should succeed");
+    serde_json::from_value::<HostCompleteResult>(val)
+        .expect("deserialize HostCompleteResult")
+        .content
+}
+
+fn test_profile_resolver(
+    wire: &Arc<ScriptedWire>,
+    default_model: &str,
+    profile_name: &str,
+    profile_model: &str,
+) -> Arc<dyn ModelResolver> {
+    let profile = AgentProfile {
+        model: Some(profile_model.to_owned()),
+        ..Default::default()
+    };
+    Arc::new(ConfigModelResolver::new(
+        Arc::clone(wire) as Arc<dyn Wire>,
+        None,
+        ResolvedModelTarget {
+            wire: Arc::clone(wire) as Arc<dyn Wire>,
+            model: default_model.to_owned(),
+            provider: None,
+            pricing: None,
+            display_name: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            catalog_model: None,
+        },
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::from([(profile_name.to_owned(), profile)]),
+        ModelCatalog::default(),
+    ))
 }

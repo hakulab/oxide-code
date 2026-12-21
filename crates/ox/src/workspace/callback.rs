@@ -351,7 +351,7 @@ impl HostCallback for ScopedHostCallback {
     }
 }
 
-pub(super) fn emit_plugin_log(params: &HostLogParams) {
+fn emit_plugin_log(params: &HostLogParams) {
     let target = params.target.as_deref().unwrap_or("plugin");
     match params.level {
         HostLogLevel::Trace => tracing::trace!(target, message = %params.message, "plugin log"),

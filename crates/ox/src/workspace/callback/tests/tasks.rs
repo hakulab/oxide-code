@@ -1,6 +1,8 @@
+use std::path::Path;
 use std::sync::Arc;
 
-use ox_core::mailbox::ROOT_PEER_ID;
+use ox_core::agent::steering_channel;
+use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::plugin::{
     HostCallback as _, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
     PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
@@ -9,8 +11,8 @@ use ox_core::plugin::{
 use serde_json::json;
 use tempfile::TempDir;
 
-use super::super::ScopedHostCallback;
-use super::test_task_callback;
+use super::super::{ScopedHostCallback, WorkspaceHostCallback};
+use super::test_callback;
 
 #[tokio::test]
 async fn workspace_host_callback_tracks_plugin_tasks_and_delivers_completions() {
@@ -229,4 +231,18 @@ async fn workspace_host_callback_fails_orphaned_tasks_on_disconnect_and_reload()
     builder_scoped.handle_disconnect().await;
     assert!(task_rx.try_recv().is_err());
     assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
+}
+
+fn test_task_callback(
+    workdir: &Path,
+    task_tx: tokio::sync::mpsc::UnboundedSender<PluginTaskEvent>,
+) -> (Arc<WorkspaceHostCallback>, Arc<AgentMailbox>) {
+    let callback = Arc::new(test_callback(workdir).with_task_event_sender(Some(task_tx)));
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (root_tx, _root_rx) = steering_channel();
+    let (worker_tx, _worker_rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, root_tx);
+    _ = mailbox.register("worker-1", worker_tx);
+    callback.set_mailbox(Some(Arc::clone(&mailbox)));
+    (callback, mailbox)
 }

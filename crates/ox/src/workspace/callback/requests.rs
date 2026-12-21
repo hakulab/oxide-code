@@ -311,14 +311,6 @@ impl WorkspaceHostCallback {
         })
     }
 
-    fn resolve_live_tools(&self, session_id: Option<&str>) -> Option<Arc<ToolRegistry>> {
-        if let Some(ctx) = self.session_context(session_id) {
-            Some(ctx.context.tools)
-        } else {
-            self.read_state().tools.clone()
-        }
-    }
-
     fn resolve_invoke_tool_context(
         &self,
         plugin_name: &str,
@@ -372,6 +364,14 @@ impl WorkspaceHostCallback {
                 tools,
                 session_mode: Arc::clone(&state.session_mode),
             }
+        }
+    }
+
+    fn resolve_live_tools(&self, session_id: Option<&str>) -> Option<Arc<ToolRegistry>> {
+        if let Some(ctx) = self.session_context(session_id) {
+            Some(ctx.context.tools)
+        } else {
+            self.read_state().tools.clone()
         }
     }
 }

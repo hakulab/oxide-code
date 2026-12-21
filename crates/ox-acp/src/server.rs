@@ -13,10 +13,9 @@ use anyhow::Result;
 use futures_util::future::join_all;
 use ox_core::agent::CancellationToken;
 use ox_core::hooks::PermissionDecision;
-use ox_core::message::Message;
 use ox_core::permissions::PermissionDecisionScope;
 use ox_core::plugin::PluginLifecycleEvent;
-use ox_core::session::{SessionLease, SessionStore};
+use ox_core::session::SessionStore;
 use ox_jsonrpc::{
     CANCEL_REQUEST_METHOD, LineReader, Request as RpcRequest, Response as RpcResponse, RpcError,
 };
@@ -35,8 +34,6 @@ use crate::{AcpServerConfig, AcpSession, AcpSessionRequest};
 
 const ACP_PROTOCOL_VERSION: u32 = 1;
 const CANCEL_REQUEST_UNDERSCORE_METHOD: &str = "$/cancel_request";
-const DEFAULT_ACP_SESSION_TITLE: &str = "ACP session";
-const DEFAULT_SESSION_LIST_PAGE_SIZE: usize = 50;
 
 pub(crate) async fn serve_stdio<R, W, F, Fut>(
     reader: R,
@@ -75,27 +72,18 @@ enum DispatchOutcome {
     Shutdown(Option<Value>),
 }
 
-struct SessionRegistration {
-    session_id: String,
-    session: AcpSession,
-    messages: Vec<Message>,
-    permission_rx: mpsc::UnboundedReceiver<crate::permissions::PendingAcpPermission>,
-    needs_title_update: bool,
-    session_lease: Option<SessionLease>,
-}
-
 struct Server<R, F> {
-    pub(super) reader: LineReader<R>,
-    pub(super) writer: OutboundWriter,
-    pub(super) output_closed: CancellationToken,
-    pub(super) attachment_max_bytes: usize,
-    pub(super) session_store: Option<Arc<Mutex<SessionStore>>>,
-    pub(super) plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
-    pub(super) factory: F,
-    pub(super) sessions: HashMap<String, SessionHandle>,
-    pub(super) closing_tasks: HashMap<String, Vec<JoinHandle<()>>>,
-    pub(super) permissions: Arc<PendingPermissionRegistry>,
-    pub(super) client_session_caps: ClientSessionCapabilities,
+    reader: LineReader<R>,
+    writer: OutboundWriter,
+    output_closed: CancellationToken,
+    attachment_max_bytes: usize,
+    session_store: Option<Arc<Mutex<SessionStore>>>,
+    plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
+    factory: F,
+    sessions: HashMap<String, SessionHandle>,
+    closing_tasks: HashMap<String, Vec<JoinHandle<()>>>,
+    permissions: Arc<PendingPermissionRegistry>,
+    client_session_caps: ClientSessionCapabilities,
 }
 
 impl<R, F, Fut> Server<R, F>

@@ -17,22 +17,33 @@ use ox_jsonrpc::RpcError;
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Value, json};
 use tokio::io::AsyncRead;
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use super::Server;
 use super::protocol::{
     SessionCancelParams, SessionInfo, SessionListParams, SessionListResult, SessionLoadParams,
     SessionNewParams,
 };
 use super::replay::replay_session_history;
-use super::{
-    DEFAULT_ACP_SESSION_TITLE, DEFAULT_SESSION_LIST_PAGE_SIZE, Server, SessionRegistration,
-};
 use crate::commands::{AvailableCommand, build_session_commands};
 use crate::config::{build_config_options, build_mode_state};
 use crate::permissions::permission_channel;
 use crate::session_worker::{SessionCommand, SessionWorkerInit, spawn_session_worker};
 use crate::writer::WriteStatus;
 use crate::{AcpSession, AcpSessionRequest};
+
+const DEFAULT_ACP_SESSION_TITLE: &str = "ACP session";
+const DEFAULT_SESSION_LIST_PAGE_SIZE: usize = 50;
+
+struct SessionRegistration {
+    session_id: String,
+    session: AcpSession,
+    messages: Vec<Message>,
+    permission_rx: mpsc::UnboundedReceiver<crate::permissions::PendingAcpPermission>,
+    needs_title_update: bool,
+    session_lease: Option<SessionLease>,
+}
 
 impl<R, F, Fut> Server<R, F>
 where
