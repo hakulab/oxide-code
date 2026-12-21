@@ -70,7 +70,13 @@ When `command/invoke` returns a `view` object alongside `content` and `mode`, th
 The shell accepts these payload forms:
 
 1. **Multi-tab view**: `title`, a non-empty `tabs` array (`{ label, lines, id?, scope_label?, filterable? }[]`), and optional `subtitle`, `filters` (`{ id, label, args }[]`), `active_filter`, and `footer`. When a tab omits `id`, the host assigns `tab-<index>`.
-2. **Single-tab shorthand**: `{ lines: [...], title?, subtitle?, filters?, active_filter?, footer? }`. The host wraps `lines` into a single tab (`id: "main"`, label defaulting to `title` or `"View"`, `scope_label` copied from `subtitle`, `filterable: true` when `filters` is non-empty) and renders the header without a tab strip.
+
+2. **Single-tab shorthand**: `{ lines: [...], title?, subtitle?, filters?, active_filter?, footer? }`. The host wraps `lines` into a single tab and renders the header without a tab strip:
+
+   - `id`: `"main"`
+   - `label`: defaults to `title`, or `"View"` when omitted
+   - `scope_label`: copied from `subtitle`
+   - `filterable`: `true` when `filters` is non-empty
 
 Multi-tab example:
 

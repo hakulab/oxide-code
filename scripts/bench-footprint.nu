@@ -441,7 +441,8 @@ def main [
       XDG_CACHE_HOME: ($bench_dir | path join "xdg/cache")
       XDG_RUNTIME_DIR: $xdg_runtime
     }
-    # --trust trusts cwd, so run from an empty temp dir with isolated XDG dirs to skip host config and MCP servers.
+    # --trust trusts cwd, so run from an empty temp dir with isolated XDG dirs to skip host
+    # config and MCP servers.
     do {
       cd $bench_dir
       with-env $xdg_env {

@@ -9,15 +9,15 @@ This page documents the host-to-plugin capability requests dispatched after `ini
 
 | Method                                     | Purpose                                                                   |
 | ------------------------------------------ | ------------------------------------------------------------------------- |
-| [`tool/call`](#toolcall)                   | Invoke a declared tool with JSON arguments and optional workspace context |
-| [`command/list`](#commandlist)             | Dynamically refresh the plugin's slash commands                           |
-| [`command/invoke`](#commandinvoke)         | Execute a slash command with runtime `context` and optional `view`        |
-| [`hook/invoke`](#hookinvoke)               | Run a subscribed lifecycle hook with the event hook payload               |
-| [`prompt/sections`](#promptsections)       | Return dynamic system prompt sections for `cwd`                           |
-| [`attachment/convert`](#attachmentconvert) | Convert an unsupported attachment into wire-neutral content blocks        |
-| [`compaction/compact`](#compactioncompact) | Summarize older messages during automatic or manual compaction            |
-| [`task/cancel`](#taskcancel)               | Request cancellation of an active plugin-managed background task          |
-| [`service/restart`](#servicerestart)       | Restart a single managed sub-service without reloading the owning plugin  |
+| [`tool/call`][tool-call]                   | Invoke a declared tool with JSON arguments and optional workspace context |
+| [`command/list`][command-list]             | Dynamically refresh the plugin's slash commands                           |
+| [`command/invoke`][command-invoke]         | Execute a slash command with runtime `context` and optional `view`        |
+| [`hook/invoke`][hook-invoke]               | Run a subscribed lifecycle hook with the event hook payload               |
+| [`prompt/sections`][prompt-sections]       | Return dynamic system prompt sections for `cwd`                           |
+| [`attachment/convert`][attachment-convert] | Convert an unsupported attachment into wire-neutral content blocks        |
+| [`compaction/compact`][compaction-compact] | Summarize older messages during automatic or manual compaction            |
+| [`task/cancel`][task-cancel]               | Request cancellation of an active plugin-managed background task          |
+| [`service/restart`][service-restart]       | Restart a single managed sub-service without reloading the owning plugin  |
 
 ## `tool/call`
 
@@ -435,6 +435,7 @@ Response:
     "manifest": {
       "name": "ox-plugin-mcp",
       "version": "0.1.0",
+      "protocol_version": 1,
       "tools": [],
       "commands": [],
       "services": [
@@ -449,10 +450,19 @@ Response:
 }
 ```
 
+[attachment-convert]: #attachmentconvert
+[command-invoke]: #commandinvoke
+[command-list]: #commandlist
 [Compaction]: ../core/compaction.md
+[compaction-compact]: #compactioncompact
+[hook-invoke]: #hookinvoke
 [Hooks]: ../extensions/hooks.md#stdin-payload
 [Plugin Callbacks]: callbacks.md
 [Plugin Protocol]: protocol.md
 [plugin-ui-render-context]: ui.md#shared-render-context
 [plugin-ui-tooldisplay]: ui.md#semantic-tool-display-blocks
 [plugin-ui-views]: ui.md#fullscreen-plugin-view-shell
+[prompt-sections]: #promptsections
+[service-restart]: #servicerestart
+[task-cancel]: #taskcancel
+[tool-call]: #toolcall

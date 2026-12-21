@@ -225,7 +225,7 @@ Bare `/plugin` (or clicking a plugin notice) opens the live inspector for active
 
 ![Inline /doctor inspector overlay moving selection and expanding check diagnostics](../../assets/tui/inspector.webp)
 
-See [Inspector Overlay][keybindings-inspector] for navigation, expand/collapse, restart, reload, and copy shortcuts.
+See [Inspector Overlay][keybindings-inspector] for navigation, expand / collapse, restart, reload, and copy shortcuts.
 
 ## Related References
 

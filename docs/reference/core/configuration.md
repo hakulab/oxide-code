@@ -63,7 +63,7 @@ Merge behavior depends on value kind:
 
 - **Named maps** (`providers`, `models`, `profiles`): replace whole entries by key.
 - **Lists** (`hooks`, `plugins`): append in order (`package_roots` appends unique entries).
-- **Nested tables** (`[mcp]`, `[guard]`, `[tui]`, `[statusline]`, `[compaction]`, `[attachments]`, `[keybindings]`): merge recursively by key.
+- **Nested tables** (see [Agent Behavior], [Extensions], and [TUI][tui-section] below): merge recursively by key.
 - **Scalars** (`default_model`, `max_stop_blocks`, `theme`): take the highest-precedence non-empty value.
 
 ## Package Roots
@@ -87,13 +87,13 @@ Bundled packages load even without a user `config.toml`, and `ox doctor` reports
 
 ```toml title="package.toml"
 name = "default"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 description = "Official bundled resources for oxide-code"
 license = "MIT"
 authors = ["hakulab"]
 homepage = "https://ox.hakula.xyz"
 repository = "https://github.com/hakulab/oxide-code"
-min_ox_version = "0.2.0-rc.1"
+min_ox_version = "0.2.0"
 ```
 
 All fields are optional, and unknown keys are ignored for forward compatibility:
@@ -354,9 +354,11 @@ Optional TUI statusline layout style, segment configuration, context usage thres
 
 Optional table mapping kebab-case TUI action names to one or more key chord or key sequence strings, or `[]` to unbind an action. Each configured action replaces all default bindings for that action. See [Customizing Keybindings] for action names and chord syntax.
 
+[Agent Behavior]: #agent-behavior
 [Command Hooks]: ../extensions/hooks.md#configuration
 [Compaction]: compaction.md
 [Customizing Keybindings]: ../tui/keybindings.md#customizing-keybindings
+[Extensions]: #extensions
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [Logging]: cli.md#logging
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
@@ -374,3 +376,4 @@ Optional table mapping kebab-case TUI action names to one or more key chord or k
 [teammate-tools]: ../extensions/subagents.md#depth-enforcement-and-tool-filtering
 [Themes]: ../tui/themes.md
 [TUI]: ../tui/tui.md
+[tui-section]: #tui

@@ -8,7 +8,7 @@ body:
     attributes:
       label: ox version
       description: Output of `ox --version`.
-      placeholder: ox 0.2.0-alpha.1
+      placeholder: ox 0.2.0
     validations:
       required: true
 

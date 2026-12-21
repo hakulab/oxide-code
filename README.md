@@ -12,7 +12,7 @@
 Minimal Rust core, radically customizable. Everything-as-a-plugin coding agent harness (`ox`) with direct control over models, gateways, configuration, and extensions.
 
 > [!NOTE]
-> `oxide-code` is under active v0.2 development. v0.1 is archived at [hakulattic/oxide-code-v0.1].
+> `oxide-code` v0.2.0 is a clean-slate rewrite. The archived v0.1 codebase lives at [hakulattic/oxide-code-v0.1].
 
 [![oxide-code terminal UI demo](docs/assets/demo/ox-demo.webp)][themes-previews]
 

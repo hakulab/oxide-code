@@ -159,7 +159,14 @@ def render-with-tools [
   )
 
   for entry in $animated_entries {
-    render-animated-one $entry.rel_stem $entry.zoom $animated_svg_dir $paths.animated_png_dir $paths.font_dir
+    (
+      render-animated-one
+        $entry.rel_stem
+        $entry.zoom
+        $animated_svg_dir
+        $paths.animated_png_dir
+        $paths.font_dir
+    )
   }
 }
 
@@ -206,7 +213,7 @@ def merge-sha256-manifest [
 
 # Regenerate static and animated WebP previews and SHA-256 parity manifests.
 def main [
-  --only: string # Regenerate a single preview by stem (for example `demo/ox-demo` or `tui/command-palette`).
+  --only: string # Regenerate one preview by stem (e.g. `demo/ox-demo` or `tui/command-palette`).
 ]: nothing -> nothing {
   let repo_root = ($SCRIPT_DIR | path dirname)
   cd $repo_root
