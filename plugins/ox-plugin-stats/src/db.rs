@@ -814,7 +814,7 @@ fn non_neg_u64(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
-fn compute_cache_hit_pct(
+pub(crate) fn compute_cache_hit_pct(
     input_tokens: u64,
     cache_read_tokens: u64,
     cache_write_tokens: u64,

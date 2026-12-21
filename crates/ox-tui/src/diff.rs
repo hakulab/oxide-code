@@ -151,22 +151,12 @@ async fn load_working_tree_snapshot(
     let (diff_text, truncated) = clamp_utf8_output(&raw, MAX_DIFF_BYTES);
     let mut files = parse_unified_diff(diff_text);
 
-    if let Ok(untracked_raw) = run_git_stdout(
-        cwd,
-        &[
-            "-c",
-            "core.quotepath=false",
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-        ],
-    )
-    .await
+    if let Ok(untracked_raw) =
+        run_git_stdout(cwd, &["ls-files", "--others", "--exclude-standard", "-z"]).await
     {
         for rel_path in untracked_raw
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
+            .split('\0')
+            .filter(|path| !path.is_empty())
             .take(MAX_UNTRACKED_FILES)
         {
             if files.iter().any(|existing| existing.path == rel_path) {
@@ -336,7 +326,7 @@ fn empty_untracked(rel_path: &str) -> DiffFile {
 
 async fn synthesize_untracked_file(cwd: &Path, rel_path: &str) -> DiffFile {
     let full_path = cwd.join(rel_path);
-    let Ok(meta) = tokio::fs::metadata(&full_path).await else {
+    let Ok(meta) = tokio::fs::symlink_metadata(&full_path).await else {
         return empty_untracked(rel_path);
     };
     if !meta.is_file() || meta.len() > MAX_UNTRACKED_FILE_BYTES {
@@ -700,5 +690,48 @@ mod tests {
             assert_eq!(file.deletions, 0);
             assert_eq!(file.patch, "");
         }
+    }
+
+    #[tokio::test]
+    async fn load_diff_snapshot_preserves_spaced_untracked_names_and_skips_symlinks() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+        let outside = tempdir().expect("outside tempdir");
+        let target_path = outside.path().join("secret.txt");
+        std::fs::write(&target_path, "outside content\n").expect("write outside target");
+
+        git(root, &["init", "-b", "main"]);
+        std::fs::write(root.join("README.md"), "hello\n").expect("write readme");
+        git(root, &["add", "README.md"]);
+        git(root, &["commit", "-m", "initial"]);
+
+        let spaced_name = " spaced name .txt";
+        std::fs::write(root.join(spaced_name), "line one\nline two\n")
+            .expect("write spaced untracked file");
+        std::os::unix::fs::symlink(&target_path, root.join("link.txt"))
+            .expect("create untracked symlink");
+
+        let wt = load_diff_snapshot(root, DiffScope::WorkingTree)
+            .await
+            .expect("working tree diff");
+
+        let spaced = wt
+            .files
+            .iter()
+            .find(|file| file.path == spaced_name)
+            .expect("spaced filename must be preserved verbatim");
+        assert_eq!(spaced.status, DiffFileStatus::Untracked);
+        assert_eq!(spaced.additions, 2);
+        assert!(spaced.patch.contains("+line one"));
+
+        let link = wt
+            .files
+            .iter()
+            .find(|file| file.path == "link.txt")
+            .expect("untracked symlink entry must be listed");
+        assert_eq!(link.status, DiffFileStatus::Untracked);
+        assert_eq!(link.additions, 0);
+        assert_eq!(link.deletions, 0);
+        assert_eq!(link.patch, "");
     }
 }

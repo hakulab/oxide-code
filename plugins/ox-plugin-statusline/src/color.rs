@@ -2,7 +2,7 @@
 
 mod ansi;
 
-pub use anstyle::{Ansi256Color, AnsiColor, Color, Effects, RgbColor};
+pub use anstyle::{AnsiColor, Color, Effects, RgbColor};
 use unicode_width::UnicodeWidthStr as _;
 
 pub use self::ansi::{parse_ansi_spans, render_ansi_line};
@@ -118,6 +118,7 @@ impl StyledSpan {
     }
 
     /// Constructs an unstyled span.
+    #[cfg(test)]
     pub fn raw(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),

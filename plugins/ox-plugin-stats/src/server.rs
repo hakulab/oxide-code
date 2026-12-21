@@ -27,6 +27,7 @@ mod tests;
 const PLUGIN_NAME: &str = "ox-plugin-stats";
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PluginConfig {
     db_path: Option<PathBuf>,
 }
@@ -51,15 +52,8 @@ where
         let params = req.params.unwrap_or(Value::Null);
 
         match req.method.as_str() {
-            "initialize" => match parse_optional_params::<InitializeParams<Option<PluginConfig>>>(
-                "initialize",
-                params,
-            ) {
-                Ok(parsed) => {
-                    config_db_path = parsed.config.and_then(|cfg| cfg.db_path);
-                    store = None;
-                    DispatchAction::Reply(Response::ok_serialize(id, &plugin_manifest()))
-                }
+            "initialize" => match handle_initialize(params, &mut config_db_path, &mut store) {
+                Ok(manifest) => DispatchAction::Reply(Response::ok_serialize(id, &manifest)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
 
@@ -89,6 +83,18 @@ where
     })
     .await
     .context("failed to serve NDJSON-RPC loop")
+}
+
+fn handle_initialize(
+    params: Value,
+    config_db_path: &mut Option<PathBuf>,
+    store: &mut Option<StatsStore>,
+) -> std::result::Result<PluginManifest, RpcError> {
+    let parsed: InitializeParams<Option<PluginConfig>> =
+        parse_optional_params("initialize", params)?;
+    *config_db_path = parsed.config.and_then(|cfg| cfg.db_path);
+    *store = None;
+    Ok(plugin_manifest())
 }
 
 fn plugin_manifest() -> PluginManifest {

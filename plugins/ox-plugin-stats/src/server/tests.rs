@@ -201,7 +201,22 @@ async fn initialize_rejects_malformed_non_null_params() {
         ox_jsonrpc::INVALID_PARAMS
     );
 
-    client.shutdown(2).await;
+    let unknown_resp = client
+        .rpc(
+            2,
+            "initialize",
+            json!({ "config": { "unknown_option": true } }),
+        )
+        .await;
+    assert_eq!(
+        unknown_resp
+            .error
+            .expect("unknown config field should error")
+            .code,
+        ox_jsonrpc::INVALID_PARAMS
+    );
+
+    client.shutdown(3).await;
 }
 
 #[tokio::test]

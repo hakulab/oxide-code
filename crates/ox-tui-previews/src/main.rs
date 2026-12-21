@@ -101,22 +101,42 @@ fn export_previews_to(out_dir: &Path, only: Option<&str>) -> Result<(), String> 
     let animated_svg_dir = animated_dir.join("svg");
 
     if static_dir.exists() {
-        fs::remove_dir_all(&static_dir).expect("old static SVG directory must be removable");
+        fs::remove_dir_all(&static_dir).map_err(|err| {
+            format!(
+                "failed to remove old static SVG directory {}: {err}",
+                static_dir.display()
+            )
+        })?;
     }
-    fs::create_dir_all(&static_dir).expect("static SVG directory must be creatable");
+    fs::create_dir_all(&static_dir).map_err(|err| {
+        format!(
+            "failed to create static SVG directory {}: {err}",
+            static_dir.display()
+        )
+    })?;
 
     if animated_dir.exists() {
-        fs::remove_dir_all(&animated_dir).expect("old animated SVG directory must be removable");
+        fs::remove_dir_all(&animated_dir).map_err(|err| {
+            format!(
+                "failed to remove old animated SVG directory {}: {err}",
+                animated_dir.display()
+            )
+        })?;
     }
-    fs::create_dir_all(&animated_svg_dir).expect("animated SVG directory must be creatable");
+    fs::create_dir_all(&animated_svg_dir).map_err(|err| {
+        format!(
+            "failed to create animated SVG directory {}: {err}",
+            animated_svg_dir.display()
+        )
+    })?;
 
-    write_static_previews(out_dir, &static_dir, &static_previews);
+    write_static_previews(out_dir, &static_dir, &static_previews)?;
     write_animated_previews(
         out_dir,
         &animated_dir,
         &animated_svg_dir,
         &animated_previews,
-    );
+    )?;
     Ok(())
 }
 
@@ -143,23 +163,43 @@ fn available_preview_stems() -> Vec<String> {
     stems
 }
 
-fn write_static_previews(out_dir: &Path, static_dir: &Path, previews: &StaticPreviews) {
+fn write_static_previews(
+    out_dir: &Path,
+    static_dir: &Path,
+    previews: &StaticPreviews,
+) -> Result<(), String> {
     for (rel_path, svg) in &previews.previews {
         let out_path = static_dir.join(rel_path);
         if let Some(parent) = out_path.parent() {
-            fs::create_dir_all(parent).expect("static SVG parent directory must be creatable");
+            fs::create_dir_all(parent).map_err(|err| {
+                format!(
+                    "failed to create static SVG parent directory {}: {err}",
+                    parent.display()
+                )
+            })?;
         }
-        fs::write(&out_path, svg).expect("static preview SVG must be writable");
+        fs::write(&out_path, svg).map_err(|err| {
+            format!(
+                "failed to write static preview SVG {}: {err}",
+                out_path.display()
+            )
+        })?;
     }
     let static_manifest = previews.sha256_manifest();
-    fs::write(out_dir.join("previews.sha256"), &static_manifest)
-        .expect("previews.sha256 must be writable");
+    let manifest_path = out_dir.join("previews.sha256");
+    fs::write(&manifest_path, &static_manifest).map_err(|err| {
+        format!(
+            "failed to write static preview manifest {}: {err}",
+            manifest_path.display()
+        )
+    })?;
     println!(
         "Wrote {} static preview SVGs to {} ({} checksums)",
         previews.previews.len(),
         static_dir.display(),
         static_manifest.lines().count()
     );
+    Ok(())
 }
 
 fn write_animated_previews(
@@ -167,33 +207,56 @@ fn write_animated_previews(
     animated_dir: &Path,
     animated_svg_dir: &Path,
     animated_previews: &AnimatedPreviews,
-) {
+) -> Result<(), String> {
     let mut total_frames = 0usize;
     for preview in &animated_previews.previews {
         let preview_dir = animated_svg_dir.join(&preview.rel_stem);
-        fs::create_dir_all(&preview_dir).expect("animated preview frame dir must be creatable");
+        fs::create_dir_all(&preview_dir).map_err(|err| {
+            format!(
+                "failed to create animated preview directory {}: {err}",
+                preview_dir.display()
+            )
+        })?;
         for (filename, svg) in &preview.frames {
-            fs::write(preview_dir.join(filename), svg)
-                .expect("animated preview frame SVG must be writable");
+            let frame_path = preview_dir.join(filename);
+            fs::write(&frame_path, svg).map_err(|err| {
+                format!(
+                    "failed to write animated preview frame {}: {err}",
+                    frame_path.display()
+                )
+            })?;
         }
-        fs::write(preview_dir.join("manifest.txt"), &preview.manifest)
-            .expect("animated preview manifest.txt must be writable");
+        let manifest_path = preview_dir.join("manifest.txt");
+        fs::write(&manifest_path, &preview.manifest).map_err(|err| {
+            format!(
+                "failed to write animated preview manifest {}: {err}",
+                manifest_path.display()
+            )
+        })?;
         total_frames += preview.frames.len();
     }
-    fs::write(
-        animated_dir.join("index.txt"),
-        animated_previews.index_manifest(),
-    )
-    .expect("animated index.txt must be writable");
+    let index_path = animated_dir.join("index.txt");
+    fs::write(&index_path, animated_previews.index_manifest()).map_err(|err| {
+        format!(
+            "failed to write animated preview index {}: {err}",
+            index_path.display()
+        )
+    })?;
     let animated_manifest = animated_previews.sha256_manifest();
-    fs::write(out_dir.join("animated-previews.sha256"), &animated_manifest)
-        .expect("animated-previews.sha256 must be writable");
+    let checksum_path = out_dir.join("animated-previews.sha256");
+    fs::write(&checksum_path, &animated_manifest).map_err(|err| {
+        format!(
+            "failed to write animated preview checksums {}: {err}",
+            checksum_path.display()
+        )
+    })?;
     println!(
         "Wrote {} animated previews ({total_frames} SVG frames) to {} ({} checksums)",
         animated_previews.previews.len(),
         animated_svg_dir.display(),
         animated_manifest.lines().count()
     );
+    Ok(())
 }
 
 #[cfg(test)]

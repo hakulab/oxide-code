@@ -3,8 +3,9 @@
 use pulldown_cmark::Alignment;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+use unicode_width::UnicodeWidthStr as _;
 
+use crate::render::wrapping::truncate_styled_spans;
 use crate::style::theme::Theme;
 
 pub(super) struct ParsedTable {
@@ -174,7 +175,12 @@ fn format_table_cell(
 ) -> Vec<Span<'static>> {
     let raw_width = spans_display_width(cell);
     let (fitted, fitted_width) = if raw_width > target_width {
-        let truncated = truncate_spans(cell, target_width, base, ascii);
+        let truncated = if target_width == 0 {
+            Vec::new()
+        } else {
+            let ellipsis = if ascii { "." } else { "…" };
+            truncate_styled_spans(cell.to_vec(), target_width - 1, ellipsis, base)
+        };
         let width = spans_display_width(&truncated);
         (truncated, width)
     } else {
@@ -195,43 +201,6 @@ fn format_table_cell(
     if right_pad > 0 {
         out.push(Span::styled(" ".repeat(right_pad), base));
     }
-    out
-}
-
-fn truncate_spans(
-    spans: &[Span<'static>],
-    max_width: usize,
-    base: Style,
-    ascii: bool,
-) -> Vec<Span<'static>> {
-    if max_width == 0 {
-        return Vec::new();
-    }
-    let ellipsis = if ascii { "." } else { "…" };
-    let content_limit = max_width.saturating_sub(1);
-    let mut out = Vec::new();
-    let mut used = 0usize;
-
-    for span in spans {
-        let mut buf = String::new();
-        for ch in span.content.chars() {
-            let ch_w = ch.width().unwrap_or(0);
-            if used + ch_w > content_limit {
-                if !buf.is_empty() {
-                    out.push(Span::styled(buf, span.style));
-                }
-                out.push(Span::styled(ellipsis, base));
-                return out;
-            }
-            buf.push(ch);
-            used += ch_w;
-        }
-        if !buf.is_empty() {
-            out.push(Span::styled(buf, span.style));
-        }
-    }
-
-    out.push(Span::styled(ellipsis, base));
     out
 }
 

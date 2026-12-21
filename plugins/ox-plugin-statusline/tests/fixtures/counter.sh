@@ -3,6 +3,7 @@
 
 set -eu
 
+[ "$#" -ge 2 ] || exit 2
 counter_file="$1"
 prefix="$2"
 shift 2

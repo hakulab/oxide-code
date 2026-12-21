@@ -10,13 +10,13 @@ use crate::render::markdown::{CodeBlockSnippet, extract_code_blocks};
 const SESSION_PREFIX_LEN: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ExportMetadata<'a> {
-    pub model: &'a str,
-    pub session_id: Option<&'a str>,
+pub(crate) struct ExportMetadata<'a> {
+    pub(crate) model: &'a str,
+    pub(crate) session_id: Option<&'a str>,
 }
 
 #[must_use]
-pub fn last_assistant_message(entries: &[TranscriptEntry]) -> Option<&str> {
+pub(crate) fn last_assistant_message(entries: &[TranscriptEntry]) -> Option<&str> {
     entries.iter().rev().find_map(|entry| match entry {
         TranscriptEntry::Assistant(text) => Some(text.as_str()),
         _ => None,
@@ -25,7 +25,9 @@ pub fn last_assistant_message(entries: &[TranscriptEntry]) -> Option<&str> {
 
 /// Skips trailing assistant entries that contain no fenced code blocks.
 #[must_use]
-pub fn latest_assistant_code_blocks(entries: &[TranscriptEntry]) -> Option<Vec<CodeBlockSnippet>> {
+pub(crate) fn latest_assistant_code_blocks(
+    entries: &[TranscriptEntry],
+) -> Option<Vec<CodeBlockSnippet>> {
     entries.iter().rev().find_map(|entry| {
         let TranscriptEntry::Assistant(text) = entry else {
             return None;
@@ -36,12 +38,12 @@ pub fn latest_assistant_code_blocks(entries: &[TranscriptEntry]) -> Option<Vec<C
 }
 
 #[must_use]
-pub fn text_line_and_byte_counts(text: &str) -> (usize, usize) {
+pub(crate) fn text_line_and_byte_counts(text: &str) -> (usize, usize) {
     (text.lines().count(), text.len())
 }
 
 #[must_use]
-pub fn default_export_filename(session_id: Option<&str>, now_secs: u64) -> String {
+pub(crate) fn default_export_filename(session_id: Option<&str>, now_secs: u64) -> String {
     if let Some(id) = session_id {
         let prefix: String = id
             .chars()
@@ -58,7 +60,7 @@ pub fn default_export_filename(session_id: Option<&str>, now_secs: u64) -> Strin
 /// Exports `User`, `Assistant`, `ToolCall`, `Shell`, and `CompactionSummary` entries, skipping
 /// other variants and returning `None` if none are present.
 #[must_use]
-pub fn format_transcript_markdown(
+pub(crate) fn format_transcript_markdown(
     entries: &[TranscriptEntry],
     meta: &ExportMetadata<'_>,
 ) -> Option<String> {

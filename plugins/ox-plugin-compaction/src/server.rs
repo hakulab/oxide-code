@@ -34,20 +34,8 @@ where
         let params = req.params.unwrap_or(Value::Null);
 
         match req.method.as_str() {
-            "initialize" => match parse_optional_params::<InitializeParams>("initialize", params) {
-                Ok(parsed) => {
-                    if parsed.config.max_tokens == Some(0) {
-                        DispatchAction::Reply(Response::err(
-                            id,
-                            RpcError::invalid_params(
-                                "invalid initialize params: max_tokens must be >= 1",
-                            ),
-                        ))
-                    } else {
-                        max_tokens = parsed.config.max_tokens;
-                        DispatchAction::Reply(Response::ok_serialize(id, &plugin_manifest()))
-                    }
-                }
+            "initialize" => match handle_initialize(params, &mut max_tokens) {
+                Ok(manifest) => DispatchAction::Reply(Response::ok_serialize(id, &manifest)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
 
@@ -67,6 +55,20 @@ where
     })
     .await
     .context("failed to serve NDJSON-RPC loop")
+}
+
+fn handle_initialize(
+    params: Value,
+    max_tokens: &mut Option<u32>,
+) -> std::result::Result<PluginManifest, RpcError> {
+    let parsed: InitializeParams = parse_optional_params("initialize", params)?;
+    if parsed.config.max_tokens == Some(0) {
+        return Err(RpcError::invalid_params(
+            "invalid initialize params: max_tokens must be >= 1",
+        ));
+    }
+    *max_tokens = parsed.config.max_tokens;
+    Ok(plugin_manifest())
 }
 
 fn plugin_manifest() -> PluginManifest {

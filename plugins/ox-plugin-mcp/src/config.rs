@@ -36,6 +36,9 @@ pub enum ConfigError {
     /// Failed to parse a TOML configuration file.
     #[error("failed to parse TOML config: {0}")]
     ParseToml(String),
+    /// A top-level configuration field was invalid.
+    #[error("invalid config: {0}")]
+    InvalidConfig(String),
     /// A server specification was invalid.
     #[error("invalid server `{name}`: {reason}")]
     InvalidServer {
@@ -354,8 +357,18 @@ impl McpConfig {
         resolved
     }
 
-    /// Validates all configured server entries.
+    /// Validates top-level settings and all configured server entries.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.timeout_ms == Some(0) {
+            return Err(ConfigError::InvalidConfig(
+                "timeout_ms must be >= 1".to_owned(),
+            ));
+        }
+        if self.startup_timeout_ms == Some(0) {
+            return Err(ConfigError::InvalidConfig(
+                "startup_timeout_ms must be >= 1".to_owned(),
+            ));
+        }
         for (name, server) in &self.servers {
             validate_server(name, server)?;
         }
@@ -401,6 +414,13 @@ fn validate_stdio_server(name: &str, stdio: &StdioServerConfig) -> Result<(), Co
                 format!("env_files path for `{key}` must be non-empty"),
             ));
         }
+    }
+
+    if stdio.timeout_ms == Some(0) {
+        return Err(invalid_server(name, "timeout_ms must be >= 1"));
+    }
+    if stdio.startup_timeout_ms == Some(0) {
+        return Err(invalid_server(name, "startup_timeout_ms must be >= 1"));
     }
 
     Ok(())
@@ -451,6 +471,13 @@ fn validate_http_server(name: &str, http: &HttpServerConfig) -> Result<(), Confi
                 "extra_ca_certs entries must be non-empty paths",
             ));
         }
+    }
+
+    if http.timeout_ms == Some(0) {
+        return Err(invalid_server(name, "timeout_ms must be >= 1"));
+    }
+    if http.startup_timeout_ms == Some(0) {
+        return Err(invalid_server(name, "startup_timeout_ms must be >= 1"));
     }
 
     Ok(())
@@ -885,10 +912,47 @@ mod tests {
                 "empty_env_file_path",
                 McpServerConfig::Stdio(StdioServerConfig {
                     env_files: BTreeMap::from([("TOKEN".to_owned(), PathBuf::new())]),
+                    ..base_stdio.clone()
+                }),
+            ),
+            (
+                "zero_timeout_ms",
+                McpServerConfig::Stdio(StdioServerConfig {
+                    timeout_ms: Some(0),
+                    ..base_stdio.clone()
+                }),
+            ),
+            (
+                "zero_startup_timeout_ms",
+                McpServerConfig::Stdio(StdioServerConfig {
+                    startup_timeout_ms: Some(0),
                     ..base_stdio
                 }),
             ),
         ]);
+    }
+
+    #[test]
+    fn validate_rejects_zero_top_level_timeouts() {
+        let zero_timeout = McpConfig {
+            timeout_ms: Some(0),
+            ..McpConfig::default()
+        };
+        assert!(matches!(
+            zero_timeout.validate().expect_err("zero timeout_ms should fail"),
+            ConfigError::InvalidConfig(ref msg) if msg.contains("timeout_ms")
+        ));
+
+        let zero_startup = McpConfig {
+            startup_timeout_ms: Some(0),
+            ..McpConfig::default()
+        };
+        assert!(matches!(
+            zero_startup
+                .validate()
+                .expect_err("zero startup_timeout_ms should fail"),
+            ConfigError::InvalidConfig(ref msg) if msg.contains("startup_timeout_ms")
+        ));
     }
 
     #[test]
@@ -953,6 +1017,20 @@ mod tests {
                 "empty_ca_cert_path",
                 McpServerConfig::Http(HttpServerConfig {
                     extra_ca_certs: vec![PathBuf::new()],
+                    ..base_http.clone()
+                }),
+            ),
+            (
+                "zero_timeout_ms",
+                McpServerConfig::Http(HttpServerConfig {
+                    timeout_ms: Some(0),
+                    ..base_http.clone()
+                }),
+            ),
+            (
+                "zero_startup_timeout_ms",
+                McpServerConfig::Http(HttpServerConfig {
+                    startup_timeout_ms: Some(0),
                     ..base_http
                 }),
             ),

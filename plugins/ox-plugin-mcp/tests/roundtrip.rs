@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Stdio;
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -72,20 +72,18 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
 
     let script_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_mcp.sh");
 
+    let script = script_path.display();
+    let url = http_server.uri();
     let config_file = NamedTempFile::with_suffix(".toml").expect("temp config");
     std::fs::write(
         config_file.path(),
-        format!(
-            indoc! {r#"
-                [servers.local]
-                command = ["sh", "{script}", "echo"]
+        formatdoc! {r#"
+            [servers.local]
+            command = ["sh", "{script}", "echo"]
 
-                [servers.remote]
-                url = "{url}"
-            "#},
-            script = script_path.display(),
-            url = http_server.uri(),
-        ),
+            [servers.remote]
+            url = "{url}"
+        "#},
     )
     .expect("write config");
 
