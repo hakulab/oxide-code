@@ -78,15 +78,14 @@ def render-animated-frame [
 }
 
 def render-animated-one [
-  rel_stem: string
-  zoom: string
+  entry: record<rel_stem: string, zoom: string>
   animated_svg_dir: path
   animated_png_dir: path
   font_dir: path
 ]: nothing -> nothing {
-  let svg_dir = ($animated_svg_dir | path join $rel_stem)
-  let png_dir = ($animated_png_dir | path join $rel_stem)
-  let webp = ("docs/assets" | path join $"($rel_stem).webp")
+  let svg_dir = ($animated_svg_dir | path join $entry.rel_stem)
+  let png_dir = ($animated_png_dir | path join $entry.rel_stem)
+  let webp = ("docs/assets" | path join $"($entry.rel_stem).webp")
   mkdir $png_dir
   mkdir ($webp | path dirname)
 
@@ -97,7 +96,7 @@ def render-animated-one [
   (
     $svg_files
     | par-each {|svg|
-      render-animated-frame $svg $png_dir $font_dir $zoom
+      render-animated-frame $svg $png_dir $font_dir $entry.zoom
     }
     | ignore
   )
@@ -159,14 +158,7 @@ def render-with-tools [
   )
 
   for entry in $animated_entries {
-    (
-      render-animated-one
-        $entry.rel_stem
-        $entry.zoom
-        $animated_svg_dir
-        $paths.animated_png_dir
-        $paths.font_dir
-    )
+    render-animated-one $entry $animated_svg_dir $paths.animated_png_dir $paths.font_dir
   }
 }
 
@@ -259,16 +251,14 @@ def main [
 
     let generated_static_sha = ($tmp_root | path join "previews.sha256")
     let generated_animated_sha = ($tmp_root | path join "animated-previews.sha256")
+    let static_sha = "crates/ox-tui-previews/tests/previews.sha256"
+    let animated_sha = "crates/ox-tui-previews/tests/animated-previews.sha256"
     if $only != null {
-      merge-sha256-manifest $generated_static_sha "crates/ox-tui-previews/tests/previews.sha256"
-      (
-        merge-sha256-manifest
-          $generated_animated_sha
-          "crates/ox-tui-previews/tests/animated-previews.sha256"
-      )
+      merge-sha256-manifest $generated_static_sha $static_sha
+      merge-sha256-manifest $generated_animated_sha $animated_sha
     } else {
-      ^cp $generated_static_sha "crates/ox-tui-previews/tests/previews.sha256"
-      ^cp $generated_animated_sha "crates/ox-tui-previews/tests/animated-previews.sha256"
+      ^cp $generated_static_sha $static_sha
+      ^cp $generated_animated_sha $animated_sha
     }
   } finally {
     rm -rf $tmp_root
