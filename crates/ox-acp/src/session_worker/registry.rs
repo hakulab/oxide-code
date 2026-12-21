@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex};
 use ox_core::agent::CancellationToken;
 use ox_core::hooks::PermissionDecision;
 use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
+use ox_sys::sync::lock_unpoisoned;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::lock_unpoisoned;
 use crate::permissions::PendingAcpPermission;
 
 /// Static descriptor for one ACP permission prompt option.

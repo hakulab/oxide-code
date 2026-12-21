@@ -21,9 +21,6 @@ use crate::db::{
 use crate::report::format_usage_markdown;
 use crate::view::{RenderContext, build_stats_view};
 
-#[cfg(test)]
-mod tests;
-
 const PLUGIN_NAME: &str = "ox-plugin-stats";
 
 #[derive(Debug, Default, Deserialize)]
@@ -305,3 +302,6 @@ fn usd_to_micros(usd: f64) -> Option<i64> {
         Some(rounded as i64)
     }
 }
+
+#[cfg(test)]
+mod tests;

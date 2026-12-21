@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use futures_util::StreamExt as _;
+use ox_sys::sync::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -162,7 +163,7 @@ impl TeamHandle {
 
     /// Replaces the default [`AgentSpawner`] for future spawns.
     pub fn set_spawner(&self, spawner: AgentSpawner) {
-        *crate::write_unpoisoned(&self.spawner) = spawner;
+        *write_unpoisoned(&self.spawner) = spawner;
     }
 
     /// Returns the shared [`AgentMailbox`] connecting all agents in this team.
@@ -200,7 +201,7 @@ impl TeamHandle {
 
         let base_spawner = options
             .spawner_override
-            .unwrap_or_else(|| crate::read_unpoisoned(&self.spawner).clone());
+            .unwrap_or_else(|| read_unpoisoned(&self.spawner).clone());
         let agent_spawner = match lifecycle {
             SpawnLifecycle::OneShot => {
                 rebind_send_message_spawner(&base_spawner, &self.mailbox, &name)
@@ -228,7 +229,7 @@ impl TeamHandle {
             Ok(run) => run,
             Err(err) => {
                 self.mailbox.unregister(&name);
-                let mut agents = crate::lock_unpoisoned(&self.agents);
+                let mut agents = lock_unpoisoned(&self.agents);
                 if let Some(prev) = previous_entry {
                     agents.insert(name, prev);
                 } else {
@@ -254,7 +255,7 @@ impl TeamHandle {
         // Re-check cancellation while holding `agents` so a concurrent `shutdown_all` cannot miss
         // the newly spawned task handle.
         {
-            let mut agents = crate::lock_unpoisoned(&self.agents);
+            let mut agents = lock_unpoisoned(&self.agents);
             if self.cancel.is_cancelled() {
                 self.mailbox.unregister(&name);
                 if let Some(prev) = previous_entry {
@@ -284,7 +285,7 @@ impl TeamHandle {
         if let Some(prev) = previous_entry
             && let Some(old_task) = prev.task
         {
-            crate::lock_unpoisoned(&self.retired_tasks).push(old_task);
+            lock_unpoisoned(&self.retired_tasks).push(old_task);
         }
 
         Ok(name)
@@ -305,7 +306,7 @@ impl TeamHandle {
         let profile = spec.profile.clone();
 
         // Reserve the slot up front to prevent duplicate concurrent spawns.
-        let mut agents = crate::lock_unpoisoned(&self.agents);
+        let mut agents = lock_unpoisoned(&self.agents);
         if self.cancel.is_cancelled() {
             return Err(SpawnError::AgentError("team is shutting down".to_owned()));
         }
@@ -363,7 +364,7 @@ impl TeamHandle {
     /// Cancels a single active agent by `name`. Returns `true` if the agent existed and was
     /// transitioned to cancelling, or `false` if unknown or already finished.
     pub fn cancel_agent(&self, name: &str) -> bool {
-        let agents = crate::lock_unpoisoned(&self.agents);
+        let agents = lock_unpoisoned(&self.agents);
         let Some(entry) = agents.get(name) else {
             return false;
         };
@@ -378,7 +379,7 @@ impl TeamHandle {
     /// Returns `true` if at least one [`SpawnLifecycle::OneShot`] agent is still active.
     #[must_use]
     pub fn has_active_oneshot(&self) -> bool {
-        crate::lock_unpoisoned(&self.agents)
+        lock_unpoisoned(&self.agents)
             .values()
             .any(|entry| entry.snapshot.lifecycle == SpawnLifecycle::OneShot && entry.is_active())
     }
@@ -386,7 +387,7 @@ impl TeamHandle {
     /// Returns a point-in-time snapshot of all agents in deterministic name order.
     #[must_use]
     pub fn snapshots(&self) -> Vec<TeammateSnapshot> {
-        crate::lock_unpoisoned(&self.agents)
+        lock_unpoisoned(&self.agents)
             .values()
             .map(|entry| entry.snapshot.clone())
             .collect()
@@ -395,9 +396,9 @@ impl TeamHandle {
     /// Cancels all agents, awaits clean task completion, and returns their final snapshots.
     pub async fn shutdown_all(&self) -> Vec<TeammateSnapshot> {
         self.cancel.cancel();
-        let mut handles = std::mem::take(&mut *crate::lock_unpoisoned(&self.retired_tasks));
+        let mut handles = std::mem::take(&mut *lock_unpoisoned(&self.retired_tasks));
         {
-            let mut agents = crate::lock_unpoisoned(&self.agents);
+            let mut agents = lock_unpoisoned(&self.agents);
             for entry in agents.values_mut() {
                 if let Some(handle) = entry.task.take() {
                     handles.push(handle);
@@ -655,7 +656,7 @@ async fn drive_turn_stream(
 }
 
 fn add_turns(agents: &Mutex<BTreeMap<String, AgentEntry>>, name: &str, turns: usize) {
-    if let Some(entry) = crate::lock_unpoisoned(agents).get_mut(name) {
+    if let Some(entry) = lock_unpoisoned(agents).get_mut(name) {
         entry.snapshot.turns += turns;
     }
 }
@@ -768,7 +769,7 @@ fn finish_teammate(ctx: &AgentTaskContext, final_state: TeammateState) {
 }
 
 fn set_state(ctx: &AgentTaskContext, state: TeammateState) {
-    let mut agents = crate::lock_unpoisoned(&ctx.agents);
+    let mut agents = lock_unpoisoned(&ctx.agents);
     if let Some(entry) = agents.get_mut(&ctx.name) {
         entry.snapshot.state = state;
         emit_event(

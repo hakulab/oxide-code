@@ -24,6 +24,7 @@ use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{AgentSpawner, ModelResolver, TeamEvent, TeamHandle};
 use ox_core::tools::{ToolContext, ToolRegistry};
 use ox_core::trust::{TrustDecision, TrustStore};
+use ox_sys::sync::write_unpoisoned;
 use tokio::sync::mpsc;
 
 use self::callback::ReloadedRuntimeUpdate;
@@ -251,11 +252,7 @@ impl WorkspaceRuntime {
             plugins.hook_runner.has_permission_classifier(),
         );
         inputs.agent_cfg.session_mode = default_mode;
-        *plugins
-            .host_callback
-            .session_mode_handle()
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = default_mode;
+        *write_unpoisoned(&plugins.host_callback.session_mode_handle()) = default_mode;
 
         if let Some(handler) = &inputs.permission_handler {
             plugins

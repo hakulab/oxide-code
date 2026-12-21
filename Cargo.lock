@@ -1969,6 +1969,7 @@ dependencies = [
  "ox-core",
  "ox-jsonrpc",
  "ox-protocol",
+ "ox-sys",
  "serde",
  "serde_json",
  "tempfile",

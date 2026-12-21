@@ -1,7 +1,5 @@
 //! Input handling: slash commands, keymaps, overlays, and text editing.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
 pub(crate) mod command;
 pub(crate) mod inspector;
 pub(crate) mod keymap;
@@ -9,6 +7,8 @@ pub(crate) mod overlay;
 pub(crate) mod paste;
 pub(crate) mod text_input;
 pub(crate) mod trigger;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 pub(crate) fn plain_char(key: KeyEvent) -> Option<char> {
     match key.code {

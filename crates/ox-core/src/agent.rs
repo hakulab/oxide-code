@@ -1,13 +1,14 @@
 //! Multi-turn streaming agent loop coordinating a [`Wire`] and [`ToolRegistry`].
 
 mod compaction;
-pub use self::compaction::PreparedCompaction;
 mod complete;
-pub use self::complete::{HostCompleteError, run_host_complete};
 mod hooks;
 mod steering;
 mod tools;
 mod turn;
+
+pub use self::compaction::PreparedCompaction;
+pub use self::complete::{HostCompleteError, run_host_complete};
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::pin::Pin;
@@ -18,6 +19,7 @@ use std::task::{Context, Poll};
 use async_trait::async_trait;
 use futures_util::Stream;
 use indoc::indoc;
+use ox_sys::sync::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -405,7 +407,7 @@ impl Agent {
     /// parent or host.
     #[must_use]
     pub fn with_session_mode_handle(mut self, handle: Arc<RwLock<SessionMode>>) -> Self {
-        let current = *crate::read_unpoisoned(&handle);
+        let current = *read_unpoisoned(&handle);
         self.config.session_mode = current;
         self.runtime.session_mode = handle;
         self
@@ -415,7 +417,7 @@ impl Agent {
     #[must_use]
     pub fn with_shared_session_id(mut self, handle: Arc<RwLock<Option<String>>>) -> Self {
         let current = self.runtime.tool_ctx.session_id.clone();
-        *crate::write_unpoisoned(&handle) = current;
+        *write_unpoisoned(&handle) = current;
         self.runtime.shared_session_id = Some(handle);
         self
     }
@@ -449,7 +451,7 @@ impl Agent {
         let new_lease = acquire_agent_lease(&store, &id);
         self.runtime.tool_ctx.session_id = Some(id.clone());
         if let Some(shared) = &self.runtime.shared_session_id {
-            *crate::write_unpoisoned(shared) = Some(id.clone());
+            *write_unpoisoned(shared) = Some(id.clone());
         }
         self.runtime.session = Some((store, id));
         self.runtime.session_lease = new_lease;
@@ -460,7 +462,7 @@ impl Agent {
     pub fn clear_session(&mut self) {
         self.runtime.tool_ctx.session_id = None;
         if let Some(shared) = &self.runtime.shared_session_id {
-            *crate::write_unpoisoned(shared) = None;
+            *write_unpoisoned(shared) = None;
         }
         self.runtime.session = None;
         self.runtime.session_lease = None;
@@ -540,13 +542,13 @@ impl Agent {
     /// Returns the active [`SessionMode`] for this agent.
     #[must_use]
     pub fn session_mode(&self) -> SessionMode {
-        *crate::read_unpoisoned(&self.runtime.session_mode)
+        *read_unpoisoned(&self.runtime.session_mode)
     }
 
     /// Updates the active [`SessionMode`] from direct human input.
     pub fn set_session_mode(&mut self, mode: SessionMode) {
         self.config.session_mode = mode;
-        *crate::write_unpoisoned(&self.runtime.session_mode) = mode;
+        *write_unpoisoned(&self.runtime.session_mode) = mode;
     }
 
     /// Returns a shared read / write handle tracking the live [`SessionMode`] for host callbacks.
@@ -643,7 +645,7 @@ impl Agent {
             .and_then(|(store, _)| acquire_agent_lease(store, &id));
         self.runtime.tool_ctx.session_id = Some(id.clone());
         if let Some(shared) = &self.runtime.shared_session_id {
-            *crate::write_unpoisoned(shared) = Some(id.clone());
+            *write_unpoisoned(shared) = Some(id.clone());
         }
         if let Some((_, active_id)) = &mut self.runtime.session {
             *active_id = id;
@@ -695,7 +697,7 @@ impl Agent {
             .session
             .as_ref()
             .and_then(|(store, session_id)| {
-                crate::lock_unpoisoned(store)
+                lock_unpoisoned(store)
                     .load_active_messages(session_id)
                     .ok()
                     .map(|active| active.len().min(messages.len()))
@@ -734,11 +736,11 @@ impl RunContext {
     }
 
     pub(super) fn session_mode(&self) -> SessionMode {
-        *crate::read_unpoisoned(&self.runtime.session_mode)
+        *read_unpoisoned(&self.runtime.session_mode)
     }
 
     pub(super) fn set_session_mode(&self, mode: SessionMode) {
-        *crate::write_unpoisoned(&self.runtime.session_mode) = mode;
+        *write_unpoisoned(&self.runtime.session_mode) = mode;
     }
 
     pub(super) fn is_root_agent(&self) -> bool {
@@ -906,7 +908,7 @@ impl LoopState {
                 .context_window
                 .map(|window| self.config.compaction.effective_threshold(window));
             let tripped_threshold = {
-                let mut state = crate::lock_unpoisoned(&self.ctx.runtime.auto_compaction_state);
+                let mut state = lock_unpoisoned(&self.ctx.runtime.auto_compaction_state);
                 state.last_context_fill = context_fill;
                 threshold
                     .filter(|&threshold| state.guard.observe_turn_usage(context_fill, threshold))
@@ -1150,7 +1152,7 @@ fn acquire_agent_lease(
     store: &Arc<Mutex<SessionStore>>,
     session_id: &str,
 ) -> Option<Arc<SessionLease>> {
-    match crate::lock_unpoisoned(store).acquire_lease(session_id) {
+    match lock_unpoisoned(store).acquire_lease(session_id) {
         Ok(lease) => lease.map(Arc::new),
         Err(err) => {
             tracing::warn!(

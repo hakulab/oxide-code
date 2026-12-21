@@ -24,9 +24,6 @@ use crate::config::{
 use crate::render::{DEFAULT_PERMISSION_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT, render_template};
 use crate::verdict::{parse_permission_verdict, parse_verdict};
 
-#[cfg(test)]
-mod tests;
-
 const PLUGIN_NAME: &str = "ox-plugin-guard";
 const INVOKE_SUBAGENT_TOOL: &str = "invoke_subagent";
 
@@ -407,3 +404,6 @@ where
         _ = write_message(writer, &notification).await;
     }
 }
+
+#[cfg(test)]
+mod tests;

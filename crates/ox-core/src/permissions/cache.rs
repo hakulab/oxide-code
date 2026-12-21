@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
+use ox_sys::sync::lock_unpoisoned;
 use serde_json::Value;
 
 use crate::hooks::PermissionDecision;
@@ -160,7 +161,7 @@ impl SessionPermissionCache {
             return None;
         }
 
-        let guard = crate::lock_unpoisoned(&self.rules);
+        let guard = lock_unpoisoned(&self.rules);
         let mut all_allowed = true;
         for key in &keys {
             match guard.get(key) {
@@ -188,7 +189,7 @@ impl SessionPermissionCache {
             return false;
         }
 
-        let mut guard = crate::lock_unpoisoned(&self.rules);
+        let mut guard = lock_unpoisoned(&self.rules);
         match decision {
             PermissionDecision::Allow => {
                 for key in keys {
@@ -220,19 +221,19 @@ impl SessionPermissionCache {
 
     /// Removes all cached session rules.
     pub fn clear(&self) {
-        crate::lock_unpoisoned(&self.rules).clear();
+        lock_unpoisoned(&self.rules).clear();
     }
 
     /// Returns the number of cached rule keys.
     #[must_use]
     pub fn len(&self) -> usize {
-        crate::lock_unpoisoned(&self.rules).len()
+        lock_unpoisoned(&self.rules).len()
     }
 
     /// Returns `true` when no session rules are cached.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        crate::lock_unpoisoned(&self.rules).is_empty()
+        lock_unpoisoned(&self.rules).is_empty()
     }
 }
 

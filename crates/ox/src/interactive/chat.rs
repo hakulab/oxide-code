@@ -16,6 +16,7 @@ use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ModelResolver, TeamEvent, TeamHandle};
 use ox_core::trust::TrustDecision;
+use ox_sys::sync::lock_unpoisoned;
 use ox_tui::{
     App, HintStore, ModePolicySummary, PluginReloadOutcome, PluginReloader, PreparedPlugins,
     SinglePluginReloadOutcome,
@@ -25,6 +26,7 @@ use tokio::sync::mpsc;
 use super::WorkspaceDoctorRunner;
 use super::guard_summary::collect_guard_rule_summaries;
 use super::tui_config::parse_tui_config;
+use crate::ChatArgs;
 use crate::doctor::DoctorArgs;
 use crate::runtime::{ModelRuntime, resolve_default_config_path};
 use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
@@ -33,7 +35,6 @@ use crate::workspace::{
     PreparedWorkspacePlugins, ResolveWorkspaceOptions, WorkspaceHostCallback, WorkspaceRuntime,
     discover_skills, shutdown_plugins, start_peer_session_handle,
 };
-use crate::{ChatArgs, lock_unpoisoned};
 
 pub(super) type ActivePlugins = Arc<Mutex<Vec<Arc<PluginClient>>>>;
 

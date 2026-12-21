@@ -8,6 +8,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use ox_sys::sync::lock_unpoisoned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::Notify;
@@ -135,7 +136,7 @@ pub struct AgentMailbox {
 
 impl fmt::Debug for AgentMailbox {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let inner = crate::lock_unpoisoned(&self.inner);
+        let inner = lock_unpoisoned(&self.inner);
         f.debug_struct("AgentMailbox")
             .field("peers", &inner.peers.keys().collect::<Vec<_>>())
             .field("has_bridge", &inner.bridge.is_some())
@@ -152,13 +153,13 @@ impl AgentMailbox {
 
     /// Attaches or clears the cross-process [`PeerBridge`] on this mailbox.
     pub fn set_peer_bridge(&self, bridge: Option<Arc<PeerBridge>>) {
-        crate::lock_unpoisoned(&self.inner).bridge = bridge;
+        lock_unpoisoned(&self.inner).bridge = bridge;
     }
 
     /// Returns the attached cross-process [`PeerBridge`], if any.
     #[must_use]
     pub fn peer_bridge(&self) -> Option<Arc<PeerBridge>> {
-        crate::lock_unpoisoned(&self.inner).bridge.clone()
+        lock_unpoisoned(&self.inner).bridge.clone()
     }
 
     /// Registers `peer_id` with `steering` and returns the [`Notify`] handle woken on new mail.
@@ -167,7 +168,7 @@ impl AgentMailbox {
     /// [`Notify`] handle and any unread inbox messages.
     pub fn register(&self, peer_id: impl Into<String>, steering: SteeringSender) -> Arc<Notify> {
         let peer_id = peer_id.into();
-        let mut inner = crate::lock_unpoisoned(&self.inner);
+        let mut inner = lock_unpoisoned(&self.inner);
         if let Some(slot) = inner.peers.get_mut(&peer_id) {
             slot.steering = steering;
             Arc::clone(&slot.notify)
@@ -189,7 +190,7 @@ impl AgentMailbox {
     /// onto it with [`SteeringMode::Queue`] while keeping them in the inbox until confirmed
     /// injected.
     pub fn rebind_and_replay(&self, peer_id: &str, steering: SteeringSender) {
-        let mut inner = crate::lock_unpoisoned(&self.inner);
+        let mut inner = lock_unpoisoned(&self.inner);
         let Some(slot) = inner.peers.get_mut(peer_id) else {
             return;
         };
@@ -207,7 +208,7 @@ impl AgentMailbox {
         if count == 0 {
             return;
         }
-        let mut inner = crate::lock_unpoisoned(&self.inner);
+        let mut inner = lock_unpoisoned(&self.inner);
         if let Some(slot) = inner.peers.get_mut(peer_id) {
             let drop_count = count.min(slot.inbox.len());
             slot.inbox.drain(..drop_count);
@@ -216,7 +217,7 @@ impl AgentMailbox {
 
     /// Removes `peer_id` and its unread inbox from the mailbox.
     pub fn unregister(&self, peer_id: &str) {
-        crate::lock_unpoisoned(&self.inner).peers.remove(peer_id);
+        lock_unpoisoned(&self.inner).peers.remove(peer_id);
     }
 
     /// Delivers `body` from `from` to registered peer `to`.
@@ -234,7 +235,7 @@ impl AgentMailbox {
             return Err(MailboxError::EmptyBody);
         }
 
-        let mut inner = crate::lock_unpoisoned(&self.inner);
+        let mut inner = lock_unpoisoned(&self.inner);
         let MailboxInner { next_id, peers, .. } = &mut *inner;
         let Some(slot) = peers.get_mut(&to) else {
             return Err(MailboxError::UnknownPeer(to));
@@ -267,7 +268,7 @@ impl AgentMailbox {
         }
 
         let from = format!("{SESSION_PEER_PREFIX}{}", sender.session_id);
-        let mut inner = crate::lock_unpoisoned(&self.inner);
+        let mut inner = lock_unpoisoned(&self.inner);
         let MailboxInner { next_id, peers, .. } = &mut *inner;
         let Some(slot) = peers.get_mut(&to) else {
             return Err(MailboxError::UnknownPeer(to));
@@ -295,7 +296,7 @@ impl AgentMailbox {
             return Vec::new();
         }
 
-        let mut inner = crate::lock_unpoisoned(&self.inner);
+        let mut inner = lock_unpoisoned(&self.inner);
         let MailboxInner { next_id, peers, .. } = &mut *inner;
         let timestamp_ms = crate::sqlite::now_millis();
         let mut delivered = Vec::with_capacity(peers.len());
@@ -368,7 +369,7 @@ impl AgentMailbox {
     /// Removes and returns all queued messages for `peer_id` in FIFO order.
     #[must_use]
     pub fn drain_inbox(&self, peer_id: &str) -> Vec<PeerMessage> {
-        let mut inner = crate::lock_unpoisoned(&self.inner);
+        let mut inner = lock_unpoisoned(&self.inner);
         inner
             .peers
             .get_mut(peer_id)
@@ -379,11 +380,7 @@ impl AgentMailbox {
     /// Returns all currently registered peer identifiers in deterministic sorted order.
     #[must_use]
     pub fn list_peers(&self) -> Vec<String> {
-        crate::lock_unpoisoned(&self.inner)
-            .peers
-            .keys()
-            .cloned()
-            .collect()
+        lock_unpoisoned(&self.inner).peers.keys().cloned().collect()
     }
 }
 

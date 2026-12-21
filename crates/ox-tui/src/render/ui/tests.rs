@@ -1,3 +1,14 @@
+mod diff_pane;
+mod fullscreen;
+mod layout;
+mod mouse;
+mod narrow;
+mod overlays;
+mod plugin_view;
+mod side_chat;
+mod tool_call;
+mod transcript;
+
 use std::fmt::Display;
 
 use ratatui::Terminal;
@@ -11,17 +22,6 @@ use crate::test_support::{
     buffer_snapshot, buffer_text, ctrl, key, row_text, shift, test_app, test_app_with_sessions,
     type_text,
 };
-
-mod diff_pane;
-mod fullscreen;
-mod layout;
-mod mouse;
-mod narrow;
-mod overlays;
-mod plugin_view;
-mod side_chat;
-mod tool_call;
-mod transcript;
 
 fn render_frame(app: &App, width: u16, height: u16) -> (Buffer, Position) {
     let backend = TestBackend::new(width, height);

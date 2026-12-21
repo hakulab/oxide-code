@@ -22,6 +22,7 @@ use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::{
     CANCEL_REQUEST_METHOD, LineReader, Request as RpcRequest, Response as RpcResponse, RpcError,
 };
+use ox_sys::sync::lock_unpoisoned;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,8 +37,8 @@ use crate::prompt::PromptInput;
 use crate::session_worker::{
     ClientSessionCapabilities, InFlightToolCall, PendingPermissionRegistry, QueuedPrompt,
     SessionCommand, SessionHandle, SessionWorkerInit, ToolCallStartInput,
-    encode_user_attachment_content, lock_unpoisoned, record_and_write_tool_call_start,
-    spawn_session_worker, write_text_chunk, write_tool_call_result,
+    encode_user_attachment_content, record_and_write_tool_call_start, spawn_session_worker,
+    write_text_chunk, write_tool_call_result,
 };
 use crate::updates::build_tool_result_updates;
 use crate::writer::{OutboundWriter, WriteStatus, run_writer_loop};

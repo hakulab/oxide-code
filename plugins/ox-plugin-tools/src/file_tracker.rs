@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+use ox_sys::sync::lock_unpoisoned;
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
 
-use crate::{ToolError, lock_unpoisoned};
+use crate::ToolError;
 
 /// Metadata snapshot of a file at the time it was last read or written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -21,9 +21,6 @@ use crate::{
     read, tasks, write,
 };
 
-#[cfg(test)]
-mod tests;
-
 const PLUGIN_NAME: &str = "ox-plugin-tools";
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -217,3 +214,6 @@ async fn dispatch_tool(
         other => Err(ToolError::InvalidArgs(format!("unknown tool: {other}"))),
     }
 }
+
+#[cfg(test)]
+mod tests;

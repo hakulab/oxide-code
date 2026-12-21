@@ -3,8 +3,6 @@
 mod context;
 mod heatmap;
 mod table;
-#[cfg(test)]
-mod tests;
 mod theme;
 
 pub use ox_protocol::plugin::SessionContextSnapshot;
@@ -743,3 +741,6 @@ fn rounded_share_cells(share: f64, width: u16) -> usize {
     let scaled = (share.clamp(0.0, 1.0) * f64::from(width)).round();
     (scaled as usize).min(usize::from(width))
 }
+
+#[cfg(test)]
+mod tests;
