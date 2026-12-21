@@ -30,14 +30,12 @@ where
 
     ox_fs::set_private_file_mode(path).map_err(|source| map_io_err(path.to_path_buf(), source))?;
     for suffix in ["-wal", "-shm"] {
-        let mut sidecar = path.as_os_str().to_os_string();
-        sidecar.push(suffix);
-        let sidecar_path = PathBuf::from(sidecar);
-        if let Err(err) = ox_fs::set_private_file_mode(&sidecar_path)
+        let sidecar = sidecar_path(path, suffix);
+        if let Err(err) = ox_fs::set_private_file_mode(&sidecar)
             && err.kind() != io::ErrorKind::NotFound
         {
             tracing::debug!(
-                path = %sidecar_path.display(),
+                path = %sidecar.display(),
                 error = %err,
                 "failed to tighten sqlite sidecar permissions"
             );
@@ -112,9 +110,7 @@ impl SqliteInspection {
 /// `0`.
 pub(crate) fn sqlite_file_sizes(path: &Path) -> (u64, u64) {
     let db_bytes = fs::metadata(path).map_or(0, |meta| meta.len());
-    let mut wal_os = path.as_os_str().to_os_string();
-    wal_os.push("-wal");
-    let wal_bytes = fs::metadata(PathBuf::from(wal_os)).map_or(0, |meta| meta.len());
+    let wal_bytes = fs::metadata(sidecar_path(path, "-wal")).map_or(0, |meta| meta.len());
     (db_bytes, wal_bytes)
 }
 
@@ -159,9 +155,7 @@ pub fn inspect_sqlite(path: &Path, max_supported_version: u32) -> SqliteInspecti
 
     inspection.exists = true;
     inspection.size_bytes = meta.len();
-    let mut wal_os = path.as_os_str().to_os_string();
-    wal_os.push("-wal");
-    inspection.wal_size_bytes = fs::metadata(PathBuf::from(wal_os)).map_or(0, |m| m.len());
+    inspection.wal_size_bytes = fs::metadata(sidecar_path(path, "-wal")).map_or(0, |m| m.len());
 
     let conn = match open_sqlite_readonly(path) {
         Ok(conn) => conn,
@@ -186,6 +180,12 @@ pub fn inspect_sqlite(path: &Path, max_supported_version: u32) -> SqliteInspecti
     }
 
     inspection
+}
+
+fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
 }
 
 #[cfg(test)]

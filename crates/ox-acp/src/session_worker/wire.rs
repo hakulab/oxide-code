@@ -429,17 +429,7 @@ impl SessionWorker {
     }
 
     pub(super) async fn send_result(&mut self, id: Value, result: Value) -> WriteStatus {
-        match self.writer.send_result(id, result).await {
-            Ok(status) => status,
-            Err(err) => {
-                tracing::warn!(
-                    session_id = %self.session_id,
-                    error = %format_args!("{err:#}"),
-                    "failed to serialize ACP JSON-RPC result"
-                );
-                WriteStatus::Closed
-            }
-        }
+        send_result_with_writer(&self.writer, &self.session_id, id, result).await
     }
 
     pub(super) async fn send_error(&mut self, id: Option<Value>, error: RpcError) -> WriteStatus {
@@ -461,6 +451,25 @@ impl SessionWorker {
             WriteStatus::Closed
         } else {
             WriteStatus::Written
+        }
+    }
+}
+
+pub(super) async fn send_result_with_writer(
+    writer: &OutboundWriter,
+    session_id: &str,
+    id: Value,
+    result: Value,
+) -> WriteStatus {
+    match writer.send_result(id, result).await {
+        Ok(status) => status,
+        Err(err) => {
+            tracing::warn!(
+                session_id = %session_id,
+                error = %format_args!("{err:#}"),
+                "failed to serialize ACP JSON-RPC result"
+            );
+            WriteStatus::Closed
         }
     }
 }

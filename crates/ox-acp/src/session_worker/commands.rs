@@ -14,7 +14,7 @@ use ox_core::skills::format_skill_prompt;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::wire::{PermissionSendStatus, write_text_chunk};
+use super::wire::{PermissionSendStatus, send_result_with_writer, write_text_chunk};
 use super::{QueuedPrompt, QueuedWork, SessionCommand, SessionWorker, WorkerControl};
 use crate::commands::{
     build_plugin_command_context, build_session_commands, format_effort_status, format_mode_status,
@@ -628,25 +628,6 @@ enum ParsedPromptAction {
 enum IdleFutureOutcome<T> {
     Completed(T),
     Interrupted { should_exit: bool },
-}
-
-async fn send_result_with_writer(
-    writer: &OutboundWriter,
-    session_id: &str,
-    id: Value,
-    result: Value,
-) -> WriteStatus {
-    match writer.send_result(id, result).await {
-        Ok(status) => status,
-        Err(err) => {
-            tracing::warn!(
-                session_id = %session_id,
-                error = %format_args!("{err:#}"),
-                "failed to serialize ACP JSON-RPC result"
-            );
-            WriteStatus::Closed
-        }
-    }
 }
 
 async fn send_cancelled_result_with_writer(

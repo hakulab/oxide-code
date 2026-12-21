@@ -2397,3 +2397,26 @@ fn normalize_working_dir_canonicalizes_symlinks_and_trims_trailing_slashes() {
         .expect("session exists");
     assert_eq!(updated.working_dir, expected);
 }
+
+#[test]
+fn derive_session_title_normalizes_and_truncates() {
+    let long_prompt = "a".repeat(80);
+    let expected_long = format!("{}...", "a".repeat(60));
+    let cases = [
+        ("whitespace only", "   \n\t  ", "Untitled"),
+        (
+            "collapses whitespace",
+            "  fix   failing\n tests ",
+            "fix failing tests",
+        ),
+        (
+            "truncates past 60 chars",
+            long_prompt.as_str(),
+            expected_long.as_str(),
+        ),
+    ];
+
+    for (label, prompt, expected) in cases {
+        assert_eq!(derive_session_title(prompt), expected, "case: {label}");
+    }
+}

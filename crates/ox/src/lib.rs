@@ -164,8 +164,7 @@ pub(crate) struct WorkspaceArgs {
     /// Maximum number of model turns per prompt (unlimited by default).
     #[arg(long, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
     pub(crate) max_turns: Option<usize>,
-    /// Trust the working directory (enables project-local AGENTS.md, skills, profiles, MCP
-    /// configs, models, and prompts).
+    /// Trust the working directory to load project-local workspace configuration and extensions.
     #[arg(long)]
     pub(crate) trust: bool,
 }

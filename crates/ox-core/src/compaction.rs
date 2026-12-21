@@ -47,7 +47,7 @@ const MIN_PRESERVED_SUBAGENT_CHARS: usize = 64;
 const MAX_SUBAGENT_TASK_ATTR_CHARS: usize = 160;
 const TRUNCATION_MARKER: &str = "\n[truncated]";
 
-const ATTACHMENT_TOKEN_ESTIMATE: u64 = 256;
+pub(crate) const ATTACHMENT_TOKEN_ESTIMATE: u64 = 256;
 
 /// Reason a compaction run was initiated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

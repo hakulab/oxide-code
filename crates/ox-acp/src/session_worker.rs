@@ -20,7 +20,7 @@ use ox_core::client::{StopReason, Usage};
 use ox_core::commands::HeadlessCommandCatalog;
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{ContentBlock, Message};
-use ox_core::session::{SessionLease, SessionStore};
+use ox_core::session::{SessionLease, SessionStore, derive_session_title};
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::RpcError;
 use serde_json::{Value, json};
@@ -45,7 +45,6 @@ use crate::updates::build_prompt_response_usage;
 use crate::writer::{OutboundWriter, WriteStatus};
 
 const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-const MAX_TITLE_CHARS: usize = 60;
 
 /// Client-advertised session notification capabilities negotiated during `initialize`.
 #[derive(Debug, Default, Clone, Copy)]
@@ -1013,28 +1012,20 @@ fn is_assistant_output(event: &AgentEvent) -> bool {
 }
 
 fn derive_prompt_title(message: &Message) -> Option<String> {
-    let mut normalized = String::new();
+    let mut text = String::new();
     for block in &message.content {
-        if let ContentBlock::Text { text } = block {
-            for word in text.split_whitespace() {
-                if !normalized.is_empty() {
-                    normalized.push(' ');
-                }
-                normalized.push_str(word);
+        if let ContentBlock::Text { text: chunk } = block {
+            if !text.is_empty() {
+                text.push(' ');
             }
+            text.push_str(chunk);
         }
     }
-    if normalized.is_empty() {
+    if text.trim().is_empty() {
         return None;
     }
 
-    let mut chars = normalized.chars();
-    let prefix: String = chars.by_ref().take(MAX_TITLE_CHARS).collect();
-    if chars.next().is_some() {
-        Some(format!("{prefix}..."))
-    } else {
-        Some(prefix)
-    }
+    Some(derive_session_title(&text))
 }
 
 fn map_stop_reason(reason: &AgentStopReason) -> &'static str {

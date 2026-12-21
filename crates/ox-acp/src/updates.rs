@@ -1,5 +1,4 @@
-//! Pure helpers for ACP rich `session/update` payloads (`locations`, `diff`, and `usage_update`)
-//! and `session/prompt` response `usage`.
+//! Pure helpers for ACP rich `session/update` payloads and `session/prompt` response usage.
 
 use std::path::{Path, PathBuf};
 
@@ -73,14 +72,10 @@ pub(crate) fn build_tool_result_updates(
                 continue;
             };
             let resolved = resolve_location_path(raw_path, workdir);
-            let old_value = match old_text {
-                Some(text) => Value::String(text),
-                None => Value::Null,
-            };
             diff_blocks.push(json!({
                 "type": "diff",
                 "path": resolved,
-                "oldText": old_value,
+                "oldText": old_text,
                 "newText": new_text,
             }));
             let line = start_line

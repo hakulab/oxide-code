@@ -430,7 +430,13 @@ pub fn parse_headless_command(
             focus: (!args.is_empty()).then(|| args.to_owned()),
         }),
 
-        CatalogEntryKind::BuiltIn("context") => Ok(HeadlessCommandAction::Context),
+        CatalogEntryKind::BuiltIn("context") => {
+            if args.is_empty() {
+                Ok(HeadlessCommandAction::Context)
+            } else {
+                Err(BUILTIN_CONTEXT.usage_error())
+            }
+        }
 
         CatalogEntryKind::BuiltIn("doctor") => {
             if args.is_empty() {
@@ -715,6 +721,10 @@ mod tests {
         assert_eq!(parse_headless_command(&catalog, "/tmp/test.txt"), None);
         assert_eq!(parse_headless_command(&catalog, "/unknown arg"), None);
         assert_eq!(parse_headless_command(&catalog, "/"), None);
+        assert!(matches!(
+            parse_headless_command(&catalog, "/context extra"),
+            Some(Err(msg)) if msg.contains("usage: /context")
+        ));
         assert!(matches!(
             parse_headless_command(&catalog, "/doctor extra"),
             Some(Err(msg)) if msg.contains("usage: /doctor")
