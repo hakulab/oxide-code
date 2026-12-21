@@ -4,11 +4,11 @@
 //! single-shot prompt checks to `host/complete` and multi-turn agent checks to
 //! `host/invoke_tool` (`invoke_subagent`).
 
-pub mod config;
-pub mod file_edits;
-pub mod render;
-pub mod server;
-pub mod verdict;
+mod config;
+mod file_edits;
+mod render;
+mod server;
+mod verdict;
 
 pub use self::config::{
     AutoClassifierConfig, DEFAULT_AGENT_MAX_TURNS, DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS,

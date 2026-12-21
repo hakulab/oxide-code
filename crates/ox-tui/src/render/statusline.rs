@@ -25,6 +25,7 @@ use crate::style::theme::Theme;
 pub use self::config::StatusLineConfig;
 
 pub const MAX_EXTERNAL_STATUSLINE_LINES: usize = 4;
+const MAX_STATUSLINE_OUTPUT_BYTES: usize = 64 * 1024;
 
 pub fn theme_input_from_theme(theme: &Theme) -> ThemeInput {
     ThemeInput {
@@ -118,7 +119,12 @@ pub async fn run_statusline_command(
         .with_context(|| format!("spawn statusline command `{program}`"))?;
 
     let output = match child
-        .wait_with_output(Some(&payload), Some(timeout), None)
+        .wait_with_bounded_output(
+            Some(&payload),
+            Some(timeout),
+            None,
+            MAX_STATUSLINE_OUTPUT_BYTES,
+        )
         .await
         .with_context(|| format!("wait for statusline command `{program}`"))?
     {

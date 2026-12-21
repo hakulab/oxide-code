@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-pub const DEFAULT_TOAST_DURATION: Duration = Duration::from_secs(5);
+pub(crate) const DEFAULT_TOAST_DURATION: Duration = Duration::from_secs(5);
 
 /// Ordered from lowest to highest priority (`Error > Warn > Info`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

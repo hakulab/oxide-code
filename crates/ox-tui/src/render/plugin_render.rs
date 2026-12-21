@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-pub use ox_protocol::tui::{
+pub(crate) use ox_protocol::tui::{
     AnsiPalette, GlyphsInput, PluginThemeInput, RenderContextInput, ThemeStyle,
 };
 use ratatui::style::{Color, Modifier, Style};
@@ -12,7 +12,7 @@ use crate::app::App;
 use crate::style::config::TuiGlyphsConfig;
 use crate::style::theme::Theme;
 
-pub fn theme_style_from_style(style: Style) -> ThemeStyle {
+pub(crate) fn theme_style_from_style(style: Style) -> ThemeStyle {
     ThemeStyle {
         fg: style.fg.and_then(format_color),
         bg: style.bg.and_then(format_color),
@@ -23,7 +23,7 @@ pub fn theme_style_from_style(style: Style) -> ThemeStyle {
     }
 }
 
-pub fn glyphs_input_from_config(glyphs: &TuiGlyphsConfig) -> GlyphsInput {
+pub(crate) fn glyphs_input_from_config(glyphs: &TuiGlyphsConfig) -> GlyphsInput {
     GlyphsInput {
         ascii: glyphs.is_ascii(),
         nerd: glyphs.is_nerd(),
@@ -31,7 +31,7 @@ pub fn glyphs_input_from_config(glyphs: &TuiGlyphsConfig) -> GlyphsInput {
     }
 }
 
-pub fn plugin_theme_input_from_theme(theme: &Theme) -> PluginThemeInput {
+pub(crate) fn plugin_theme_input_from_theme(theme: &Theme) -> PluginThemeInput {
     PluginThemeInput {
         fg: theme_style_from_style(theme.overlay.item),
         muted: theme_style_from_style(theme.chrome.muted),
@@ -51,7 +51,11 @@ pub fn plugin_theme_input_from_theme(theme: &Theme) -> PluginThemeInput {
     }
 }
 
-pub fn render_context_from_app(app: &App, body_width: u16, body_height: u16) -> RenderContextInput {
+pub(crate) fn render_context_from_app(
+    app: &App,
+    body_width: u16,
+    body_height: u16,
+) -> RenderContextInput {
     let theme = plugin_theme_input_from_theme(app.theme());
     let ansi = AnsiPalette::from_theme_input(&theme);
     RenderContextInput {
@@ -65,7 +69,7 @@ pub fn render_context_from_app(app: &App, body_width: u16, body_height: u16) -> 
 
 pub(crate) const PLUGIN_VIEW_BODY_PAD_X: u16 = 1;
 
-pub const fn plugin_view_body_size(terminal_size: (u16, u16)) -> (u16, u16) {
+pub(crate) const fn plugin_view_body_size(terminal_size: (u16, u16)) -> (u16, u16) {
     let (term_w, term_h) = terminal_size;
     let pad = if term_w / 2 < PLUGIN_VIEW_BODY_PAD_X {
         term_w / 2
@@ -86,7 +90,7 @@ pub const fn plugin_view_body_size(terminal_size: (u16, u16)) -> (u16, u16) {
 
 /// Parses a single ANSI-styled line, stripping any remaining escape or control sequences,
 /// expanding tabs to four spaces, and falling back to sanitized plain text if ANSI parsing fails.
-pub fn parse_single_ansi_line(line: &str) -> Line<'static> {
+pub(crate) fn parse_single_ansi_line(line: &str) -> Line<'static> {
     ansi_to_tui::IntoText::into_text(&line)
         .ok()
         .and_then(|text| text.lines.into_iter().next())

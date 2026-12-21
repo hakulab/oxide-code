@@ -328,7 +328,15 @@ fn read_unix_clipboard_reads_wsl_powershell_image_and_text() {
 }
 
 #[test]
-fn read_powershell_clipboard_errors_on_nonzero_exit_and_empty_output() {
+fn read_powershell_clipboard_distinguishes_missing_tool_from_errors() {
+    let mut missing = |_prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        Err(io::Error::new(io::ErrorKind::NotFound, "not found"))
+    };
+    assert_eq!(
+        read_powershell_clipboard_with(&mut missing).expect("missing powershell returns Ok(None)"),
+        None
+    );
+
     let mut wsl_fail =
         |_prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> { Ok((false, Vec::new())) };
     assert!(
@@ -341,11 +349,25 @@ fn read_powershell_clipboard_errors_on_nonzero_exit_and_empty_output() {
     let mut wsl_empty = |_prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
         Ok((true, b"\r\n".to_vec()))
     };
+    let empty_err = read_unix_clipboard_with(None, None, Some("Ubuntu"), None, &mut wsl_empty)
+        .expect_err("empty WSL clipboard must propagate error");
     assert!(
-        read_powershell_clipboard_with(&mut wsl_empty)
-            .expect_err("powershell empty")
-            .to_string()
-            .contains("empty")
+        empty_err.to_string().contains("clipboard is empty"),
+        "expected empty clipboard error, got: {empty_err}"
+    );
+
+    let mut wsl_bad_b64 = |_prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        if args.last().is_some_and(|cmd| cmd.contains("GetImage")) {
+            Ok((true, b"!!!not-base64!!!".to_vec()))
+        } else {
+            Ok((true, Vec::new()))
+        }
+    };
+    let decode_err = read_unix_clipboard_with(None, None, Some("Ubuntu"), None, &mut wsl_bad_b64)
+        .expect_err("invalid WSL image base64 must propagate error");
+    assert!(
+        decode_err.to_string().contains("invalid base64 image"),
+        "expected base64 decode error, got: {decode_err}"
     );
 }
 

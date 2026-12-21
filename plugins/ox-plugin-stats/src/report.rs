@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::db::{StatsRange, UsageSummary, u64_to_f64};
+use crate::db::{StatsRange, UsageSummary, compute_cache_hit_pct, u64_to_f64};
 
 /// Renders a [`UsageSummary`] for `range` as a Markdown report.
 pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> String {
@@ -74,15 +74,9 @@ fn format_cache_hit(
     cache_read_tokens: u64,
     cache_write_tokens: u64,
 ) -> String {
-    let denom = input_tokens
-        .saturating_add(cache_read_tokens)
-        .saturating_add(cache_write_tokens);
-    if denom == 0 {
-        return "--".to_owned();
-    }
-    let pct =
-        explicit_pct.unwrap_or_else(|| (u64_to_f64(cache_read_tokens) / u64_to_f64(denom)) * 100.0);
-    format_pct(pct)
+    explicit_pct
+        .or_else(|| compute_cache_hit_pct(input_tokens, cache_read_tokens, cache_write_tokens))
+        .map_or_else(|| "--".to_owned(), format_pct)
 }
 
 pub(crate) fn format_cost_usd(cost_micros: i64) -> String {

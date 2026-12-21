@@ -249,8 +249,8 @@ fn resolve_editor_command() -> String {
 }
 
 fn open_in_external_editor_with(editor_cmd: &str, initial: &str) -> Result<String> {
-    let mut parts = editor_cmd.split_whitespace();
-    let Some(program) = parts.next() else {
+    let parts = parse_editor_command(editor_cmd)?;
+    let Some((program, args)) = parts.split_first().filter(|(p, _)| !p.is_empty()) else {
         bail!("editor command is empty");
     };
 
@@ -262,7 +262,7 @@ fn open_in_external_editor_with(editor_cmd: &str, initial: &str) -> Result<Strin
     fs::write(temp.path(), initial).context("write initial prompt to temporary file")?;
 
     let status = Command::new(program)
-        .args(parts)
+        .args(args)
         .arg(temp.path())
         .status()
         .with_context(|| format!("launch external editor `{program}`"))?;
@@ -278,6 +278,80 @@ fn open_in_external_editor_with(editor_cmd: &str, initial: &str) -> Result<Strin
     Ok(trimmed.to_owned())
 }
 
+fn parse_editor_command(cmd: &str) -> Result<Vec<String>> {
+    enum Quote {
+        Single,
+        Double,
+    }
+
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote: Option<Quote> = None;
+    let mut chars = cmd.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(Quote::Single) => {
+                if ch == '\'' {
+                    quote = None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            Some(Quote::Double) => match ch {
+                '"' => quote = None,
+                '\\' => {
+                    if let Some(&next) = chars.peek()
+                        && matches!(next, '"' | '\\')
+                    {
+                        current.push(chars.next().expect("peeked char"));
+                    } else {
+                        current.push('\\');
+                    }
+                }
+                _ => current.push(ch),
+            },
+            None => match ch {
+                '\'' => {
+                    quote = Some(Quote::Single);
+                    in_token = true;
+                }
+                '"' => {
+                    quote = Some(Quote::Double);
+                    in_token = true;
+                }
+                '\\' => {
+                    in_token = true;
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    } else {
+                        current.push('\\');
+                    }
+                }
+                c if c.is_whitespace() => {
+                    if in_token {
+                        tokens.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                }
+                _ => {
+                    current.push(ch);
+                    in_token = true;
+                }
+            },
+        }
+    }
+
+    if quote.is_some() {
+        bail!("unterminated quote in editor command");
+    }
+    if in_token {
+        tokens.push(current);
+    }
+    Ok(tokens)
+}
+
 #[cfg(test)]
 mod tests {
     use crossterm::event::{
@@ -286,7 +360,10 @@ mod tests {
     use crossterm::execute;
     use crossterm::terminal::{EndSynchronizedUpdate, LeaveAlternateScreen};
 
-    use super::{enter_screen, leave_screen, open_in_external_editor_with, reenter_screen};
+    use super::{
+        enter_screen, leave_screen, open_in_external_editor_with, parse_editor_command,
+        reenter_screen,
+    };
 
     #[test]
     fn open_in_external_editor_with_round_trips_strips_newline_and_reports_errors() {
@@ -302,9 +379,53 @@ mod tests {
             .expect_err("non-zero editor exit should error");
         assert!(err.to_string().contains("exited with status"));
 
-        let empty_err =
-            open_in_external_editor_with("   ", "draft").expect_err("empty command should error");
-        assert!(empty_err.to_string().contains("empty"));
+        for empty_cmd in ["   ", r#""""#, "''"] {
+            let empty_err = open_in_external_editor_with(empty_cmd, "draft")
+                .expect_err("empty command should error");
+            assert!(
+                empty_err.to_string().contains("empty"),
+                "expected empty error for {empty_cmd:?}, got: {empty_err}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_editor_command_supports_quoted_paths_escapes_and_rejects_unterminated() {
+        assert_eq!(
+            parse_editor_command(
+                r#""/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --wait"#
+            )
+            .expect("double-quoted path"),
+            vec![
+                "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+                "--wait",
+            ]
+        );
+        assert_eq!(
+            parse_editor_command("'/Users/me/My Editors/edit.sh' --flag 'a b'")
+                .expect("single-quoted path"),
+            vec!["/Users/me/My Editors/edit.sh", "--flag", "a b"]
+        );
+        assert_eq!(
+            parse_editor_command(r"vim\ editor -u NONE").expect("backslash-escaped space"),
+            vec!["vim editor", "-u", "NONE"]
+        );
+        assert_eq!(
+            parse_editor_command("   ").expect("whitespace"),
+            Vec::<String>::new()
+        );
+        assert!(
+            parse_editor_command(r#""/path/with/space"#)
+                .expect_err("unterminated double quote must error")
+                .to_string()
+                .contains("unterminated quote")
+        );
+        assert!(
+            parse_editor_command("'/path/with/space")
+                .expect_err("unterminated single quote must error")
+                .to_string()
+                .contains("unterminated quote")
+        );
     }
 
     #[test]

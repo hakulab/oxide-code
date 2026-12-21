@@ -275,8 +275,8 @@ pub struct StyleSpec {
     pub fg: Option<String>,
     pub bg: Option<String>,
     pub bold: Option<bool>,
-    pub italic: Option<bool>,
     pub dim: Option<bool>,
+    pub italic: Option<bool>,
     pub underlined: Option<bool>,
 }
 
@@ -290,8 +290,8 @@ impl StyleSpec {
             style = style.bg(parse_color(bg)?);
         }
         style = apply_modifier(style, Modifier::BOLD, self.bold);
-        style = apply_modifier(style, Modifier::ITALIC, self.italic);
         style = apply_modifier(style, Modifier::DIM, self.dim);
+        style = apply_modifier(style, Modifier::ITALIC, self.italic);
         style = apply_modifier(style, Modifier::UNDERLINED, self.underlined);
         Ok(style)
     }

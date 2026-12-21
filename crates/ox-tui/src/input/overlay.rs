@@ -171,8 +171,8 @@ pub enum Overlay {
         message: String,
         /// Serialized tool arguments rendered as literal inline-code lines after `message`.
         arguments: Option<String>,
-        session_rule: Option<String>,
         allow_session: bool,
+        session_rule: Option<String>,
         selected: PermissionChoice,
         /// Scroll offset and viewport metrics for `message`, synced during render.
         scroll: TopScrollState,
@@ -309,8 +309,8 @@ impl Overlay {
             title: title.into(),
             message: message.into(),
             arguments,
-            session_rule,
             allow_session,
+            session_rule,
             selected: PermissionChoice::AllowOnce,
             scroll: TopScrollState::new(),
         }

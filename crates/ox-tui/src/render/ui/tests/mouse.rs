@@ -1683,7 +1683,7 @@ fn code_block_copy_feedback_scopes_to_clicked_block_switches_targets_and_reverts
         "second block copied label must preserve right-alignment"
     );
 
-    // Before TTL expires, feedback remains visible; at TTL it reverts.
+    // Before TTL expires, feedback remains visible. At TTL it reverts.
     let before_expiry = t1 + CODE_BLOCK_COPIED_TTL.saturating_sub(Duration::from_millis(1));
     assert!(!app.expire_copied_code_block(before_expiry));
     assert_eq!(app.copied_code_block(), Some(block2));

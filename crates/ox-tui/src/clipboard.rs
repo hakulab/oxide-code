@@ -7,31 +7,36 @@ use std::process::Command;
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use indoc::indoc;
 use ox_core::attachments::infer_media_type;
 
 /// Raw payload size threshold (75 KiB) above which some terminals truncate OSC 52 writes.
-pub const OSC52_LARGE_PAYLOAD_BYTES: usize = 75 * 1024;
+pub(crate) const OSC52_LARGE_PAYLOAD_BYTES: usize = 75 * 1024;
 
 const SUPPORTED_IMAGE_MIMES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
 
+#[cfg(target_os = "macos")]
+const MACOS_IMAGE_SCRIPT: &str = include_str!("clipboard/macos_image.applescript");
+
+#[cfg(any(test, not(target_os = "macos")))]
+const WSL_CLIPBOARD_IMAGE_SCRIPT: &str = include_str!("clipboard/wsl_clipboard.ps1");
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TerminalMultiplexer {
+pub(crate) enum TerminalMultiplexer {
     None,
     Tmux,
     Screen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CopySummary {
-    pub lines: usize,
-    pub bytes: usize,
+pub(crate) struct CopySummary {
+    pub(crate) lines: usize,
+    pub(crate) bytes: usize,
     /// Whether the raw payload exceeds [`OSC52_LARGE_PAYLOAD_BYTES`].
-    pub exceeds_limit: bool,
+    pub(crate) exceeds_limit: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClipboardContent {
+pub(crate) enum ClipboardContent {
     Image {
         /// MIME media type inferred from magic bytes.
         media_type: String,
@@ -43,7 +48,7 @@ pub enum ClipboardContent {
 /// Checks `SSH_CONNECTION` only, which `tmux` forwards into attached sessions, to gate host-local
 /// clipboard tools.
 #[must_use]
-pub fn is_ssh_session() -> bool {
+pub(crate) fn is_ssh_session() -> bool {
     let ssh_connection = env::var("SSH_CONNECTION").ok();
     is_ssh_session_from(ssh_connection.as_deref())
 }
@@ -56,7 +61,7 @@ fn is_ssh_session_from(ssh_connection: Option<&str>) -> bool {
 /// Checks `SSH_CONNECTION`, `SSH_CLIENT`, and `SSH_TTY`. Intended for UX hints rather than gating
 /// local clipboard tools.
 #[must_use]
-pub fn is_remote_session() -> bool {
+pub(crate) fn is_remote_session() -> bool {
     let ssh_connection = env::var("SSH_CONNECTION").ok();
     let ssh_client = env::var("SSH_CLIENT").ok();
     let ssh_tty = env::var("SSH_TTY").ok();
@@ -79,7 +84,7 @@ fn is_remote_session_from(
 }
 
 #[must_use]
-pub fn detect_multiplexer() -> TerminalMultiplexer {
+pub(crate) fn detect_multiplexer() -> TerminalMultiplexer {
     let tmux = env::var("TMUX").ok();
     let sty = env::var("STY").ok();
     detect_multiplexer_from(tmux.as_deref(), sty.as_deref())
@@ -97,7 +102,7 @@ fn detect_multiplexer_from(tmux: Option<&str>, sty: Option<&str>) -> TerminalMul
 }
 
 #[must_use]
-pub fn format_osc52(text: &str) -> String {
+pub(crate) fn format_osc52(text: &str) -> String {
     format_osc52_for(text, detect_multiplexer())
 }
 
@@ -115,7 +120,7 @@ fn format_osc52_for(text: &str, multiplexer: TerminalMultiplexer) -> String {
     }
 }
 
-pub fn copy_to_clipboard<W: Write>(writer: &mut W, text: &str) -> io::Result<CopySummary> {
+pub(crate) fn copy_to_clipboard<W: Write>(writer: &mut W, text: &str) -> io::Result<CopySummary> {
     let sequence = format_osc52(text);
     writer.write_all(sequence.as_bytes())?;
     writer.flush()?;
@@ -130,7 +135,7 @@ pub fn copy_to_clipboard<W: Write>(writer: &mut W, text: &str) -> io::Result<Cop
 }
 
 /// Errors in SSH sessions. Otherwise delegates to [`read_local_clipboard`].
-pub fn read_clipboard() -> Result<ClipboardContent> {
+pub(crate) fn read_clipboard() -> Result<ClipboardContent> {
     read_clipboard_with(is_ssh_session(), read_local_clipboard)
 }
 
@@ -159,7 +164,7 @@ fn decode_clipboard_image(declared_mime: &str, bytes: Vec<u8>) -> Result<Clipboa
     })
 }
 
-pub fn read_local_clipboard() -> Result<ClipboardContent> {
+pub(crate) fn read_local_clipboard() -> Result<ClipboardContent> {
     #[cfg(target_os = "macos")]
     {
         read_macos_clipboard()
@@ -194,39 +199,9 @@ fn read_macos_clipboard() -> Result<ClipboardContent> {
 fn read_macos_clipboard_image() -> Result<Option<ClipboardContent>> {
     let tmp = tempfile::NamedTempFile::new().context("failed to create temp clipboard file")?;
 
-    let script = indoc! {r#"
-        on writeImg(imgData, outPath, mime)
-          set f to open for access POSIX file outPath with write permission
-          try
-            set eof f to 0
-            write imgData to f
-            close access f
-            return mime
-          on error
-            try
-              close access f
-            end try
-            return ""
-          end try
-        end writeImg
-
-        on run argv
-          set outPath to item 1 of argv
-          try
-            set res to my writeImg(the clipboard as «class PNGf», outPath, "image/png")
-            if res is not "" then return res
-          end try
-          try
-            set res to my writeImg(the clipboard as JPEG picture, outPath, "image/jpeg")
-            if res is not "" then return res
-          end try
-          return ""
-        end run
-    "#};
-
     let Ok(output) = Command::new("osascript")
         .arg("-e")
-        .arg(script)
+        .arg(MACOS_IMAGE_SCRIPT)
         .arg("--")
         .arg(tmp.path())
         .output()
@@ -310,7 +285,7 @@ fn read_unix_clipboard_with(
 
     if (wsl_distro.is_some_and(|val| !val.trim().is_empty())
         || wsl_interop.is_some_and(|val| !val.trim().is_empty()))
-        && let Ok(content) = read_powershell_clipboard_with(run)
+        && let Some(content) = read_powershell_clipboard_with(run)?
     {
         return Ok(content);
     }
@@ -370,33 +345,34 @@ fn read_cli_clipboard(
 #[cfg(any(test, not(target_os = "macos")))]
 fn read_powershell_clipboard_with(
     run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
-) -> Result<ClipboardContent> {
-    let img_script = indoc! {"
-        Add-Type -AssemblyName System.Windows.Forms
-        $img = [System.Windows.Forms.Clipboard]::GetImage()
-        if ($img -ne $null) {
-            $ms = New-Object System.IO.MemoryStream
-            $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-            [Convert]::ToBase64String($ms.ToArray())
-        }
-    "};
-    if let Ok((true, stdout)) = run(
+) -> Result<Option<ClipboardContent>> {
+    match run(
         "powershell.exe",
-        &["-NoProfile", "-NonInteractive", "-Command", img_script],
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            WSL_CLIPBOARD_IMAGE_SCRIPT,
+        ],
     ) {
-        let b64: String = String::from_utf8_lossy(&stdout)
-            .chars()
-            .filter(|c| !c.is_ascii_whitespace())
-            .collect();
-        if !b64.is_empty() {
-            let bytes = STANDARD
-                .decode(&b64)
-                .context("invalid base64 image from powershell.exe")?;
-            return decode_clipboard_image("image/png", bytes);
+        Ok((true, stdout)) => {
+            let b64: String = String::from_utf8_lossy(&stdout)
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect();
+            if !b64.is_empty() {
+                let bytes = STANDARD
+                    .decode(&b64)
+                    .context("invalid base64 image from powershell.exe")?;
+                return Ok(Some(decode_clipboard_image("image/png", bytes)?));
+            }
         }
+        Ok((false, _)) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err).context("failed to invoke `powershell.exe`"),
     }
 
-    let (ok, stdout) = run(
+    let (ok, stdout) = match run(
         "powershell.exe",
         &[
             "-NoProfile",
@@ -404,8 +380,11 @@ fn read_powershell_clipboard_with(
             "-Command",
             "Get-Clipboard -Raw",
         ],
-    )
-    .context("failed to invoke `powershell.exe`")?;
+    ) {
+        Ok(res) => res,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err).context("failed to invoke `powershell.exe`"),
+    };
     if !ok {
         bail!("`powershell.exe` exited with non-zero status");
     }
@@ -415,7 +394,7 @@ fn read_powershell_clipboard_with(
     if trimmed.is_empty() {
         bail!("clipboard is empty");
     }
-    Ok(ClipboardContent::Text(trimmed))
+    Ok(Some(ClipboardContent::Text(trimmed)))
 }
 
 #[cfg(test)]

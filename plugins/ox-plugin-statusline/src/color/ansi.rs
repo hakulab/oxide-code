@@ -175,7 +175,9 @@ fn parse_extended_color(rest: &[u16]) -> Option<(Color, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Ansi256Color, AnsiColor, Color, Effects, Style, StyledSpan, rgb};
+    use anstyle::Ansi256Color;
+
+    use super::super::{AnsiColor, Color, Effects, Style, StyledSpan, rgb};
     use super::{parse_ansi_spans, render_ansi_line};
 
     #[test]

@@ -554,8 +554,8 @@ fn theme_picker_surfaces_tui_override_errors_and_round_trip_custom_paths() {
     )
     .expect("write solar theme");
 
-    // A user `[tui]` override with an unknown key triggers `resolve_tui_config` error when
-    // re-resolving on theme switch; the palette still applies and surfaces a warning notice.
+    // A user `[tui]` override with an unknown key triggers a `resolve_tui_config` error when
+    // re-resolving on theme switch, while the palette still applies and surfaces a warning notice.
     let invalid_user_tui: toml::Table = toml::from_str("unknown_section = 1").expect("parse table");
     let mut app = test_app()
         .with_themes_dir(Some(dir.path().to_path_buf()))
