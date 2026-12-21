@@ -65,7 +65,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 #### CLI and Packaging
 
 - _(cli)_ `ox doctor` (`--json`) diagnostics with secret redaction, panic-safe crash reporting with `/feedback` guidance, rotating file logging, and standardized `--version` / `--help` across all official plugins ([#1535](https://github.com/hakulab/oxide-code/pull/1535), [#1698](https://github.com/hakulab/oxide-code/pull/1698), [#1756](https://github.com/hakulab/oxide-code/pull/1756), [#1765](https://github.com/hakulab/oxide-code/pull/1765))
-- _(nix)_ Nix flake packages bundling `ox`, the official plugins, `ox-resources`, and `agent-memory` pinned to `v0.1.0-rc.1`, plus an overlay and the `programs.oxide-code` Home Manager module ([#971](https://github.com/hakulab/oxide-code/pull/971), [#1286](https://github.com/hakulab/oxide-code/pull/1286), [#1767](https://github.com/hakulab/oxide-code/pull/1767))
+- _(nix)_ Nix flake packages bundling `ox`, the official plugins, `ox-resources`, and `agent-memory` pinned to `v0.1.0`, plus an overlay and the `programs.oxide-code` Home Manager module ([#971](https://github.com/hakulab/oxide-code/pull/971), [#1286](https://github.com/hakulab/oxide-code/pull/1286), [#1767](https://github.com/hakulab/oxide-code/pull/1767))
 
 ### Changed
 
