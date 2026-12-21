@@ -218,6 +218,7 @@ mod tests {
     use std::io::{ErrorKind, Read as _};
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
+    use std::process::Command;
 
     use indoc::indoc;
     use tempfile::TempDir;
@@ -450,12 +451,8 @@ mod tests {
         assert_eq!(err.kind(), ErrorKind::InvalidInput);
     }
 
-    #[expect(
-        clippy::disallowed_types,
-        reason = "synchronous mkfifo fixture setup in unit test"
-    )]
     fn mkfifo(path: &Path) {
-        let status = std::process::Command::new("mkfifo")
+        let status = Command::new("mkfifo")
             .arg(path)
             .status()
             .expect("run mkfifo");

@@ -13,7 +13,7 @@ rule:
         - kind: attribute
           has:
             kind: identifier
-            regex: '^cfg$'
+            regex: '^cfg(_attr)?$'
         - kind: macro_invocation
           has:
             field: macro

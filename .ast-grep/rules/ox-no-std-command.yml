@@ -1,0 +1,83 @@
+id: ox-no-std-command
+language: Rust
+severity: error
+files:
+  - crates/*/src/**/*.rs
+  - plugins/*/src/**/*.rs
+ignores:
+  - '**/tests/**'
+  - '**/tests.rs'
+  - '**/test_support.rs'
+  - crates/ox-tui/src/clipboard.rs
+  - crates/ox-tui/src/runner/terminal.rs
+message: >-
+  Use `tokio::process::Command` with `ox_sys::process::ProcessGroupChild` in async production code
+  instead of `std::process::Command`, or suppress a justified synchronous boundary with
+  `// ast-grep-ignore: ox-no-std-command`.
+rule:
+  any:
+    - kind: scoped_identifier
+      regex: '^(::)?std::process::Command$'
+    - kind: scoped_type_identifier
+      regex: '^(::)?std::process::Command$'
+    - kind: scoped_use_list
+      all:
+        - has:
+            field: path
+            regex: '^(::)?std::process$'
+        - has:
+            field: list
+            any:
+              - has:
+                  kind: identifier
+                  regex: '^Command$'
+              - has:
+                  kind: use_as_clause
+                  has:
+                    field: path
+                    kind: identifier
+                    regex: '^Command$'
+    - kind: scoped_use_list
+      all:
+        - has:
+            field: path
+            regex: '^(::)?std$'
+        - has:
+            field: list
+            any:
+              - has:
+                  kind: scoped_identifier
+                  regex: '^process::Command$'
+              - has:
+                  kind: scoped_use_list
+                  all:
+                    - has:
+                        field: path
+                        regex: '^process$'
+                    - has:
+                        field: list
+                        any:
+                          - has:
+                              kind: identifier
+                              regex: '^Command$'
+                          - has:
+                              kind: use_as_clause
+                              has:
+                                field: path
+                                kind: identifier
+                                regex: '^Command$'
+  not:
+    inside:
+      any:
+        - kind: mod_item
+        - kind: function_item
+      stopBy: end
+      follows:
+        kind: attribute_item
+        regex: '^#\[cfg\(test\)\]$'
+        stopBy:
+          not:
+            any:
+              - kind: attribute_item
+              - kind: line_comment
+              - kind: block_comment

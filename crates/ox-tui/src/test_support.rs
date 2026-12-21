@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -153,12 +154,8 @@ pub(crate) fn test_app_with_sessions(
     (app, store)
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "synchronous git fixture setup in unit test"
-)]
 pub(crate) fn run_git(dir: &Path, args: &[&str]) {
-    let status = std::process::Command::new("git")
+    let status = Command::new("git")
         .args(args)
         .current_dir(dir)
         .env("GIT_AUTHOR_NAME", "Test")

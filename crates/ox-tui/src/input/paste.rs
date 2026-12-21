@@ -744,10 +744,6 @@ mod tests {
     fn is_attachable_media_file_returns_false_for_fifo_without_blocking() {
         let dir = tempfile::TempDir::new().expect("create temp dir");
         let fifo = dir.path().join("stream.png");
-        #[expect(
-            clippy::disallowed_types,
-            reason = "synchronous mkfifo fixture setup in unit test"
-        )]
         let status = std::process::Command::new("mkfifo")
             .arg(&fifo)
             .status()

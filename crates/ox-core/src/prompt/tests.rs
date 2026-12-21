@@ -411,10 +411,6 @@ fn token_breakdown_classifies_sections_and_skips_blank_entries() {
     assert_eq!(breakdown.total_tokens, 14);
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "synchronous mkfifo fixture setup in unit test"
-)]
 fn mkfifo(path: &std::path::Path) {
     let status = std::process::Command::new("mkfifo")
         .arg(path)
