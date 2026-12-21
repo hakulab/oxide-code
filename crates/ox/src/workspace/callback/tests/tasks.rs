@@ -1,0 +1,248 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use ox_core::agent::steering_channel;
+use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
+use ox_core::plugin::{
+    HostCallback as _, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
+    PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
+    TaskStartedParams,
+};
+use serde_json::json;
+use tempfile::TempDir;
+
+use super::super::{ScopedHostCallback, WorkspaceHostCallback};
+use super::test_callback;
+
+#[tokio::test]
+async fn workspace_host_callback_tracks_plugin_tasks_and_delivers_completions() {
+    let dir = TempDir::new().expect("create temp dir");
+    let (task_tx, mut task_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (callback, mailbox) = test_task_callback(dir.path(), task_tx);
+
+    let scoped = ScopedHostCallback::new("configured-tools".into(), Arc::clone(&callback));
+    scoped.set_manifest_name("tools".into());
+
+    let started = TaskStartedParams {
+        task_id: "bg-1".into(),
+        kind: "bash".into(),
+        label: "cargo test".into(),
+        description: Some("Run tests".into()),
+        output_path: Some("/tmp/bg-1.log".into()),
+        agent_id: Some("worker-1".into()),
+    };
+    let output = TaskOutputParams {
+        task_id: "bg-1".into(),
+        stream: TaskOutputStream::Stdout,
+        chunk: "test ok\n".into(),
+    };
+    let finished = TaskFinishedParams {
+        task_id: "bg-1".into(),
+        state: TaskFinalState::Completed,
+        exit_code: Some(0),
+        summary: Some("all passed".into()),
+    };
+
+    scoped
+        .handle_notification(METHOD_TASK_STARTED, serde_json::to_value(&started).unwrap())
+        .await;
+    scoped
+        .handle_notification(METHOD_TASK_OUTPUT, serde_json::to_value(&output).unwrap())
+        .await;
+    scoped
+        .handle_notification(
+            METHOD_TASK_FINISHED,
+            serde_json::to_value(&finished).unwrap(),
+        )
+        .await;
+
+    assert_eq!(
+        task_rx.try_recv().expect("started event"),
+        PluginTaskEvent::Started {
+            plugin_name: "tools".into(),
+            params: started,
+        }
+    );
+    assert_eq!(
+        task_rx.try_recv().expect("output event"),
+        PluginTaskEvent::Output {
+            plugin_name: "tools".into(),
+            params: output,
+        }
+    );
+    assert_eq!(
+        task_rx.try_recv().expect("finished event"),
+        PluginTaskEvent::Finished {
+            plugin_name: "tools".into(),
+            params: finished,
+        }
+    );
+
+    let worker_inbox = mailbox.drain_inbox("worker-1");
+    assert_eq!(worker_inbox.len(), 1);
+    assert_eq!(worker_inbox[0].from, "plugin:tools");
+    assert!(worker_inbox[0].body.contains("bg-1"));
+    assert!(worker_inbox[0].body.contains("cargo test"));
+    assert!(worker_inbox[0].body.contains("completed (exit code 0)"));
+    assert!(worker_inbox[0].body.contains("Summary: all passed"));
+    assert!(worker_inbox[0].body.contains("Output log: /tmp/bg-1.log"));
+    assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
+
+    scoped
+        .handle_notification(
+            METHOD_TASK_STARTED,
+            json!({ "task_id": "bg-2", "kind": "bash", "label": "npm run dev" }),
+        )
+        .await;
+    scoped
+        .handle_notification(
+            METHOD_TASK_FINISHED,
+            json!({ "task_id": "bg-2", "state": "cancelled" }),
+        )
+        .await;
+
+    let root_inbox = mailbox.drain_inbox(ROOT_PEER_ID);
+    assert_eq!(root_inbox.len(), 1);
+    assert!(root_inbox[0].body.contains("bg-2"));
+    assert!(root_inbox[0].body.contains("cancelled"));
+}
+
+#[tokio::test]
+async fn workspace_host_callback_falls_back_to_root_when_originating_agent_unregisters() {
+    let dir = TempDir::new().expect("create temp dir");
+    let (task_tx, mut task_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (callback, mailbox) = test_task_callback(dir.path(), task_tx);
+
+    let scoped = ScopedHostCallback::new("tools".into(), Arc::clone(&callback));
+    scoped
+        .handle_notification(
+            METHOD_TASK_STARTED,
+            json!({
+                "task_id": "bg-orphan",
+                "kind": "bash",
+                "label": "long build",
+                "agent_id": "worker-1",
+            }),
+        )
+        .await;
+    _ = task_rx.try_recv().expect("started event");
+
+    mailbox.unregister("worker-1");
+
+    scoped
+        .handle_notification(
+            METHOD_TASK_FINISHED,
+            json!({
+                "task_id": "bg-orphan",
+                "state": "completed",
+                "exit_code": 0,
+            }),
+        )
+        .await;
+
+    let root_inbox = mailbox.drain_inbox(ROOT_PEER_ID);
+    assert_eq!(root_inbox.len(), 1);
+    assert_eq!(root_inbox[0].from, "plugin:tools");
+    assert!(root_inbox[0].body.contains("bg-orphan"));
+    assert!(root_inbox[0].body.contains("completed (exit code 0)"));
+}
+
+#[tokio::test]
+async fn workspace_host_callback_fails_orphaned_tasks_on_disconnect_and_reload() {
+    let dir = TempDir::new().expect("create temp dir");
+    let (task_tx, mut task_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (callback, mailbox) = test_task_callback(dir.path(), task_tx);
+
+    let tools_scoped = ScopedHostCallback::new("tools".into(), Arc::clone(&callback));
+    let builder_scoped = ScopedHostCallback::new("builder".into(), Arc::clone(&callback));
+
+    tools_scoped
+        .handle_notification(
+            METHOD_TASK_STARTED,
+            json!({
+                "task_id": "t-1",
+                "kind": "bash",
+                "label": "dev server",
+                "agent_id": "worker-1",
+            }),
+        )
+        .await;
+    builder_scoped
+        .handle_notification(
+            METHOD_TASK_STARTED,
+            json!({
+                "task_id": "t-2",
+                "kind": "build",
+                "label": "cargo watch",
+            }),
+        )
+        .await;
+    _ = task_rx.try_recv().expect("t-1 started");
+    _ = task_rx.try_recv().expect("t-2 started");
+
+    tools_scoped.handle_disconnect().await;
+
+    let disconnect_event = task_rx.try_recv().expect("t-1 failed on disconnect");
+    assert_eq!(disconnect_event.plugin_name(), "tools");
+    assert_eq!(disconnect_event.task_id(), "t-1");
+    assert!(matches!(
+        disconnect_event,
+        PluginTaskEvent::Finished {
+            params: TaskFinishedParams {
+                state: TaskFinalState::Failed,
+                exit_code: None,
+                summary: Some(ref msg),
+                ..
+            },
+            ..
+        } if msg == "plugin process disconnected"
+    ));
+    assert!(task_rx.try_recv().is_err());
+
+    let worker_inbox = mailbox.drain_inbox("worker-1");
+    assert_eq!(worker_inbox.len(), 1);
+    assert!(worker_inbox[0].body.contains("t-1"));
+    assert!(worker_inbox[0].body.contains("plugin process disconnected"));
+    assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
+
+    callback.fail_all_tasks("plugin reloaded");
+
+    let reload_event = task_rx.try_recv().expect("t-2 failed on reload");
+    assert_eq!(reload_event.plugin_name(), "builder");
+    assert_eq!(reload_event.task_id(), "t-2");
+    assert!(matches!(
+        reload_event,
+        PluginTaskEvent::Finished {
+            params: TaskFinishedParams {
+                state: TaskFinalState::Failed,
+                exit_code: None,
+                summary: Some(ref msg),
+                ..
+            },
+            ..
+        } if msg == "plugin reloaded"
+    ));
+
+    let root_inbox = mailbox.drain_inbox(ROOT_PEER_ID);
+    assert_eq!(root_inbox.len(), 1);
+    assert!(root_inbox[0].body.contains("t-2"));
+    assert!(root_inbox[0].body.contains("plugin reloaded"));
+
+    builder_scoped.handle_disconnect().await;
+    assert!(task_rx.try_recv().is_err());
+    assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
+}
+
+fn test_task_callback(
+    workdir: &Path,
+    task_tx: tokio::sync::mpsc::UnboundedSender<PluginTaskEvent>,
+) -> (Arc<WorkspaceHostCallback>, Arc<AgentMailbox>) {
+    let callback = Arc::new(test_callback(workdir).with_task_event_sender(Some(task_tx)));
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (root_tx, _root_rx) = steering_channel();
+    let (worker_tx, _worker_rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, root_tx);
+    _ = mailbox.register("worker-1", worker_tx);
+    callback.set_mailbox(Some(Arc::clone(&mailbox)));
+    (callback, mailbox)
+}

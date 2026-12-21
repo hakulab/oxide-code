@@ -1,0 +1,396 @@
+//! Host RPC request handlers for workspace plugin callbacks.
+
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+use ox_core::agent::PermissionHandler;
+use ox_core::hooks::{HookRunner, PermissionDecision};
+use ox_core::mailbox::{MailboxError, PeerSessionRecord};
+use ox_core::permissions::{
+    PermissionGateContext, PermissionRequest, PreToolUseDecision, SessionMode,
+    evaluate_permission_request, evaluate_pre_tool_use, evaluate_tool_permission,
+    format_permission_denied, format_plan_mode_tool_disabled,
+};
+use ox_core::plugin::{
+    HostAskPermissionParams, HostAskPermissionResult, HostCompleteParams, HostInvokeToolParams,
+    HostInvokeToolResult, HostListPeersResult, HostSendMessageParams, HostSendMessageResult,
+    RpcError,
+};
+use ox_core::subagent::{AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, TeamHandle};
+use ox_core::tools::{Tool as _, ToolContext, ToolRegistry};
+use ox_sys::sync::read_unpoisoned;
+use serde_json::Value;
+
+use super::WorkspaceHostCallback;
+
+struct ResolvedInvokeToolContext {
+    workdir: PathBuf,
+    trusted: Option<bool>,
+    hooks: HookRunner,
+    handler: Option<Arc<dyn PermissionHandler>>,
+    base_spawner: Option<AgentSpawner>,
+    team: Option<Arc<TeamHandle>>,
+    tools: Option<Arc<ToolRegistry>>,
+    session_mode: Arc<RwLock<SessionMode>>,
+}
+
+impl ResolvedInvokeToolContext {
+    fn current_session_mode(&self) -> SessionMode {
+        *read_unpoisoned(&self.session_mode)
+    }
+}
+
+impl WorkspaceHostCallback {
+    pub(super) async fn handle_ask_permission(
+        &self,
+        plugin_name: &str,
+        perm: HostAskPermissionParams,
+    ) -> Result<Value, RpcError> {
+        let session_ctx = self.session_context(perm.session_id.as_deref());
+        let (workdir, trusted, hooks, handler, session_mode) = {
+            let state = self.read_state();
+            let hooks = state
+                .hooks
+                .as_ref()
+                .map(|runner| runner.without_plugin(plugin_name))
+                .unwrap_or_default();
+            if let Some(ctx) = session_ctx {
+                let mode = *read_unpoisoned(&ctx.context.session_mode);
+                (
+                    ctx.context.workdir,
+                    ctx.context.trusted,
+                    hooks,
+                    Some(ctx.permission_handler),
+                    mode,
+                )
+            } else {
+                let mode = *read_unpoisoned(&state.session_mode);
+                (
+                    state.workdir.clone(),
+                    state.trusted,
+                    hooks,
+                    state.permission_handler.clone(),
+                    mode,
+                )
+            }
+        };
+        let session_id = perm.session_id.or_else(|| self.current_session_id());
+        let gate_ctx = PermissionGateContext {
+            cwd: &workdir,
+            trusted,
+            session_id: session_id.as_deref(),
+            session_mode,
+            hooks: &hooks,
+            handler: handler.as_deref(),
+        };
+        let request = PermissionRequest::new(&perm.tool_name, &perm.arguments)
+            .with_reason(perm.reason.as_deref());
+        let outcome = evaluate_permission_request(&gate_ctx, &request).await;
+        let result = HostAskPermissionResult {
+            decision: outcome.decision,
+            reason: outcome.reason,
+        };
+        serde_json::to_value(result).map_err(|err| {
+            RpcError::internal_error(format!("failed to serialize permission result: {err}"))
+        })
+    }
+
+    pub(super) async fn handle_invoke_tool(
+        &self,
+        plugin_name: &str,
+        invoke: HostInvokeToolParams,
+    ) -> Result<Value, RpcError> {
+        let requested_session_id = invoke.session_id;
+        let resolved = self.resolve_invoke_tool_context(
+            plugin_name,
+            requested_session_id.as_deref(),
+            invoke.name == INVOKE_SUBAGENT_TOOL_NAME,
+        );
+        let session_id = requested_session_id
+            .clone()
+            .or_else(|| self.current_session_id());
+        let session_mode = resolved.current_session_mode();
+        let read_only = resolve_invoke_tool_read_only(&invoke.name, resolved.tools.as_deref());
+        let mut arguments = invoke.arguments;
+
+        if session_mode == SessionMode::Plan && read_only != Some(true) {
+            return invoke_tool_error_json(format_plan_mode_tool_disabled(&invoke.name, false));
+        }
+
+        let pre_gate_ctx = PermissionGateContext {
+            cwd: &resolved.workdir,
+            trusted: resolved.trusted,
+            session_id: session_id.as_deref(),
+            session_mode,
+            hooks: &resolved.hooks,
+            handler: resolved.handler.as_deref(),
+        };
+        if let PreToolUseDecision::Block { message } =
+            evaluate_pre_tool_use(&pre_gate_ctx, &invoke.name, &mut arguments, read_only).await
+        {
+            return invoke_tool_error_json(message);
+        }
+
+        // Re-read live mode and tool metadata after awaiting PreToolUse so a concurrent mode
+        // switch or plugin restart cannot bypass Plan or Manual enforcement.
+        let session_mode = resolved.current_session_mode();
+        let live_tools = if resolved.base_spawner.is_some() {
+            None
+        } else {
+            self.resolve_live_tools(requested_session_id.as_deref())
+        };
+        let read_only = resolve_invoke_tool_read_only(&invoke.name, live_tools.as_deref());
+        if session_mode == SessionMode::Plan && read_only != Some(true) {
+            return invoke_tool_error_json(format_plan_mode_tool_disabled(&invoke.name, false));
+        }
+
+        let perm_gate_ctx = PermissionGateContext {
+            session_mode,
+            ..pre_gate_ctx
+        };
+        let perm_request =
+            PermissionRequest::new(&invoke.name, &arguments).with_read_only(read_only);
+        let perm_outcome = evaluate_tool_permission(&perm_gate_ctx, &perm_request).await;
+        if perm_outcome.decision != PermissionDecision::Allow {
+            return invoke_tool_error_json(format_permission_denied(
+                perm_outcome.decision,
+                perm_outcome.reason.as_deref(),
+            ));
+        }
+
+        let mut ctx = ToolContext::new(resolved.workdir);
+        if let Some(trusted) = resolved.trusted {
+            ctx = ctx.with_trusted(trusted);
+        }
+        if let Some(sid) = session_id {
+            ctx = ctx.with_session_id(sid);
+        }
+        let outcome = if let Some(mut spawner) = resolved.base_spawner {
+            spawner = spawner.with_hooks(resolved.hooks).with_max_stop_blocks(0);
+            if let Some(handler) = resolved.handler {
+                spawner = spawner.with_permission_handler(handler);
+            }
+            let tool = match resolved.team {
+                Some(team) => InvokeSubagentTool::with_team(spawner, team),
+                None => InvokeSubagentTool::new(spawner),
+            };
+            tool.execute(&ctx, arguments).await
+        } else {
+            let Some(tools) = live_tools else {
+                return Err(RpcError::internal_error("tool registry is not initialized"));
+            };
+            let Some(tool) = tools.get(&invoke.name) else {
+                return Err(RpcError::invalid_params(format!(
+                    "tool not found: {}",
+                    invoke.name
+                )));
+            };
+            tool.execute(&ctx, arguments).await
+        };
+
+        let result = match outcome {
+            Ok(output) => HostInvokeToolResult {
+                content: output.content,
+                is_error: output.is_error,
+            },
+            Err(err) => HostInvokeToolResult {
+                content: err.to_string(),
+                is_error: true,
+            },
+        };
+        serde_json::to_value(result).map_err(|err| {
+            RpcError::internal_error(format!("failed to serialize tool result: {err}"))
+        })
+    }
+
+    pub(super) async fn handle_complete(
+        &self,
+        complete: HostCompleteParams,
+    ) -> Result<Value, RpcError> {
+        let (state_wire, state_model, state_resolver) =
+            if let Some(ctx) = self.session_context(complete.session_id.as_deref()) {
+                (
+                    ctx.context.wire,
+                    ctx.context.model,
+                    ctx.context.model_resolver,
+                )
+            } else {
+                let state = self.read_state();
+                (
+                    Arc::clone(&state.wire),
+                    state.model.clone(),
+                    state.model_resolver.clone(),
+                )
+            };
+        let (default_wire, default_model) = match state_resolver
+            .as_deref()
+            .and_then(|resolver| resolver.resolve(None, None, None).ok())
+        {
+            Some(target) => (target.wire, target.model),
+            None => (state_wire, state_model),
+        };
+        let result = ox_core::agent::run_host_complete(
+            default_wire,
+            &default_model,
+            &complete,
+            state_resolver.as_deref(),
+        )
+        .await
+        .map_err(|err| match err {
+            ox_core::agent::HostCompleteError::InvalidParams(msg) => RpcError::invalid_params(msg),
+            ox_core::agent::HostCompleteError::Internal(msg) => RpcError::internal_error(msg),
+        })?;
+        serde_json::to_value(result).map_err(|err| {
+            RpcError::internal_error(format!("failed to serialize completion result: {err}"))
+        })
+    }
+
+    pub(super) async fn handle_send_message(
+        &self,
+        plugin_name: &str,
+        params: HostSendMessageParams,
+    ) -> Result<Value, RpcError> {
+        let to = params.to.trim();
+        if to.is_empty() {
+            return Err(RpcError::invalid_params("`to` must not be empty"));
+        }
+        if params.body.trim().is_empty() {
+            return Err(RpcError::invalid_params("`body` must not be empty"));
+        }
+        let from = match params.from.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(RpcError::invalid_params("`from` must not be empty"));
+                }
+                trimmed
+            }
+            None => plugin_name,
+        };
+
+        let mailbox = self.read_state().mailbox.clone();
+        let Some(mailbox) = mailbox else {
+            return Err(RpcError::invalid_params("no active agent mailbox"));
+        };
+
+        let delivered_to = mailbox
+            .send_any(from, to, params.body)
+            .await
+            .map_err(|err| match err {
+                MailboxError::UnknownPeer(_) | MailboxError::EmptyBody => {
+                    RpcError::invalid_params(err.to_string())
+                }
+                MailboxError::UnreachablePeer { .. } => RpcError::internal_error(err.to_string()),
+            })?
+            .into_iter()
+            .map(|msg| msg.to)
+            .collect();
+
+        serde_json::to_value(HostSendMessageResult { delivered_to }).map_err(|err| {
+            RpcError::internal_error(format!("failed to serialize send_message result: {err}"))
+        })
+    }
+
+    pub(super) async fn handle_list_peers(&self) -> Result<Value, RpcError> {
+        let mailbox = self.read_state().mailbox.clone();
+        let (peers, sessions) = match mailbox {
+            Some(mailbox) => {
+                let peer_list = mailbox.list_all_peers().await;
+                let peers = peer_list.all_peer_ids();
+                let sessions = peer_list
+                    .sessions
+                    .iter()
+                    .map(PeerSessionRecord::to_peer_session_info)
+                    .collect();
+                (peers, sessions)
+            }
+            None => (Vec::new(), Vec::new()),
+        };
+        serde_json::to_value(HostListPeersResult { peers, sessions }).map_err(|err| {
+            RpcError::internal_error(format!("failed to serialize list_peers result: {err}"))
+        })
+    }
+
+    fn resolve_invoke_tool_context(
+        &self,
+        plugin_name: &str,
+        session_id: Option<&str>,
+        is_subagent: bool,
+    ) -> ResolvedInvokeToolContext {
+        let session_ctx = self.session_context(session_id);
+        let state = self.read_state();
+        let hooks = state
+            .hooks
+            .as_ref()
+            .map(|runner| runner.without_plugin(plugin_name))
+            .unwrap_or_default();
+        if let Some(ctx) = session_ctx {
+            let subagent_allowed =
+                is_subagent && ctx.context.tools.get(INVOKE_SUBAGENT_TOOL_NAME).is_some();
+            let base_spawner = subagent_allowed.then_some(ctx.context.base_spawner);
+            let team = base_spawner.is_some().then(|| state.team.clone()).flatten();
+            let tools = base_spawner.is_none().then_some(ctx.context.tools);
+            ResolvedInvokeToolContext {
+                workdir: ctx.context.workdir,
+                trusted: ctx.context.trusted,
+                hooks,
+                handler: Some(ctx.permission_handler),
+                base_spawner,
+                team,
+                tools,
+                session_mode: ctx.context.session_mode,
+            }
+        } else {
+            let subagent_allowed = is_subagent
+                && state
+                    .tools
+                    .as_ref()
+                    .is_some_and(|tools| tools.get(INVOKE_SUBAGENT_TOOL_NAME).is_some());
+            let base_spawner = subagent_allowed
+                .then(|| state.base_spawner.clone())
+                .flatten();
+            let team = base_spawner.is_some().then(|| state.team.clone()).flatten();
+            let tools = base_spawner
+                .is_none()
+                .then(|| state.tools.clone())
+                .flatten();
+            ResolvedInvokeToolContext {
+                workdir: state.workdir.clone(),
+                trusted: state.trusted,
+                hooks,
+                handler: state.permission_handler.clone(),
+                base_spawner,
+                team,
+                tools,
+                session_mode: Arc::clone(&state.session_mode),
+            }
+        }
+    }
+
+    fn resolve_live_tools(&self, session_id: Option<&str>) -> Option<Arc<ToolRegistry>> {
+        if let Some(ctx) = self.session_context(session_id) {
+            Some(ctx.context.tools)
+        } else {
+            self.read_state().tools.clone()
+        }
+    }
+}
+
+fn resolve_invoke_tool_read_only(name: &str, tools: Option<&ToolRegistry>) -> Option<bool> {
+    if name == INVOKE_SUBAGENT_TOOL_NAME {
+        Some(false)
+    } else {
+        tools
+            .and_then(|registry| registry.get(name))
+            .map(|tool| tool.spec().read_only)
+    }
+}
+
+fn invoke_tool_error_json(content: String) -> Result<Value, RpcError> {
+    let result = HostInvokeToolResult {
+        content,
+        is_error: true,
+    };
+    serde_json::to_value(result)
+        .map_err(|err| RpcError::internal_error(format!("failed to serialize tool result: {err}")))
+}
