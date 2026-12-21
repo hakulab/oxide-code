@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use indoc::indoc;
 use jiff::Span;
@@ -67,13 +66,6 @@ pub fn query_stats_report(
         favorite_model,
         tools,
     })
-}
-
-pub(crate) fn now_millis() -> i64 {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    i64::try_from(millis).unwrap_or(i64::MAX)
 }
 
 pub(crate) fn compute_cache_hit_pct(

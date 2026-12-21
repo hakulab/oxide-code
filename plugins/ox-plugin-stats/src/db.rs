@@ -4,7 +4,7 @@ mod queries;
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use indoc::indoc;
 use ox_sys::{fs as ox_fs, xdg};
@@ -12,7 +12,7 @@ use rusqlite::{Connection, TransactionBehavior, params};
 use thiserror::Error;
 
 pub use self::queries::query_stats_report;
-pub(crate) use self::queries::{compute_cache_hit_pct, now_millis, parse_ymd, u64_to_f64};
+pub(crate) use self::queries::{compute_cache_hit_pct, parse_ymd, u64_to_f64};
 
 const OX_STATS_DB_ENV: &str = "OX_STATS_DB";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -453,6 +453,13 @@ pub(crate) fn resolve_db_path(config_path: Option<&Path>) -> Option<PathBuf> {
 /// Returns the default stats database path (`$XDG_STATE_HOME/ox/stats.db`).
 pub fn default_stats_db_path() -> Option<PathBuf> {
     xdg::state_home().map(|dir| dir.join("ox").join("stats.db"))
+}
+
+pub(crate) fn now_millis() -> i64 {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    i64::try_from(millis).unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]
