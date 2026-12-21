@@ -99,37 +99,6 @@ impl TextInput {
         true
     }
 
-    fn push_undo_entry(&mut self, entry: (String, usize)) {
-        if self.undo_stack.len() >= MAX_UNDO_HISTORY {
-            self.undo_stack.pop_front();
-        }
-        self.undo_stack.push_back(entry);
-    }
-
-    fn push_undo_snapshot(&mut self) {
-        self.push_undo_entry((self.text.clone(), self.cursor));
-        self.redo_stack.clear();
-    }
-
-    fn push_redo_entry(&mut self, entry: (String, usize)) {
-        if self.redo_stack.len() >= MAX_UNDO_HISTORY {
-            self.redo_stack.pop_front();
-        }
-        self.redo_stack.push_back(entry);
-    }
-
-    fn record_undo_if_changed(&mut self, before: (String, usize)) {
-        if self.text != before.0 || self.cursor != before.1 {
-            self.push_undo_entry(before);
-            self.redo_stack.clear();
-            self.coalesce_word_insert = false;
-        }
-    }
-
-    fn cursor_mut(&mut self) -> TextCursor<'_> {
-        TextCursor::with_kill_buffer(&mut self.text, &mut self.cursor, &mut self.kill_buffer)
-    }
-
     pub(crate) fn insert_char(&mut self, ch: char) {
         if is_word_char(ch) && self.coalesce_word_insert {
             self.redo_stack.clear();
@@ -260,6 +229,37 @@ impl TextInput {
         self.push_undo_snapshot();
         self.coalesce_word_insert = false;
         self.cursor_mut().yank();
+    }
+
+    fn push_undo_snapshot(&mut self) {
+        self.push_undo_entry((self.text.clone(), self.cursor));
+        self.redo_stack.clear();
+    }
+
+    fn push_undo_entry(&mut self, entry: (String, usize)) {
+        if self.undo_stack.len() >= MAX_UNDO_HISTORY {
+            self.undo_stack.pop_front();
+        }
+        self.undo_stack.push_back(entry);
+    }
+
+    fn push_redo_entry(&mut self, entry: (String, usize)) {
+        if self.redo_stack.len() >= MAX_UNDO_HISTORY {
+            self.redo_stack.pop_front();
+        }
+        self.redo_stack.push_back(entry);
+    }
+
+    fn record_undo_if_changed(&mut self, before: (String, usize)) {
+        if self.text != before.0 || self.cursor != before.1 {
+            self.push_undo_entry(before);
+            self.redo_stack.clear();
+            self.coalesce_word_insert = false;
+        }
+    }
+
+    fn cursor_mut(&mut self) -> TextCursor<'_> {
+        TextCursor::with_kill_buffer(&mut self.text, &mut self.cursor, &mut self.kill_buffer)
     }
 }
 

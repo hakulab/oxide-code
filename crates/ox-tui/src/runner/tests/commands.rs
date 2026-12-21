@@ -581,6 +581,7 @@ fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() 
         let mut handlers = TestHost::<TestBackend>::default();
 
         apply_plugin_command_outcome(
+            &mut app,
             PluginCommandOutcome {
                 plugin: "ox-stats".into(),
                 command: "stats".into(),
@@ -590,7 +591,6 @@ fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() 
                 parsed_view: None,
                 result,
             },
-            &mut app,
             &mut active_turn,
             &mut handlers,
         );
@@ -627,6 +627,7 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
     };
 
     apply_plugin_command_outcome(
+        &mut app,
         PluginCommandOutcome {
             plugin: "ox-prompts".into(),
             command: "review".into(),
@@ -641,7 +642,6 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
                 view: None,
             }),
         },
-        &mut app,
         &mut active_turn,
         &mut host,
     );
@@ -681,8 +681,8 @@ fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_p
     };
 
     apply_plugin_command_outcome(
-        prompt_outcome("Review this PR"),
         &mut busy_app,
+        prompt_outcome("Review this PR"),
         &mut active_turn,
         &mut busy_host,
     );
@@ -714,8 +714,8 @@ fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_p
     };
 
     apply_plugin_command_outcome(
-        prompt_outcome("Queued plugin prompt"),
         &mut loading_app,
+        prompt_outcome("Queued plugin prompt"),
         &mut idle_turn,
         &mut loading_host,
     );
@@ -748,6 +748,7 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
     };
 
     apply_plugin_command_outcome(
+        &mut app,
         PluginCommandOutcome {
             plugin: "ox-stats".into(),
             command: "stats".into(),
@@ -762,7 +763,6 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
                 view: None,
             }),
         },
-        &mut app,
         &mut active_turn,
         &mut handlers,
     );
@@ -779,6 +779,7 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
 
     app.handle_key(crate::test_support::key('2'));
     apply_plugin_command_outcome(
+        &mut app,
         PluginCommandOutcome {
             plugin: "ox-stats".into(),
             command: "stats".into(),
@@ -793,7 +794,6 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
                 view: None,
             }),
         },
-        &mut app,
         &mut active_turn,
         &mut handlers,
     );
@@ -815,6 +815,7 @@ fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
     let mut handlers = TestHost::<TestBackend>::default();
 
     apply_plugin_command_outcome(
+        &mut app,
         PluginCommandOutcome {
             plugin: "ox-stats".into(),
             command: "stats".into(),
@@ -829,7 +830,6 @@ fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
                 view: None,
             }),
         },
-        &mut app,
         &mut active_turn,
         &mut handlers,
     );
@@ -885,8 +885,8 @@ fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
         };
 
     assert!(!apply_plugin_command_outcome(
-        resize_outcome(current_gen - 1, "stale", (80, 20)),
         &mut app,
+        resize_outcome(current_gen - 1, "stale", (80, 20)),
         &mut active_turn,
         &mut host,
     ));
@@ -899,8 +899,8 @@ fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
     ));
 
     assert!(apply_plugin_command_outcome(
-        resize_outcome(current_gen, "resized", (120, 30)),
         &mut app,
+        resize_outcome(current_gen, "resized", (120, 30)),
         &mut active_turn,
         &mut host,
     ));
@@ -1756,8 +1756,8 @@ async fn picker_confirmation_rechecks_for_a_turn_started_by_peer_mail() {
 
         let action = app.handle_key(confirm).expect("picker action");
         handle_app_action(
-            action,
             &mut state.context(&mut terminal, &mut app, &mut host),
+            action,
         )
         .await
         .expect("handle picker confirmation");
@@ -1809,8 +1809,8 @@ async fn rewind_fork_prefills_the_prompt_only_after_switching_sessions() {
 
         let action = app.handle_key(key('f')).expect("fork selected prompt");
         handle_app_action(
-            action,
             &mut state.context(&mut terminal, &mut app, &mut host),
+            action,
         )
         .await
         .expect("handle fork");

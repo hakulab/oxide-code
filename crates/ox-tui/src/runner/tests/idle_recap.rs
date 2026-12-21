@@ -30,41 +30,6 @@ use crate::app::TranscriptEntry;
 use crate::style::config::TuiConfig;
 use crate::test_support::{key, test_app};
 
-fn channel_event_stream(
-    rx: mpsc::UnboundedReceiver<io::Result<Event>>,
-) -> Pin<Box<dyn Stream<Item = io::Result<Event>> + Send>> {
-    Box::pin(stream::unfold(rx, |mut rx| async move {
-        let item = rx.recv().await?;
-        Some((item, rx))
-    }))
-}
-
-fn push_command_events(out: &mut Vec<io::Result<Event>>, text: &str) {
-    for ch in text.chars() {
-        out.push(Ok(Event::Key(key(KeyCode::Char(ch)))));
-    }
-    out.push(Ok(Event::Key(key(KeyCode::Enter))));
-}
-
-fn sample_history() -> Vec<Message> {
-    vec![
-        Message::user("first user turn about architecture"),
-        Message::assistant("first assistant reply"),
-        Message::user("second user turn about caching"),
-        Message::assistant("second assistant reply"),
-    ]
-}
-
-fn mock_compaction_outcome() -> CompactionOutcome {
-    CompactionOutcome {
-        before_messages: 4,
-        after_messages: 2,
-        compacted_prefix_len: 2,
-        summary: "<compaction-summary>\nIdle compacted.\n</compaction-summary>".into(),
-        trigger: CompactionTrigger::Auto,
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn idle_auto_compaction_runs_once_per_window_and_respects_keep_recent() {
     let mut app = test_app().with_messages(sample_history());
@@ -292,6 +257,7 @@ fn stale_idle_compaction_outcome_is_discarded_when_history_diverges() {
     let mut turn_persistence = TurnPersistence::default();
     let mut host = TestHost::<TestBackend>::default();
     apply_compact_outcome(
+        &mut app,
         CompactOutcome {
             generation,
             manual: false,
@@ -303,7 +269,6 @@ fn stale_idle_compaction_outcome_is_discarded_when_history_diverges() {
                 outcome: mock_compaction_outcome(),
             }),
         },
-        &mut app,
         &mut turn_persistence,
         &mut active_turn,
         &mut manual_active,
@@ -484,45 +449,6 @@ async fn manual_and_lazy_on_return_recap_use_host_complete_without_mutating_hist
     );
 }
 
-fn seed_old_and_fresh_sessions() -> (Arc<Mutex<SessionStore>>, String, String) {
-    let store = Arc::new(Mutex::new(
-        SessionStore::open_in_memory().expect("open store"),
-    ));
-    let now_ms = current_unix_ms();
-    let (old_id, fresh_id) = {
-        let guard = store.lock().unwrap();
-        let old = guard
-            .create_session("session-old-1", "Old session", "test-model", "/tmp/work")
-            .expect("create old session");
-        guard
-            .append_message(&old.id, &Message::user("old prompt"))
-            .expect("append user");
-        guard
-            .append_message(&old.id, &Message::assistant("old answer"))
-            .expect("append assistant");
-        guard
-            .set_updated_at(&old.id, now_ms - 7_200_000)
-            .expect("backdate old session");
-
-        let fresh = guard
-            .create_session(
-                "session-fresh-1",
-                "Fresh session",
-                "test-model",
-                "/tmp/work",
-            )
-            .expect("create fresh session");
-        guard
-            .append_message(&fresh.id, &Message::user("fresh prompt"))
-            .expect("append user");
-        guard
-            .append_message(&fresh.id, &Message::assistant("fresh answer"))
-            .expect("append assistant");
-        (old.id, fresh.id)
-    };
-    (store, old_id, fresh_id)
-}
-
 #[tokio::test(start_paused = true)]
 async fn resume_of_older_session_triggers_opt_in_recap() {
     let now_ms = current_unix_ms();
@@ -690,6 +616,7 @@ fn manual_recap_reports_unavailable_empty_and_error_outcomes() {
         "Generating session recap...",
     ));
     apply_recap_outcome(
+        &mut app,
         RecapOutcome {
             generation: gen1,
             manual: true,
@@ -697,7 +624,6 @@ fn manual_recap_reports_unavailable_empty_and_error_outcomes() {
                 content: "   \n ".into(),
             }),
         },
-        &mut app,
         &mut active_recap,
     );
     assert!(app.notices().get(RECAP_NOTICE_KEY).is_none());
@@ -708,12 +634,12 @@ fn manual_recap_reports_unavailable_empty_and_error_outcomes() {
 
     let (gen2, _tok2) = active_recap.start();
     apply_recap_outcome(
+        &mut app,
         RecapOutcome {
             generation: gen2,
             manual: true,
             result: Err("provider 503".into()),
         },
-        &mut app,
         &mut active_recap,
     );
     assert!(matches!(
@@ -730,6 +656,7 @@ fn auto_recap_silently_ignores_empty_error_and_stale_outcomes() {
 
     let (gen_empty, _) = auto_recap.start();
     apply_recap_outcome(
+        &mut auto_app,
         RecapOutcome {
             generation: gen_empty,
             manual: false,
@@ -737,23 +664,23 @@ fn auto_recap_silently_ignores_empty_error_and_stale_outcomes() {
                 content: " \t ".into(),
             }),
         },
-        &mut auto_app,
         &mut auto_recap,
     );
 
     let (gen_err, _) = auto_recap.start();
     apply_recap_outcome(
+        &mut auto_app,
         RecapOutcome {
             generation: gen_err,
             manual: false,
             result: Err("timeout".into()),
         },
-        &mut auto_app,
         &mut auto_recap,
     );
 
     let (gen_live, _) = auto_recap.start();
     apply_recap_outcome(
+        &mut auto_app,
         RecapOutcome {
             generation: gen_live.wrapping_add(99),
             manual: false,
@@ -761,7 +688,6 @@ fn auto_recap_silently_ignores_empty_error_and_stale_outcomes() {
                 content: "- Stale summary".into(),
             }),
         },
-        &mut auto_app,
         &mut auto_recap,
     );
     assert!(
@@ -971,6 +897,7 @@ fn non_manual_recap_is_ignored_while_agent_is_busy() {
 
     let (generation, _cancel) = active_recap.start();
     apply_recap_outcome(
+        &mut app,
         RecapOutcome {
             generation,
             manual: false,
@@ -978,7 +905,6 @@ fn non_manual_recap_is_ignored_while_agent_is_busy() {
                 content: "- Stale auto recap".into(),
             }),
         },
-        &mut app,
         &mut active_recap,
     );
     assert!(
@@ -987,4 +913,78 @@ fn non_manual_recap_is_ignored_while_agent_is_busy() {
             .any(|e| matches!(e, TranscriptEntry::Recap { .. })),
         "auto recap outcome must be discarded while the agent is busy"
     );
+}
+
+fn channel_event_stream(
+    rx: mpsc::UnboundedReceiver<io::Result<Event>>,
+) -> Pin<Box<dyn Stream<Item = io::Result<Event>> + Send>> {
+    Box::pin(stream::unfold(rx, |mut rx| async move {
+        let item = rx.recv().await?;
+        Some((item, rx))
+    }))
+}
+
+fn push_command_events(out: &mut Vec<io::Result<Event>>, text: &str) {
+    for ch in text.chars() {
+        out.push(Ok(Event::Key(key(KeyCode::Char(ch)))));
+    }
+    out.push(Ok(Event::Key(key(KeyCode::Enter))));
+}
+
+fn sample_history() -> Vec<Message> {
+    vec![
+        Message::user("first user turn about architecture"),
+        Message::assistant("first assistant reply"),
+        Message::user("second user turn about caching"),
+        Message::assistant("second assistant reply"),
+    ]
+}
+
+fn mock_compaction_outcome() -> CompactionOutcome {
+    CompactionOutcome {
+        before_messages: 4,
+        after_messages: 2,
+        compacted_prefix_len: 2,
+        summary: "<compaction-summary>\nIdle compacted.\n</compaction-summary>".into(),
+        trigger: CompactionTrigger::Auto,
+    }
+}
+
+fn seed_old_and_fresh_sessions() -> (Arc<Mutex<SessionStore>>, String, String) {
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    let now_ms = current_unix_ms();
+    let (old_id, fresh_id) = {
+        let guard = store.lock().unwrap();
+        let old = guard
+            .create_session("session-old-1", "Old session", "test-model", "/tmp/work")
+            .expect("create old session");
+        guard
+            .append_message(&old.id, &Message::user("old prompt"))
+            .expect("append user");
+        guard
+            .append_message(&old.id, &Message::assistant("old answer"))
+            .expect("append assistant");
+        guard
+            .set_updated_at(&old.id, now_ms - 7_200_000)
+            .expect("backdate old session");
+
+        let fresh = guard
+            .create_session(
+                "session-fresh-1",
+                "Fresh session",
+                "test-model",
+                "/tmp/work",
+            )
+            .expect("create fresh session");
+        guard
+            .append_message(&fresh.id, &Message::user("fresh prompt"))
+            .expect("append user");
+        guard
+            .append_message(&fresh.id, &Message::assistant("fresh answer"))
+            .expect("append assistant");
+        (old.id, fresh.id)
+    };
+    (store, old_id, fresh_id)
 }

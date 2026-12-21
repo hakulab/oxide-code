@@ -52,21 +52,21 @@ pub(super) fn render_plugin_view(
     render_header(view.state, shell_ctx, frame, header_area, hits);
     if let Some(area) = top_divider {
         render_divider(
-            frame,
-            area,
             shell_ctx.theme.chrome.border,
             shell_ctx.ascii,
             None,
+            frame,
+            area,
         );
     }
     let scroll_summary = render_body(view.state, shell_ctx, frame, body_area);
     if let Some(area) = bottom_divider {
         render_divider(
-            frame,
-            area,
             shell_ctx.theme.chrome.border,
             shell_ctx.ascii,
             None,
+            frame,
+            area,
         );
     }
     render_footer(view, scroll_summary, frame, footer_area, hits);
@@ -147,10 +147,10 @@ fn render_header(
             let (spans, _) = render_pill_strip(
                 &right_pills,
                 1,
-                right,
-                ctx,
-                hits,
                 HitTarget::PluginViewFilter,
+                ctx,
+                right,
+                hits,
             );
             frame.render_widget(Paragraph::new(Line::from(spans)), right);
         } else if let Some(scope) = scope_text {
@@ -317,7 +317,7 @@ fn render_header_left(
     };
 
     let (tab_spans, tabs_used) =
-        render_pill_strip(left.tabs, 2, tabs_area, ctx, hits, HitTarget::PluginViewTab);
+        render_pill_strip(left.tabs, 2, HitTarget::PluginViewTab, ctx, tabs_area, hits);
     spans.extend(tab_spans);
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
     cursor + tabs_used
@@ -326,10 +326,10 @@ fn render_header_left(
 fn render_pill_strip(
     entries: &[HeaderEntry],
     gap: usize,
-    area: Rect,
-    ctx: ShellRenderCtx<'_>,
-    hits: &mut HitMap,
     target: impl Fn(usize) -> HitTarget,
+    ctx: ShellRenderCtx<'_>,
+    area: Rect,
+    hits: &mut HitMap,
 ) -> (Vec<Span<'static>>, usize) {
     let max_width = usize::from(area.width);
     let mut spans = Vec::new();

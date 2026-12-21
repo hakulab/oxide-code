@@ -257,52 +257,6 @@ impl App {
         }
     }
 
-    pub(super) fn toggle_side_chat(&mut self) -> Option<AppAction> {
-        let Some(side) = self.side_chat.as_mut() else {
-            return Some(AppAction::OpenSideChat {
-                topic: None,
-                session_id: None,
-            });
-        };
-        if side.visible && self.normal_focus == NormalFocus::SideChat {
-            self.normal_focus = NormalFocus::Composer;
-        } else {
-            self.diff_pane.visible = false;
-            side.visible = true;
-            self.normal_focus = NormalFocus::SideChat;
-        }
-        None
-    }
-
-    pub(super) fn handle_side_chat_interrupt(&mut self) -> Option<AppAction> {
-        let now = self.task_clock_now();
-        let side = self.side_chat.as_mut()?;
-        if side.streaming {
-            side.interrupt_at(now);
-            Some(AppAction::CancelSideChat)
-        } else if !side.input.is_empty() {
-            side.input.clear();
-            None
-        } else {
-            side.visible = false;
-            self.normal_focus = NormalFocus::Composer;
-            None
-        }
-    }
-
-    pub(super) fn handle_side_chat_paste(&mut self, text: String) {
-        if let Some(side) = self.side_chat.as_mut() {
-            let normalized = normalize_pasted_text(text);
-            side.input.insert_str(&normalized);
-        }
-    }
-
-    pub(super) fn scroll_side_chat(&mut self, lines: u16, up: bool) {
-        if let Some(side) = self.side_chat.as_mut() {
-            side.scroll_by(lines, up);
-        }
-    }
-
     pub(super) fn handle_side_chat_key(&mut self, key: KeyEvent) -> Option<AppAction> {
         if let Some(command) = self.keymap.resolve(&key) {
             return self.execute_side_chat_command(command);
@@ -366,6 +320,23 @@ impl App {
         }
     }
 
+    pub(super) fn toggle_side_chat(&mut self) -> Option<AppAction> {
+        let Some(side) = self.side_chat.as_mut() else {
+            return Some(AppAction::OpenSideChat {
+                topic: None,
+                session_id: None,
+            });
+        };
+        if side.visible && self.normal_focus == NormalFocus::SideChat {
+            self.normal_focus = NormalFocus::Composer;
+        } else {
+            self.diff_pane.visible = false;
+            side.visible = true;
+            self.normal_focus = NormalFocus::SideChat;
+        }
+        None
+    }
+
     fn submit_side_chat_input(&mut self) -> Option<AppAction> {
         let side = self.side_chat.as_mut()?;
         if side.streaming {
@@ -382,6 +353,12 @@ impl App {
         Some(AppAction::SubmitSideChat { prompt })
     }
 
+    pub(super) fn scroll_side_chat(&mut self, lines: u16, up: bool) {
+        if let Some(side) = self.side_chat.as_mut() {
+            side.scroll_by(lines, up);
+        }
+    }
+
     fn execute_side_input_command(&mut self, command: CommandId) {
         let Some(side) = self.side_chat.as_mut() else {
             return;
@@ -392,6 +369,29 @@ impl App {
             CommandId::HistoryPrev => _ = side.input.move_up(),
             CommandId::HistoryNext => _ = side.input.move_down(),
             other => _ = apply_text_input_command(&mut side.input, other),
+        }
+    }
+
+    pub(super) fn handle_side_chat_interrupt(&mut self) -> Option<AppAction> {
+        let now = self.task_clock_now();
+        let side = self.side_chat.as_mut()?;
+        if side.streaming {
+            side.interrupt_at(now);
+            Some(AppAction::CancelSideChat)
+        } else if !side.input.is_empty() {
+            side.input.clear();
+            None
+        } else {
+            side.visible = false;
+            self.normal_focus = NormalFocus::Composer;
+            None
+        }
+    }
+
+    pub(super) fn handle_side_chat_paste(&mut self, text: String) {
+        if let Some(side) = self.side_chat.as_mut() {
+            let normalized = normalize_pasted_text(text);
+            side.input.insert_str(&normalized);
         }
     }
 }

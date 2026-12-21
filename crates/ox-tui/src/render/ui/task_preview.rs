@@ -66,11 +66,11 @@ pub(super) fn render_task_preview(
     let now = view.app.task_clock_now();
     render_header(view, record, index, total, now, frame, header_area);
     if let Some(area) = top_divider {
-        render_divider(frame, area, view.render.theme.chrome.border, ascii, None);
+        render_divider(view.render.theme.chrome.border, ascii, None, frame, area);
     }
     render_body(view, record, frame, body_area, hits);
     if let Some(area) = bottom_divider {
-        render_divider(frame, area, view.render.theme.chrome.border, ascii, None);
+        render_divider(view.render.theme.chrome.border, ascii, None, frame, area);
     }
     render_footer(view, Some(record), total, frame, footer_area, hits);
 }

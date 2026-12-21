@@ -1,0 +1,442 @@
+use anyhow::Result;
+use ox_core::agent::Agent;
+use ox_core::message::Message;
+use ox_core::session::{ForkPoint, RewindTarget, SessionError, generate_session_id};
+use ox_sys::sync::lock_unpoisoned;
+use ratatui::backend::Backend;
+
+use super::compact::{cancel_active_recap, spawn_recap};
+use super::{
+    effective_persisted_prefix_len, guard_no_active_turn, retry_unsaved_turn_before_transition,
+};
+use crate::app::{App, SESSION_ARCHIVE_NOTICE_KEY, with_session_store};
+use crate::notices::NoticeSeverity;
+use crate::runner::recap::{current_unix_ms, is_session_older_than};
+use crate::runner::{LoopContext, RunnerHost};
+
+const SESSION_CLEAR_NOTICE_KEY: &str = "session.clear";
+const SESSION_FORK_NOTICE_KEY: &str = "session.fork";
+const SESSION_RESUME_NOTICE_KEY: &str = "session.resume";
+const SESSION_REWIND_NOTICE_KEY: &str = "session.rewind";
+
+pub(super) fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    turn_index: usize,
+    prefill: bool,
+) {
+    if !guard_no_active_turn(ctx, "rewind") {
+        return;
+    }
+    let needs_store_rewind = match (
+        ctx.app.rewind_turn_message_index(turn_index),
+        effective_persisted_prefix_len(ctx.app, ctx.state.turn_persistence),
+    ) {
+        (Some(msg_idx), Some(persisted_len)) => msg_idx < persisted_len,
+        _ => true,
+    };
+    if needs_store_rewind && let Err(err) = ctx.host.on_rewind(turn_index) {
+        ctx.app.push_notice(
+            SESSION_REWIND_NOTICE_KEY,
+            NoticeSeverity::Error,
+            format!("Failed to rewind session: {err}"),
+        );
+        return;
+    }
+    ctx.state.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
+    if ctx.app.apply_rewind(turn_index, prefill).is_some() {
+        ctx.host.reset_context_fill();
+    }
+    ctx.state
+        .turn_persistence
+        .clamp_to(ctx.app.messages().len());
+}
+
+pub(in crate::runner) fn rewind_agent_session(
+    agent: &mut Agent,
+    turn_index: usize,
+) -> Result<(), String> {
+    if let Some((store, session_id)) = agent.session() {
+        with_session_store(store, |s| {
+            s.rewind(session_id, RewindTarget::BeforeActiveUserTurn(turn_index))
+                .map(|_| ())
+        })?;
+    }
+    agent.reset_context_fill();
+    Ok(())
+}
+
+pub(super) fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
+    if !guard_no_active_turn(ctx, "clear transcript") {
+        return;
+    }
+    if !retry_unsaved_turn_before_transition(ctx, SESSION_CLEAR_NOTICE_KEY, "clearing") {
+        return;
+    }
+    let new_id = match start_fresh_session(ctx) {
+        Ok(id) => id,
+        Err(err) => {
+            ctx.app.push_notice(
+                SESSION_CLEAR_NOTICE_KEY,
+                NoticeSeverity::Error,
+                format!("Failed to clear session: {err}"),
+            );
+            return;
+        }
+    };
+    ctx.host.reset_context_fill();
+    ctx.state.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
+    ctx.state.turn_persistence.reset(0);
+    ctx.app.clear_transcript();
+    if let Some(new_id) = new_id {
+        ctx.app.clear_permission_cache();
+        sync_peer_session_metadata(ctx.app, &new_id, None);
+        ctx.app.set_session_id(new_id);
+        let prefix = ctx.app.command_prefix();
+        ctx.app.push_notice(
+            SESSION_CLEAR_NOTICE_KEY,
+            NoticeSeverity::Info,
+            format!("Started a new session. Use {prefix}resume to reopen the previous session."),
+        );
+    }
+}
+
+fn start_fresh_session<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+) -> std::result::Result<Option<String>, String> {
+    let Some(store) = ctx.app.session_store().cloned() else {
+        return Ok(None);
+    };
+    let new_id = generate_session_id();
+    let model = ctx.app.model().to_owned();
+    let working_dir = ctx.app.cwd().unwrap_or(".").to_owned();
+    with_session_store(&store, |s| {
+        s.create_session(&new_id, "Untitled", &model, &working_dir)
+    })?;
+    if let Err(err) = ctx.host.switch_session(&new_id) {
+        _ = with_session_store(&store, |s| s.delete_session(&new_id));
+        return Err(err.to_string());
+    }
+    Ok(Some(new_id))
+}
+
+pub(super) fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    turn_index: Option<usize>,
+    prefill: Option<String>,
+) {
+    if !guard_no_active_turn(ctx, "fork session") {
+        return;
+    }
+    if !retry_unsaved_turn_before_transition(ctx, SESSION_FORK_NOTICE_KEY, "forking") {
+        return;
+    }
+    ctx.state.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
+    if let Some(len) = fork_and_switch_session(
+        ctx.app,
+        None,
+        turn_index.map_or(ForkPoint::Head, ForkPoint::ActiveUserTurn),
+        None,
+        turn_index.is_some(),
+        ctx.host,
+    ) {
+        ctx.state.turn_persistence.reset(len);
+        if let Some(text) = prefill {
+            ctx.app.set_input(text);
+        }
+    }
+}
+
+pub(super) fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+) {
+    if !guard_no_active_turn(ctx, "archive session") {
+        return;
+    }
+    if !retry_unsaved_turn_before_transition(ctx, SESSION_ARCHIVE_NOTICE_KEY, "archiving") {
+        return;
+    }
+    ctx.state.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
+
+    let (Some(store), Some(session_id)) = (
+        ctx.app.session_store().cloned(),
+        ctx.app.session_id().map(str::to_owned),
+    ) else {
+        ctx.app.push_notice(
+            SESSION_ARCHIVE_NOTICE_KEY,
+            NoticeSeverity::Warn,
+            "No persisted session to archive.",
+        );
+        return;
+    };
+
+    if let Err(err) = with_session_store(&store, |s| s.archive_session(&session_id)) {
+        ctx.app.push_notice(
+            SESSION_ARCHIVE_NOTICE_KEY,
+            NoticeSeverity::Error,
+            format!("Failed to archive session: {err}"),
+        );
+        return;
+    }
+
+    let new_id = match start_fresh_session(ctx) {
+        Ok(Some(new_id)) => new_id,
+        Ok(None) => return,
+        Err(err) => {
+            ctx.app.push_notice(
+                SESSION_ARCHIVE_NOTICE_KEY,
+                NoticeSeverity::Error,
+                format!("Archived session, but failed to start a new session: {err}"),
+            );
+            return;
+        }
+    };
+
+    ctx.app.clear_pending_compact();
+    ctx.app.clear_permission_cache();
+    ctx.app.reset_usage_context();
+    ctx.app.set_session_id(new_id.clone());
+    ctx.app.replace_transcript_from_messages(Vec::new());
+    ctx.state.turn_persistence.reset(0);
+    sync_peer_session_metadata(ctx.app, &new_id, None);
+    ctx.app.push_notice(
+        SESSION_ARCHIVE_NOTICE_KEY,
+        NoticeSeverity::Info,
+        "Archived session and started a new session.",
+    );
+}
+
+pub(super) fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    session_id: &str,
+) {
+    if !guard_no_active_turn(ctx, "resume session") {
+        return;
+    }
+    if ctx
+        .app
+        .side_chat()
+        .and_then(|side| side.session_id.as_deref())
+        == Some(session_id)
+    {
+        let prefix = ctx.app.command_prefix();
+        ctx.app.push_notice(
+            SESSION_RESUME_NOTICE_KEY,
+            NoticeSeverity::Warn,
+            format!("Close the side chat with {prefix}side close before resuming this session."),
+        );
+        return;
+    }
+    if !retry_unsaved_turn_before_transition(ctx, SESSION_RESUME_NOTICE_KEY, "resuming") {
+        return;
+    }
+    ctx.state.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
+    let resumed_updated_at = session_updated_at(ctx.app, session_id);
+    if !handle_switch_session(ctx.app, session_id, &mut |sid| ctx.host.switch_session(sid)) {
+        return;
+    }
+    ctx.state.turn_persistence.reset(ctx.app.messages().len());
+    ctx.app
+        .record_activity(tokio::time::Instant::now().into_std());
+    if let (Some(threshold), Some(updated_at)) = (
+        ctx.app.tui_config().recap.effective_idle_duration(),
+        resumed_updated_at,
+    ) && !ctx.app.messages().is_empty()
+        && is_session_older_than(updated_at, current_unix_ms(), threshold)
+    {
+        ctx.app.mark_recapped_this_window();
+        spawn_recap(
+            ctx.app,
+            &mut ctx.state.active_recap,
+            ctx.host,
+            &ctx.state.background_tx,
+            false,
+        );
+    }
+}
+
+fn session_updated_at(app: &App, session_id: &str) -> Option<i64> {
+    let store = app.session_store()?;
+    with_session_store(store, |guard| {
+        guard
+            .get_session(session_id)
+            .map_err(|err| err.to_string())
+            .map(|opt| opt.map(|record| record.updated_at))
+    })
+    .ok()
+    .flatten()
+}
+
+pub(in crate::runner) fn handle_switch_session<W>(
+    app: &mut App,
+    session_id: &str,
+    switch_session: &mut W,
+) -> bool
+where
+    W: FnMut(&str) -> Result<(Vec<Message>, bool)>,
+{
+    match switch_session(session_id) {
+        Ok((messages, has_summary)) => {
+            app.clear_pending_compact();
+            app.clear_permission_cache();
+            app.reset_usage_context();
+            app.set_session_id(session_id.to_owned());
+            app.replace_transcript_from_messages_with_compaction(messages, has_summary);
+            sync_peer_session_metadata(app, session_id, None);
+            app.push_system_message(format!("Resumed session {session_id}"));
+            true
+        }
+        Err(err) => {
+            app.push_system_message(format!("failed to resume session {session_id}: {err}"));
+            false
+        }
+    }
+}
+
+pub(in crate::runner) fn switch_agent_session(
+    agent: &mut Agent,
+    session_id: &str,
+) -> Result<(Vec<Message>, bool)> {
+    let Some((store, _)) = agent.session() else {
+        return Err(SessionError::NotFound {
+            id: session_id.to_owned(),
+        }
+        .into());
+    };
+    let history = {
+        let guard = lock_unpoisoned(store);
+        if guard.get_session(session_id)?.is_none() {
+            return Err(SessionError::NotFound {
+                id: session_id.to_owned(),
+            }
+            .into());
+        }
+        guard.load_hydrated_active_history(session_id)?
+    };
+    agent.set_session_id(session_id);
+    Ok(history)
+}
+
+pub(super) fn handle_fork_session_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    session_id: &str,
+    at: ForkPoint,
+    title: Option<&str>,
+) {
+    if !guard_no_active_turn(ctx, "fork session") {
+        return;
+    }
+    if !retry_unsaved_turn_before_transition(ctx, SESSION_FORK_NOTICE_KEY, "forking") {
+        return;
+    }
+    ctx.state.active_idle_compact.cancel_and_clear();
+    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
+    if let Some(len) = handle_fork_session(ctx.app, session_id, at, title, ctx.host) {
+        ctx.state.turn_persistence.reset(len);
+    }
+}
+
+pub(in crate::runner) fn handle_fork_session<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    source_id: &str,
+    at: ForkPoint,
+    title: Option<&str>,
+    host: &mut H,
+) -> Option<usize> {
+    fork_and_switch_session(app, Some(source_id), at, title, true, host)
+}
+
+fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    source_id: Option<&str>,
+    at: ForkPoint,
+    title: Option<&str>,
+    replace_messages: bool,
+    host: &mut H,
+) -> Option<usize> {
+    match host.fork_session(source_id, at, title) {
+        Ok(Some(forked)) => {
+            let new_id = forked.record.id;
+            let new_title = (!forked.record.title.trim().is_empty()).then_some(forked.record.title);
+            match host.switch_session(&new_id) {
+                Ok((messages, has_summary)) => {
+                    let persisted_len = messages.len();
+                    app.clear_pending_compact();
+                    app.clear_permission_cache();
+                    app.set_session_id(&new_id);
+                    if replace_messages {
+                        app.reset_usage_context();
+                        app.replace_transcript_from_messages_with_compaction(messages, has_summary);
+                    } else if let Some(parent_id) = forked.record.parent_session_id.as_deref() {
+                        app.refresh_leading_compaction_summary(parent_id, &new_id);
+                    }
+                    sync_peer_session_metadata(app, &new_id, new_title);
+                    let notice = match (source_id, title, at) {
+                        (Some(_), Some(fork_title), ForkPoint::BeforeCompaction(_)) => {
+                            format!("Forked '{fork_title}' -> {new_id}")
+                        }
+                        (Some(source_id), _, _) => {
+                            format!("Forked session {source_id} -> {new_id}")
+                        }
+                        (None, _, _) => format!("Forked session -> {new_id}"),
+                    };
+                    app.push_system_message(notice);
+                    Some(persisted_len)
+                }
+
+                Err(err) => {
+                    app.push_system_message(format!(
+                        "forked session {new_id}, but failed to switch: {err}"
+                    ));
+                    None
+                }
+            }
+        }
+
+        Ok(None) => {
+            let notice = match source_id {
+                Some(source_id) => {
+                    format!("failed to fork session {source_id}: session persistence is disabled")
+                }
+                None => "Session persistence is disabled, cannot fork.".to_owned(),
+            };
+            app.push_system_message(notice);
+            None
+        }
+
+        Err(err) => {
+            let notice = match source_id {
+                Some(source_id) => format!("failed to fork session {source_id}: {err}"),
+                None => format!("fork failed: {err}"),
+            };
+            app.push_system_message(notice);
+            None
+        }
+    }
+}
+
+fn sync_peer_session_metadata(app: &mut App, session_id: &str, title: Option<String>) {
+    let resolved_title = title.or_else(|| {
+        let store = app.session_store()?;
+        let guard = lock_unpoisoned(store);
+        guard
+            .get_session(session_id)
+            .ok()
+            .flatten()
+            .map(|record| record.title)
+            .filter(|title| !title.trim().is_empty())
+    });
+    if let Some(handle) = app.peer_handle_mut()
+        && let Err(err) = handle.update_session(session_id, resolved_title)
+    {
+        tracing::warn!(
+            session_id = %session_id,
+            error = %err,
+            "failed to sync peer session metadata"
+        );
+    }
+}

@@ -72,20 +72,20 @@ pub(super) fn render_resume(
     let ascii = view.config.glyphs.is_ascii();
     if let Some(area) = top_divider {
         render_divider(
-            frame,
-            area,
             view.render.theme.chrome.border,
             ascii,
             junction_x.map(|x| (x, true)),
+            frame,
+            area,
         );
     }
     if let Some(area) = bottom_divider {
         render_divider(
-            frame,
-            area,
             view.render.theme.chrome.border,
             ascii,
             junction_x.map(|x| (x, false)),
+            frame,
+            area,
         );
     }
 

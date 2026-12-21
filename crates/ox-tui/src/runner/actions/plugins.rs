@@ -1,0 +1,600 @@
+use std::path::PathBuf;
+
+use ox_core::permissions::SessionMode;
+use ox_core::plugin::{
+    PluginCommandOutputMode, PluginError, PromptSectionsParams, RPC_METHOD_NOT_FOUND,
+};
+use ratatui::backend::Backend;
+use tokio::sync::mpsc;
+
+use super::turns::start_agent_turn;
+use crate::app::{App, BUSY_COMMAND_NOTICE_KEY, PluginLoadKind};
+use crate::notices::NoticeSeverity;
+use crate::render::plugin_view_types::CachedPluginView;
+use crate::runner::{
+    ActivePluginLoad, ActiveTurn, BackgroundEvent, LoopContext, PluginCommandOutcome,
+    PluginLoadOutcome, PluginReloadOutcome, PreparedPluginPayload, RunnerHost,
+    ServiceRestartOutcome, ServiceRestartTaskOutcome, SinglePluginPayload,
+    SinglePluginReloadOutcome, SinglePluginTaskOutcome, reload_plugins_in_place,
+};
+
+pub(super) fn handle_invoke_plugin_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    plugin: String,
+    command: String,
+    args: String,
+) {
+    spawn_plugin_command(
+        ctx.app,
+        &ctx.state.background_tx,
+        plugin,
+        command,
+        args,
+        ctx.state.terminal_size,
+    );
+}
+
+pub(in crate::runner) fn spawn_plugin_command(
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
+    plugin: String,
+    command: String,
+    args: String,
+    viewport: (u16, u16),
+) {
+    spawn_plugin_command_inner(app, tx, plugin, command, args, viewport, None);
+}
+
+pub(in crate::runner) fn spawn_plugin_view_resize_refresh(
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
+    plugin: String,
+    command: String,
+    args: String,
+    viewport: (u16, u16),
+    resize_generation: u64,
+) {
+    spawn_plugin_command_inner(
+        app,
+        tx,
+        plugin,
+        command,
+        args,
+        viewport,
+        Some(resize_generation),
+    );
+}
+
+fn spawn_plugin_command_inner(
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
+    plugin: String,
+    command: String,
+    args: String,
+    viewport: (u16, u16),
+    resize_generation: Option<u64>,
+) {
+    let Some(client) = app.plugin_by_name(&plugin) else {
+        if let Some(expected_generation) = resize_generation {
+            app.clear_plugin_view_resize_request(&plugin, &command, expected_generation);
+        } else {
+            app.push_system_message(format!("plugin `{plugin}` is not available"));
+        }
+        return;
+    };
+    let cmd_ctx = app.plugin_command_context(Some(viewport));
+    let trusted = app.workspace_trusted();
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let result = client
+            .invoke_command(&command, &args, &cmd_ctx, trusted)
+            .await;
+        let parsed_view = match &result {
+            Ok(output) => {
+                output
+                    .view
+                    .clone()
+                    .and_then(|raw| match CachedPluginView::from_value(raw) {
+                        Ok(view) => Some(view),
+                        Err(err) => {
+                            tracing::warn!(
+                                plugin = %plugin,
+                                command = %command,
+                                error = %format_args!("{err:#}"),
+                                "ignoring malformed plugin view payload"
+                            );
+                            None
+                        }
+                    })
+            }
+            Err(_) => None,
+        };
+        _ = tx.send(BackgroundEvent::PluginCommand(Box::new(
+            PluginCommandOutcome {
+                plugin,
+                command,
+                args,
+                viewport,
+                resize_generation,
+                parsed_view,
+                result,
+            },
+        )));
+    });
+}
+
+pub(in crate::runner) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    outcome: PluginCommandOutcome,
+    active_turn: &mut ActiveTurn,
+    host: &mut H,
+) -> bool {
+    if let Some(expected_generation) = outcome.resize_generation {
+        if outcome.result.is_ok()
+            && let Some(view) = outcome.parsed_view
+        {
+            return app.apply_plugin_view_resize(
+                &outcome.plugin,
+                &outcome.command,
+                view,
+                outcome.args,
+                outcome.viewport,
+                expected_generation,
+            );
+        }
+        app.clear_plugin_view_resize_request(
+            &outcome.plugin,
+            &outcome.command,
+            expected_generation,
+        );
+        return false;
+    }
+
+    match outcome.result {
+        Ok(output) => {
+            if let Some(view) = outcome.parsed_view
+                && !view.tabs.is_empty()
+            {
+                app.open_plugin_view(
+                    outcome.plugin,
+                    outcome.command,
+                    view,
+                    outcome.args,
+                    outcome.viewport,
+                );
+                return true;
+            }
+            match output.mode {
+                PluginCommandOutputMode::Markdown => app.push_markdown_message(output.content),
+
+                PluginCommandOutputMode::System => app.push_system_message(output.content),
+
+                PluginCommandOutputMode::Prompt => {
+                    if app.is_busy() {
+                        app.push_notice(
+                            BUSY_COMMAND_NOTICE_KEY,
+                            NoticeSeverity::Warn,
+                            "Cannot submit plugin prompt while the agent is busy.",
+                        );
+                    } else if app.is_loading_plugins() {
+                        app.queue_pending_submit(output.content, Vec::new());
+                    } else {
+                        let messages = app.submit_user_message(output.content, Vec::new());
+                        start_agent_turn(app, messages, active_turn, host);
+                    }
+                }
+            }
+        }
+
+        Err(err) => {
+            app.push_system_message(format!(
+                "plugin `{}` command `/{}` failed: {err}",
+                outcome.plugin, outcome.command
+            ));
+        }
+    }
+    false
+}
+
+pub(super) fn handle_reload_plugins<B, H>(ctx: &mut LoopContext<'_, B, H>)
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    _ = spawn_plugin_load(
+        ctx.app,
+        ctx.host,
+        &ctx.state.background_tx,
+        &mut ctx.state.active_plugin_load,
+        PluginLoadKind::Reload,
+    );
+}
+
+pub(in crate::runner) fn spawn_plugin_load<B, H>(
+    app: &mut App,
+    host: &H,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
+    active_plugin_load: &mut ActivePluginLoad,
+    kind: PluginLoadKind,
+) -> bool
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    if let Some(active) = app.plugin_load_kind() {
+        if kind == PluginLoadKind::Reload {
+            let msg = match active {
+                PluginLoadKind::Startup => "Plugins are still loading.",
+                PluginLoadKind::Reload => "Plugin reload is already in progress.",
+            };
+            app.push_system_message(msg);
+        }
+        return false;
+    }
+    if kind == PluginLoadKind::Reload && app.has_active_single_restarts() {
+        app.push_system_message("A plugin or service restart is already in progress.");
+        return false;
+    }
+
+    let reloader = host.plugin_reloader();
+    if kind == PluginLoadKind::Startup && reloader.is_none() {
+        return false;
+    }
+
+    app.begin_plugin_load(kind);
+    let tx = tx.clone();
+    let handle = if let Some(reloader) = reloader {
+        tokio::spawn(async move {
+            let prepared = reloader.prepare().await;
+            _ = tx.send(BackgroundEvent::PluginLoad(PluginLoadOutcome {
+                kind,
+                payload: PreparedPluginPayload::Prepared(prepared),
+            }));
+        })
+    } else {
+        let current_plugins = app.plugins().to_vec();
+        tokio::spawn(async move {
+            let outcome = reload_plugins_in_place(current_plugins).await;
+            _ = tx.send(BackgroundEvent::PluginLoad(PluginLoadOutcome {
+                kind,
+                payload: PreparedPluginPayload::InPlace(outcome),
+            }));
+        })
+    };
+    active_plugin_load.set(handle);
+    true
+}
+
+pub(in crate::runner) fn apply_plugin_load_outcome<B, H>(
+    app: &mut App,
+    outcome: PluginLoadOutcome,
+    active_turn: &mut ActiveTurn,
+    host: &mut H,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let pending_submit = app.finish_plugin_load();
+    match outcome.payload {
+        PreparedPluginPayload::Prepared(Ok(prepared)) => {
+            let reload_outcome = host.apply_prepared_plugins(prepared);
+            apply_plugin_load_result(app, reload_outcome, outcome.kind);
+            host.sync_context_metadata(app);
+            reconcile_session_mode_after_plugin_load(app, host, outcome.kind);
+        }
+
+        PreparedPluginPayload::Prepared(Err(err)) => {
+            let verb = match outcome.kind {
+                PluginLoadKind::Startup => "load",
+                PluginLoadKind::Reload => "reload",
+            };
+            app.push_system_message(format!("failed to {verb} plugins: {err:#}"));
+        }
+
+        PreparedPluginPayload::InPlace(reload_outcome) => {
+            apply_plugin_load_result(app, reload_outcome, outcome.kind);
+            host.sync_context_metadata(app);
+            reconcile_session_mode_after_plugin_load(app, host, outcome.kind);
+        }
+    }
+
+    if let Some(pending) = pending_submit
+        && !app.is_busy()
+    {
+        let messages = app.submit_user_message(pending.text, pending.attachments);
+        start_agent_turn(app, messages, active_turn, host);
+    }
+}
+
+pub(in crate::runner) fn reconcile_session_mode_after_plugin_load<B, H>(
+    app: &mut App,
+    host: &mut H,
+    kind: PluginLoadKind,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let has_classifier = app.has_permission_classifier();
+    if kind == PluginLoadKind::Startup
+        && !app.user_selected_session_mode()
+        && has_classifier
+        && app.session_mode() == SessionMode::Manual
+    {
+        host.set_session_mode(SessionMode::Auto);
+        app.set_session_mode_silent(SessionMode::Auto);
+    } else if !has_classifier && app.session_mode() == SessionMode::Auto {
+        host.set_session_mode(SessionMode::Manual);
+        app.set_session_mode_silent(SessionMode::Manual);
+    }
+}
+
+#[cfg(test)]
+pub(in crate::runner) fn apply_plugin_reload_outcome(app: &mut App, outcome: PluginReloadOutcome) {
+    apply_plugin_load_result(app, outcome, PluginLoadKind::Reload);
+}
+
+fn apply_plugin_load_result(app: &mut App, outcome: PluginReloadOutcome, kind: PluginLoadKind) {
+    app.replace_plugins(outcome.plugins);
+    if let Some(guard_rules) = outcome.guard_rules {
+        let mut policy = app.mode_policy().clone();
+        policy.guard_rules = guard_rules;
+        app.set_mode_policy(policy);
+    }
+
+    let reloaded = app.plugins().iter().filter(|p| !p.is_unavailable()).count();
+    let failed = outcome.failed;
+    for (name, err) in &failed {
+        app.mark_plugin_unavailable_with_reason(name.clone(), err);
+    }
+
+    match kind {
+        PluginLoadKind::Startup => {
+            if !failed.is_empty() {
+                let details = failed
+                    .iter()
+                    .map(|(name, err)| format!("{name}: {err}"))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let noun = crate::pluralize(failed.len(), "plugin", "plugins");
+                app.push_system_message(format!(
+                    "Failed to load {} {noun} ({details}). Run `/plugin reload` to retry.",
+                    failed.len()
+                ));
+            }
+        }
+
+        PluginLoadKind::Reload => {
+            if reloaded == 0 && failed.is_empty() {
+                app.push_system_message("No plugins configured to reload.");
+            } else if failed.is_empty() {
+                let noun = crate::pluralize(reloaded, "plugin", "plugins");
+                app.push_system_message(format!("Reloaded {reloaded} {noun}."));
+            } else {
+                let details = failed
+                    .iter()
+                    .map(|(name, err)| format!("{name}: {err}"))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let noun = crate::pluralize(reloaded, "plugin", "plugins");
+                let failed_count = failed.len();
+                app.push_system_message(format!(
+                    "Reloaded {reloaded} {noun}, {failed_count} failed ({details})."
+                ));
+            }
+        }
+    }
+}
+
+pub(super) fn handle_reload_plugin<B, H>(ctx: &mut LoopContext<'_, B, H>, name: String)
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    spawn_single_plugin_reload(ctx.app, ctx.host, &ctx.state.background_tx, name);
+}
+
+pub(in crate::runner) fn spawn_single_plugin_reload<B, H>(
+    app: &mut App,
+    host: &H,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
+    target: String,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    if app.is_loading_plugins() {
+        app.push_system_message("Plugins are currently loading.");
+        return;
+    }
+    if app.is_reloading_plugin(&target) || app.has_restarting_service_for_plugin(&target) {
+        return;
+    }
+
+    let reloader = host.plugin_reloader();
+    let existing = app.plugin_by_name(&target);
+    if reloader.is_none() && existing.is_none() {
+        app.push_system_message(format!("Plugin `{target}` is not available to restart."));
+        return;
+    }
+
+    app.begin_single_plugin_reload(target.clone());
+    let tx = tx.clone();
+    if let Some(reloader) = reloader {
+        tokio::spawn(async move {
+            let prepared = reloader.prepare_one(&target).await;
+            _ = tx.send(BackgroundEvent::SinglePluginTask(SinglePluginTaskOutcome {
+                target,
+                payload: SinglePluginPayload::Prepared(prepared),
+            }));
+        });
+    } else if let Some(client) = existing {
+        tokio::spawn(async move {
+            let result = client
+                .reload()
+                .await
+                .map(|()| client)
+                .map_err(|err| err.to_string());
+            _ = tx.send(BackgroundEvent::SinglePluginTask(SinglePluginTaskOutcome {
+                target,
+                payload: SinglePluginPayload::InPlace(result),
+            }));
+        });
+    }
+}
+
+pub(in crate::runner) fn apply_single_plugin_task_outcome<B, H>(
+    app: &mut App,
+    outcome: SinglePluginTaskOutcome,
+    host: &mut H,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    match outcome.payload {
+        SinglePluginPayload::Prepared(Ok(prepared)) => {
+            match host.apply_prepared_single_plugin(&outcome.target, prepared) {
+                SinglePluginReloadOutcome::Single { client, error } => {
+                    app.apply_single_plugin_reload(
+                        &outcome.target,
+                        client,
+                        error.as_deref(),
+                        false,
+                    );
+                }
+                SinglePluginReloadOutcome::Full(full) => {
+                    apply_plugin_load_result(app, full, PluginLoadKind::Reload);
+                }
+            }
+            host.sync_context_metadata(app);
+            reconcile_session_mode_after_plugin_load(app, host, PluginLoadKind::Reload);
+        }
+
+        SinglePluginPayload::Prepared(Err(err)) => {
+            let msg = format!("{err:#}");
+            app.apply_single_plugin_reload(&outcome.target, None, Some(&msg), true);
+        }
+
+        SinglePluginPayload::InPlace(Ok(client)) => {
+            app.apply_single_plugin_reload(&outcome.target, Some(client), None, true);
+            host.sync_context_metadata(app);
+            reconcile_session_mode_after_plugin_load(app, host, PluginLoadKind::Reload);
+        }
+
+        SinglePluginPayload::InPlace(Err(err)) => {
+            app.apply_single_plugin_reload(&outcome.target, None, Some(&err), true);
+        }
+    }
+}
+
+pub(super) fn handle_restart_plugin_service<B, H>(
+    ctx: &mut LoopContext<'_, B, H>,
+    plugin: String,
+    service: String,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    spawn_service_restart(ctx.app, ctx.host, &ctx.state.background_tx, plugin, service);
+}
+
+pub(in crate::runner) fn spawn_service_restart<B, H>(
+    app: &mut App,
+    host: &H,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
+    plugin: String,
+    service: String,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    if app.is_loading_plugins() {
+        app.push_system_message("Plugins are currently loading.");
+        return;
+    }
+    if app.is_reloading_plugin(&plugin) || app.is_restarting_service(&plugin, &service) {
+        return;
+    }
+
+    let Some(client) = app.plugin_by_name(&plugin) else {
+        spawn_single_plugin_reload(app, host, tx, plugin);
+        return;
+    };
+    if !client.negotiated_protocol().capabilities.service_restart {
+        spawn_single_plugin_reload(app, host, tx, plugin);
+        return;
+    }
+
+    let prompt_params = PromptSectionsParams {
+        cwd: app.cwd().map(PathBuf::from),
+        trusted: app.workspace_trusted(),
+    };
+    app.begin_service_restart(plugin.clone(), service.clone());
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let outcome = match client.restart_service(&service).await {
+            Ok(_) => {
+                let refreshed_sections = if client
+                    .negotiated_protocol()
+                    .capabilities
+                    .dynamic_prompt_sections
+                {
+                    match client.prompt_sections(&prompt_params).await {
+                        Ok(sections) => Some(sections),
+                        Err(err) => {
+                            tracing::warn!(
+                                plugin = %plugin,
+                                error = %err,
+                                "failed to refresh dynamic plugin prompt sections after service restart"
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                ServiceRestartOutcome::Completed(Ok(refreshed_sections))
+            }
+            Err(PluginError::Rpc {
+                code: RPC_METHOD_NOT_FOUND,
+                ..
+            }) => ServiceRestartOutcome::FallbackToPluginReload,
+            Err(err) => ServiceRestartOutcome::Completed(Err(err.to_string())),
+        };
+        _ = tx.send(BackgroundEvent::ServiceRestart(ServiceRestartTaskOutcome {
+            plugin,
+            service,
+            outcome,
+        }));
+    });
+}
+
+pub(in crate::runner) fn apply_service_restart_outcome<B, H>(
+    app: &mut App,
+    outcome: ServiceRestartTaskOutcome,
+    host: &mut H,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    match outcome.outcome {
+        ServiceRestartOutcome::FallbackToPluginReload => {
+            app.finish_service_restart(&outcome.plugin, &outcome.service);
+            spawn_single_plugin_reload(app, host, tx, outcome.plugin);
+        }
+
+        ServiceRestartOutcome::Completed(Ok(refreshed_sections)) => {
+            host.apply_service_restart(&outcome.plugin, refreshed_sections);
+            app.refresh_plugin_after_service_restart(&outcome.plugin, &outcome.service);
+            host.sync_context_metadata(app);
+        }
+
+        ServiceRestartOutcome::Completed(Err(err)) => {
+            app.finish_service_restart(&outcome.plugin, &outcome.service);
+            app.push_system_message(format!(
+                "Failed to restart service `{}` on plugin `{}`: {err}",
+                outcome.service, outcome.plugin
+            ));
+        }
+    }
+}

@@ -46,17 +46,6 @@ impl PluginViewState {
         self.active_tab().is_some_and(|tab| tab.filterable) && self.view.filters.len() > 1
     }
 
-    pub(crate) fn select_tab(&mut self, idx: usize) -> bool {
-        if idx >= self.view.tabs.len() {
-            return false;
-        }
-        if self.active_tab != idx {
-            self.active_tab = idx;
-            self.scroll.reset();
-        }
-        true
-    }
-
     pub(crate) fn next_tab(&mut self) {
         let count = self.view.tabs.len();
         if count <= 1 {
@@ -73,6 +62,17 @@ impl PluginViewState {
         }
         self.active_tab = (self.active_tab + count - 1) % count;
         self.scroll.reset();
+    }
+
+    pub(crate) fn select_tab(&mut self, idx: usize) -> bool {
+        if idx >= self.view.tabs.len() {
+            return false;
+        }
+        if self.active_tab != idx {
+            self.active_tab = idx;
+            self.scroll.reset();
+        }
+        true
     }
 
     pub(crate) fn cycle_filter_action(&self, forward: bool) -> Option<AppAction> {
@@ -97,14 +97,6 @@ impl PluginViewState {
         Some(self.invoke_action(filter.args.clone()))
     }
 
-    pub(crate) fn refresh_action(&self) -> AppAction {
-        let args = self
-            .active_filter_index()
-            .and_then(|idx| self.view.filters.get(idx))
-            .map_or_else(|| self.last_args.clone(), |filter| filter.args.clone());
-        self.invoke_action(args)
-    }
-
     #[must_use]
     pub fn copy_text(&self) -> Option<String> {
         self.view.format_tab_text(self.active_tab)
@@ -112,6 +104,14 @@ impl PluginViewState {
 
     pub(crate) fn copy_action(&self) -> Option<AppAction> {
         self.copy_text().map(AppAction::CopyToClipboard)
+    }
+
+    pub(crate) fn refresh_action(&self) -> AppAction {
+        let args = self
+            .active_filter_index()
+            .and_then(|idx| self.view.filters.get(idx))
+            .map_or_else(|| self.last_args.clone(), |filter| filter.args.clone());
+        self.invoke_action(args)
     }
 
     pub(crate) fn scroll_by(&self, lines: u16, up: bool) {
@@ -145,11 +145,6 @@ impl PluginViewState {
 }
 
 impl App {
-    fn next_plugin_view_generation(&mut self) -> u64 {
-        self.plugin_view_generation = self.plugin_view_generation.wrapping_add(1);
-        self.plugin_view_generation
-    }
-
     /// Updates in place (clamping `active_tab` and resetting scroll) when
     /// `(plugin_name, command_name)` already matches, and ignores views with no tabs or while a
     /// blocking permission prompt is active or queued.
@@ -192,6 +187,11 @@ impl App {
             viewport,
             generation,
         )));
+    }
+
+    fn next_plugin_view_generation(&mut self) -> u64 {
+        self.plugin_view_generation = self.plugin_view_generation.wrapping_add(1);
+        self.plugin_view_generation
     }
 
     /// Advances `state.generation` at spawn time so overlapping resizes drop stale responses.

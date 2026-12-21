@@ -83,9 +83,9 @@ pub(super) fn render_side_chat(
         .areas(inner);
 
         render_side_header(view, ctx, focused, frame, header_area);
-        render_divider(frame, top_div, border_style, ascii, None);
+        render_divider(border_style, ascii, None, frame, top_div);
         render_side_transcript(app, side, ctx, config, frame, transcript_area, hits);
-        render_divider(frame, bottom_div, border_style, ascii, None);
+        render_divider(border_style, ascii, None, frame, bottom_div);
         render_side_composer(side, ctx, config, focused, frame, composer_area);
     } else if inner.height >= 3 {
         let [header_area, transcript_area, composer_area] = Layout::vertical([

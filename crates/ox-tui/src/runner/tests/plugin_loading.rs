@@ -38,136 +38,6 @@ use super::{RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost};
 use crate::app::{App, PluginLoadKind};
 use crate::test_support::{ctrl, key};
 
-struct FakePluginReloader {
-    started_tx: mpsc::UnboundedSender<()>,
-    gates: Mutex<VecDeque<oneshot::Receiver<Result<PluginReloadOutcome>>>>,
-    apply_count: AtomicUsize,
-}
-
-impl FakePluginReloader {
-    fn new(
-        gates: Vec<oneshot::Receiver<Result<PluginReloadOutcome>>>,
-    ) -> (Arc<Self>, mpsc::UnboundedReceiver<()>) {
-        let (started_tx, started_rx) = mpsc::unbounded_channel();
-        let reloader = Arc::new(Self {
-            started_tx,
-            gates: Mutex::new(gates.into()),
-            apply_count: AtomicUsize::new(0),
-        });
-        (reloader, started_rx)
-    }
-
-    fn apply_count(&self) -> usize {
-        self.apply_count.load(Ordering::SeqCst)
-    }
-}
-
-#[async_trait]
-impl PluginReloader for FakePluginReloader {
-    async fn prepare(&self) -> Result<PreparedPlugins> {
-        _ = self.started_tx.send(());
-        let rx = self
-            .gates
-            .lock()
-            .expect("lock gates")
-            .pop_front()
-            .expect("unexpected prepare() call");
-        let outcome = rx.await.expect("gate sender dropped")?;
-        Ok(PreparedPlugins::new(outcome))
-    }
-
-    fn apply(&self, _agent: &mut Agent, prepared: PreparedPlugins) -> PluginReloadOutcome {
-        self.apply_count.fetch_add(1, Ordering::SeqCst);
-        prepared
-            .downcast::<PluginReloadOutcome>()
-            .expect("FakePluginReloader payload")
-    }
-}
-
-async fn mock_named_plugin(name: &str) -> Arc<PluginClient> {
-    let manifest = PluginManifest::new(name, "0.1.0");
-    let (client_io, server_io) = tokio::io::duplex(4096);
-    let (server_read, mut server_write) = tokio::io::split(server_io);
-    tokio::spawn(async move {
-        let mut reader = BufReader::new(server_read);
-        let mut line = String::new();
-        while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
-            let Ok(req) = serde_json::from_str::<serde_json::Value>(&line) else {
-                line.clear();
-                continue;
-            };
-            let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
-            let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
-            let result = match method {
-                "initialize" => serde_json::to_value(&manifest).expect("serialize manifest"),
-                _ => serde_json::json!({}),
-            };
-            let resp = serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result });
-            let mut encoded = serde_json::to_string(&resp).expect("encode response");
-            encoded.push('\n');
-            if server_write.write_all(encoded.as_bytes()).await.is_err() {
-                break;
-            }
-            _ = server_write.flush().await;
-            line.clear();
-        }
-    });
-    let (client_read, client_write) = tokio::io::split(client_io);
-    Arc::new(
-        PluginClient::from_io(
-            client_read,
-            client_write,
-            serde_json::Value::Null,
-            Duration::from_secs(2),
-            Arc::new(NoopHostCallback),
-        )
-        .await
-        .expect("initialize mock plugin"),
-    )
-}
-
-async fn wait_for_frame<P>(
-    frames_rx: &mut mpsc::UnboundedReceiver<String>,
-    mut predicate: P,
-) -> String
-where
-    P: FnMut(&str) -> bool,
-{
-    tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, async {
-        while let Some(frame) = frames_rx.recv().await {
-            if predicate(&frame) {
-                return frame;
-            }
-        }
-        panic!("frame channel closed before predicate matched");
-    })
-    .await
-    .expect("timed out waiting for matching rendered frame")
-}
-
-fn send_text(tx: &mpsc::UnboundedSender<io::Result<Event>>, text: &str) {
-    for ch in text.chars() {
-        _ = tx.send(Ok(Event::Key(key(ch))));
-    }
-}
-
-fn send_quit(tx: &mpsc::UnboundedSender<io::Result<Event>>) {
-    _ = tx.send(Ok(Event::Key(ctrl('c'))));
-    _ = tx.send(Ok(Event::Key(ctrl('c'))));
-}
-
-fn message_texts(messages: &[Message]) -> Vec<String> {
-    messages
-        .iter()
-        .filter_map(|msg| {
-            msg.content.iter().find_map(|block| match block {
-                ContentBlock::Text { text } => Some(text.clone()),
-                _ => None,
-            })
-        })
-        .collect()
-}
-
 #[tokio::test]
 async fn startup_renders_loading_spinner_immediately_and_applies_plugins_on_ready() {
     let dir = tempfile::TempDir::new().expect("tempdir");
@@ -658,114 +528,6 @@ async fn startup_partial_failure_marks_failed_plugin_unavailable_and_reports_det
     assert!(app.notices().get("plugin.unavailable").is_some());
 }
 
-struct FallbackReloader {
-    replacement: Arc<PluginClient>,
-    prepare_one_calls: AtomicUsize,
-}
-
-#[async_trait]
-impl PluginReloader for FallbackReloader {
-    async fn prepare(&self) -> Result<PreparedPlugins> {
-        Ok(PreparedPlugins::new(()))
-    }
-
-    fn apply(&self, _agent: &mut Agent, _prepared: PreparedPlugins) -> PluginReloadOutcome {
-        PluginReloadOutcome::default()
-    }
-
-    async fn prepare_one(&self, name: &str) -> Result<PreparedPlugins> {
-        assert_eq!(name, "legacy");
-        self.prepare_one_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(PreparedPlugins::new(Arc::clone(&self.replacement)))
-    }
-
-    fn apply_one(
-        &self,
-        _agent: &mut Agent,
-        _name: &str,
-        prepared: PreparedPlugins,
-    ) -> SinglePluginReloadOutcome {
-        let client = prepared
-            .downcast::<Arc<PluginClient>>()
-            .expect("downcast replacement");
-        SinglePluginReloadOutcome::Single {
-            client: Some(client),
-            error: None,
-        }
-    }
-}
-
-fn service_manifest(
-    name: &str,
-    service_restart: bool,
-    service: PluginServiceStatus,
-) -> PluginManifest {
-    PluginManifest {
-        name: name.into(),
-        version: "0.1.0".into(),
-        protocol_version: Some(PROTOCOL_VERSION),
-        supported_protocol_versions: Vec::new(),
-        capabilities: PluginCapabilities {
-            service_restart,
-            ..PluginCapabilities::default()
-        },
-        tools: Vec::new(),
-        commands: Vec::new(),
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
-        services: vec![service],
-    }
-}
-
-async fn connect_service_plugin(
-    name: &str,
-    service_restart: bool,
-    service: PluginServiceStatus,
-) -> Arc<PluginClient> {
-    Arc::new(
-        ScriptedPlugin::new(service_manifest(name, service_restart, service))
-            .connect()
-            .await
-            .expect("connect scripted plugin"),
-    )
-}
-
-async fn connect_restartable_service_plugin() -> Arc<PluginClient> {
-    let manifest = service_manifest(
-        "bridge",
-        true,
-        PluginServiceStatus {
-            name: "github".into(),
-            state: PluginServiceState::Failed,
-            summary: None,
-            error: Some("auth expired".into()),
-        },
-    );
-    Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request(METHOD_SERVICE_RESTART, |_| {
-                ScriptedReply::Result(
-                    serde_json::to_value(ServiceRestartResult {
-                        service: PluginServiceStatus {
-                            name: "github".into(),
-                            state: PluginServiceState::Ready,
-                            summary: Some("3 tools".into()),
-                            error: None,
-                        },
-                        manifest: None,
-                    })
-                    .unwrap(),
-                )
-            })
-            .connect()
-            .await
-            .expect("connect mcp_client"),
-    )
-}
-
 #[tokio::test]
 async fn service_restart_rpc_updates_inspector_in_place_and_falls_back_when_unsupported() {
     let mcp_client = connect_restartable_service_plugin().await;
@@ -873,11 +635,11 @@ async fn prepared_single_plugin_error_retains_existing_client_handle_on_app() {
     let mut host = TestHost::<TestBackend>::default();
 
     apply_single_plugin_task_outcome(
+        &mut app,
         SinglePluginTaskOutcome {
             target: "alpha".to_owned(),
             payload: SinglePluginPayload::Prepared(Err(anyhow!("prepare_one failed"))),
         },
-        &mut app,
         &mut host,
     );
 
@@ -935,7 +697,7 @@ async fn single_reload_and_service_restart_guards_fallback_and_errors() {
     else {
         panic!("expected BackgroundEvent::SinglePluginTask");
     };
-    apply_single_plugin_task_outcome(outcome, &mut app, &mut host);
+    apply_single_plugin_task_outcome(&mut app, outcome, &mut host);
     assert!(!app.is_reloading_plugin("alpha"));
     assert!(app.unavailable_plugins().contains("alpha"));
 
@@ -954,18 +716,18 @@ async fn single_reload_and_service_restart_guards_fallback_and_errors() {
         svc_outcome.outcome,
         ServiceRestartOutcome::FallbackToPluginReload
     ));
-    apply_service_restart_outcome(svc_outcome, &mut app, &mut host, &bg_tx);
+    apply_service_restart_outcome(&mut app, svc_outcome, &mut host, &bg_tx);
     assert!(!app.has_restarting_service_for_plugin("bridge"));
     assert!(app.is_reloading_plugin("bridge"));
 
     app.begin_service_restart("bridge".into(), "gh".into());
     apply_service_restart_outcome(
+        &mut app,
         ServiceRestartTaskOutcome {
             plugin: "bridge".into(),
             service: "gh".into(),
             outcome: ServiceRestartOutcome::Completed(Err("boom".into())),
         },
-        &mut app,
         &mut host,
         &bg_tx,
     );
@@ -982,11 +744,11 @@ async fn single_reload_and_service_restart_guards_fallback_and_errors() {
         ..TestHost::default()
     };
     apply_single_plugin_task_outcome(
+        &mut app,
         SinglePluginTaskOutcome {
             target: "beta".into(),
             payload: SinglePluginPayload::Prepared(Ok(PreparedPlugins::new(()))),
         },
-        &mut app,
         &mut full_host,
     );
     assert_eq!(app.plugins().len(), 1);
@@ -1061,11 +823,11 @@ async fn single_plugin_reload_downgrades_auto_mode_when_classifier_is_removed() 
         .with_session_mode(SessionMode::Auto);
 
     apply_single_plugin_task_outcome(
+        &mut app,
         SinglePluginTaskOutcome {
             target: "guard".to_owned(),
             payload: SinglePluginPayload::Prepared(Ok(PreparedPlugins::new(()))),
         },
-        &mut app,
         &mut host,
     );
 
@@ -1089,11 +851,11 @@ async fn single_plugin_reload_downgrades_auto_mode_when_classifier_is_removed() 
         .with_session_mode(SessionMode::Auto);
 
     apply_single_plugin_task_outcome(
+        &mut app,
         SinglePluginTaskOutcome {
             target: "guard".to_owned(),
             payload: SinglePluginPayload::InPlace(Ok(guard)),
         },
-        &mut app,
         &mut host,
     );
 
@@ -1173,7 +935,7 @@ async fn service_restart_refreshes_dynamic_prompt_sections() {
     else {
         panic!("expected BackgroundEvent::ServiceRestart");
     };
-    apply_service_restart_outcome(svc_outcome, &mut app, &mut host, &bg_tx);
+    apply_service_restart_outcome(&mut app, svc_outcome, &mut host, &bg_tx);
 
     let sections = captured
         .lock()
@@ -1182,4 +944,242 @@ async fn service_restart_refreshes_dynamic_prompt_sections() {
         .expect("refreshed dynamic prompt sections must be forwarded");
     assert_eq!(sections.len(), 1);
     assert_eq!(sections[0].content, "Refreshed MCP prompt after restart");
+}
+
+struct FakePluginReloader {
+    started_tx: mpsc::UnboundedSender<()>,
+    gates: Mutex<VecDeque<oneshot::Receiver<Result<PluginReloadOutcome>>>>,
+    apply_count: AtomicUsize,
+}
+
+impl FakePluginReloader {
+    fn new(
+        gates: Vec<oneshot::Receiver<Result<PluginReloadOutcome>>>,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<()>) {
+        let (started_tx, started_rx) = mpsc::unbounded_channel();
+        let reloader = Arc::new(Self {
+            started_tx,
+            gates: Mutex::new(gates.into()),
+            apply_count: AtomicUsize::new(0),
+        });
+        (reloader, started_rx)
+    }
+
+    fn apply_count(&self) -> usize {
+        self.apply_count.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl PluginReloader for FakePluginReloader {
+    async fn prepare(&self) -> Result<PreparedPlugins> {
+        _ = self.started_tx.send(());
+        let rx = self
+            .gates
+            .lock()
+            .expect("lock gates")
+            .pop_front()
+            .expect("unexpected prepare() call");
+        let outcome = rx.await.expect("gate sender dropped")?;
+        Ok(PreparedPlugins::new(outcome))
+    }
+
+    fn apply(&self, _agent: &mut Agent, prepared: PreparedPlugins) -> PluginReloadOutcome {
+        self.apply_count.fetch_add(1, Ordering::SeqCst);
+        prepared
+            .downcast::<PluginReloadOutcome>()
+            .expect("FakePluginReloader payload")
+    }
+}
+
+async fn mock_named_plugin(name: &str) -> Arc<PluginClient> {
+    let manifest = PluginManifest::new(name, "0.1.0");
+    let (client_io, server_io) = tokio::io::duplex(4096);
+    let (server_read, mut server_write) = tokio::io::split(server_io);
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(server_read);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+            let Ok(req) = serde_json::from_str::<serde_json::Value>(&line) else {
+                line.clear();
+                continue;
+            };
+            let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
+            let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+            let result = match method {
+                "initialize" => serde_json::to_value(&manifest).expect("serialize manifest"),
+                _ => serde_json::json!({}),
+            };
+            let resp = serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result });
+            let mut encoded = serde_json::to_string(&resp).expect("encode response");
+            encoded.push('\n');
+            if server_write.write_all(encoded.as_bytes()).await.is_err() {
+                break;
+            }
+            _ = server_write.flush().await;
+            line.clear();
+        }
+    });
+    let (client_read, client_write) = tokio::io::split(client_io);
+    Arc::new(
+        PluginClient::from_io(
+            client_read,
+            client_write,
+            serde_json::Value::Null,
+            Duration::from_secs(2),
+            Arc::new(NoopHostCallback),
+        )
+        .await
+        .expect("initialize mock plugin"),
+    )
+}
+
+async fn wait_for_frame<P>(
+    frames_rx: &mut mpsc::UnboundedReceiver<String>,
+    mut predicate: P,
+) -> String
+where
+    P: FnMut(&str) -> bool,
+{
+    tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, async {
+        while let Some(frame) = frames_rx.recv().await {
+            if predicate(&frame) {
+                return frame;
+            }
+        }
+        panic!("frame channel closed before predicate matched");
+    })
+    .await
+    .expect("timed out waiting for matching rendered frame")
+}
+
+fn send_text(tx: &mpsc::UnboundedSender<io::Result<Event>>, text: &str) {
+    for ch in text.chars() {
+        _ = tx.send(Ok(Event::Key(key(ch))));
+    }
+}
+
+fn send_quit(tx: &mpsc::UnboundedSender<io::Result<Event>>) {
+    _ = tx.send(Ok(Event::Key(ctrl('c'))));
+    _ = tx.send(Ok(Event::Key(ctrl('c'))));
+}
+
+fn message_texts(messages: &[Message]) -> Vec<String> {
+    messages
+        .iter()
+        .filter_map(|msg| {
+            msg.content.iter().find_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.clone()),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+struct FallbackReloader {
+    replacement: Arc<PluginClient>,
+    prepare_one_calls: AtomicUsize,
+}
+
+#[async_trait]
+impl PluginReloader for FallbackReloader {
+    async fn prepare(&self) -> Result<PreparedPlugins> {
+        Ok(PreparedPlugins::new(()))
+    }
+
+    fn apply(&self, _agent: &mut Agent, _prepared: PreparedPlugins) -> PluginReloadOutcome {
+        PluginReloadOutcome::default()
+    }
+
+    async fn prepare_one(&self, name: &str) -> Result<PreparedPlugins> {
+        assert_eq!(name, "legacy");
+        self.prepare_one_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(PreparedPlugins::new(Arc::clone(&self.replacement)))
+    }
+
+    fn apply_one(
+        &self,
+        _agent: &mut Agent,
+        _name: &str,
+        prepared: PreparedPlugins,
+    ) -> SinglePluginReloadOutcome {
+        let client = prepared
+            .downcast::<Arc<PluginClient>>()
+            .expect("downcast replacement");
+        SinglePluginReloadOutcome::Single {
+            client: Some(client),
+            error: None,
+        }
+    }
+}
+
+fn service_manifest(
+    name: &str,
+    service_restart: bool,
+    service: PluginServiceStatus,
+) -> PluginManifest {
+    PluginManifest {
+        name: name.into(),
+        version: "0.1.0".into(),
+        protocol_version: Some(PROTOCOL_VERSION),
+        supported_protocol_versions: Vec::new(),
+        capabilities: PluginCapabilities {
+            service_restart,
+            ..PluginCapabilities::default()
+        },
+        tools: Vec::new(),
+        commands: Vec::new(),
+        hooks: Vec::new(),
+        prompt_sections: Vec::new(),
+        attachment_converters: Vec::new(),
+        hints: Vec::new(),
+        compaction: false,
+        services: vec![service],
+    }
+}
+
+async fn connect_service_plugin(
+    name: &str,
+    service_restart: bool,
+    service: PluginServiceStatus,
+) -> Arc<PluginClient> {
+    Arc::new(
+        ScriptedPlugin::new(service_manifest(name, service_restart, service))
+            .connect()
+            .await
+            .expect("connect scripted plugin"),
+    )
+}
+
+async fn connect_restartable_service_plugin() -> Arc<PluginClient> {
+    let manifest = service_manifest(
+        "bridge",
+        true,
+        PluginServiceStatus {
+            name: "github".into(),
+            state: PluginServiceState::Failed,
+            summary: None,
+            error: Some("auth expired".into()),
+        },
+    );
+    Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request(METHOD_SERVICE_RESTART, |_| {
+                ScriptedReply::Result(
+                    serde_json::to_value(ServiceRestartResult {
+                        service: PluginServiceStatus {
+                            name: "github".into(),
+                            state: PluginServiceState::Ready,
+                            summary: Some("3 tools".into()),
+                            error: None,
+                        },
+                        manifest: None,
+                    })
+                    .unwrap(),
+                )
+            })
+            .connect()
+            .await
+            .expect("connect mcp_client"),
+    )
 }
