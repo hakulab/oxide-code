@@ -1,0 +1,1185 @@
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
+
+use indoc::{formatdoc, indoc};
+use ox_core::config::{Config, LoadedConfig};
+use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
+use ox_core::plugin::PluginConfig;
+use ox_core::sqlite::SqliteInspection;
+use ox_core::test_support::TEST_MODEL;
+use ox_core::trust::TrustDecision;
+use ox_plugin_stats::StatsStore;
+use serde_json::json;
+use tempfile::TempDir;
+
+use super::config::{check_config_with_bundled, check_models_catalog, check_packages};
+use super::network::{check_tls_proxy, redact_proxy_url};
+use super::storage::{
+    SQLITE_WAL_WARN_BYTES, default_stats_db_path, resolve_stats_db_path,
+    storage_check_from_inspection_with_wal_threshold,
+};
+use super::workspace::{check_hooks, check_plugins, check_prompts};
+use super::{
+    CheckStatus, DiagnosticCheck, DoctorArgs, DoctorReport, DoctorSummary, collect_report,
+    run_doctor, write_report,
+};
+use crate::test_support::{DISABLE_OFFICIAL_PLUGINS_TOML, mock_plugin_script};
+
+#[tokio::test]
+async fn run_doctor_reports_checks_and_json_without_creating_missing_session_db() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("work");
+    std::fs::create_dir_all(&workdir).expect("create workdir");
+
+    let key_file = dir.path().join("api.key");
+    std::fs::write(&key_file, "super-secret-token-value\n").expect("write key file");
+
+    let stats_db = dir.path().join("stats.db");
+    let session_db = dir.path().join("missing-sessions.db");
+    let _store = StatsStore::open(&stats_db).expect("open stats store");
+
+    let shutdown_marker = dir.path().join("doctor-shutdown");
+    let config_path = dir.path().join("config.toml");
+    let plugin_script = mock_plugin_script();
+    let key_file = key_file.display();
+    let plugin_script = plugin_script.display();
+    let shutdown_marker_path = shutdown_marker.display();
+    std::fs::write(
+        &config_path,
+        formatdoc! {r#"
+            default_model = "fast"
+
+            [providers.openai]
+            wire = "openai"
+            api_key_file = "{key_file}"
+
+            [models.fast]
+            provider = "openai"
+            model = "{TEST_MODEL}"
+
+            [[plugins]]
+            name = "demo"
+            command = ["sh", "{plugin_script}", "echo_shutdown", "{shutdown_marker_path}"]
+
+            {DISABLE_OFFICIAL_PLUGINS_TOML}
+        "#},
+    )
+    .expect("write config");
+
+    let args = DoctorArgs {
+        config: Some(config_path.clone()),
+        cwd: Some(workdir.clone()),
+        trust: true,
+        session_db: Some(session_db.clone()),
+        stats_db: Some(stats_db.clone()),
+        json: false,
+    };
+
+    let mut human_out = Vec::new();
+    run_doctor(args, &mut human_out)
+        .await
+        .expect("doctor should pass");
+    let human = String::from_utf8(human_out).expect("utf8");
+    assert!(human.contains("[PASS] environment:"));
+    assert!(human.contains("log path:"));
+    assert!(human.contains("[PASS] config:"));
+    assert!(human.contains("[PASS] plugin:demo:"));
+    assert!(human.contains("[PASS] hooks:"));
+    assert!(human.contains("[PASS] storage:sessions.db: not yet created"));
+    assert!(human.contains("[PASS] storage:stats.db: ok"));
+    assert!(!human.contains("super-secret-token-value"));
+    assert!(
+        !session_db.exists(),
+        "doctor must not create missing sessions.db"
+    );
+    assert!(
+        shutdown_marker.exists(),
+        "doctor should shut down initialized plugin"
+    );
+
+    let mut json_out = Vec::new();
+    run_doctor(
+        DoctorArgs {
+            config: Some(config_path),
+            cwd: Some(workdir),
+            trust: true,
+            session_db: Some(session_db),
+            stats_db: Some(stats_db),
+            json: true,
+        },
+        &mut json_out,
+    )
+    .await
+    .expect("json doctor should pass");
+    let parsed: serde_json::Value = serde_json::from_slice(&json_out).expect("valid json report");
+    assert_eq!(parsed["summary"]["fail"], 0);
+}
+
+#[tokio::test]
+async fn run_doctor_fails_on_invalid_ca_cert_bundle() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("work");
+    std::fs::create_dir_all(&workdir).expect("create workdir");
+    let bad_ca = dir.path().join("bad-ca.pem");
+    std::fs::write(&bad_ca, "not a valid pem certificate\n").expect("write bad ca");
+
+    let config_path = dir.path().join("config.toml");
+    let bad_ca = bad_ca.display();
+    std::fs::write(
+        &config_path,
+        formatdoc! {r#"
+            default_model = "fast"
+
+            [providers.openai]
+            wire = "openai"
+            api_key = "test-key"
+            extra_ca_certs = ["{bad_ca}"]
+
+            [models.fast]
+            provider = "openai"
+            model = "{TEST_MODEL}"
+
+            {DISABLE_OFFICIAL_PLUGINS_TOML}
+        "#},
+    )
+    .expect("write config");
+
+    let session_db = dir.path().join("sessions.db");
+    let stats_db = dir.path().join("stats.db");
+    let report = collect_report(&DoctorArgs {
+        config: Some(config_path.clone()),
+        cwd: Some(workdir.clone()),
+        trust: true,
+        session_db: Some(session_db.clone()),
+        stats_db: Some(stats_db.clone()),
+        json: false,
+    })
+    .await
+    .expect("collect report");
+    assert!(report.summary.fail >= 1);
+    let tls_check = report
+        .checks
+        .iter()
+        .find(|c| c.name == "tls_proxy")
+        .expect("tls_proxy check");
+    assert_eq!(tls_check.status, CheckStatus::Fail);
+    assert!(
+        !session_db.exists(),
+        "doctor must not create missing sessions.db"
+    );
+    assert!(
+        !stats_db.exists(),
+        "doctor must not create missing stats.db"
+    );
+
+    let mut out = Vec::new();
+    let err = run_doctor(
+        DoctorArgs {
+            config: Some(config_path),
+            cwd: Some(workdir),
+            trust: true,
+            session_db: Some(session_db),
+            stats_db: Some(stats_db),
+            json: false,
+        },
+        &mut out,
+    )
+    .await
+    .expect_err("doctor should fail when a check fails");
+    assert!(err.to_string().contains("failure(s)"));
+}
+
+#[tokio::test]
+async fn run_doctor_fails_on_broken_plugin_and_malformed_models_catalog() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("work");
+    let project_ox = workdir.join(".ox");
+    std::fs::create_dir_all(&project_ox).expect("create workdir .ox");
+
+    std::fs::write(project_ox.join("models.toml"), "not = [valid toml")
+        .expect("write malformed project models.toml");
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        formatdoc! {r#"
+            default_model = "fast"
+
+            [providers.openai]
+            wire = "openai"
+            api_key = "test-key"
+
+            [models.fast]
+            provider = "openai"
+            model = "{TEST_MODEL}"
+
+            [[plugins]]
+            name = "broken"
+            command = ["false"]
+
+            {DISABLE_OFFICIAL_PLUGINS_TOML}
+        "#},
+    )
+    .expect("write config");
+
+    let session_db = dir.path().join("missing-sessions.db");
+    let stats_db = dir.path().join("missing-stats.db");
+    let report = collect_report(&DoctorArgs {
+        config: Some(config_path.clone()),
+        cwd: Some(workdir.clone()),
+        trust: true,
+        session_db: Some(session_db.clone()),
+        stats_db: Some(stats_db.clone()),
+        json: false,
+    })
+    .await
+    .expect("collect report");
+
+    let models_check = report
+        .checks
+        .iter()
+        .find(|c| c.name == "models_catalog")
+        .expect("models_catalog check");
+    assert_eq!(models_check.status, CheckStatus::Fail);
+
+    let plugin_check = report
+        .checks
+        .iter()
+        .find(|c| c.name == "plugin:broken")
+        .expect("plugin:broken check");
+    assert_eq!(plugin_check.status, CheckStatus::Fail);
+    assert!(report.summary.fail >= 2);
+    assert!(
+        !session_db.exists(),
+        "doctor must not create missing sessions.db"
+    );
+    assert!(
+        !stats_db.exists(),
+        "doctor must not create missing stats.db"
+    );
+
+    let mut out = Vec::new();
+    let err = run_doctor(
+        DoctorArgs {
+            config: Some(config_path),
+            cwd: Some(workdir),
+            trust: true,
+            session_db: Some(session_db),
+            stats_db: Some(stats_db),
+            json: false,
+        },
+        &mut out,
+    )
+    .await
+    .expect_err("doctor should fail on broken plugin and malformed models.toml");
+    assert!(err.to_string().contains("failure(s)"));
+}
+
+#[test]
+fn check_config_and_write_report_redact_toml_credentials_in_text_and_json() {
+    let dir = TempDir::new().expect("tempdir");
+    let syntax_secret = "sk-synthetic-doctor-toml-secret-12345";
+    let schema_secret = "sk-synthetic-doctor-schema-secret-54321";
+
+    let cases = [
+        (
+            "syntax error",
+            syntax_secret,
+            formatdoc! {r#"
+                [providers.openai]
+                wire = "openai"
+                api_key = "{syntax_secret}" trailing_syntax_error
+            "#},
+            "line 3, column ",
+        ),
+        (
+            "schema error",
+            schema_secret,
+            formatdoc! {r#"
+                [providers.openai]
+                wire = "openai"
+                auth_command = "helper --token {schema_secret}"
+            "#},
+            "in `providers.openai.auth_command`",
+        ),
+    ];
+
+    for (label, secret, contents, expected_context) in cases {
+        let config_path = dir.path().join(format!("{}.toml", label.replace(' ', "-")));
+        std::fs::write(&config_path, contents).expect("write malformed config");
+
+        let (check, loaded) = check_config(Some(config_path), None);
+        assert!(loaded.is_none(), "case `{label}` must fail to load");
+        assert_eq!(check.status, CheckStatus::Fail, "case `{label}`");
+
+        let report = DoctorReport {
+            checks: vec![check],
+            summary: DoctorSummary {
+                fail: 1,
+                ..DoctorSummary::default()
+            },
+        };
+
+        for json in [false, true] {
+            let mut out = Vec::new();
+            write_report(&report, json, &mut out).expect("write doctor report");
+            let rendered = String::from_utf8(out).expect("utf-8 doctor output");
+            assert!(
+                rendered.contains(expected_context),
+                "expected `{expected_context}` for case `{label}` (json={json}): {rendered}"
+            );
+            assert!(
+                !rendered.contains(secret),
+                "doctor report leaked credential for case `{label}` (json={json}): {rendered}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn check_plugins_and_write_report_redact_command_arguments() {
+    let secret_arg = "sk-synthetic-plugin-arg-secret-67890";
+    let plugin = PluginConfig {
+        name: "secret-args".to_owned(),
+        command: vec![
+            "false".to_owned(),
+            "--api-key".to_owned(),
+            secret_arg.to_owned(),
+        ],
+        enabled: None,
+        timeout_ms: None,
+        startup_timeout_ms: None,
+        env: BTreeMap::new(),
+        config: serde_json::Value::Null,
+    };
+
+    let (checks, _) = check_plugins(&[plugin]).await;
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].status, CheckStatus::Fail);
+
+    let report = DoctorReport {
+        checks,
+        summary: DoctorSummary {
+            fail: 1,
+            ..DoctorSummary::default()
+        },
+    };
+
+    for json in [false, true] {
+        let mut out = Vec::new();
+        write_report(&report, json, &mut out).expect("write doctor report");
+        let rendered = String::from_utf8(out).expect("utf-8 doctor output");
+        assert!(
+            rendered.contains("command: false (2 arg(s) redacted)"),
+            "expected redacted plugin command line (json={json}): {rendered}"
+        );
+        assert!(
+            !rendered.contains("--api-key") && !rendered.contains(secret_arg),
+            "doctor output leaked plugin command arguments (json={json}): {rendered}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn run_doctor_honors_stats_plugin_config_db_path_and_cli_override() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("work");
+    std::fs::create_dir_all(&workdir).expect("create workdir");
+
+    let configured_stats_db = dir.path().join("configured-stats.db");
+    let _store = StatsStore::open(&configured_stats_db).expect("open configured stats store");
+    let cli_stats_db = dir.path().join("cli-stats.db");
+    let session_db = dir.path().join("missing-sessions.db");
+
+    let config_path = dir.path().join("config.toml");
+    let configured_stats_db_display = configured_stats_db.display();
+    std::fs::write(
+        &config_path,
+        formatdoc! {r#"
+            default_model = "fast"
+
+            [providers.openai]
+            wire = "openai"
+            api_key = "test-key"
+
+            [models.fast]
+            provider = "openai"
+            model = "{TEST_MODEL}"
+
+            {DISABLE_OFFICIAL_PLUGINS_TOML}
+
+            [[plugins]]
+            name = "stats"
+            enabled = true
+            config = {{ db_path = "{configured_stats_db_display}" }}
+        "#},
+    )
+    .expect("write config");
+
+    let from_config = collect_report(&DoctorArgs {
+        config: Some(config_path.clone()),
+        cwd: Some(workdir.clone()),
+        trust: true,
+        session_db: Some(session_db.clone()),
+        stats_db: None,
+        json: false,
+    })
+    .await
+    .expect("collect report with configured stats db");
+    let stats_check = from_config
+        .checks
+        .iter()
+        .find(|c| c.name == "storage:stats.db")
+        .expect("storage:stats.db check");
+    assert_eq!(stats_check.status, CheckStatus::Pass);
+    assert!(stats_check.summary.contains("ok"));
+    assert!(
+        stats_check
+            .details
+            .contains(&format!("path: {}", configured_stats_db.display()))
+    );
+
+    let from_cli = collect_report(&DoctorArgs {
+        config: Some(config_path),
+        cwd: Some(workdir),
+        trust: true,
+        session_db: Some(session_db),
+        stats_db: Some(cli_stats_db.clone()),
+        json: false,
+    })
+    .await
+    .expect("collect report with --stats-db override");
+    let stats_check = from_cli
+        .checks
+        .iter()
+        .find(|c| c.name == "storage:stats.db")
+        .expect("storage:stats.db check");
+    assert_eq!(stats_check.status, CheckStatus::Pass);
+    assert_eq!(stats_check.summary, "not yet created");
+    assert!(
+        stats_check
+            .details
+            .contains(&format!("path: {}", cli_stats_db.display()))
+    );
+    assert!(
+        !cli_stats_db.exists(),
+        "doctor must not create missing stats.db"
+    );
+}
+
+#[tokio::test]
+async fn collect_report_flags_invalid_inline_plugin_table() {
+    let dir = TempDir::new().expect("tempdir");
+    let cfg_path = dir.path().join("config.toml");
+    std::fs::write(
+        &cfg_path,
+        indoc! {r#"
+            [mcp]
+            enabled = "yes"
+        "#},
+    )
+    .expect("write config");
+
+    let report = collect_report(&DoctorArgs {
+        config: Some(cfg_path),
+        cwd: Some(dir.path().to_path_buf()),
+        session_db: Some(dir.path().join("sessions.db")),
+        stats_db: Some(dir.path().join("stats.db")),
+        ..DoctorArgs::default()
+    })
+    .await
+    .expect("collect report");
+
+    let inline_check = report
+        .checks
+        .iter()
+        .find(|check| check.name == "plugins:inline")
+        .expect("plugins:inline check");
+    assert_eq!(inline_check.status, CheckStatus::Fail);
+    assert!(
+        inline_check
+            .details
+            .iter()
+            .any(|line| line.contains("[mcp].enabled must be a boolean"))
+    );
+}
+
+#[test]
+fn check_config_classifies_valid_unreadable_invalid_and_schema_errors() {
+    let dir = TempDir::new().expect("tempdir");
+
+    let valid_path = dir.path().join("valid.toml");
+    std::fs::write(
+        &valid_path,
+        formatdoc! {r#"
+            default_model = "fast"
+
+            [providers.openai]
+            wire = "openai"
+            api_key = "test-key"
+
+            [models.fast]
+            provider = "openai"
+            model = "{TEST_MODEL}"
+        "#},
+    )
+    .expect("write valid config");
+
+    let invalid_toml_path = dir.path().join("invalid.toml");
+    std::fs::write(&invalid_toml_path, "default_model = [unclosed").expect("write invalid toml");
+
+    let bad_refs_path = dir.path().join("bad-refs.toml");
+    std::fs::write(
+        &bad_refs_path,
+        formatdoc! {r#"
+            default_model = "ghost"
+
+            [models.fast]
+            provider = "missing-provider"
+            model = "{TEST_MODEL}"
+        "#},
+    )
+    .expect("write bad-refs config");
+
+    let cases = [
+        (
+            "valid",
+            Some(valid_path),
+            CheckStatus::Pass,
+            "1 provider(s), 1 model(s)",
+            true,
+        ),
+        (
+            "unreadable explicit path",
+            Some(dir.path().join("does-not-exist.toml")),
+            CheckStatus::Fail,
+            "failed to load config",
+            false,
+        ),
+        (
+            "invalid toml syntax",
+            Some(invalid_toml_path),
+            CheckStatus::Fail,
+            "failed to load config",
+            false,
+        ),
+        (
+            "schema reference errors",
+            Some(bad_refs_path),
+            CheckStatus::Fail,
+            "invalid model / provider references",
+            true,
+        ),
+    ];
+
+    for (label, explicit, expected_status, expected_summary, expect_loaded) in cases {
+        let (check, loaded) = check_config(explicit, None);
+        assert_eq!(check.status, expected_status, "case `{label}` status");
+        assert!(
+            check.summary.contains(expected_summary),
+            "case `{label}` summary `{}` did not contain `{expected_summary}`",
+            check.summary
+        );
+        assert_eq!(loaded.is_some(), expect_loaded, "case `{label}` loaded");
+    }
+}
+
+#[test]
+fn check_config_reports_expected_path_when_missing() {
+    let dir = TempDir::new().expect("tempdir");
+
+    let (unresolved_check, unresolved_loaded) = check_config(None, None);
+    assert_eq!(unresolved_check.status, CheckStatus::Warn);
+    assert_eq!(unresolved_check.summary, "no configuration file found");
+    assert!(
+        unresolved_check
+            .details
+            .iter()
+            .any(|line| line.contains("expected path: ~/.config/ox/config.toml"))
+    );
+    assert!(unresolved_loaded.is_none());
+
+    let missing_default_path = dir.path().join("missing-dir").join("config.toml");
+    let (missing_check, missing_loaded) = check_config(None, Some(missing_default_path.clone()));
+    assert_eq!(missing_check.status, CheckStatus::Warn);
+    assert_eq!(
+        missing_check.summary,
+        format!(
+            "no configuration file found at {}",
+            missing_default_path.display()
+        )
+    );
+    assert!(missing_loaded.is_none());
+
+    let empty_dir = dir.path().join("empty-config-dir");
+    std::fs::create_dir_all(&empty_dir).expect("create empty config dir");
+    let expected_empty_config = empty_dir.join("config.toml");
+    let (empty_check, empty_loaded) = check_config(None, Some(expected_empty_config.clone()));
+    assert_eq!(empty_check.status, CheckStatus::Warn);
+    assert_eq!(
+        empty_check.summary,
+        format!("no configuration file found in {}", empty_dir.display())
+    );
+    assert_eq!(
+        empty_check.details,
+        vec![format!(
+            "expected path: {}",
+            expected_empty_config.display()
+        )]
+    );
+    assert!(empty_loaded.is_none());
+}
+
+#[test]
+fn check_config_warns_on_missing_provider_credentials_outside_tls_proxy() {
+    let dir = TempDir::new().expect("tempdir");
+
+    let missing_credentials_path = dir.path().join("missing-credentials.toml");
+    std::fs::write(
+        &missing_credentials_path,
+        formatdoc! {r#"
+            default_model = "fast"
+
+            [providers.openai]
+            wire = "openai"
+            api_key = "   "
+
+            [providers.custom]
+            wire = "google"
+            extra_headers = {{ X-Custom = "value" }}
+
+            [models.fast]
+            provider = "openai"
+            model = "{TEST_MODEL}"
+        "#},
+    )
+    .expect("write missing credentials config");
+
+    let (warn_check, loaded) = check_config(Some(missing_credentials_path.clone()), None);
+    assert_eq!(warn_check.status, CheckStatus::Warn);
+    assert!(warn_check.summary.contains("2 warning(s)"));
+    assert!(warn_check.details.iter().any(|line| {
+        line.contains("provider `openai` has no credential source configured")
+            && line.contains("OPENAI_API_KEY")
+    }));
+    assert!(warn_check.details.iter().any(|line| {
+        line.contains("provider `custom` has no credential source configured")
+            && line.contains("GEMINI_API_KEY")
+    }));
+
+    let tls_check = check_tls_proxy(loaded.as_ref());
+    assert_eq!(tls_check.status, CheckStatus::Pass);
+
+    let (env_pass_check, _) = check_config_with_bundled(
+        Some(missing_credentials_path.clone()),
+        None,
+        &[],
+        |var| match var {
+            "OPENAI_API_KEY" | "GEMINI_API_KEY" => Some("env-token".to_owned()),
+            _ => None,
+        },
+    );
+    assert_eq!(env_pass_check.status, CheckStatus::Pass);
+
+    let (blank_env_check, _) =
+        check_config_with_bundled(Some(missing_credentials_path), None, &[], |var| match var {
+            "OPENAI_API_KEY" => Some("   ".to_owned()),
+            "GEMINI_API_KEY" => Some("env-token".to_owned()),
+            _ => None,
+        });
+    assert_eq!(blank_env_check.status, CheckStatus::Warn);
+    assert!(blank_env_check.summary.contains("1 warning(s)"));
+
+    let key_file = dir.path().join("api.key");
+    std::fs::write(&key_file, "secret\n").expect("write key file");
+    let key_file_display = key_file.display();
+
+    let all_credentials_path = dir.path().join("all-credentials.toml");
+    std::fs::write(
+        &all_credentials_path,
+        formatdoc! {r#"
+            default_model = "fast"
+
+            [providers.openai_header]
+            wire = "openai"
+            extra_headers = {{ Authorization = "Bearer token" }}
+
+            [providers.anthropic_header]
+            wire = "anthropic"
+            extra_headers = {{ x-api-key = "key" }}
+
+            [providers.google_header]
+            wire = "google"
+            extra_headers = {{ x-goog-api-key = "key" }}
+
+            [providers.file_based]
+            wire = "openai"
+            api_key_file = "{key_file_display}"
+
+            [providers.cmd_based]
+            wire = "anthropic"
+            auth_command = ["echo", "token"]
+
+            [models.fast]
+            provider = "openai_header"
+            model = "{TEST_MODEL}"
+        "#},
+    )
+    .expect("write all credentials config");
+
+    let (pass_check, _) = check_config(Some(all_credentials_path), None);
+    assert_eq!(pass_check.status, CheckStatus::Pass);
+}
+
+#[test]
+fn check_packages_reports_metadata_and_min_ox_version_warnings() {
+    let dir = TempDir::new().expect("tempdir");
+    let bundled = dir.path().join("bundled");
+    let future_pkg = dir.path().join("future-pkg");
+    let user_root = dir.path().join("user");
+
+    std::fs::create_dir_all(&bundled).expect("create bundled");
+    std::fs::write(
+        bundled.join("package.toml"),
+        formatdoc! {r#"
+            name = "default"
+            version = "{}"
+            min_ox_version = "{}"
+        "#, env!("CARGO_PKG_VERSION"), env!("CARGO_PKG_VERSION")},
+    )
+    .expect("write bundled manifest");
+
+    std::fs::create_dir_all(&future_pkg).expect("create future pkg");
+    std::fs::write(
+        future_pkg.join("package.toml"),
+        indoc! {r#"
+            name = "future"
+            version = "9.0.0"
+            min_ox_version = "99.0.0"
+        "#},
+    )
+    .expect("write future manifest");
+
+    std::fs::create_dir_all(&user_root).expect("create user root");
+    std::fs::write(
+        user_root.join("config.toml"),
+        format!(r#"package_roots = ["{}"]"#, future_pkg.display()),
+    )
+    .expect("write user config");
+
+    let ok_loaded =
+        Config::load_bundled_only(std::slice::from_ref(&bundled)).expect("load bundled only");
+    let ok_check = check_packages(Some(&ok_loaded), None);
+    assert_eq!(ok_check.status, CheckStatus::Pass);
+    assert_eq!(ok_check.summary, "1 package(s) discovered");
+    assert!(ok_check.details[0].contains("bundled: default v"));
+
+    let warn_loaded =
+        Config::load_from_dir_with_bundled(&user_root, &[bundled]).expect("load with future pkg");
+    let warn_check = check_packages(Some(&warn_loaded), None);
+    assert_eq!(warn_check.status, CheckStatus::Warn);
+    assert_eq!(
+        warn_check.summary,
+        "2 package(s) discovered with 1 warning(s)"
+    );
+    assert!(
+        warn_check
+            .details
+            .iter()
+            .any(|line| line.contains("package_root: future v9.0.0"))
+    );
+    assert!(
+        warn_check
+            .details
+            .iter()
+            .any(|line| line.contains("requires ox >= 99.0.0"))
+    );
+}
+
+#[test]
+fn check_models_catalog_fails_on_unknown_extends_target() {
+    let dir = TempDir::new().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        indoc! {r#"
+            [providers.relay]
+            wire = "openai"
+
+            [models.broken]
+            provider = "relay"
+            model = "custom-deployment"
+            extends = "nonexistent-base"
+        "#},
+    )
+    .expect("write config");
+    let loaded = Config::load_from_file(&config_path).expect("load config");
+
+    let check = check_models_catalog(Some(&loaded), Some(&config_path), None);
+    assert_eq!(check.status, CheckStatus::Fail);
+    assert!(check.details.iter().any(|d| d.contains("nonexistent-base")));
+}
+
+#[test]
+fn check_prompts_deduplicates_duplicate_roots_and_warns_on_dangling_symlink() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("repo");
+    let project_prompts = workdir.join(".ox").join("prompts");
+    std::fs::create_dir_all(&project_prompts).expect("create project prompts");
+    std::fs::write(project_prompts.join("instructions.md"), "Override {{cwd}}")
+        .expect("write prompt override");
+
+    let user_cfg = dir.path().join("user-cfg");
+    std::fs::create_dir_all(&user_cfg).expect("create user cfg");
+    std::os::unix::fs::symlink(&project_prompts, user_cfg.join("prompts"))
+        .expect("symlink duplicate prompts dir");
+
+    let dedup = check_prompts(None, Some(&user_cfg), &workdir, TrustDecision::Allowed);
+    assert_eq!(dedup.status, CheckStatus::Pass);
+    assert_eq!(dedup.summary, "1 prompt override(s) valid");
+
+    let dangling_cfg = dir.path().join("dangling-cfg");
+    std::fs::create_dir_all(&dangling_cfg).expect("create dangling cfg");
+    std::os::unix::fs::symlink(
+        dir.path().join("missing-prompts"),
+        dangling_cfg.join("prompts"),
+    )
+    .expect("create dangling prompts symlink");
+
+    let dangling = check_prompts(
+        None,
+        Some(&dangling_cfg),
+        &workdir,
+        TrustDecision::Untrusted,
+    );
+    assert_eq!(dangling.status, CheckStatus::Warn);
+    assert!(
+        dangling
+            .details
+            .iter()
+            .any(|d| d.contains("dangling prompt directory symlink")),
+        "expected dangling symlink detail, got {:?}",
+        dangling.details
+    );
+}
+
+#[test]
+fn check_hooks_flags_empty_command_invalid_glob_and_missing_executable() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("repo");
+    let scripts_dir = workdir.join("scripts");
+    std::fs::create_dir_all(&scripts_dir).expect("create scripts dir");
+
+    for hook in [
+        dir.path().join("my-hook"),
+        scripts_dir.join("local-hook.sh"),
+    ] {
+        std::fs::write(&hook, "").expect("create hook");
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    let valid = check_hooks(
+        &[
+            HookConfig {
+                event: HookEvent::PreToolUse,
+                matchers: vec!["bash".into(), "github__*".into()],
+                command: vec!["my-hook".into()],
+                timeout_ms: None,
+                on_error: HookErrorPolicy::Allow,
+            },
+            HookConfig {
+                event: HookEvent::PostToolUse,
+                matchers: Vec::new(),
+                command: vec!["./scripts/local-hook.sh".into()],
+                timeout_ms: None,
+                on_error: HookErrorPolicy::Allow,
+            },
+        ],
+        2,
+        &workdir,
+        Some(OsStr::new(dir.path())),
+    );
+    assert_eq!(valid.status, CheckStatus::Pass);
+    assert!(valid.summary.contains("2 command hook(s), 2 plugin hook"));
+
+    let missing_bin = check_hooks(
+        &[HookConfig {
+            event: HookEvent::PreToolUse,
+            matchers: Vec::new(),
+            command: vec!["nonexistent-hook-bin".into()],
+            timeout_ms: None,
+            on_error: HookErrorPolicy::Allow,
+        }],
+        0,
+        &workdir,
+        Some(OsStr::new(dir.path())),
+    );
+    assert_eq!(missing_bin.status, CheckStatus::Warn);
+    assert!(
+        missing_bin
+            .details
+            .iter()
+            .any(|d| d.contains("not found on PATH"))
+    );
+
+    let missing_rel = check_hooks(
+        &[HookConfig {
+            event: HookEvent::PreToolUse,
+            matchers: Vec::new(),
+            command: vec!["./scripts/missing.sh".into()],
+            timeout_ms: None,
+            on_error: HookErrorPolicy::Allow,
+        }],
+        0,
+        &workdir,
+        Some(OsStr::new(dir.path())),
+    );
+    assert_eq!(missing_rel.status, CheckStatus::Warn);
+    assert!(
+        missing_rel
+            .details
+            .iter()
+            .any(|d| d.contains("not found or not executable"))
+    );
+
+    let bad_glob = check_hooks(
+        &[HookConfig {
+            event: HookEvent::PreToolUse,
+            matchers: vec!["[unclosed".into()],
+            command: vec!["my-hook".into()],
+            timeout_ms: None,
+            on_error: HookErrorPolicy::Allow,
+        }],
+        0,
+        &workdir,
+        Some(OsStr::new(dir.path())),
+    );
+    assert_eq!(bad_glob.status, CheckStatus::Fail);
+
+    let empty_cmd = check_hooks(
+        &[HookConfig {
+            event: HookEvent::Stop,
+            matchers: Vec::new(),
+            command: Vec::new(),
+            timeout_ms: None,
+            on_error: HookErrorPolicy::Allow,
+        }],
+        0,
+        &workdir,
+        None,
+    );
+    assert_eq!(empty_cmd.status, CheckStatus::Fail);
+}
+
+#[test]
+fn resolve_stats_db_path_matches_plugin_precedence() {
+    let stats_plugin = |config: serde_json::Value| PluginConfig {
+        name: "stats".to_owned(),
+        command: Vec::new(),
+        enabled: None,
+        timeout_ms: None,
+        startup_timeout_ms: None,
+        env: BTreeMap::new(),
+        config,
+    };
+
+    let cli_path = PathBuf::from("/cli/stats.db");
+    let config_path = PathBuf::from("/config/stats.db");
+    let env_path = OsStr::new("/env/stats.db");
+    let configured = [stats_plugin(json!({ "db_path": config_path }))];
+
+    assert_eq!(
+        resolve_stats_db_path(Some(cli_path.clone()), &configured, Some(env_path)),
+        Some(cli_path)
+    );
+    assert_eq!(
+        resolve_stats_db_path(None, &configured, Some(env_path)),
+        Some(config_path.clone())
+    );
+    assert_eq!(
+        resolve_stats_db_path(None, &[], Some(env_path)),
+        Some(PathBuf::from("/env/stats.db"))
+    );
+    assert_eq!(
+        resolve_stats_db_path(None, &[], Some(OsStr::new(""))),
+        default_stats_db_path()
+    );
+
+    let preserved_across_null = [
+        stats_plugin(json!({ "db_path": config_path })),
+        stats_plugin(serde_json::Value::Null),
+    ];
+    assert_eq!(
+        resolve_stats_db_path(None, &preserved_across_null, Some(env_path)),
+        Some(config_path)
+    );
+
+    let cleared_by_empty_object = [
+        stats_plugin(json!({ "db_path": "/first/stats.db" })),
+        stats_plugin(json!({})),
+    ];
+    assert_eq!(
+        resolve_stats_db_path(None, &cleared_by_empty_object, Some(env_path)),
+        Some(PathBuf::from("/env/stats.db"))
+    );
+
+    let overridden_with_empty = [
+        stats_plugin(json!({ "db_path": "/first/stats.db" })),
+        stats_plugin(json!({ "db_path": "" })),
+    ];
+    assert_eq!(
+        resolve_stats_db_path(None, &overridden_with_empty, Some(env_path)),
+        Some(PathBuf::from("/env/stats.db"))
+    );
+
+    let plugin_env_override = [PluginConfig {
+        env: BTreeMap::from([("OX_STATS_DB".to_owned(), "/plugin-env/stats.db".to_owned())]),
+        ..stats_plugin(serde_json::Value::Null)
+    }];
+    assert_eq!(
+        resolve_stats_db_path(None, &plugin_env_override, Some(env_path)),
+        Some(PathBuf::from("/plugin-env/stats.db"))
+    );
+
+    let plugin_env_clears_host = [PluginConfig {
+        env: BTreeMap::from([("OX_STATS_DB".to_owned(), String::new())]),
+        ..stats_plugin(serde_json::Value::Null)
+    }];
+    assert_eq!(
+        resolve_stats_db_path(None, &plugin_env_clears_host, Some(env_path)),
+        default_stats_db_path()
+    );
+
+    let disabled = [PluginConfig {
+        enabled: Some(false),
+        env: BTreeMap::from([("OX_STATS_DB".to_owned(), "/plugin-env/stats.db".to_owned())]),
+        ..stats_plugin(json!({ "db_path": "/disabled/stats.db" }))
+    }];
+    assert_eq!(
+        resolve_stats_db_path(None, &disabled, Some(env_path)),
+        Some(PathBuf::from("/env/stats.db"))
+    );
+}
+
+#[test]
+fn storage_check_from_inspection_classifies_missing_ok_corrupt_and_future_schema() {
+    let missing = SqliteInspection {
+        path: PathBuf::from("/tmp/missing.db"),
+        exists: false,
+        size_bytes: 0,
+        wal_size_bytes: 0,
+        schema_version: None,
+        max_supported_version: 1,
+        integrity_ok: false,
+        error: None,
+    };
+    assert_eq!(
+        storage_check_from_inspection("storage:stats.db", &missing).status,
+        CheckStatus::Pass
+    );
+
+    let ok = SqliteInspection {
+        exists: true,
+        size_bytes: 4096,
+        wal_size_bytes: 512,
+        schema_version: Some(1),
+        integrity_ok: true,
+        ..missing.clone()
+    };
+    let ok_check = storage_check_from_inspection("storage:stats.db", &ok);
+    assert_eq!(ok_check.status, CheckStatus::Pass);
+    assert!(ok_check.summary.contains("v1"));
+
+    let future = SqliteInspection {
+        schema_version: Some(99),
+        ..ok.clone()
+    };
+    assert_eq!(
+        storage_check_from_inspection("storage:stats.db", &future).status,
+        CheckStatus::Fail
+    );
+
+    let corrupt = SqliteInspection {
+        integrity_ok: false,
+        error: Some("file is not a database".into()),
+        ..ok
+    };
+    assert_eq!(
+        storage_check_from_inspection("storage:stats.db", &corrupt).status,
+        CheckStatus::Fail
+    );
+}
+
+#[test]
+fn storage_check_from_inspection_warns_only_when_wal_exceeds_threshold() {
+    let large_main_db = SqliteInspection {
+        path: PathBuf::from("/tmp/sessions.db"),
+        exists: true,
+        size_bytes: 512 * 1024 * 1024,
+        wal_size_bytes: 1024,
+        schema_version: Some(1),
+        max_supported_version: 1,
+        integrity_ok: true,
+        error: None,
+    };
+    let pass_check = storage_check_from_inspection_with_wal_threshold(
+        "storage:sessions.db",
+        &large_main_db,
+        SQLITE_WAL_WARN_BYTES,
+        Some("run `ox sessions vacuum` to checkpoint and truncate the WAL sidecar"),
+    );
+    assert_eq!(pass_check.status, CheckStatus::Pass);
+    assert!(pass_check.summary.contains("536870912 bytes"));
+
+    let large_wal = SqliteInspection {
+        wal_size_bytes: SQLITE_WAL_WARN_BYTES,
+        ..large_main_db
+    };
+    let warn_check = storage_check_from_inspection_with_wal_threshold(
+        "storage:sessions.db",
+        &large_wal,
+        SQLITE_WAL_WARN_BYTES,
+        Some("run `ox sessions vacuum` to checkpoint and truncate the WAL sidecar"),
+    );
+    assert_eq!(warn_check.status, CheckStatus::Warn);
+    assert!(warn_check.summary.contains("large WAL sidecar"));
+    assert!(
+        warn_check
+            .details
+            .iter()
+            .any(|d| d.contains("ox sessions vacuum"))
+    );
+    assert!(!warn_check.details.iter().any(|d| d.contains("prune")));
+}
+
+#[test]
+fn redact_proxy_url_masks_credentials_and_preserves_plain_urls() {
+    assert_eq!(
+        redact_proxy_url("http://user:s3cr3t@proxy.example.com:8080/path"),
+        "http://[REDACTED]@proxy.example.com:8080/path"
+    );
+    assert_eq!(
+        redact_proxy_url("https://user:p@ss@proxy.example.com:8443"),
+        "https://[REDACTED]@proxy.example.com:8443"
+    );
+    assert_eq!(
+        redact_proxy_url("http://proxy.example.com:8080"),
+        "http://proxy.example.com:8080"
+    );
+    assert_eq!(
+        redact_proxy_url("socks5://user@127.0.0.1:1080"),
+        "socks5://[REDACTED]@127.0.0.1:1080"
+    );
+}
+
+fn check_config(
+    config_path: Option<PathBuf>,
+    default_config_path: Option<PathBuf>,
+) -> (DiagnosticCheck, Option<LoadedConfig>) {
+    check_config_with_bundled(config_path, default_config_path, &[], |_| None)
+}
+
+fn storage_check_from_inspection(name: &str, inspection: &SqliteInspection) -> DiagnosticCheck {
+    storage_check_from_inspection_with_wal_threshold(name, inspection, SQLITE_WAL_WARN_BYTES, None)
+}
