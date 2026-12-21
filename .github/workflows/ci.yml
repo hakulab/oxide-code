@@ -46,9 +46,10 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: hakulab/devkit/.github/workflows/nix.yml@v11
+    uses: hakulab/devkit/.github/workflows/nix.yml@v12
     with:
       macos: non-pr
+    secrets: inherit
 
   rust:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true') }}
@@ -56,7 +57,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: hakulab/devkit/.github/workflows/rust.yml@v11
+    uses: hakulab/devkit/.github/workflows/rust.yml@v12
     with:
       macos: non-pr
 
@@ -71,4 +72,4 @@ jobs:
 
     steps:
       - name: Check results
-        uses: hakulab/devkit/.github/actions/ci-result@v11
+        uses: hakulab/devkit/.github/actions/ci-result@v12
