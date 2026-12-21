@@ -905,10 +905,6 @@ impl SessionStore {
             .map(|(messages, _)| messages)
     }
 
-    fn load_active_history(&self, session_id: &str) -> Result<(Vec<Message>, bool), SessionError> {
-        load_active_history_conn(&self.conn, session_id)
-    }
-
     /// Loads active messages for `session_id`, resolving any [`AttachmentSource::BlobRef`]
     /// attachments into inline [`AttachmentSource::Base64`] payloads.
     pub fn load_hydrated_active_messages(
@@ -976,6 +972,10 @@ impl SessionStore {
         migrate(&mut conn)?;
         Ok(Self { conn, path })
     }
+
+    fn load_active_history(&self, session_id: &str) -> Result<(Vec<Message>, bool), SessionError> {
+        load_active_history_conn(&self.conn, session_id)
+    }
 }
 
 /// Generates a unique, human-readable session identifier.
@@ -995,6 +995,33 @@ pub fn is_user_turn(message: &Message) -> bool {
             .content
             .iter()
             .any(|block| !matches!(block, ContentBlock::ToolResult { .. }))
+}
+
+/// Derives a compact single-line session title by collapsing whitespace and truncating past 60
+/// Unicode scalar values with `"..."`, falling back to `"Untitled"` for blank input.
+#[must_use]
+pub fn derive_session_title(input: &str) -> String {
+    let normalized = input.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return "Untitled".to_owned();
+    }
+
+    let mut chars = normalized.chars();
+    let prefix: String = chars.by_ref().take(MAX_SESSION_TITLE_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
+fn trim_trailing_slashes(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() && path.starts_with('/') {
+        "/"
+    } else {
+        trimmed
+    }
 }
 
 fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
@@ -1046,29 +1073,6 @@ fn touch_session(tx: &Transaction<'_>, session_id: &str, now: i64) -> Result<(),
         });
     }
     Ok(())
-}
-
-fn role_from_str(raw: &str) -> Result<Role, SessionError> {
-    match raw {
-        "user" => Ok(Role::User),
-        "assistant" => Ok(Role::Assistant),
-        other => Err(SessionError::InvalidRole {
-            role: other.to_owned(),
-        }),
-    }
-}
-
-fn decode_message_rows(
-    rows: impl Iterator<Item = rusqlite::Result<(String, String)>>,
-) -> Result<Vec<Message>, SessionError> {
-    let mut messages = Vec::new();
-    for row in rows {
-        let (role_raw, content_raw) = row?;
-        let role = role_from_str(&role_raw)?;
-        let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
-        messages.push(Message { role, content });
-    }
-    Ok(messages)
 }
 
 fn load_active_history_conn(
@@ -1171,30 +1175,26 @@ fn format_concurrent_write_error(
     }
 }
 
-fn trim_trailing_slashes(path: &str) -> &str {
-    let trimmed = path.trim_end_matches('/');
-    if trimmed.is_empty() && path.starts_with('/') {
-        "/"
-    } else {
-        trimmed
+fn decode_message_rows(
+    rows: impl Iterator<Item = rusqlite::Result<(String, String)>>,
+) -> Result<Vec<Message>, SessionError> {
+    let mut messages = Vec::new();
+    for row in rows {
+        let (role_raw, content_raw) = row?;
+        let role = role_from_str(&role_raw)?;
+        let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
+        messages.push(Message { role, content });
     }
+    Ok(messages)
 }
 
-/// Derives a compact single-line session title by collapsing whitespace and truncating past 60
-/// Unicode scalar values with `"..."`, falling back to `"Untitled"` for blank input.
-#[must_use]
-pub fn derive_session_title(input: &str) -> String {
-    let normalized = input.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() {
-        return "Untitled".to_owned();
-    }
-
-    let mut chars = normalized.chars();
-    let prefix: String = chars.by_ref().take(MAX_SESSION_TITLE_CHARS).collect();
-    if chars.next().is_some() {
-        format!("{prefix}...")
-    } else {
-        prefix
+fn role_from_str(raw: &str) -> Result<Role, SessionError> {
+    match raw {
+        "user" => Ok(Role::User),
+        "assistant" => Ok(Role::Assistant),
+        other => Err(SessionError::InvalidRole {
+            role: other.to_owned(),
+        }),
     }
 }
 

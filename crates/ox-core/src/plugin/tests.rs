@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::{Mutex as StdMutex, OnceLock};
 
@@ -11,12 +13,13 @@ use tokio::sync::Notify;
 use super::*;
 use crate::agent::{AgentEvent, RunOptions};
 use crate::hooks::PermissionDecision;
-use crate::message::Message;
+use crate::message::{Message, ToolSpec};
 use crate::permissions::SessionMode;
 use crate::test_support::{
     AgentTestBuilder, RestartPluginFixture, ScriptedPlugin, ScriptedReply, ScriptedWire,
     TEST_MODEL, TEST_PROVIDER, test_manifest, text_turn, tool_call_turn,
 };
+use crate::tools::{Tool as _, ToolContext, ToolError, ToolRegistry};
 
 #[tokio::test]
 async fn initialize_forwards_plugin_config() {
@@ -1716,59 +1719,6 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
     client.shutdown().await.expect("shutdown");
 }
 
-fn assert_exhausted_lifecycle_events(
-    rx: &mut mpsc::UnboundedReceiver<PluginLifecycleEvent>,
-    expected_plugin: &str,
-) {
-    let mut events = Vec::new();
-    while let Ok(event) = rx.try_recv() {
-        events.push(event);
-    }
-    assert_eq!(events.len(), MAX_PLUGIN_RESTART_ATTEMPTS + 1);
-    for attempt in 1..=MAX_PLUGIN_RESTART_ATTEMPTS {
-        assert_eq!(
-            events[attempt - 1],
-            PluginLifecycleEvent::Restarting {
-                plugin: expected_plugin.to_owned(),
-                attempt,
-                max_attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
-            }
-        );
-    }
-    assert!(matches!(
-        &events[MAX_PLUGIN_RESTART_ATTEMPTS],
-        PluginLifecycleEvent::Unavailable { plugin, reason }
-            if plugin == expected_plugin && !reason.is_empty()
-    ));
-}
-
-async fn assert_unavailable_fast_fails(client: &Arc<PluginClient>, dir: &Path, count_file: &Path) {
-    let fast_fail = client
-        .call_tool("ping", json!({}), ToolCallOptions::default())
-        .await
-        .expect_err("unavailable plugin should fast-fail");
-    assert!(matches!(fast_fail, PluginError::Unavailable { .. }));
-    assert_eq!(read_spawn_count(count_file), 4);
-
-    let tool = PluginTool::new(Arc::clone(client), client.manifest().tools[0].clone());
-    let tool_err = tool
-        .execute(&ToolContext::new(dir), json!({}))
-        .await
-        .expect_err("PluginTool should surface unavailable error");
-    assert!(
-        matches!(tool_err, ToolError::PreconditionFailed(ref msg) if msg.contains("/plugin reload")),
-        "unexpected tool error: {tool_err:?}"
-    );
-
-    let cmd_err = client
-        .invoke_command("ping", "", &PluginCommandContext::default(), None)
-        .await
-        .expect_err("unavailable plugin command should fast-fail");
-    assert!(matches!(cmd_err, PluginError::Unavailable { .. }));
-    assert!(cmd_err.to_string().contains("/plugin reload"));
-    assert_eq!(read_spawn_count(count_file), 4);
-}
-
 #[tokio::test]
 async fn crash_recovery_replays_read_only_tool_but_not_mutating_tool() {
     let dir = tempdir().expect("tempdir");
@@ -2414,13 +2364,6 @@ async fn shutdown_prevents_subsequent_restart() {
     assert_eq!(read_spawn_count(&count_file), 1);
 }
 
-fn read_spawn_count(path: &Path) -> usize {
-    std::fs::read_to_string(path)
-        .expect("read spawn log")
-        .lines()
-        .count()
-}
-
 struct RecordingCallback {
     calls: StdMutex<Vec<(String, Value)>>,
 }
@@ -2720,4 +2663,64 @@ async fn restart_service_updates_cached_manifest_in_place_and_full_replace() {
         client.manifest().services[1].summary.as_deref(),
         Some("3 tools")
     );
+}
+
+fn read_spawn_count(path: &Path) -> usize {
+    std::fs::read_to_string(path)
+        .expect("read spawn log")
+        .lines()
+        .count()
+}
+
+fn assert_exhausted_lifecycle_events(
+    rx: &mut mpsc::UnboundedReceiver<PluginLifecycleEvent>,
+    expected_plugin: &str,
+) {
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(events.len(), MAX_PLUGIN_RESTART_ATTEMPTS + 1);
+    for attempt in 1..=MAX_PLUGIN_RESTART_ATTEMPTS {
+        assert_eq!(
+            events[attempt - 1],
+            PluginLifecycleEvent::Restarting {
+                plugin: expected_plugin.to_owned(),
+                attempt,
+                max_attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
+            }
+        );
+    }
+    assert!(matches!(
+        &events[MAX_PLUGIN_RESTART_ATTEMPTS],
+        PluginLifecycleEvent::Unavailable { plugin, reason }
+            if plugin == expected_plugin && !reason.is_empty()
+    ));
+}
+
+async fn assert_unavailable_fast_fails(client: &Arc<PluginClient>, dir: &Path, count_file: &Path) {
+    let fast_fail = client
+        .call_tool("ping", json!({}), ToolCallOptions::default())
+        .await
+        .expect_err("unavailable plugin should fast-fail");
+    assert!(matches!(fast_fail, PluginError::Unavailable { .. }));
+    assert_eq!(read_spawn_count(count_file), 4);
+
+    let tool = PluginTool::new(Arc::clone(client), client.manifest().tools[0].clone());
+    let tool_err = tool
+        .execute(&ToolContext::new(dir), json!({}))
+        .await
+        .expect_err("PluginTool should surface unavailable error");
+    assert!(
+        matches!(tool_err, ToolError::PreconditionFailed(ref msg) if msg.contains("/plugin reload")),
+        "unexpected tool error: {tool_err:?}"
+    );
+
+    let cmd_err = client
+        .invoke_command("ping", "", &PluginCommandContext::default(), None)
+        .await
+        .expect_err("unavailable plugin command should fast-fail");
+    assert!(matches!(cmd_err, PluginError::Unavailable { .. }));
+    assert!(cmd_err.to_string().contains("/plugin reload"));
+    assert_eq!(read_spawn_count(count_file), 4);
 }

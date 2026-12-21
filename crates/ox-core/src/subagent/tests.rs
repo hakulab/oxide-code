@@ -1,17 +1,21 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use async_trait::async_trait;
 use indoc::indoc;
+use serde_json::{Value, json};
 use tempfile::tempdir;
 
 use super::*;
-use crate::agent::{ROOT_AGENT_ID, steering_channel};
+use crate::agent::{AgentStopReason, ROOT_AGENT_ID, steering_channel};
 use crate::catalog::ModelCatalog;
 use crate::client::{ClientError, ResponseEvent, StopReason};
 use crate::config::{AgentProfile, ModelConfig, ProviderConfig, ProviderWire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, PermissionDecision};
-use crate::mailbox::{AgentMailbox, SendMessageTool};
+use crate::mailbox::{AgentMailbox, ROOT_PEER_ID, SendMessageTool};
+use crate::message::ToolSpec;
 use crate::permissions::SessionMode;
 use crate::plugin::{PluginManager, PluginManifest, ToolDefinition, register_plugin_tools};
 use crate::skills::SkillRegistry;
@@ -20,7 +24,7 @@ use crate::test_support::{
     error_turn, events_turn, hook_response, mock_hook_command, test_manifest, test_provider_config,
     text_turn, text_turn_with_usage, tool_call_turn,
 };
-use crate::tools::EXIT_PLAN_MODE_TOOL_NAME;
+use crate::tools::{EXIT_PLAN_MODE_TOOL_NAME, Tool, ToolError, ToolOutput};
 
 #[tokio::test]
 async fn spawn_fresh_oneshot_collects_text_and_usage() {
@@ -1739,251 +1743,6 @@ impl ModelResolver for MapResolver {
     }
 }
 
-fn test_rust_skill_registry(root: &std::path::Path) -> Arc<SkillRegistry> {
-    let skill_dir = root.join("skills").join("rust");
-    std::fs::create_dir_all(&skill_dir).unwrap();
-    std::fs::write(
-        skill_dir.join("SKILL.md"),
-        indoc! {"
-            ---
-            name: rust
-            description: Rust guidance
-            ---
-            Always run clippy.
-        "},
-    )
-    .unwrap();
-    Arc::new(SkillRegistry::discover(&[root.join("skills")]))
-}
-
-fn model_profile(model: &str) -> AgentProfile {
-    AgentProfile {
-        model: Some(model.to_owned()),
-        ..AgentProfile::default()
-    }
-}
-
-fn explorer_invoke_tool(
-    parent_wire: Arc<ScriptedWire>,
-    fast_wire: Arc<ScriptedWire>,
-    skills: Arc<SkillRegistry>,
-) -> InvokeSubagentTool {
-    let profiles = BTreeMap::from([
-        (
-            "explorer".to_owned(),
-            AgentProfile {
-                description: Some("Read-only searcher".to_owned()),
-                model: Some("fast".to_owned()),
-                reasoning_effort: Some(ReasoningEffort::Low),
-                system_prompt: Some("Explore only.".to_owned()),
-                skills: vec!["rust".to_owned(), "missing-skill".to_owned()],
-                tools: Some(vec![
-                    "read".to_owned(),
-                    "grep".to_owned(),
-                    "bash".to_owned(),
-                ]),
-                read_only: true,
-                max_turns: Some(5),
-            },
-        ),
-        (
-            "silent".to_owned(),
-            AgentProfile {
-                model: Some("fast".to_owned()),
-                ..AgentProfile::default()
-            },
-        ),
-    ]);
-
-    let mut tools = stub_registry(&["write", "edit", "bash"]);
-    tools.register(Arc::new(StubTool::new("read").read_only()));
-    tools.register(Arc::new(StubTool::new("grep").read_only()));
-    let tools = Arc::new(tools);
-    let resolver: Arc<dyn ModelResolver> = Arc::new(MapResolver {
-        parent_wire: parent_wire.clone(),
-        fast_wire,
-    });
-    let spawner = AgentSpawner::new(parent_wire, tools, TEST_MODEL)
-        .with_skills(skills)
-        .with_model_resolver(resolver)
-        .with_profiles(Arc::new(profiles));
-    InvokeSubagentTool::new(spawner)
-}
-
-fn test_config_resolver(parent_wire: Arc<dyn Wire>) -> ConfigModelResolver {
-    let catalog = ModelCatalog::from_toml(indoc! {r#"
-        [[models]]
-        id = "parent-model"
-        provider_wire = "openai"
-        context_window = 128000
-        max_output_tokens = 8192
-        supports_reasoning = true
-        supported_efforts = ["low", "medium"]
-
-        [[models]]
-        id = "alt-fast"
-        provider_wire = "anthropic"
-        context_window = 200000
-        max_output_tokens = 4096
-        supports_reasoning = true
-        supported_efforts = ["low", "high"]
-    "#})
-    .expect("parse catalog");
-
-    let with_key = |wire| ProviderConfig {
-        api_key: Some("test-key".to_owned()),
-        ..test_provider_config(wire)
-    };
-    let providers = BTreeMap::from([
-        ("openai".to_owned(), with_key(ProviderWire::OpenAi)),
-        ("anthropic".to_owned(), with_key(ProviderWire::Anthropic)),
-        (
-            "broken".to_owned(),
-            ProviderConfig {
-                extra_ca_certs: vec![PathBuf::from("/nonexistent/ca.pem")],
-                ..with_key(ProviderWire::Google)
-            },
-        ),
-    ]);
-    let models = BTreeMap::from([
-        (
-            "same-provider".to_owned(),
-            test_model_cfg(
-                "openai",
-                "parent-model",
-                Some(1024),
-                Some(ReasoningEffort::High),
-            ),
-        ),
-        (
-            "cross-provider".to_owned(),
-            test_model_cfg("anthropic", "alt-fast", None, Some(ReasoningEffort::Medium)),
-        ),
-        (
-            "missing-provider-model".to_owned(),
-            test_model_cfg("ghost", "ghost-1", None, None),
-        ),
-        (
-            "broken-wire-model".to_owned(),
-            test_model_cfg("broken", "broken-1", None, None),
-        ),
-    ]);
-    let prompt_only = AgentProfile {
-        reasoning_effort: Some(ReasoningEffort::High),
-        system_prompt: Some("Just prompt".to_owned()),
-        ..AgentProfile::default()
-    };
-    let profiles = BTreeMap::from([
-        ("fast".to_owned(), model_profile("cross-provider")),
-        ("local".to_owned(), model_profile("same-provider")),
-        ("raw-prof".to_owned(), model_profile("raw-wire-id")),
-        ("prompt-only".to_owned(), prompt_only),
-    ]);
-    let default_target = ResolvedModelTarget {
-        wire: Arc::clone(&parent_wire),
-        model: "parent-model".to_owned(),
-        provider: Some("openai".to_owned()),
-        pricing: None,
-        display_name: None,
-        context_window: Some(128_000),
-        max_output_tokens: Some(8192),
-        reasoning_effort: Some(ReasoningEffort::Low),
-        catalog_model: None,
-    };
-
-    ConfigModelResolver::new(
-        parent_wire,
-        Some("openai".to_owned()),
-        default_target,
-        providers,
-        models,
-        profiles,
-        catalog,
-    )
-}
-
-fn test_model_cfg(
-    provider: &str,
-    model: &str,
-    max_output_tokens: Option<u32>,
-    reasoning_effort: Option<ReasoningEffort>,
-) -> ModelConfig {
-    ModelConfig {
-        provider: provider.to_owned(),
-        model: model.to_owned(),
-        extends: None,
-        context_window: None,
-        max_output_tokens,
-        reasoning_effort,
-        pricing: None,
-    }
-}
-
-fn stub_registry(names: &[&'static str]) -> ToolRegistry {
-    let mut registry = ToolRegistry::new();
-    for name in names {
-        registry.register(Arc::new(StubTool::new(*name)));
-    }
-    registry
-}
-
-async fn setup_plugin_agent(
-    wire: Arc<ScriptedWire>,
-    cwd: &Path,
-) -> (Agent, Arc<Mutex<Vec<Value>>>) {
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let recorded_ref = Arc::clone(&recorded);
-
-    let mut manifest = test_manifest("shared-plugin");
-    manifest.tools.push(ToolDefinition {
-        name: "probe".into(),
-        description: "Record tool/call params".into(),
-        input_schema: json!({ "type": "object" }),
-        deferred: false,
-        read_only: false,
-        display_arg: None,
-    });
-    let client = Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request("tool/call", move |params| {
-                recorded_ref.lock().unwrap().push(params);
-                ScriptedReply::Result(json!({ "content": "ok" }))
-            })
-            .connect()
-            .await
-            .expect("connect scripted plugin"),
-    );
-
-    let mut child_base_tools = ToolRegistry::new();
-    register_plugin_tools(&mut child_base_tools, &client);
-    let placeholder = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL);
-    child_base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
-
-    let mode_handle = Arc::new(RwLock::new(SessionMode::Yolo));
-    let root_spawner = AgentSpawner::new(wire.clone(), Arc::new(child_base_tools), TEST_MODEL)
-        .with_max_depth(3)
-        .with_session_mode_handle(Arc::clone(&mode_handle));
-
-    let mut root_tools = ToolRegistry::new();
-    register_plugin_tools(&mut root_tools, &client);
-    root_tools.register(Arc::new(InvokeSubagentTool::new(root_spawner)));
-
-    let mut cfg = AgentConfig::new(TEST_MODEL);
-    cfg.session_mode = SessionMode::Yolo;
-    let agent = Agent::new(wire, Arc::new(root_tools), ToolContext::new(cwd), cfg)
-        .with_session_mode_handle(mode_handle);
-    (agent, recorded)
-}
-
-async fn run_agent_to_completion(agent: &Agent, prompt: &str) {
-    let mut stream = agent.run(vec![Message::user(prompt)], RunOptions::default());
-    while let Some(event) = stream.next().await {
-        if let AgentEvent::Error(err) = event {
-            panic!("agent run failed: {err}");
-        }
-    }
-}
-
 struct CountingProbeTool(Arc<AtomicUsize>);
 
 #[async_trait]
@@ -2347,4 +2106,249 @@ fn forked_image_history() -> Vec<Message> {
             },
         }],
     }]
+}
+
+fn stub_registry(names: &[&'static str]) -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    for name in names {
+        registry.register(Arc::new(StubTool::new(*name)));
+    }
+    registry
+}
+
+fn test_config_resolver(parent_wire: Arc<dyn Wire>) -> ConfigModelResolver {
+    let catalog = ModelCatalog::from_toml(indoc! {r#"
+        [[models]]
+        id = "parent-model"
+        provider_wire = "openai"
+        context_window = 128000
+        max_output_tokens = 8192
+        supports_reasoning = true
+        supported_efforts = ["low", "medium"]
+
+        [[models]]
+        id = "alt-fast"
+        provider_wire = "anthropic"
+        context_window = 200000
+        max_output_tokens = 4096
+        supports_reasoning = true
+        supported_efforts = ["low", "high"]
+    "#})
+    .expect("parse catalog");
+
+    let with_key = |wire| ProviderConfig {
+        api_key: Some("test-key".to_owned()),
+        ..test_provider_config(wire)
+    };
+    let providers = BTreeMap::from([
+        ("openai".to_owned(), with_key(ProviderWire::OpenAi)),
+        ("anthropic".to_owned(), with_key(ProviderWire::Anthropic)),
+        (
+            "broken".to_owned(),
+            ProviderConfig {
+                extra_ca_certs: vec![PathBuf::from("/nonexistent/ca.pem")],
+                ..with_key(ProviderWire::Google)
+            },
+        ),
+    ]);
+    let models = BTreeMap::from([
+        (
+            "same-provider".to_owned(),
+            test_model_cfg(
+                "openai",
+                "parent-model",
+                Some(1024),
+                Some(ReasoningEffort::High),
+            ),
+        ),
+        (
+            "cross-provider".to_owned(),
+            test_model_cfg("anthropic", "alt-fast", None, Some(ReasoningEffort::Medium)),
+        ),
+        (
+            "missing-provider-model".to_owned(),
+            test_model_cfg("ghost", "ghost-1", None, None),
+        ),
+        (
+            "broken-wire-model".to_owned(),
+            test_model_cfg("broken", "broken-1", None, None),
+        ),
+    ]);
+    let prompt_only = AgentProfile {
+        reasoning_effort: Some(ReasoningEffort::High),
+        system_prompt: Some("Just prompt".to_owned()),
+        ..AgentProfile::default()
+    };
+    let profiles = BTreeMap::from([
+        ("fast".to_owned(), model_profile("cross-provider")),
+        ("local".to_owned(), model_profile("same-provider")),
+        ("raw-prof".to_owned(), model_profile("raw-wire-id")),
+        ("prompt-only".to_owned(), prompt_only),
+    ]);
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&parent_wire),
+        model: "parent-model".to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: Some(128_000),
+        max_output_tokens: Some(8192),
+        reasoning_effort: Some(ReasoningEffort::Low),
+        catalog_model: None,
+    };
+
+    ConfigModelResolver::new(
+        parent_wire,
+        Some("openai".to_owned()),
+        default_target,
+        providers,
+        models,
+        profiles,
+        catalog,
+    )
+}
+
+fn test_rust_skill_registry(root: &std::path::Path) -> Arc<SkillRegistry> {
+    let skill_dir = root.join("skills").join("rust");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        indoc! {"
+            ---
+            name: rust
+            description: Rust guidance
+            ---
+            Always run clippy.
+        "},
+    )
+    .unwrap();
+    Arc::new(SkillRegistry::discover(&[root.join("skills")]))
+}
+
+fn explorer_invoke_tool(
+    parent_wire: Arc<ScriptedWire>,
+    fast_wire: Arc<ScriptedWire>,
+    skills: Arc<SkillRegistry>,
+) -> InvokeSubagentTool {
+    let profiles = BTreeMap::from([
+        (
+            "explorer".to_owned(),
+            AgentProfile {
+                description: Some("Read-only searcher".to_owned()),
+                model: Some("fast".to_owned()),
+                reasoning_effort: Some(ReasoningEffort::Low),
+                system_prompt: Some("Explore only.".to_owned()),
+                skills: vec!["rust".to_owned(), "missing-skill".to_owned()],
+                tools: Some(vec![
+                    "read".to_owned(),
+                    "grep".to_owned(),
+                    "bash".to_owned(),
+                ]),
+                read_only: true,
+                max_turns: Some(5),
+            },
+        ),
+        (
+            "silent".to_owned(),
+            AgentProfile {
+                model: Some("fast".to_owned()),
+                ..AgentProfile::default()
+            },
+        ),
+    ]);
+
+    let mut tools = stub_registry(&["write", "edit", "bash"]);
+    tools.register(Arc::new(StubTool::new("read").read_only()));
+    tools.register(Arc::new(StubTool::new("grep").read_only()));
+    let tools = Arc::new(tools);
+    let resolver: Arc<dyn ModelResolver> = Arc::new(MapResolver {
+        parent_wire: parent_wire.clone(),
+        fast_wire,
+    });
+    let spawner = AgentSpawner::new(parent_wire, tools, TEST_MODEL)
+        .with_skills(skills)
+        .with_model_resolver(resolver)
+        .with_profiles(Arc::new(profiles));
+    InvokeSubagentTool::new(spawner)
+}
+
+async fn setup_plugin_agent(
+    wire: Arc<ScriptedWire>,
+    cwd: &Path,
+) -> (Agent, Arc<Mutex<Vec<Value>>>) {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let recorded_ref = Arc::clone(&recorded);
+
+    let mut manifest = test_manifest("shared-plugin");
+    manifest.tools.push(ToolDefinition {
+        name: "probe".into(),
+        description: "Record tool/call params".into(),
+        input_schema: json!({ "type": "object" }),
+        deferred: false,
+        read_only: false,
+        display_arg: None,
+    });
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("tool/call", move |params| {
+                recorded_ref.lock().unwrap().push(params);
+                ScriptedReply::Result(json!({ "content": "ok" }))
+            })
+            .connect()
+            .await
+            .expect("connect scripted plugin"),
+    );
+
+    let mut child_base_tools = ToolRegistry::new();
+    register_plugin_tools(&mut child_base_tools, &client);
+    let placeholder = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL);
+    child_base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
+
+    let mode_handle = Arc::new(RwLock::new(SessionMode::Yolo));
+    let root_spawner = AgentSpawner::new(wire.clone(), Arc::new(child_base_tools), TEST_MODEL)
+        .with_max_depth(3)
+        .with_session_mode_handle(Arc::clone(&mode_handle));
+
+    let mut root_tools = ToolRegistry::new();
+    register_plugin_tools(&mut root_tools, &client);
+    root_tools.register(Arc::new(InvokeSubagentTool::new(root_spawner)));
+
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.session_mode = SessionMode::Yolo;
+    let agent = Agent::new(wire, Arc::new(root_tools), ToolContext::new(cwd), cfg)
+        .with_session_mode_handle(mode_handle);
+    (agent, recorded)
+}
+
+async fn run_agent_to_completion(agent: &Agent, prompt: &str) {
+    let mut stream = agent.run(vec![Message::user(prompt)], RunOptions::default());
+    while let Some(event) = stream.next().await {
+        if let AgentEvent::Error(err) = event {
+            panic!("agent run failed: {err}");
+        }
+    }
+}
+
+fn test_model_cfg(
+    provider: &str,
+    model: &str,
+    max_output_tokens: Option<u32>,
+    reasoning_effort: Option<ReasoningEffort>,
+) -> ModelConfig {
+    ModelConfig {
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+        extends: None,
+        context_window: None,
+        max_output_tokens,
+        reasoning_effort,
+        pricing: None,
+    }
+}
+
+fn model_profile(model: &str) -> AgentProfile {
+    AgentProfile {
+        model: Some(model.to_owned()),
+        ..AgentProfile::default()
+    }
 }

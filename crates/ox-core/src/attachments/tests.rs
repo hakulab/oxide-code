@@ -8,37 +8,6 @@ use crate::message::Role;
 use crate::plugin::{PluginManifest, RpcError};
 use crate::test_support::{ScriptedPlugin, ScriptedReply, test_catalog_model, test_manifest};
 
-fn base64_attachment(media_type: &str, data: &str) -> ContentBlock {
-    ContentBlock::Attachment {
-        media_type: media_type.into(),
-        filename: Some("sample.bin".into()),
-        source: AttachmentSource::Base64 { data: data.into() },
-    }
-}
-
-async fn converter_plugin(
-    name: &str,
-    patterns: Vec<&str>,
-    reply_text: &str,
-) -> Arc<crate::plugin::PluginClient> {
-    let reply = reply_text.to_owned();
-    let manifest = PluginManifest {
-        attachment_converters: patterns.into_iter().map(str::to_owned).collect(),
-        ..test_manifest(name)
-    };
-    Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request("attachment/convert", move |_| {
-                ScriptedReply::Result(json!({
-                    "blocks": [{ "type": "text", "text": reply }],
-                }))
-            })
-            .connect()
-            .await
-            .unwrap(),
-    )
-}
-
 #[test]
 fn infer_media_type_sniffs_magic_bytes_before_extension() {
     let ftyp = |brand: &[u8; 4]| {
@@ -804,4 +773,35 @@ async fn json_xml_and_converter_text_attachments_decode_inline() {
             text: "# Converted\n".into(),
         }]
     );
+}
+
+async fn converter_plugin(
+    name: &str,
+    patterns: Vec<&str>,
+    reply_text: &str,
+) -> Arc<crate::plugin::PluginClient> {
+    let reply = reply_text.to_owned();
+    let manifest = PluginManifest {
+        attachment_converters: patterns.into_iter().map(str::to_owned).collect(),
+        ..test_manifest(name)
+    };
+    Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("attachment/convert", move |_| {
+                ScriptedReply::Result(json!({
+                    "blocks": [{ "type": "text", "text": reply }],
+                }))
+            })
+            .connect()
+            .await
+            .unwrap(),
+    )
+}
+
+fn base64_attachment(media_type: &str, data: &str) -> ContentBlock {
+    ContentBlock::Attachment {
+        media_type: media_type.into(),
+        filename: Some("sample.bin".into()),
+        source: AttachmentSource::Base64 { data: data.into() },
+    }
 }
