@@ -7,9 +7,6 @@ mod steering;
 mod tools;
 mod turn;
 
-pub use self::compaction::PreparedCompaction;
-pub use self::complete::{HostCompleteError, run_host_complete};
-
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,6 +43,8 @@ use crate::skills::SkillRegistry;
 use crate::subagent::ResolvedModelTarget;
 use crate::tools::{ToolContext, ToolRegistry, exit_plan_mode_spec, load_tool_schemas_spec};
 
+pub use self::compaction::PreparedCompaction;
+pub use self::complete::{HostCompleteError, run_host_complete};
 pub use self::steering::{
     SteeringMessage, SteeringMode, SteeringOrigin, SteeringReceiver, SteeringSender,
     steering_channel,
