@@ -26,7 +26,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    agent-memory.url = "github:hakulab/agent-memory/v0.1.0-alpha.1";
+    agent-memory.url = "github:hakulab/agent-memory/v0.1.0-rc.1";
   };
 
   # ------------------------------------------------------------------------------------------------
