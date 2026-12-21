@@ -502,8 +502,6 @@ fn unquote_git_path(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command as StdCommand;
-
     use indoc::indoc;
     use tempfile::tempdir;
 
@@ -618,8 +616,12 @@ mod tests {
         );
     }
 
+    #[expect(
+        clippy::disallowed_types,
+        reason = "synchronous git fixture setup in unit test"
+    )]
     fn git(dir: &std::path::Path, args: &[&str]) {
-        let status = StdCommand::new("git")
+        let status = std::process::Command::new("git")
             .args(args)
             .current_dir(dir)
             .env("GIT_AUTHOR_NAME", "Test")

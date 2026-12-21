@@ -139,7 +139,8 @@ pub(crate) fn test_app_with_sessions(
         _ = seed.seed_into(&store);
     }
     let store = Arc::new(Mutex::new(store));
-    let app = test_app().with_session_store(Arc::clone(&store));
+    let mut app = test_app().with_session_store(Arc::clone(&store));
+    app.set_wall_clock_ms_override(Some(ox_core::sqlite::now_millis()));
     (app, store)
 }
 

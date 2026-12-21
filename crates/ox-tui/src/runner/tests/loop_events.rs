@@ -2177,6 +2177,10 @@ async fn run_loop_streams_plugin_task_events_and_cancels_plugin_task_on_k() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "synchronous git fixture setup in unit test"
+)]
 async fn run_loop_auto_opens_diff_pane_only_on_wide_terminal_when_configured() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
@@ -2243,6 +2247,10 @@ async fn run_loop_auto_opens_diff_pane_only_on_wide_terminal_when_configured() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "synchronous git fixture setup in unit test"
+)]
 async fn run_loop_refreshes_diff_pane_asynchronously_after_write_edit_and_bash_tools() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

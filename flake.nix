@@ -70,6 +70,20 @@
             trim-trailing-whitespace.excludes = [ "\\.snap$" ];
 
             # Rust
+            ast-grep = {
+              enable = true;
+              package = pkgs.ast-grep;
+              entry = "${pkgs.lib.getExe pkgs.ast-grep} scan";
+              types = [ "rust" ];
+            };
+            ast-grep-tests = {
+              enable = true;
+              package = pkgs.ast-grep;
+              entry = "${pkgs.lib.getExe pkgs.ast-grep} test";
+              args = [ "--skip-snapshot-tests" ];
+              files = "^(sgconfig\\.yml|\\.ast-grep/)";
+              pass_filenames = false;
+            };
             clippy = {
               enable = true;
               packageOverrides = {
@@ -133,6 +147,7 @@
             ]
             ++ builtins.attrValues dk.nodeToolchain
             ++ (with pkgs; [
+              ast-grep
               cargo-deny
               cargo-insta
               cargo-llvm-cov

@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
 use ox_core::message::Message;
@@ -239,6 +241,7 @@ fn render_fullscreen_resume_collapsible_tree_and_compacted_epochs() {
             .unwrap();
     }
     app = app.with_cwd("/work/ox").with_session_id("s-root");
+    app.set_wall_clock_ms_override(Some(ox_core::sqlite::now_millis()));
 
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
@@ -283,6 +286,7 @@ fn open_ascii_resume_app() -> (App, String) {
         .with_tui_config(ascii_cfg)
         .with_cwd("/a/b/c/ox")
         .with_session_id("s-active");
+    app.set_wall_clock_ms_override(Some(ox_core::sqlite::now_millis()));
 
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
@@ -299,6 +303,7 @@ fn resume_state(app: &App) -> &ResumeState {
 #[test]
 fn fullscreen_subagent_preview_snapshot() {
     let mut app = test_app();
+    app.set_task_clock_override(Some(Instant::now()));
     app.apply_team_event(ox_core::subagent::TeamEvent::Spawned(
         ox_core::subagent::TeammateSnapshot {
             name: "reviewer".into(),

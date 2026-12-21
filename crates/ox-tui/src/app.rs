@@ -375,7 +375,7 @@ impl App {
     pub fn set_session_mode_silent(&mut self, mode: SessionMode) {
         self.session.session_mode = mode;
         if mode != SessionMode::Yolo {
-            self.notices.remove(YOLO_MODE_NOTICE_KEY);
+            self.remove_notice(YOLO_MODE_NOTICE_KEY);
         }
         self.sync_live_overlay();
     }
@@ -389,14 +389,14 @@ impl App {
             AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE,
         )
         .queued_for(SESSION_SWITCH_NOTICE_TTL);
-        self.notices.upsert(notice);
+        self.upsert_notice(notice);
     }
 
     /// Updates the active [`SessionMode`] and queues a session-only mode-switch notice.
     pub fn set_session_mode(&mut self, mode: SessionMode) {
         self.session.session_mode = mode;
         if mode == SessionMode::Yolo {
-            self.notices.remove(SESSION_MODE_NOTICE_KEY);
+            self.remove_notice(SESSION_MODE_NOTICE_KEY);
             self.notify_session_only_switch(
                 YOLO_MODE_NOTICE_KEY,
                 NoticeSeverity::Error,
@@ -405,7 +405,7 @@ impl App {
                 Some("Shift+Tab or /mode"),
             );
         } else {
-            self.notices.remove(YOLO_MODE_NOTICE_KEY);
+            self.remove_notice(YOLO_MODE_NOTICE_KEY);
             self.notify_session_only_switch(
                 SESSION_MODE_NOTICE_KEY,
                 NoticeSeverity::Info,
@@ -437,7 +437,7 @@ impl App {
         if let Some(hint) = action_hint {
             notice = notice.with_action_hint(hint);
         }
-        self.notices.upsert(notice);
+        self.upsert_notice(notice);
     }
 
     #[must_use]
@@ -574,7 +574,7 @@ impl App {
 
     fn sync_plugin_loading_notice(&mut self) {
         let Some(kind) = self.plugin_load_kind else {
-            self.notices.remove(PLUGINS_LOADING_NOTICE_KEY);
+            self.remove_notice(PLUGINS_LOADING_NOTICE_KEY);
             return;
         };
         let verb = match kind {
@@ -600,7 +600,7 @@ impl App {
             .with_action(NoticeAction::OpenPluginStatus)
             .with_default_action_hint()
         };
-        self.notices.upsert(notice);
+        self.upsert_notice(notice);
     }
 
     #[cfg(test)]
@@ -615,8 +615,7 @@ impl App {
         severity: NoticeSeverity,
         message: impl Into<String>,
     ) {
-        self.notices
-            .upsert(Notice::new(key, severity, message).queued());
+        self.upsert_notice(Notice::new(key, severity, message).queued());
     }
 
     pub(crate) fn queue_pending_compact(&mut self, focus: Option<String>) {
@@ -627,7 +626,7 @@ impl App {
         } else {
             "Queued /compact for after the current turn."
         };
-        self.notices.upsert(
+        self.upsert_notice(
             Notice::new(COMPACT_QUEUED_NOTICE_KEY, NoticeSeverity::Info, message)
                 .with_action_hint("Esc to cancel"),
         );
@@ -635,7 +634,7 @@ impl App {
 
     pub(crate) fn take_pending_compact(&mut self) -> Option<PendingCompact> {
         let pending = self.pending_compact.take()?;
-        self.notices.remove(COMPACT_QUEUED_NOTICE_KEY);
+        self.remove_notice(COMPACT_QUEUED_NOTICE_KEY);
         Some(pending)
     }
 
@@ -659,7 +658,7 @@ impl App {
         self.restarting_plugins.clear();
         self.reloading_plugins.clear();
         self.restarting_services.clear();
-        self.notices.remove_prefix(PLUGIN_RESTARTING_NOTICE_PREFIX);
+        self.remove_notice_prefix(PLUGIN_RESTARTING_NOTICE_PREFIX);
         self.unavailable_plugin_reasons.clear();
         self.unavailable_plugins = plugins
             .iter()
@@ -1102,8 +1101,7 @@ impl App {
         self.restarting_plugins
             .retain(|entry| entry.plugin != target);
         self.restarting_services.retain(|(p, _)| p != target);
-        self.notices
-            .remove(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{target}"));
+        self.remove_notice(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{target}"));
 
         if let Some(new_client) = client {
             let new_name = new_client.manifest().name.clone();
@@ -1167,10 +1165,8 @@ impl App {
     pub fn mark_plugin_unavailable(&mut self, plugin: impl Into<String>) {
         let name = plugin.into();
         self.restarting_plugins.retain(|entry| entry.plugin != name);
-        self.notices
-            .remove(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{name}"));
-        self.notices
-            .remove_prefix(&format!("{PLUGIN_SERVICE_NOTICE_PREFIX}{name}."));
+        self.remove_notice(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{name}"));
+        self.remove_notice_prefix(&format!("{PLUGIN_SERVICE_NOTICE_PREFIX}{name}."));
         self.unavailable_plugins.insert(name);
         self.sync_unavailable_plugins_notice();
         self.sync_plugin_inspector();
@@ -1192,7 +1188,7 @@ impl App {
 
     pub fn clear_restarting_plugins(&mut self) {
         self.restarting_plugins.clear();
-        self.notices.remove_prefix(PLUGIN_RESTARTING_NOTICE_PREFIX);
+        self.remove_notice_prefix(PLUGIN_RESTARTING_NOTICE_PREFIX);
         self.sync_plugin_inspector();
     }
 
@@ -1220,7 +1216,7 @@ impl App {
                 let key = format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}");
                 let message =
                     format!("Restarting plugin {plugin} (attempt {attempt}/{max_attempts})...");
-                self.notices.upsert(
+                self.upsert_notice(
                     Notice::new(key, NoticeSeverity::Warn, message)
                         .with_spinner(true)
                         .with_action(NoticeAction::OpenPluginStatus)
@@ -1231,8 +1227,7 @@ impl App {
             PluginLifecycleEvent::Restarted { plugin } => {
                 self.restarting_plugins
                     .retain(|entry| entry.plugin != plugin);
-                self.notices
-                    .remove(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
+                self.remove_notice(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
                 self.unavailable_plugins.remove(&plugin);
                 self.unavailable_plugin_reasons.remove(&plugin);
                 self.sync_unavailable_plugins_notice();
@@ -1242,17 +1237,14 @@ impl App {
             PluginLifecycleEvent::RestartCancelled { plugin } => {
                 self.restarting_plugins
                     .retain(|entry| entry.plugin != plugin);
-                self.notices
-                    .remove(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
+                self.remove_notice(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
             }
 
             PluginLifecycleEvent::Unavailable { plugin, reason } => {
                 self.restarting_plugins
                     .retain(|entry| entry.plugin != plugin);
-                self.notices
-                    .remove(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
-                self.notices
-                    .remove_prefix(&format!("{PLUGIN_SERVICE_NOTICE_PREFIX}{plugin}."));
+                self.remove_notice(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
+                self.remove_notice_prefix(&format!("{PLUGIN_SERVICE_NOTICE_PREFIX}{plugin}."));
                 let summary = summarize_plugin_error(&reason);
                 let full_reason = reason.trim();
                 self.unavailable_plugin_reasons.insert(
@@ -1277,11 +1269,11 @@ impl App {
     fn sync_unavailable_plugins_notice(&mut self) {
         let count = self.unavailable_plugins.len();
         if count == 0 {
-            self.notices.remove(PLUGIN_UNAVAILABLE_NOTICE_KEY);
+            self.remove_notice(PLUGIN_UNAVAILABLE_NOTICE_KEY);
             return;
         }
         let noun = crate::pluralize(count, "plugin", "plugins");
-        self.notices.upsert(
+        self.upsert_notice(
             Notice::new(
                 PLUGIN_UNAVAILABLE_NOTICE_KEY,
                 NoticeSeverity::Error,
@@ -1294,7 +1286,7 @@ impl App {
     }
 
     fn sync_plugin_service_notices(&mut self) {
-        self.notices.remove_prefix(PLUGIN_SERVICE_NOTICE_PREFIX);
+        self.remove_notice_prefix(PLUGIN_SERVICE_NOTICE_PREFIX);
         let mut pending = Vec::new();
         for client in &self.session.plugins {
             let manifest = client.manifest();
@@ -1335,7 +1327,7 @@ impl App {
         }
         pending.sort_by_key(|notice| std::cmp::Reverse(notice.severity));
         for notice in pending {
-            self.notices.upsert(notice);
+            self.upsert_notice(notice);
         }
     }
 
@@ -1638,7 +1630,8 @@ impl App {
     }
 
     pub fn clear_pending_quit(&mut self) {
-        _ = self.clear_pending_quit_at(Instant::now());
+        let now = self.task_clock_now();
+        _ = self.clear_pending_quit_at(now);
     }
 
     pub(super) fn clear_pending_quit_at(&mut self, now: Instant) -> bool {
@@ -1670,6 +1663,21 @@ impl App {
         &mut self.notices
     }
 
+    pub(super) fn upsert_notice(&mut self, notice: Notice) {
+        let now = self.task_clock_now();
+        self.notices.upsert_at(notice, now);
+    }
+
+    pub(super) fn remove_notice(&mut self, key: &str) {
+        let now = self.task_clock_now();
+        _ = self.notices.remove_at(key, now);
+    }
+
+    pub(super) fn remove_notice_prefix(&mut self, prefix: &str) {
+        let now = self.task_clock_now();
+        _ = self.notices.remove_prefix_at(prefix, now);
+    }
+
     pub fn prune_expired_notices(&mut self, now: Instant) -> bool {
         let pruned_bar = self.notices.prune_expired(now);
         let pruned_fullscreen = self
@@ -1695,7 +1703,8 @@ impl App {
         message: impl Into<String>,
         duration: Duration,
     ) {
-        self.set_fullscreen_notice_at(severity, message, duration, Instant::now());
+        let now = self.task_clock_now();
+        self.set_fullscreen_notice_at(severity, message, duration, now);
     }
 
     pub fn set_fullscreen_notice_at(
@@ -1720,7 +1729,8 @@ impl App {
     }
 
     pub fn mark_code_block_copied(&mut self, block: CodeBlockId) {
-        self.mark_code_block_copied_at(block, Instant::now());
+        let now = self.task_clock_now();
+        self.mark_code_block_copied_at(block, now);
     }
 
     pub fn mark_code_block_copied_at(&mut self, block: CodeBlockId, now: Instant) {
@@ -1917,6 +1927,16 @@ impl App {
     #[doc(hidden)]
     pub const fn set_task_clock_override(&mut self, now: Option<Instant>) {
         self.activity.set_task_clock_override(now);
+    }
+
+    #[must_use]
+    pub fn wall_clock_now_ms(&self) -> i64 {
+        self.activity.wall_clock_now_ms()
+    }
+
+    #[doc(hidden)]
+    pub const fn set_wall_clock_ms_override(&mut self, now_ms: Option<i64>) {
+        self.activity.set_wall_clock_ms_override(now_ms);
     }
 
     pub const fn spinner_tick(&self) -> usize {

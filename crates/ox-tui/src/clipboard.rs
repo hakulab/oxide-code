@@ -2,7 +2,6 @@
 
 use std::env;
 use std::io::{self, Write};
-use std::process::Command;
 
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
@@ -172,12 +171,16 @@ pub fn read_local_clipboard() -> Result<ClipboardContent> {
 }
 
 #[cfg(target_os = "macos")]
+#[expect(
+    clippy::disallowed_types,
+    reason = "synchronous OS clipboard CLI helper"
+)]
 fn read_macos_clipboard() -> Result<ClipboardContent> {
     if let Some(image) = read_macos_clipboard_image()? {
         return Ok(image);
     }
 
-    let output = Command::new("pbpaste")
+    let output = std::process::Command::new("pbpaste")
         .output()
         .context("failed to invoke `pbpaste`")?;
     if !output.status.success() {
@@ -191,6 +194,10 @@ fn read_macos_clipboard() -> Result<ClipboardContent> {
 }
 
 #[cfg(target_os = "macos")]
+#[expect(
+    clippy::disallowed_types,
+    reason = "synchronous OS clipboard CLI helper"
+)]
 fn read_macos_clipboard_image() -> Result<Option<ClipboardContent>> {
     let tmp = tempfile::NamedTempFile::new().context("failed to create temp clipboard file")?;
 
@@ -224,7 +231,7 @@ fn read_macos_clipboard_image() -> Result<Option<ClipboardContent>> {
         end run
     "#};
 
-    let Ok(output) = Command::new("osascript")
+    let Ok(output) = std::process::Command::new("osascript")
         .arg("-e")
         .arg(script)
         .arg("--")
@@ -252,8 +259,12 @@ fn read_macos_clipboard_image() -> Result<Option<ClipboardContent>> {
 }
 
 #[cfg(not(target_os = "macos"))]
+#[expect(
+    clippy::disallowed_types,
+    reason = "synchronous OS clipboard CLI helper"
+)]
 fn run_cli_capture(program: &str, args: &[&str]) -> io::Result<(bool, Vec<u8>)> {
-    let output = Command::new(program).args(args).output()?;
+    let output = std::process::Command::new(program).args(args).output()?;
     Ok((output.status.success(), output.stdout))
 }
 

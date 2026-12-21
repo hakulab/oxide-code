@@ -10,7 +10,6 @@ use ox_core::agent::{AgentEvent, AgentStopReason, SessionMode};
 use ox_core::client::{StopReason, Usage};
 use ox_core::message::{ContentBlock, Message};
 use ox_core::session::{SessionStore, SessionSummary};
-use ox_core::sqlite::now_millis;
 use ox_plugin_stats::{
     DailyActivity, ModelUsageSummary, RenderContext, SessionContextSnapshot, StatsRange,
     StatsReport, UsageSummary, build_stats_view,
@@ -746,6 +745,8 @@ fn build_recap_card_svg() -> String {
     render_app_svg(&mut app, PREVIEW_COLS, 15, "ox - /recap", mocha_canvas())
 }
 
+const PREVIEW_RESUME_NOW_MS: i64 = 1_760_000_000_000;
+
 fn build_resume_picker_svg() -> String {
     let store = Arc::new(Mutex::new(
         SessionStore::open_in_memory().expect("in-memory session store must open"),
@@ -787,13 +788,13 @@ fn build_resume_picker_svg() -> String {
         }
     }
 
-    // Offset timestamps into the middle of each relative-age bucket so `format_relative_age`
-    // stays deterministic across test execution delays.
-    let summaries = preview_resume_summaries(now_millis());
+    // Pin wall-clock time so seeded timestamps and `format_relative_age` stay deterministic.
+    let summaries = preview_resume_summaries(PREVIEW_RESUME_NOW_MS);
 
     let mut app = base_app(mocha_theme(), false)
         .with_session_id("s-rpc-timeout")
         .with_session_store(store);
+    app.set_wall_clock_ms_override(Some(PREVIEW_RESUME_NOW_MS));
     app.open_resume_picker(summaries);
     _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
 
@@ -895,7 +896,7 @@ fn build_rewind_picker_svg() -> String {
         CONTEXT_TOKENS_26_PCT,
     );
 
-    let now = Instant::now();
+    let now = app.task_clock_now();
     let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
     _ = app.handle_key_at(esc, now);
     _ = app.handle_key_at(esc, now);

@@ -1,0 +1,31 @@
+id: ox-render-no-clock
+language: Rust
+severity: error
+files:
+  - crates/ox-tui/src/render/**/*.rs
+ignores:
+  - '**/tests/**'
+  - '**/tests.rs'
+message: >-
+  Read injectable clocks from `App` (`task_clock_now()` / `wall_clock_now_ms()`) instead of calling
+  `Instant::now`, `SystemTime::now`, or `now_millis` directly in `render/`, or suppress a justified
+  exception with `// ast-grep-ignore: ox-render-no-clock`.
+rule:
+  any:
+    - kind: scoped_identifier
+      regex: '(^|::)(Instant|SystemTime)::now$'
+    - kind: call_expression
+      has:
+        field: function
+        any:
+          - kind: identifier
+            regex: '^now_millis$'
+          - kind: scoped_identifier
+            regex: '::now_millis$'
+  not:
+    inside:
+      kind: mod_item
+      stopBy: end
+      follows:
+        kind: attribute_item
+        regex: '^#\[cfg\(test\)\]$'

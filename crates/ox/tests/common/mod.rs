@@ -1,5 +1,10 @@
 //! Shared helpers for `ox` CLI integration tests.
 
+#![expect(
+    clippy::disallowed_types,
+    reason = "CLI integration test harness spawns ox and cargo synchronously"
+)]
+
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;

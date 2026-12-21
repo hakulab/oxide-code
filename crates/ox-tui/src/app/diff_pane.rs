@@ -222,7 +222,7 @@ impl App {
             return;
         }
         if let Some(err) = err_for_notice {
-            self.notices.upsert(
+            self.upsert_notice(
                 Notice::new(
                     DIFF_PANE_NOTICE_KEY,
                     NoticeSeverity::Warn,

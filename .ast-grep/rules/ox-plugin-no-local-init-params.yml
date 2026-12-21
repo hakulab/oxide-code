@@ -1,0 +1,14 @@
+id: ox-plugin-no-local-init-params
+language: Rust
+severity: error
+files:
+  - plugins/*/src/**/*.rs
+message: >-
+  Reuse `ox_protocol::plugin::InitializeParams` instead of defining a local
+  `struct InitializeParams` in a plugin crate.
+rule:
+  kind: struct_item
+  has:
+    field: name
+    kind: type_identifier
+    regex: '^InitializeParams$'

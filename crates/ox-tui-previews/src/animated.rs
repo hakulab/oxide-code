@@ -333,7 +333,7 @@ fn build_notice_bar_preview() -> AnimatedPreview {
     );
     recorder.capture_animated(&mut app, 1_800, &mut elapsed_ms);
 
-    _ = app.notices_mut().remove("compact.queued");
+    _ = app.notices_mut().remove_at("compact.queued", compact_at);
     recorder.capture_animated(&mut app, 960, &mut elapsed_ms);
 
     recorder.finish("tui/notice-bar", FEATURE_ANIMATED_ZOOM)

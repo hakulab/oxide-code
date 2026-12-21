@@ -1,0 +1,27 @@
+id: ox-plugin-no-local-init-params
+valid:
+  - |
+    use ox_protocol::plugin::InitializeParams;
+
+    fn handle_init(params: InitializeParams) -> InitializeParams {
+        params
+    }
+  - |
+    struct OtherParams {
+        cwd: String,
+    }
+  - |
+    // Do not define struct InitializeParams locally.
+    const NAME: &str = "struct InitializeParams";
+invalid:
+  - |
+    struct InitializeParams {
+        cwd: String,
+    }
+  - |
+    #[derive(serde::Deserialize)]
+    pub(crate) struct InitializeParams {
+        protocol_version: u32,
+    }
+  - |
+    struct InitializeParams(String);

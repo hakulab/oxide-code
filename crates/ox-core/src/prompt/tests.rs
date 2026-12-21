@@ -351,6 +351,10 @@ fn load_instructions_reports_dangling_symlink_and_fault_isolated_overrides_conti
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "synchronous mkfifo fixture setup in unit test"
+)]
 fn load_instructions_and_overrides_skip_fifo_without_blocking() {
     let dir = TempDir::new().unwrap();
     let fifo = dir.path().join("AGENTS.md");

@@ -231,7 +231,7 @@ mod tests {
         let counter_file = dir.path().join("count.txt");
         let cmd = counter_command(&counter_file, "run");
         let cache =
-            CommandCache::with_ttl_and_timeout(Duration::from_millis(250), Duration::from_secs(5));
+            CommandCache::with_ttl_and_timeout(Duration::from_secs(60), Duration::from_secs(5));
         let cwd = dir.path().to_string_lossy().into_owned();
 
         let first = cache.resolve_commands(&cwd, &[cmd.as_slice()]).await;
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(second.get(&cmd).map(String::as_str), Some("run-1"));
 
         tokio::time::pause();
-        tokio::time::advance(Duration::from_millis(300)).await;
+        tokio::time::advance(Duration::from_secs(61)).await;
         tokio::time::resume();
 
         let third = cache.resolve_commands(&cwd, &[cmd.as_slice()]).await;

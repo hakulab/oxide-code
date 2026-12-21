@@ -1,7 +1,7 @@
 //! Keyboard, paste, trigger, slash-command, and prompt-history dispatch for [`App`].
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ox_core::agent::{SteeringMessage, SteeringMode};
@@ -159,7 +159,8 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<AppAction> {
-        self.handle_key_at(key, Instant::now())
+        let now = self.task_clock_now();
+        self.handle_key_at(key, now)
     }
 
     pub fn handle_key_at(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
@@ -1047,10 +1048,7 @@ impl App {
     }
 
     fn command_context(&self) -> CommandContext<'_> {
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let now_secs = u64::try_from(self.wall_clock_now_ms() / 1_000).unwrap_or(0);
         CommandContext {
             entries: &self.transcript.entries,
             model: self.model_display_name(),
@@ -1492,8 +1490,9 @@ impl App {
     }
 
     fn queue_model_warning(&mut self, key: &str, message: impl Into<String>) {
-        self.notices
-            .upsert(Notice::new(key, NoticeSeverity::Warn, message).queued_for(MODEL_NOTICE_TTL));
+        self.upsert_notice(
+            Notice::new(key, NoticeSeverity::Warn, message).queued_for(MODEL_NOTICE_TTL),
+        );
     }
 
     fn request_session_mode(&mut self, mode: SessionMode) -> Option<AppAction> {

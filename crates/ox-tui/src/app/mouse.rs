@@ -17,7 +17,8 @@ const DOUBLE_CLICK_THRESHOLD: Duration = Duration::from_millis(400);
 impl App {
     /// Ignores events with `Shift` held so terminals can perform native text selection.
     pub fn handle_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
-        self.handle_mouse_at(mouse, Instant::now())
+        let now = self.task_clock_now();
+        self.handle_mouse_at(mouse, now)
     }
 
     pub fn handle_mouse_at(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
