@@ -1,0 +1,81 @@
+id: ox-no-unix-windows-cfg
+valid:
+  - |
+    #[cfg(feature = "unix")]
+    pub mod unix;
+  - |
+    #[cfg(target_os = "macos")]
+    fn macos_only() {}
+  - |
+    #[cfg(not(target_os = "macos"))]
+    fn non_macos() {}
+  - |
+    #[cfg(target_os = "linux")]
+    fn linux_only() {}
+  - |
+    #[cfg(all(target_os = "linux", feature = "windows"))]
+    fn linux_with_windows_feature() {}
+  - |
+    #[cfg(test)]
+    mod tests {}
+  - |
+    fn check_feature() -> bool {
+        cfg!(feature = "unix")
+    }
+  - |
+    // Avoid #[cfg(unix)] and #[cfg(windows)] in comments.
+    const DOC: &str = "#[cfg(unix)] cfg!(windows)";
+invalid:
+  - |
+    #[cfg(unix)]
+    fn posix_only() {}
+  - |
+    #![cfg(unix)]
+  - |
+    #[cfg(not(unix))]
+    fn non_posix() {}
+  - |
+    #[cfg(windows)]
+    fn windows_only() {}
+  - |
+    #[cfg(not(windows))]
+    fn also_posix_only() {}
+  - |
+    #![cfg(not(windows))]
+  - |
+    #[cfg(all(unix, test))]
+    fn unix_test() {}
+  - |
+    #[cfg(any(feature = "unix", windows))]
+    fn mixed_predicate() {}
+  - |
+    #[cfg(target_os = "windows")]
+    fn windows_target_os() {}
+  - |
+    #[cfg(not(target_os = "windows"))]
+    fn non_windows_target_os() {}
+  - |
+    #[cfg(target_family = "unix")]
+    fn unix_family() {}
+  - |
+    #[cfg(target_family = "windows")]
+    fn windows_family() {}
+  - |
+    #[cfg(not(target_family = "windows"))]
+    fn non_windows_family() {}
+  - |
+    fn is_windows() -> bool {
+        cfg!(windows)
+    }
+  - |
+    fn is_not_unix() -> bool {
+        cfg!(not(unix))
+    }
+  - |
+    fn is_windows_os() -> bool {
+        cfg!(target_os = "windows")
+    }
+  - |
+    fn is_unix_family() -> bool {
+        cfg!(target_family = "unix")
+    }

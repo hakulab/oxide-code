@@ -1,0 +1,51 @@
+id: ox-no-unix-windows-cfg
+language: Rust
+severity: error
+files:
+  - crates/**/*.rs
+  - plugins/**/*.rs
+message: >-
+  oxide-code targets POSIX platforms only, so remove redundant or dead `unix` / `windows` `cfg`
+  gates, or suppress a justified exception with `// ast-grep-ignore: ox-no-unix-windows-cfg`.
+rule:
+  all:
+    - any:
+        - kind: attribute
+          has:
+            kind: identifier
+            regex: '^cfg$'
+        - kind: macro_invocation
+          has:
+            field: macro
+            regex: '(^|::)cfg$'
+    - has:
+        kind: token_tree
+        has:
+          stopBy: end
+          any:
+            - kind: identifier
+              regex: '^(unix|windows)$'
+            - kind: identifier
+              regex: '^target_os$'
+              precedes:
+                stopBy:
+                  any:
+                    - kind: identifier
+                    - kind: string_literal
+                    - kind: token_tree
+                kind: string_literal
+                has:
+                  kind: string_content
+                  regex: '^windows$'
+            - kind: identifier
+              regex: '^target_family$'
+              precedes:
+                stopBy:
+                  any:
+                    - kind: identifier
+                    - kind: string_literal
+                    - kind: token_tree
+                kind: string_literal
+                has:
+                  kind: string_content
+                  regex: '^(unix|windows)$'
