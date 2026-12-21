@@ -49,6 +49,12 @@ rule:
                   kind: scoped_identifier
                   regex: '^process::Command$'
               - has:
+                  kind: use_as_clause
+                  has:
+                    field: path
+                    kind: scoped_identifier
+                    regex: '^process::Command$'
+              - has:
                   kind: scoped_use_list
                   all:
                     - has:

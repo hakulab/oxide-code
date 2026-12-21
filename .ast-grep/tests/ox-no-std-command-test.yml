@@ -18,7 +18,7 @@ valid:
 
         #[test]
         fn runs_mkfifo() {
-            let _ = Command::new("mkfifo");
+            _ = Command::new("mkfifo");
         }
     }
   - |
@@ -26,14 +26,14 @@ valid:
     #[allow(dead_code)]
     mod stacked_attr_tests {
         fn runs_mkfifo() {
-            let _ = std::process::Command::new("mkfifo");
+            _ = std::process::Command::new("mkfifo");
         }
     }
   - |
     #[cfg(test)]
     #[test]
     fn inline_test_fn() {
-        let _ = std::process::Command::new("mkfifo");
+        _ = std::process::Command::new("mkfifo");
     }
 invalid:
   - |
@@ -45,14 +45,16 @@ invalid:
   - |
     use std::{fs, process::Command};
   - |
+    use std::{fs, process::Command as StdCommand};
+  - |
     use std::{fs, process::{Command, Stdio}};
   - |
     fn spawn_sync() {
-        let _ = std::process::Command::new("ls");
+        _ = std::process::Command::new("ls");
     }
   - |
     fn spawn_sync_root() {
-        let _ = ::std::process::Command::new("ls");
+        _ = ::std::process::Command::new("ls");
     }
   - |
     fn return_sync_cmd() -> std::process::Command {

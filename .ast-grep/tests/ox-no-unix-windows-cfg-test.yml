@@ -86,5 +86,7 @@ invalid:
     #[cfg_attr(unix, allow(dead_code))]
     fn unix_cfg_attr() {}
   - |
+    #![cfg_attr(unix, allow(dead_code))]
+  - |
     #[cfg_attr(not(windows), allow(dead_code))]
     fn not_windows_cfg_attr() {}

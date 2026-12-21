@@ -2,7 +2,7 @@ id: ox-render-no-clock
 valid:
   - |
     fn render_panel(app: &App) -> i64 {
-        let _mono = app.task_clock_now();
+        _ = app.task_clock_now();
         app.wall_clock_now_ms()
     }
   - |
@@ -18,9 +18,9 @@ valid:
     #[cfg(test)]
     mod tests {
         fn fixture() {
-            let _t = Instant::now();
-            let _s = SystemTime::now();
-            let _m = now_millis();
+            _ = Instant::now();
+            _ = SystemTime::now();
+            _ = now_millis();
         }
     }
   - |
@@ -28,7 +28,7 @@ valid:
     #[allow(dead_code)]
     mod stacked_tests {
         fn fixture() {
-            let _t = Instant::now();
+            _ = Instant::now();
         }
     }
   - |
