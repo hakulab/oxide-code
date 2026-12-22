@@ -4,6 +4,7 @@ use ox_core::message::Message;
 
 use super::{render_buffer, render_frame, render_to_string, row_text, test_app};
 use crate::input::overlay::Overlay;
+use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::HitTarget;
 use crate::style::config::{LayoutSlot, TuiConfig};
 
@@ -162,6 +163,30 @@ fn narrow_terminal_shows_vertical_drawer_when_focused_and_header_badge_when_unfo
     assert!(
         !full_text.contains("Side: Quick check"),
         "unfocused narrow terminal must hide the side drawer"
+    );
+}
+
+#[test]
+fn narrow_short_side_chat_renders_notice_bar() {
+    let mut app = test_app().with_messages(vec![Message::user("main msg")]);
+    app.open_side_chat(None, "Quick check".into(), app.messages().to_vec(), 1);
+    app.upsert_notice(
+        Notice::new(
+            "tui.mouse_capture",
+            NoticeSeverity::Info,
+            "Mouse capture: on (session only)",
+        )
+        .queued(),
+    );
+
+    let rendered = render_to_string(&app, 60, 14);
+    assert!(
+        rendered.contains("Side: Quick check"),
+        "narrow short side chat should render header:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("Mouse capture: on (session only)"),
+        "narrow short focused side chat must render primary notice in NoticeBar:\n{rendered}"
     );
 }
 

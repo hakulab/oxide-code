@@ -76,7 +76,7 @@ impl App {
         );
     }
 
-    /// Live-previews the currently highlighted `/theme` picker row when selection or filtering moves.
+    /// Live-previews the highlighted `/theme` picker row when selection or filtering moves.
     pub(super) fn sync_theme_preview(&mut self) {
         let next_entry = {
             let Some(active) = self.overlay.as_mut() else {

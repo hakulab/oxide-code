@@ -63,8 +63,10 @@ use super::{
     ActiveBackgroundOp, ActiveTurn, EditorOutcome, LoopContext, LoopControl, RunnerHost,
     TurnPersistence, prune_injected_peer_mail, reconcile_persisted_history_after_incomplete_turn,
 };
-use crate::app::{App, AppAction, MOUSE_CAPTURE_NOTICE_KEY, MOUSE_CAPTURE_NOTICE_TTL};
+use crate::app::{App, AppAction};
 use crate::notices::{Notice, NoticeSeverity};
+
+pub(super) const MOUSE_CAPTURE_NOTICE_KEY: &str = "tui.mouse_capture";
 
 pub(super) async fn handle_app_action<B, H>(
     ctx: &mut LoopContext<'_, B, H>,
@@ -190,7 +192,7 @@ fn handle_set_mouse_capture<B: Backend, H: RunnerHost<B>>(
             let msg = if enabled {
                 "Mouse capture: on (session only)"
             } else {
-                "Mouse capture: off — native text selection enabled (session only)"
+                "Mouse capture: off, native text selection enabled (session only)"
             };
             (NoticeSeverity::Info, msg.to_owned())
         }
@@ -207,16 +209,8 @@ fn handle_set_mouse_capture<B: Backend, H: RunnerHost<B>>(
         }
     };
 
-    if ctx.app.fullscreen().is_some() {
-        ctx.app.remove_notice(MOUSE_CAPTURE_NOTICE_KEY);
-        ctx.app
-            .set_fullscreen_notice(severity, msg, MOUSE_CAPTURE_NOTICE_TTL);
-    } else {
-        ctx.app.upsert_notice(
-            Notice::new(MOUSE_CAPTURE_NOTICE_KEY, severity, msg)
-                .queued_for(MOUSE_CAPTURE_NOTICE_TTL),
-        );
-    }
+    ctx.app
+        .notify_active_surface(Notice::new(MOUSE_CAPTURE_NOTICE_KEY, severity, msg).queued());
 }
 
 fn handle_interrupt_turn(

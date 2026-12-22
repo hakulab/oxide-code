@@ -183,15 +183,11 @@ pub(in crate::runner) fn copy_and_report_to<W: io::Write>(
         ),
     };
 
-    if app.fullscreen().is_some() {
-        app.set_fullscreen_notice(severity, msg, CLIPBOARD_NOTICE_TTL);
-    } else {
-        app.upsert_notice(
-            Notice::new(CLIPBOARD_COPY_NOTICE_KEY, severity, msg)
-                .with_default_action_hint()
-                .queued_for(CLIPBOARD_NOTICE_TTL),
-        );
-    }
+    app.notify_active_surface(
+        Notice::new(CLIPBOARD_COPY_NOTICE_KEY, severity, msg)
+            .with_default_action_hint()
+            .queued_for(CLIPBOARD_NOTICE_TTL),
+    );
 }
 
 pub(super) fn spawn_clipboard_paste(tx: &mpsc::UnboundedSender<BackgroundEvent>) {

@@ -760,111 +760,6 @@ async fn enter_in_slash_popup_prefers_exact_builtin_alias_and_exact_plugin_suffi
     assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(AppAction::Quit));
 }
 
-fn test_model_resolver() -> Arc<ConfigModelResolver> {
-    let catalog = ModelCatalog::from_toml(indoc! {r#"
-        [[models]]
-        id = "test-model"
-        name = "Test Model"
-        provider_wire = "openai"
-        context_window = 128000
-        max_output_tokens = 16384
-        supports_reasoning = true
-        supported_efforts = ["low", "medium", "high"]
-
-        [[models]]
-        id = "test-model-alt"
-        name = "Test Model Alt"
-        provider_wire = "anthropic"
-        context_window = 200000
-        max_output_tokens = 32768
-        supports_reasoning = false
-    "#})
-    .expect("parse test catalog");
-
-    let mut providers = BTreeMap::new();
-    providers.insert(
-        "openai".to_owned(),
-        ProviderConfig {
-            wire: ProviderWire::OpenAi,
-            base_url: Some("http://127.0.0.1:9".to_owned()),
-            api_key: Some("test-key".to_owned()),
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
-        },
-    );
-    providers.insert(
-        "anthropic".to_owned(),
-        ProviderConfig {
-            wire: ProviderWire::Anthropic,
-            base_url: Some("http://127.0.0.1:9".to_owned()),
-            api_key: Some("test-key".to_owned()),
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
-        },
-    );
-
-    let mut models = BTreeMap::new();
-    models.insert(
-        "fast".to_owned(),
-        ModelConfig {
-            provider: "openai".to_owned(),
-            model: TEST_MODEL.to_owned(),
-            extends: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            pricing: None,
-        },
-    );
-    models.insert(
-        "plain".to_owned(),
-        ModelConfig {
-            provider: "anthropic".to_owned(),
-            model: TEST_MODEL_ALT.to_owned(),
-            extends: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            pricing: None,
-        },
-    );
-
-    let parent_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-    let default_target = ResolvedModelTarget {
-        wire: Arc::clone(&parent_wire),
-        model: TEST_MODEL.to_owned(),
-        provider: Some("openai".to_owned()),
-        pricing: None,
-        display_name: Some("Test Model".to_owned()),
-        context_window: Some(128_000),
-        max_output_tokens: Some(16_384),
-        reasoning_effort: None,
-        catalog_model: None,
-    };
-
-    Arc::new(ConfigModelResolver::new(
-        parent_wire,
-        Some("openai".to_owned()),
-        default_target,
-        providers,
-        models,
-        BTreeMap::new(),
-        catalog,
-    ))
-}
-
 #[test]
 fn model_command_and_alt_m_open_select_overlay_filter_and_emit_switch_action() {
     let mut app = test_app()
@@ -1423,6 +1318,62 @@ fn toggle_mouse_capture_works_globally_via_keybinding_and_via_palette() {
 }
 
 #[test]
+fn toggle_mouse_capture_preserves_multi_chord_sequences_when_bound_to_second_chord() {
+    let mut app = test_app();
+    app.keymap_mut()
+        .bind(KeyChord::ctrl('e'), CommandId::ToggleMouseCapture);
+    app.keymap_mut()
+        .bind(KeyChord::ctrl('d'), CommandId::ToggleMouseCapture);
+    app.keymap_mut()
+        .bind(KeyChord::alt('x'), CommandId::ToggleMouseCapture);
+    let t0 = Instant::now();
+
+    assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
+    assert_eq!(
+        app.handle_key_at(ctrl('e'), t0 + Duration::from_millis(50)),
+        Some(AppAction::OpenEditor)
+    );
+    assert!(app.mouse_capture());
+
+    assert!(!app.is_diff_pane_open());
+    assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
+    assert!(matches!(
+        app.handle_key_at(ctrl('d'), t0 + Duration::from_millis(50)),
+        Some(AppAction::RefreshDiff { .. })
+    ));
+    assert!(app.is_diff_pane_open());
+    assert!(app.mouse_capture());
+
+    assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
+    assert_eq!(
+        app.handle_key_at(ctrl('d'), t0 + Duration::from_millis(50)),
+        None
+    );
+    assert!(!app.is_diff_pane_open());
+    assert!(app.mouse_capture());
+
+    assert_eq!(
+        app.handle_key_at(ctrl('e'), t0),
+        Some(AppAction::SetMouseCapture(false))
+    );
+    assert_eq!(
+        app.handle_key_at(ctrl('d'), t0),
+        Some(AppAction::SetMouseCapture(false))
+    );
+
+    assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
+    assert_eq!(
+        app.handle_key_at(alt('x'), t0 + Duration::from_millis(50)),
+        Some(AppAction::SetMouseCapture(false))
+    );
+    assert_eq!(
+        app.handle_key_at(ctrl('e'), t0 + Duration::from_millis(75)),
+        Some(AppAction::SetMouseCapture(false)),
+        "unbound second chord should clear pending prefix after toggling mouse capture"
+    );
+}
+
+#[test]
 fn set_mouse_capture_false_clears_last_click_and_ignores_mouse_events() {
     let mut app =
         test_app().with_messages(vec![Message::user("first"), Message::assistant("reply")]);
@@ -1528,4 +1479,109 @@ fn theme_preview_cancel_and_commit_preserve_runtime_mouse_capture() {
     app.set_mouse_capture(true);
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.mouse_capture());
+}
+
+fn test_model_resolver() -> Arc<ConfigModelResolver> {
+    let catalog = ModelCatalog::from_toml(indoc! {r#"
+        [[models]]
+        id = "test-model"
+        name = "Test Model"
+        provider_wire = "openai"
+        context_window = 128000
+        max_output_tokens = 16384
+        supports_reasoning = true
+        supported_efforts = ["low", "medium", "high"]
+
+        [[models]]
+        id = "test-model-alt"
+        name = "Test Model Alt"
+        provider_wire = "anthropic"
+        context_window = 200000
+        max_output_tokens = 32768
+        supports_reasoning = false
+    "#})
+    .expect("parse test catalog");
+
+    let mut providers = BTreeMap::new();
+    providers.insert(
+        "openai".to_owned(),
+        ProviderConfig {
+            wire: ProviderWire::OpenAi,
+            base_url: Some("http://127.0.0.1:9".to_owned()),
+            api_key: Some("test-key".to_owned()),
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
+        },
+    );
+    providers.insert(
+        "anthropic".to_owned(),
+        ProviderConfig {
+            wire: ProviderWire::Anthropic,
+            base_url: Some("http://127.0.0.1:9".to_owned()),
+            api_key: Some("test-key".to_owned()),
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
+        },
+    );
+
+    let mut models = BTreeMap::new();
+    models.insert(
+        "fast".to_owned(),
+        ModelConfig {
+            provider: "openai".to_owned(),
+            model: TEST_MODEL.to_owned(),
+            extends: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+        },
+    );
+    models.insert(
+        "plain".to_owned(),
+        ModelConfig {
+            provider: "anthropic".to_owned(),
+            model: TEST_MODEL_ALT.to_owned(),
+            extends: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+        },
+    );
+
+    let parent_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&parent_wire),
+        model: TEST_MODEL.to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: Some("Test Model".to_owned()),
+        context_window: Some(128_000),
+        max_output_tokens: Some(16_384),
+        reasoning_effort: None,
+        catalog_model: None,
+    };
+
+    Arc::new(ConfigModelResolver::new(
+        parent_wire,
+        Some("openai".to_owned()),
+        default_target,
+        providers,
+        models,
+        BTreeMap::new(),
+        catalog,
+    ))
 }

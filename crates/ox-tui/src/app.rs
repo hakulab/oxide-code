@@ -102,8 +102,6 @@ const SESSION_MODE_NOTICE_KEY: &str = "session.mode";
 pub(crate) const SESSION_ARCHIVE_NOTICE_KEY: &str = "session.archive";
 pub(crate) const YOLO_MODE_NOTICE_KEY: &str = "session.mode.yolo";
 pub(crate) const BUSY_COMMAND_NOTICE_KEY: &str = "command.busy";
-pub(crate) const MOUSE_CAPTURE_NOTICE_KEY: &str = "tui.mouse_capture";
-pub(crate) const MOUSE_CAPTURE_NOTICE_TTL: Duration = Duration::from_secs(5);
 const COMPACT_QUEUED_NOTICE_KEY: &str = "compact.queued";
 
 static BUILTIN_CATALOG: LazyLock<ModelCatalog> = LazyLock::new(ModelCatalog::builtin);

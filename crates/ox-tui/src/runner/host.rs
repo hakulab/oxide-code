@@ -328,7 +328,6 @@ pub(super) struct AgentHost {
     pub(super) plugin_reloader: Option<Arc<dyn PluginReloader>>,
     pub(super) doctor_runner: Option<Arc<dyn DoctorRunner>>,
     pub(super) cwd: PathBuf,
-    pub(super) mouse_capture: bool,
     pub(super) keyboard_enhancement: bool,
 }
 
@@ -416,12 +415,7 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
         initial: &str,
     ) -> Result<EditorOutcome> {
-        suspend_and_edit(
-            terminal,
-            initial,
-            self.mouse_capture,
-            self.keyboard_enhancement,
-        )
+        suspend_and_edit(terminal, initial, self.keyboard_enhancement)
     }
 
     fn fork_session(
@@ -576,9 +570,7 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
         enabled: bool,
     ) -> Result<()> {
-        set_terminal_mouse_capture(terminal, enabled)?;
-        self.mouse_capture = enabled;
-        Ok(())
+        set_terminal_mouse_capture(terminal, enabled).map_err(Into::into)
     }
 
     fn on_auto_compacted(&mut self, app: &mut App) {
@@ -587,11 +579,11 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
     }
 
     fn on_suspend(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
-        suspend_and_resume(terminal, self.mouse_capture, self.keyboard_enhancement)
+        suspend_and_resume(terminal, self.keyboard_enhancement)
     }
 
     fn on_resume(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
-        resume_terminal(terminal, self.mouse_capture, self.keyboard_enhancement)
+        resume_terminal(terminal, self.keyboard_enhancement)
     }
 
     fn on_prompt_wait(&mut self, input: HookInput) {

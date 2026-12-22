@@ -7,6 +7,7 @@ use super::{render_buffer, render_to_string, row_text, test_app};
 use crate::app::{App, AppAction, SidePane};
 use crate::diff::{DiffFile, DiffFileStatus, DiffScope, DiffSnapshot};
 use crate::input::overlay::Overlay;
+use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::HitTarget;
 use crate::render::ui::side_pane::split_wide;
 use crate::style::config::{LayoutSlot, TuiConfig};
@@ -194,6 +195,34 @@ fn narrow_terminal_renders_diff_pane_fullscreen_and_hides_to_header_badge_on_esc
     assert!(matches!(reopened, Some(AppAction::RefreshDiff { .. })));
     assert!(app.is_diff_pane_open());
     assert!(app.is_diff_pane_focused());
+}
+
+#[test]
+fn narrow_diff_pane_renders_notice_bar_and_handles_tiny_height() {
+    let mut app = test_app().with_messages(vec![Message::user("main msg")]);
+    _ = app.open_diff_pane(true);
+    app.set_diff_snapshot(sample_snapshot(DiffScope::WorkingTree));
+    app.upsert_notice(
+        Notice::new(
+            "tui.mouse_capture",
+            NoticeSeverity::Info,
+            "Mouse capture: off, native text selection enabled (session only)",
+        )
+        .queued(),
+    );
+
+    let rendered = render_to_string(&app, 80, 20);
+    assert!(
+        rendered.contains("feat/diff-pane"),
+        "narrow diff pane should render diff header:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("Mouse capture: off, native text selection enabled (session only)"),
+        "narrow focused diff pane must render primary notice in NoticeBar:\n{rendered}"
+    );
+
+    let tiny = render_buffer(&app, 80, 2);
+    assert_eq!(tiny.area, Rect::new(0, 0, 80, 2));
 }
 
 #[test]

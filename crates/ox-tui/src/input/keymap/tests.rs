@@ -121,14 +121,6 @@ fn command_id_all_roundtrips_names_and_descriptions() {
         assert_eq!(CommandId::from_name(cmd.name()), Some(cmd));
         assert_ne!(cmd.description(), "");
     }
-    assert_eq!(
-        CommandId::from_name("toggle-mouse-capture"),
-        Some(CommandId::ToggleMouseCapture)
-    );
-    assert_eq!(
-        CommandId::ToggleMouseCapture.description(),
-        "Toggle terminal mouse capture for native text selection"
-    );
     assert_eq!(CommandId::from_name("does-not-exist"), None);
 }
 

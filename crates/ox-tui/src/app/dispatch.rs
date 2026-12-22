@@ -217,7 +217,7 @@ impl App {
                 _ = self.clear_pending_quit_at(now);
                 return Some(AppAction::Suspend);
             }
-            Some(CommandId::ToggleMouseCapture) => {
+            Some(CommandId::ToggleMouseCapture) if !self.continues_pending_chord(&key) => {
                 self.pending_chord = None;
                 _ = self.clear_pending_quit_at(now);
                 return Some(AppAction::SetMouseCapture(!self.mouse_capture()));
@@ -366,14 +366,36 @@ impl App {
         None
     }
 
+    fn continues_pending_chord(&self, key: &KeyEvent) -> bool {
+        let Some(pending) = &self.pending_chord else {
+            return false;
+        };
+        let mut candidate = Vec::with_capacity(pending.chords.len() + 1);
+        candidate.extend_from_slice(&pending.chords);
+        candidate.push(KeyChord::from(key));
+        self.keymap.resolve_sequence(&candidate) != KeyMatch::None
+    }
+
     fn handle_fullscreen_key(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
-        self.clear_fullscreen_notice();
+        if !self.has_fullscreen_inline_prompt() {
+            self.clear_fullscreen_notice();
+        }
         match self.fullscreen {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_key(key),
             Some(FullscreenMode::Resume(_)) => self.handle_resume_key(key, now),
             Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_key(key),
             Some(FullscreenMode::TaskPreview(_)) => self.handle_task_preview_key(key, now),
             None => None,
+        }
+    }
+
+    const fn has_fullscreen_inline_prompt(&self) -> bool {
+        match &self.fullscreen {
+            Some(FullscreenMode::Resume(state)) => {
+                state.confirm_delete.is_some() || state.renaming.is_some()
+            }
+            Some(FullscreenMode::TaskPreview(state)) => state.message_draft.is_some(),
+            Some(FullscreenMode::Rewind(_) | FullscreenMode::PluginView(_)) | None => false,
         }
     }
 
