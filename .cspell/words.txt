@@ -35,6 +35,7 @@ indoc
 insta
 isom
 kbytes
+labelledby
 libiconv
 libwebp
 ltrace
@@ -79,6 +80,7 @@ rustc
 rustix
 rustls
 saphyr
+Sarasa
 schemars
 serde
 sgconfig

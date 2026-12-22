@@ -1,0 +1,445 @@
+@import 'tailwindcss' source(none);
+@source inline("sr-only mt-2 font-mono");
+
+:root {
+  color-scheme: light dark;
+
+  /* Catppuccin Latte semantic tokens (WCAG 2.2 AA verified) */
+  --surface-page: #eff1f5;
+  --surface-card: #ffffff;
+  --surface-subtle: #e6e9ef;
+  --ink-primary: #4c4f69;
+  --ink-secondary: #5c5f77;
+  --border-subtle: #ccd0da;
+  --border-strong: #7c7f93;
+  --accent: #1857d6;
+  --on-accent: #ffffff;
+  --accent-soft: #e3ecfd;
+  --focus-ring: #1857d6;
+
+  --info-bg: #e8f0fe;
+  --info-border: #1857d6;
+  --info-text: #1546ad;
+  --warn-bg: #fdf3dc;
+  --warn-border: #b06500;
+  --warn-text: #7a4400;
+  --danger-bg: #fde8ec;
+  --danger-border: #c20d35;
+  --danger-text: #9e0a2a;
+
+  --heat-0: #e6e9ef;
+  --heat-1: #b8d0fa;
+  --heat-2: #6d9ef6;
+  --heat-3: #2b6de0;
+  --heat-4: #1646a8;
+
+  --series-input: #1e66f5;
+  --series-output: #179299;
+  --series-cache-read: #8839ef;
+  --series-cache-write: #c25900;
+  --series-cost: #1e66f5;
+  --series-cache-pct: #179299;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* Catppuccin Mocha semantic tokens (WCAG 2.2 AA verified) */
+    --surface-page: #1e1e2e;
+    --surface-card: #181825;
+    --surface-subtle: #262738;
+    --ink-primary: #cdd6f4;
+    --ink-secondary: #a6adc8;
+    --border-subtle: #313244;
+    --border-strong: #7f849c;
+    --accent: #89b4fa;
+    --on-accent: #11111b;
+    --accent-soft: #24314a;
+    --focus-ring: #89b4fa;
+
+    --info-bg: #1d2a42;
+    --info-border: #89b4fa;
+    --info-text: #b8d4ff;
+    --warn-bg: #332917;
+    --warn-border: #f9e2af;
+    --warn-text: #fae3b0;
+    --danger-bg: #3b1c26;
+    --danger-border: #f38ba8;
+    --danger-text: #f8b4c7;
+
+    --heat-0: #2a2b3d;
+    --heat-1: #243b63;
+    --heat-2: #365ea3;
+    --heat-3: #588ae0;
+    --heat-4: #89b4fa;
+
+    --series-input: #89b4fa;
+    --series-output: #94e2d5;
+    --series-cache-read: #cba6f7;
+    --series-cache-write: #fab387;
+    --series-cost: #89b4fa;
+    --series-cache-pct: #94e2d5;
+  }
+}
+
+@theme inline {
+  --color-page: var(--surface-page);
+  --color-card: var(--surface-card);
+  --color-subtle: var(--surface-subtle);
+  --color-ink: var(--ink-primary);
+  --color-muted: var(--ink-secondary);
+  --color-line: var(--border-subtle);
+  --color-line-strong: var(--border-strong);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-accent-soft: var(--accent-soft);
+  --font-sans:
+    'Sarasa Gothic SC', 'Sarasa UI SC', 'Inter', ui-sans-serif, system-ui, -apple-system,
+    BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono:
+    'Maple Mono NF CN', 'Maple Mono NF', 'Maple Mono', 'Sarasa Mono SC', ui-monospace,
+    'SFMono-Regular', Menlo, Consolas, monospace;
+}
+
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .report-body {
+    @apply m-0 bg-page font-sans text-sm leading-normal text-ink antialiased;
+  }
+
+  .skip-link {
+    @apply sr-only z-50 rounded-md bg-accent px-4 py-3 font-semibold text-on-accent no-underline focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:px-4 focus:py-3;
+  }
+
+  .report-main {
+    @apply mx-auto max-w-[1200px] px-4 py-6 sm:px-6 md:py-8;
+  }
+
+  .report-header {
+    @apply mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-line pb-4;
+  }
+
+  .report-title {
+    @apply m-0 text-2xl font-semibold leading-tight tracking-tight text-balance;
+  }
+
+  .report-meta {
+    @apply flex flex-wrap items-center gap-3 text-[0.8125rem] text-muted;
+  }
+
+  .range-badge {
+    @apply inline-flex items-center rounded-full bg-accent-soft px-3 py-1 text-xs font-semibold text-accent;
+  }
+
+  .report-section {
+    @apply mb-8;
+  }
+
+  .section-heading {
+    @apply mb-4 text-base font-semibold leading-snug text-ink text-balance;
+  }
+
+  .surface-card {
+    @apply rounded-lg border border-line bg-card p-4 sm:p-6;
+  }
+
+  .kpi-grid {
+    @apply grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3;
+  }
+
+  .kpi-card {
+    @apply rounded-lg border border-line bg-card p-4;
+  }
+
+  .kpi-label {
+    @apply text-[0.6875rem] font-semibold uppercase tracking-wider text-muted;
+  }
+
+  .kpi-value {
+    @apply mt-2 text-2xl font-semibold leading-tight tabular-nums text-ink;
+  }
+
+  .kpi-sub {
+    @apply mt-1 text-xs tabular-nums text-muted;
+  }
+
+  .highlights-grid {
+    @apply grid grid-cols-1 gap-4 md:grid-cols-2;
+  }
+
+  .highlight-card {
+    @apply rounded-lg border border-l-4 p-4;
+  }
+
+  .highlight-info {
+    background: var(--info-bg);
+    border-color: var(--info-border);
+    color: var(--info-text);
+  }
+
+  .highlight-warn {
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+    color: var(--warn-text);
+  }
+
+  .highlight-danger {
+    background: var(--danger-bg);
+    border-color: var(--danger-border);
+    color: var(--danger-text);
+  }
+
+  .highlight-head {
+    @apply flex items-center gap-2 text-[0.6875rem] font-semibold uppercase tracking-wider;
+  }
+
+  .highlight-glyph {
+    @apply inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-current text-[0.625rem] font-bold leading-none;
+  }
+
+  .highlight-title {
+    @apply mt-2 text-sm font-semibold leading-snug text-balance;
+  }
+
+  .highlight-detail {
+    @apply mt-1 max-w-[90ch] text-xs leading-relaxed text-pretty;
+  }
+
+  .heatmap-header {
+    @apply mb-4 flex flex-wrap items-center justify-between gap-4;
+  }
+
+  .heatmap-stats {
+    @apply flex flex-wrap gap-x-6 gap-y-2 text-[0.8125rem] tabular-nums text-muted;
+  }
+
+  .heatmap-legend {
+    @apply inline-flex items-center gap-1.5 text-xs text-muted;
+  }
+
+  .legend-swatch {
+    @apply inline-block h-3 w-3 rounded-[2px] border border-line;
+  }
+
+  .heatmap-scroll {
+    @apply overflow-x-auto px-1.5 pt-1.5 pb-2;
+  }
+
+  .heatmap-grid {
+    display: grid;
+    grid-template-rows: repeat(7, 24px);
+    grid-auto-flow: column;
+    grid-auto-columns: 24px;
+    gap: 0;
+    width: max-content;
+  }
+
+  .heat-cell {
+    @apply h-6 w-6 cursor-pointer rounded-[7px] border-4 border-transparent p-0 transition-transform duration-150;
+    background: var(--heat-0);
+    background-clip: padding-box;
+  }
+
+  .heat-cell[data-level='1'] {
+    background: var(--heat-1);
+    background-clip: padding-box;
+  }
+
+  .heat-cell[data-level='2'] {
+    background: var(--heat-2);
+    background-clip: padding-box;
+  }
+
+  .heat-cell[data-level='3'] {
+    background: var(--heat-3);
+    background-clip: padding-box;
+  }
+
+  .heat-cell[data-level='4'] {
+    background: var(--heat-4);
+    background-clip: padding-box;
+  }
+
+  .heat-cell:hover,
+  .heat-cell[aria-pressed='true'] {
+    outline: 1.5px solid var(--ink-primary);
+    outline-offset: -3px;
+    transform: scale(1.08);
+  }
+
+  .heat-cell:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 0;
+  }
+
+  .heatmap-detail {
+    @apply mt-4 min-h-8 rounded-md bg-subtle px-3 py-2 text-[0.8125rem] tabular-nums text-ink;
+  }
+
+  .charts-grid {
+    @apply grid grid-cols-1 gap-4 lg:grid-cols-3;
+  }
+
+  .chart-card {
+    @apply flex flex-col gap-3 rounded-lg border border-line bg-card p-4;
+  }
+
+  .chart-title {
+    @apply m-0 text-sm font-semibold leading-snug text-ink;
+  }
+
+  .chart-takeaway {
+    @apply m-0 text-xs leading-snug text-muted text-pretty;
+  }
+
+  .chart-legend {
+    @apply flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted;
+  }
+
+  .chart-legend-item {
+    @apply inline-flex items-center gap-1.5;
+  }
+
+  .chart-svg {
+    @apply block h-auto w-full;
+  }
+
+  .chart-empty {
+    @apply rounded-md bg-subtle px-4 py-6 text-center text-[0.8125rem] text-muted;
+  }
+
+  .data-disclosure {
+    @apply mt-1 text-xs;
+  }
+
+  .data-disclosure summary {
+    @apply inline-flex min-h-6 cursor-pointer items-center py-1 font-semibold text-accent;
+  }
+
+  .table-hint {
+    @apply mb-2 max-w-[90ch] text-xs text-muted text-pretty;
+  }
+
+  .table-scroll {
+    @apply overflow-x-auto rounded-lg border border-line bg-card;
+  }
+
+  .data-table {
+    @apply w-full border-collapse text-[0.8125rem] tabular-nums;
+  }
+
+  .data-table th,
+  .data-table td {
+    @apply whitespace-nowrap border-b border-line px-4 py-2.5 text-left;
+  }
+
+  .data-table th.num,
+  .data-table td.num {
+    @apply text-right;
+  }
+
+  .data-table thead th {
+    @apply bg-subtle font-semibold text-ink;
+  }
+
+  .data-table tbody th {
+    @apply font-normal text-ink;
+  }
+
+  .data-table tbody tr:hover {
+    @apply bg-subtle;
+  }
+
+  .data-table tfoot th,
+  .data-table tfoot td {
+    @apply border-t-2 border-b-0 border-line-strong bg-subtle font-semibold text-ink;
+  }
+
+  .sort-btn {
+    @apply inline-flex min-h-6 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 font-semibold text-inherit;
+  }
+
+  .data-table th.num .sort-btn {
+    @apply w-full justify-end;
+  }
+
+  .sort-indicator {
+    @apply text-xs text-accent;
+  }
+
+  .empty-state {
+    @apply rounded-lg border border-line bg-card px-4 py-6 text-center text-sm text-muted;
+  }
+
+  .report-footer {
+    @apply mt-8 flex flex-wrap justify-between gap-2 border-t border-line pt-4 text-xs text-muted;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .heat-cell {
+    transition: none;
+  }
+
+  .heat-cell:hover,
+  .heat-cell[aria-pressed='true'] {
+    transform: none;
+  }
+}
+
+@media print {
+  :root {
+    color-scheme: light;
+    --surface-page: #ffffff;
+    --surface-card: #ffffff;
+    --surface-subtle: #f2f4f8;
+    --ink-primary: #111827;
+    --ink-secondary: #374151;
+    --border-subtle: #d1d5db;
+    --border-strong: #6b7280;
+    --accent: #1857d6;
+    --on-accent: #ffffff;
+    --accent-soft: #e3ecfd;
+    --info-bg: #e8f0fe;
+    --info-border: #1857d6;
+    --info-text: #1546ad;
+    --warn-bg: #fdf3dc;
+    --warn-border: #b06500;
+    --warn-text: #7a4400;
+    --danger-bg: #fde8ec;
+    --danger-border: #c20d35;
+    --danger-text: #9e0a2a;
+    --heat-0: #e6e9ef;
+    --heat-1: #b8d0fa;
+    --heat-2: #6d9ef6;
+    --heat-3: #2b6de0;
+    --heat-4: #1646a8;
+    --series-input: #1e66f5;
+    --series-output: #179299;
+    --series-cache-read: #8839ef;
+    --series-cache-write: #c25900;
+    --series-cost: #1e66f5;
+    --series-cache-pct: #179299;
+  }
+
+  .skip-link {
+    display: none;
+  }
+
+  .surface-card,
+  .kpi-card,
+  .highlight-card,
+  .chart-card,
+  .table-scroll {
+    break-inside: avoid;
+  }
+
+  .charts-grid {
+    grid-template-columns: 1fr;
+  }
+}

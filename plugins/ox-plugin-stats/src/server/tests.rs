@@ -1,4 +1,9 @@
+use std::fs;
+use std::future::Future;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use ox_jsonrpc::{Request, Response, read_line, write_message};
@@ -10,8 +15,51 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf, duplex};
 
-use super::{ParsedStatsArgs, parse_command_args, serve};
+use super::{ParsedStatsCommand, parse_command_args, serve, serve_with_launcher};
 use crate::db::{MS_PER_DAY, StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis};
+use crate::open::ReportLauncher;
+
+struct RecordingLauncher {
+    opened: Mutex<Vec<PathBuf>>,
+    fail_message: Option<String>,
+}
+
+impl RecordingLauncher {
+    fn ok() -> Arc<Self> {
+        Arc::new(Self {
+            opened: Mutex::new(Vec::new()),
+            fail_message: None,
+        })
+    }
+
+    fn failing(message: &str) -> Arc<Self> {
+        Arc::new(Self {
+            opened: Mutex::new(Vec::new()),
+            fail_message: Some(message.to_owned()),
+        })
+    }
+
+    fn opened_paths(&self) -> Vec<PathBuf> {
+        self.opened.lock().expect("lock opened").clone()
+    }
+}
+
+impl ReportLauncher for RecordingLauncher {
+    fn open<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>> {
+        self.opened
+            .lock()
+            .expect("lock opened")
+            .push(path.to_path_buf());
+        let result = match &self.fail_message {
+            Some(msg) => Err(io::Error::other(msg.clone())),
+            None => Ok(()),
+        };
+        Box::pin(async move { result })
+    }
+}
 
 struct StatsTestClient {
     tx: WriteHalf<DuplexStream>,
@@ -25,6 +73,19 @@ impl StatsTestClient {
         let (server_rx, server_tx) = tokio::io::split(server_io);
         let (client_rx, client_tx) = tokio::io::split(client_io);
         let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
+        Self {
+            tx: client_tx,
+            rx: BufReader::new(client_rx),
+            server,
+        }
+    }
+
+    fn spawn_with_launcher<L: ReportLauncher + 'static>(launcher: Arc<L>) -> Self {
+        let (client_io, server_io) = duplex(64 * 1024);
+        let (server_rx, server_tx) = tokio::io::split(server_io);
+        let (client_rx, client_tx) = tokio::io::split(client_io);
+        let server =
+            tokio::spawn(async move { serve_with_launcher(server_rx, server_tx, launcher).await });
         Self {
             tx: client_tx,
             rx: BufReader::new(client_rx),
@@ -51,6 +112,18 @@ impl StatsTestClient {
             json!({
                 "protocol_version": 1,
                 "config": { "db_path": db_path }
+            }),
+        )
+        .await
+    }
+
+    async fn initialize_with_report_dir(&mut self, db_path: &Path, report_dir: &Path) -> Response {
+        self.rpc(
+            1,
+            "initialize",
+            json!({
+                "protocol_version": 1,
+                "config": { "db_path": db_path, "report_dir": report_dir }
             }),
         )
         .await
@@ -123,24 +196,95 @@ fn seed_state_store() -> (TempDir, PathBuf) {
 }
 
 #[test]
-fn parse_command_args_handles_ranges_plain_flag_and_errors() {
+fn parse_command_args_handles_view_report_flags_and_errors() {
     let valid_cases = [
-        ("", StatsRange::Month, false),
-        ("--plain", StatsRange::Month, true),
-        ("7d --plain", StatsRange::Week, true),
-        ("--plain all", StatsRange::All, true),
+        (
+            "",
+            ParsedStatsCommand::View {
+                range: StatsRange::Month,
+                plain: false,
+            },
+        ),
+        (
+            "--plain",
+            ParsedStatsCommand::View {
+                range: StatsRange::Month,
+                plain: true,
+            },
+        ),
+        (
+            "7d --plain",
+            ParsedStatsCommand::View {
+                range: StatsRange::Week,
+                plain: true,
+            },
+        ),
+        (
+            "--plain all",
+            ParsedStatsCommand::View {
+                range: StatsRange::All,
+                plain: true,
+            },
+        ),
+        (
+            "report",
+            ParsedStatsCommand::Report {
+                range: StatsRange::Month,
+                open: false,
+            },
+        ),
+        (
+            "REPORT 7d",
+            ParsedStatsCommand::Report {
+                range: StatsRange::Week,
+                open: false,
+            },
+        ),
+        (
+            "report --open",
+            ParsedStatsCommand::Report {
+                range: StatsRange::Month,
+                open: true,
+            },
+        ),
+        (
+            "report 24h --open",
+            ParsedStatsCommand::Report {
+                range: StatsRange::Day,
+                open: true,
+            },
+        ),
+        (
+            "report --open all",
+            ParsedStatsCommand::Report {
+                range: StatsRange::All,
+                open: true,
+            },
+        ),
     ];
 
-    for (raw, range, plain) in valid_cases {
-        assert_eq!(
-            parse_command_args(raw),
-            Ok(ParsedStatsArgs { range, plain }),
-            "raw `{raw}`"
-        );
+    for (raw, expected) in valid_cases {
+        assert_eq!(parse_command_args(raw), Ok(expected), "raw `{raw}`");
     }
 
-    for raw in ["7d 30d", "century"] {
-        assert!(parse_command_args(raw).is_err(), "raw `{raw}` should fail");
+    for (raw, expected_substr) in [
+        ("7d 30d", "unexpected extra argument"),
+        ("century", "invalid range"),
+        ("--open", "--open is only supported with /stats report"),
+        ("7d --open", "--open is only supported with /stats report"),
+        ("7d report", "report must be the first argument"),
+        (
+            "report --plain",
+            "--plain is not supported with /stats report",
+        ),
+        ("report 7d 30d", "unexpected extra argument"),
+        ("report century", "invalid range"),
+    ] {
+        let err = parse_command_args(raw).expect_err(&format!("raw `{raw}` should fail"));
+        assert!(
+            err.contains(expected_substr),
+            "raw `{raw}` expected `{expected_substr}` in `{err}`"
+        );
     }
 }
 
@@ -165,6 +309,7 @@ async fn serve_initialize_returns_manifest_and_command_list() {
     assert_eq!(manifest.hooks[1].event, HookEvent::PostToolUse);
     assert_eq!(manifest.hints.len(), 1);
     assert_eq!(manifest.hints[0].id, "stats_command");
+    assert!(manifest.hints[0].text.chars().count() <= 120);
 
     let list_resp = client.rpc(2, "command/list", json!({})).await;
     let list_val = list_resp.result.expect("command/list should succeed");
@@ -478,4 +623,98 @@ async fn serve_records_turn_end_and_post_tool_use_hooks_into_stats_report() {
     assert_eq!(report.tools[0].avg_output_bytes, Some(11.0));
 
     client.shutdown(6).await;
+}
+
+#[tokio::test]
+async fn serve_report_command_writes_html_and_honors_open_flag() {
+    let (dir, db_path) = seed_state_store();
+    let report_dir = dir.path().join("reports");
+    let launcher = RecordingLauncher::ok();
+    let mut client = StatsTestClient::spawn_with_launcher(Arc::clone(&launcher));
+
+    let init_resp = client
+        .initialize_with_report_dir(&db_path, &report_dir)
+        .await;
+    assert!(init_resp.error.is_none());
+
+    let no_open_resp = client
+        .rpc(
+            2,
+            "command/invoke",
+            json!({ "name": "stats", "args": "report 7d", "context": {} }),
+        )
+        .await;
+    let no_open_out: PluginCommandOutput =
+        serde_json::from_value(no_open_resp.result.expect("report 7d should succeed"))
+            .expect("output should deserialize");
+    assert_eq!(no_open_out.mode, PluginCommandOutputMode::Markdown);
+    assert!(no_open_out.view.is_none());
+    assert_eq!(
+        no_open_out.description.as_deref(),
+        Some("HTML analytics report (Last 7 Days)")
+    );
+    assert!(no_open_out.content.contains("file://"));
+    assert!(!no_open_out.content.contains('\x1b'));
+    assert_eq!(launcher.opened_paths(), Vec::<PathBuf>::new());
+
+    let open_resp = client
+        .rpc(
+            3,
+            "command/invoke",
+            json!({ "name": "stats", "args": "report all --open", "context": {} }),
+        )
+        .await;
+    let open_out: PluginCommandOutput =
+        serde_json::from_value(open_resp.result.expect("report all --open should succeed"))
+            .expect("output should deserialize");
+    assert_eq!(
+        open_out.description.as_deref(),
+        Some("HTML analytics report (All Time)")
+    );
+    assert!(open_out.content.contains("Opened in default browser."));
+
+    let opened = launcher.opened_paths();
+    assert_eq!(opened.len(), 1);
+    assert!(opened[0].is_absolute());
+    let html = fs::read_to_string(&opened[0]).expect("generated report should be readable");
+    assert!(html.contains("<!DOCTYPE html>"));
+    assert!(html.contains("test-model"));
+    assert!(html.contains("test-model-alt"));
+
+    client.shutdown(4).await;
+}
+
+#[tokio::test]
+async fn serve_report_command_treats_launcher_failure_as_non_fatal() {
+    let (dir, db_path) = seed_state_store();
+    let report_dir = dir.path().join("reports");
+    let launcher = RecordingLauncher::failing("xdg-open exited with status 1");
+    let mut client = StatsTestClient::spawn_with_launcher(Arc::clone(&launcher));
+
+    let init_resp = client
+        .initialize_with_report_dir(&db_path, &report_dir)
+        .await;
+    assert!(init_resp.error.is_none());
+
+    let resp = client
+        .rpc(
+            2,
+            "command/invoke",
+            json!({ "name": "stats", "args": "report --open", "context": {} }),
+        )
+        .await;
+    let out: PluginCommandOutput =
+        serde_json::from_value(resp.result.expect("report --open should remain non-fatal"))
+            .expect("output should deserialize");
+    assert!(out.view.is_none());
+    assert!(out.content.contains("file://"));
+    assert!(!out.content.contains('\x1b'));
+    assert!(
+        out.content
+            .contains("Warning: failed to open report automatically")
+    );
+    assert!(out.content.contains("xdg-open exited with status 1"));
+    assert_eq!(launcher.opened_paths().len(), 1);
+
+    client.shutdown(3).await;
 }

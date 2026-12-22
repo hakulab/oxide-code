@@ -1,8 +1,9 @@
-//! Markdown table and compact metric formatting for usage reports and views.
+//! Markdown table rendering for `/stats --plain` usage reports.
 
 use std::fmt::Write as _;
 
-use crate::db::{StatsRange, UsageSummary, compute_cache_hit_pct, u64_to_f64};
+use crate::db::{StatsRange, UsageSummary};
+use crate::format::{format_cache_hit, format_cost_usd, format_opt};
 
 /// Renders a [`UsageSummary`] for `range` as a Markdown report.
 pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> String {
@@ -21,9 +22,7 @@ pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> Strin
         summary.cache_read_tokens,
         summary.cache_write_tokens,
     );
-    let total_cost = summary
-        .cost_micros
-        .map_or_else(|| "--".to_owned(), format_cost_usd);
+    let total_cost = format_opt(summary.cost_micros, format_cost_usd);
     _ = writeln!(
         out,
         "| Model | Turns | Input | Output | Cache Read | Cache Write | Cache Hit | Est. Cost |"
@@ -46,9 +45,7 @@ pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> Strin
             row.cache_read_tokens,
             row.cache_write_tokens,
         );
-        let cost = row
-            .cost_micros
-            .map_or_else(|| "--".to_owned(), format_cost_usd);
+        let cost = format_opt(row.cost_micros, format_cost_usd);
         _ = writeln!(
             out,
             "| `{model}` | {turns} | {input} | {output} | {cache_read} | {cache_write} | {cache_hit} | {cost} |"
@@ -68,73 +65,9 @@ pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> Strin
     out
 }
 
-fn format_cache_hit(
-    explicit_pct: Option<f64>,
-    input_tokens: u64,
-    cache_read_tokens: u64,
-    cache_write_tokens: u64,
-) -> String {
-    explicit_pct
-        .or_else(|| compute_cache_hit_pct(input_tokens, cache_read_tokens, cache_write_tokens))
-        .map_or_else(|| "--".to_owned(), format_pct)
-}
-
-pub(crate) fn format_cost_usd(cost_micros: i64) -> String {
-    let scaled = cost_micros.unsigned_abs().saturating_add(50) / 100;
-    let sign = if cost_micros < 0 && scaled > 0 {
-        "-"
-    } else {
-        ""
-    };
-    let dollars = scaled / 10_000;
-    let frac = scaled % 10_000;
-    format!("{sign}${dollars}.{frac:04}")
-}
-
-pub(crate) fn format_tokens(tokens: u64) -> String {
-    if tokens >= 1_000_000_000 {
-        format!("{:.2}B", u64_to_f64(tokens) / 1_000_000_000.0)
-    } else if tokens >= 1_000_000 {
-        format!("{:.2}M", u64_to_f64(tokens) / 1_000_000.0)
-    } else if tokens >= 1_000 {
-        format!("{:.1}K", u64_to_f64(tokens) / 1_000.0)
-    } else {
-        tokens.to_string()
-    }
-}
-
-pub(crate) fn format_duration_ms(ms: f64) -> String {
-    if ms >= 60_000.0 {
-        let total_secs = (ms / 1_000.0).round();
-        let mins = (total_secs / 60.0).floor();
-        let secs = total_secs - mins * 60.0;
-        format!("{mins:.0}m {secs:.0}s")
-    } else if ms >= 1_000.0 {
-        format!("{:.2}s", ms / 1_000.0)
-    } else {
-        format!("{ms:.0}ms")
-    }
-}
-
-pub(crate) fn format_bytes(bytes: f64) -> String {
-    if bytes >= 1_048_576.0 {
-        format!("{:.1} MB", bytes / 1_048_576.0)
-    } else if bytes >= 1_024.0 {
-        format!("{:.1} KB", bytes / 1_024.0)
-    } else {
-        format!("{bytes:.0} B")
-    }
-}
-
-pub(crate) fn format_pct(pct: f64) -> String {
-    format!("{pct:.1}%")
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        format_bytes, format_cost_usd, format_duration_ms, format_tokens, format_usage_markdown,
-    };
+    use super::format_usage_markdown;
     use crate::db::{ModelUsageSummary, StatsRange, UsageSummary};
 
     #[test]
@@ -150,6 +83,7 @@ mod tests {
                 ModelUsageSummary {
                     model: "test-model".to_owned(),
                     turns: 2,
+                    error_turns: 0,
                     share_pct: 75.0,
                     input_tokens: 1_000,
                     output_tokens: 500,
@@ -157,11 +91,14 @@ mod tests {
                     cache_write_tokens: 200,
                     cache_hit_pct: None,
                     output_tps: None,
+                    avg_duration_ms: None,
+                    avg_ttft_ms: None,
                     cost_micros: Some(12_500),
                 },
                 ModelUsageSummary {
                     model: "test-model-alt".to_owned(),
                     turns: 1,
+                    error_turns: 0,
                     share_pct: 25.0,
                     input_tokens: 500,
                     output_tokens: 250,
@@ -169,6 +106,8 @@ mod tests {
                     cache_write_tokens: 0,
                     cache_hit_pct: None,
                     output_tps: None,
+                    avg_duration_ms: None,
+                    avg_ttft_ms: None,
                     cost_micros: None,
                 },
             ],
@@ -194,46 +133,5 @@ mod tests {
         let rendered = format_usage_markdown(StatsRange::Day, &UsageSummary::default());
         assert!(rendered.contains("Last 24 Hours"));
         assert!(rendered.contains("No usage events recorded"));
-    }
-
-    #[test]
-    fn compact_formatters_scale_units() {
-        for (micros, expected) in [
-            (0, "$0.0000"),
-            (49, "$0.0000"),
-            (50, "$0.0001"),
-            (-49, "$0.0000"),
-            (-50, "-$0.0001"),
-            (12_500, "$0.0125"),
-            (12_550, "$0.0126"),
-            (999_950, "$1.0000"),
-            (-250_000, "-$0.2500"),
-            (-12_550, "-$0.0126"),
-        ] {
-            assert_eq!(format_cost_usd(micros), expected, "micros={micros}");
-        }
-        for (tokens, expected) in [
-            (850, "850"),
-            (42_500, "42.5K"),
-            (1_250_000, "1.25M"),
-            (2_500_000_000, "2.50B"),
-        ] {
-            assert_eq!(format_tokens(tokens), expected, "tokens={tokens}");
-        }
-        for (ms, expected) in [
-            (420.0, "420ms"),
-            (1_450.0, "1.45s"),
-            (119_600.0, "2m 0s"),
-            (125_000.0, "2m 5s"),
-        ] {
-            assert_eq!(format_duration_ms(ms), expected, "ms={ms}");
-        }
-        for (bytes, expected) in [
-            (512.0, "512 B"),
-            (1_536.0, "1.5 KB"),
-            (2_097_152.0, "2.0 MB"),
-        ] {
-            assert_eq!(format_bytes(bytes), expected, "bytes={bytes}");
-        }
     }
 }

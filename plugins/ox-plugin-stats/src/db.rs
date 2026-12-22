@@ -314,6 +314,8 @@ pub struct ModelUsageSummary {
     pub model: String,
     /// Number of recorded turns.
     pub turns: u64,
+    /// Number of recorded turns that ended in an error.
+    pub error_turns: u64,
     /// Share of total tokens (or turns when tokens are zero) as a percentage (`0.0..=100.0`).
     pub share_pct: f64,
     /// Total input tokens consumed.
@@ -328,6 +330,10 @@ pub struct ModelUsageSummary {
     pub cache_hit_pct: Option<f64>,
     /// Output throughput in tokens per second across timed turns.
     pub output_tps: Option<f64>,
+    /// Mean turn duration in milliseconds, when turn duration is recorded.
+    pub avg_duration_ms: Option<f64>,
+    /// Mean time to first token in milliseconds, when TTFT metrics are recorded.
+    pub avg_ttft_ms: Option<f64>,
     /// Total estimated cost in microdollars, when at least one turn was priced.
     pub cost_micros: Option<i64>,
 }
@@ -394,6 +400,45 @@ pub struct DailyActivity {
     pub level: u8,
 }
 
+/// Aggregated daily usage metrics for a local calendar date within the selected timeframe.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DailyTrendPoint {
+    /// ISO-8601 local calendar date (`YYYY-MM-DD`).
+    pub date: String,
+    /// Total recorded turns on this date.
+    pub turns: u64,
+    /// Number of turns that ended in an error on this date.
+    pub error_turns: u64,
+    /// Distinct non-null sessions observed on this date.
+    pub sessions: u64,
+    /// Total input tokens consumed on this date.
+    pub input_tokens: u64,
+    /// Total output tokens generated on this date.
+    pub output_tokens: u64,
+    /// Total cache-read tokens on this date.
+    pub cache_read_tokens: u64,
+    /// Total cache-write tokens on this date.
+    pub cache_write_tokens: u64,
+    /// Total reasoning tokens generated on this date.
+    pub reasoning_tokens: u64,
+    /// Total estimated cost in microdollars, when at least one turn was priced.
+    pub cost_micros: Option<i64>,
+    /// Cache hit rate percentage (`cache_read / (input + cache_read + cache_write) * 100`).
+    pub cache_hit_pct: Option<f64>,
+    /// Mean turn duration in milliseconds, when turn duration is recorded.
+    pub avg_duration_ms: Option<f64>,
+}
+
+impl DailyTrendPoint {
+    /// Returns total tokens across input, output, cache read, and cache write buckets.
+    pub fn total_tokens(&self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.cache_read_tokens)
+            .saturating_add(self.cache_write_tokens)
+    }
+}
+
 /// Aggregated historical execution statistics for a single tool.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolUsageSummary {
@@ -409,6 +454,8 @@ pub struct ToolUsageSummary {
     pub error_pct: f64,
     /// Mean execution duration in milliseconds, when recorded.
     pub avg_duration_ms: Option<f64>,
+    /// Maximum execution duration in milliseconds, when recorded.
+    pub max_duration_ms: Option<i64>,
     /// Number of invocations with a recorded duration.
     pub duration_samples: u64,
     /// Mean UTF-8 output byte size, when recorded.
@@ -417,13 +464,16 @@ pub struct ToolUsageSummary {
     pub output_bytes_samples: u64,
 }
 
-/// SQLite query results used by the Markdown report and [`StatsView`](crate::view::StatsView).
+/// SQLite query results used by the Markdown report, HTML report, and
+/// [`StatsView`](crate::view::StatsView).
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct StatsReport {
     /// Overall and per-model usage aggregates for the selected timeframe.
     pub usage: UsageSummary,
     /// Contiguous [`HEATMAP_DAYS`]-day (24-week) daily token activity ending on today's local date.
     pub heatmap: Vec<DailyActivity>,
+    /// Daily token, cost, cache, and latency trend series within the selected timeframe.
+    pub daily_trends: Vec<DailyTrendPoint>,
     /// Current consecutive active-day streak (counting through today or yesterday).
     pub current_streak_days: u64,
     /// Longest consecutive active-day streak recorded in the database.

@@ -11,6 +11,7 @@ use super::section_heading_line;
 use super::table::{TableSpec, render_table_widget, table_height};
 use super::theme::{DrawCtx, StatsTheme, fg_only};
 use crate::db::{DailyActivity, parse_ymd};
+use crate::metrics::active_days_count;
 
 const PAIR_GAP_WIDTH: u16 = 3;
 const HEATMAP_GUTTER_WIDTH: usize = 4;
@@ -63,7 +64,7 @@ struct HeatmapWeek<'a> {
 }
 
 fn heatmap_lines(days: &[DailyActivity], width: u16, ctx: DrawCtx) -> Vec<Line<'static>> {
-    let active_days = days.iter().filter(|d| d.value > 0).count();
+    let active_days = active_days_count(days);
     let subtitle = if active_days == 1 {
         "1 active day".to_owned()
     } else {

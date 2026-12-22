@@ -9,8 +9,8 @@ use jiff::civil::{Date, date};
 use rusqlite::{Connection, OpenFlags, params};
 
 use super::{
-    BUSY_TIMEOUT, CURRENT_SCHEMA_VERSION, DailyActivity, HEATMAP_DAYS, ModelUsageSummary,
-    StatsDbError, StatsRange, StatsReport, ToolUsageSummary, UsageSummary,
+    BUSY_TIMEOUT, CURRENT_SCHEMA_VERSION, DailyActivity, DailyTrendPoint, HEATMAP_DAYS,
+    ModelUsageSummary, StatsDbError, StatsRange, StatsReport, ToolUsageSummary, UsageSummary,
 };
 
 const EPOCH_DATE: Date = date(1970, 1, 1);
@@ -55,11 +55,13 @@ pub fn query_stats_report(
         .map(|m| (m.model.clone(), m.share_pct));
     let (heatmap, current_streak_days, longest_streak_days, peak_day) =
         query_daily_activity(&conn, since_ms, now_ms)?;
+    let daily_trends = query_daily_trends(&conn, since_ms)?;
     let tools = query_tool_summary(&conn, since_ms)?;
 
     Ok(StatsReport {
         usage,
         heatmap,
+        daily_trends,
         current_streak_days,
         longest_streak_days,
         peak_day,
@@ -175,13 +177,16 @@ fn query_model_summaries(
         SELECT
             model,
             COUNT(*) AS turns,
+            COALESCE(SUM(CASE WHEN is_error != 0 THEN 1 ELSE 0 END), 0) AS error_turns,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
             COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
             SUM(cost_micros) AS cost_micros,
             COALESCE(SUM(CASE WHEN duration_ms > 0 THEN output_tokens ELSE 0 END), 0) AS timed_output_tokens,
-            COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms
+            COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms,
+            AVG(duration_ms) AS avg_duration_ms,
+            AVG(ttft_ms) AS avg_ttft_ms
         FROM usage_events
         WHERE (?1 IS NULL OR ts_ms >= ?1)
         GROUP BY model
@@ -196,13 +201,16 @@ fn query_model_summaries(
     let rows = stmt.query_map(params![since_ms], |row| {
         let model: String = row.get(0)?;
         let turns = non_neg_u64(row.get(1)?);
-        let input_tokens = non_neg_u64(row.get(2)?);
-        let output_tokens = non_neg_u64(row.get(3)?);
-        let cache_read_tokens = non_neg_u64(row.get(4)?);
-        let cache_write_tokens = non_neg_u64(row.get(5)?);
-        let cost_micros: Option<i64> = row.get(6)?;
-        let timed_output_tokens = non_neg_u64(row.get(7)?);
-        let model_duration_ms = non_neg_u64(row.get(8)?);
+        let error_turns = non_neg_u64(row.get(2)?);
+        let input_tokens = non_neg_u64(row.get(3)?);
+        let output_tokens = non_neg_u64(row.get(4)?);
+        let cache_read_tokens = non_neg_u64(row.get(5)?);
+        let cache_write_tokens = non_neg_u64(row.get(6)?);
+        let cost_micros: Option<i64> = row.get(7)?;
+        let timed_output_tokens = non_neg_u64(row.get(8)?);
+        let model_duration_ms = non_neg_u64(row.get(9)?);
+        let avg_duration_ms: Option<f64> = row.get(10)?;
+        let avg_ttft_ms: Option<f64> = row.get(11)?;
 
         let model_tokens = input_tokens
             .saturating_add(output_tokens)
@@ -219,6 +227,7 @@ fn query_model_summaries(
         Ok(ModelUsageSummary {
             model,
             turns,
+            error_turns,
             share_pct,
             input_tokens,
             output_tokens,
@@ -230,6 +239,8 @@ fn query_model_summaries(
                 cache_write_tokens,
             ),
             output_tps: compute_output_tps(timed_output_tokens, model_duration_ms),
+            avg_duration_ms,
+            avg_ttft_ms,
             cost_micros,
         })
     })?;
@@ -303,6 +314,71 @@ fn query_daily_activity(
     Ok((heatmap, current_streak, longest_streak, peak_day))
 }
 
+fn query_daily_trends(
+    conn: &Connection,
+    since_ms: Option<i64>,
+) -> Result<Vec<DailyTrendPoint>, rusqlite::Error> {
+    let mut stmt = conn.prepare(indoc! {"
+        SELECT
+            date(ts_ms / 1000, 'unixepoch', 'localtime') AS day,
+            COUNT(*) AS turns,
+            COALESCE(SUM(CASE WHEN is_error != 0 THEN 1 ELSE 0 END), 0) AS error_turns,
+            COUNT(DISTINCT session_id) AS sessions,
+            COALESCE(SUM(input_tokens), 0) AS input_tokens,
+            COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+            COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+            SUM(cost_micros) AS cost_micros,
+            AVG(duration_ms) AS avg_duration_ms
+        FROM usage_events
+        WHERE (?1 IS NULL OR ts_ms >= ?1)
+        GROUP BY day
+        ORDER BY day ASC
+    "})?;
+
+    let rows = stmt.query_map(params![since_ms], |row| {
+        let day: Option<String> = row.get(0)?;
+        let turns = non_neg_u64(row.get(1)?);
+        let error_turns = non_neg_u64(row.get(2)?);
+        let sessions = non_neg_u64(row.get(3)?);
+        let input_tokens = non_neg_u64(row.get(4)?);
+        let output_tokens = non_neg_u64(row.get(5)?);
+        let cache_read_tokens = non_neg_u64(row.get(6)?);
+        let cache_write_tokens = non_neg_u64(row.get(7)?);
+        let reasoning_tokens = non_neg_u64(row.get(8)?);
+        let cost_micros: Option<i64> = row.get(9)?;
+        let avg_duration_ms: Option<f64> = row.get(10)?;
+
+        Ok(day.map(|date| DailyTrendPoint {
+            date,
+            turns,
+            error_turns,
+            sessions,
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+            reasoning_tokens,
+            cost_micros,
+            cache_hit_pct: compute_cache_hit_pct(
+                input_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+            ),
+            avg_duration_ms,
+        }))
+    })?;
+
+    let mut points = Vec::new();
+    for row in rows {
+        if let Some(point) = row? {
+            points.push(point);
+        }
+    }
+    Ok(points)
+}
+
 fn query_tool_summary(
     conn: &Connection,
     since_ms: Option<i64>,
@@ -313,6 +389,7 @@ fn query_tool_summary(
             COUNT(*) AS calls,
             COALESCE(SUM(CASE WHEN is_error != 0 THEN 1 ELSE 0 END), 0) AS error_count,
             AVG(duration_ms) AS avg_duration_ms,
+            MAX(duration_ms) AS max_duration_ms,
             COUNT(duration_ms) AS duration_samples,
             AVG(output_bytes) AS avg_output_bytes,
             COUNT(output_bytes) AS output_bytes_samples
@@ -329,14 +406,16 @@ fn query_tool_summary(
         let calls = non_neg_u64(row.get(1)?);
         let error_count = non_neg_u64(row.get(2)?);
         let avg_duration_ms: Option<f64> = row.get(3)?;
-        let duration_samples = non_neg_u64(row.get(4)?);
-        let avg_output_bytes: Option<f64> = row.get(5)?;
-        let output_bytes_samples = non_neg_u64(row.get(6)?);
+        let max_duration_ms: Option<i64> = row.get(4)?;
+        let duration_samples = non_neg_u64(row.get(5)?);
+        let avg_output_bytes: Option<f64> = row.get(6)?;
+        let output_bytes_samples = non_neg_u64(row.get(7)?);
         Ok((
             tool_name,
             calls,
             error_count,
             avg_duration_ms,
+            max_duration_ms,
             duration_samples,
             avg_output_bytes,
             output_bytes_samples,
@@ -357,6 +436,7 @@ fn query_tool_summary(
                 calls,
                 error_count,
                 avg_duration_ms,
+                max_duration_ms,
                 duration_samples,
                 avg_output_bytes,
                 output_bytes_samples,
@@ -378,6 +458,7 @@ fn query_tool_summary(
                     error_count,
                     error_pct,
                     avg_duration_ms,
+                    max_duration_ms,
                     duration_samples,
                     avg_output_bytes,
                     output_bytes_samples,
