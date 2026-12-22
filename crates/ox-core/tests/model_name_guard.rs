@@ -12,6 +12,8 @@ const ALLOWED_MODEL_AWARE_FILES: &[&str] = &[
     "crates/ox-core/tests/model_name_guard.rs",
     // Validated directly against `ModelCatalog::builtin()` by `showcase_model`.
     "crates/ox-tui-previews/src/lib.rs",
+    // Generates deterministic documentation HTML report previews with showcase model names.
+    "plugins/ox-plugin-stats/examples/render_preview_html.rs",
 ];
 
 #[test]
