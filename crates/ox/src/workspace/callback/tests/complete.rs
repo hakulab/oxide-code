@@ -64,6 +64,7 @@ async fn workspace_host_callback_complete_forwards_request_and_concatenates_delt
     let result: HostCompleteResult =
         serde_json::from_value(val).expect("deserialize completion result");
     assert_eq!(result.content, "Hello, world!");
+    assert_eq!(result.stop_reason.as_deref(), Some("end_turn"));
 
     let recorded = wire.recorded_requests();
     assert_eq!(recorded.len(), 1);

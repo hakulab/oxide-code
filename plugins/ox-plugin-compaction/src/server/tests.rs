@@ -322,6 +322,7 @@ async fn run_compaction_serve_case(case: CompactionServeCase) {
         host_req.id.expect("host request should have id"),
         serde_json::to_value(HostCompleteResult {
             content: case.model_reply.to_owned(),
+            stop_reason: None,
         })
         .expect("result should serialize"),
     );

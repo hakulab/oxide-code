@@ -13,12 +13,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+anstyle-parse.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 globset.workspace = true
 indoc.workspace = true
 ox-jsonrpc.workspace = true
 ox-protocol.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-std"] }

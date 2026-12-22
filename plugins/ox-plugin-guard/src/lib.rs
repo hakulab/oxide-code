@@ -5,6 +5,7 @@
 //! `host/invoke_tool` (`invoke_subagent`).
 
 mod config;
+mod diagnostic;
 mod file_edits;
 mod render;
 mod server;

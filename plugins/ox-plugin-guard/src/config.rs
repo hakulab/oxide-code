@@ -18,7 +18,7 @@ use crate::render::DEFAULT_AUTO_CLASSIFIER_PROMPT;
 pub const DEFAULT_AGENT_MAX_TURNS: usize = 5;
 
 /// Default maximum output token budget for the `[auto_classifier]` preset.
-pub const DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS: u32 = 1_024;
+pub const DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS: u32 = 4_096;
 
 /// Default timeout in milliseconds for the `[auto_classifier]` preset.
 pub const DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS: u64 = 15_000;

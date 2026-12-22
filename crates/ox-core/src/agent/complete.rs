@@ -142,15 +142,24 @@ async fn execute_complete_request(
         .await
         .map_err(|err| HostCompleteError::Internal(format!("completion request failed: {err}")))?;
     let mut content = String::new();
+    let mut stop_reason = None;
     while let Some(event) = stream.next().await {
         let event = event.map_err(|err| {
             HostCompleteError::Internal(format!("completion stream failed: {err}"))
         })?;
-        if let ResponseEvent::TextDelta(delta) = event {
-            content.push_str(&delta);
+        match event {
+            ResponseEvent::TextDelta(delta) => content.push_str(&delta),
+            ResponseEvent::Done(reason) => {
+                let trimmed = reason.as_str().trim();
+                stop_reason = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            }
+            _ => {}
         }
     }
-    Ok(HostCompleteResult { content })
+    Ok(HostCompleteResult {
+        content,
+        stop_reason,
+    })
 }
 
 #[cfg(test)]
@@ -161,7 +170,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use crate::agent::{Agent, AgentConfig};
-    use crate::client::ResponseEvent;
+    use crate::client::{ResponseEvent, StopReason};
     use crate::test_support::{ScriptedWire, TEST_MODEL};
     use crate::tools::{ToolContext, ToolRegistry};
 
@@ -235,5 +244,89 @@ mod tests {
             cancelled.is_none(),
             "pre-cancelled token should return None"
         );
+    }
+
+    #[tokio::test]
+    async fn complete_detached_preserves_stop_reason_variants_and_omitted_done() {
+        let cases = [
+            (
+                "end_turn",
+                "finished",
+                Some(StopReason::EndTurn),
+                Some("end_turn"),
+            ),
+            (
+                "max_tokens",
+                "cut off",
+                Some(StopReason::MaxTokens),
+                Some("max_tokens"),
+            ),
+            (
+                "tool_use",
+                "tool call",
+                Some(StopReason::ToolUse),
+                Some("tool_use"),
+            ),
+            (
+                "stop_sequence",
+                "stopped",
+                Some(StopReason::StopSequence),
+                Some("stop_sequence"),
+            ),
+            (
+                "other",
+                "filtered",
+                Some(StopReason::Other("content_filter".into())),
+                Some("content_filter"),
+            ),
+            (
+                "empty other",
+                "empty other",
+                Some(StopReason::Other(String::new())),
+                None,
+            ),
+            (
+                "whitespace other",
+                "blank other",
+                Some(StopReason::Other("   ".into())),
+                None,
+            ),
+            ("omitted done", "no done event", None, None),
+        ];
+        let responses = cases
+            .iter()
+            .map(|(_, text, stop_reason, _)| {
+                let mut events = vec![Ok(ResponseEvent::TextDelta((*text).into()))];
+                if let Some(reason) = stop_reason {
+                    events.push(Ok(ResponseEvent::Done(reason.clone())));
+                }
+                Ok(events)
+            })
+            .collect();
+        let wire = Arc::new(ScriptedWire::new(responses));
+        let agent = test_agent(Arc::clone(&wire));
+        let params = HostCompleteParams {
+            prompt: "Classify".into(),
+            system: None,
+            profile: None,
+            model: None,
+            reasoning_effort: None,
+            max_tokens: Some(64),
+            session_id: None,
+        };
+
+        for (label, expected_content, _, expected_reason) in cases {
+            let res = agent
+                .complete_detached(&params, None, CancellationToken::new())
+                .await
+                .expect("not cancelled")
+                .expect("completion should succeed");
+            assert_eq!(res.content, expected_content, "case `{label}`");
+            assert_eq!(
+                res.stop_reason.as_deref(),
+                expected_reason,
+                "case `{label}`"
+            );
+        }
     }
 }

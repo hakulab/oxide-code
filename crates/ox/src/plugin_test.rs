@@ -136,6 +136,7 @@ impl HostCallback for ConformanceHostCallback {
 
             HostRequest::Complete(_) => serde_json::to_value(HostCompleteResult {
                 content: "conformance harness stub completion".into(),
+                stop_reason: None,
             })
             .map_err(|err| RpcError::internal_error(err.to_string()))?,
 
