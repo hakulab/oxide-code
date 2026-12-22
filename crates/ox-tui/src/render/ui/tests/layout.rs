@@ -286,6 +286,85 @@ fn render_input_border_styles_and_cursor_positioning() {
 }
 
 #[test]
+fn render_busy_composer_keeps_cursor_visible_with_dimmed_chrome() {
+    let mut app = test_app();
+    app.submit_user_message("run checks".into(), Vec::new());
+    assert!(app.is_busy());
+
+    let (empty_buf, empty_cursor) = super::render_frame(&app, 80, 14);
+    let empty_screen = crate::test_support::buffer_text(&empty_buf);
+    let composer_y = u16::try_from(find_row(&empty_screen, "Working...")).expect("row fits u16");
+
+    assert_eq!(empty_cursor, Position::new(2, composer_y));
+    assert_eq!(
+        empty_buf[(0, composer_y - 1)].style().fg,
+        app.theme().chrome.border.fg,
+        "busy composer border should remain dimmed"
+    );
+    assert_eq!(
+        empty_buf[(0, composer_y)].style().fg,
+        app.theme().chrome.muted.fg,
+        "busy composer prompt should remain dimmed"
+    );
+
+    type_text(&mut app, "steer");
+
+    let (typed_buf, typed_cursor) = super::render_frame(&app, 80, 14);
+    let typed_screen = crate::test_support::buffer_text(&typed_buf);
+    let typed_y = u16::try_from(find_row(&typed_screen, "❯ steer")).expect("row fits u16");
+
+    assert_eq!(typed_cursor, Position::new(7, typed_y));
+    assert_eq!(
+        typed_buf[(0, typed_y - 1)].style().fg,
+        app.theme().chrome.border.fg,
+        "busy composer border should remain dimmed while typing"
+    );
+}
+
+#[test]
+fn render_busy_composer_yields_cursor_to_overlay_and_side_panes() {
+    let mut app = test_app();
+    app.submit_user_message("run checks".into(), Vec::new());
+    type_text(&mut app, "draft");
+    app.open_overlay(Overlay::confirm("Quit", "Exit now?"));
+
+    let (overlay_buf, overlay_cursor) = super::render_frame(&app, 80, 14);
+    let overlay_screen = crate::test_support::buffer_text(&overlay_buf);
+    let composer_y = u16::try_from(find_row(&overlay_screen, "❯ draft")).expect("row fits u16");
+
+    assert_ne!(
+        overlay_cursor.y, composer_y,
+        "composer must not place cursor while an overlay is open"
+    );
+
+    _ = app.handle_key(key(KeyCode::Esc));
+    assert!(app.overlay().is_none());
+    app.open_side_chat(None, "Audit".into(), app.messages().to_vec(), 1);
+
+    let (side_buf, side_cursor) = super::render_frame(&app, 120, 24);
+    let split_x = (0..120u16)
+        .find(|&x| side_buf[(x, 0)].symbol() == "╭")
+        .expect("side pane top-left border");
+
+    assert!(
+        side_cursor.x >= split_x,
+        "busy main composer must not steal cursor from focused side chat ({} < {split_x})",
+        side_cursor.x
+    );
+
+    _ = app.open_diff_pane(true);
+
+    let (diff_buf, diff_cursor) = super::render_frame(&app, 120, 24);
+    let diff_screen = crate::test_support::buffer_text(&diff_buf);
+    let diff_composer_y = u16::try_from(find_row(&diff_screen, "❯ draft")).expect("row fits u16");
+
+    assert_ne!(
+        diff_cursor.y, diff_composer_y,
+        "busy main composer must not place cursor while diff pane is focused"
+    );
+}
+
+#[test]
 fn render_uses_configured_prompt_and_hint_separator_for_prompt_style_and_hints() {
     let mut cfg = TuiConfig::default();
     cfg.chrome.prefixes.user = ">> ".into();

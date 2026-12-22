@@ -137,9 +137,9 @@ pub(super) fn render_input(
 ) {
     let cfg = &config.input;
     let ascii = config.glyphs.is_ascii();
-    let focused =
-        !app.is_busy() && app.focus_target() == FocusTarget::Normal(NormalFocus::Composer);
-    let border_style = if focused {
+    let composer_focused = app.focus_target() == FocusTarget::Normal(NormalFocus::Composer);
+    let active_chrome = !app.is_busy() && composer_focused;
+    let border_style = if active_chrome {
         ctx.theme.chrome.border_focused
     } else {
         ctx.theme.chrome.border
@@ -150,7 +150,7 @@ pub(super) fn render_input(
         .and_then(|mode| format_session_mode_badge(mode, ctx, ascii));
     let content_area =
         render_input_border(cfg.border, border_style, mode_badge, ascii, frame, area);
-    let prompt_style = if focused {
+    let prompt_style = if active_chrome {
         ctx.theme.message.user_prefix
     } else {
         ctx.theme.chrome.muted
@@ -165,7 +165,7 @@ pub(super) fn render_input(
         .collect();
     frame.render_widget(Paragraph::new(visible_lines), content_area);
 
-    if focused && content_area.width > 0 && content_area.height > 0 {
+    if composer_focused && content_area.width > 0 && content_area.height > 0 {
         place_input_cursor(content_area, cursor_pos.0, cursor_pos.1, scroll_y, frame);
     }
 }
