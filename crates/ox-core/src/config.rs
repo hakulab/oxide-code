@@ -4,6 +4,7 @@ mod compaction;
 mod loader;
 mod profile;
 mod provider;
+mod sandbox;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,7 @@ pub use profile::{
     AgentProfile, ProfileError, discover_profiles_in_dir, parse_profile_content, parse_profile_file,
 };
 pub use provider::{ModelConfig, ProviderConfig, ProviderWire, ResolvedCredential};
+pub use sandbox::{DEFAULT_DENY_READ_PATHS, DEFAULT_PROTECTED_SUBPATHS, SandboxConfig};
 
 /// User-facing message emitted when runtime model switching is unavailable in the active session.
 pub const MODEL_SWITCHING_UNAVAILABLE_MESSAGE: &str =
@@ -230,6 +232,9 @@ pub struct Config {
     /// Conversation compaction configuration (`[compaction]` in `config.toml`).
     #[serde(default)]
     pub compaction: CompactionConfig,
+    /// OS-level sandbox configuration (`[sandbox]` in `config.toml`).
+    #[serde(default)]
+    pub sandbox: SandboxConfig,
 }
 
 impl Config {

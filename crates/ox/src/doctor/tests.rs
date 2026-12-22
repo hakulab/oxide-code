@@ -4,18 +4,20 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
 use indoc::{formatdoc, indoc};
-use ox_core::config::{Config, LoadedConfig};
+use ox_core::config::{Config, LoadedConfig, SandboxConfig};
 use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
 use ox_core::plugin::PluginConfig;
 use ox_core::sqlite::SqliteInspection;
 use ox_core::test_support::TEST_MODEL;
 use ox_core::trust::TrustDecision;
 use ox_plugin_stats::StatsStore;
+use ox_sys::sandbox::{SandboxBackend, SandboxProbe};
 use serde_json::json;
 use tempfile::TempDir;
 
 use super::config::{check_config_with_bundled, check_models_catalog, check_packages};
 use super::network::{check_tls_proxy, redact_proxy_url};
+use super::sandbox::check_sandbox_with_probe;
 use super::storage::{
     SQLITE_WAL_WARN_BYTES, default_stats_db_path, resolve_stats_db_path,
     storage_check_from_inspection_with_wal_threshold,
@@ -1171,6 +1173,74 @@ fn redact_proxy_url_masks_credentials_and_preserves_plain_urls() {
         redact_proxy_url("socks5://user@127.0.0.1:1080"),
         "socks5://[REDACTED]@127.0.0.1:1080"
     );
+}
+
+#[test]
+fn check_sandbox_with_probe_reports_each_backend_and_disabled_state() {
+    let dir = TempDir::new().expect("tempdir");
+    let enabled_cfg = SandboxConfig::default();
+
+    let seatbelt = check_sandbox_with_probe(
+        &enabled_cfg,
+        dir.path(),
+        SandboxProbe {
+            backend: SandboxBackend::Seatbelt,
+            details: vec!["seatbelt: /usr/bin/sandbox-exec available".to_owned()],
+        },
+    );
+    assert_eq!(seatbelt.name, "sandbox");
+    assert_eq!(seatbelt.status, CheckStatus::Pass);
+    assert!(seatbelt.summary.contains("Seatbelt"));
+
+    let bwrap = check_sandbox_with_probe(
+        &enabled_cfg,
+        dir.path(),
+        SandboxProbe {
+            backend: SandboxBackend::LinuxBwrapLandlock,
+            details: vec!["bwrap: available".to_owned()],
+        },
+    );
+    assert_eq!(bwrap.status, CheckStatus::Pass);
+    assert!(bwrap.summary.contains("bwrap"));
+
+    let landlock_only = check_sandbox_with_probe(
+        &enabled_cfg,
+        dir.path(),
+        SandboxProbe {
+            backend: SandboxBackend::LinuxLandlockOnly,
+            details: vec!["bwrap: unavailable".to_owned()],
+        },
+    );
+    assert_eq!(landlock_only.status, CheckStatus::Warn);
+    assert!(landlock_only.summary.contains("without bwrap"));
+
+    let unavailable = check_sandbox_with_probe(
+        &enabled_cfg,
+        dir.path(),
+        SandboxProbe {
+            backend: SandboxBackend::Unavailable {
+                reason: "kernel too old".to_owned(),
+            },
+            details: Vec::new(),
+        },
+    );
+    assert_eq!(unavailable.status, CheckStatus::Warn);
+    assert!(unavailable.summary.contains("kernel too old"));
+
+    let disabled_cfg = SandboxConfig {
+        enabled: false,
+        ..SandboxConfig::default()
+    };
+    let disabled = check_sandbox_with_probe(
+        &disabled_cfg,
+        dir.path(),
+        SandboxProbe {
+            backend: SandboxBackend::Seatbelt,
+            details: Vec::new(),
+        },
+    );
+    assert_eq!(disabled.status, CheckStatus::Warn);
+    assert!(disabled.summary.contains("disabled"));
 }
 
 fn check_config(

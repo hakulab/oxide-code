@@ -4,6 +4,7 @@ BADF
 bwrap
 cachix
 Catppuccin
+chdir
 chrt
 clippy
 CLOEXEC
@@ -16,7 +17,9 @@ devkit
 direnv
 doas
 dorny
+dtracehelper
 envrc
+EPERM
 EROFS
 esac
 esbuild
@@ -27,6 +30,8 @@ geteuid
 getpid
 getuid
 Ghostty
+GOMODCACHE
+GOPATH
 hakula
 hakulattic
 idents
@@ -47,6 +52,7 @@ mkfifo
 MSVC
 nawk
 ncpu
+netrc
 nixfmt
 nixos
 nixpkgs
@@ -61,6 +67,7 @@ nums
 openpty
 osascript
 oxalica
+parameterizes
 pgid
 pkexec
 pkgs
@@ -71,6 +78,7 @@ RDONLY
 rects
 resvg
 rfind
+riscv
 rmcp
 rposition
 RRGGBB
@@ -81,6 +89,7 @@ rustix
 rustls
 saphyr
 Sarasa
+SBPL
 schemars
 serde
 sgconfig
@@ -99,6 +108,7 @@ syntect
 taiki
 taplo
 tcsh
+tmpfs
 tspan
 TSTP
 TTFT
@@ -109,6 +119,7 @@ unarchiving
 uncacheable
 unpoisoned
 usize
+VSOCK
 WakaTime
 webp
 webpki

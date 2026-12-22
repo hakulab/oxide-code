@@ -7,6 +7,7 @@ mod logging;
 mod mcp;
 mod plugin_test;
 mod runtime;
+mod sandbox_exec;
 mod sessions;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -33,6 +34,8 @@ use crate::sessions::{
     run_sessions_vacuum,
 };
 use crate::workspace::resolve_workspace_trust;
+
+pub use crate::sandbox_exec::try_run_sandbox_exec;
 
 /// Terminal-based AI coding assistant.
 #[derive(Debug, Parser)]

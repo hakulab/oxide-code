@@ -3,5 +3,6 @@
 
 pub mod fs;
 pub mod process;
+pub mod sandbox;
 pub mod sync;
 pub mod xdg;

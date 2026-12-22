@@ -3932,6 +3932,55 @@
     "title": "RenderContextInput",
     "type": "object"
   },
+  "SandboxSpec": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Resolved OS-level sandbox policy passed from the host to sandbox executors and plugins.",
+    "properties": {
+      "allow_network": {
+        "description": "Whether outbound network access is permitted inside the sandbox.",
+        "type": "boolean"
+      },
+      "deny_read_paths": {
+        "description": "Sensitive paths blocked from both reads and writes (such as `~/.ssh`).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "enforce_file_tools": {
+        "description": "Whether built-in file tools also enforce the sandbox path boundaries.",
+        "type": "boolean"
+      },
+      "read_only_subpaths": {
+        "description": "Subpaths inside writable roots that remain read-only (such as `.git/hooks`).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "workdir": {
+        "description": "Canonicalized workspace root directory.",
+        "type": "string"
+      },
+      "writable_roots": {
+        "description": "Absolute directory roots where subprocesses may create, modify, or delete files.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "workdir",
+      "writable_roots",
+      "read_only_subpaths",
+      "deny_read_paths",
+      "allow_network",
+      "enforce_file_tools"
+    ],
+    "title": "SandboxSpec",
+    "type": "object"
+  },
   "ServiceRestartParams": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Parameters for the `service/restart` host request.",

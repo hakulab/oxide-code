@@ -2,6 +2,7 @@
 
 pub mod display;
 pub mod plugin;
+pub mod sandbox;
 pub mod tui;
 
 #[cfg(test)]

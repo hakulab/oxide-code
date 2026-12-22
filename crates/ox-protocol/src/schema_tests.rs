@@ -24,6 +24,7 @@ use crate::plugin::{
     TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams,
     ToolCallResult, ToolDefinition, negotiate_protocol,
 };
+use crate::sandbox::SandboxSpec;
 use crate::tui::{
     AnsiPalette, ContextInput, GlyphsInput, ModelInput, PluginThemeInput, PluginViewPayload,
     RenderContextInput, StatusLineInput, StatusLineOutput, ThemeInput, ThemeStyle, ViewFilter,
@@ -451,6 +452,8 @@ fn current_v1_wire_schema() -> Value {
     insert_schema::<DisplayBlock>(&mut schemas, "DisplayBlock");
     insert_schema::<DisplayField>(&mut schemas, "DisplayField");
     insert_schema::<ToolDisplay>(&mut schemas, "ToolDisplay");
+
+    insert_schema::<SandboxSpec>(&mut schemas, "SandboxSpec");
 
     insert_schema::<AnsiPalette>(&mut schemas, "AnsiPalette");
     insert_schema::<ContextInput>(&mut schemas, "ContextInput");
