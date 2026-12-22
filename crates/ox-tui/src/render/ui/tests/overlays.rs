@@ -3,10 +3,13 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyModifiers, MouseEvent, MouseEventKind};
 use futures_util::StreamExt as _;
+use indoc::{formatdoc, indoc};
 use insta::assert_snapshot;
-use ox_core::agent::{Agent, AgentConfig, AgentEvent, RunOptions};
+use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, RunOptions};
+use ox_core::client::StopReason;
 use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use ox_core::message::Message;
+use ox_core::subagent::TeammateState;
 use ox_core::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, text_turn, tool_call_turn};
 use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, ToolContext, ToolRegistry};
 use ratatui::layout::Position;
@@ -16,15 +19,19 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::{
     key, render_buffer, render_frame, render_snapshot, render_snapshot_matrix, render_to_string,
-    row_text, test_app, type_text,
+    rounded_box_bounds, row_text, test_app, type_text,
 };
 use crate::app::{App, PERMISSION_GUARD_WINDOW};
+use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget, PermissionChoice};
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::permissions::{PendingPermissionRequest, permission_channel};
 use crate::render::hit_map::HitTarget;
-use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
-use crate::test_support::{enqueue_permission, find_text};
+use crate::render::statusline::parse_ansi_lines;
+use crate::style::config::{LayoutSlot, TuiConfig, load_builtin_tui_preset, resolve_tui_config};
+use crate::test_support::{
+    enqueue_permission, find_text, is_blank_boxed_row, spawn_subagent_event,
+};
 
 #[test]
 fn render_displays_inline_overlays_between_transcript_and_input() {
@@ -1012,4 +1019,353 @@ fn assert_guarded_permission_overlay_render(
             "unlocked button {label:?} should restore expected overlay style"
         );
     }
+}
+
+#[test]
+fn inline_overlays_add_top_margin_above_transcript_and_drop_it_when_cramped() {
+    for (label, overlay, expect_internal_padding, cramped_h) in sample_inline_overlays() {
+        let mut app = app_with_filled_transcript();
+        app.open_overlay(overlay);
+
+        let normal_buf = render_buffer(&app, 90, 24);
+        let (top_y, bottom_y) = rounded_box_bounds(&normal_buf, label);
+        assert!(
+            top_y >= 2,
+            "{label}: expected transcript and top margin above overlay, got top_y={top_y}"
+        );
+        let margin_row = row_text(&normal_buf, top_y - 1);
+        assert!(
+            margin_row.trim().is_empty(),
+            "{label}: row directly above overlay top border must be blank, got {margin_row:?}"
+        );
+        assert!(
+            (0..top_y - 1).any(|y| row_text(&normal_buf, y).contains("reply line")),
+            "{label}: transcript content must appear above the blank top margin"
+        );
+        if expect_internal_padding {
+            let top_inner = row_text(&normal_buf, top_y + 1);
+            let bottom_inner = row_text(&normal_buf, bottom_y - 1);
+            assert!(
+                is_blank_boxed_row(&top_inner),
+                "{label}: expected blank internal top padding row, got {top_inner:?}"
+            );
+            assert!(
+                is_blank_boxed_row(&bottom_inner),
+                "{label}: expected blank internal bottom padding row, got {bottom_inner:?}"
+            );
+        }
+
+        let cramped_buf = render_buffer(&app, 90, cramped_h);
+        let (cramped_top_y, _) = rounded_box_bounds(&cramped_buf, label);
+        assert!(
+            cramped_top_y >= 3,
+            "{label}: expected transcript rows visible above cramped overlay, got cramped_top_y={cramped_top_y}"
+        );
+        let cramped_above_row = row_text(&cramped_buf, cramped_top_y - 1);
+        assert!(
+            !cramped_above_row.trim().is_empty(),
+            "{label}: cramped layout should drop top margin right against transcript, got {cramped_above_row:?}"
+        );
+
+        for tiny_h in 0..=6 {
+            _ = render_buffer(&app, 90, tiny_h);
+        }
+    }
+}
+
+#[test]
+fn confirm_overlay_margin_fit_boundary() {
+    let mut app = app_with_filled_transcript();
+    app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
+
+    // Minimum rows without margin: transcript (3) + confirm (5) + single-line input (3) = 11.
+    let cramped_buf = render_buffer(&app, 90, 11);
+    let (cramped_top_y, _) = rounded_box_bounds(&cramped_buf, "confirm at min_rows");
+    assert_eq!(cramped_top_y, 3);
+    let cramped_above = row_text(&cramped_buf, cramped_top_y - 1);
+    assert!(
+        !cramped_above.trim().is_empty(),
+        "confirm at min_rows must drop top margin, got {cramped_above:?}"
+    );
+
+    let fit_buf = render_buffer(&app, 90, 12);
+    let (fit_top_y, _) = rounded_box_bounds(&fit_buf, "confirm at min_rows + 1");
+    assert_eq!(fit_top_y, 4);
+    let margin_row = row_text(&fit_buf, fit_top_y - 1);
+    assert!(
+        margin_row.trim().is_empty(),
+        "confirm at min_rows + 1 must add blank top margin, got {margin_row:?}"
+    );
+    let transcript_row = row_text(&fit_buf, fit_top_y - 2);
+    assert!(
+        !transcript_row.trim().is_empty(),
+        "transcript must sit directly above top margin, got {transcript_row:?}"
+    );
+}
+
+#[test]
+fn overlay_top_margin_respects_preceding_slot_rules() {
+    for (label, slots) in [
+        (
+            "input_first",
+            vec![LayoutSlot::Input, LayoutSlot::Statusline],
+        ),
+        (
+            "empty_statusline_before_input",
+            vec![LayoutSlot::Statusline, LayoutSlot::Input],
+        ),
+    ] {
+        let mut cfg = TuiConfig::default();
+        cfg.layout.slots = slots;
+        let mut app = test_app().with_tui_config(cfg);
+        app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
+        let buf = render_buffer(&app, 90, 16);
+        let first_row = row_text(&buf, 0);
+        assert!(
+            first_row.starts_with('╭'),
+            "{label}: expected overlay top border on row 0, got {first_row:?}"
+        );
+    }
+
+    let mut status_cfg = TuiConfig::default();
+    status_cfg.layout.slots = vec![LayoutSlot::Statusline, LayoutSlot::Input];
+    let mut status_app = test_app().with_tui_config(status_cfg);
+    status_app.set_statusline_lines(parse_ansi_lines(["model | 42%"]));
+    status_app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
+    let status_buf = render_buffer(&status_app, 90, 16);
+    assert!(row_text(&status_buf, 0).contains("model | 42%"));
+    assert_eq!(row_text(&status_buf, 1).trim(), "");
+    assert!(row_text(&status_buf, 2).starts_with('╭'));
+
+    let mut hints_cfg = TuiConfig::default();
+    hints_cfg.layout.slots = vec![LayoutSlot::Hints, LayoutSlot::Input];
+    let mut hints_app = test_app().with_tui_config(hints_cfg);
+    hints_app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
+    let hints_buf = render_buffer(&hints_app, 90, 16);
+    assert!(row_text(&hints_buf, 0).contains("Enter send"));
+    assert_eq!(row_text(&hints_buf, 1).trim(), "");
+    assert!(row_text(&hints_buf, 2).starts_with('╭'));
+}
+
+#[test]
+fn scrollable_overlay_budgets_against_real_chrome() {
+    let mut cfg = TuiConfig::default();
+    cfg.layout.slots = vec![
+        LayoutSlot::Header,
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+        LayoutSlot::Statusline,
+        LayoutSlot::Hints,
+    ];
+    let mut app = app_with_filled_transcript().with_tui_config(cfg);
+    app.set_statusline_lines(parse_ansi_lines(["model | 42%"]));
+    app.set_input(
+        indoc! {"
+            draft line 1
+            draft line 2
+            draft line 3"
+        }
+        .to_owned(),
+    );
+    let long_body = (1..=20)
+        .map(|n| format!("Line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.open_overlay(Overlay::info("Context", long_body, false));
+
+    // Real chrome reserve: header (1) + transcript (3) + 3-line input (5) + statusline (1) +
+    // hints (1) + top margin (1) = 12, leaving 10 rows for the overlay at height 22.
+    let buf = render_buffer(&app, 90, 22);
+    let (top_y, bottom_y) = rounded_box_bounds(&buf, "scrollable overlay");
+    assert_eq!(top_y, 5);
+    assert_eq!(bottom_y - top_y + 1, 10);
+    let margin_row = row_text(&buf, top_y - 1);
+    assert!(
+        margin_row.trim().is_empty(),
+        "real-chrome budgeting must preserve blank top margin, got {margin_row:?}"
+    );
+    assert!(row_text(&buf, 0).contains("ox"));
+    assert!(row_text(&buf, top_y - 2).contains("reply line"));
+    assert!(row_text(&buf, bottom_y).contains("↓ 1-6/20"));
+    assert!(row_text(&buf, 16).contains("draft line 1"));
+    assert!(row_text(&buf, 18).contains("draft line 3"));
+    assert!(row_text(&buf, 20).contains("model | 42%"));
+    assert!(row_text(&buf, 21).contains("Enter send"));
+}
+
+#[test]
+fn tall_overlays_preserve_multi_task_strip_and_top_margin_on_tall_viewport() {
+    let long_info_body = (1..=45)
+        .map(|n| format!("Info line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let long_permission_args = (1..=45)
+        .map(|n| format!("arg_{n:02}=value_{n:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let cases = [
+        ("info", Overlay::info("Context", long_info_body, false)),
+        (
+            "permission",
+            Overlay::permission(
+                "Permission Required",
+                formatdoc! {"
+                    Allow `bash`?
+
+                    {long_permission_args}"
+                },
+                true,
+                Some("bash: cargo test".into()),
+            ),
+        ),
+    ];
+
+    for (label, overlay) in cases {
+        let mut app = app_with_filled_transcript();
+        for idx in 1..=3 {
+            app.apply_team_event(spawn_subagent_event(
+                &format!("worker-{idx}"),
+                &format!("step {idx}"),
+                TeammateState::Running,
+            ));
+        }
+        app.open_overlay(overlay);
+
+        let buf = render_buffer(&app, 90, 40);
+
+        let (top_y, bottom_y) = rounded_box_bounds(&buf, label);
+        assert_eq!(
+            top_y, 4,
+            "{label}: expected 3 transcript rows + 1 top margin"
+        );
+        let margin_row = row_text(&buf, top_y - 1);
+        assert!(
+            margin_row.trim().is_empty(),
+            "{label}: expected blank top margin row above tall overlay, got {margin_row:?}"
+        );
+        assert!(
+            (0..top_y - 1).any(|y| row_text(&buf, y).contains("reply line")),
+            "{label}: expected transcript above top margin"
+        );
+        assert_eq!(
+            bottom_y - top_y + 1,
+            30,
+            "{label}: expected overlay to use remaining height without starving task strip"
+        );
+        for idx in 1..=3 {
+            let row = 36 + idx;
+            let task_row = row_text(&buf, row);
+            assert!(
+                task_row.contains(&format!("worker-{idx}")),
+                "{label}: expected multi-row task strip entry worker-{idx} on row {row}, got {task_row:?}"
+            );
+        }
+    }
+}
+
+fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool, u16)> {
+    let long_args = (1..=18)
+        .map(|i| format!("arg_{i:02}=value_{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let inspector_items = ["alpha", "beta"]
+        .into_iter()
+        .map(|name| InspectorItem {
+            id: name.into(),
+            depth: 0,
+            status: InspectorStatus::Ok,
+            name: name.into(),
+            tag: None,
+            summary: "ready".into(),
+            details: Vec::new(),
+            actions: Vec::new(),
+        })
+        .collect();
+    let info_body = formatdoc! {"
+        Model: {TEST_MODEL}
+
+        Tokens: 42%"
+    };
+    let permission_message = formatdoc! {"
+        Allow `bash`?
+
+        {long_args}"
+    };
+    vec![
+        ("info", Overlay::info("Context", info_body, false), true, 11),
+        (
+            "inspector",
+            Overlay::inspector(InspectorState::new(
+                "Plugins",
+                "empty",
+                inspector_items,
+                Vec::new(),
+            )),
+            true,
+            10,
+        ),
+        (
+            "select",
+            Overlay::select("Model", vec!["alpha".into(), "beta".into()]),
+            false,
+            12,
+        ),
+        (
+            "confirm",
+            Overlay::confirm("Clear", "Discard history?"),
+            false,
+            11,
+        ),
+        (
+            "permission",
+            Overlay::permission(
+                "Permission Required",
+                permission_message,
+                true,
+                Some("bash: cargo test".into()),
+            ),
+            false,
+            16,
+        ),
+        (
+            "palette",
+            Overlay::palette(
+                "Commands",
+                vec![
+                    PaletteEntry {
+                        name: "/help".into(),
+                        description: "Show help".into(),
+                        shortcut: None,
+                        target: PaletteTarget::SlashCommand("help".into()),
+                    },
+                    PaletteEntry {
+                        name: "/clear".into(),
+                        description: "Clear transcript".into(),
+                        shortcut: None,
+                        target: PaletteTarget::SlashCommand("clear".into()),
+                    },
+                ],
+            ),
+            false,
+            12,
+        ),
+        ("input", Overlay::input("Tag"), false, 9),
+    ]
+}
+
+fn app_with_filled_transcript() -> App {
+    let mut app = test_app();
+    for i in 1..=8 {
+        app.submit_user_message(format!("turn {i}"), Vec::new());
+        app.apply_agent_event(AgentEvent::TextDelta(formatdoc! {"
+            reply line {i}a
+            reply line {i}b"
+        }));
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        });
+    }
+    app
 }

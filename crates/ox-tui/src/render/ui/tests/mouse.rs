@@ -13,11 +13,12 @@ use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use ratatui::buffer::Buffer;
 use serde_json::json;
 
-use super::{ctrl, key, render_buffer, test_app, type_text};
+use super::{ctrl, key, render_buffer, rounded_box_bounds, row_text, test_app, type_text};
 use crate::app::{
     App, AppAction, CODE_BLOCK_COPIED_TTL, CodeBlockId, CodeBlockSurface, FullscreenMode,
     MAX_TASK_PREVIEW_ENTRIES, ResumePreviewTarget, ResumeState, TaskId, TranscriptEntry,
 };
+use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::statusline::{
@@ -278,6 +279,90 @@ fn palette_overlay_scrolls_clicks_actions_and_dismisses_without_click_through() 
 
     assert_eq!(quit_action, Some(AppAction::Quit));
     assert!(app.should_quit());
+}
+
+#[test]
+fn overlay_top_margin_dismisses_while_internal_padding_keeps_overlay_open() {
+    let mut app = test_app();
+    push_completed_tool_turn(&mut app, "inspect", "read_file", "ok");
+
+    app.open_overlay(Overlay::info(
+        "Context",
+        indoc! {"
+            Line A
+
+            Line B"
+        },
+        false,
+    ));
+    let buf = render_buffer(&app, 90, 24);
+    let (top_y, bottom_y) = rounded_box_bounds(&buf, "info overlay");
+    assert!(top_y > 0 && row_text(&buf, top_y - 1).trim().is_empty());
+
+    assert_eq!(app.handle_mouse(left_click(4, top_y + 1)), None);
+    assert!(matches!(app.overlay(), Some(Overlay::Info { .. })));
+
+    assert_eq!(app.handle_mouse(left_click(4, bottom_y - 1)), None);
+    assert!(matches!(app.overlay(), Some(Overlay::Info { .. })));
+
+    assert_eq!(app.handle_mouse(left_click(4, top_y - 1)), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
+    assert!(!app.expanded());
+
+    let items = vec![
+        InspectorItem {
+            id: "first".into(),
+            depth: 0,
+            status: InspectorStatus::Ok,
+            name: "first".into(),
+            tag: None,
+            summary: "ok".into(),
+            details: vec!["first detail".into()],
+            actions: Vec::new(),
+        },
+        InspectorItem {
+            id: "second".into(),
+            depth: 0,
+            status: InspectorStatus::Ok,
+            name: "second".into(),
+            tag: None,
+            summary: "ok".into(),
+            details: vec!["second detail".into()],
+            actions: Vec::new(),
+        },
+    ];
+    let mut state = InspectorState::new("Plugins", "empty", items, Vec::new());
+    assert!(state.select_index(1));
+    app.open_overlay(Overlay::inspector(state));
+    let buf = render_buffer(&app, 90, 24);
+    let (top_y, bottom_y) = rounded_box_bounds(&buf, "inspector overlay");
+    assert!(top_y > 0 && row_text(&buf, top_y - 1).trim().is_empty());
+
+    assert_eq!(app.handle_mouse(left_click(4, top_y + 1)), None);
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Inspector(state))
+            if state.selected_index() == Some(1) && !state.is_expanded("first")
+    ));
+
+    assert_eq!(app.handle_mouse(left_click(4, bottom_y - 1)), None);
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Inspector(state))
+            if state.selected_index() == Some(1) && !state.is_expanded("second")
+    ));
+
+    assert_eq!(app.handle_mouse(left_click(4, top_y + 2)), None);
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Inspector(state))
+            if state.selected_index() == Some(0) && !state.is_expanded("first")
+    ));
+
+    assert_eq!(app.handle_mouse(left_click(4, top_y - 1)), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
 }
 
 #[test]

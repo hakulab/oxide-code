@@ -74,3 +74,13 @@ fn render_snapshot_matrix<L: Display>(sections: impl IntoIterator<Item = (L, Str
         .collect::<Vec<_>>()
         .join("\n\n")
 }
+
+fn rounded_box_bounds(buf: &Buffer, label: &str) -> (u16, u16) {
+    let top_y = (0..buf.area.height)
+        .find(|&y| row_text(buf, y).starts_with('╭'))
+        .unwrap_or_else(|| panic!("{label}: expected rounded box top border"));
+    let bottom_y = (0..buf.area.height)
+        .rfind(|&y| row_text(buf, y).starts_with('╰'))
+        .unwrap_or_else(|| panic!("{label}: expected rounded box bottom border"));
+    (top_y, bottom_y)
+}

@@ -7,7 +7,7 @@ mod scrollable;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::widgets::{Block, Borders};
+use ratatui::widgets::{Block, Borders, Padding};
 use unicode_width::UnicodeWidthStr as _;
 
 use self::lists::{
@@ -19,7 +19,8 @@ use self::prompts::{
     permission_button_rows, render_confirm_overlay, render_permission_overlay,
 };
 use self::scrollable::{
-    InfoView, build_inspector_lines, info_body_lines, render_info_overlay, render_inspector_overlay,
+    InfoView, build_inspector_lines, info_body_lines, render_info_overlay,
+    render_inspector_overlay, scrollable_overlay_height,
 };
 use super::primitives::bordered_block;
 use crate::app::App;
@@ -29,7 +30,6 @@ use crate::render::wrapping::truncate_to_width;
 use crate::style::theme::RenderCtx;
 
 const MIN_CONFIRM_BODY_LINES: u16 = 4;
-const MIN_INFO_BODY_LINES: u16 = 4;
 const OVERLAY_HORIZONTAL_PADDING: u16 = 1;
 const OVERLAY_HORIZONTAL_CHROME: u16 = 2 + OVERLAY_HORIZONTAL_PADDING * 2;
 
@@ -44,7 +44,7 @@ pub(super) fn overlay_height(
     app: &App,
     overlay: &Overlay,
     ctx: RenderCtx<'_>,
-    viewport_height: u16,
+    max_height: u16,
     ascii: bool,
 ) -> u16 {
     match overlay {
@@ -64,7 +64,7 @@ pub(super) fn overlay_height(
             )
             .unwrap_or(1);
             let fixed_rows = 3_u16.saturating_add(button_rows);
-            let max_body = prompt_max_body_rows(fixed_rows, viewport_height);
+            let max_body = prompt_max_body_rows(fixed_rows, max_height);
             let message_rows = confirm_message_lines(
                 message,
                 None,
@@ -74,7 +74,7 @@ pub(super) fn overlay_height(
                 ascii,
             )
             .len();
-            prompt_overlay_height(message_rows, fixed_rows, viewport_height)
+            prompt_overlay_height(message_rows, fixed_rows, max_height)
         }
 
         Overlay::Permission {
@@ -90,7 +90,7 @@ pub(super) fn overlay_height(
                 u16::try_from(permission_button_rows(*allow_session, content_width).len())
                     .unwrap_or(1);
             let fixed_rows = rule_rows.saturating_add(3).saturating_add(button_rows);
-            let max_body = prompt_max_body_rows(fixed_rows, viewport_height);
+            let max_body = prompt_max_body_rows(fixed_rows, max_height);
             let message_rows = confirm_message_lines(
                 message,
                 arguments.as_deref(),
@@ -100,7 +100,7 @@ pub(super) fn overlay_height(
                 ascii,
             )
             .len();
-            prompt_overlay_height(message_rows, fixed_rows, viewport_height)
+            prompt_overlay_height(message_rows, fixed_rows, max_height)
         }
 
         Overlay::Input { .. } => 3,
@@ -114,38 +114,29 @@ pub(super) fn overlay_height(
         } => {
             let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
             let lines = info_body_lines(body, *streaming, "", content_width, ctx, ascii).len();
-            scrollable_overlay_height(lines, viewport_height)
+            scrollable_overlay_height(lines, max_height)
         }
 
         Overlay::Inspector(state) => {
             let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
             let rendered = build_inspector_lines(app, state, ctx, "", ascii, content_width);
-            scrollable_overlay_height(rendered.lines.len(), viewport_height)
+            scrollable_overlay_height(rendered.lines.len(), max_height)
         }
     }
 }
 
-fn prompt_overlay_height(message_lines: usize, fixed_rows: u16, viewport_height: u16) -> u16 {
-    let max_body = prompt_max_body_rows(fixed_rows, viewport_height);
+fn prompt_overlay_height(message_lines: usize, fixed_rows: u16, max_height: u16) -> u16 {
+    let max_body = prompt_max_body_rows(fixed_rows, max_height);
     let body_rows = u16::try_from(message_lines)
         .unwrap_or(max_body)
         .clamp(1, max_body);
     body_rows.saturating_add(fixed_rows)
 }
 
-fn prompt_max_body_rows(fixed_rows: u16, viewport_height: u16) -> u16 {
-    viewport_height
-        .saturating_sub(6)
+fn prompt_max_body_rows(fixed_rows: u16, max_height: u16) -> u16 {
+    max_height
         .saturating_sub(fixed_rows)
         .max(MIN_CONFIRM_BODY_LINES)
-}
-
-fn scrollable_overlay_height(line_count: usize, viewport_height: u16) -> u16 {
-    let max_body = viewport_height.saturating_sub(10).max(MIN_INFO_BODY_LINES);
-    let body_rows = u16::try_from(line_count)
-        .unwrap_or(max_body)
-        .clamp(1, max_body);
-    body_rows.saturating_add(2)
 }
 
 pub(super) fn render_overlay(
@@ -304,14 +295,18 @@ fn format_overlay_title(title: &str, hint: &str, max_width: usize, ascii: bool) 
 }
 
 fn overlay_block<'a>(title: String, border_style: Style, ascii: bool) -> Block<'a> {
-    bordered_block(
-        Borders::ALL,
-        true,
-        border_style,
-        ascii,
-        OVERLAY_HORIZONTAL_PADDING,
-    )
-    .title(title)
+    overlay_block_padded(title, border_style, ascii, 0)
+}
+
+fn overlay_block_padded<'a>(
+    title: String,
+    border_style: Style,
+    ascii: bool,
+    padding_y: u16,
+) -> Block<'a> {
+    bordered_block(Borders::ALL, true, border_style, ascii, 0)
+        .padding(Padding::symmetric(OVERLAY_HORIZONTAL_PADDING, padding_y))
+        .title(title)
 }
 
 #[cfg(test)]

@@ -30,6 +30,10 @@ impl TaskStripPlan {
     }
 }
 
+pub(super) fn planned_task_strip_height(app: &App, config: &TuiConfig, max_height: u16) -> u16 {
+    plan_task_strip(app, config, max_height).map_or(0, |plan| plan.height())
+}
+
 pub(super) fn plan_task_strip_for_viewport(
     app: &App,
     viewport_height: u16,

@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
+use indoc::indoc;
 use ox_core::plugin::{PluginClient, PluginLifecycleEvent, PluginManifest, ToolDefinition};
-use ox_core::test_support::ScriptedPlugin;
+use ox_core::test_support::{ScriptedPlugin, TEST_MODEL};
 use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -14,11 +15,12 @@ use super::lists::fit_palette_row;
 use super::scrollable::{StatusRow, fit_status_row};
 use super::{OverlayChrome, overlay_height, render_overlay};
 use crate::app::{App, PluginLoadKind};
+use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget, PermissionChoice};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::statusline::parse_ansi_lines;
 use crate::style::theme::{RenderCtx, Theme};
-use crate::test_support::{buffer_text, line_text};
+use crate::test_support::{buffer_text, is_blank_boxed_row, line_text};
 
 #[test]
 fn fit_palette_row_hides_shortcut_then_description_then_truncates_name() {
@@ -60,7 +62,7 @@ fn fit_palette_row_hides_shortcut_then_description_then_truncates_name() {
 
 #[test]
 fn info_overlay_renders_streaming_placeholder_and_scrolled_markdown() {
-    let app = App::new("test-model");
+    let app = App::new(TEST_MODEL);
     let theme = Theme::default();
     let ctx = RenderCtx {
         width: 60,
@@ -69,8 +71,8 @@ fn info_overlay_renders_streaming_placeholder_and_scrolled_markdown() {
     };
 
     let streaming = Overlay::info("btw: quick", "", true);
-    let h = overlay_height(&app, &streaming, ctx, 22, false);
-    assert_eq!(h, 3);
+    let h = overlay_height(&app, &streaming, ctx, 14, false);
+    assert_eq!(h, 5);
     let text = draw_overlay_text(&app, &streaming, ctx, 60, h);
     assert!(text.contains("btw: quick"));
     assert!(text.contains("⠋ streaming..."));
@@ -81,25 +83,25 @@ fn info_overlay_renders_streaming_placeholder_and_scrolled_markdown() {
         .collect::<Vec<_>>()
         .join("\n\n");
     let loaded = Overlay::info("btw: quick", body, false);
-    let h = overlay_height(&app, &loaded, ctx, 22, false);
+    let h = overlay_height(&app, &loaded, ctx, 14, false);
     assert_eq!(h, 14);
-    assert_eq!(overlay_height(&app, &loaded, ctx, 40, false), 31);
-    assert_eq!(overlay_height(&app, &loaded, ctx, 12, false), 6);
+    assert_eq!(overlay_height(&app, &loaded, ctx, 32, false), 32);
+    assert_eq!(overlay_height(&app, &loaded, ctx, 4, false), 6);
 
     let text = draw_overlay_text(&app, &loaded, ctx, 60, h);
     assert!(text.contains("↑/↓ scroll · c copy · Esc close"));
-    assert!(text.contains("↓ 1-12/29"));
+    assert!(text.contains("↓ 1-10/29"));
 
     loaded.scroll(4, false);
     let text = draw_overlay_text(&app, &loaded, ctx, 60, h);
     assert!(text.contains("c copy"));
-    assert!(text.contains("↑↓ 5-16/29"));
+    assert!(text.contains("↑↓ 5-14/29"));
     assert!(!text.contains("Line 1\n"));
     assert!(text.contains("Line 3"));
 
     loaded.scroll(500, false);
     let text = draw_overlay_text(&app, &loaded, ctx, 60, h);
-    assert!(text.contains("↑ 18-29/29"));
+    assert!(text.contains("↑ 20-29/29"));
     let clamped = match &loaded {
         Overlay::Info { scroll, .. } => scroll.offset(),
         _ => unreachable!(),
@@ -111,7 +113,7 @@ fn info_overlay_renders_streaming_placeholder_and_scrolled_markdown() {
 
 #[test]
 fn info_overlay_omits_scroll_indicator_and_hint_when_content_fits() {
-    let app = App::new("test-model");
+    let app = App::new(TEST_MODEL);
     let theme = Theme::default();
     let ctx = RenderCtx {
         width: 60,
@@ -119,8 +121,8 @@ fn info_overlay_omits_scroll_indicator_and_hint_when_content_fits() {
         expanded: false,
     };
     let short = Overlay::info("btw: quick", "Short answer", false);
-    let h = overlay_height(&app, &short, ctx, 24, false);
-    assert_eq!(h, 3);
+    let h = overlay_height(&app, &short, ctx, 16, false);
+    assert_eq!(h, 5);
     let text = draw_overlay_text(&app, &short, ctx, 60, h);
     assert!(text.contains("c copy · Esc close"));
     assert!(!text.contains("scroll"));
@@ -128,8 +130,246 @@ fn info_overlay_omits_scroll_indicator_and_hint_when_content_fits() {
 }
 
 #[test]
+fn scrollable_overlay_balances_internal_padding() {
+    let app = App::new(TEST_MODEL);
+    let theme = Theme::default();
+    let ctx = RenderCtx {
+        width: 60,
+        theme: &theme,
+        expanded: false,
+    };
+    let info = Overlay::info(
+        "Context",
+        indoc! {"
+            Alpha
+
+            Beta"
+        },
+        false,
+    );
+
+    let h = overlay_height(&app, &info, ctx, 20, false);
+    let text = draw_overlay_text(&app, &info, ctx, 60, h);
+
+    let rows: Vec<&str> = text.lines().collect();
+    assert_eq!(h, 7);
+    assert_eq!(rows.len(), usize::from(h));
+    assert!(rows[0].starts_with('╭'));
+    assert!(rows[rows.len() - 1].starts_with('╰'));
+    let top_row = rows[1];
+    assert!(
+        is_blank_boxed_row(top_row),
+        "expected blank top padding row, got {top_row:?}"
+    );
+    let bottom_row = rows[rows.len() - 2];
+    assert!(
+        is_blank_boxed_row(bottom_row),
+        "expected blank bottom padding row, got {bottom_row:?}"
+    );
+    assert!(rows[2].contains("Alpha"));
+    assert!(rows[4].contains("Beta"));
+
+    let long_body = (1..=29)
+        .map(|n| format!("Line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let scrolled = Overlay::info("Context", long_body, false);
+
+    let scrolled_h = overlay_height(&app, &scrolled, ctx, 14, false);
+    _ = draw_overlay_text(&app, &scrolled, ctx, 60, scrolled_h);
+    scrolled.scroll(4, false);
+    let scrolled_text = draw_overlay_text(&app, &scrolled, ctx, 60, scrolled_h);
+
+    let scrolled_rows: Vec<&str> = scrolled_text.lines().collect();
+    assert_eq!(scrolled_h, 14);
+    assert!(is_blank_boxed_row(scrolled_rows[1]));
+    assert!(is_blank_boxed_row(scrolled_rows[scrolled_rows.len() - 2]));
+    assert!(scrolled_text.contains("↑↓ 5-14/29"));
+
+    for degenerate_h in 0..=5 {
+        _ = draw_overlay_text(&app, &info, ctx, 60, degenerate_h);
+    }
+}
+
+#[test]
+fn scrollable_overlay_degrades_padding_on_tight_heights() {
+    let app = App::new(TEST_MODEL);
+    let theme = Theme::default();
+    let ctx = RenderCtx {
+        width: 60,
+        theme: &theme,
+        expanded: false,
+    };
+    let long_body = (1..=29)
+        .map(|n| format!("Line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let four_lines = indoc! {"
+        Row 1
+        Row 2
+        Row 3
+        Row 4"
+    };
+    let cases = [
+        ("1_line_padded", "Only row", 5u16, 5u16, true, None),
+        ("1_line_no_pad", "Only row", 4, 3, false, None),
+        ("4_lines_padded", four_lines, 8, 8, true, None),
+        ("4_lines_no_pad", four_lines, 7, 6, false, None),
+        (
+            "29_lines_padded",
+            long_body.as_str(),
+            8,
+            8,
+            true,
+            Some("↓ 1-4/29"),
+        ),
+        (
+            "29_lines_no_pad_5",
+            long_body.as_str(),
+            7,
+            7,
+            false,
+            Some("↓ 1-5/29"),
+        ),
+        (
+            "29_lines_no_pad_4",
+            long_body.as_str(),
+            4,
+            6,
+            false,
+            Some("↓ 1-4/29"),
+        ),
+    ];
+
+    for (label, body, max_h, expected_h, expect_padded, expected_indicator) in cases {
+        let overlay = Overlay::info("Context", body, false);
+        let h = overlay_height(&app, &overlay, ctx, max_h, false);
+        assert_eq!(h, expected_h, "{label}: overlay height mismatch");
+        let rendered = draw_overlay_text(&app, &overlay, ctx, 60, h);
+        let rows: Vec<&str> = rendered.lines().collect();
+        assert_eq!(
+            is_blank_boxed_row(rows[1]),
+            expect_padded,
+            "{label}: top padding mismatch in:\n{rendered}"
+        );
+        assert_eq!(
+            is_blank_boxed_row(rows[rows.len() - 2]),
+            expect_padded,
+            "{label}: bottom padding mismatch in:\n{rendered}"
+        );
+        if let Some(indicator) = expected_indicator {
+            assert!(
+                rendered.contains(indicator),
+                "{label}: expected `{indicator}` in:\n{rendered}"
+            );
+        }
+    }
+}
+
+#[test]
+fn inspector_overlay_pads_and_aligns_row_hits_across_normal_and_tight_heights() {
+    let app = App::new(TEST_MODEL);
+    let theme = Theme::default();
+    let ctx = RenderCtx {
+        width: 60,
+        theme: &theme,
+        expanded: false,
+    };
+    let overlay = Overlay::inspector(InspectorState::new(
+        "Inspector",
+        "empty",
+        sample_inspector_items(4),
+        Vec::new(),
+    ));
+
+    let normal_h = overlay_height(&app, &overlay, ctx, 16, false);
+    assert_eq!(normal_h, 8);
+    let (normal_text, normal_hits) = draw_overlay(&app, &overlay, ctx, 60, normal_h);
+    let normal_rows: Vec<&str> = normal_text.lines().collect();
+    assert!(is_blank_boxed_row(normal_rows[1]));
+    assert!(is_blank_boxed_row(normal_rows[normal_rows.len() - 2]));
+    assert_eq!(
+        normal_hits.hit_test(4, 1),
+        Some(HitTarget::OverlaySurface),
+        "top blank padding row must hit OverlaySurface"
+    );
+    assert_eq!(
+        normal_hits.hit_test(4, normal_h - 2),
+        Some(HitTarget::OverlaySurface),
+        "bottom blank padding row must hit OverlaySurface"
+    );
+    for idx in 0..4usize {
+        let row_y = u16::try_from(idx + 2).expect("row fits u16");
+        assert!(
+            normal_rows[usize::from(row_y)].contains(&format!("item-{idx}")),
+            "expected item-{idx} on row {row_y} in:\n{normal_text}"
+        );
+        assert_eq!(
+            normal_hits.hit_test(4, row_y),
+            Some(HitTarget::OverlayListRow(idx)),
+            "row hit mismatch for item-{idx} at normal height"
+        );
+    }
+
+    let (tight_text, tight_hits) = draw_overlay(&app, &overlay, ctx, 60, 6);
+    let tight_rows: Vec<&str> = tight_text.lines().collect();
+    for idx in 0..4usize {
+        let row_y = u16::try_from(idx + 1).expect("row fits u16");
+        assert!(
+            tight_rows[usize::from(row_y)].contains(&format!("item-{idx}")),
+            "expected item-{idx} on row {row_y} at tight height in:\n{tight_text}"
+        );
+        assert_eq!(
+            tight_hits.hit_test(4, row_y),
+            Some(HitTarget::OverlayListRow(idx)),
+            "row hit mismatch for item-{idx} at tight height"
+        );
+    }
+
+    let mut overflowing_state =
+        InspectorState::new("Inspector", "empty", sample_inspector_items(8), Vec::new());
+    assert!(overflowing_state.select_index(4));
+    let overflowing = Overlay::inspector(overflowing_state);
+    let (overflow_text, overflow_hits) = draw_overlay(&app, &overflowing, ctx, 60, 8);
+    let overflow_rows: Vec<&str> = overflow_text.lines().collect();
+    assert!(matches!(
+        &overflowing,
+        Overlay::Inspector(state) if state.scroll.offset() == 1
+    ));
+    let top_row = overflow_rows[1];
+    assert!(
+        is_blank_boxed_row(top_row),
+        "expected blank top padding row when overflowing, got {top_row:?}"
+    );
+    let bottom_row = overflow_rows[6];
+    assert!(
+        is_blank_boxed_row(bottom_row),
+        "expected blank bottom padding row when overflowing, got {bottom_row:?}"
+    );
+    assert!(
+        overflow_rows[5].contains("item-4"),
+        "expected item-4 on row 5 in:\n{overflow_text}"
+    );
+    assert_eq!(
+        overflow_hits.hit_test(4, 1),
+        Some(HitTarget::OverlaySurface),
+        "overflowing top padding row must hit OverlaySurface"
+    );
+    assert_eq!(
+        overflow_hits.hit_test(4, 5),
+        Some(HitTarget::OverlayListRow(4)),
+        "selected row item-4 must hit OverlayListRow(4) on row 5"
+    );
+    assert_eq!(
+        overflow_hits.hit_test(4, 6),
+        Some(HitTarget::OverlaySurface),
+        "overflowing bottom padding row must hit OverlaySurface"
+    );
+}
+
+#[test]
 fn confirm_overlay_renders_custom_labels_and_wraps_buttons_when_narrow() {
-    let app = App::new("test-model");
+    let app = App::new(TEST_MODEL);
     let theme = Theme::default();
     let wide_ctx = RenderCtx {
         width: 40,
@@ -148,8 +388,8 @@ fn confirm_overlay_renders_custom_labels_and_wraps_buttons_when_narrow() {
     };
 
     let permission = Overlay::permission("Permission Required", "Allow `bash`?", false, None);
-    let wide_h = overlay_height(&app, &permission, wide_ctx, 20, false);
-    let narrow_h = overlay_height(&app, &permission, narrow_ctx, 20, false);
+    let wide_h = overlay_height(&app, &permission, wide_ctx, 12, false);
+    let narrow_h = overlay_height(&app, &permission, narrow_ctx, 12, false);
     assert_eq!(wide_h, 5);
     assert!(
         narrow_h > wide_h,
@@ -240,12 +480,16 @@ async fn plugin_status_overlay_renders_loading_plugins_services_statusline_and_s
     )
     .await;
 
-    let mut app = App::new("test-model").with_plugins(vec![tools_plugin, bridge_plugin]);
+    let mut app = App::new(TEST_MODEL).with_plugins(vec![tools_plugin, bridge_plugin]);
     app.set_statusline_lines(parse_ansi_lines(["model | 12%"]));
     app.begin_plugin_load(PluginLoadKind::Reload);
     app.apply_plugin_lifecycle_event(PluginLifecycleEvent::Unavailable {
         plugin: "broken".into(),
-        reason: "spawn failed\ncheck binary permissions".into(),
+        reason: indoc! {"
+            spawn failed
+            check binary permissions"
+        }
+        .into(),
     });
     app.open_plugin_status_overlay();
 
@@ -256,7 +500,7 @@ async fn plugin_status_overlay_renders_loading_plugins_services_statusline_and_s
         expanded: false,
     };
     let overlay = app.overlay().expect("inspector overlay").clone();
-    let h = overlay_height(&app, &overlay, ctx, 24, false);
+    let h = overlay_height(&app, &overlay, ctx, 16, false);
     assert!(h >= 8, "expected height >= 8, got {h}");
 
     let text = draw_overlay_text(&app, &overlay, ctx, 84, h);
@@ -278,7 +522,7 @@ async fn plugin_status_overlay_renders_loading_plugins_services_statusline_and_s
         assert!(state.select_index(5));
         assert!(state.toggle_expand_selected());
     }
-    let expanded_h = overlay_height(&app, &expanded_overlay, ctx, 24, false);
+    let expanded_h = overlay_height(&app, &expanded_overlay, ctx, 16, false);
     let expanded_text = draw_overlay_text(&app, &expanded_overlay, ctx, 84, expanded_h);
     assert!(expanded_text.contains("check binary permissions"));
     assert!(expanded_text.contains("Enter collapse"));
@@ -330,6 +574,16 @@ fn draw_overlay_text(
     width: u16,
     height: u16,
 ) -> String {
+    draw_overlay(app, overlay, ctx, width, height).0
+}
+
+fn draw_overlay(
+    app: &App,
+    overlay: &Overlay,
+    ctx: RenderCtx<'_>,
+    width: u16,
+    height: u16,
+) -> (String, HitMap) {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
     let mut hits = HitMap::default();
     let chrome = OverlayChrome {
@@ -350,7 +604,22 @@ fn draw_overlay_text(
             );
         })
         .expect("draw overlay");
-    buffer_text(terminal.backend().buffer())
+    (buffer_text(terminal.backend().buffer()), hits)
+}
+
+fn sample_inspector_items(count: usize) -> Vec<InspectorItem> {
+    (0..count)
+        .map(|idx| InspectorItem {
+            id: format!("item-{idx}"),
+            depth: 0,
+            status: InspectorStatus::Ok,
+            name: format!("item-{idx}"),
+            tag: None,
+            summary: format!("summary {idx}"),
+            details: Vec::new(),
+            actions: Vec::new(),
+        })
+        .collect()
 }
 
 async fn connect_test_plugin(
