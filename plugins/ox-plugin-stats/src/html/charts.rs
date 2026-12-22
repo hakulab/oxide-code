@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::db::{DailyTrendPoint, u64_to_f64};
 use crate::format::{format_int, format_pct, format_tokens};
@@ -74,7 +74,7 @@ struct DisclosureHeader {
     num: bool,
 }
 
-pub(super) fn render_trends(trends: &[DailyTrendPoint]) -> Markup {
+pub(super) fn render_trends(trends: &[DailyTrendPoint]) -> Html {
     let cost_points: Vec<LinePoint<'_>> = trends
         .iter()
         .filter_map(|point| {
@@ -130,7 +130,7 @@ pub(super) fn render_trends(trends: &[DailyTrendPoint]) -> Markup {
     }
 }
 
-fn render_tokens_chart(trends: &[DailyTrendPoint]) -> Markup {
+fn render_tokens_chart(trends: &[DailyTrendPoint]) -> Html {
     let Some(peak) = trends.iter().max_by_key(|d| d.total_tokens()) else {
         return html! {
             div class="chart-card" {
@@ -201,7 +201,7 @@ fn render_tokens_chart(trends: &[DailyTrendPoint]) -> Markup {
     }
 }
 
-fn render_tokens_svg(trends: &[DailyTrendPoint], peak: &DailyTrendPoint) -> Markup {
+fn render_tokens_svg(trends: &[DailyTrendPoint], peak: &DailyTrendPoint) -> Html {
     const WIDTH: f64 = 380.0;
     const HEIGHT: f64 = 176.0;
     const PAD_L: f64 = 48.0;
@@ -287,7 +287,7 @@ fn build_token_bar_segments(
     out
 }
 
-fn render_line_chart(config: &LineChartConfig<'_>) -> Markup {
+fn render_line_chart(config: &LineChartConfig<'_>) -> Html {
     let Some(latest) = config.points.last() else {
         return html! {
             div class="chart-card" {
@@ -326,7 +326,7 @@ fn render_line_chart(config: &LineChartConfig<'_>) -> Markup {
     }
 }
 
-fn render_line_svg(config: &LineChartConfig<'_>) -> Markup {
+fn render_line_svg(config: &LineChartConfig<'_>) -> Html {
     const WIDTH: f64 = 380.0;
     const HEIGHT: f64 = 184.0;
     const PAD_L: f64 = 56.0;
@@ -397,7 +397,7 @@ fn render_line_series(
     config: &LineChartConfig<'_>,
     coords: &[(f64, f64, &LinePoint<'_>)],
     height: f64,
-) -> Markup {
+) -> Html {
     let len = coords.len();
     let path_d = (len > 1).then(|| {
         let mut d = String::with_capacity(len * 14);
@@ -449,7 +449,7 @@ fn render_endpoint_pill(
     anchor_x: f64,
     anchor_y: f64,
     label_text: &str,
-) -> Markup {
+) -> Html {
     let width = (usize_to_f64(label_text.len()) * 6.5 + 10.0).max(36.0);
     let height = 16.0;
     let place_below = anchor_y < bounds.top + 20.0;
@@ -482,7 +482,7 @@ fn render_endpoint_pill(
     }
 }
 
-fn render_axis_baseline(bounds: PlotBounds, top_label: &str, zero_label: &str) -> Markup {
+fn render_axis_baseline(bounds: PlotBounds, top_label: &str, zero_label: &str) -> Html {
     let base_y = format!("{:.0}", bounds.top + bounds.height);
     let label_x = format!("{:.0}", bounds.left - 6.0);
 
@@ -513,7 +513,7 @@ fn render_data_disclosure(
     caption: &str,
     headers: &[DisclosureHeader],
     rows: &[Vec<String>],
-) -> Markup {
+) -> Html {
     html! {
         details class="data-disclosure" {
             summary { "View data table" }
