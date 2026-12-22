@@ -44,17 +44,17 @@ Model catalog sync[^model-catalog], remote MCP OAuth 2.1[^mcp-oauth], and OS san
 
 Each OpenCode and OMO concept projects onto `ox`'s orthogonal primitives or out-of-process plugins (see [Architectural Principles]).
 
-| OpenCode                    | `oxide-code` (`ox`)                                                                                     | Notes                                                                                                                                                                                              |
-| --------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `opencode.json`             | `$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml` ([Configuration], [Models])                       | Strictly read-only TOML with per-kind drop-in directories and planned catalog sync[^model-catalog]                                                                                                 |
-| `AGENTS.md`                 | Layered `AGENTS.md` + `.ox/prompts/*.md` ([System Prompt Sections])                                     | Loaded from `package_roots`, `$XDG_CONFIG_HOME/ox/`, and trusted `<workdir>/`                                                                                                                      |
-| Skills (`SKILL.md`)         | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                             | Deterministic `on-files` / `on-tools` matchers and `load_skill`                                                                                                                                    |
-| Custom commands             | `SKILL.md` with `user-invocable: true` ([Skills]) or plugin `command/invoke`                            | Exposed as `/<name>` slash commands in the TUI                                                                                                                                                     |
-| Custom agents and Plan mode | `/mode plan` (`Shift+Tab`, [Permissions]) and `[profiles.<name>]` or `profiles/<name>.md` ([Subagents]) | Toggle read-only Plan mode per session, or set `read_only = true` on a profile to restrict tools to those declaring `read_only: true`                                                              |
-| Hooks                       | `[[hooks]]` ([Command Hooks]) + [`ox-plugin-guard`][Guard Plugin]                                       | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                                                                                                                           |
-| MCP servers                 | `.ox/mcp.toml` / `.ox/mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                                       | Deferred tool schemas enabled by default (`defer_tools = true`)                                                                                                                                    |
-| Bun / Effect-TS plugins     | `[[plugins]]` over the v1 plugin protocol ([Plugin Protocol], [Plugin UI])                              | Out-of-process stdio NDJSON-RPC 2.0 in any language                                                                                                                                                |
-| `/undo` and sessions        | `/rewind`, `/fork`, `/side`, and `/btw` ([Commands], [Sessions])                                        | In-place `/rewind` (`Enter` deletes the selected turn and later rows, `f` forks non-destructively), non-destructive compaction epochs, planned file snapshots[^snapshots], and side-chat workflows |
+| OpenCode                    | `oxide-code` (`ox`)                                                                                     | Notes                                                                                                                                   |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `opencode.json`             | `$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml` ([Configuration], [Models])                       | Strictly read-only TOML with per-kind drop-in directories and planned catalog sync[^model-catalog]                                      |
+| `AGENTS.md`                 | Layered `AGENTS.md` + `.ox/prompts/*.md` ([System Prompt Sections])                                     | Loaded from `package_roots`, `$XDG_CONFIG_HOME/ox/`, and trusted `<workdir>/`                                                           |
+| Skills (`SKILL.md`)         | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                             | Deterministic `on-files` / `on-tools` matchers and `load_skill`                                                                         |
+| Custom commands             | `SKILL.md` with `user-invocable: true` ([Skills]) or plugin `command/invoke`                            | Exposed as `/<name>` slash commands in the TUI                                                                                          |
+| Custom agents and Plan mode | `/mode plan` (`Shift+Tab`, [Permissions]) and `[profiles.<name>]` or `profiles/<name>.md` ([Subagents]) | Toggle read-only Plan mode per session, or set `read_only = true` on a profile to restrict tools to those declaring `read_only: true`   |
+| Hooks                       | `[[hooks]]` ([Command Hooks]) + [`ox-plugin-guard`][Guard Plugin]                                       | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                                                                |
+| MCP servers                 | `.ox/mcp.toml` / `.ox/mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                                       | Deferred tool schemas enabled by default (`defer_tools = true`)                                                                         |
+| Bun / Effect-TS plugins     | `[[plugins]]` over the v1 plugin protocol ([Plugin Protocol], [Plugin UI])                              | Out-of-process stdio NDJSON-RPC 2.0 in any language                                                                                     |
+| `/undo` and sessions        | `/rewind`, `/fork`, `/side`, and `/btw` ([Commands], [Sessions])                                        | In-place `/rewind` with pre-edit file restore (`f` forks non-destructively), non-destructive compaction epochs, and side-chat workflows |
 
 ## Migrate with an Agent Skill
 
@@ -82,8 +82,6 @@ In `ox`, plugins are standalone executables speaking the [plugin protocol][Plugi
 
 [^sandbox]: Planned OS-level sandboxing for bash and file tools, tracked in [#133][Issue 133].
 
-[^snapshots]: Planned pre-edit file snapshots so `/rewind` can restore workspace files alongside transcript state, tracked in [#292][Issue 292].
-
 [Architectural Principles]: ../../architecture/principles.md
 [Building Plugins]: ../building-plugins.md
 [Command Hooks]: ../../reference/extensions/hooks.md
@@ -91,7 +89,6 @@ In `ox`, plugins are standalone executables speaking the [plugin protocol][Plugi
 [Configuration]: ../../reference/core/configuration.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [Issue 133]: https://github.com/hakulab/oxide-code/issues/133
-[Issue 292]: https://github.com/hakulab/oxide-code/issues/292
 [Issue 1478]: https://github.com/hakulab/oxide-code/issues/1478
 [Issue 1494]: https://github.com/hakulab/oxide-code/issues/1494
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md

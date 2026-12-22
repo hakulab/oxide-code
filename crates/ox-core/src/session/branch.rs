@@ -1,7 +1,7 @@
 //! Session rewind and forking operations.
 
 use indoc::indoc;
-use rusqlite::{OptionalExtension as _, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 use super::{
     SessionError, SessionRecord, SessionStore, generate_session_id, is_user_turn, role_from_str,
@@ -292,14 +292,13 @@ fn copy_forked_compactions(
     Ok(())
 }
 
-fn resolve_user_turn_seq(
-    tx: &Transaction<'_>,
+pub(super) fn list_user_turn_sequences(
+    conn: &Connection,
     session_id: &str,
-    user_turn_index: usize,
     active_only: bool,
-) -> Result<i64, SessionError> {
+) -> Result<Vec<i64>, SessionError> {
     let min_seq: Option<i64> = if active_only {
-        tx.query_row(
+        conn.query_row(
             "SELECT up_to_seq FROM compactions WHERE session_id = ?1 ORDER BY up_to_seq DESC, id DESC LIMIT 1",
             params![session_id],
             |row| row.get(0),
@@ -309,7 +308,7 @@ fn resolve_user_turn_seq(
         None
     };
 
-    let mut stmt = tx.prepare(indoc! {"
+    let mut stmt = conn.prepare(indoc! {"
         SELECT seq, role, content
         FROM messages
         WHERE session_id = ?1 AND (?2 IS NULL OR seq > ?2)
@@ -335,7 +334,16 @@ fn resolve_user_turn_seq(
             sequences.push(seq);
         }
     }
+    Ok(sequences)
+}
 
+fn resolve_user_turn_seq(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    user_turn_index: usize,
+    active_only: bool,
+) -> Result<i64, SessionError> {
+    let sequences = list_user_turn_sequences(tx, session_id, active_only)?;
     sequences
         .get(user_turn_index)
         .copied()

@@ -31,8 +31,8 @@ pub use self::maintenance::{BlobGcReport, PrunePolicy, PruneReport, PrunedSessio
 pub use self::schema::CURRENT_SCHEMA_VERSION;
 pub use self::snapshots::{
     ActiveTurnFileCounts, ConflictPolicy, FileRestoreEntryReport, FileRestoreOutcome,
-    FileRestorePlan, FileRestoreReport, FileSnapshotRecord, PlannedFileRestore, RestoreConflict,
-    RestoreOp,
+    FileRestorePlan, FileRestoreReport, FileSnapshotRecord, MAX_SNAPSHOT_BYTES, PlannedFileRestore,
+    RestoreConflict, RestoreOp, cleanup_staged_file_snapshots,
 };
 pub use self::tree::{SessionTreeNode, build_session_tree};
 pub use crate::sqlite::SqliteInspection;

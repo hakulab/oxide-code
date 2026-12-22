@@ -156,6 +156,10 @@ pub(super) fn store_message_blobs(
 
 pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
+    encode_sha256_hex(&digest)
+}
+
+pub(super) fn encode_sha256_hex(digest: &[u8]) -> String {
     let mut hex = String::with_capacity(digest.len() * 2);
     for byte in digest {
         _ = write!(hex, "{byte:02x}");

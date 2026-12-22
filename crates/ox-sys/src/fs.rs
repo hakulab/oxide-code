@@ -65,6 +65,7 @@ enum AtomicWriteMode {
     CreateNew,
     PreserveExisting,
     Private,
+    Explicit(u32),
 }
 
 /// Creates `path` atomically with `contents` and returns the open file.
@@ -83,6 +84,20 @@ pub fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<File>
     atomic_write_with_mode(path, contents.as_ref(), AtomicWriteMode::PreserveExisting)
 }
 
+/// Writes `contents` to `path` atomically with `mode & 0o777` applied to the temporary file before
+/// renaming it into place, returning the published open file.
+pub fn atomic_write_with_mode_bits(
+    path: &Path,
+    contents: impl AsRef<[u8]>,
+    mode: u32,
+) -> io::Result<File> {
+    atomic_write_with_mode(
+        path,
+        contents.as_ref(),
+        AtomicWriteMode::Explicit(mode & 0o777),
+    )
+}
+
 /// Writes `contents` to `path` atomically with `0o600` permissions.
 ///
 /// Missing parent directories are created with mode `0o700`. Pre-existing parent directories are
@@ -95,7 +110,9 @@ fn atomic_write_with_mode(path: &Path, contents: &[u8], mode: AtomicWriteMode) -
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => {
             match mode {
-                AtomicWriteMode::CreateNew | AtomicWriteMode::PreserveExisting => {
+                AtomicWriteMode::CreateNew
+                | AtomicWriteMode::PreserveExisting
+                | AtomicWriteMode::Explicit(_) => {
                     fs::create_dir_all(parent)?;
                 }
                 AtomicWriteMode::Private => {
@@ -124,11 +141,17 @@ fn atomic_write_with_mode(path: &Path, contents: &[u8], mode: AtomicWriteMode) -
             temp.as_file()
                 .set_permissions(fs::Permissions::from_mode(0o600))?;
         }
+        AtomicWriteMode::Explicit(bits) => {
+            temp.as_file()
+                .set_permissions(fs::Permissions::from_mode(bits))?;
+        }
     }
     temp.as_file().sync_all()?;
     match mode {
         AtomicWriteMode::CreateNew => temp.persist_noclobber(path),
-        AtomicWriteMode::PreserveExisting | AtomicWriteMode::Private => temp.persist(path),
+        AtomicWriteMode::PreserveExisting
+        | AtomicWriteMode::Private
+        | AtomicWriteMode::Explicit(_) => temp.persist(path),
     }
     .map_err(|err| err.error)
 }
@@ -224,9 +247,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        atomic_create, atomic_write, atomic_write_private, ensure_private_dir,
-        ensure_private_parent_dir, list_files_with_extension, open_private_lock_file,
-        open_regular_nonblocking, read_optional, set_private_file_mode,
+        atomic_create, atomic_write, atomic_write_private, atomic_write_with_mode_bits,
+        ensure_private_dir, ensure_private_parent_dir, list_files_with_extension,
+        open_private_lock_file, open_regular_nonblocking, read_optional, set_private_file_mode,
     };
 
     fn assert_mode(path: &Path, mask: u32, expected: u32) {
@@ -329,6 +352,19 @@ mod tests {
 
         assert_mode(&target, 0o777, 0o755);
         assert_eq!(fs::read_to_string(&target).expect("read updated"), updated);
+    }
+
+    #[test]
+    fn atomic_write_with_mode_bits_sets_masked_permissions_before_rename() {
+        let dir = TempDir::new().expect("tempdir");
+        let target = dir.path().join("restored.sh");
+        fs::write(&target, "old").expect("write initial");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+
+        atomic_write_with_mode_bits(&target, "new", 0o4750).expect("atomic write with mode");
+
+        assert_mode(&target, 0o7777, 0o750);
+        assert_eq!(fs::read_to_string(&target).expect("read"), "new");
     }
 
     #[test]

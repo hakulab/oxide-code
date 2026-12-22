@@ -142,7 +142,9 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::test_support::{format_snapshot_matrix, format_tool_output};
+    use crate::test_support::{
+        cleanup_staged_snapshots, format_snapshot_matrix, format_tool_output,
+    };
 
     #[tokio::test]
     async fn write_creates_parent_dirs_and_records_tracker() {
@@ -185,6 +187,8 @@ mod tests {
             }) if old == "hello" && new == "updated"
         ));
         assert_eq!(fs::read_to_string(&full_path).expect("read"), "updated");
+        cleanup_staged_snapshots(&created);
+        cleanup_staged_snapshots(&overwritten);
     }
 
     #[tokio::test]
@@ -212,6 +216,7 @@ mod tests {
                 .is_some_and(|display| display.blocks.is_empty()),
             "non-UTF-8 overwrite must omit diff block instead of treating file as newly created"
         );
+        cleanup_staged_snapshots(&output);
     }
 
     #[tokio::test]
@@ -248,8 +253,14 @@ mod tests {
         );
 
         let (winner, error) = match writes {
-            (Ok(_), Err(err)) => ("first", err),
-            (Err(err), Ok(_)) => ("second", err),
+            (Ok(out), Err(err)) => {
+                cleanup_staged_snapshots(&out);
+                ("first", err)
+            }
+            (Err(err), Ok(out)) => {
+                cleanup_staged_snapshots(&out);
+                ("second", err)
+            }
             other => panic!("expected one successful write, got {other:?}"),
         };
         assert!(matches!(error, ToolError::PreconditionFailed(msg) if msg.contains("modified")));
@@ -270,9 +281,10 @@ mod tests {
             .expect("read through symlink");
         assert_eq!(read.content, "1\toriginal");
 
-        execute(&ctx, json!({ "path": "~/notes", "content": "updated" }))
+        let updated = execute(&ctx, json!({ "path": "~/notes", "content": "updated" }))
             .await
             .expect("write through symlink");
+        cleanup_staged_snapshots(&updated);
 
         assert_eq!(fs::read_link(link).expect("read link"), target);
         assert_eq!(fs::read_to_string(target).expect("read target"), "updated");
@@ -413,6 +425,9 @@ mod tests {
             ("overwrite", format_tool_output(&overwritten)),
             ("create_empty", format_tool_output(&empty)),
         ]));
+        cleanup_staged_snapshots(&created);
+        cleanup_staged_snapshots(&overwritten);
+        cleanup_staged_snapshots(&empty);
     }
 
     #[tokio::test]

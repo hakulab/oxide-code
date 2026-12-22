@@ -108,8 +108,6 @@ pub struct ToolContext {
     /// Identifier of the calling agent (for example `"root"`, `"subagent-1"`, or
     /// `"teammate:reviewer"`), if any.
     pub agent_id: Option<String>,
-    /// Identifier of the active tool call, if any.
-    pub tool_call_id: Option<String>,
 }
 
 impl ToolContext {
@@ -121,7 +119,6 @@ impl ToolContext {
             cancel: CancellationToken::new(),
             session_id: None,
             agent_id: None,
-            tool_call_id: None,
         }
     }
 
@@ -150,13 +147,6 @@ impl ToolContext {
     #[must_use]
     pub fn with_agent_id(mut self, agent_id: impl Into<String>) -> Self {
         self.agent_id = Some(agent_id.into());
-        self
-    }
-
-    /// Returns a copy of this context bound to `tool_call_id`.
-    #[must_use]
-    pub fn with_tool_call_id(mut self, tool_call_id: impl Into<String>) -> Self {
-        self.tool_call_id = Some(tool_call_id.into());
         self
     }
 

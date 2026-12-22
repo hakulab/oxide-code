@@ -42,13 +42,13 @@ Indexes on `sessions` back recency-ordered session listing, active / archived fi
 
 ### `blobs`
 
-| Column       | Type      | Description                                    |
-| ------------ | --------- | ---------------------------------------------- |
-| `sha256`     | `TEXT PK` | Lowercase hex SHA-256 digest of raw blob bytes |
-| `media_type` | `TEXT`    | MIME media type of the stored attachment       |
-| `size_bytes` | `INTEGER` | Raw byte length of the stored attachment       |
-| `data`       | `BLOB`    | Raw attachment bytes                           |
-| `created_at` | `INTEGER` | Insertion timestamp in Unix epoch milliseconds |
+| Column       | Type      | Description                                        |
+| ------------ | --------- | -------------------------------------------------- |
+| `sha256`     | `TEXT PK` | Lowercase hex SHA-256 digest of raw blob bytes     |
+| `media_type` | `TEXT`    | MIME media type of the stored attachment or binary |
+| `size_bytes` | `INTEGER` | Raw byte length of the stored blob                 |
+| `data`       | `BLOB`    | Raw attachment or pre-edit file snapshot bytes     |
+| `created_at` | `INTEGER` | Insertion timestamp in Unix epoch milliseconds     |
 
 ### `compactions`
 
@@ -80,7 +80,7 @@ An index on `compactions` backs loading the latest compaction record and listing
 | `post_sha256`     | `TEXT`       | Lowercase hex SHA-256 digest of the committed post-edit file bytes            |
 | `created_at`      | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds                                |
 
-Mutating `edit` and `write` calls in `ox-plugin-tools` stage pre-edit file bytes into a private temporary file before committing atomically. The host ingests captured bytes into `blobs` (deduplicated by SHA-256) and records a row in `file_snapshots`, then backfills `turn_seq` inside the same transaction when the assistant message containing that `tool_call_id` is persisted. Indexes on `(session_id, turn_seq, id)`, `(session_id, tool_call_id)`, and `pre_blob_sha256` back rewind planning, turn linkage, and orphan blob garbage collection.
+Mutating `edit` and `write` calls record pre-edit bytes (up to 10 MiB) into `blobs` deduplicated by SHA-256 and link each `file_snapshots` row to its assistant message `turn_seq` when the turn is persisted. Indexes on `file_snapshots` back rewind planning, turn linkage, and orphan blob garbage collection.
 
 ## Sequence Ordering Invariants
 
@@ -164,7 +164,7 @@ flowchart TD
 
 Session retention, orphan blob cleanup, and database compaction preserve referential integrity inside SQLite (see [`ox sessions`][cli-sessions] for CLI flags and live-session exclusion):
 
-- **Transactional pruning**: Pruning evaluates filters inside a single SQLite transaction while holding exclusive lease coordination so live CLI, TUI, and ACP sessions are excluded and stale lock files from crashed processes are cleaned up. Deleting a pruned session cascades to its `messages` and `compactions` rows and sets `parent_session_id = NULL` on any surviving child forks. Dry runs open existing databases read-only without modifying session data and report zero matches without creating a missing database.
+- **Transactional pruning**: Pruning evaluates filters inside a single SQLite transaction while holding exclusive lease coordination so live CLI, TUI, and ACP sessions are excluded and stale lock files from crashed processes are cleaned up. Deleting a pruned session cascades to its `messages`, `compactions`, and `file_snapshots` rows and sets `parent_session_id = NULL` on any surviving child forks. Dry runs open existing databases read-only without modifying session data and report zero matches without creating a missing database.
 - **Orphan blob garbage collection**: In the same transaction, `ox` scans surviving `messages` for `blob_ref` attachments and surviving `file_snapshots` for `pre_blob_sha256` references, then deletes unreferenced rows from `blobs`.
 - **SQLite compaction**: `ox sessions vacuum` runs `VACUUM` followed by `PRAGMA wal_checkpoint(TRUNCATE)` to reclaim freed pages and truncate the `-wal` sidecar. `ox doctor` reports database and WAL sizes and warns only when a `-wal` sidecar exceeds 64 MiB.
 

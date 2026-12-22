@@ -96,7 +96,7 @@ pub(crate) struct ToolOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) display: Option<ToolDisplay>,
     /// Pre-edit file snapshots recorded during this tool invocation.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) file_changes: Vec<FileChangeSnapshot>,
 }
 
@@ -145,9 +145,6 @@ pub(crate) struct ToolContext {
     pub(crate) session_id: Option<String>,
     /// Optional calling agent identifier forwarded from `tool/call`.
     pub(crate) agent_id: Option<String>,
-    /// Optional tool call identifier forwarded from `tool/call`.
-    #[expect(dead_code, reason = "forwarded from tool/call for tool correlation")]
-    pub(crate) tool_call_id: Option<String>,
     /// Shared tracker enforcing read-before-edit and external drift detection.
     pub(crate) file_tracker: Arc<FileTracker>,
     /// Shared store managing background bash tasks.
@@ -165,7 +162,6 @@ impl ToolContext {
             cwd: cwd.into(),
             session_id: None,
             agent_id: None,
-            tool_call_id: None,
             file_tracker: Arc::new(FileTracker::new()),
             tasks: Arc::new(BackgroundTaskStore::new()),
             notifications: None,
@@ -316,34 +312,30 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 ///
 /// Automatically unlinks its temporary file on drop unless [`Self::into_snapshot`] is called after
 /// the file mutation commits.
-pub(crate) struct StagedPreEdit {
-    existed: bool,
-    temp_path: Option<TempPath>,
-    pre_size_bytes: Option<u64>,
-    pre_mode: Option<u32>,
-    oversized: bool,
+pub(crate) enum StagedPreEdit {
+    New,
+    Oversized {
+        pre_size_bytes: u64,
+        pre_mode: u32,
+    },
+    Captured {
+        temp_path: TempPath,
+        pre_size_bytes: u64,
+        pre_mode: u32,
+    },
 }
 
 impl StagedPreEdit {
     /// Stages metadata for a newly created file that did not exist before the edit.
     pub(crate) const fn new_file() -> Self {
-        Self {
-            existed: false,
-            temp_path: None,
-            pre_size_bytes: None,
-            pre_mode: None,
-            oversized: false,
-        }
+        Self::New
     }
 
     /// Stages metadata for an existing file whose pre-edit size exceeds [`MAX_SNAPSHOT_BYTES`].
     pub(crate) const fn oversized(pre_size_bytes: u64, pre_mode: u32) -> Self {
-        Self {
-            existed: true,
-            temp_path: None,
-            pre_size_bytes: Some(pre_size_bytes),
-            pre_mode: Some(pre_mode),
-            oversized: true,
+        Self::Oversized {
+            pre_size_bytes,
+            pre_mode,
         }
     }
 
@@ -361,12 +353,10 @@ impl StagedPreEdit {
         temp.flush()?;
         let temp_path = temp.into_temp_path();
 
-        Ok(Self {
-            existed: true,
-            temp_path: Some(temp_path),
-            pre_size_bytes: Some(pre_size_bytes),
-            pre_mode: Some(pre_mode),
-            oversized: false,
+        Ok(Self::Captured {
+            temp_path,
+            pre_size_bytes,
+            pre_mode,
         })
     }
 
@@ -376,19 +366,45 @@ impl StagedPreEdit {
         path: PathBuf,
         post_sha256: String,
     ) -> Result<FileChangeSnapshot, ToolError> {
-        let staged_pre_path = match self.temp_path {
-            Some(temp_path) => Some(temp_path.keep().map_err(|err| ToolError::Io(err.error))?),
-            None => None,
-        };
-        Ok(FileChangeSnapshot {
-            path,
-            existed: self.existed,
-            staged_pre_path,
-            pre_size_bytes: self.pre_size_bytes,
-            pre_mode: self.pre_mode,
-            oversized: self.oversized,
-            post_sha256,
-        })
+        match self {
+            Self::New => Ok(FileChangeSnapshot {
+                path,
+                existed: false,
+                staged_pre_path: None,
+                pre_size_bytes: None,
+                pre_mode: None,
+                oversized: false,
+                post_sha256,
+            }),
+            Self::Oversized {
+                pre_size_bytes,
+                pre_mode,
+            } => Ok(FileChangeSnapshot {
+                path,
+                existed: true,
+                staged_pre_path: None,
+                pre_size_bytes: Some(pre_size_bytes),
+                pre_mode: Some(pre_mode),
+                oversized: true,
+                post_sha256,
+            }),
+            Self::Captured {
+                temp_path,
+                pre_size_bytes,
+                pre_mode,
+            } => {
+                let staged_pre_path = temp_path.keep().map_err(|err| ToolError::Io(err.error))?;
+                Ok(FileChangeSnapshot {
+                    path,
+                    existed: true,
+                    staged_pre_path: Some(staged_pre_path),
+                    pre_size_bytes: Some(pre_size_bytes),
+                    pre_mode: Some(pre_mode),
+                    oversized: false,
+                    post_sha256,
+                })
+            }
+        }
     }
 }
 

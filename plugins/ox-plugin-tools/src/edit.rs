@@ -228,7 +228,9 @@ mod tests {
 
     use super::*;
     use crate::read;
-    use crate::test_support::{format_snapshot_matrix, format_tool_error, format_tool_output};
+    use crate::test_support::{
+        cleanup_staged_snapshots, format_snapshot_matrix, format_tool_error, format_tool_output,
+    };
 
     #[tokio::test]
     async fn edit_preserves_bom_crlf_and_batch_mode() {
@@ -267,6 +269,7 @@ mod tests {
             }) if old == "\u{FEFF}alpha \"one\"\r\nbeta\r\ngamma\r\n"
                 && new == "\u{FEFF}first\r\nsecond\r\nthird\r\n"
         ));
+        cleanup_staged_snapshots(&output);
     }
 
     #[tokio::test]
@@ -365,6 +368,7 @@ mod tests {
         .expect("replace_all should replace non-overlapping matches");
         assert!(replaced.content.contains("Applied 1 edit(s)"));
         assert_eq!(fs::read_to_string(&file).expect("read"), "Xba\n");
+        cleanup_staged_snapshots(&replaced);
     }
 
     #[tokio::test]
@@ -508,6 +512,8 @@ mod tests {
             ("error_not_found", format_tool_error(&not_found)),
             ("error_ambiguous", format_tool_error(&ambiguous)),
         ]));
+        cleanup_staged_snapshots(&single);
+        cleanup_staged_snapshots(&batch);
     }
 
     #[tokio::test]

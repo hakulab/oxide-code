@@ -524,9 +524,6 @@ pub struct ToolCallParams {
     /// `"subagent-1"`, or `"teammate:reviewer"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
-    /// Optional tool call identifier forwarded by the host.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool_call_id: Option<String>,
 }
 
 /// Pre-edit file snapshot metadata returned by a mutating tool in [`ToolCallResult`].

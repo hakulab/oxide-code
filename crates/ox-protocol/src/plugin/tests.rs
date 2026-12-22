@@ -351,7 +351,6 @@ fn tool_call_params_defaults_missing_arguments_to_empty_object() {
     let name_only: ToolCallParams =
         serde_json::from_str(r#"{"name": "echo"}"#).expect("parse params without arguments");
     assert_eq!(name_only.arguments, json!({}));
-    assert_eq!(name_only.tool_call_id, None);
 }
 
 #[test]

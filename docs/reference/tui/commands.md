@@ -79,7 +79,7 @@ Open the fullscreen searchable session picker with `/resume` to browse a collaps
 
 ### Transcript Rewind
 
-Open fullscreen transcript rewind mode with `/rewind [--no-prefill]` (or `Esc Esc`) to browse earlier user turns and rewind or fork from any point (see [Rewind Mode] for navigation shortcuts). Turns that modified files via `edit` or `write` display a `[N files]` badge, and the footer shows the cumulative file count for the selected turn. Confirming a turn with recorded file snapshots opens a mode picker (`Rewind chat + restore files`, `Rewind chat only`, or `Restore files only`), prompts to skip or force-overwrite when external edits or deletions are detected, and notes any `bash` commands in the rewound range that are not undone automatically.
+Open fullscreen transcript rewind mode with `/rewind [--no-prefill]` (or `Esc Esc`) to browse earlier user turns and rewind or fork from any point (see [Rewind Mode] for navigation shortcuts). Turns that modified files via `edit` or `write` display a `[N files]` badge, and the footer shows the cumulative file count to restore for the selected turn (files larger than 10 MiB before editing are skipped). Confirming a turn with recorded file snapshots opens a mode picker (`Rewind chat + restore files`, `Rewind chat only`, or `Restore files only`), prompts to skip or force-restore when external edits or deletions are detected, and notes any `bash` commands in the rewound range that are not undone automatically.
 
 ![Fullscreen transcript rewind mode selecting an earlier user turn](../../assets/tui/rewind-picker.webp)
 

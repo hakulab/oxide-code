@@ -5359,10 +5359,6 @@
         "description": "Optional active session identifier forwarded by the host.",
         "type": ["string", "null"]
       },
-      "tool_call_id": {
-        "description": "Optional tool call identifier forwarded by the host.",
-        "type": ["string", "null"]
-      },
       "trusted": {
         "description": "Whether the host trusts `cwd` to load project-local state or configuration.",
         "type": ["boolean", "null"]

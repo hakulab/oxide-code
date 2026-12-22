@@ -146,14 +146,12 @@ fn dispatch_tool_call(
     let tool_args = parsed.arguments;
     let session_id = parsed.session_id;
     let agent_id = parsed.agent_id;
-    let tool_call_id = parsed.tool_call_id;
 
     ConcurrentAction::Spawn(Box::pin(async move {
         let ctx = ToolContext {
             cwd,
             session_id,
             agent_id,
-            tool_call_id,
             file_tracker: task_tracker,
             tasks: task_store,
             notifications: Some(notifications),

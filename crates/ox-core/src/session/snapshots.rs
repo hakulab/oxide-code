@@ -1,10 +1,8 @@
 //! Pre-edit file snapshot ingestion, turn linkage, restore planning, and atomic disk restore.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
-use std::fs::{self, File, Permissions};
+use std::fs;
 use std::io::{self, Read as _};
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use indoc::indoc;
@@ -12,14 +10,19 @@ use ox_protocol::plugin::FileChangeSnapshot;
 use rusqlite::{OptionalExtension as _, Transaction, TransactionBehavior, params};
 use sha2::{Digest as _, Sha256};
 
-use super::branch::{RewindTarget, resolve_rewind_target};
-use super::schema::sha256_hex;
-use super::{SessionError, SessionStore, is_user_turn, role_from_str};
+use super::branch::{RewindTarget, list_user_turn_sequences, resolve_rewind_target};
+use super::schema::{encode_sha256_hex, sha256_hex};
+use super::{SessionError, SessionStore};
 use crate::message::{ContentBlock, Message, Role};
 use crate::sqlite::now_millis;
 
-const STREAM_HASH_BUF_BYTES: usize = 64 * 1024;
+/// Maximum pre-edit file size in bytes accepted for snapshot ingestion (10 MiB).
+pub const MAX_SNAPSHOT_BYTES: u64 = 10 * 1024 * 1024;
+
 const PRE_SNAPSHOT_MEDIA_TYPE: &str = "application/octet-stream";
+const STAGED_SNAPSHOT_PREFIX: &str = "ox-snap-";
+const SNAPSHOT_SELECT_COLUMNS: &str = "id, session_id, turn_seq, tool_call_id, path, existed, \
+     pre_blob_sha256, pre_size_bytes, pre_mode, oversized, post_sha256, created_at";
 
 /// Persisted pre-edit snapshot record stored in `file_snapshots`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +62,9 @@ pub struct ActiveTurnFileCounts {
     /// Number of distinct files modified from each active user turn through the end of the
     /// session (including any unlinked snapshots).
     pub cumulative_from: Vec<usize>,
+    /// Number of distinct files with unlinked snapshots (`turn_seq IS NULL`) from an unpersisted
+    /// trailing turn.
+    pub unlinked_count: usize,
 }
 
 /// Restore operation planned for a single coalesced file path.
@@ -92,6 +98,8 @@ pub enum RestoreConflict {
     },
     /// File was removed externally after the last tracked edit.
     DeletedExternally,
+    /// Path on disk is no longer a regular file (for example replaced by a directory or FIFO).
+    NotRegularFile,
 }
 
 /// Planned restore action and conflict check result for a single file path.
@@ -230,11 +238,35 @@ impl FileRestoreReport {
     }
 }
 
+/// Safely unlinks validated staged pre-edit snapshot temporary files.
+///
+/// Paths that are not non-symlink regular files directly inside the system temporary directory
+/// with the `ox-snap-` prefix are logged and left untouched.
+pub fn cleanup_staged_file_snapshots(snapshots: &[FileChangeSnapshot]) {
+    let canonical_tmp = canonical_temp_dir();
+    for snapshot in snapshots {
+        let Some(path) = &snapshot.staged_pre_path else {
+            continue;
+        };
+        if let Err(reason) = validate_staged_pre_path(path, canonical_tmp.as_deref()) {
+            tracing::warn!(
+                path = %path.display(),
+                reason,
+                "refusing to unlink invalid staged snapshot path"
+            );
+            continue;
+        }
+        _ = fs::remove_file(path);
+    }
+}
+
 impl SessionStore {
     /// Ingests staged pre-edit file snapshots for `tool_call_id` into `session_id`.
     ///
     /// Deduplicates captured pre-edit bytes into the `blobs` table by SHA-256 and records each
     /// snapshot row with `turn_seq = NULL` until the owning assistant message is persisted.
+    /// Plugin-supplied `staged_pre_path` values are validated before reading and capped at
+    /// [`MAX_SNAPSHOT_BYTES`].
     pub fn record_file_snapshots(
         &self,
         session_id: &str,
@@ -246,6 +278,7 @@ impl SessionStore {
         }
 
         let now = now_millis();
+        let canonical_tmp = canonical_temp_dir();
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let exists: Option<i64> = tx
             .query_row(
@@ -264,10 +297,11 @@ impl SessionStore {
         for snapshot in snapshots {
             let (pre_blob_sha256, pre_size_bytes) = if snapshot.existed && !snapshot.oversized {
                 if let Some(staged_path) = &snapshot.staged_pre_path {
-                    let raw = fs::read(staged_path).map_err(|source| SessionError::Io {
-                        path: staged_path.clone(),
-                        source,
-                    })?;
+                    let Some(raw) =
+                        read_validated_staged_snapshot(staged_path, canonical_tmp.as_deref())
+                    else {
+                        continue;
+                    };
                     let sha256 = sha256_hex(&raw);
                     let raw_len = u64::try_from(raw.len()).unwrap_or(u64::MAX);
                     let size_i64 = i64::try_from(raw.len()).unwrap_or(i64::MAX);
@@ -321,20 +355,26 @@ impl SessionStore {
         Ok(inserted)
     }
 
+    /// Deletes unlinked file snapshots (`turn_seq IS NULL`) for `session_id`, returning the number
+    /// of deleted rows.
+    pub fn discard_unlinked_file_snapshots(&self, session_id: &str) -> Result<usize, SessionError> {
+        let deleted = self.conn.execute(
+            "DELETE FROM file_snapshots WHERE session_id = ?1 AND turn_seq IS NULL",
+            params![session_id],
+        )?;
+        Ok(deleted)
+    }
+
     /// Lists all persisted file snapshots for `session_id` in chronological order.
     pub fn list_file_snapshots(
         &self,
         session_id: &str,
     ) -> Result<Vec<FileSnapshotRecord>, SessionError> {
-        let mut stmt = self.conn.prepare(indoc! {"
-            SELECT
-                id, session_id, turn_seq, tool_call_id, path, existed,
-                pre_blob_sha256, pre_size_bytes, pre_mode, oversized,
-                post_sha256, created_at
-            FROM file_snapshots
-            WHERE session_id = ?1
-            ORDER BY COALESCE(turn_seq, 9223372036854775807) ASC, id ASC
-        "})?;
+        let sql = format!(
+            "SELECT {SNAPSHOT_SELECT_COLUMNS} FROM file_snapshots \
+             WHERE session_id = ?1 ORDER BY turn_seq ASC NULLS LAST, id ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![session_id], map_snapshot_row)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(SessionError::from)
@@ -347,52 +387,15 @@ impl SessionStore {
         &self,
         session_id: &str,
     ) -> Result<ActiveTurnFileCounts, SessionError> {
-        let min_seq: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT up_to_seq FROM compactions WHERE session_id = ?1 ORDER BY up_to_seq DESC, id DESC LIMIT 1",
-                params![session_id],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
+        let user_turn_sequences = list_user_turn_sequences(&tx, session_id, true)?;
 
-        let mut msg_stmt = self.conn.prepare(indoc! {"
-            SELECT seq, role, content
-            FROM messages
-            WHERE session_id = ?1 AND (?2 IS NULL OR seq > ?2)
-            ORDER BY seq ASC
-        "})?;
-        let msg_rows = msg_stmt.query_map(params![session_id, min_seq], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?;
-
-        let mut user_turn_sequences = Vec::new();
-        for row in msg_rows {
-            let (seq, role_raw, content_raw) = row?;
-            let role = role_from_str(&role_raw)?;
-            if role != Role::User {
-                continue;
-            }
-            let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
-            if is_user_turn(&Message { role, content }) {
-                user_turn_sequences.push(seq);
-            }
-        }
-
-        if user_turn_sequences.is_empty() {
-            return Ok(ActiveTurnFileCounts::default());
-        }
-
-        let first_turn_seq = user_turn_sequences[0];
-        let mut snap_stmt = self.conn.prepare(indoc! {"
+        let first_turn_seq = user_turn_sequences.first().copied();
+        let mut snap_stmt = tx.prepare(indoc! {"
             SELECT turn_seq, path
             FROM file_snapshots
-            WHERE session_id = ?1 AND (turn_seq >= ?2 OR turn_seq IS NULL)
-            ORDER BY COALESCE(turn_seq, 9223372036854775807) ASC, id ASC
+            WHERE session_id = ?1 AND (turn_seq IS NULL OR (?2 IS NOT NULL AND turn_seq >= ?2))
+            ORDER BY turn_seq ASC NULLS LAST, id ASC
         "})?;
         let snap_rows = snap_stmt.query_map(params![session_id, first_turn_seq], |row| {
             Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, String>(1)?))
@@ -405,18 +408,22 @@ impl SessionStore {
         for row in snap_rows {
             let (turn_seq, path) = row?;
             match turn_seq {
-                Some(seq) => {
+                Some(seq) if !user_turn_sequences.is_empty() => {
                     let idx = user_turn_sequences
                         .partition_point(|&start| start <= seq)
                         .saturating_sub(1);
                     per_turn_paths[idx].insert(path);
                 }
+                Some(_) => {}
                 None => {
                     unlinked_paths.insert(path);
                 }
             }
         }
+        drop(snap_stmt);
+        tx.commit()?;
 
+        let unlinked_count = unlinked_paths.len();
         let per_turn: Vec<usize> = per_turn_paths.iter().map(BTreeSet::len).collect();
         let mut cumulative_from = vec![0usize; turn_count];
         let mut running = unlinked_paths;
@@ -428,6 +435,7 @@ impl SessionStore {
         Ok(ActiveTurnFileCounts {
             per_turn,
             cumulative_from,
+            unlinked_count,
         })
     }
 
@@ -458,15 +466,11 @@ impl SessionStore {
         &self,
         session_id: &str,
     ) -> Result<FileRestorePlan, SessionError> {
-        let mut stmt = self.conn.prepare(indoc! {"
-            SELECT
-                id, session_id, turn_seq, tool_call_id, path, existed,
-                pre_blob_sha256, pre_size_bytes, pre_mode, oversized,
-                post_sha256, created_at
-            FROM file_snapshots
-            WHERE session_id = ?1 AND turn_seq IS NULL
-            ORDER BY id ASC
-        "})?;
+        let sql = format!(
+            "SELECT {SNAPSHOT_SELECT_COLUMNS} FROM file_snapshots \
+             WHERE session_id = ?1 AND turn_seq IS NULL ORDER BY id ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let snapshots = stmt
             .query_map(params![session_id], map_snapshot_row)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -512,19 +516,18 @@ impl SessionStore {
                     pre_blob_sha256,
                     pre_mode,
                 } => match self.get_blob(pre_blob_sha256)? {
-                    Some(bytes) => match ox_sys::fs::atomic_write(&entry.path, &bytes) {
-                        Ok(file) => {
-                            if let Some(mode) = pre_mode {
-                                match file.set_permissions(Permissions::from_mode(mode & 0o7777)) {
-                                    Ok(()) => FileRestoreOutcome::Restored,
-                                    Err(err) => FileRestoreOutcome::Failed(err.to_string()),
-                                }
-                            } else {
-                                FileRestoreOutcome::Restored
+                    Some(bytes) => {
+                        let write_result = match pre_mode {
+                            Some(mode) => {
+                                ox_sys::fs::atomic_write_with_mode_bits(&entry.path, &bytes, *mode)
                             }
+                            None => ox_sys::fs::atomic_write(&entry.path, &bytes),
+                        };
+                        match write_result {
+                            Ok(_) => FileRestoreOutcome::Restored,
+                            Err(err) => FileRestoreOutcome::Failed(err.to_string()),
                         }
-                        Err(err) => FileRestoreOutcome::Failed(err.to_string()),
-                    },
+                    }
                     None => FileRestoreOutcome::Failed(format!(
                         "missing pre-edit snapshot blob {pre_blob_sha256}"
                     )),
@@ -569,35 +572,101 @@ pub(super) fn link_message_snapshots(
     Ok(())
 }
 
+fn canonical_temp_dir() -> Option<PathBuf> {
+    fs::canonicalize(std::env::temp_dir()).ok()
+}
+
+fn validate_staged_pre_path(path: &Path, canonical_tmp: Option<&Path>) -> Result<(), &'static str> {
+    let Some(expected_dir) = canonical_tmp else {
+        return Err("unable to resolve canonical temp directory");
+    };
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Err("missing UTF-8 filename");
+    };
+    if !file_name.starts_with(STAGED_SNAPSHOT_PREFIX) {
+        return Err("filename lacks ox-snap- prefix");
+    }
+    let Some(parent) = path.parent() else {
+        return Err("missing parent directory");
+    };
+    let Ok(canonical_parent) = fs::canonicalize(parent) else {
+        return Err("parent directory cannot be canonicalized");
+    };
+    if canonical_parent != expected_dir {
+        return Err("path is not directly inside temp directory");
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return Err("staged file does not exist or cannot be stat'd");
+    };
+    if !meta.file_type().is_file() {
+        return Err("staged path is not a regular file");
+    }
+    Ok(())
+}
+
+fn read_validated_staged_snapshot(path: &Path, canonical_tmp: Option<&Path>) -> Option<Vec<u8>> {
+    if let Err(reason) = validate_staged_pre_path(path, canonical_tmp) {
+        tracing::warn!(
+            path = %path.display(),
+            reason,
+            "skipping invalid staged pre-edit snapshot"
+        );
+        return None;
+    }
+
+    let file = match ox_sys::fs::open_regular_nonblocking(path) {
+        Ok(Some(file)) => file,
+        Ok(None) => {
+            tracing::warn!(
+                path = %path.display(),
+                "skipping non-regular staged pre-edit snapshot"
+            );
+            return None;
+        }
+        Err(err) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "failed to open staged pre-edit snapshot"
+            );
+            return None;
+        }
+    };
+
+    let mut raw = Vec::new();
+    if let Err(err) = file.take(MAX_SNAPSHOT_BYTES + 1).read_to_end(&mut raw) {
+        tracing::warn!(
+            path = %path.display(),
+            error = %err,
+            "failed to read staged pre-edit snapshot"
+        );
+        return None;
+    }
+    if raw.len() as u64 > MAX_SNAPSHOT_BYTES {
+        tracing::warn!(
+            path = %path.display(),
+            max_bytes = MAX_SNAPSHOT_BYTES,
+            "skipping staged pre-edit snapshot exceeding size limit"
+        );
+        return None;
+    }
+    Some(raw)
+}
+
 fn load_snapshots_in_range(
     tx: &Transaction<'_>,
     session_id: &str,
     target_seq: i64,
     delete_target: bool,
 ) -> Result<Vec<FileSnapshotRecord>, SessionError> {
-    let sql = if delete_target {
-        indoc! {"
-            SELECT
-                id, session_id, turn_seq, tool_call_id, path, existed,
-                pre_blob_sha256, pre_size_bytes, pre_mode, oversized,
-                post_sha256, created_at
-            FROM file_snapshots
-            WHERE session_id = ?1 AND (turn_seq >= ?2 OR turn_seq IS NULL)
-            ORDER BY COALESCE(turn_seq, 9223372036854775807) ASC, id ASC
-        "}
-    } else {
-        indoc! {"
-            SELECT
-                id, session_id, turn_seq, tool_call_id, path, existed,
-                pre_blob_sha256, pre_size_bytes, pre_mode, oversized,
-                post_sha256, created_at
-            FROM file_snapshots
-            WHERE session_id = ?1 AND (turn_seq > ?2 OR turn_seq IS NULL)
-            ORDER BY COALESCE(turn_seq, 9223372036854775807) ASC, id ASC
-        "}
-    };
+    let cmp = if delete_target { ">=" } else { ">" };
+    let sql = format!(
+        "SELECT {SNAPSHOT_SELECT_COLUMNS} FROM file_snapshots \
+         WHERE session_id = ?1 AND (turn_seq {cmp} ?2 OR turn_seq IS NULL) \
+         ORDER BY turn_seq ASC NULLS LAST, id ASC"
+    );
 
-    let mut stmt = tx.prepare(sql)?;
+    let mut stmt = tx.prepare(&sql)?;
     let rows = stmt.query_map(params![session_id, target_seq], map_snapshot_row)?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(SessionError::from)
@@ -609,23 +678,14 @@ fn load_bash_commands_in_range(
     target_seq: i64,
     delete_target: bool,
 ) -> Result<Vec<String>, SessionError> {
-    let sql = if delete_target {
-        indoc! {"
-            SELECT content
-            FROM messages
-            WHERE session_id = ?1 AND role = 'assistant' AND seq >= ?2
-            ORDER BY seq ASC
-        "}
-    } else {
-        indoc! {"
-            SELECT content
-            FROM messages
-            WHERE session_id = ?1 AND role = 'assistant' AND seq > ?2
-            ORDER BY seq ASC
-        "}
-    };
+    let cmp = if delete_target { ">=" } else { ">" };
+    let sql = format!(
+        "SELECT content FROM messages \
+         WHERE session_id = ?1 AND role = 'assistant' AND seq {cmp} ?2 \
+         ORDER BY seq ASC"
+    );
 
-    let mut stmt = tx.prepare(sql)?;
+    let mut stmt = tx.prepare(&sql)?;
     let rows = stmt.query_map(params![session_id, target_seq], |row| {
         row.get::<_, String>(0)
     })?;
@@ -684,12 +744,13 @@ fn build_planned_entries(
 
         let expected_post_sha256 = latest.post_sha256.clone();
         let conflict = match sha256_file_streaming(&path)? {
-            Some(actual_sha256) if actual_sha256 == expected_post_sha256 => None,
-            Some(actual_sha256) => Some(RestoreConflict::ModifiedExternally {
+            DiskFileHash::Regular(actual_sha256) if actual_sha256 == expected_post_sha256 => None,
+            DiskFileHash::Regular(actual_sha256) => Some(RestoreConflict::ModifiedExternally {
                 expected_sha256: expected_post_sha256.clone(),
                 actual_sha256,
             }),
-            None => Some(RestoreConflict::DeletedExternally),
+            DiskFileHash::NotFound => Some(RestoreConflict::DeletedExternally),
+            DiskFileHash::NotRegularFile => Some(RestoreConflict::NotRegularFile),
         };
 
         entries.push(PlannedFileRestore {
@@ -703,10 +764,30 @@ fn build_planned_entries(
     Ok(entries)
 }
 
-fn sha256_file_streaming(path: &Path) -> Result<Option<String>, SessionError> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+enum DiskFileHash {
+    Regular(String),
+    NotFound,
+    NotRegularFile,
+}
+
+struct HashWriter(Sha256);
+
+impl io::Write for HashWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn sha256_file_streaming(path: &Path) -> Result<DiskFileHash, SessionError> {
+    let mut file = match ox_sys::fs::open_regular_nonblocking(path) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Ok(DiskFileHash::NotRegularFile),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(DiskFileHash::NotFound),
         Err(source) => {
             return Err(SessionError::Io {
                 path: path.to_path_buf(),
@@ -715,25 +796,13 @@ fn sha256_file_streaming(path: &Path) -> Result<Option<String>, SessionError> {
         }
     };
 
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; STREAM_HASH_BUF_BYTES];
-    loop {
-        let n = file.read(&mut buf).map_err(|source| SessionError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        _ = write!(hex, "{byte:02x}");
-    }
-    Ok(Some(hex))
+    let mut writer = HashWriter(Sha256::new());
+    _ = io::copy(&mut file, &mut writer).map_err(|source| SessionError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let digest = writer.0.finalize();
+    Ok(DiskFileHash::Regular(encode_sha256_hex(&digest)))
 }
 
 fn map_snapshot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileSnapshotRecord> {

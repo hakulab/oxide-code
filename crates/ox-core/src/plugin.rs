@@ -101,8 +101,6 @@ pub struct ToolCallOptions<'a> {
     pub session_id: Option<&'a str>,
     /// Optional calling agent identifier forwarded to the plugin.
     pub agent_id: Option<&'a str>,
-    /// Optional tool call identifier forwarded to the plugin.
-    pub tool_call_id: Option<&'a str>,
 }
 
 impl<'a> ToolCallOptions<'a> {
@@ -138,13 +136,6 @@ impl<'a> ToolCallOptions<'a> {
     #[must_use]
     pub const fn with_agent_id(mut self, agent_id: &'a str) -> Self {
         self.agent_id = Some(agent_id);
-        self
-    }
-
-    /// Sets the tool call identifier forwarded in `tool/call`.
-    #[must_use]
-    pub const fn with_tool_call_id(mut self, tool_call_id: &'a str) -> Self {
-        self.tool_call_id = Some(tool_call_id);
         self
     }
 }
@@ -352,7 +343,6 @@ impl PluginClient {
             trusted: options.trusted,
             session_id: options.session_id.map(str::to_owned),
             agent_id: options.agent_id.map(str::to_owned),
-            tool_call_id: options.tool_call_id.map(str::to_owned),
         })?;
 
         let replay = if self.is_read_only_tool(name) {

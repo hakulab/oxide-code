@@ -11,12 +11,11 @@ use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::ContentBlock;
 use ox_core::permissions::{PermissionDecisionScope, SessionMode};
-use ox_core::session::ConflictPolicy;
 
 use super::{
     App, AppAction, BUSY_COMMAND_NOTICE_KEY, EFFORT_SWITCH_NOTICE_KEY, FocusTarget, FullscreenMode,
     MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY, NormalFocus, OverlayKind, PendingChord,
-    QuitConfirmKey, RewindMode, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
+    QuitConfirmKey, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::clipboard::is_remote_session;
 use crate::input::command::{CommandContext, CommandEffect, DiffPaneCmd, PluginCmd, SideChatCmd};
@@ -549,7 +548,7 @@ impl App {
                     mode,
                 },
                 OverlayOutcome::Selected { index, .. },
-            ) => complete_rewind_conflict_overlay(turn_index, prefill, mode, *index),
+            ) => Self::complete_rewind_conflict_overlay(turn_index, prefill, mode, *index),
             (OverlayKind::PermissionConfirm, outcome) => {
                 let (decision, scope) = match outcome {
                     OverlayOutcome::Permission(choice) => (choice.decision(), choice.scope()),
@@ -578,32 +577,6 @@ impl App {
             self.promote_next_permission();
         }
         result
-    }
-
-    fn complete_rewind_mode_overlay(
-        &mut self,
-        turn_index: usize,
-        prefill: bool,
-        plan: &ox_core::session::FileRestorePlan,
-        index: usize,
-    ) -> Option<AppAction> {
-        let mode = match index {
-            0 => RewindMode::ChatAndFiles,
-            1 => RewindMode::ChatOnly,
-            2 => RewindMode::FilesOnly,
-            _ => return None,
-        };
-        if mode != RewindMode::ChatOnly && plan.has_conflicts() {
-            self.open_rewind_conflict_overlay(turn_index, prefill, mode, plan);
-            None
-        } else {
-            Some(AppAction::ExecuteRewind {
-                turn_index,
-                prefill,
-                mode,
-                conflict_policy: ConflictPolicy::SkipConflicting,
-            })
-        }
     }
 
     fn execute_palette_target(&mut self, target: PaletteTarget, now: Instant) -> Option<AppAction> {
@@ -1636,25 +1609,6 @@ pub(super) fn apply_text_input_command(input: &mut TextInput, command: CommandId
         CommandId::Redo => input.redo(),
         _ => false,
     }
-}
-
-fn complete_rewind_conflict_overlay(
-    turn_index: usize,
-    prefill: bool,
-    mode: RewindMode,
-    index: usize,
-) -> Option<AppAction> {
-    let conflict_policy = match index {
-        0 => ConflictPolicy::SkipConflicting,
-        1 => ConflictPolicy::OverwriteConflicting,
-        _ => return None,
-    };
-    Some(AppAction::ExecuteRewind {
-        turn_index,
-        prefill,
-        mode,
-        conflict_policy,
-    })
 }
 
 fn current_token_prefix(text: &str, cursor: usize) -> Option<char> {

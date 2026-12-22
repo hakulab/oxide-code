@@ -1,11 +1,12 @@
 use std::fmt::Write as _;
+use std::path::Path;
 
 use anyhow::Result;
 use ox_core::agent::Agent;
 use ox_core::message::Message;
 use ox_core::session::{
-    ConflictPolicy, FileRestorePlan, FileRestoreReport, ForkPoint, RewindTarget, SessionError,
-    generate_session_id,
+    ConflictPolicy, FileRestoreOutcome, FileRestorePlan, FileRestoreReport, ForkPoint,
+    RewindTarget, SessionError, SessionStore, generate_session_id,
 };
 use ox_sys::sync::lock_unpoisoned;
 use ratatui::backend::Backend;
@@ -22,6 +23,8 @@ const SESSION_CLEAR_NOTICE_KEY: &str = "session.clear";
 const SESSION_FORK_NOTICE_KEY: &str = "session.fork";
 const SESSION_RESUME_NOTICE_KEY: &str = "session.resume";
 const SESSION_REWIND_NOTICE_KEY: &str = "session.rewind";
+
+const MAX_SUMMARY_DETAIL_PATHS: usize = 4;
 
 pub(super) fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
@@ -45,6 +48,7 @@ pub(super) fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
     };
 
     if plan.is_empty() {
+        let bash_count = plan.bash_commands.len();
         handle_execute_rewind_action(
             ctx,
             turn_index,
@@ -52,6 +56,12 @@ pub(super) fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
             RewindMode::ChatOnly,
             ConflictPolicy::SkipConflicting,
         );
+        if bash_count > 0 {
+            let phrase = crate::pluralize(bash_count, "bash command was", "bash commands were");
+            ctx.app.push_system_message(format!(
+                "Note: {bash_count} {phrase} in the rewound turns and not undone."
+            ));
+        }
     } else {
         ctx.app.open_rewind_mode_overlay(turn_index, prefill, plan);
     }
@@ -86,13 +96,19 @@ pub(super) fn handle_execute_rewind_action<B: Backend, H: RunnerHost<B>>(
 
     if mode != RewindMode::FilesOnly {
         let needs_store_rewind = rewind_needs_store_update(ctx, turn_index);
-        if needs_store_rewind && let Err(err) = ctx.host.on_rewind(turn_index) {
-            ctx.app.push_notice(
-                SESSION_REWIND_NOTICE_KEY,
-                NoticeSeverity::Error,
-                format!("Failed to rewind session: {err}"),
-            );
-            return;
+        if needs_store_rewind {
+            if let Err(err) = ctx.host.on_rewind(turn_index) {
+                ctx.app.push_notice(
+                    SESSION_REWIND_NOTICE_KEY,
+                    NoticeSeverity::Error,
+                    format!("Failed to rewind session: {err}"),
+                );
+                return;
+            }
+        } else if let (Some(store), Some(session_id)) =
+            (ctx.app.session_store(), ctx.app.session_id())
+        {
+            _ = with_session_store(store, |s| s.discard_unlinked_file_snapshots(session_id));
         }
         ctx.state.active_idle_compact.cancel_and_clear();
         cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
@@ -105,9 +121,50 @@ pub(super) fn handle_execute_rewind_action<B: Backend, H: RunnerHost<B>>(
     }
 
     if let Some(report) = restore_report
-        && let Some(summary) = format_file_restore_summary(&report)
+        && let Some(summary) = format_file_restore_summary(&report, ctx.app.cwd().map(Path::new))
     {
         ctx.app.push_system_message(summary);
+    }
+}
+
+fn plan_rewind_files<B: Backend, H: RunnerHost<B>>(
+    ctx: &LoopContext<'_, B, H>,
+    turn_index: usize,
+) -> std::result::Result<FileRestorePlan, String> {
+    let (Some(store), Some(session_id)) = (ctx.app.session_store(), ctx.app.session_id()) else {
+        return Ok(FileRestorePlan::default());
+    };
+    let needs_store_rewind = rewind_needs_store_update(ctx, turn_index);
+    with_session_store(store, |s| {
+        plan_for_store(s, session_id, turn_index, needs_store_rewind)
+    })
+}
+
+fn execute_rewind_file_restore<B: Backend, H: RunnerHost<B>>(
+    ctx: &LoopContext<'_, B, H>,
+    turn_index: usize,
+    conflict_policy: ConflictPolicy,
+) -> std::result::Result<FileRestoreReport, String> {
+    let (Some(store), Some(session_id)) = (ctx.app.session_store(), ctx.app.session_id()) else {
+        return Ok(FileRestoreReport::default());
+    };
+    let needs_store_rewind = rewind_needs_store_update(ctx, turn_index);
+    with_session_store(store, |s| {
+        let plan = plan_for_store(s, session_id, turn_index, needs_store_rewind)?;
+        s.execute_file_restore(&plan, conflict_policy)
+    })
+}
+
+fn plan_for_store(
+    store: &SessionStore,
+    session_id: &str,
+    turn_index: usize,
+    needs_store_rewind: bool,
+) -> std::result::Result<FileRestorePlan, SessionError> {
+    if needs_store_rewind {
+        store.plan_file_restore(session_id, RewindTarget::BeforeActiveUserTurn(turn_index))
+    } else {
+        store.plan_file_restore_for_unpersisted_turn(session_id)
     }
 }
 
@@ -124,49 +181,10 @@ fn rewind_needs_store_update<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-fn plan_rewind_files<B: Backend, H: RunnerHost<B>>(
-    ctx: &LoopContext<'_, B, H>,
-    turn_index: usize,
-) -> std::result::Result<FileRestorePlan, String> {
-    let (Some(store), Some(session_id)) = (
-        ctx.app.session_store().cloned(),
-        ctx.app.session_id().map(str::to_owned),
-    ) else {
-        return Ok(FileRestorePlan::default());
-    };
-    let needs_store_rewind = rewind_needs_store_update(ctx, turn_index);
-    with_session_store(&store, |s| {
-        if needs_store_rewind {
-            s.plan_file_restore(&session_id, RewindTarget::BeforeActiveUserTurn(turn_index))
-        } else {
-            s.plan_file_restore_for_unpersisted_turn(&session_id)
-        }
-    })
-}
-
-fn execute_rewind_file_restore<B: Backend, H: RunnerHost<B>>(
-    ctx: &LoopContext<'_, B, H>,
-    turn_index: usize,
-    conflict_policy: ConflictPolicy,
-) -> std::result::Result<FileRestoreReport, String> {
-    let (Some(store), Some(session_id)) = (
-        ctx.app.session_store().cloned(),
-        ctx.app.session_id().map(str::to_owned),
-    ) else {
-        return Ok(FileRestoreReport::default());
-    };
-    let needs_store_rewind = rewind_needs_store_update(ctx, turn_index);
-    with_session_store(&store, |s| {
-        let plan = if needs_store_rewind {
-            s.plan_file_restore(&session_id, RewindTarget::BeforeActiveUserTurn(turn_index))?
-        } else {
-            s.plan_file_restore_for_unpersisted_turn(&session_id)?
-        };
-        s.execute_file_restore(&plan, conflict_policy)
-    })
-}
-
-fn format_file_restore_summary(report: &FileRestoreReport) -> Option<String> {
+pub(in crate::runner) fn format_file_restore_summary(
+    report: &FileRestoreReport,
+    cwd: Option<&Path>,
+) -> Option<String> {
     let mut parts = Vec::new();
     let restored = report.restored_count();
     if restored > 0 {
@@ -202,12 +220,48 @@ fn format_file_restore_summary(report: &FileRestoreReport) -> Option<String> {
     } else {
         format!("File restore: {}.", parts.join(", "))
     };
+
+    let detail_items: Vec<String> = report
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let rel = relative_display(&entry.path, cwd);
+            match &entry.outcome {
+                FileRestoreOutcome::SkippedConflict(_) => Some(format!("{rel} (conflict)")),
+                FileRestoreOutcome::SkippedOversized => Some(format!("{rel} (oversized)")),
+                FileRestoreOutcome::Failed(err) => Some(format!("{rel} (failed: {err})")),
+                FileRestoreOutcome::Restored | FileRestoreOutcome::Deleted => None,
+            }
+        })
+        .collect();
+    if !detail_items.is_empty() {
+        let shown: Vec<&str> = detail_items
+            .iter()
+            .take(MAX_SUMMARY_DETAIL_PATHS)
+            .map(String::as_str)
+            .collect();
+        let overflow = detail_items.len().saturating_sub(MAX_SUMMARY_DETAIL_PATHS);
+        _ = write!(summary, " [{}]", shown.join(", "));
+        if overflow > 0 {
+            _ = write!(summary, " (+{overflow} more)");
+        }
+    }
+
     if !report.bash_commands.is_empty() {
         let count = report.bash_commands.len();
-        let word = crate::pluralize(count, "bash command", "bash commands");
-        _ = write!(summary, " Note: {count} {word} were not undone.");
+        let phrase = crate::pluralize(count, "bash command was", "bash commands were");
+        _ = write!(summary, " Note: {count} {phrase} not undone.");
     }
     Some(summary)
+}
+
+fn relative_display(path: &Path, cwd: Option<&Path>) -> String {
+    if let Some(root) = cwd
+        && let Ok(rel) = path.strip_prefix(root)
+    {
+        return rel.display().to_string();
+    }
+    path.display().to_string()
 }
 
 pub(in crate::runner) fn rewind_agent_session(

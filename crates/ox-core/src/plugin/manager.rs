@@ -59,7 +59,6 @@ impl Tool for PluginTool {
             cancel: Some(&ctx.cancel),
             session_id: ctx.session_id.as_deref(),
             agent_id: ctx.agent_id.as_deref(),
-            tool_call_id: ctx.tool_call_id.as_deref(),
         };
 
         match self
