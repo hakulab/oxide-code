@@ -12,7 +12,7 @@ use super::{
 use crate::app::TranscriptEntry;
 use crate::input::keymap::{CommandId, KeyChord, Keymap};
 use crate::input::overlay::Overlay;
-use crate::test_support::{mock_plugin, plugin_cmd};
+use crate::test_support::{mock_plugin, plugin_cmd, write_test_skill};
 
 #[test]
 fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
@@ -780,10 +780,4 @@ fn write_sample_skills(root: &Path) {
     ] {
         write_test_skill(root, dir, content);
     }
-}
-
-fn write_test_skill(root: &Path, dir: &str, content: &str) {
-    let skill_dir = root.join(dir);
-    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-    std::fs::write(skill_dir.join(SKILL_FILENAME), content).expect("write SKILL.md");
 }

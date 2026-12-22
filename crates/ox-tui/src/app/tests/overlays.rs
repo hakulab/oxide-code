@@ -10,7 +10,7 @@ use ox_core::message::Message;
 use ox_core::permissions::{
     PermissionGateContext, PermissionRequest, SessionMode, evaluate_tool_permission,
 };
-use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+use ox_core::skills::SkillRegistry;
 use ox_core::subagent::TeammateState;
 use ox_core::test_support::SessionSeed;
 use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
@@ -26,6 +26,7 @@ use crate::input::command::CommandEffect;
 use crate::input::inspector::InspectorStatus;
 use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
+use crate::input::trigger::ActiveTrigger;
 use crate::notices::NoticeSeverity;
 use crate::permissions::permission_channel;
 use crate::render::hit_map::{HitMap, HitTarget};
@@ -33,6 +34,7 @@ use crate::style::config::{InputBorderStyle, TuiConfig};
 use crate::style::theme::Theme;
 use crate::test_support::{
     buffer_text, enqueue_bash_permission, enqueue_permission, spawn_subagent_event,
+    write_test_skill,
 };
 
 #[test]
@@ -247,6 +249,14 @@ fn completion_popup_completes_and_expands_inline_skill_after_cjk_text() {
 
 #[test]
 fn completion_popup_caches_and_replaces_cjk_file_trigger() {
+    fn labels(trigger: &ActiveTrigger) -> Vec<&str> {
+        trigger
+            .candidates
+            .iter()
+            .map(|candidate| candidate.label.as_str())
+            .collect()
+    }
+
     let temp = TempDir::new().expect("tempdir");
     std::fs::create_dir_all(temp.path().join("src")).expect("create src");
     std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").expect("write main.rs");
@@ -256,24 +266,14 @@ fn completion_popup_caches_and_replaces_cjk_file_trigger() {
     let trigger = app.active_trigger().expect("cjk file trigger");
     assert_eq!(trigger.prefix, '@');
     assert_eq!(trigger.start_byte, "看".len());
-    let labels: Vec<&str> = trigger
-        .candidates
-        .iter()
-        .map(|candidate| candidate.label.as_str())
-        .collect();
-    assert_eq!(labels, vec!["src/main.rs"]);
+    assert_eq!(labels(trigger), vec!["src/main.rs"]);
 
     std::fs::write(temp.path().join("src/matrix.rs"), "pub fn m() {}").expect("write matrix.rs");
     type_text(&mut app, "a");
     let cached = app
         .active_trigger()
         .expect("cached cjk file trigger after typing");
-    let cached_labels: Vec<&str> = cached
-        .candidates
-        .iter()
-        .map(|candidate| candidate.label.as_str())
-        .collect();
-    assert_eq!(cached_labels, vec!["src/main.rs"]);
+    assert_eq!(labels(cached), vec!["src/main.rs"]);
 
     type_text(&mut app, "z");
     assert!(app.active_trigger().is_none());
@@ -281,12 +281,7 @@ fn completion_popup_caches_and_replaces_cjk_file_trigger() {
     let restored = app
         .active_trigger()
         .expect("cached cjk file trigger restored after backspace");
-    let restored_labels: Vec<&str> = restored
-        .candidates
-        .iter()
-        .map(|candidate| candidate.label.as_str())
-        .collect();
-    assert_eq!(restored_labels, vec!["src/main.rs"]);
+    assert_eq!(labels(restored), vec!["src/main.rs"]);
 
     assert_eq!(app.handle_key(key(KeyCode::Tab)), None);
     assert_eq!(app.input(), "看@src/main.rs ");
@@ -1145,22 +1140,7 @@ fn permission_typing_guard_handles_paste_across_focus_targets() {
 
 #[test]
 fn permission_typing_guard_arms_on_trigger_completion_and_clears_on_slash_enter() {
-    let temp = TempDir::new().expect("tempdir");
-    let skill_dir = temp.path().join("review");
-    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-    std::fs::write(
-        skill_dir.join(SKILL_FILENAME),
-        indoc! {"
-            ---
-            name: review
-            description: Review changes
-            ---
-
-            Check edge cases carefully.
-        "},
-    )
-    .expect("write skill file");
-    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
+    let (_temp, skills) = review_skill_registry();
     let t0 = Instant::now();
     let t_stale = t0 + PERMISSION_TYPING_RECENCY + Duration::from_millis(50);
 
@@ -1887,10 +1867,9 @@ fn context_overlay_refreshes_live_on_turn_usage() {
 
 fn review_skill_registry() -> (TempDir, Arc<SkillRegistry>) {
     let temp = TempDir::new().expect("create tempdir");
-    let skill_dir = temp.path().join("review");
-    std::fs::create_dir_all(&skill_dir).expect("create review skill dir");
-    std::fs::write(
-        skill_dir.join(SKILL_FILENAME),
+    write_test_skill(
+        temp.path(),
+        "review",
         indoc! {"
             ---
             name: review
@@ -1899,8 +1878,7 @@ fn review_skill_registry() -> (TempDir, Arc<SkillRegistry>) {
 
             Check edge cases carefully.
         "},
-    )
-    .expect("write review SKILL.md");
+    );
     let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
     (temp, skills)
 }

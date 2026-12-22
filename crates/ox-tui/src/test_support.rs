@@ -9,6 +9,7 @@ use ox_core::plugin::{
     PluginClient, PluginCommand, PluginManifest, PluginTaskEvent, TaskStartedParams,
 };
 use ox_core::session::SessionStore;
+use ox_core::skills::SKILL_FILENAME;
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
 use ox_core::test_support::{ScriptedPlugin, SessionSeed, TEST_MODEL};
 use ratatui::Terminal;
@@ -175,6 +176,12 @@ pub(crate) fn test_app_with_sessions(
     let mut app = test_app().with_session_store(Arc::clone(&store));
     app.set_wall_clock_ms_override(Some(TEST_WALL_CLOCK_MS));
     (app, store)
+}
+
+pub(crate) fn write_test_skill(root: &Path, dir: &str, content: &str) {
+    let skill_dir = root.join(dir);
+    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+    std::fs::write(skill_dir.join(SKILL_FILENAME), content).expect("write SKILL.md");
 }
 
 pub(crate) fn run_git(dir: &Path, args: &[&str]) {

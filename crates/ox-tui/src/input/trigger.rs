@@ -197,7 +197,7 @@ impl TriggerRouter {
                 continue;
             }
 
-            let after = &text[name_start + name.len()..];
+            let after = rest[raw_len..].chars().next();
             if !is_inline_skill_trailing_boundary(after) || !seen.insert(name) {
                 continue;
             }
@@ -226,7 +226,6 @@ impl TriggerRouter {
         self.detect_with_file_cache(text, cursor, ctx, &mut None)
     }
 
-    /// Active trigger token ending at `cursor`, if any.
     fn active_token(&self, text: &str, cursor: usize) -> Option<ActiveToken> {
         let end = text.floor_char_boundary(cursor);
         if text[..end].trim_start().starts_with(self.config.shell) {
@@ -447,22 +446,15 @@ fn is_skill_name_char(ch: char, trigger: char) -> bool {
     ch != trigger && (ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
 }
 
-fn is_inline_skill_trailing_boundary(after: &str) -> bool {
-    let mut chars = after.chars();
-    match chars.next() {
-        None => true,
-        Some('.') => !chars
-            .next()
-            .is_some_and(|next| next.is_ascii_alphanumeric() || next == '_'),
-        Some(ch) => {
-            ch.is_whitespace()
-                || matches!(
-                    ch,
-                    ')' | ']' | '}' | '>' | '!' | '?' | '"' | '\'' | '`' | ',' | ';' | ':'
-                )
-                || is_wide_or_unicode_punctuation(ch)
-        }
-    }
+fn is_inline_skill_trailing_boundary(next: Option<char>) -> bool {
+    next.is_none_or(|ch| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                ')' | ']' | '}' | '>' | '!' | '?' | '"' | '\'' | '`' | ',' | ';' | ':'
+            )
+            || is_wide_or_unicode_punctuation(ch)
+    })
 }
 
 fn is_wide_or_unicode_punctuation(ch: char) -> bool {
@@ -482,13 +474,13 @@ fn is_wide_or_unicode_punctuation(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use indoc::{formatdoc, indoc};
-    use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+    use ox_core::skills::SkillRegistry;
     use tempfile::TempDir;
 
     use super::{TriggerContext, TriggerRouter};
     use crate::input::command::CommandRegistry;
     use crate::style::config::TuiTriggerConfig;
-    use crate::test_support::{mock_plugin, plugin_cmd};
+    use crate::test_support::{mock_plugin, plugin_cmd, write_test_skill};
 
     #[test]
     fn shared_prefix_merges_commands_and_skills_at_line_start_and_skills_only_inline() {
@@ -685,19 +677,11 @@ mod tests {
 
     #[test]
     fn detect_allows_inline_triggers_after_cjk_and_punctuation() {
-        let temp = TempDir::new().expect("tempdir");
-        std::fs::create_dir_all(temp.path().join("src")).expect("create src");
-        std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").expect("write main.rs");
-        let skills = sample_skills(temp.path());
-        let commands = CommandRegistry::with_builtins();
-        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
-        let ctx = TriggerContext {
-            commands: &commands,
-            skills: Some(&skills),
-            cwd: Some(temp.path()),
-        };
+        let ws = TestWorkspace::new();
+        let ctx = ws.ctx();
 
-        let leading_ws = router
+        let leading_ws = ws
+            .router
             .detect("  /help", "  /help".len(), &ctx)
             .expect("leading whitespace command");
         assert_eq!(leading_ws.prefix, '/');
@@ -711,6 +695,8 @@ mod tests {
             ("hangul prefix", "한$rev", "한".len()),
             ("fullwidth comma", "，$rev", "，".len()),
             ("unicode quote", "「$rev", "「".len()),
+            ("guillemet", "«$rev", "«".len()),
+            ("em dash", "—$rev", "—".len()),
             ("opening paren", "($rev", 1),
             (
                 "file then comma then skill",
@@ -720,7 +706,8 @@ mod tests {
         ];
 
         for (name, input, expected_start) in skill_cases {
-            let active = router
+            let active = ws
+                .router
                 .detect(input, input.len(), &ctx)
                 .unwrap_or_else(|| panic!("{name}: `{input}` should activate skill trigger"));
             assert_eq!(active.prefix, '$', "{name}");
@@ -730,7 +717,8 @@ mod tests {
             assert_eq!(active.candidates[0].label, "review", "{name}");
         }
 
-        let bare_skill = router
+        let bare_skill = ws
+            .router
             .detect("用$", "用$".len(), &ctx)
             .expect("bare inline skill trigger");
         assert_eq!(bare_skill.prefix, '$');
@@ -743,9 +731,10 @@ mod tests {
                 .any(|c| c.label == "internal-only"),
             "non-user-invocable skill must be omitted from detect"
         );
-        assert_eq!(router.detect("$internal", "$internal".len(), &ctx), None);
+        assert_eq!(ws.router.detect("$internal", "$internal".len(), &ctx), None);
 
-        let bare_file = router
+        let bare_file = ws
+            .router
             .detect("看@", "看@".len(), &ctx)
             .expect("bare inline file trigger");
         assert_eq!(bare_file.prefix, '@');
@@ -778,19 +767,10 @@ mod tests {
 
     #[test]
     fn detect_resolves_cjk_file_triggers_and_mid_token_cursors() {
-        let temp = TempDir::new().expect("tempdir");
-        std::fs::create_dir_all(temp.path().join("src")).expect("create src");
-        std::fs::create_dir_all(temp.path().join("文档")).expect("create cjk dir");
-        std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").expect("write main.rs");
-        std::fs::write(temp.path().join("文档/说明.md"), "# 说明").expect("write cjk doc");
-        let skills = sample_skills(temp.path());
-        let commands = CommandRegistry::with_builtins();
-        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
-        let ctx = TriggerContext {
-            commands: &commands,
-            skills: Some(&skills),
-            cwd: Some(temp.path()),
-        };
+        let ws = TestWorkspace::new();
+        std::fs::create_dir_all(ws.temp.path().join("文档")).expect("create cjk dir");
+        std::fs::write(ws.temp.path().join("文档/说明.md"), "# 说明").expect("write cjk doc");
+        let ctx = ws.ctx();
 
         let file_cases = [
             (
@@ -814,7 +794,8 @@ mod tests {
         ];
 
         for (name, input, expected_start, expected_label) in file_cases {
-            let active = router
+            let active = ws
+                .router
                 .detect(input, input.len(), &ctx)
                 .unwrap_or_else(|| panic!("{name}: `{input}` should activate file trigger"));
             assert_eq!(active.prefix, '@', "{name}");
@@ -825,7 +806,8 @@ mod tests {
 
         let mixed = "用$review看@main";
         let mid_cursor = "用$review".len();
-        let mid_active = router
+        let mid_active = ws
+            .router
             .detect(mixed, mid_cursor, &ctx)
             .expect("mid-string cursor after skill");
         assert_eq!(mid_active.prefix, '$');
@@ -833,11 +815,12 @@ mod tests {
         assert_eq!(mid_active.end_byte, mid_cursor);
         assert_eq!(mid_active.candidates[0].label, "review");
 
-        assert_eq!(router.active_token("用$rev", 1), None);
-        assert_eq!(router.detect("用$rev", 1, &ctx), None);
+        assert_eq!(ws.router.active_token("用$rev", 1), None);
+        assert_eq!(ws.router.detect("用$rev", 1, &ctx), None);
         let cjk_path = "看@文档/说明.md";
         let mid_cjk_cursor = "看@文".len() + 1;
-        let floored = router
+        let floored = ws
+            .router
             .detect(cjk_path, mid_cjk_cursor, &ctx)
             .expect("floored mid-char cursor");
         assert_eq!(floored.end_byte, "看@文".len());
@@ -846,17 +829,8 @@ mod tests {
 
     #[test]
     fn detect_suppresses_invalid_and_ambiguous_triggers() {
-        let temp = TempDir::new().expect("tempdir");
-        std::fs::create_dir_all(temp.path().join("src")).expect("create src");
-        std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").expect("write main.rs");
-        let skills = sample_skills(temp.path());
-        let commands = CommandRegistry::with_builtins();
-        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
-        let ctx = TriggerContext {
-            commands: &commands,
-            skills: Some(&skills),
-            cwd: Some(temp.path()),
-        };
+        let ws = TestWorkspace::new();
+        let ctx = ws.ctx();
 
         let suppressed = [
             ("url with slash", "https://example.com/help"),
@@ -887,12 +861,12 @@ mod tests {
 
         for (name, input) in suppressed {
             assert_eq!(
-                router.detect(input, input.len(), &ctx),
+                ws.router.detect(input, input.len(), &ctx),
                 None,
                 "{name}: `{input}` must not activate a trigger"
             );
             assert_eq!(
-                router.active_token(input, input.len()),
+                ws.router.active_token(input, input.len()),
                 None,
                 "{name}: `{input}` must not report an active token"
             );
@@ -903,8 +877,8 @@ mod tests {
             ("cursor between repeated command triggers", "//help", 1),
             ("cursor between repeated file triggers", "@@main", 1),
         ] {
-            assert_eq!(router.detect(input, cursor, &ctx), None, "{name}");
-            assert_eq!(router.active_token(input, cursor), None, "{name}");
+            assert_eq!(ws.router.detect(input, cursor, &ctx), None, "{name}");
+            assert_eq!(ws.router.active_token(input, cursor), None, "{name}");
         }
 
         let colon_cfg = TuiTriggerConfig {
@@ -948,7 +922,7 @@ mod tests {
             ("ops-review", "ops:review"),
             ("ox-review", "ox.review"),
         ] {
-            write_skill(
+            write_test_skill(
                 temp.path(),
                 dir,
                 &formatdoc! {"
@@ -983,6 +957,8 @@ mod tests {
         for (input, expected_name) in [
             ("($review)", "review"),
             ("（$review）", "review"),
+            ("«$review»", "review"),
+            ("—$review—", "review"),
             ("用$review（只看安全）", "review"),
             ("用$review「严格模式」", "review"),
             ("用$review【重点】", "review"),
@@ -1039,6 +1015,10 @@ mod tests {
 
         for input in [
             "$review(bar)",
+            "$review.(bar)",
+            "$review:(bar)",
+            "$review./foo",
+            "$review:/foo",
             "$review.rs",
             "$review._helper",
             "$review/foo",
@@ -1091,8 +1071,40 @@ mod tests {
         assert_eq!(files, vec!["src/main.rs"]);
     }
 
+    struct TestWorkspace {
+        temp: TempDir,
+        commands: CommandRegistry,
+        skills: SkillRegistry,
+        router: TriggerRouter,
+    }
+
+    impl TestWorkspace {
+        fn new() -> Self {
+            let temp = TempDir::new().expect("tempdir");
+            std::fs::create_dir_all(temp.path().join("src")).expect("create src");
+            std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").expect("write main.rs");
+            let skills = sample_skills(temp.path());
+            let commands = CommandRegistry::with_builtins();
+            let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
+            Self {
+                temp,
+                commands,
+                skills,
+                router,
+            }
+        }
+
+        fn ctx(&self) -> TriggerContext<'_> {
+            TriggerContext {
+                commands: &self.commands,
+                skills: Some(&self.skills),
+                cwd: Some(self.temp.path()),
+            }
+        }
+    }
+
     fn sample_skills(root: &std::path::Path) -> SkillRegistry {
-        write_skill(
+        write_test_skill(
             root,
             "review",
             indoc! {"
@@ -1104,7 +1116,7 @@ mod tests {
                 Inspect all modified files carefully.
             "},
         );
-        write_skill(
+        write_test_skill(
             root,
             "help",
             indoc! {"
@@ -1116,7 +1128,7 @@ mod tests {
                 Skill help body.
             "},
         );
-        write_skill(
+        write_test_skill(
             root,
             "internal-only",
             indoc! {"
@@ -1130,11 +1142,5 @@ mod tests {
             "},
         );
         SkillRegistry::discover(&[root.to_path_buf()])
-    }
-
-    fn write_skill(root: &std::path::Path, dir: &str, content: &str) {
-        let skill_dir = root.join(dir);
-        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-        std::fs::write(skill_dir.join(SKILL_FILENAME), content).expect("write SKILL.md");
     }
 }

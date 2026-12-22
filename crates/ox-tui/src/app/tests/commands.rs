@@ -12,7 +12,7 @@ use ox_core::config::{ModelConfig, ProviderConfig, ProviderWire};
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
 use ox_core::permissions::SessionMode;
-use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 use ox_core::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER};
 use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME};
@@ -25,15 +25,14 @@ use crate::input::overlay::Overlay;
 use crate::notices::{NoticeLifetime, NoticeSeverity};
 use crate::permissions::PendingPermissionRequest;
 use crate::style::config::TuiConfig;
-use crate::test_support::{mock_plugin, plugin_cmd};
+use crate::test_support::{mock_plugin, plugin_cmd, write_test_skill};
 
 #[test]
 fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
     let temp = TempDir::new().expect("tempdir");
-    let skill_dir = temp.path().join("review");
-    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-    std::fs::write(
-        skill_dir.join(SKILL_FILENAME),
+    write_test_skill(
+        temp.path(),
+        "review",
         indoc! {"
             ---
             name: review
@@ -42,8 +41,7 @@ fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
 
             Check error handling.
         "},
-    )
-    .expect("write SKILL.md");
+    );
 
     let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
     let mut app = test_app().with_skills(&skills);
