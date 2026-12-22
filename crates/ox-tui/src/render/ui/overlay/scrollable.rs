@@ -6,7 +6,7 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    OVERLAY_HORIZONTAL_CHROME, OverlayChrome, format_overlay_title, overlay_block,
+    OVERLAY_HORIZONTAL_CHROME, OverlayChrome, format_overlay_title, overlay_block_padded,
     scroll_position_indicator,
 };
 use crate::app::{App, TopScrollState};
@@ -16,6 +16,26 @@ use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::ui::hint_bar::hint_separator;
 use crate::render::wrapping::{truncate_to_width, wrap_lines, wrap_markdown_lines};
 use crate::style::theme::RenderCtx;
+
+const MIN_INFO_BODY_LINES: u16 = 4;
+const SCROLLABLE_BORDER_ROWS: u16 = 2;
+const SCROLLABLE_VERTICAL_PADDING: u16 = 1;
+const SCROLLABLE_PADDED_CHROME: u16 = SCROLLABLE_BORDER_ROWS + SCROLLABLE_VERTICAL_PADDING * 2;
+
+pub(super) fn scrollable_overlay_height(line_count: usize, max_height: u16) -> u16 {
+    let body_lines = u16::try_from(line_count).unwrap_or(u16::MAX).max(1);
+    if scrollable_vertical_padding(usize::from(body_lines), max_height) > 0 {
+        return body_lines
+            .saturating_add(SCROLLABLE_PADDED_CHROME)
+            .min(max_height);
+    }
+    let max_body = max_height
+        .saturating_sub(SCROLLABLE_BORDER_ROWS)
+        .max(MIN_INFO_BODY_LINES);
+    body_lines
+        .min(max_body)
+        .saturating_add(SCROLLABLE_BORDER_ROWS)
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct InfoView<'a> {
@@ -43,11 +63,12 @@ pub(super) fn render_info_overlay(
         ascii,
     );
     let sep = hint_separator(ascii);
-    render_scrollable_overlay(
+    _ = render_scrollable_overlay(
         ScrollableOverlay {
             title: view.title,
             lines,
             scroll: view.scroll,
+            follow_span: None,
             ctx,
             ascii,
         },
@@ -126,40 +147,25 @@ pub(super) fn render_inspector_overlay(
     let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
     let rendered =
         build_inspector_lines(app, state, ctx, chrome.spinner, chrome.ascii, content_width);
-    let total_lines = rendered.lines.len();
-    let visible_lines = usize::from(area.height.saturating_sub(2));
-    let max_scroll = total_lines.saturating_sub(visible_lines);
-    let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
-
-    if state.follow_selection.replace(false)
-        && visible_lines > 0
-        && let Some(selected_idx) = state.selected_index()
-        && let Some(&(_, start_line, end_line)) = rendered
-            .row_spans
-            .iter()
-            .find(|(idx, _, _)| *idx == selected_idx)
-    {
-        let mut scroll = usize::from(state.scroll.offset().min(max_scroll_u16));
-        if start_line < scroll {
-            scroll = start_line;
-        } else if end_line > scroll + visible_lines {
-            if end_line - start_line <= visible_lines {
-                scroll = end_line - visible_lines;
-            } else {
-                scroll = start_line;
-            }
-        }
-        state
-            .scroll
-            .set_offset(u16::try_from(scroll.min(max_scroll)).unwrap_or(u16::MAX));
-    }
+    let follow_span = if state.follow_selection.replace(false) {
+        state.selected_index().and_then(|selected_idx| {
+            rendered
+                .row_spans
+                .iter()
+                .find(|(idx, _, _)| *idx == selected_idx)
+                .map(|&(_, start_line, end_line)| (start_line, end_line))
+        })
+    } else {
+        None
+    };
 
     let footer = format_inspector_footer(state, chrome.ascii);
-    render_scrollable_overlay(
+    let content_inner = render_scrollable_overlay(
         ScrollableOverlay {
             title: &state.title,
             lines: rendered.lines,
             scroll: &state.scroll,
+            follow_span,
             ctx,
             ascii: chrome.ascii,
         },
@@ -168,22 +174,23 @@ pub(super) fn render_inspector_overlay(
         area,
     );
 
-    if visible_lines > 0 && area.width > 2 {
+    if content_inner.height > 0 && area.width > 2 {
         let clamped_scroll = usize::from(state.scroll.offset());
-        let inner = Rect::new(
+        let visible_rows = usize::from(content_inner.height);
+        let hit_inner = Rect::new(
             area.x.saturating_add(1),
-            area.y.saturating_add(1),
+            content_inner.y,
             area.width.saturating_sub(2),
-            area.height.saturating_sub(2),
+            content_inner.height,
         );
         for (item_idx, header_line, _) in rendered.row_spans {
-            if header_line >= clamped_scroll && header_line < clamped_scroll + visible_lines {
+            if header_line >= clamped_scroll && header_line < clamped_scroll + visible_rows {
                 let row_offset = header_line - clamped_scroll;
                 hits.push_row_span(
-                    inner,
+                    hit_inner,
                     row_offset,
                     0,
-                    usize::from(inner.width),
+                    usize::from(hit_inner.width),
                     HitTarget::OverlayListRow(item_idx),
                 );
             }
@@ -227,6 +234,7 @@ struct ScrollableOverlay<'a> {
     title: &'a str,
     lines: Vec<Line<'static>>,
     scroll: &'a TopScrollState,
+    follow_span: Option<(usize, usize)>,
     ctx: RenderCtx<'a>,
     ascii: bool,
 }
@@ -236,25 +244,43 @@ fn render_scrollable_overlay(
     footer_hint: impl FnOnce(bool) -> String,
     frame: &mut Frame,
     area: Rect,
-) {
+) -> Rect {
     let ScrollableOverlay {
         title,
         lines,
         scroll,
+        follow_span,
         ctx,
         ascii,
     } = overlay;
     let total_lines = lines.len();
-    let visible_lines = usize::from(area.height.saturating_sub(2));
+    let pad_y = scrollable_vertical_padding(total_lines, area.height);
+    let border_budget = usize::from(area.width.saturating_sub(2));
+    let block_title = format_overlay_title(title, "", border_budget, ascii);
+    let mut block =
+        overlay_block_padded(block_title, ctx.theme.chrome.border_focused, ascii, pad_y);
+    let inner = block.inner(area);
+    let visible_lines = usize::from(inner.height);
     let max_scroll = total_lines.saturating_sub(visible_lines);
     let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
+    if let Some((start_line, end_line)) = follow_span
+        && visible_lines > 0
+    {
+        let mut offset = usize::from(scroll.offset().min(max_scroll_u16));
+        if start_line < offset {
+            offset = start_line;
+        } else if end_line > offset + visible_lines {
+            if end_line - start_line <= visible_lines {
+                offset = end_line - visible_lines;
+            } else {
+                offset = start_line;
+            }
+        }
+        scroll.set_offset(u16::try_from(offset.min(max_scroll)).unwrap_or(u16::MAX));
+    }
     let visible_u16 = u16::try_from(visible_lines).unwrap_or(u16::MAX);
     let clamped_scroll = scroll.record_viewport(visible_u16, max_scroll_u16);
     let scrollable = total_lines > visible_lines;
-
-    let border_budget = usize::from(area.width.saturating_sub(2));
-    let block_title = format_overlay_title(title, "", border_budget, ascii);
-    let mut block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
 
     let hint_body = footer_hint(scrollable);
     let hint = (!hint_body.is_empty()).then(|| format!(" {hint_body} "));
@@ -293,6 +319,19 @@ fn render_scrollable_overlay(
         .scroll((clamped_scroll, 0))
         .block(block);
     frame.render_widget(widget, area);
+    inner
+}
+
+fn scrollable_vertical_padding(line_count: usize, area_height: u16) -> u16 {
+    let interior = area_height.saturating_sub(SCROLLABLE_BORDER_ROWS);
+    let padded_body = interior.saturating_sub(SCROLLABLE_VERTICAL_PADDING * 2);
+    if padded_body >= MIN_INFO_BODY_LINES
+        || (padded_body > 0 && line_count <= usize::from(padded_body))
+    {
+        SCROLLABLE_VERTICAL_PADDING
+    } else {
+        0
+    }
 }
 
 pub(super) struct StatusRow<'a> {

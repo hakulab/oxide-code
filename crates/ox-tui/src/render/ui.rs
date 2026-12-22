@@ -30,7 +30,9 @@ use self::hint_bar::{HintItem, render_interactive_hint_bar};
 pub(crate) use self::primitives::WIDE_SPLIT_MIN_WIDTH;
 use self::primitives::render_fullscreen_notice_footer;
 pub(crate) use self::side_pane::statusline_slot_width;
-use self::task_strip::{plan_task_strip_for_viewport, render_background_task_strip};
+use self::task_strip::{
+    plan_task_strip_for_viewport, planned_task_strip_height, render_background_task_strip,
+};
 use crate::app::{App, FullscreenMode, RewindState};
 use crate::input::trigger::ActiveTrigger;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
@@ -69,6 +71,20 @@ struct LayoutPlanInputs<'a> {
 impl LayoutPlanInputs<'_> {
     fn has_transient_contextual_hint(&self) -> bool {
         self.has_active_hint && !self.config.layout.slots.contains(&LayoutSlot::Hints)
+    }
+
+    fn configured_slot_min_height(&self, slot: LayoutSlot) -> u16 {
+        match slot {
+            LayoutSlot::Header => 1,
+            LayoutSlot::Transcript => MIN_TRANSCRIPT_ROWS,
+            LayoutSlot::Input => self.input_height,
+            LayoutSlot::Statusline => self.statusline_height,
+            LayoutSlot::Hints => self.hint_height,
+        }
+    }
+
+    fn reserved_rows(&self) -> u16 {
+        reserved_rows_without_task_strip(self).saturating_add(self.task_strip_height)
     }
 }
 
@@ -236,26 +252,12 @@ fn render_main_layout(
         expanded: app.expanded(),
     };
     let ascii = config.glyphs.is_ascii();
-    let input_height = input::compute_input_height(
-        app.input(),
-        app.pending_attachments(),
-        &config.input,
-        &config.glyphs.attachment,
-        root_area.width,
-    );
-    let hint_height = compute_hint_height(app, ctx, config);
-    let statusline_height = statusline_height(app);
-    let completion = if app.overlay().is_none() {
-        app.active_trigger()
-    } else {
-        None
-    };
-
-    let overlay_height = app
+    let completion = app
         .overlay()
-        .map(|overlay| overlay::overlay_height(app, overlay, ctx, root_area.height, ascii));
+        .is_none()
+        .then(|| app.active_trigger())
+        .flatten();
     let pending_steering = app.pending_steering();
-    let pending_steering_rows = pending_steering_height(&pending_steering);
     let activity_parts = (app.is_busy() && config.chrome.activity_indicator)
         .then(|| build_activity_parts(app, config))
         .flatten();
@@ -268,17 +270,26 @@ fn render_main_layout(
 
     let mut layout_inputs = LayoutPlanInputs {
         config,
-        overlay_height,
+        overlay_height: None,
         completion,
         task_strip_height: 0,
         has_active_hint: app.active_hint().is_some(),
-        hint_height,
+        hint_height: compute_hint_height(app, ctx, config),
         activity_notice,
-        pending_steering_rows,
-        input_height,
-        statusline_height,
+        pending_steering_rows: pending_steering_height(&pending_steering),
+        input_height: input::compute_input_height(
+            app.input(),
+            app.pending_attachments(),
+            &config.input,
+            &config.glyphs.attachment,
+            root_area.width,
+        ),
+        statusline_height: statusline_height(app),
     };
+    plan_overlay_height(app, ctx, root_area.height, &mut layout_inputs);
     let task_strip_plan = plan_task_strip_for_viewport(app, root_area.height, &mut layout_inputs);
+    let overlay_top_margin =
+        apply_optional_overlay_top_margin(root_area.height, &mut layout_inputs);
     let hint_padding = apply_optional_hint_padding(app, root_area.height, &mut layout_inputs);
     let (slots, constraints) = build_layout_plan(&layout_inputs);
     let areas = Layout::vertical(constraints).split(root_area);
@@ -306,7 +317,7 @@ fn render_main_layout(
             }
 
             ResolvedSlot::Overlay => {
-                render_overlay_slot(app, ctx, config, ascii, frame, area, hits);
+                render_overlay_slot(app, ctx, config, overlay_top_margin, frame, area, hits);
             }
 
             ResolvedSlot::CompletionPopup => {
@@ -346,6 +357,64 @@ fn render_main_layout(
     }
 }
 
+fn plan_overlay_height(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    viewport_height: u16,
+    inputs: &mut LayoutPlanInputs<'_>,
+) {
+    let Some(overlay) = app.overlay() else {
+        return;
+    };
+    let ascii = inputs.config.glyphs.is_ascii();
+    let base_reserved = inputs.reserved_rows();
+    let task_strip_reserve = if app.background_tasks().is_empty() {
+        0
+    } else {
+        let min_overlay_height = overlay::overlay_height(app, overlay, ctx, 0, ascii);
+        let task_strip_budget = viewport_height
+            .saturating_sub(base_reserved)
+            .saturating_sub(min_overlay_height);
+        planned_task_strip_height(app, inputs.config, task_strip_budget)
+    };
+    let reserve = base_reserved
+        .saturating_add(task_strip_reserve)
+        .saturating_add(u16::from(overlay_has_preceding_slot(inputs)));
+    let max_overlay_height = viewport_height.saturating_sub(reserve);
+    inputs.overlay_height = Some(overlay::overlay_height(
+        app,
+        overlay,
+        ctx,
+        max_overlay_height,
+        ascii,
+    ));
+}
+
+fn apply_optional_overlay_top_margin(
+    viewport_height: u16,
+    inputs: &mut LayoutPlanInputs<'_>,
+) -> bool {
+    let Some(overlay_h) = inputs.overlay_height else {
+        return false;
+    };
+    let fits = overlay_has_preceding_slot(inputs)
+        && inputs.reserved_rows().saturating_add(1) <= viewport_height;
+    if fits {
+        inputs.overlay_height = Some(overlay_h.saturating_add(1));
+    }
+    fits
+}
+
+fn overlay_has_preceding_slot(inputs: &LayoutPlanInputs<'_>) -> bool {
+    inputs
+        .config
+        .layout
+        .slots
+        .iter()
+        .take_while(|&&slot| slot != LayoutSlot::Input)
+        .any(|&slot| inputs.configured_slot_min_height(slot) > 0)
+}
+
 fn apply_optional_hint_padding(
     app: &App,
     viewport_height: u16,
@@ -354,8 +423,7 @@ fn apply_optional_hint_padding(
     if !inputs.has_transient_contextual_hint() {
         return HintPadding::default();
     }
-    let mut min_rows =
-        reserved_rows_without_task_strip(inputs).saturating_add(inputs.task_strip_height);
+    let mut min_rows = inputs.reserved_rows();
     let top = !app.entries().is_empty() && min_rows.saturating_add(1) <= viewport_height;
     if top {
         inputs.hint_height = inputs.hint_height.saturating_add(1);
@@ -373,14 +441,7 @@ fn apply_optional_hint_padding(
 fn reserved_rows_without_task_strip(inputs: &LayoutPlanInputs<'_>) -> u16 {
     let mut rows = 0u16;
     for &slot in &inputs.config.layout.slots {
-        let slot_h = match slot {
-            LayoutSlot::Header => 1,
-            LayoutSlot::Transcript => MIN_TRANSCRIPT_ROWS,
-            LayoutSlot::Input => inputs.input_height,
-            LayoutSlot::Statusline => inputs.statusline_height,
-            LayoutSlot::Hints => inputs.hint_height,
-        };
-        rows = rows.saturating_add(slot_h);
+        rows = rows.saturating_add(inputs.configured_slot_min_height(slot));
     }
     if inputs.has_transient_contextual_hint() {
         rows = rows.saturating_add(inputs.hint_height);
@@ -509,12 +570,22 @@ fn render_overlay_slot(
     app: &App,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
-    ascii: bool,
+    top_margin: bool,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
 ) {
     if let Some(overlay) = app.overlay() {
+        let overlay_area = if top_margin && area.height > 1 {
+            Rect::new(
+                area.x,
+                area.y.saturating_add(1),
+                area.width,
+                area.height.saturating_sub(1),
+            )
+        } else {
+            area
+        };
         overlay::render_overlay(
             app,
             overlay,
@@ -522,10 +593,10 @@ fn render_overlay_slot(
             overlay::OverlayChrome {
                 search_icon: &config.glyphs.search,
                 spinner: config.glyphs.spinner_frame(app.spinner_tick()),
-                ascii,
+                ascii: config.glyphs.is_ascii(),
             },
             frame,
-            area,
+            overlay_area,
             hits,
         );
     }
