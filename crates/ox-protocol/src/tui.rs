@@ -438,8 +438,8 @@ pub struct StatusLineOutput {
     pub regions: Vec<SurfaceHitRegion>,
 }
 
-const fn default_region_height() -> u16 {
-    1
+fn default_status_separator() -> String {
+    DEFAULT_STATUS_SEPARATOR.to_owned()
 }
 
 fn default_status() -> String {
@@ -450,8 +450,8 @@ const fn default_width() -> u16 {
     DEFAULT_WIDTH
 }
 
-fn default_status_separator() -> String {
-    DEFAULT_STATUS_SEPARATOR.to_owned()
+const fn default_region_height() -> u16 {
+    1
 }
 
 fn color_to_sgr(color: &str, is_bg: bool) -> Option<String> {

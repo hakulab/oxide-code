@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result, anyhow};
 use ox_core::plugin::resolve_plugin_binary;
 use ox_jsonrpc::{Request, send_request};
 use ox_sys::process::ProcessGroupChild;
-use ratatui::text::Line;
+use serde::Deserialize;
 use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
@@ -20,8 +20,8 @@ use tokio::time::Instant;
 
 use crate::app::App;
 use crate::render::statusline::{
-    StatusLineInput, StatusLineOutput, StatuslineHitRegion, parse_ansi_lines,
-    parse_statusline_regions, run_statusline_command,
+    MAX_HIT_REGIONS, RenderedStatusline, StatusLineInput, StatusLineOutput, SurfaceHitRegion,
+    parse_ansi_lines, run_statusline_command,
 };
 
 const PLUGIN_BINARY_BASE: &str = "ox-plugin-statusline";
@@ -30,12 +30,6 @@ const SOCKET_CONNECT_ATTEMPTS: usize = 5;
 const SOCKET_CONNECT_BACKOFF: Duration = Duration::from_millis(20);
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(60);
 const RPC_RENDER_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct RenderedStatusline {
-    pub(super) lines: Vec<Line<'static>>,
-    pub(super) regions: Vec<StatuslineHitRegion>,
-}
 
 struct PluginWorkerRequest {
     input: StatusLineInput,
@@ -158,10 +152,7 @@ impl StatuslineRefresher {
                         Vec::new()
                     }
                 };
-                _ = tx.send(RenderedStatusline {
-                    lines,
-                    regions: Vec::new(),
-                });
+                _ = tx.send(RenderedStatusline::from_lines(lines));
             });
             return;
         }
@@ -255,7 +246,36 @@ where
     let result = response
         .into_result()
         .map_err(|err| anyhow!("statusline render RPC error: {err:?}"))?;
-    serde_json::from_value(result).context("deserialize statusline render output")
+    decode_statusline_output(result)
+}
+
+#[derive(Deserialize)]
+struct RawStatusLineOutput {
+    lines: Vec<String>,
+    #[serde(default)]
+    regions: Vec<serde_json::Value>,
+}
+
+fn decode_statusline_output(result: serde_json::Value) -> Result<StatusLineOutput> {
+    let raw: RawStatusLineOutput =
+        serde_json::from_value(result).context("deserialize statusline render output")?;
+    let mut regions = Vec::new();
+    for (index, value) in raw.regions.into_iter().take(MAX_HIT_REGIONS).enumerate() {
+        match serde_json::from_value::<SurfaceHitRegion>(value) {
+            Ok(region) => regions.push(region),
+            Err(err) => {
+                tracing::debug!(
+                    index,
+                    error = %err,
+                    "skipping unrecognized statusline hit region"
+                );
+            }
+        }
+    }
+    Ok(StatusLineOutput {
+        lines: raw.lines,
+        regions,
+    })
 }
 
 async fn plugin_worker_loop(mut rx: mpsc::UnboundedReceiver<PluginWorkerRequest>) {
@@ -330,15 +350,7 @@ where
         *next_id = next_id.wrapping_add(1);
         if let Some(conn) = transport.as_mut() {
             match tokio::time::timeout(timeout, conn.render(id, input)).await {
-                Ok(Ok(output)) => {
-                    let lines = parse_ansi_lines(&output.lines);
-                    let regions = if lines.is_empty() {
-                        Vec::new()
-                    } else {
-                        parse_statusline_regions(&output.regions)
-                    };
-                    return RenderedStatusline { lines, regions };
-                }
+                Ok(Ok(output)) => return RenderedStatusline::from_output(&output),
                 Ok(Err(err)) => {
                     tracing::debug!(
                         attempt,

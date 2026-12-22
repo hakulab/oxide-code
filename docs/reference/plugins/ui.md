@@ -52,12 +52,12 @@ Each [plugin view style slot] accepts optional `fg` and `bg` colors (`#RRGGBB` h
 
 The interactive TUI renders up to 4 ANSI SGR-styled statusline rows from either `ox-plugin-statusline` or a custom one-shot `[statusline].command`:
 
-- **RPC daemon / stdio mode (`ox-plugin-statusline`)**: The TUI sends `render` JSON-RPC 2.0 requests with the statusline JSON payload and reads `{ "lines": ["..."] }` from the response.
+- **RPC daemon / stdio mode (`ox-plugin-statusline`)**: The TUI sends `render` JSON-RPC 2.0 requests with the statusline JSON payload and reads `{ "lines": ["..."], "regions": [...] }` from the response, where `regions` is an optional array of [clickable regions][statusline-clickable-regions].
 - **One-shot command mode (`[statusline].command`)**: The TUI pipes the statusline JSON payload to stdin and renders up to 4 lines from stdout, dropping empty trailing lines.
 
 The statusline payload shares the `glyphs` object and style format with plugin views. Its `theme` object has its own slots, including `status_bar` and optional segment overrides (see [Statusline] for an example payload).
 
-Width-only terminal resizes are debounced by `60ms`. Returned lines support ANSI SGR 16-color, 256-color, 24-bit RGB, and text modifiers.
+Width-only statusline resizes are debounced by `60ms`. Returned lines support ANSI SGR 16-color, 256-color, 24-bit RGB, and text modifiers.
 
 ## Fullscreen Plugin View Shell
 
@@ -212,4 +212,5 @@ Before rendering, the host clamps `display` payloads to these limits:
 [Plugin Protocol]: protocol.md
 [plugin view style slot]: ../../../crates/ox-protocol/src/tui.rs
 [Statusline]: ../tui/statusline.md
+[statusline-clickable-regions]: ../tui/statusline.md#clickable-regions
 [tool-call]: methods.md#toolcall

@@ -277,6 +277,7 @@ When mouse capture is enabled (the default), scrolling, clicking controls (butto
 | Diff side pane                      | Click file, scope badge, or wheel                                        | Focus the diff pane, select a file, toggle `Working` vs `Branch vs main`, or scroll the unified diff        |
 | Background task strip               | Click task row                                                           | Open the fullscreen live preview for that background task                                                   |
 | Notice bar                          | Click notice pill                                                        | Open the inline `/plugin` inspector for plugin or MCP notices, or dismiss other notices                     |
+| Statusline                          | Click `context` segment                                                  | Open the Context Breakdown overlay (`/context`)                                                             |
 | Task preview                        | Scroll wheel or click controls                                           | Scroll the preview output, toggle expanded blocks, or trigger footer actions                                |
 | Plugin view                         | Click tabs, filters, footer, or wheel                                    | Switch tabs, cycle filters, scroll the view body, or copy, refresh, and close via footer actions            |
 

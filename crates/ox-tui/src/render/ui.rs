@@ -29,6 +29,7 @@ use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, render_interactive_hint_bar};
 pub(crate) use self::primitives::WIDE_SPLIT_MIN_WIDTH;
 use self::primitives::render_fullscreen_notice_footer;
+pub(crate) use self::side_pane::statusline_slot_width;
 use self::task_strip::{plan_task_strip_for_viewport, render_background_task_strip};
 use crate::app::{App, FullscreenMode, RewindState};
 use crate::input::trigger::ActiveTrigger;

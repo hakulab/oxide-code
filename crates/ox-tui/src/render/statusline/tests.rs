@@ -19,9 +19,10 @@ use serde_json::{Value, json};
 
 use super::{
     ContextInput, HitRegionAction, MAX_EXTERNAL_STATUSLINE_LINES, MAX_HIT_REGIONS, ModelInput,
-    StatusLineConfig, StatusLineInput, StatuslineHitRegion, SurfaceHitRegion, ThemeInput,
-    parse_ansi_lines, parse_single_ansi_line, parse_statusline_regions, render_statusline,
-    render_statusline_with_hits, run_statusline_command, statusline_height, theme_input_from_theme,
+    RenderedStatusline, StatusLineConfig, StatusLineInput, StatusLineOutput, StatuslineHitRegion,
+    SurfaceHitRegion, ThemeInput, parse_ansi_lines, parse_single_ansi_line,
+    parse_statusline_regions, render_statusline, render_statusline_with_hits,
+    run_statusline_command, statusline_height, theme_input_from_theme,
 };
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::plugin_render::theme_style_from_style;
@@ -270,101 +271,6 @@ fn statusline_input_tracks_streaming_and_tool_statuses_and_formats_theme_colors(
 }
 
 #[test]
-fn parse_statusline_regions_enforces_allowlist_bounds_and_cap() {
-    let context_region = |row, col, width, height, command: &str| SurfaceHitRegion {
-        row,
-        col,
-        width,
-        height,
-        action: HitRegionAction::SlashCommand {
-            command: command.to_owned(),
-        },
-    };
-
-    let parsed = parse_statusline_regions(&[
-        context_region(0, 12, 7, 1, "/context"),
-        context_region(0, 20, 7, 1, " /context "),
-        context_region(0, 0, 5, 1, "/quit"),
-        context_region(0, 0, 5, 1, "/context --extra"),
-        context_region(0, 5, 0, 1, "/context"),
-        context_region(0, 5, 4, 0, "/context"),
-        context_region(
-            u16::try_from(MAX_EXTERNAL_STATUSLINE_LINES).expect("fits u16"),
-            0,
-            4,
-            1,
-            "/context",
-        ),
-    ]);
-    assert_eq!(
-        parsed,
-        vec![
-            StatuslineHitRegion {
-                row: 0,
-                col: 12,
-                width: 7,
-                height: 1,
-                target: HitTarget::StatuslineContext,
-            },
-            StatuslineHitRegion {
-                row: 0,
-                col: 20,
-                width: 7,
-                height: 1,
-                target: HitTarget::StatuslineContext,
-            },
-        ]
-    );
-
-    let oversized: Vec<_> = (0..MAX_HIT_REGIONS + 10)
-        .map(|i| context_region(0, u16::try_from(i).expect("fits u16"), 1, 1, "/context"))
-        .collect();
-    assert_eq!(parse_statusline_regions(&oversized).len(), MAX_HIT_REGIONS);
-}
-
-#[test]
-fn render_statusline_with_hits_translates_and_clips_regions_to_area() {
-    let mut app = test_app();
-    app.set_statusline_output(
-        vec![Line::raw("model  21%")],
-        parse_statusline_regions(&[
-            SurfaceHitRegion {
-                row: 0,
-                col: 7,
-                width: 10,
-                height: 2,
-                action: HitRegionAction::SlashCommand {
-                    command: "/context".to_owned(),
-                },
-            },
-            SurfaceHitRegion {
-                row: 0,
-                col: 25,
-                width: 4,
-                height: 1,
-                action: HitRegionAction::SlashCommand {
-                    command: "/context".to_owned(),
-                },
-            },
-        ]),
-    );
-
-    let mut hits = HitMap::default();
-    let mut term = Terminal::new(TestBackend::new(20, 10)).expect("test terminal");
-    _ = term
-        .draw(|frame| {
-            render_statusline_with_hits(&app, frame, Rect::new(3, 5, 10, 2), &mut hits);
-        })
-        .expect("draw statusline with hits");
-
-    assert_eq!(hits.hit_test(9, 5), None);
-    assert_eq!(hits.hit_test(10, 5), Some(HitTarget::StatuslineContext));
-    assert_eq!(hits.hit_test(12, 5), Some(HitTarget::StatuslineContext));
-    assert_eq!(hits.hit_test(13, 5), None);
-    assert_eq!(hits.hit_test(10, 6), None);
-}
-
-#[test]
 fn statusline_input_from_app_populates_telemetry_fields() {
     let pricing = ModelPricing {
         input: 3.0,
@@ -453,4 +359,216 @@ fn statusline_input_falls_back_to_estimated_tokens_after_compaction_on_non_empty
     let expected = effective_context_tokens(&snapshot);
     assert!(expected > 0);
     assert_eq!(app.statusline_input(80).context.used_tokens, expected);
+}
+
+#[test]
+fn parse_statusline_regions_enforces_allowlist_bounds_and_cap() {
+    let region = |row, col, width, height, command: &str| SurfaceHitRegion {
+        row,
+        col,
+        width,
+        height,
+        action: HitRegionAction::SlashCommand {
+            command: command.to_owned(),
+        },
+    };
+    let last_valid_row = u16::try_from(MAX_EXTERNAL_STATUSLINE_LINES - 1).expect("fits u16");
+    let out_of_bounds_row = u16::try_from(MAX_EXTERNAL_STATUSLINE_LINES).expect("fits u16");
+
+    let parsed = parse_statusline_regions(
+        &[
+            region(0, 12, 7, 1, "/context"),
+            region(0, 20, 7, 1, " /context "),
+            region(last_valid_row, 2, 5, 1, "/context"),
+            region(0, 0, 5, 1, "/quit"),
+            region(0, 0, 5, 1, "/context --extra"),
+            region(0, 5, 0, 1, "/context"),
+            region(0, 5, 4, 0, "/context"),
+            region(out_of_bounds_row, 0, 4, 1, "/context"),
+        ],
+        MAX_EXTERNAL_STATUSLINE_LINES,
+    );
+    assert_eq!(
+        parsed,
+        vec![
+            StatuslineHitRegion {
+                local_area: Rect::new(12, 0, 7, 1),
+                target: HitTarget::StatuslineContext,
+            },
+            StatuslineHitRegion {
+                local_area: Rect::new(20, 0, 7, 1),
+                target: HitTarget::StatuslineContext,
+            },
+            StatuslineHitRegion {
+                local_area: Rect::new(2, last_valid_row, 5, 1),
+                target: HitTarget::StatuslineContext,
+            },
+        ]
+    );
+
+    assert_eq!(
+        parse_statusline_regions(&[region(0, 0, 3, 1, "/context")], 0),
+        Vec::new()
+    );
+
+    let mut invalid_prefix: Vec<_> = (0..MAX_HIT_REGIONS)
+        .map(|i| region(0, u16::try_from(i).expect("fits u16"), 1, 1, "/quit"))
+        .collect();
+    invalid_prefix.push(region(0, 0, 3, 1, "/context"));
+    assert_eq!(parse_statusline_regions(&invalid_prefix, 1), Vec::new());
+
+    let oversized: Vec<_> = (0..MAX_HIT_REGIONS + 10)
+        .map(|i| region(0, u16::try_from(i).expect("fits u16"), 1, 1, "/context"))
+        .collect();
+    assert_eq!(
+        parse_statusline_regions(&oversized, 1).len(),
+        MAX_HIT_REGIONS
+    );
+}
+
+#[test]
+fn render_statusline_with_hits_translates_and_clips_regions_to_area() {
+    let mut app = test_app();
+    app.set_statusline_output(RenderedStatusline::from_output(&StatusLineOutput {
+        lines: vec!["model  21%".to_owned()],
+        regions: vec![
+            SurfaceHitRegion {
+                row: 0,
+                col: 7,
+                width: 10,
+                height: 2,
+                action: HitRegionAction::SlashCommand {
+                    command: "/context".to_owned(),
+                },
+            },
+            SurfaceHitRegion {
+                row: 0,
+                col: 25,
+                width: 4,
+                height: 1,
+                action: HitRegionAction::SlashCommand {
+                    command: "/context".to_owned(),
+                },
+            },
+        ],
+    }));
+
+    let mut hits = HitMap::default();
+    let mut term = Terminal::new(TestBackend::new(20, 10)).expect("test terminal");
+    _ = term
+        .draw(|frame| {
+            render_statusline_with_hits(&app, frame, Rect::new(3, 5, 10, 2), &mut hits);
+        })
+        .expect("draw statusline with hits");
+
+    assert_eq!(hits.hit_test(9, 5), None);
+    assert_eq!(hits.hit_test(10, 5), Some(HitTarget::StatuslineContext));
+    assert_eq!(hits.hit_test(12, 5), Some(HitTarget::StatuslineContext));
+    assert_eq!(hits.hit_test(13, 5), None);
+    assert_eq!(hits.hit_test(10, 6), None);
+}
+
+#[test]
+fn render_statusline_with_hits_translates_second_row_and_drops_off_row_regions() {
+    let output = StatusLineOutput {
+        lines: vec!["line-0".to_owned(), "l1  21%".to_owned()],
+        regions: vec![
+            SurfaceHitRegion {
+                row: 1,
+                col: 4,
+                width: 3,
+                height: 1,
+                action: HitRegionAction::SlashCommand {
+                    command: "/context".to_owned(),
+                },
+            },
+            SurfaceHitRegion {
+                row: 2,
+                col: 0,
+                width: 4,
+                height: 1,
+                action: HitRegionAction::SlashCommand {
+                    command: "/context".to_owned(),
+                },
+            },
+        ],
+    };
+
+    let rendered = RenderedStatusline::from_output(&output);
+    assert_eq!(
+        rendered.regions(),
+        &[StatuslineHitRegion {
+            local_area: Rect::new(4, 1, 3, 1),
+            target: HitTarget::StatuslineContext,
+        }]
+    );
+
+    let mut app = test_app();
+    app.set_statusline_output(rendered);
+
+    let mut hits = HitMap::default();
+    let mut term = Terminal::new(TestBackend::new(30, 10)).expect("test terminal");
+    _ = term
+        .draw(|frame| {
+            render_statusline_with_hits(&app, frame, Rect::new(3, 5, 20, 3), &mut hits);
+        })
+        .expect("draw 2-line statusline with hits");
+
+    assert_eq!(hits.hit_test(7, 5), None);
+    assert_eq!(hits.hit_test(6, 6), None);
+    assert_eq!(hits.hit_test(7, 6), Some(HitTarget::StatuslineContext));
+    assert_eq!(hits.hit_test(9, 6), Some(HitTarget::StatuslineContext));
+    assert_eq!(hits.hit_test(10, 6), None);
+    assert_eq!(hits.hit_test(3, 7), None);
+
+    let mut clipped_hits = HitMap::default();
+    _ = term
+        .draw(|frame| {
+            render_statusline_with_hits(&app, frame, Rect::new(3, 5, 20, 1), &mut clipped_hits);
+        })
+        .expect("draw 2-line statusline clipped to 1 row");
+    assert!(clipped_hits.is_empty());
+}
+
+#[test]
+fn render_statusline_with_hits_suppresses_hits_when_disabled_or_empty() {
+    let valid_output = StatusLineOutput {
+        lines: vec!["model  21%".to_owned()],
+        regions: vec![SurfaceHitRegion {
+            row: 0,
+            col: 7,
+            width: 3,
+            height: 1,
+            action: HitRegionAction::SlashCommand {
+                command: "/context".to_owned(),
+            },
+        }],
+    };
+    let mut disabled = test_app().with_statusline(StatusLineConfig::disabled());
+    disabled.set_statusline_output(RenderedStatusline::from_output(&valid_output));
+
+    let mut empty_app = test_app();
+    let empty_rendered = RenderedStatusline::from_output(&StatusLineOutput {
+        lines: vec![String::new()],
+        regions: valid_output.regions.clone(),
+    });
+    assert_eq!(empty_rendered.lines(), []);
+    assert_eq!(empty_rendered.regions(), []);
+    empty_app.set_statusline_output(empty_rendered);
+
+    let mut active_app = test_app();
+    active_app.set_statusline_output(RenderedStatusline::from_output(&valid_output));
+
+    let mut hits = HitMap::default();
+    let mut term = Terminal::new(TestBackend::new(20, 2)).expect("test terminal");
+    _ = term
+        .draw(|frame| {
+            render_statusline_with_hits(&disabled, frame, Rect::new(0, 0, 20, 1), &mut hits);
+            render_statusline_with_hits(&empty_app, frame, Rect::new(0, 0, 20, 1), &mut hits);
+            render_statusline_with_hits(&active_app, frame, Rect::new(0, 0, 0, 1), &mut hits);
+            render_statusline_with_hits(&active_app, frame, Rect::new(0, 0, 20, 0), &mut hits);
+        })
+        .expect("draw suppressed statuslines");
+
+    assert!(hits.is_empty());
 }

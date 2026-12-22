@@ -1,8 +1,8 @@
 //! Powerline-style statusline renderer.
 
 use super::{
-    BarLayout, RenderContext, RenderedBar, RenderedSegment, SegmentSlot, Side, push_row0_region,
-    render_bar, render_label_spans, render_text_segment, segment_action,
+    BarLayout, CollectedSlot, RenderContext, RenderedBar, RenderedSegment, SegmentSlot, Side,
+    render_bar, render_label_spans, render_text_segment,
 };
 use crate::color::{Style, StyledSpan, contrast_fg_for};
 use crate::config::StatusLineConfig;
@@ -34,11 +34,9 @@ pub(super) fn render_powerline_bar(
         |segment| {
             let (label, payload) =
                 render_text_segment(segment, config.context_thresholds, ctx, theme)?;
-            Some(SegmentSlot {
+            Some(CollectedSlot {
                 label,
                 overhead: 3,
-                priority: segment.effective_priority(),
-                action: segment_action(&segment.kind),
                 payload,
             })
         },
@@ -58,9 +56,7 @@ fn build_powerline_side(
     chevron: &'static str,
     theme: &ResolvedTheme,
 ) -> RenderedBar {
-    let mut out = Vec::new();
-    let mut regions = Vec::new();
-    let mut col = 0usize;
+    let mut bar = RenderedBar::default();
     for (idx, slot) in slots.iter().enumerate() {
         let pill = slot_pill_style(idx, slot, theme);
         let neighbor = match side {
@@ -73,35 +69,28 @@ fn build_powerline_side(
         }
         .unwrap_or(theme.status_bar);
         let cap = StyledSpan::styled(chevron, chevron_style(pill, neighbor));
-        let cap_width = cap.width();
         let content_spans = build_powerline_content(slot, pill, theme);
-        let body_width = 2 + content_spans.iter().map(StyledSpan::width).sum::<usize>();
 
         match side {
             Side::Left => {
-                let start_col = col;
-                out.push(StyledSpan::styled(" ", pill));
-                out.extend(content_spans);
-                out.push(StyledSpan::styled(" ", pill));
-                out.push(cap);
-                push_row0_region(&mut regions, start_col, body_width, slot.action.as_ref());
-                col += body_width + cap_width;
+                bar.push_region(slot.action.as_ref(), |bar| {
+                    bar.push_span(StyledSpan::styled(" ", pill));
+                    bar.extend_spans(content_spans);
+                    bar.push_span(StyledSpan::styled(" ", pill));
+                });
+                bar.push_span(cap);
             }
             Side::Right => {
-                out.push(cap);
-                let start_col = col + cap_width;
-                out.push(StyledSpan::styled(" ", pill));
-                out.extend(content_spans);
-                out.push(StyledSpan::styled(" ", pill));
-                push_row0_region(&mut regions, start_col, body_width, slot.action.as_ref());
-                col += cap_width + body_width;
+                bar.push_span(cap);
+                bar.push_region(slot.action.as_ref(), |bar| {
+                    bar.push_span(StyledSpan::styled(" ", pill));
+                    bar.extend_spans(content_spans);
+                    bar.push_span(StyledSpan::styled(" ", pill));
+                });
             }
         }
     }
-    RenderedBar {
-        spans: out,
-        regions,
-    }
+    bar
 }
 
 fn slot_pill_style(

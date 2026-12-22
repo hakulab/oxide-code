@@ -21,8 +21,10 @@ use crate::app::{
 use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::statusline::{
-    HitRegionAction, SurfaceHitRegion, parse_ansi_lines, parse_statusline_regions,
+    HitRegionAction, RenderedStatusline, StatusLineOutput, SurfaceHitRegion, parse_ansi_lines,
 };
+use crate::render::ui::{WIDE_SPLIT_MIN_WIDTH, statusline_slot_width};
+use crate::style::config::LayoutSlot;
 use crate::test_support::{buffer_text, find_text, spawn_subagent_event, try_find_text};
 
 #[test]
@@ -910,7 +912,7 @@ fn clicking_readonly_statusline_does_not_toggle_expanded() {
     assert_eq!(app.handle_mouse(left_click(exp_col, exp_row)), None);
     assert!(
         app.expanded(),
-        "statusline is read-only and clicking it must not toggle expanded"
+        "clicking non-interactive statusline segments must not toggle expanded"
     );
 }
 
@@ -919,9 +921,9 @@ fn clicking_statusline_context_region_opens_and_second_click_dismisses_overlay()
     let mut app = test_app();
     let line = "model  21%  expanded";
     let ctx_start = u16::try_from(line.find("21%").expect("context label")).expect("fits u16");
-    app.set_statusline_output(
-        parse_ansi_lines([line]),
-        parse_statusline_regions(&[SurfaceHitRegion {
+    app.set_statusline_output(RenderedStatusline::from_output(&StatusLineOutput {
+        lines: vec![line.to_owned()],
+        regions: vec![SurfaceHitRegion {
             row: 0,
             col: ctx_start,
             width: 3,
@@ -929,8 +931,8 @@ fn clicking_statusline_context_region_opens_and_second_click_dismisses_overlay()
             action: HitRegionAction::SlashCommand {
                 command: "/context".to_owned(),
             },
-        }]),
-    );
+        }],
+    }));
 
     let buf = render_buffer(&app, 80, 14);
     let (model_col, status_row) = find_text(&buf, "model");
@@ -949,11 +951,129 @@ fn clicking_statusline_context_region_opens_and_second_click_dismisses_overlay()
         other => panic!("expected Context Breakdown info overlay, got {other:?}"),
     }
 
-    let _open_buf = render_buffer(&app, 80, 14);
+    _ = render_buffer(&app, 80, 14);
     assert_eq!(app.handle_mouse(left_click(ctx_col, ctx_row)), None);
     assert!(
         app.overlay().is_none(),
         "clicking the statusline context region again should dismiss the overlay"
+    );
+}
+
+#[test]
+fn clicking_statusline_context_in_narrow_fullscreen_side_pane_preserves_focus() {
+    let mut app = test_app();
+    assert!(
+        app.tui_config()
+            .layout
+            .slots
+            .contains(&LayoutSlot::Statusline)
+    );
+    _ = app.open_diff_pane(true);
+    assert!(app.is_diff_pane_focused());
+    app.set_statusline_output(RenderedStatusline::from_output(&StatusLineOutput {
+        lines: vec!["model  21%".to_owned()],
+        regions: vec![SurfaceHitRegion {
+            row: 0,
+            col: 7,
+            width: 3,
+            height: 1,
+            action: HitRegionAction::SlashCommand {
+                command: "/context".to_owned(),
+            },
+        }],
+    }));
+
+    let narrow_width = WIDE_SPLIT_MIN_WIDTH - 20;
+    let buf = render_buffer(&app, narrow_width, 14);
+    let (ctx_col, ctx_row) = find_text(&buf, "21%");
+    assert_eq!(ctx_row, 13);
+
+    assert_eq!(app.handle_mouse(left_click(ctx_col, ctx_row)), None);
+    match app.overlay() {
+        Some(Overlay::Info { title, .. }) => assert_eq!(title, "Context Breakdown"),
+        other => panic!("expected Context Breakdown info overlay, got {other:?}"),
+    }
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.overlay().is_none());
+    assert!(
+        app.is_diff_pane_focused(),
+        "dismissing Context Breakdown from narrow fullscreen side pane must preserve DiffPane focus"
+    );
+
+    let reopened_buf = render_buffer(&app, narrow_width, 14);
+    let (ctx_col, ctx_row) = find_text(&reopened_buf, "21%");
+    assert_eq!(app.handle_mouse(left_click(ctx_col, ctx_row)), None);
+    assert!(matches!(app.overlay(), Some(Overlay::Info { .. })));
+
+    _ = render_buffer(&app, narrow_width, 14);
+    assert_eq!(app.handle_mouse(left_click(ctx_col, ctx_row)), None);
+    assert!(app.overlay().is_none());
+    assert!(
+        app.is_diff_pane_focused(),
+        "clicking outside to dismiss Context Breakdown must preserve DiffPane focus"
+    );
+}
+
+#[test]
+fn clicking_right_aligned_statusline_context_in_wide_side_pane_split_preserves_focus() {
+    let term_width = WIDE_SPLIT_MIN_WIDTH + 20;
+    let mut app = test_app();
+    assert_eq!(statusline_slot_width(&app, term_width), term_width);
+
+    _ = app.open_diff_pane(true);
+    assert!(app.is_diff_pane_focused());
+    assert_eq!(
+        statusline_slot_width(&app, WIDE_SPLIT_MIN_WIDTH - 1),
+        WIDE_SPLIT_MIN_WIDTH - 1
+    );
+
+    let slot_width = statusline_slot_width(&app, term_width);
+    assert!(slot_width < term_width);
+
+    let left = "model";
+    let right = "21%";
+    let gap = usize::from(slot_width) - left.len() - right.len();
+    let line = format!("{left}{}{right}", " ".repeat(gap));
+    let ctx_col_local = slot_width - u16::try_from(right.len()).expect("fits u16");
+    app.set_statusline_output(RenderedStatusline::from_output(&StatusLineOutput {
+        lines: vec![line],
+        regions: vec![SurfaceHitRegion {
+            row: 0,
+            col: ctx_col_local,
+            width: 3,
+            height: 1,
+            action: HitRegionAction::SlashCommand {
+                command: "/context".to_owned(),
+            },
+        }],
+    }));
+
+    let buf = render_buffer(&app, term_width, 16);
+    let split_x = (0..term_width)
+        .find(|&x| buf[(x, 0)].symbol() == "╭")
+        .expect("diff pane border");
+    assert_eq!(
+        slot_width,
+        split_x - 1,
+        "statusline_slot_width must match rendered main column width"
+    );
+
+    let (ctx_col, ctx_row) = find_text(&buf, right);
+    assert_eq!(ctx_col, ctx_col_local);
+    assert_eq!(ctx_col + 3, slot_width);
+
+    assert_eq!(app.handle_mouse(left_click(ctx_col, ctx_row)), None);
+    match app.overlay() {
+        Some(Overlay::Info { title, .. }) => assert_eq!(title, "Context Breakdown"),
+        other => panic!("expected Context Breakdown info overlay, got {other:?}"),
+    }
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.overlay().is_none());
+    assert!(
+        app.is_diff_pane_focused(),
+        "clicking right-aligned statusline context in wide split must not steal DiffPane focus"
     );
 }
 

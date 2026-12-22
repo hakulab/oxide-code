@@ -589,6 +589,10 @@ impl App {
                         _ => None,
                     };
                 }
+                if matches!(hit, Some(HitTarget::StatuslineContext)) {
+                    self.open_context_overlay();
+                    return None;
+                }
                 self.focus_composer();
                 match hit {
                     Some(HitTarget::CodeBlockCopy(idx)) => {
@@ -607,9 +611,6 @@ impl App {
                         if !self.is_busy() && idx < self.composer.pending_attachments.len() =>
                     {
                         self.composer.pending_attachments.remove(idx);
-                    }
-                    Some(HitTarget::StatuslineContext) => {
-                        self.open_context_overlay();
                     }
                     _ => {}
                 }

@@ -5,7 +5,7 @@ mod ansi;
 pub use anstyle::{AnsiColor, Color, Effects, RgbColor};
 use unicode_width::UnicodeWidthStr as _;
 
-pub use self::ansi::{parse_ansi_spans, render_ansi_line};
+pub use self::ansi::{parse_ansi_spans, render_ansi_line, sanitize_plain_text};
 use crate::protocol::ThemeStyle;
 
 const DARK_CONTRAST_FG: Color = rgb(0x1e, 0x1e, 0x2e);

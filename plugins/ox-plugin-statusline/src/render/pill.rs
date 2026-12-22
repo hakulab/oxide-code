@@ -1,9 +1,9 @@
 //! Pill-style statusline renderer.
 
 use super::{
-    BarLayout, ContextUsage, ParsedStatus, RenderContext, RenderedBar, SegmentSlot,
-    push_row0_region, render_bar, render_label_spans, resolve_command_segment,
-    resolve_context_usage, resolved_segment_override, segment_action,
+    BarLayout, CollectedSlot, ContextUsage, ParsedStatus, RenderContext, RenderedBar, SegmentSlot,
+    render_bar, render_label_spans, resolve_command_segment, resolve_context_usage,
+    resolved_segment_override,
 };
 use crate::color::{Color, Effects, Style, StyledSpan, contrast_fg_for};
 use crate::config::{ContextThresholds, StatusLineConfig, StatusSegment, StatusSegmentKind};
@@ -35,7 +35,7 @@ pub(super) fn render_pill_bar(
         ctx,
         layout,
         |segment| collect_pill_slot(segment, config.context_thresholds, ctx, theme),
-        |slots, _side| build_pill_spans(slots, ctx, theme),
+        |slots, _side| build_pill_side(slots, ctx, theme),
     )
 }
 
@@ -44,18 +44,16 @@ fn collect_pill_slot(
     thresholds: ContextThresholds,
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
-) -> Option<SegmentSlot<PillPayload>> {
+) -> Option<CollectedSlot<PillPayload>> {
     let (label, payload) = render_pill_segment(segment, thresholds, ctx, theme)?;
     let overhead = if ctx.ascii || payload.pill_bg.is_some() {
         2
     } else {
         0
     };
-    Some(SegmentSlot {
+    Some(CollectedSlot {
         label,
         overhead,
-        priority: segment.effective_priority(),
-        action: segment_action(&segment.kind),
         payload,
     })
 }
@@ -261,22 +259,18 @@ const fn track_style(theme: &ResolvedTheme) -> Style {
     style
 }
 
-fn build_pill_spans(
+fn build_pill_side(
     slots: &[SegmentSlot<PillPayload>],
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
 ) -> RenderedBar {
     let bar_style = track_style(theme);
-    let mut out = Vec::new();
-    let mut regions = Vec::new();
-    let mut col = 0usize;
+    let mut bar = RenderedBar::default();
 
     for (idx, slot) in slots.iter().enumerate() {
         if idx > 0 {
-            out.push(StyledSpan::styled(" ", bar_style));
-            col += 1;
+            bar.push_span(StyledSpan::styled(" ", bar_style));
         }
-        let start_col = col;
         let payload = &slot.payload;
         let body_spans = render_label_spans(
             &slot.label,
@@ -284,38 +278,31 @@ fn build_pill_spans(
             payload.body_style,
             payload.override_style,
         );
-        let body_width: usize = body_spans.iter().map(StyledSpan::width).sum();
-        let slot_width = if ctx.ascii {
-            let cap_style = bar_style.patch(theme.muted);
-            out.push(StyledSpan::styled("[", cap_style));
-            out.extend(body_spans);
-            out.push(StyledSpan::styled("]", cap_style));
-            body_width + 2
-        } else if let Some(bg) = payload.pill_bg {
-            if ctx.nerd {
-                let cap_style = bar_style.fg(bg);
-                out.push(StyledSpan::styled("\u{e0b6}", cap_style));
-                out.extend(body_spans);
-                out.push(StyledSpan::styled("\u{e0b4}", cap_style));
+        bar.push_region(slot.action.as_ref(), |bar| {
+            if ctx.ascii {
+                let cap_style = bar_style.patch(theme.muted);
+                bar.push_span(StyledSpan::styled("[", cap_style));
+                bar.extend_spans(body_spans);
+                bar.push_span(StyledSpan::styled("]", cap_style));
+            } else if let Some(bg) = payload.pill_bg {
+                if ctx.nerd {
+                    let cap_style = bar_style.fg(bg);
+                    bar.push_span(StyledSpan::styled("\u{e0b6}", cap_style));
+                    bar.extend_spans(body_spans);
+                    bar.push_span(StyledSpan::styled("\u{e0b4}", cap_style));
+                } else {
+                    let pad_style = Style::default().bg(bg);
+                    bar.push_span(StyledSpan::styled(" ", pad_style));
+                    bar.extend_spans(body_spans);
+                    bar.push_span(StyledSpan::styled(" ", pad_style));
+                }
             } else {
-                let pad_style = Style::default().bg(bg);
-                out.push(StyledSpan::styled(" ", pad_style));
-                out.extend(body_spans);
-                out.push(StyledSpan::styled(" ", pad_style));
+                bar.extend_spans(body_spans);
             }
-            body_width + 2
-        } else {
-            out.extend(body_spans);
-            body_width
-        };
-        push_row0_region(&mut regions, start_col, slot_width, slot.action.as_ref());
-        col += slot_width;
+        });
     }
 
-    RenderedBar {
-        spans: out,
-        regions,
-    }
+    bar
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! ANSI SGR sequence parsing and emission helpers.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use anstyle::{Ansi256Color, AnsiColor, Color, Effects, Reset, RgbColor};
@@ -59,6 +60,40 @@ impl Perform for SpanCollector {
             self.flush();
             let flat: Vec<u16> = params.iter().flatten().copied().collect();
             apply_sgr_params(&mut self.current_style, &flat);
+        }
+    }
+}
+
+/// Strips ANSI escape sequences and control characters from plain text, replacing tabs with spaces.
+pub fn sanitize_plain_text(input: &str) -> Cow<'_, str> {
+    if !input.chars().any(char::is_control) {
+        return Cow::Borrowed(input);
+    }
+
+    let mut parser: Parser = Parser::default();
+    let mut sanitizer = PlainTextSanitizer {
+        out: String::with_capacity(input.len()),
+    };
+    for byte in input.bytes() {
+        parser.advance(&mut sanitizer, byte);
+    }
+    Cow::Owned(sanitizer.out)
+}
+
+struct PlainTextSanitizer {
+    out: String,
+}
+
+impl Perform for PlainTextSanitizer {
+    fn print(&mut self, c: char) {
+        if !c.is_control() {
+            self.out.push(c);
+        }
+    }
+
+    fn execute(&mut self, byte: u8) {
+        if byte == b'\t' {
+            self.out.push(' ');
         }
     }
 }
@@ -175,10 +210,12 @@ fn parse_extended_color(rest: &[u16]) -> Option<(Color, usize)> {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use anstyle::Ansi256Color;
 
     use super::super::{AnsiColor, Color, Effects, Style, StyledSpan, rgb};
-    use super::{parse_ansi_spans, render_ansi_line};
+    use super::{parse_ansi_spans, render_ansi_line, sanitize_plain_text};
 
     #[test]
     fn parse_and_render_ansi_roundtrip_preserves_colors_and_effects() {
@@ -293,6 +330,37 @@ mod tests {
                 .map(|span| span.text)
                 .collect();
             assert_eq!(text, expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn sanitize_plain_text_borrows_clean_input_and_strips_controls_and_escapes() {
+        let clean = "Test Model · 日本語";
+        let borrowed = sanitize_plain_text(clean);
+        assert!(matches!(borrowed, Cow::Borrowed(_)));
+        assert_eq!(borrowed, clean);
+
+        let cases = [
+            ("tab becomes space", "a\tb", "a b"),
+            ("newlines and BEL dropped", "a\rb\nc\x07d", "abcd"),
+            (
+                "CSI SGR and erase stripped",
+                concat!("\x1b[31m", "red", "\x1b[0m\x1b[2K"),
+                "red",
+            ),
+            ("OSC title stripped", "a\x1b]0;title\x07b", "ab"),
+            ("C1 control dropped", "a\u{0085}b\u{009b}c", "abc"),
+            (
+                "CJK with escapes and tab",
+                "\x1b[32mモデル\t名\n\x1b[0m",
+                "モデル 名",
+            ),
+        ];
+
+        for (label, input, expected) in cases {
+            let sanitized = sanitize_plain_text(input);
+            assert!(matches!(sanitized, Cow::Owned(_)), "{label}");
+            assert_eq!(sanitized, expected, "{label}");
         }
     }
 

@@ -45,10 +45,10 @@ pub(super) fn strip_ansi(s: &str) -> String {
 
 pub(super) fn assert_no_pua_chrome(text: &str) {
     for glyph in ['\u{e0b0}', '\u{e0b2}', '\u{e0b4}', '\u{e0b6}'] {
+        let code = u32::from(glyph);
         assert!(
             !text.contains(glyph),
-            "unexpected Nerd Font PUA glyph U+{:04X} in {text:?}",
-            u32::from(glyph)
+            "unexpected Nerd Font PUA glyph U+{code:04X} in {text:?}"
         );
     }
 }
@@ -247,10 +247,10 @@ fn tiny_widths_never_exceed_budget_across_styles() {
                 if ascii || !nerd {
                     assert_no_pua_chrome(&plain);
                 }
+                let plain_width = plain.width();
                 assert!(
-                    plain.width() <= usize::from(width),
-                    "style={style:?} ascii={ascii} nerd={nerd} width={width} produced {plain:?} (w={})",
-                    plain.width()
+                    plain_width <= usize::from(width),
+                    "style={style:?} ascii={ascii} nerd={nerd} width={width} produced {plain:?} (w={plain_width})"
                 );
                 if matches!(style, StatusLineStyle::Plain | StatusLineStyle::Powerline) {
                     assert_eq!(
@@ -337,6 +337,180 @@ fn explicit_status_segment_renders_before_expanded_when_busy() {
     );
 }
 
+#[test]
+fn context_hit_region_matches_rendered_columns_across_styles_and_sides() {
+    let pill_cfg = StatusLineConfig::default();
+    for (label, nerd, ascii, expected) in [
+        ("pill-unicode", false, false, " ◔ 21% "),
+        ("pill-nerd", true, false, "\u{e0b6}\u{f0a9f} 21%\u{e0b4}"),
+        ("pill-ascii", false, true, "[21%]"),
+    ] {
+        let mut input = sample_input();
+        input.glyphs.nerd = nerd;
+        input.glyphs.ascii = ascii;
+        assert_context_region(label, &pill_cfg, &input, expected);
+    }
+
+    for (style, expected) in [
+        (StatusLineStyle::Pill, " ◔ 21% "),
+        (StatusLineStyle::Plain, "Ctx: 21%"),
+        (StatusLineStyle::Powerline, " Ctx: 21% "),
+    ] {
+        let left_cfg = StatusLineConfig::default().with_style(style);
+        assert_context_region(
+            &format!("left-{style:?}"),
+            &left_cfg,
+            &sample_input(),
+            expected,
+        );
+
+        let right_cfg = StatusLineConfig::with_segments(
+            vec![StatusSegment::model()],
+            vec![StatusSegment::context(), StatusSegment::expanded()],
+        )
+        .with_style(style);
+        assert_context_region(
+            &format!("right-{style:?}"),
+            &right_cfg,
+            &sample_input(),
+            expected,
+        );
+    }
+
+    let mut narrow = sample_input();
+    narrow.width = 12;
+    let narrow_out = render_statusline_output(&pill_cfg, &narrow, &BTreeMap::new());
+    assert_eq!(
+        narrow_out.regions,
+        Vec::<SurfaceHitRegion>::new(),
+        "dropped context segment must emit no hit region"
+    );
+}
+
+#[test]
+fn context_hit_region_aligns_after_preceding_right_segment() {
+    for (style, expected_slice) in [
+        (StatusLineStyle::Pill, " ◔ 21% "),
+        (StatusLineStyle::Plain, "Ctx: 21%"),
+        (StatusLineStyle::Powerline, " Ctx: 21% "),
+    ] {
+        let cfg = StatusLineConfig::with_segments(
+            vec![StatusSegment::model()],
+            vec![StatusSegment::expanded(), StatusSegment::context()],
+        )
+        .with_style(style);
+        assert_context_region(&format!("{style:?}"), &cfg, &sample_input(), expected_slice);
+    }
+}
+
+#[test]
+fn context_hit_region_aligns_after_double_width_cjk_model_name() {
+    let mut input = sample_input();
+    input.model.display_name = Some("モデル名".to_owned());
+
+    for (style, expected_col, expected_width, expected_slice) in [
+        (StatusLineStyle::Pill, 11, 7, " ◔ 21% "),
+        (StatusLineStyle::Plain, 12, 8, "Ctx: 21%"),
+        (StatusLineStyle::Powerline, 11, 10, " Ctx: 21% "),
+    ] {
+        let cfg = StatusLineConfig::default().with_style(style);
+        let out = render_statusline_output(&cfg, &input, &BTreeMap::new());
+        assert_eq!(out.lines.len(), 1, "{style:?}");
+        let plain = strip_ansi(&out.lines[0]);
+        assert_eq!(out.regions.len(), 1, "{style:?}");
+        let region = &out.regions[0];
+        assert_eq!(region.row, 0, "{style:?}");
+        assert_eq!(region.col, expected_col, "{style:?}: plain={plain:?}");
+        assert_eq!(region.width, expected_width, "{style:?}: plain={plain:?}");
+        assert_eq!(region.height, 1, "{style:?}");
+        assert_eq!(
+            slice_display_cols(&plain, region.col, region.width),
+            expected_slice,
+            "{style:?}: plain={plain:?} region={region:?}"
+        );
+    }
+}
+
+#[test]
+fn raw_inputs_preserve_single_line_and_hit_region_alignment() {
+    let mut input = sample_input();
+    input.model.display_name = Some(concat!("\x1b[31m", "Test\tModel\n\x1b[0m").to_owned());
+    input.status = concat!("tool:\x1b[33m", "run\tcmd\n\x1b[0m").to_owned();
+    input.glyphs.status_separator = "\x1b[35m\t|\n\x1b[0m".to_owned();
+
+    for (style, expected_col, expected_width, expected_slice) in [
+        (StatusLineStyle::Plain, 22, 8, "Ctx: 21%"),
+        (StatusLineStyle::Pill, 25, 7, " ◔ 21% "),
+        (StatusLineStyle::Powerline, 23, 10, " Ctx: 21% "),
+    ] {
+        let cfg = StatusLineConfig::with_segments(
+            vec![
+                StatusSegment::model(),
+                StatusSegment::status(),
+                StatusSegment::context(),
+            ],
+            vec![StatusSegment::expanded()],
+        )
+        .with_style(style);
+        let out = render_statusline_output(&cfg, &input, &BTreeMap::new());
+        assert_eq!(out.lines.len(), 1, "{style:?}");
+        let line = &out.lines[0];
+        assert!(
+            !line.contains('\n') && !line.contains('\r') && !line.contains('\t'),
+            "{style:?}: raw control byte in {line:?}"
+        );
+
+        let plain = strip_ansi(line);
+        assert_eq!(plain.width(), usize::from(input.width), "{style:?}");
+        assert!(
+            plain.contains("Test Model") && plain.contains("run cmd"),
+            "{style:?}: plain={plain:?}"
+        );
+        if style == StatusLineStyle::Plain {
+            assert!(
+                plain.starts_with(" Test Model |run cmd |Ctx: 21%"),
+                "plain={plain:?}"
+            );
+        }
+
+        assert_eq!(out.regions.len(), 1, "{style:?}");
+        let region = &out.regions[0];
+        assert_eq!(region.row, 0, "{style:?}");
+        assert_eq!(region.col, expected_col, "{style:?}: plain={plain:?}");
+        assert_eq!(region.width, expected_width, "{style:?}: plain={plain:?}");
+        assert_eq!(region.height, 1, "{style:?}");
+        assert_eq!(
+            slice_display_cols(&plain, region.col, region.width),
+            expected_slice,
+            "{style:?}: plain={plain:?} region={region:?}"
+        );
+    }
+}
+
+fn assert_context_region(
+    label: &str,
+    cfg: &StatusLineConfig,
+    input: &StatusLineInput,
+    expected_slice: &str,
+) {
+    let expected_action = HitRegionAction::SlashCommand {
+        command: "/context".to_owned(),
+    };
+    let out = render_statusline_output(cfg, input, &BTreeMap::new());
+    assert_eq!(out.lines.len(), 1, "{label}");
+    let plain = strip_ansi(&out.lines[0]);
+    assert_eq!(out.regions.len(), 1, "{label}");
+    let region = &out.regions[0];
+    assert_eq!(region.row, 0, "{label}");
+    assert_eq!(region.height, 1, "{label}");
+    assert_eq!(region.action, expected_action, "{label}");
+    assert_eq!(
+        slice_display_cols(&plain, region.col, region.width),
+        expected_slice,
+        "{label}: plain={plain:?} region={region:?}"
+    );
+}
+
 fn slice_display_cols(text: &str, col: u16, width: u16) -> String {
     let start = usize::from(col);
     let end = start + usize::from(width);
@@ -350,86 +524,4 @@ fn slice_display_cols(text: &str, col: u16, width: u16) -> String {
         cursor += ch_w;
     }
     out
-}
-
-#[test]
-fn context_hit_region_matches_rendered_columns_across_styles_and_sides() {
-    let expected_action = HitRegionAction::SlashCommand {
-        command: "/context".to_owned(),
-    };
-
-    let default_cfg = StatusLineConfig::default();
-    for (label, nerd, ascii, expected_slice) in [
-        ("pill-unicode", false, false, " ◔ 21% "),
-        ("pill-nerd", true, false, "\u{e0b6}\u{f0a9f} 21%\u{e0b4}"),
-        ("pill-ascii", false, true, "[21%]"),
-    ] {
-        let mut input = sample_input();
-        input.glyphs.nerd = nerd;
-        input.glyphs.ascii = ascii;
-        let out = render_statusline_output(&default_cfg, &input, &BTreeMap::new());
-        let plain = strip_ansi(&out.line);
-        assert_eq!(out.regions.len(), 1, "{label}");
-        let region = &out.regions[0];
-        assert_eq!(region.row, 0, "{label}");
-        assert_eq!(region.height, 1, "{label}");
-        assert_eq!(region.action, expected_action, "{label}");
-        assert_eq!(
-            slice_display_cols(&plain, region.col, region.width),
-            expected_slice,
-            "{label}: plain={plain:?} region={region:?}"
-        );
-    }
-
-    let plain_cfg = StatusLineConfig::default().with_style(StatusLineStyle::Plain);
-    let plain_out = render_statusline_output(&plain_cfg, &sample_input(), &BTreeMap::new());
-    let plain_text = strip_ansi(&plain_out.line);
-    assert_eq!(plain_out.regions.len(), 1);
-    assert_eq!(
-        slice_display_cols(
-            &plain_text,
-            plain_out.regions[0].col,
-            plain_out.regions[0].width
-        ),
-        "Ctx: 21%"
-    );
-
-    let powerline_cfg = StatusLineConfig::default().with_style(StatusLineStyle::Powerline);
-    let pl_out = render_statusline_output(&powerline_cfg, &sample_input(), &BTreeMap::new());
-    let pl_text = strip_ansi(&pl_out.line);
-    assert_eq!(pl_out.regions.len(), 1);
-    assert_eq!(
-        slice_display_cols(&pl_text, pl_out.regions[0].col, pl_out.regions[0].width),
-        " Ctx: 21% "
-    );
-
-    for (style, expected_slice) in [
-        (StatusLineStyle::Pill, " ◔ 21% "),
-        (StatusLineStyle::Plain, "Ctx: 21%"),
-        (StatusLineStyle::Powerline, " Ctx: 21% "),
-    ] {
-        let right_cfg = StatusLineConfig::with_segments(
-            vec![StatusSegment::model()],
-            vec![StatusSegment::context(), StatusSegment::expanded()],
-        )
-        .with_style(style);
-        let out = render_statusline_output(&right_cfg, &sample_input(), &BTreeMap::new());
-        let plain = strip_ansi(&out.line);
-        assert_eq!(out.regions.len(), 1, "right-aligned {style:?}");
-        assert_eq!(
-            slice_display_cols(&plain, out.regions[0].col, out.regions[0].width),
-            expected_slice,
-            "right-aligned {style:?}: plain={plain:?} region={:?}",
-            out.regions[0]
-        );
-    }
-
-    let mut narrow = sample_input();
-    narrow.width = 12;
-    let narrow_out = render_statusline_output(&default_cfg, &narrow, &BTreeMap::new());
-    assert_eq!(
-        narrow_out.regions,
-        Vec::<SurfaceHitRegion>::new(),
-        "dropped context segment must emit no hit region"
-    );
 }

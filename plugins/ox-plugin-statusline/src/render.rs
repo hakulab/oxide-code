@@ -11,6 +11,7 @@ use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use crate::color::{
     Effects, Style, StyledSpan, parse_ansi_spans, render_ansi_line, resolve_theme_style,
+    sanitize_plain_text,
 };
 use crate::commands::CommandCache;
 use crate::config::{
@@ -19,15 +20,6 @@ use crate::config::{
 use crate::protocol::{
     HitRegionAction, ResolvedTheme, StatusLineInput, StatusLineOutput, SurfaceHitRegion,
 };
-
-/// Rendered single statusline line paired with its clickable regions.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RenderedStatuslineOutput {
-    /// ANSI SGR-encoded statusline text.
-    pub line: String,
-    /// Clickable regions in 0-based statusline-local coordinates.
-    pub regions: Vec<SurfaceHitRegion>,
-}
 
 /// Stateful statusline engine owning the shared [`CommandCache`].
 #[derive(Debug, Default, Clone)]
@@ -46,8 +38,8 @@ impl StatuslineEngine {
         Self { cache }
     }
 
-    /// Renders `input` into ANSI SGR lines, resolving any configured command segments via the
-    /// shared TTL cache.
+    /// Renders `input` into ANSI SGR lines and clickable regions, resolving any configured command
+    /// segments via the shared TTL cache.
     pub async fn render(&self, input: &StatusLineInput) -> Result<StatusLineOutput, String> {
         let config = crate::protocol::parse_statusline_config(input)
             .map_err(|err| format!("invalid statusline config: {err}"))?;
@@ -60,12 +52,8 @@ impl StatuslineEngine {
             .collect();
 
         let command_outputs = self.cache.resolve_commands(&input.cwd, &commands).await;
-        let rendered = render_statusline_output(&config, input, &command_outputs);
 
-        Ok(StatusLineOutput {
-            lines: vec![rendered.line],
-            regions: rendered.regions,
-        })
+        Ok(render_statusline_output(&config, input, &command_outputs))
     }
 }
 
@@ -75,7 +63,11 @@ pub fn render_statusline_line(
     input: &StatusLineInput,
     command_outputs: &BTreeMap<Vec<String>, String>,
 ) -> String {
-    render_statusline_output(config, input, command_outputs).line
+    render_statusline_output(config, input, command_outputs)
+        .lines
+        .into_iter()
+        .next()
+        .unwrap_or_default()
 }
 
 /// Renders a single ANSI SGR statusline string and its clickable regions from already-resolved
@@ -84,17 +76,20 @@ pub fn render_statusline_output(
     config: &StatusLineConfig,
     input: &StatusLineInput,
     command_outputs: &BTreeMap<Vec<String>, String>,
-) -> RenderedStatuslineOutput {
+) -> StatusLineOutput {
     let theme = crate::protocol::resolve_theme(&input.theme);
-    let status = ParsedStatus::parse(&input.status);
+    let model_display = sanitize_plain_text(input.model_display());
+    let raw_status = sanitize_plain_text(&input.status);
+    let status = ParsedStatus::parse(&raw_status);
+    let separator = sanitize_plain_text(&input.glyphs.status_separator);
     let ctx = RenderContext {
-        model_display: input.model_display(),
+        model_display: &model_display,
         used_tokens: input.context.used_tokens,
         context_window: input.context.window_size,
         status,
         expanded: input.expanded,
         width: input.width,
-        separator: input.glyphs.status_separator.as_str(),
+        separator: &separator,
         ascii: input.glyphs.ascii,
         nerd: input.glyphs.nerd,
         command_outputs,
@@ -106,8 +101,8 @@ pub fn render_statusline_output(
         StatusLineStyle::Powerline => powerline::render_powerline_bar(config, &ctx, &theme),
     };
 
-    RenderedStatuslineOutput {
-        line: render_ansi_line(&rendered.spans),
+    StatusLineOutput {
+        lines: vec![render_ansi_line(&rendered.spans)],
         regions: rendered.regions,
     }
 }
@@ -161,6 +156,12 @@ struct BarLayout {
     pad_fill: Option<Style>,
 }
 
+struct CollectedSlot<T> {
+    label: String,
+    overhead: usize,
+    payload: T,
+}
+
 struct SegmentSlot<T> {
     label: String,
     overhead: usize,
@@ -169,61 +170,41 @@ struct SegmentSlot<T> {
     payload: T,
 }
 
+#[derive(Default)]
 struct RenderedBar {
     spans: Vec<StyledSpan>,
     regions: Vec<SurfaceHitRegion>,
-}
-
-fn segment_action(kind: &StatusSegmentKind) -> Option<HitRegionAction> {
-    match kind {
-        StatusSegmentKind::Context => Some(HitRegionAction::SlashCommand {
-            command: "/context".to_owned(),
-        }),
-        StatusSegmentKind::Model
-        | StatusSegmentKind::Expanded
-        | StatusSegmentKind::Status
-        | StatusSegmentKind::Command(_) => None,
-    }
-}
-
-fn push_row0_region(
-    regions: &mut Vec<SurfaceHitRegion>,
-    col: usize,
     width: usize,
-    action: Option<&HitRegionAction>,
-) {
-    let Some(action) = action else {
-        return;
-    };
-    let (Ok(col), Ok(width)) = (u16::try_from(col), u16::try_from(width)) else {
-        return;
-    };
-    if width == 0 {
-        return;
-    }
-    regions.push(SurfaceHitRegion {
-        row: 0,
-        col,
-        width,
-        height: 1,
-        action: action.clone(),
-    });
 }
 
-fn push_shifted_regions(
-    out: &mut Vec<SurfaceHitRegion>,
-    regions: Vec<SurfaceHitRegion>,
-    col_offset: usize,
-) {
-    for mut region in regions {
-        let Some(shifted) = usize::from(region.col)
-            .checked_add(col_offset)
-            .and_then(|c| u16::try_from(c).ok())
-        else {
-            continue;
-        };
-        region.col = shifted;
-        out.push(region);
+impl RenderedBar {
+    fn push_span(&mut self, span: StyledSpan) {
+        self.width += span.width();
+        self.spans.push(span);
+    }
+
+    fn extend_spans(&mut self, spans: impl IntoIterator<Item = StyledSpan>) {
+        for span in spans {
+            self.push_span(span);
+        }
+    }
+
+    fn push_region(&mut self, action: Option<&HitRegionAction>, build: impl FnOnce(&mut Self)) {
+        let start = self.width;
+        build(self);
+        let width = self.width - start;
+        if let Some(action) = action
+            && width > 0
+            && let (Ok(col), Ok(width)) = (u16::try_from(start), u16::try_from(width))
+        {
+            self.regions.push(SurfaceHitRegion {
+                row: 0,
+                col,
+                width,
+                height: 1,
+                action: action.clone(),
+            });
+        }
     }
 }
 
@@ -258,11 +239,21 @@ fn render_bar<T>(
     config: &StatusLineConfig,
     ctx: &RenderContext<'_>,
     layout: BarLayout,
-    collect: impl Fn(&StatusSegment) -> Option<SegmentSlot<T>>,
+    collect: impl Fn(&StatusSegment) -> Option<CollectedSlot<T>>,
     build: impl Fn(&[SegmentSlot<T>], Side) -> RenderedBar,
 ) -> RenderedBar {
-    let mut left_slots: Vec<_> = config.left.iter().filter_map(&collect).collect();
-    let mut right_slots: Vec<_> = config.right.iter().filter_map(&collect).collect();
+    let collect_slot = |segment: &StatusSegment| {
+        let slot = collect(segment)?;
+        Some(SegmentSlot {
+            label: slot.label,
+            overhead: slot.overhead,
+            priority: segment.effective_priority(),
+            action: segment_action(&segment.kind),
+            payload: slot.payload,
+        })
+    };
+    let mut left_slots: Vec<_> = config.left.iter().filter_map(&collect_slot).collect();
+    let mut right_slots: Vec<_> = config.right.iter().filter_map(&collect_slot).collect();
     fit_status_segments(
         &mut left_slots,
         &mut right_slots,
@@ -277,14 +268,11 @@ fn render_bar<T>(
     let left = build(&left_slots, Side::Left);
     let right = build(&right_slots, Side::Right);
     if left.spans.is_empty() && right.spans.is_empty() {
-        let mut empty = Vec::new();
+        let mut bar = RenderedBar::default();
         if let Some(fill) = layout.pad_fill {
-            pad_to_width(&mut empty, ctx.width, fill);
+            pad_to_width(&mut bar, ctx.width, fill);
         }
-        return RenderedBar {
-            spans: empty,
-            regions: Vec::new(),
-        };
+        return bar;
     }
 
     let min_gap = if left.spans.is_empty() {
@@ -292,33 +280,41 @@ fn render_bar<T>(
     } else {
         layout.min_gap
     };
-    let left_offset = usize::from(layout.leading_pad);
-    let mut spans = Vec::with_capacity(left.spans.len() + left_offset);
+    let mut bar = RenderedBar::default();
     if layout.leading_pad {
-        spans.push(StyledSpan::styled(" ", layout.gap_style));
+        bar.push_span(StyledSpan::styled(" ", layout.gap_style));
     }
-    spans.extend(left.spans);
+    let left_offset = bar.width;
+    bar.extend_spans(left.spans);
+    push_shifted_regions(&mut bar.regions, left.regions, left_offset);
 
-    let mut regions = Vec::with_capacity(left.regions.len() + right.regions.len());
-    push_shifted_regions(&mut regions, left.regions, left_offset);
-
-    if let Some(right_offset) = append_right_aligned(
-        &mut spans,
-        right.spans,
+    append_right_aligned(
+        &mut bar,
+        right,
         RightAlignOpts {
             width: ctx.width,
             trailing_pad: layout.trailing_pad,
             min_gap,
             gap_style: layout.gap_style,
         },
-    ) {
-        push_shifted_regions(&mut regions, right.regions, right_offset);
-    }
+    );
     if let Some(fill) = layout.pad_fill {
-        pad_to_width(&mut spans, ctx.width, fill);
+        pad_to_width(&mut bar, ctx.width, fill);
     }
 
-    RenderedBar { spans, regions }
+    bar
+}
+
+fn segment_action(kind: &StatusSegmentKind) -> Option<HitRegionAction> {
+    match kind {
+        StatusSegmentKind::Context => Some(HitRegionAction::SlashCommand {
+            command: "/context".to_owned(),
+        }),
+        StatusSegmentKind::Model
+        | StatusSegmentKind::Expanded
+        | StatusSegmentKind::Status
+        | StatusSegmentKind::Command(_) => None,
+    }
 }
 
 fn fit_status_segments<T>(
@@ -425,35 +421,48 @@ fn truncate_to_width(text: &str, max_width: usize, ascii: bool) -> String {
     out
 }
 
-fn append_right_aligned(
-    spans: &mut Vec<StyledSpan>,
-    right_spans: Vec<StyledSpan>,
-    opts: RightAlignOpts,
-) -> Option<usize> {
-    if right_spans.is_empty() {
-        return None;
+fn append_right_aligned(bar: &mut RenderedBar, right: RenderedBar, opts: RightAlignOpts) {
+    if right.spans.is_empty() {
+        return;
     }
-    let left_width: usize = spans.iter().map(StyledSpan::width).sum();
-    let right_width: usize = right_spans.iter().map(StyledSpan::width).sum();
     let total = usize::from(opts.width);
     let pad = total
-        .saturating_sub(left_width)
-        .saturating_sub(right_width)
+        .saturating_sub(bar.width)
+        .saturating_sub(right.width)
         .saturating_sub(opts.trailing_pad);
     let gap_len = pad.max(opts.min_gap);
     if gap_len > 0 {
-        spans.push(StyledSpan::styled(" ".repeat(gap_len), opts.gap_style));
+        bar.push_span(StyledSpan::styled(" ".repeat(gap_len), opts.gap_style));
     }
-    let right_offset = left_width + gap_len;
-    spans.extend(right_spans);
-    Some(right_offset)
+    let right_offset = bar.width;
+    bar.extend_spans(right.spans);
+    push_shifted_regions(&mut bar.regions, right.regions, right_offset);
 }
 
-fn pad_to_width(spans: &mut Vec<StyledSpan>, width: u16, fill_style: Style) {
-    let current: usize = spans.iter().map(StyledSpan::width).sum();
+fn push_shifted_regions(
+    out: &mut Vec<SurfaceHitRegion>,
+    regions: Vec<SurfaceHitRegion>,
+    col_offset: usize,
+) {
+    for mut region in regions {
+        let Some(shifted) = usize::from(region.col)
+            .checked_add(col_offset)
+            .and_then(|c| u16::try_from(c).ok())
+        else {
+            continue;
+        };
+        region.col = shifted;
+        out.push(region);
+    }
+}
+
+fn pad_to_width(bar: &mut RenderedBar, width: u16, fill_style: Style) {
     let target = usize::from(width);
-    if current < target {
-        spans.push(StyledSpan::styled(" ".repeat(target - current), fill_style));
+    if bar.width < target {
+        bar.push_span(StyledSpan::styled(
+            " ".repeat(target - bar.width),
+            fill_style,
+        ));
     }
 }
 
@@ -511,6 +520,24 @@ fn render_text_segment(
             ansi_spans,
         },
     ))
+}
+
+fn resolved_segment_override(segment: &StatusSegment, theme: &ResolvedTheme) -> Option<Style> {
+    let theme_override = match &segment.kind {
+        StatusSegmentKind::Model => theme.model,
+        StatusSegmentKind::Expanded => theme.expanded,
+        StatusSegmentKind::Command(_) => theme.command,
+        StatusSegmentKind::Context | StatusSegmentKind::Status => None,
+    };
+    let segment_override = segment
+        .has_style_override()
+        .then(|| resolve_theme_style(&segment.style));
+    match (theme_override, segment_override) {
+        (Some(theme_style), Some(seg_style)) => Some(theme_style.patch(seg_style)),
+        (Some(theme_style), None) => Some(theme_style),
+        (None, Some(seg_style)) => Some(seg_style),
+        (None, None) => None,
+    }
 }
 
 fn resolve_context_usage(
@@ -589,24 +616,6 @@ fn parse_command_output(output: &str) -> Option<(String, Vec<StyledSpan>)> {
 
 fn has_explicit_color(style: Option<Style>) -> bool {
     style.is_some_and(|s| s.fg.is_some() || s.bg.is_some())
-}
-
-fn resolved_segment_override(segment: &StatusSegment, theme: &ResolvedTheme) -> Option<Style> {
-    let theme_override = match &segment.kind {
-        StatusSegmentKind::Model => theme.model,
-        StatusSegmentKind::Expanded => theme.expanded,
-        StatusSegmentKind::Command(_) => theme.command,
-        StatusSegmentKind::Context | StatusSegmentKind::Status => None,
-    };
-    let segment_override = segment
-        .has_style_override()
-        .then(|| resolve_theme_style(&segment.style));
-    match (theme_override, segment_override) {
-        (Some(theme_style), Some(seg_style)) => Some(theme_style.patch(seg_style)),
-        (Some(theme_style), None) => Some(theme_style),
-        (None, Some(seg_style)) => Some(seg_style),
-        (None, None) => None,
-    }
 }
 
 fn render_label_spans(

@@ -173,14 +173,28 @@ mod tests {
             .map(|line| serde_json::from_str(line).expect("parse response"))
             .collect();
         assert_eq!(responses.len(), 3);
-        let lines = responses[0]
-            .result
-            .as_ref()
-            .and_then(|r| r.get("lines"))
+        let render_result = responses[0].result.as_ref().expect("render result");
+        let lines = render_result
+            .get("lines")
             .and_then(Value::as_array)
             .expect("lines array");
         assert_eq!(lines.len(), 1);
         assert!(lines[0].as_str().expect("line str").contains("Test Model"));
+        assert_eq!(
+            render_result.get("regions"),
+            Some(&json!([
+                {
+                    "row": 0,
+                    "col": 13,
+                    "width": 7,
+                    "height": 1,
+                    "action": {
+                        "type": "slash_command",
+                        "command": "/context"
+                    }
+                }
+            ]))
+        );
         assert_eq!(
             responses[1].error.as_ref().map(|e| e.code),
             Some(METHOD_NOT_FOUND)

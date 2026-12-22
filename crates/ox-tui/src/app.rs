@@ -82,7 +82,9 @@ use crate::notices::{Notice, NoticeCenter, NoticeSeverity};
 use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
 use crate::render::hit_map::HitMap;
 use crate::render::markdown::MarkdownCache;
-use crate::render::statusline::{StatusLineConfig, StatusLineInput, StatuslineHitRegion};
+use crate::render::statusline::{
+    RenderedStatusline, StatusLineConfig, StatusLineInput, StatuslineHitRegion,
+};
 use crate::runner::PluginReloader;
 use crate::style::config::TuiConfig;
 use crate::style::theme::Theme;
@@ -1243,25 +1245,25 @@ impl App {
 
     #[must_use]
     pub fn statusline_lines(&self) -> &[Line<'static>] {
-        &self.statusline.cached_lines
+        self.statusline.cached.lines()
     }
 
     #[must_use]
     pub(crate) fn statusline_regions(&self) -> &[StatuslineHitRegion] {
-        &self.statusline.cached_regions
+        self.statusline.cached.regions()
+    }
+
+    #[must_use]
+    pub(crate) const fn statusline_output(&self) -> &RenderedStatusline {
+        &self.statusline.cached
     }
 
     pub fn set_statusline_lines(&mut self, lines: Vec<Line<'static>>) {
-        self.set_statusline_output(lines, Vec::new());
+        self.set_statusline_output(RenderedStatusline::from_lines(lines));
     }
 
-    pub(crate) fn set_statusline_output(
-        &mut self,
-        lines: Vec<Line<'static>>,
-        regions: Vec<StatuslineHitRegion>,
-    ) {
-        self.statusline.cached_lines = lines;
-        self.statusline.cached_regions = regions;
+    pub(crate) fn set_statusline_output(&mut self, rendered: RenderedStatusline) {
+        self.statusline.cached = rendered;
         self.sync_plugin_inspector();
     }
 

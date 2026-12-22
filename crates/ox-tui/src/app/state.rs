@@ -15,7 +15,6 @@ use ox_core::plugin::PluginClient;
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
 use ox_core::sqlite::now_millis;
-use ratatui::text::Line;
 
 use super::events::{
     compaction_summary_entry, format_attachment_label, is_rewindable_user_turn, message_text,
@@ -29,7 +28,7 @@ use crate::input::paste::PasteStore;
 use crate::input::text_input::TextInput;
 use crate::input::trigger::ActiveTrigger;
 use crate::render::markdown::MarkdownCache;
-use crate::render::statusline::{StatusLineConfig, StatuslineHitRegion};
+use crate::render::statusline::{RenderedStatusline, StatusLineConfig};
 
 pub(crate) const DEFAULT_PAGE_SCROLL_STEP: u16 = 5;
 const DEFAULT_TOP_PAGE_SCROLL_STEP: u16 = 10;
@@ -655,8 +654,7 @@ impl ComposerState {
 #[derive(Debug, Default)]
 pub(super) struct StatuslineState {
     pub(super) config: StatusLineConfig,
-    pub(super) cached_lines: Vec<Line<'static>>,
-    pub(super) cached_regions: Vec<StatuslineHitRegion>,
+    pub(super) cached: RenderedStatusline,
 }
 
 #[derive(Debug, Default)]
