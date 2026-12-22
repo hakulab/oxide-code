@@ -146,17 +146,34 @@ pub(super) fn resume_terminal(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     keyboard_enhancement: bool,
 ) -> Result<()> {
-    let enter_err = reenter_screen_with(
-        terminal.backend_mut(),
-        &TERMINAL_MOUSE_CAPTURE,
-        keyboard_enhancement,
+    resume_terminal_with(
+        terminal,
+        &TERMINAL_ACTIVE,
+        |term| {
+            reenter_screen_with(
+                term.backend_mut(),
+                &TERMINAL_MOUSE_CAPTURE,
+                keyboard_enhancement,
+            )
+        },
+        enable_raw_mode,
+        Terminal::clear,
     )
-    .err();
-    let raw_err = enable_raw_mode().err();
-    let clear_err = terminal.clear().err();
+}
+
+fn resume_terminal_with<T>(
+    terminal: &mut T,
+    active: &AtomicBool,
+    mut reenter: impl FnMut(&mut T) -> io::Result<()>,
+    mut enable_raw: impl FnMut() -> io::Result<()>,
+    mut clear: impl FnMut(&mut T) -> io::Result<()>,
+) -> Result<()> {
+    let enter_err = reenter(terminal).err();
+    let raw_err = enable_raw().err();
+    let clear_err = clear(terminal).err();
 
     if enter_err.is_none() || raw_err.is_none() {
-        TERMINAL_ACTIVE.store(true, Ordering::Release);
+        active.store(true, Ordering::Release);
     }
     if let Some(err) = enter_err.or(raw_err).or(clear_err) {
         return Err(err.into());
@@ -168,17 +185,41 @@ fn suspend_terminal(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     keyboard_enhancement: bool,
 ) -> Result<()> {
-    disable_raw_mode()?;
-    if let Err(err) = leave_screen_with(
-        terminal.backend_mut(),
-        &TERMINAL_MOUSE_CAPTURE,
-        keyboard_enhancement,
-    ) {
-        _ = enable_raw_mode();
+    suspend_terminal_with(
+        terminal,
+        &TERMINAL_ACTIVE,
+        |enabled| {
+            if enabled {
+                enable_raw_mode()
+            } else {
+                disable_raw_mode()
+            }
+        },
+        |term| {
+            leave_screen_with(
+                term.backend_mut(),
+                &TERMINAL_MOUSE_CAPTURE,
+                keyboard_enhancement,
+            )
+        },
+        Terminal::show_cursor,
+    )
+}
+
+fn suspend_terminal_with<T>(
+    terminal: &mut T,
+    active: &AtomicBool,
+    mut set_raw_mode: impl FnMut(bool) -> io::Result<()>,
+    mut leave: impl FnMut(&mut T) -> io::Result<()>,
+    mut show_cursor: impl FnMut(&mut T) -> io::Result<()>,
+) -> Result<()> {
+    set_raw_mode(false)?;
+    if let Err(err) = leave(terminal) {
+        _ = set_raw_mode(true);
         return Err(err.into());
     }
-    _ = terminal.show_cursor();
-    TERMINAL_ACTIVE.store(false, Ordering::Release);
+    _ = show_cursor(terminal);
+    active.store(false, Ordering::Release);
     Ok(())
 }
 
@@ -427,23 +468,11 @@ mod tests {
     use super::{
         enter_screen, enter_screen_with, leave_screen, leave_screen_with,
         open_in_external_editor_with, parse_editor_command, reenter_screen, reenter_screen_with,
-        set_mouse_capture_with,
+        resume_terminal_with, set_mouse_capture_with, suspend_terminal_with,
     };
 
     #[test]
     fn set_mouse_capture_with_updates_state_only_on_write_success() {
-        struct FailingWriter;
-
-        impl io::Write for FailingWriter {
-            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-                Err(io::Error::other("write failed"))
-            }
-
-            fn flush(&mut self) -> io::Result<()> {
-                Err(io::Error::other("flush failed"))
-            }
-        }
-
         let expected_enable = encode_seq(EnableMouseCapture);
         let expected_disable = encode_seq(DisableMouseCapture);
 
@@ -473,6 +502,129 @@ mod tests {
         assert!(
             !state.load(Ordering::Acquire),
             "failed enable must leave atomic state disabled"
+        );
+
+        let err = enter_screen_with(&mut FailingWriter, &state, true, false)
+            .expect_err("failing enter_screen_with must return error");
+        assert!(err.to_string().contains("write failed"));
+        assert!(
+            !state.load(Ordering::Acquire),
+            "failed enter_screen_with must leave atomic state unchanged"
+        );
+    }
+
+    #[test]
+    fn suspend_terminal_with_updates_active_state_and_rolls_back_raw_mode_on_error() {
+        let disable_mouse_seq = encode_seq(DisableMouseCapture);
+        let active = AtomicBool::new(true);
+        let mouse_capture = AtomicBool::new(true);
+        let mut raw_calls = Vec::new();
+        let mut showed_cursor = false;
+        let mut out = Vec::new();
+
+        suspend_terminal_with(
+            &mut out,
+            &active,
+            |enabled| {
+                raw_calls.push(enabled);
+                Ok(())
+            },
+            |buf| leave_screen_with(buf, &mouse_capture, false),
+            |_| {
+                showed_cursor = true;
+                Ok(())
+            },
+        )
+        .expect("suspend_terminal_with should succeed");
+        assert_eq!(raw_calls, vec![false]);
+        assert!(showed_cursor);
+        assert!(!active.load(Ordering::Acquire));
+        assert!(contains_seq(&out, &disable_mouse_seq));
+
+        let rollback_active = AtomicBool::new(true);
+        let mut rollback_calls = Vec::new();
+        let err = suspend_terminal_with(
+            &mut FailingWriter,
+            &rollback_active,
+            |enabled| {
+                rollback_calls.push(enabled);
+                Ok(())
+            },
+            |writer| leave_screen_with(writer, &mouse_capture, false),
+            |_| Ok(()),
+        )
+        .expect_err("leave_screen failure must propagate");
+        assert!(err.to_string().contains("write failed"));
+        assert_eq!(
+            rollback_calls,
+            vec![false, true],
+            "suspend_terminal_with must re-enable raw mode when leaving screen fails"
+        );
+        assert!(
+            rollback_active.load(Ordering::Acquire),
+            "failed suspend must keep active state true"
+        );
+    }
+
+    #[test]
+    fn resume_terminal_with_updates_active_state_and_prioritizes_errors() {
+        let enable_mouse_seq = encode_seq(EnableMouseCapture);
+        let active = AtomicBool::new(false);
+        let mouse_capture = AtomicBool::new(false);
+        let mut out = Vec::new();
+        let mut enabled_raw = false;
+        let mut cleared = false;
+
+        resume_terminal_with(
+            &mut out,
+            &active,
+            |buf| reenter_screen_with(buf, &mouse_capture, false),
+            || {
+                enabled_raw = true;
+                Ok(())
+            },
+            |_| {
+                cleared = true;
+                Ok(())
+            },
+        )
+        .expect("resume_terminal_with should succeed");
+        assert!(enabled_raw);
+        assert!(cleared);
+        assert!(active.load(Ordering::Acquire));
+        assert!(
+            !contains_seq(&out, &enable_mouse_seq),
+            "resume_terminal_with must respect disabled mouse_capture state"
+        );
+
+        let partial_active = AtomicBool::new(false);
+        let err = resume_terminal_with(
+            &mut Vec::new(),
+            &partial_active,
+            |buf| reenter_screen_with(buf, &mouse_capture, false),
+            || Err(io::Error::other("raw failed")),
+            |_| Ok(()),
+        )
+        .expect_err("raw mode error must propagate");
+        assert!(err.to_string().contains("raw failed"));
+        assert!(
+            partial_active.load(Ordering::Acquire),
+            "partial resume with screen re-entered must mark terminal active for cleanup"
+        );
+
+        let both_fail_active = AtomicBool::new(false);
+        let err = resume_terminal_with(
+            &mut FailingWriter,
+            &both_fail_active,
+            |writer| reenter_screen_with(writer, &mouse_capture, false),
+            || Err(io::Error::other("raw failed")),
+            |_| Err(io::Error::other("clear failed")),
+        )
+        .expect_err("enter_err should take precedence when enter, raw, and clear fail");
+        assert!(err.to_string().contains("write failed"));
+        assert!(
+            !both_fail_active.load(Ordering::Acquire),
+            "resume failing both screen re-entry and raw mode must leave active false"
         );
     }
 
@@ -729,6 +881,18 @@ mod tests {
                 .to_string()
                 .contains("unterminated quote")
         );
+    }
+
+    struct FailingWriter;
+
+    impl io::Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("write failed"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("flush failed"))
+        }
     }
 
     fn encode_seq(cmd: impl Command) -> Vec<u8> {

@@ -262,11 +262,12 @@ mod tests {
     use std::time::Duration;
 
     use crossterm::event::{KeyCode, KeyEvent};
+    use ox_core::message::Message;
     use ox_core::subagent::TeammateState;
     use ox_core::test_support::SessionSeed;
 
     use crate::app::{App, ExpandState, FullscreenMode, ScrollState, TaskId, TaskPreviewState};
-    use crate::notices::{Notice, NoticeSeverity};
+    use crate::notices::{DEFAULT_TOAST_DURATION, Notice, NoticeSeverity};
     use crate::test_support::{
         ctrl, key, spawn_subagent_event, test_app, test_app_with_sessions, type_text,
     };
@@ -274,6 +275,16 @@ mod tests {
     #[test]
     fn notify_active_surface_routes_between_notice_center_and_fullscreen() {
         let mut app = test_app();
+
+        app.set_fullscreen_notice(
+            NoticeSeverity::Info,
+            "ignored outside fullscreen",
+            Duration::from_secs(5),
+        );
+        assert!(
+            app.fullscreen_notice().is_none(),
+            "set_fullscreen_notice must be a no-op outside fullscreen mode"
+        );
 
         app.notify_active_surface(
             Notice::new(
@@ -327,6 +338,55 @@ mod tests {
             .expect("fullscreen notify_active_surface should set fullscreen notice");
         assert_eq!(fs_notice.severity, NoticeSeverity::Error);
         assert_eq!(fs_notice.message, "Mouse capture: failed");
+    }
+
+    #[test]
+    fn notify_active_surface_maps_transient_and_persistent_lifetimes_in_fullscreen() {
+        let mut rewind_app = test_app().with_messages(vec![Message::user("hello")]);
+        type_text(&mut rewind_app, "/rewind");
+        assert_eq!(rewind_app.handle_key(key(KeyCode::Enter)), None);
+        assert!(matches!(
+            rewind_app.fullscreen(),
+            Some(FullscreenMode::Rewind(_))
+        ));
+
+        let now = rewind_app.task_clock_now();
+        let transient_expiry = now + Duration::from_secs(12);
+        rewind_app.notify_active_surface(
+            Notice::new(
+                "tui.transient",
+                NoticeSeverity::Warn,
+                "Transient fullscreen",
+            )
+            .transient_until(transient_expiry),
+        );
+        let transient = rewind_app
+            .fullscreen_notice()
+            .expect("transient notice should route to fullscreen notice");
+        assert_eq!(transient.severity, NoticeSeverity::Warn);
+        assert_eq!(transient.message, "Transient fullscreen");
+        assert!(
+            transient.expires_at >= transient_expiry
+                && transient.expires_at <= transient_expiry + Duration::from_secs(1),
+            "transient fullscreen notice should preserve remaining TTL"
+        );
+
+        let before_persistent = rewind_app.task_clock_now();
+        rewind_app.notify_active_surface(Notice::new(
+            "tui.persistent",
+            NoticeSeverity::Info,
+            "Persistent fullscreen",
+        ));
+        let persistent = rewind_app
+            .fullscreen_notice()
+            .expect("persistent notice should route to fullscreen notice");
+        assert_eq!(persistent.message, "Persistent fullscreen");
+        assert!(
+            persistent.expires_at >= before_persistent + DEFAULT_TOAST_DURATION
+                && persistent.expires_at
+                    <= before_persistent + DEFAULT_TOAST_DURATION + Duration::from_secs(1),
+            "persistent notice routed to fullscreen should use DEFAULT_TOAST_DURATION"
+        );
     }
 
     #[test]
