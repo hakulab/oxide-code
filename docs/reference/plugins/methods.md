@@ -76,12 +76,12 @@ Response:
       {
         "path": "/abs/path/to/src/lib.rs",
         "existed": true,
+        "post_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         // Optional
         "staged_pre_path": "/tmp/ox-snap-abc123",
         "pre_size_bytes": 42,
         "pre_mode": 420,
-        "oversized": false, // defaults to false, omitted when false
-        "post_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        "oversized": false // defaults to false, omitted when false
       }
     ]
   }

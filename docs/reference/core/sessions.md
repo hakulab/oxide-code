@@ -103,7 +103,7 @@ A message counts as a user turn only when its `role` is `"user"` and its `conten
 
 ## Forking Sessions
 
-Forking creates a new independent session from an existing parent session without modifying the parent or duplicating content-addressed attachment blobs.
+Forking creates a new independent session from an existing parent session without modifying the parent or duplicating content-addressed blobs.
 
 - Forking runs in a single atomic SQLite transaction that copies the parent's `title`, `model`, and `working_dir`, records `parent_session_id` and `forked_from_seq`, and copies messages and linked `file_snapshots` up to the selected fork point:
 
