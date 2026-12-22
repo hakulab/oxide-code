@@ -1,5 +1,6 @@
 //! Shared session context snapshot assembly and Markdown breakdown formatting for `/context`.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
@@ -212,10 +213,24 @@ pub fn accumulate_messages_into_snapshot(
 
 /// Returns the effective context-window usage in tokens for `snapshot`, preferring
 /// [`SessionContextSnapshot::latest_context_tokens`] when reported and falling back to the summed
-/// prompt, tool-schema, compaction-summary, and conversation estimates.
+/// local token estimates.
 #[must_use]
 pub fn effective_context_tokens(snapshot: &SessionContextSnapshot) -> u64 {
     ContextBreakdown::from_snapshot(snapshot).used
+}
+
+/// Formats `snapshot` as a Markdown context-window breakdown shared by `/context` in TUI and ACP.
+#[must_use]
+pub fn format_context_breakdown_markdown(snapshot: &SessionContextSnapshot) -> String {
+    let breakdown = ContextBreakdown::from_snapshot(snapshot);
+    let mut out = String::new();
+
+    write_context_header(&mut out, snapshot, &breakdown);
+    write_context_table(&mut out, &breakdown);
+    write_free_space_summary(&mut out, &breakdown);
+    write_prompt_cache_summary(&mut out, snapshot);
+
+    out
 }
 
 struct ContextBreakdown {
@@ -224,6 +239,8 @@ struct ContextBreakdown {
     tools_and_mcp: u64,
     compaction_summary: u64,
     conversation: u64,
+    attachments: u64,
+    provider_delta: Option<UsageDelta>,
     used: u64,
     window: Option<u64>,
     share_denom: u64,
@@ -249,18 +266,22 @@ impl ContextBreakdown {
             .user_tokens
             .saturating_add(snapshot.assistant_tokens)
             .saturating_add(snapshot.tool_output_tokens)
-            .saturating_add(snapshot.reasoning_tokens)
-            .saturating_add(snapshot.attachment_tokens);
+            .saturating_add(snapshot.reasoning_tokens);
+        let attachments = snapshot.attachment_tokens;
 
         let estimated_used = instructions
             .saturating_add(skills)
             .saturating_add(tools_and_mcp)
             .saturating_add(compaction_summary)
-            .saturating_add(conversation);
-        let used = if snapshot.latest_context_tokens > 0 {
-            snapshot.latest_context_tokens
+            .saturating_add(conversation)
+            .saturating_add(attachments);
+        let (used, provider_delta) = if snapshot.latest_context_tokens > 0 {
+            (
+                snapshot.latest_context_tokens,
+                UsageDelta::between(snapshot.latest_context_tokens, estimated_used),
+            )
         } else {
-            estimated_used
+            (estimated_used, None)
         };
         let window = snapshot.context_window.filter(|&w| w > 0);
         let share_denom = window.unwrap_or(used);
@@ -271,6 +292,8 @@ impl ContextBreakdown {
             tools_and_mcp,
             compaction_summary,
             conversation,
+            attachments,
+            provider_delta,
             used,
             window,
             share_denom,
@@ -285,19 +308,46 @@ impl ContextBreakdown {
             format!("{pct:.1}%")
         }
     }
+
+    fn format_signed_share(&self, delta: UsageDelta) -> String {
+        let pct = ratio_pct(delta.magnitude(), self.share_denom);
+        let formatted = format!("{pct:.1}");
+        if formatted == "0.0" {
+            "0.0%".to_owned()
+        } else {
+            let sign = delta.sign();
+            format!("{sign}{formatted}%")
+        }
+    }
 }
 
-/// Formats `snapshot` as a Markdown context-window breakdown shared by `/context` in TUI and ACP.
-#[must_use]
-pub fn format_context_breakdown_markdown(snapshot: &SessionContextSnapshot) -> String {
-    let breakdown = ContextBreakdown::from_snapshot(snapshot);
-    let mut out = String::new();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UsageDelta {
+    Positive(u64),
+    Negative(u64),
+}
 
-    write_context_header(&mut out, snapshot, &breakdown);
-    write_context_table(&mut out, &breakdown);
-    write_prompt_cache_summary(&mut out, snapshot);
+impl UsageDelta {
+    fn between(reported: u64, estimated: u64) -> Option<Self> {
+        match reported.cmp(&estimated) {
+            Ordering::Greater => Some(Self::Positive(reported - estimated)),
+            Ordering::Less => Some(Self::Negative(estimated - reported)),
+            Ordering::Equal => None,
+        }
+    }
 
-    out
+    const fn sign(self) -> char {
+        match self {
+            Self::Positive(_) => '+',
+            Self::Negative(_) => '-',
+        }
+    }
+
+    const fn magnitude(self) -> u64 {
+        match self {
+            Self::Positive(tokens) | Self::Negative(tokens) => tokens,
+        }
+    }
 }
 
 fn write_context_header(
@@ -333,31 +383,21 @@ fn write_context_header(
     };
 
     match (snapshot.compaction_threshold_tokens, effective_pct) {
-        (Some(threshold), Some(pct)) => {
+        (Some(threshold), pct) => {
             let threshold_fmt = format_tokens(threshold);
-            if breakdown.used >= threshold {
-                _ = writeln!(
-                    out,
-                    "**Auto-compact**: {threshold_fmt} ({pct:.0}%, at threshold)"
-                );
+            let status = if breakdown.used >= threshold {
+                "at threshold".to_owned()
             } else {
                 let headroom_fmt = format_tokens(threshold.saturating_sub(breakdown.used));
+                format!("{headroom_fmt} headroom")
+            };
+            if let Some(pct) = pct {
                 _ = writeln!(
                     out,
-                    "**Auto-compact**: {threshold_fmt} ({pct:.0}%, {headroom_fmt} headroom)"
+                    "**Auto-compact**: {threshold_fmt} ({pct:.0}%, {status})"
                 );
-            }
-        }
-        (Some(threshold), None) => {
-            let threshold_fmt = format_tokens(threshold);
-            if breakdown.used >= threshold {
-                _ = writeln!(out, "**Auto-compact**: {threshold_fmt} (at threshold)");
             } else {
-                let headroom_fmt = format_tokens(threshold.saturating_sub(breakdown.used));
-                _ = writeln!(
-                    out,
-                    "**Auto-compact**: {threshold_fmt} ({headroom_fmt} headroom)"
-                );
+                _ = writeln!(out, "**Auto-compact**: {threshold_fmt} ({status})");
             }
         }
         (None, Some(pct)) => {
@@ -385,18 +425,34 @@ fn write_context_table(out: &mut String, breakdown: &ContextBreakdown) {
         _ = writeln!(out, "| {label} | {tokens_fmt} | {share_fmt} |");
     }
 
+    if breakdown.attachments > 0 {
+        let tokens_fmt = format_tokens(breakdown.attachments);
+        let share_fmt = breakdown.format_share(breakdown.attachments);
+        _ = writeln!(out, "| Attachments | {tokens_fmt} | {share_fmt} |");
+    }
+
+    if let Some(delta) = breakdown.provider_delta {
+        let tokens_fmt = format_signed_tokens(delta);
+        let share_fmt = breakdown.format_signed_share(delta);
+        _ = writeln!(out, "| Provider usage delta | {tokens_fmt} | {share_fmt} |");
+    }
+
+    let used_fmt = format_tokens(breakdown.used);
+    let used_share = breakdown.format_share(breakdown.used);
+    _ = writeln!(
+        out,
+        "| **Total used** | **{used_fmt}** | **{used_share}** |"
+    );
+}
+
+fn write_free_space_summary(out: &mut String, breakdown: &ContextBreakdown) {
     if let Some(window) = breakdown.window {
         let free = window.saturating_sub(breakdown.used);
         let free_fmt = format_tokens(free);
         let free_share = breakdown.format_share(free);
-        let used_fmt = format_tokens(breakdown.used);
-        let used_share = breakdown.format_share(breakdown.used);
-        _ = writeln!(out, "| Free space | {free_fmt} | {free_share} |");
-        _ = writeln!(out, "| **Total** | **{used_fmt}** | **{used_share}** |");
+        _ = writeln!(out, "\n**Free space**: {free_fmt} ({free_share})");
     } else {
-        let used_fmt = format_tokens(breakdown.used);
-        _ = writeln!(out, "| Free space | -- | -- |");
-        _ = writeln!(out, "| **Total** | **{used_fmt}** | **--** |");
+        _ = writeln!(out, "\n**Free space**: -- (window unknown)");
     }
 }
 
@@ -417,6 +473,12 @@ fn write_prompt_cache_summary(out: &mut String, snapshot: &SessionContextSnapsho
         out,
         "\n**Prompt cache**: {hit_pct:.1}% hit ({read_fmt} read, {write_fmt} write, {input_fmt} uncached)"
     );
+}
+
+fn format_signed_tokens(delta: UsageDelta) -> String {
+    let sign = delta.sign();
+    let tokens = format_tokens(delta.magnitude());
+    format!("{sign}{tokens}")
 }
 
 fn format_tokens(tokens: u64) -> String {
@@ -448,4 +510,537 @@ fn ratio_pct(numerator: u64, denominator: u64) -> f64 {
 )]
 const fn u64_to_f64(value: u64) -> f64 {
     value as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use indoc::{formatdoc, indoc};
+
+    use super::{
+        SessionContextSnapshot, effective_context_tokens, format_context_breakdown_markdown,
+    };
+    use crate::test_support::{TEST_MODEL, TEST_PROVIDER};
+
+    #[test]
+    fn known_window_reconciles_local_exact_and_signed_provider_deltas() {
+        let cases = [
+            (
+                "local-only estimates",
+                SessionContextSnapshot {
+                    instructions_tokens: 2_000,
+                    skills_tokens: 1_000,
+                    tool_schema_tokens: 3_000,
+                    mcp_index_tokens: 500,
+                    compaction_summary_tokens: 1_500,
+                    user_tokens: 4_000,
+                    assistant_tokens: 6_000,
+                    tool_output_tokens: 1_500,
+                    reasoning_tokens: 500,
+                    ..base_snapshot()
+                },
+                20_000,
+                "20.0K / 100.0K (20.0%)",
+                "80.0K (80.0%)",
+                LOCAL_ONLY_KNOWN_WINDOW_ROWS,
+            ),
+            (
+                "exact provider match",
+                SessionContextSnapshot {
+                    latest_context_tokens: 25_000,
+                    instructions_tokens: 5_000,
+                    tool_schema_tokens: 5_000,
+                    user_tokens: 6_000,
+                    assistant_tokens: 9_000,
+                    ..base_snapshot()
+                },
+                25_000,
+                "25.0K / 100.0K (25.0%)",
+                "75.0K (75.0%)",
+                EXACT_MATCH_KNOWN_WINDOW_ROWS,
+            ),
+            (
+                "positive provider delta with attachments",
+                SessionContextSnapshot {
+                    latest_context_tokens: 40_000,
+                    instructions_tokens: 4_000,
+                    skills_tokens: 1_000,
+                    tool_schema_tokens: 5_000,
+                    user_tokens: 6_000,
+                    assistant_tokens: 9_000,
+                    attachment_tokens: 3_000,
+                    ..base_snapshot()
+                },
+                40_000,
+                "40.0K / 100.0K (40.0%)",
+                "60.0K (60.0%)",
+                POSITIVE_DELTA_KNOWN_WINDOW_ROWS,
+            ),
+            (
+                "negative provider delta",
+                SessionContextSnapshot {
+                    latest_context_tokens: 30_000,
+                    instructions_tokens: 5_000,
+                    tool_schema_tokens: 10_000,
+                    user_tokens: 12_000,
+                    assistant_tokens: 13_000,
+                    ..base_snapshot()
+                },
+                30_000,
+                "30.0K / 100.0K (30.0%)",
+                "70.0K (70.0%)",
+                NEGATIVE_DELTA_KNOWN_WINDOW_ROWS,
+            ),
+        ];
+
+        for (label, snapshot, expected_effective, context_line, free_space, rows) in cases {
+            let effective = effective_context_tokens(&snapshot);
+            let out = format_context_breakdown_markdown(&snapshot);
+            let expected = expected_breakdown_markdown(context_line, rows, free_space);
+
+            assert_eq!(effective, expected_effective, "case `{label}`");
+            assert_eq!(out, expected, "case `{label}`");
+        }
+    }
+
+    #[test]
+    fn system_tokens_fallback_applies_only_when_breakdown_components_are_zero() {
+        let cases = [
+            (
+                "legacy fallback",
+                (4_000, 0, 0, 0),
+                (4_000, "4.0K / 100.0K (4.0%)", "96.0K (96.0%)"),
+                indoc! {"
+                    | System prompt & AGENTS.md | 4.0K | 4.0% |
+                    | Skills | 0 | 0.0% |
+                    | Tool schemas & MCP index | 0 | 0.0% |
+                    | Compaction summary | 0 | 0.0% |
+                    | Conversation turns | 0 | 0.0% |
+                    | **Total used** | **4.0K** | **4.0%** |
+                "},
+            ),
+            (
+                "full breakdown",
+                (6_000, 3_000, 2_000, 1_000),
+                (6_000, "6.0K / 100.0K (6.0%)", "94.0K (94.0%)"),
+                indoc! {"
+                    | System prompt & AGENTS.md | 3.0K | 3.0% |
+                    | Skills | 2.0K | 2.0% |
+                    | Tool schemas & MCP index | 1.0K | 1.0% |
+                    | Compaction summary | 0 | 0.0% |
+                    | Conversation turns | 0 | 0.0% |
+                    | **Total used** | **6.0K** | **6.0%** |
+                "},
+            ),
+            (
+                "skills-only breakdown",
+                (2_000, 0, 2_000, 0),
+                (2_000, "2.0K / 100.0K (2.0%)", "98.0K (98.0%)"),
+                indoc! {"
+                    | System prompt & AGENTS.md | 0 | 0.0% |
+                    | Skills | 2.0K | 2.0% |
+                    | Tool schemas & MCP index | 0 | 0.0% |
+                    | Compaction summary | 0 | 0.0% |
+                    | Conversation turns | 0 | 0.0% |
+                    | **Total used** | **2.0K** | **2.0%** |
+                "},
+            ),
+            (
+                "MCP-only breakdown",
+                (1_000, 0, 0, 1_000),
+                (1_000, "1.0K / 100.0K (1.0%)", "99.0K (99.0%)"),
+                indoc! {"
+                    | System prompt & AGENTS.md | 0 | 0.0% |
+                    | Skills | 0 | 0.0% |
+                    | Tool schemas & MCP index | 1.0K | 1.0% |
+                    | Compaction summary | 0 | 0.0% |
+                    | Conversation turns | 0 | 0.0% |
+                    | **Total used** | **1.0K** | **1.0%** |
+                "},
+            ),
+        ];
+
+        for (
+            label,
+            (system_tokens, instructions_tokens, skills_tokens, mcp_index_tokens),
+            (expected_effective, context_line, free_space),
+            rows,
+        ) in cases
+        {
+            let snapshot = SessionContextSnapshot {
+                system_tokens,
+                instructions_tokens,
+                skills_tokens,
+                mcp_index_tokens,
+                ..base_snapshot()
+            };
+
+            let effective = effective_context_tokens(&snapshot);
+            let out = format_context_breakdown_markdown(&snapshot);
+            let expected = expected_breakdown_markdown(context_line, rows, free_space);
+
+            assert_eq!(effective, expected_effective, "case `{label}`");
+            assert_eq!(out, expected, "case `{label}`");
+        }
+    }
+
+    #[test]
+    fn attachments_row_is_conditional_and_excluded_from_conversation_turns() {
+        let without_attachments = SessionContextSnapshot {
+            user_tokens: 6_000,
+            assistant_tokens: 4_000,
+            attachment_tokens: 0,
+            ..base_snapshot()
+        };
+        let with_attachments = SessionContextSnapshot {
+            attachment_tokens: 2_000,
+            ..without_attachments.clone()
+        };
+
+        let effective_without = effective_context_tokens(&without_attachments);
+        let effective_with = effective_context_tokens(&with_attachments);
+        let out_without = format_context_breakdown_markdown(&without_attachments);
+        let out_with = format_context_breakdown_markdown(&with_attachments);
+
+        assert_eq!(effective_without, 10_000);
+        assert_eq!(effective_with, 12_000);
+        assert!(out_without.contains(indoc! {"
+            | Conversation turns | 10.0K | 10.0% |
+            | **Total used** | **10.0K** | **10.0%** |
+        "}));
+        assert!(out_with.contains(indoc! {"
+            | Conversation turns | 10.0K | 10.0% |
+            | Attachments | 2.0K | 2.0% |
+            | **Total used** | **12.0K** | **12.0%** |
+        "}));
+    }
+
+    #[test]
+    fn tiny_provider_delta_omits_sign_when_share_rounds_to_zero() {
+        let cases = [
+            (
+                "tiny positive delta",
+                10_001,
+                "| Provider usage delta | +1 | 0.0% |",
+            ),
+            (
+                "tiny negative delta",
+                9_999,
+                "| Provider usage delta | -1 | 0.0% |",
+            ),
+            (
+                "positive above 0.05%",
+                10_051,
+                "| Provider usage delta | +51 | +0.1% |",
+            ),
+            (
+                "negative above 0.05%",
+                9_949,
+                "| Provider usage delta | -51 | -0.1% |",
+            ),
+        ];
+
+        for (label, latest_context_tokens, expected_row) in cases {
+            let snapshot = SessionContextSnapshot {
+                latest_context_tokens,
+                instructions_tokens: 10_000,
+                ..base_snapshot()
+            };
+
+            let out = format_context_breakdown_markdown(&snapshot);
+
+            assert!(
+                out.contains(expected_row),
+                "case `{label}`: expected `{expected_row}`, got:\n{out}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_context_window_reconciles_shares_across_delta_cases() {
+        let cases = [
+            (
+                "local-only estimated",
+                2_000,
+                8_000,
+                0,
+                indoc! {"
+                    | System prompt & AGENTS.md | 2.0K | 20.0% |
+                    | Skills | 0 | 0.0% |
+                    | Tool schemas & MCP index | 0 | 0.0% |
+                    | Compaction summary | 0 | 0.0% |
+                    | Conversation turns | 8.0K | 80.0% |
+                    | **Total used** | **10.0K** | **100.0%** |
+                "},
+            ),
+            (
+                "exact match",
+                2_000,
+                8_000,
+                10_000,
+                indoc! {"
+                    | System prompt & AGENTS.md | 2.0K | 20.0% |
+                    | Skills | 0 | 0.0% |
+                    | Tool schemas & MCP index | 0 | 0.0% |
+                    | Compaction summary | 0 | 0.0% |
+                    | Conversation turns | 8.0K | 80.0% |
+                    | **Total used** | **10.0K** | **100.0%** |
+                "},
+            ),
+            (
+                "positive delta",
+                2_000,
+                6_000,
+                10_000,
+                indoc! {"
+                    | System prompt & AGENTS.md | 2.0K | 20.0% |
+                    | Skills | 0 | 0.0% |
+                    | Tool schemas & MCP index | 0 | 0.0% |
+                    | Compaction summary | 0 | 0.0% |
+                    | Conversation turns | 6.0K | 60.0% |
+                    | Provider usage delta | +2.0K | +20.0% |
+                    | **Total used** | **10.0K** | **100.0%** |
+                "},
+            ),
+            (
+                "negative delta",
+                4_000,
+                8_000,
+                10_000,
+                indoc! {"
+                    | System prompt & AGENTS.md | 4.0K | 40.0% |
+                    | Skills | 0 | 0.0% |
+                    | Tool schemas & MCP index | 0 | 0.0% |
+                    | Compaction summary | 0 | 0.0% |
+                    | Conversation turns | 8.0K | 80.0% |
+                    | Provider usage delta | -2.0K | -20.0% |
+                    | **Total used** | **10.0K** | **100.0%** |
+                "},
+            ),
+        ];
+
+        for window in [None, Some(0)] {
+            for (label, instructions_tokens, user_tokens, latest, rows) in cases {
+                let snapshot = SessionContextSnapshot {
+                    context_window: window,
+                    latest_context_tokens: latest,
+                    instructions_tokens,
+                    user_tokens,
+                    ..base_snapshot()
+                };
+
+                let effective = effective_context_tokens(&snapshot);
+                let out = format_context_breakdown_markdown(&snapshot);
+                let expected = expected_breakdown_markdown(
+                    "10.0K tokens (window unknown)",
+                    rows,
+                    "-- (window unknown)",
+                );
+
+                assert_eq!(effective, 10_000, "case `{label}` (window = {window:?})");
+                assert_eq!(out, expected, "case `{label}` (window = {window:?})");
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_context_window_with_zero_usage_renders_placeholders() {
+        let expected = indoc! {"
+            **Model**: `test-model` (test-provider)
+            **Context**: 0 tokens (window unknown)
+            **Auto-compact**: disabled
+
+            | Category | Tokens | Share |
+            | --- | ---: | ---: |
+            | System prompt & AGENTS.md | 0 | -- |
+            | Skills | 0 | -- |
+            | Tool schemas & MCP index | 0 | -- |
+            | Compaction summary | 0 | -- |
+            | Conversation turns | 0 | -- |
+            | **Total used** | **0** | **--** |
+
+            **Free space**: -- (window unknown)
+        "};
+
+        for window in [None, Some(0)] {
+            let snapshot = SessionContextSnapshot {
+                context_window: window,
+                ..base_snapshot()
+            };
+
+            let out = format_context_breakdown_markdown(&snapshot);
+
+            assert_eq!(out, expected, "window = {window:?}");
+        }
+    }
+
+    #[test]
+    fn over_window_and_zero_usage_with_known_window() {
+        let cases = [
+            (
+                "over window",
+                SessionContextSnapshot {
+                    latest_context_tokens: 125_000,
+                    instructions_tokens: 25_000,
+                    user_tokens: 100_000,
+                    ..base_snapshot()
+                },
+                indoc! {"
+                    **Model**: `test-model` (test-provider)
+                    **Context**: 125.0K / 100.0K (125.0%)
+                    **Auto-compact**: disabled
+
+                    | Category | Tokens | Share |
+                    | --- | ---: | ---: |
+                    | System prompt & AGENTS.md | 25.0K | 25.0% |
+                    | Skills | 0 | 0.0% |
+                    | Tool schemas & MCP index | 0 | 0.0% |
+                    | Compaction summary | 0 | 0.0% |
+                    | Conversation turns | 100.0K | 100.0% |
+                    | **Total used** | **125.0K** | **125.0%** |
+
+                    **Free space**: 0 (0.0%)
+                "},
+            ),
+            (
+                "zero usage with known window",
+                base_snapshot(),
+                indoc! {"
+                    **Model**: `test-model` (test-provider)
+                    **Context**: 0 / 100.0K (0.0%)
+                    **Auto-compact**: disabled
+
+                    | Category | Tokens | Share |
+                    | --- | ---: | ---: |
+                    | System prompt & AGENTS.md | 0 | 0.0% |
+                    | Skills | 0 | 0.0% |
+                    | Tool schemas & MCP index | 0 | 0.0% |
+                    | Compaction summary | 0 | 0.0% |
+                    | Conversation turns | 0 | 0.0% |
+                    | **Total used** | **0** | **0.0%** |
+
+                    **Free space**: 100.0K (100.0%)
+                "},
+            ),
+        ];
+
+        for (label, snapshot, expected) in cases {
+            let out = format_context_breakdown_markdown(&snapshot);
+
+            assert_eq!(out, expected, "case `{label}`");
+        }
+    }
+
+    #[test]
+    fn saturating_large_u64_inputs_do_not_overflow_or_panic() {
+        let saturated_local = SessionContextSnapshot {
+            context_window: Some(u64::MAX),
+            latest_context_tokens: 0,
+            instructions_tokens: u64::MAX,
+            skills_tokens: u64::MAX,
+            tool_schema_tokens: u64::MAX,
+            mcp_index_tokens: u64::MAX,
+            compaction_summary_tokens: u64::MAX,
+            user_tokens: u64::MAX,
+            assistant_tokens: u64::MAX,
+            tool_output_tokens: u64::MAX,
+            reasoning_tokens: u64::MAX,
+            attachment_tokens: u64::MAX,
+            session_input_tokens: u64::MAX,
+            session_cache_read_tokens: u64::MAX,
+            session_cache_write_tokens: u64::MAX,
+            ..base_snapshot()
+        };
+        let extreme_positive_delta = SessionContextSnapshot {
+            context_window: Some(1_000_000),
+            latest_context_tokens: u64::MAX,
+            instructions_tokens: 1_000,
+            ..base_snapshot()
+        };
+        let extreme_negative_delta = SessionContextSnapshot {
+            context_window: None,
+            latest_context_tokens: 1_000,
+            user_tokens: u64::MAX,
+            ..base_snapshot()
+        };
+
+        let local_out = format_context_breakdown_markdown(&saturated_local);
+        let pos_out = format_context_breakdown_markdown(&extreme_positive_delta);
+        let neg_out = format_context_breakdown_markdown(&extreme_negative_delta);
+
+        assert_eq!(effective_context_tokens(&saturated_local), u64::MAX);
+        assert!(local_out.contains("| **Total used** | **18446744073.71B** | **100.0%** |"));
+        assert!(local_out.contains("**Free space**: 0 (0.0%)"));
+        assert!(local_out.contains("**Prompt cache**: 100.0% hit ("));
+
+        assert_eq!(effective_context_tokens(&extreme_positive_delta), u64::MAX);
+        assert!(pos_out.contains("| Provider usage delta | +18446744073.71B |"));
+        assert!(pos_out.contains("**Free space**: 0 (0.0%)"));
+
+        assert_eq!(effective_context_tokens(&extreme_negative_delta), 1_000);
+        assert!(neg_out.contains("| Provider usage delta | -18446744073.71B |"));
+        assert!(neg_out.contains("**Free space**: -- (window unknown)"));
+    }
+
+    const LOCAL_ONLY_KNOWN_WINDOW_ROWS: &str = indoc! {"
+        | System prompt & AGENTS.md | 2.0K | 2.0% |
+        | Skills | 1.0K | 1.0% |
+        | Tool schemas & MCP index | 3.5K | 3.5% |
+        | Compaction summary | 1.5K | 1.5% |
+        | Conversation turns | 12.0K | 12.0% |
+        | **Total used** | **20.0K** | **20.0%** |
+    "};
+
+    const EXACT_MATCH_KNOWN_WINDOW_ROWS: &str = indoc! {"
+        | System prompt & AGENTS.md | 5.0K | 5.0% |
+        | Skills | 0 | 0.0% |
+        | Tool schemas & MCP index | 5.0K | 5.0% |
+        | Compaction summary | 0 | 0.0% |
+        | Conversation turns | 15.0K | 15.0% |
+        | **Total used** | **25.0K** | **25.0%** |
+    "};
+
+    const POSITIVE_DELTA_KNOWN_WINDOW_ROWS: &str = indoc! {"
+        | System prompt & AGENTS.md | 4.0K | 4.0% |
+        | Skills | 1.0K | 1.0% |
+        | Tool schemas & MCP index | 5.0K | 5.0% |
+        | Compaction summary | 0 | 0.0% |
+        | Conversation turns | 15.0K | 15.0% |
+        | Attachments | 3.0K | 3.0% |
+        | Provider usage delta | +12.0K | +12.0% |
+        | **Total used** | **40.0K** | **40.0%** |
+    "};
+
+    const NEGATIVE_DELTA_KNOWN_WINDOW_ROWS: &str = indoc! {"
+        | System prompt & AGENTS.md | 5.0K | 5.0% |
+        | Skills | 0 | 0.0% |
+        | Tool schemas & MCP index | 10.0K | 10.0% |
+        | Compaction summary | 0 | 0.0% |
+        | Conversation turns | 25.0K | 25.0% |
+        | Provider usage delta | -10.0K | -10.0% |
+        | **Total used** | **30.0K** | **30.0%** |
+    "};
+
+    fn base_snapshot() -> SessionContextSnapshot {
+        SessionContextSnapshot {
+            model: TEST_MODEL.to_owned(),
+            provider: Some(TEST_PROVIDER.to_owned()),
+            context_window: Some(100_000),
+            ..SessionContextSnapshot::default()
+        }
+    }
+
+    fn expected_breakdown_markdown(context_line: &str, rows: &str, free_space: &str) -> String {
+        let rows = rows.trim_end_matches('\n');
+        formatdoc! {"
+            **Model**: `test-model` (test-provider)
+            **Context**: {context_line}
+            **Auto-compact**: disabled
+
+            | Category | Tokens | Share |
+            | --- | ---: | ---: |
+            {rows}
+
+            **Free space**: {free_space}
+        "}
+    }
 }

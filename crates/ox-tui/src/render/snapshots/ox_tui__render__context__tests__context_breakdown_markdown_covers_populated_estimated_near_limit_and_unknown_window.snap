@@ -13,9 +13,11 @@ expression: matrix
 | Skills | 1.8K | 0.9% |
 | Tool schemas & MCP index | 6.0K | 3.0% |
 | Compaction summary | 2.0K | 1.0% |
-| Conversation turns | 35.0K | 17.5% |
-| Free space | 152.0K | 76.0% |
-| **Total** | **48.0K** | **24.0%** |
+| Conversation turns | 34.5K | 17.2% |
+| Attachments | 500 | 0.2% |
+| **Total used** | **48.0K** | **24.0%** |
+
+**Free space**: 152.0K (76.0%)
 
 === pre-turn estimated ===
 **Model**: `test-model` (test-provider)
@@ -29,8 +31,9 @@ expression: matrix
 | Tool schemas & MCP index | 1.5K | 1.5% |
 | Compaction summary | 0 | 0.0% |
 | Conversation turns | 0 | 0.0% |
-| Free space | 96.0K | 96.0% |
-| **Total** | **4.0K** | **4.0%** |
+| **Total used** | **4.0K** | **4.0%** |
+
+**Free space**: 96.0K (96.0%)
 
 === near-limit + cache ===
 **Model**: `test-model` (test-provider)
@@ -44,8 +47,9 @@ expression: matrix
 | Tool schemas & MCP index | 8.0K | 8.0% |
 | Compaction summary | 0 | 0.0% |
 | Conversation turns | 70.0K | 70.0% |
-| Free space | 15.0K | 15.0% |
-| **Total** | **85.0K** | **85.0%** |
+| **Total used** | **85.0K** | **85.0%** |
+
+**Free space**: 15.0K (15.0%)
 
 **Prompt cache**: 70.0% hit (70.0K read, 10.0K write, 20.0K uncached)
 
@@ -61,5 +65,6 @@ expression: matrix
 | Tool schemas & MCP index | 0 | 0.0% |
 | Compaction summary | 0 | 0.0% |
 | Conversation turns | 10.0K | 80.0% |
-| Free space | -- | -- |
-| **Total** | **12.5K** | **--** |
+| **Total used** | **12.5K** | **100.0%** |
+
+**Free space**: -- (window unknown)
