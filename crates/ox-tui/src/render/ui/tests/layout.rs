@@ -33,6 +33,7 @@ use crate::style::config::{
     GlyphFrames, InputBorderStyle, LayoutSlot, TaskStripSegment, TuiConfig,
     load_builtin_tui_preset, resolve_tui_config,
 };
+use crate::style::theme::Theme;
 use crate::test_support::{buffer_text, plugin_task_started, spawn_subagent_event};
 
 #[test]
@@ -1056,7 +1057,7 @@ fn render_contextual_hint_anchors_chrome_and_dismisses_with_esc() {
     assert_snapshot!(with_tip);
     let hint_y = find_row(
         &with_tip,
-        "Tip: Try /stats for token usage  (Esc to dismiss)",
+        " ✦ Tip  Try /stats for token usage · Esc to dismiss",
     );
     let input_y_with = find_row(&with_tip, "Ask anything...");
     let status_y_with = find_row(&with_tip, TEST_MODEL);
@@ -1104,7 +1105,8 @@ fn render_disabled_hints_omits_contextual_hint_in_default_layout() {
 
     let screen = render_to_string(&app, 90, 20);
     assert!(!screen.contains("Should not render"));
-    assert!(!screen.contains("Tip:"));
+    assert!(!screen.contains("✦ Tip"));
+    assert!(!screen.contains("[Tip]"));
 }
 
 struct QuitHintCase {
@@ -1831,7 +1833,7 @@ fn contextual_hint_adds_top_blank_row_when_transcript_non_empty() {
     activate_dynamic_hint(&mut app, "test.pad", "Try /diff to inspect changes");
 
     let screen = render_to_string(&app, 80, 12);
-    let tip_y = find_row(&screen, "Tip: Try /diff to inspect changes");
+    let tip_y = find_row(&screen, " ✦ Tip  Try /diff to inspect changes");
     let row_above_tip = screen.lines().nth(tip_y - 1).expect("row above tip");
     assert!(
         row_above_tip.trim().is_empty(),
@@ -1839,16 +1841,16 @@ fn contextual_hint_adds_top_blank_row_when_transcript_non_empty() {
     );
 
     // At a cramped 80x8 terminal, optional top padding is dropped so transcript keeps its minimum
-    // rows and Tip: still sits directly above the composer.
+    // rows and the tip still sits directly above the composer.
     let cramped = render_to_string(&app, 80, 8);
-    let cramped_tip_y = find_row(&cramped, "Tip: Try /diff to inspect changes");
+    let cramped_tip_y = find_row(&cramped, " ✦ Tip  Try /diff to inspect changes");
     let cramped_above = cramped
         .lines()
         .nth(cramped_tip_y - 1)
         .expect("row above cramped tip");
     assert!(
         !cramped_above.trim().is_empty(),
-        "cramped 80x8 viewport should omit optional top pad above Tip::\n{cramped}"
+        "cramped 80x8 viewport should omit optional top pad above tip:\n{cramped}"
     );
 
     // On an empty transcript (only the 1-row placeholder), no extra top pad row is reserved:
@@ -1858,13 +1860,135 @@ fn contextual_hint_adds_top_blank_row_when_transcript_non_empty() {
     let input_y_without = find_row(&without_tip, "Ask anything...");
     activate_dynamic_hint(&mut empty_app, "test.pad", "Try /diff to inspect changes");
     let empty_screen = render_to_string(&empty_app, 80, 12);
-    let empty_tip_y = find_row(&empty_screen, "Tip: Try /diff to inspect changes");
+    let empty_tip_y = find_row(&empty_screen, " ✦ Tip  Try /diff to inspect changes");
     let empty_input_y = find_row(&empty_screen, "Ask anything...");
     assert_eq!(empty_input_y, input_y_without);
     assert_eq!(
         empty_tip_y + 2,
         empty_input_y,
         "empty transcript tip should occupy 1 row directly above composer top border:\n{empty_screen}"
+    );
+}
+
+#[test]
+fn contextual_hint_styles_badge_body_separator_and_dismiss_across_themes_and_ascii() {
+    let tip_body = "Try /stats for token usage";
+
+    let mut mocha_app = test_app();
+    activate_dynamic_hint(&mut mocha_app, "test.style", tip_body);
+    let mocha_buf = super::render_buffer(&mocha_app, 100, 12);
+    let mocha_screen = crate::test_support::buffer_text(&mocha_buf);
+    let mocha_y = u16::try_from(find_row(
+        &mocha_screen,
+        " ✦ Tip  Try /stats for token usage · Esc to dismiss",
+    ))
+    .expect("row fits u16");
+    let mocha_theme = mocha_app.theme();
+    assert!(mocha_theme.chrome.status_bar.bg.is_some());
+    let expected_pill = mocha_theme
+        .chrome
+        .status_bar
+        .patch(mocha_theme.overlay.title);
+    assert_cell_style(&mocha_buf[(0, mocha_y)], expected_pill);
+    assert_eq!(mocha_buf[(1, mocha_y)].symbol(), "✦");
+    assert_cell_style(&mocha_buf[(1, mocha_y)], expected_pill);
+    assert_cell_style(&mocha_buf[(6, mocha_y)], expected_pill);
+    assert_eq!(mocha_buf[(8, mocha_y)].symbol(), "T");
+    assert_cell_style(&mocha_buf[(8, mocha_y)], mocha_theme.overlay.item);
+    let mocha_row = crate::test_support::row_text(&mocha_buf, mocha_y);
+    let sep_col = u16::try_from(unicode_width::UnicodeWidthStr::width(
+        &mocha_row[..mocha_row.find(" · ").expect("separator")],
+    ))
+    .expect("sep col fits u16");
+    assert_cell_style(
+        &mocha_buf[(sep_col + 1, mocha_y)],
+        mocha_theme.chrome.border,
+    );
+    let dismiss_col = u16::try_from(unicode_width::UnicodeWidthStr::width(
+        &mocha_row[..mocha_row.find("Esc to dismiss").expect("dismiss text")],
+    ))
+    .expect("dismiss col fits u16");
+    assert_cell_style(&mocha_buf[(dismiss_col, mocha_y)], mocha_theme.chrome.muted);
+
+    let mut ansi_app = test_app().with_theme(Theme::by_name("ansi").expect("ansi theme"));
+    activate_dynamic_hint(&mut ansi_app, "test.style", tip_body);
+    let ansi_buf = super::render_buffer(&ansi_app, 100, 12);
+    let ansi_screen = crate::test_support::buffer_text(&ansi_buf);
+    let ansi_y = u16::try_from(find_row(
+        &ansi_screen,
+        "✦ Tip Try /stats for token usage · Esc to dismiss",
+    ))
+    .expect("row fits u16");
+    let ansi_theme = ansi_app.theme();
+    assert!(ansi_theme.chrome.status_bar.bg.is_none());
+    assert_eq!(ansi_buf[(0, ansi_y)].symbol(), "✦");
+    assert_cell_style(&ansi_buf[(0, ansi_y)], ansi_theme.overlay.title);
+    assert_eq!(ansi_buf[(6, ansi_y)].symbol(), "T");
+    assert_cell_style(&ansi_buf[(6, ansi_y)], ansi_theme.overlay.item);
+
+    let mut ascii_app = test_app().with_tui_config(preset_config("ascii"));
+    activate_dynamic_hint(&mut ascii_app, "test.style", tip_body);
+    let ascii_buf = super::render_buffer(&ascii_app, 100, 12);
+    let ascii_screen = crate::test_support::buffer_text(&ascii_buf);
+    assert!(ascii_screen.is_ascii());
+    let ascii_y = u16::try_from(find_row(
+        &ascii_screen,
+        "[Tip] Try /stats for token usage | Esc to dismiss",
+    ))
+    .expect("row fits u16");
+    let ascii_theme = ascii_app.theme();
+    assert_eq!(ascii_buf[(0, ascii_y)].symbol(), "[");
+    assert_cell_style(&ascii_buf[(0, ascii_y)], ascii_theme.overlay.title);
+    assert_eq!(ascii_buf[(6, ascii_y)].symbol(), "T");
+    assert_cell_style(&ascii_buf[(6, ascii_y)], ascii_theme.overlay.item);
+    let ascii_row = crate::test_support::row_text(&ascii_buf, ascii_y);
+    let ascii_sep_col = u16::try_from(unicode_width::UnicodeWidthStr::width(
+        &ascii_row[..ascii_row.find(" | ").expect("ascii separator")],
+    ))
+    .expect("sep col fits u16");
+    assert_cell_style(
+        &ascii_buf[(ascii_sep_col + 1, ascii_y)],
+        ascii_theme.chrome.border,
+    );
+}
+
+fn assert_cell_style(cell: &ratatui::buffer::Cell, expected: ratatui::style::Style) {
+    assert_eq!(cell.fg, expected.fg.unwrap_or(ratatui::style::Color::Reset));
+    assert_eq!(cell.bg, expected.bg.unwrap_or(ratatui::style::Color::Reset));
+    assert_eq!(cell.modifier, expected.add_modifier);
+}
+
+#[test]
+fn contextual_hint_separates_from_activity_spinner_when_height_allows_and_drops_when_cramped() {
+    let mut app = test_app();
+    app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
+    app.submit_user_message("run a slow check".into(), Vec::new());
+    app.set_turn_started_at(None);
+    activate_dynamic_hint(&mut app, "test.bottom_pad", "Try /diff to inspect changes");
+
+    let roomy = render_to_string(&app, 80, 14);
+    let tip_y = find_row(&roomy, " ✦ Tip  Try /diff to inspect changes");
+    let activity_y = find_row(&roomy, "Thinking...");
+    assert_eq!(
+        tip_y + 2,
+        activity_y,
+        "roomy viewport should leave 1 blank row between active tip and Thinking...:\n{roomy}"
+    );
+    let gap_row = roomy.lines().nth(tip_y + 1).expect("gap row");
+    assert!(
+        gap_row.trim().is_empty(),
+        "gap row between tip and Thinking... must be blank:\n{roomy}"
+    );
+
+    // At 80x8: transcript(3) + tip(1) + activity(1) + input(3) + statusline(1) = 9 > 8, so both
+    // optional top and bottom padding rows are dropped gracefully.
+    let cramped = render_to_string(&app, 80, 8);
+    let cramped_tip_y = find_row(&cramped, " ✦ Tip  Try /diff to inspect changes");
+    let cramped_activity_y = find_row(&cramped, "Thinking...");
+    assert_eq!(
+        cramped_tip_y + 1,
+        cramped_activity_y,
+        "cramped 80x8 viewport should drop optional bottom pad between tip and Thinking...:\n{cramped}"
     );
 }
 

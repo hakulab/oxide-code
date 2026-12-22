@@ -20,10 +20,11 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 
 use self::chrome::{
-    ActivityNoticeLayout, build_activity_parts, build_notice_bar_parts, compute_hint_height,
-    contextual_hint_has_top_pad, pending_steering_height, render_activity_and_notice_row,
-    render_activity_indicator, render_header, render_hints, render_notice_bar,
-    render_pending_steering, resolve_activity_notice_layout,
+    ActivityNoticeLayout, HintPadding, build_activity_parts, build_notice_bar_parts,
+    compute_hint_height, contextual_hint_wants_bottom_pad, contextual_hint_wants_top_pad,
+    pending_steering_height, render_activity_and_notice_row, render_activity_indicator,
+    render_header, render_hints, render_notice_bar, render_pending_steering,
+    resolve_activity_notice_layout,
 };
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, render_interactive_hint_bar};
@@ -237,7 +238,7 @@ fn render_main_layout(
         &config.glyphs.attachment,
         root_area.width,
     );
-    let hint_height = compute_hint_height(app, root_area.width);
+    let hint_height = compute_hint_height(app, ctx, config, root_area.width);
     let statusline_height = statusline_height(app);
     let completion = if app.overlay().is_none() {
         app.active_trigger()
@@ -273,7 +274,7 @@ fn render_main_layout(
         statusline_height,
     };
     let task_strip_plan = plan_task_strip_for_viewport(app, root_area.height, &mut layout_inputs);
-    let hint_top_pad = apply_optional_hint_top_pad(app, root_area.height, &mut layout_inputs);
+    let hint_padding = apply_optional_hint_padding(app, root_area.height, &mut layout_inputs);
     let (slots, constraints) = build_layout_plan(&layout_inputs);
     let areas = Layout::vertical(constraints).split(root_area);
 
@@ -296,7 +297,7 @@ fn render_main_layout(
             }
 
             ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
-                render_hints(app, ctx, config, hint_top_pad, frame, area);
+                render_hints(app, ctx, config, hint_padding, frame, area);
             }
 
             ResolvedSlot::Overlay => {
@@ -340,19 +341,27 @@ fn render_main_layout(
     }
 }
 
-fn apply_optional_hint_top_pad(
+fn apply_optional_hint_padding(
     app: &App,
     viewport_height: u16,
     inputs: &mut LayoutPlanInputs<'_>,
-) -> bool {
-    let min_rows =
+) -> HintPadding {
+    let mut min_rows =
         reserved_rows_without_task_strip(inputs).saturating_add(inputs.task_strip_height);
-    let fits = contextual_hint_has_top_pad(app, inputs.config)
+    let top = contextual_hint_wants_top_pad(app, inputs.config)
         && min_rows.saturating_add(1) <= viewport_height;
-    if fits {
+    if top {
+        inputs.hint_height = inputs.hint_height.saturating_add(1);
+        min_rows = min_rows.saturating_add(1);
+    }
+    let has_lower_transient_row =
+        inputs.activity_notice != ActivityNoticeLayout::None || inputs.pending_steering_rows > 0;
+    let bottom = contextual_hint_wants_bottom_pad(app, inputs.config, has_lower_transient_row)
+        && min_rows.saturating_add(1) <= viewport_height;
+    if bottom {
         inputs.hint_height = inputs.hint_height.saturating_add(1);
     }
-    fits
+    HintPadding { top, bottom }
 }
 
 fn reserved_rows_without_task_strip(inputs: &LayoutPlanInputs<'_>) -> u16 {

@@ -117,7 +117,7 @@ fn narrow_contextual_tip_wraps_dynamically_up_to_two_rows() {
             let rows: Vec<&str> = rendered.lines().collect();
             let tip_start = rows
                 .iter()
-                .position(|row| row.contains("Tip:"))
+                .position(|row| row.contains("✦ Tip"))
                 .expect("Tip row");
             let tip_block = rows[tip_start..].join("\n  ");
             format!("width={width}:\n  {tip_block}")
@@ -127,20 +127,20 @@ fn narrow_contextual_tip_wraps_dynamically_up_to_two_rows() {
 
     assert_snapshot!(summary, @"
     width=100:
-      Tip: Press Ctrl+O to expand collapsed tool output  (Esc to dismiss)
+       ✦ Tip  Press Ctrl+O to expand collapsed tool output · Esc to dismiss
     width=80:
-      Tip: Press Ctrl+O to expand collapsed tool output  (Esc to dismiss)
+       ✦ Tip  Press Ctrl+O to expand collapsed tool output · Esc to dismiss
     width=60:
-      Tip: Press Ctrl+O to expand collapsed tool output  (Esc
-      to dismiss)
+       ✦ Tip  Press Ctrl+O to expand collapsed tool output · Esc
+      to dismiss
     width=50:
-      Tip: Press Ctrl+O to expand collapsed tool output
-      (Esc to dismiss)
+       ✦ Tip  Press Ctrl+O to expand collapsed tool
+      output · Esc to dismiss
     width=40:
-      Tip: Press Ctrl+O to expand collapsed
-      tool output  (Esc to dismiss)
+       ✦ Tip  Press Ctrl+O to expand collapsed
+      tool output · Esc to dismiss
     width=20:
-      Tip: Press Ctrl+O
+       ✦ Tip  Press Ctrl+O
       to expand collapsed…
     ");
 }

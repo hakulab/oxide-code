@@ -9,14 +9,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::hint_bar::{HintItem, fit_hint_bar};
+use super::hint_bar::{HintItem, fit_hint_bar, hint_separator};
 use super::primitives::format_session_mode_badge;
 use crate::app::{App, AppStatus, YOLO_MODE_NOTICE_KEY, format_attachment_label};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::wrapping::{
-    WrapOptions, clamp_wrapped_lines, truncate_to_width, wrap_line, wrap_raw_line_ranges,
-};
+use crate::render::wrapping::{WrapOptions, clamp_wrapped_lines, truncate_to_width, wrap_line};
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
 
@@ -140,18 +138,39 @@ pub(super) fn render_header(
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-pub(super) fn contextual_hint_has_top_pad(app: &App, config: &TuiConfig) -> bool {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct HintPadding {
+    pub(super) top: bool,
+    pub(super) bottom: bool,
+}
+
+pub(super) fn contextual_hint_wants_top_pad(app: &App, config: &TuiConfig) -> bool {
     app.active_hint().is_some()
         && !config.layout.slots.contains(&LayoutSlot::Hints)
         && !app.entries().is_empty()
 }
 
-pub(super) fn compute_hint_height(app: &App, area_width: u16) -> u16 {
+pub(super) fn contextual_hint_wants_bottom_pad(
+    app: &App,
+    config: &TuiConfig,
+    has_lower_transient_row: bool,
+) -> bool {
+    app.active_hint().is_some()
+        && !config.layout.slots.contains(&LayoutSlot::Hints)
+        && has_lower_transient_row
+}
+
+pub(super) fn compute_hint_height(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    area_width: u16,
+) -> u16 {
     let Some(hint) = app.active_hint() else {
         return 1;
     };
-    let rows =
-        wrap_raw_line_ranges(&contextual_hint_text(&hint.text), usize::from(area_width)).len();
+    let line = build_contextual_hint_line(&hint.text, ctx, config);
+    let rows = wrap_line(&line, &WrapOptions::new(usize::from(area_width))).len();
     u16::try_from(rows)
         .unwrap_or(MAX_HINT_ROWS)
         .clamp(1, MAX_HINT_ROWS)
@@ -161,23 +180,33 @@ pub(super) fn render_hints(
     app: &App,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
-    top_pad: bool,
+    padding: HintPadding,
     frame: &mut Frame,
     area: Rect,
 ) {
     let width = usize::from(area.width);
     let ascii = config.glyphs.is_ascii();
     if let Some(hint) = app.active_hint() {
+        if width == 0 {
+            return;
+        }
         let mut lines = Vec::new();
-        if top_pad {
+        if padding.top {
             lines.push(Line::default());
         }
-        lines.extend(wrap_contextual_hint(
-            &contextual_hint_text(&hint.text),
+        let line = build_contextual_hint_line(&hint.text, ctx, config);
+        let mut wrapped = wrap_line(&line, &WrapOptions::new(width));
+        clamp_wrapped_lines(
+            &mut wrapped,
+            usize::from(MAX_HINT_ROWS),
             width,
             ctx.theme.chrome.muted,
             ascii,
-        ));
+        );
+        lines.extend(wrapped);
+        if padding.bottom {
+            lines.push(Line::default());
+        }
         frame.render_widget(Paragraph::new(lines), area);
     } else {
         let line = fit_hint_bar(None, HINT_ITEMS, ctx.theme.chrome.muted, width, ascii);
@@ -185,24 +214,32 @@ pub(super) fn render_hints(
     }
 }
 
-fn contextual_hint_text(hint_text: &str) -> String {
-    format!("Tip: {hint_text}  (Esc to dismiss)")
-}
-
-fn wrap_contextual_hint(text: &str, width: usize, style: Style, ascii: bool) -> Vec<Line<'static>> {
-    if width == 0 {
-        return Vec::new();
-    }
-    let line = Line::from(Span::styled(text.to_owned(), style));
-    let mut wrapped = wrap_line(&line, &WrapOptions::new(width));
-    clamp_wrapped_lines(
-        &mut wrapped,
-        usize::from(MAX_HINT_ROWS),
-        width,
-        style,
-        ascii,
-    );
-    wrapped
+fn build_contextual_hint_line(
+    hint_text: &str,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+) -> Line<'static> {
+    let ascii = config.glyphs.is_ascii();
+    let badge = if ascii {
+        Span::styled("[Tip]", ctx.theme.overlay.title)
+    } else if ctx.theme.chrome.status_bar.bg.is_some() {
+        Span::styled(
+            " ✦ Tip ",
+            ctx.theme.chrome.status_bar.patch(ctx.theme.overlay.title),
+        )
+    } else {
+        Span::styled("✦ Tip", ctx.theme.overlay.title)
+    };
+    Line::from(vec![
+        badge,
+        Span::raw(" "),
+        Span::styled(
+            crate::sanitize_body_line(hint_text).into_owned(),
+            ctx.theme.overlay.item,
+        ),
+        Span::styled(hint_separator(ascii), ctx.theme.chrome.border),
+        Span::styled("Esc to dismiss", ctx.theme.chrome.muted),
+    ])
 }
 
 pub(super) struct ActivityParts<'a> {
