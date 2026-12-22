@@ -1,23 +1,66 @@
-//! Fullscreen `/rewind` picker state and key handling.
+//! Fullscreen `/rewind` picker state, key handling, and restore overlays.
 
 use std::cell::Cell;
+use std::path::Path;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ox_core::session::{ConflictPolicy, FileRestorePlan, RestoreConflict, RestoreOp};
 
 use super::events::is_rewindable_user_turn;
-use super::{App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode, RewindState, message_text};
+use super::{
+    App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode, OverlayKind, RewindMode, RewindState,
+    message_text, with_session_store,
+};
+use crate::input::overlay::Overlay;
 use crate::notices::NoticeSeverity;
 
+const MAX_OVERLAY_DETAIL_LINES: usize = 6;
+
+const REWIND_MODE_OPTIONS: [(RewindMode, &str); 3] = [
+    (RewindMode::ChatAndFiles, "Rewind chat + restore files"),
+    (RewindMode::ChatOnly, "Rewind chat only"),
+    (RewindMode::FilesOnly, "Restore files only"),
+];
+
+const REWIND_CONFLICT_POLICIES: [ConflictPolicy; 2] = [
+    ConflictPolicy::SkipConflicting,
+    ConflictPolicy::OverwriteConflicting,
+];
+
 impl RewindState {
-    const fn new(turn_count: usize, prefill: bool, saved_expanded: bool) -> Self {
+    const fn new(
+        turn_count: usize,
+        prefill: bool,
+        saved_expanded: bool,
+        per_turn_file_counts: Vec<usize>,
+        cumulative_file_counts: Vec<usize>,
+    ) -> Self {
         Self {
             selected_turn: turn_count.saturating_sub(1),
             turn_count,
             prefill,
             saved_expanded,
+            per_turn_file_counts,
+            cumulative_file_counts,
             scroll: Cell::new(0),
             needs_scroll_to_selected: Cell::new(true),
         }
+    }
+
+    #[must_use]
+    pub fn files_for_turn(&self, turn_idx: usize) -> usize {
+        self.per_turn_file_counts
+            .get(turn_idx)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn cumulative_files_for_selected(&self) -> usize {
+        self.cumulative_file_counts
+            .get(self.selected_turn)
+            .copied()
+            .unwrap_or(0)
     }
 
     fn select_prev(&mut self) {
@@ -73,6 +116,34 @@ impl App {
             self.push_system_message("no user turns to rewind to");
             return;
         }
+
+        let (mut per_turn_file_counts, mut cumulative_file_counts) = match (
+            self.session_store().cloned(),
+            self.session.session_id.as_deref(),
+        ) {
+            (Some(store), Some(session_id)) => {
+                match with_session_store(&store, |s| s.active_turn_file_change_counts(session_id)) {
+                    Ok(counts) => {
+                        let mut per_turn = counts.per_turn;
+                        let mut cumulative = counts.cumulative_from;
+                        if counts.unlinked_count > 0 && per_turn.len() < turn_count {
+                            while per_turn.len() + 1 < turn_count {
+                                per_turn.push(0);
+                                cumulative.push(counts.unlinked_count);
+                            }
+                            per_turn.push(counts.unlinked_count);
+                            cumulative.push(counts.unlinked_count);
+                        }
+                        (per_turn, cumulative)
+                    }
+                    Err(_) => (Vec::new(), Vec::new()),
+                }
+            }
+            _ => (Vec::new(), Vec::new()),
+        };
+        per_turn_file_counts.truncate(turn_count);
+        cumulative_file_counts.truncate(turn_count);
+
         self.clear_overlay();
         self.last_click = None;
         self.composer.clear_trigger();
@@ -80,7 +151,103 @@ impl App {
             turn_count,
             prefill,
             self.transcript.expanded,
+            per_turn_file_counts,
+            cumulative_file_counts,
         )));
+    }
+
+    pub fn open_rewind_mode_overlay(
+        &mut self,
+        turn_index: usize,
+        prefill: bool,
+        plan: FileRestorePlan,
+    ) {
+        let items: Vec<String> = REWIND_MODE_OPTIONS
+            .iter()
+            .map(|(_, label)| (*label).to_owned())
+            .collect();
+        let cwd = self.session.cwd.as_deref().map(Path::new);
+        let details = format_rewind_plan_details(&plan, cwd);
+        let file_count = plan.entries.len();
+        let file_word = crate::pluralize(file_count, "file", "files");
+        let title = format!("Rewind ({file_count} {file_word} modified)");
+        self.open_overlay_with_kind(
+            Overlay::select_with_details(title, items, 0, details),
+            OverlayKind::RewindModeSelect {
+                turn_index,
+                prefill,
+                plan,
+            },
+        );
+    }
+
+    pub(super) fn complete_rewind_mode_overlay(
+        &mut self,
+        turn_index: usize,
+        prefill: bool,
+        plan: &FileRestorePlan,
+        index: usize,
+    ) -> Option<AppAction> {
+        let (mode, _) = REWIND_MODE_OPTIONS.get(index).copied()?;
+        if mode != RewindMode::ChatOnly && plan.has_conflicts() {
+            self.open_rewind_conflict_overlay(turn_index, prefill, mode, plan);
+            None
+        } else {
+            Some(AppAction::ExecuteRewind {
+                turn_index,
+                prefill,
+                mode,
+                conflict_policy: ConflictPolicy::SkipConflicting,
+            })
+        }
+    }
+
+    pub(super) fn open_rewind_conflict_overlay(
+        &mut self,
+        turn_index: usize,
+        prefill: bool,
+        mode: RewindMode,
+        plan: &FileRestorePlan,
+    ) {
+        let conflict_count = plan.conflict_count();
+        let non_conflicting = plan.entries.len().saturating_sub(conflict_count);
+        let skip_label = if non_conflicting > 0 {
+            let other_word = crate::pluralize(non_conflicting, "file", "files");
+            format!("Skip conflicting files (restore {non_conflicting} other {other_word})")
+        } else {
+            "Skip all conflicting files (no files will be restored)".to_owned()
+        };
+        let items = vec![
+            skip_label,
+            "Force-restore conflicting files (overwrite or delete)".to_owned(),
+        ];
+        let cwd = self.session.cwd.as_deref().map(Path::new);
+        let details = format_rewind_conflict_details(plan, cwd);
+        let file_word = crate::pluralize(conflict_count, "file", "files");
+        let title = format!("External edits detected ({conflict_count} {file_word})");
+        self.open_overlay_with_kind(
+            Overlay::select_with_details(title, items, 0, details),
+            OverlayKind::RewindConflictConfirm {
+                turn_index,
+                prefill,
+                mode,
+            },
+        );
+    }
+
+    pub(super) fn complete_rewind_conflict_overlay(
+        turn_index: usize,
+        prefill: bool,
+        mode: RewindMode,
+        index: usize,
+    ) -> Option<AppAction> {
+        let conflict_policy = REWIND_CONFLICT_POLICIES.get(index).copied()?;
+        Some(AppAction::ExecuteRewind {
+            turn_index,
+            prefill,
+            mode,
+            conflict_policy,
+        })
     }
 
     pub(super) fn handle_rewind_key(&mut self, key: KeyEvent) -> Option<AppAction> {
@@ -160,4 +327,104 @@ impl App {
             self.transcript.expanded = state.saved_expanded;
         }
     }
+}
+
+fn format_rewind_plan_details(plan: &FileRestorePlan, cwd: Option<&Path>) -> Vec<String> {
+    let bash_line = format_bash_warning_line(&plan.bash_commands);
+    let reserved = usize::from(bash_line.is_some());
+    let file_budget = MAX_OVERLAY_DETAIL_LINES.saturating_sub(reserved);
+
+    let total = plan.entries.len();
+    let shown = if total <= file_budget {
+        total
+    } else {
+        file_budget.saturating_sub(1)
+    };
+
+    let mut details = Vec::with_capacity(MAX_OVERLAY_DETAIL_LINES);
+    for entry in plan.entries.iter().take(shown) {
+        let display_path = display_relative_path(&entry.path, cwd);
+        let op_label = match entry.op {
+            RestoreOp::RestoreContent { .. } => "restore",
+            RestoreOp::DeleteCreated => "delete",
+            RestoreOp::SkipOversized { .. } => "oversized (>10 MiB, skipped)",
+        };
+        let mut line = format!("  {op_label}: {display_path}");
+        if entry.conflict.is_some() {
+            line.push_str(" [conflict]");
+        }
+        details.push(line);
+    }
+
+    let remaining = total.saturating_sub(shown);
+    if remaining > 0 {
+        let file_word = crate::pluralize(remaining, "file", "files");
+        details.push(format!("  ... and {remaining} more {file_word}"));
+    }
+    if let Some(note) = bash_line {
+        details.push(note);
+    }
+    details
+}
+
+fn format_bash_warning_line(bash_commands: &[String]) -> Option<String> {
+    let first = bash_commands.first()?;
+    let single_line = first.lines().next().unwrap_or(first).trim();
+    let count = bash_commands.len();
+    if count == 1 {
+        Some(format!(
+            "Note: 1 bash command will not be undone: $ {single_line}"
+        ))
+    } else {
+        Some(format!(
+            "Note: {count} bash commands will not be undone (first: $ {single_line})"
+        ))
+    }
+}
+
+fn format_rewind_conflict_details(plan: &FileRestorePlan, cwd: Option<&Path>) -> Vec<String> {
+    let conflicting: Vec<_> = plan
+        .entries
+        .iter()
+        .filter(|entry| entry.conflict.is_some())
+        .collect();
+    let total = conflicting.len();
+    let shown = if total <= MAX_OVERLAY_DETAIL_LINES {
+        total
+    } else {
+        MAX_OVERLAY_DETAIL_LINES.saturating_sub(1)
+    };
+
+    let mut details = Vec::with_capacity(MAX_OVERLAY_DETAIL_LINES);
+    for entry in conflicting.iter().take(shown) {
+        let display_path = display_relative_path(&entry.path, cwd);
+        let reason = match entry.conflict {
+            Some(RestoreConflict::ModifiedExternally { .. }) => "modified externally",
+            Some(RestoreConflict::DeletedExternally) => "deleted externally",
+            Some(RestoreConflict::NotRegularFile) => "replaced by non-regular file",
+            None => continue,
+        };
+        let action_note = match entry.op {
+            RestoreOp::RestoreContent { .. } => "will overwrite",
+            RestoreOp::DeleteCreated => "will delete",
+            RestoreOp::SkipOversized { .. } => "oversized, skipped",
+        };
+        details.push(format!("  {display_path} ({reason}, {action_note})"));
+    }
+
+    let remaining = total.saturating_sub(shown);
+    if remaining > 0 {
+        let file_word = crate::pluralize(remaining, "file", "files");
+        details.push(format!("  ... and {remaining} more {file_word}"));
+    }
+    details
+}
+
+fn display_relative_path(path: &Path, cwd: Option<&Path>) -> String {
+    if let Some(root) = cwd
+        && let Ok(rel) = path.strip_prefix(root)
+    {
+        return rel.display().to_string();
+    }
+    path.display().to_string()
 }

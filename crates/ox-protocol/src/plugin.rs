@@ -526,6 +526,30 @@ pub struct ToolCallParams {
     pub agent_id: Option<String>,
 }
 
+/// Pre-edit file snapshot metadata returned by a mutating tool in [`ToolCallResult`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct FileChangeSnapshot {
+    /// Canonical path of the mutated file on disk.
+    pub path: PathBuf,
+    /// Whether the file existed prior to the mutation.
+    pub existed: bool,
+    /// Temporary file path holding the pre-edit bytes when captured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub staged_pre_path: Option<PathBuf>,
+    /// Pre-edit file size in bytes when the file existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pre_size_bytes: Option<u64>,
+    /// Pre-edit file permission mode bits when the file existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pre_mode: Option<u32>,
+    /// Whether the pre-edit file exceeded the snapshot size limit and was not captured.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oversized: bool,
+    /// Lowercase hex SHA-256 digest of the committed post-edit bytes.
+    pub post_sha256: String,
+}
+
 /// Result payload for the `tool/call` host request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -538,6 +562,9 @@ pub struct ToolCallResult {
     /// Optional opaque structured presentation payload for UI hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display: Option<Value>,
+    /// Pre-edit file snapshots recorded by mutating tools during this call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_changes: Vec<FileChangeSnapshot>,
 }
 
 fn default_tool_arguments() -> Value {

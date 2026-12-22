@@ -38,15 +38,15 @@ Every `ox` plugin runs out-of-process over stdio NDJSON-RPC 2.0, and configurati
 
 Each DeepSeek Harness surface projects onto `ox`'s orthogonal primitives or out-of-process plugins (see [Architectural Principles]).
 
-| DeepSeek Harness (DSH)   | `oxide-code` (`ox`)                                                                         | Notes                                                                                        |
-| ------------------------ | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| DeepSeek / OpenAI relays | `[providers.<name>]` (`wire = "openai"`) ([Configuration], [Models])                        | Configure `base_url`, `api_key_file`, `auth_command`, `extra_headers`, and `extra_ca_certs`  |
-| Workspace instructions   | Layered `AGENTS.md` + `.ox/prompts/*.md` ([System Prompt Sections])                         | Loaded from `package_roots`, `$XDG_CONFIG_HOME/ox/`, and trusted `<workdir>/`                |
-| Skills                   | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Progressive disclosure via `load_skill`, `/<name>`, and `on-files` / `on-tools`              |
-| Lifecycle hooks          | `[[hooks]]` ([Command Hooks]) and [`ox-plugin-guard`][Guard Plugin]                         | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                     |
-| MCP servers              | `.ox/mcp.toml` / `.ox/mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                           | Supports stdio and Streamable HTTP with `defer_tools = true`                                 |
-| Cordis plugins / UI      | `[[plugins]]` ([Plugin Protocol]), [Plugin UI], [`ox-plugin-statusline`][Statusline Plugin] | Standalone executables with zero dependency on host internals                                |
-| Sessions                 | SQLite sessions with `/rewind`, `/fork`, `/side`, `/btw` ([Sessions], [Commands])           | Transactional SQLite epochs with non-destructive branching and planned snapshots[^snapshots] |
+| DeepSeek Harness (DSH)   | `oxide-code` (`ox`)                                                                         | Notes                                                                                       |
+| ------------------------ | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| DeepSeek / OpenAI relays | `[providers.<name>]` (`wire = "openai"`) ([Configuration], [Models])                        | Configure `base_url`, `api_key_file`, `auth_command`, `extra_headers`, and `extra_ca_certs` |
+| Workspace instructions   | Layered `AGENTS.md` + `.ox/prompts/*.md` ([System Prompt Sections])                         | Loaded from `package_roots`, `$XDG_CONFIG_HOME/ox/`, and trusted `<workdir>/`               |
+| Skills                   | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Progressive disclosure via `load_skill`, `/<name>`, and `on-files` / `on-tools`             |
+| Lifecycle hooks          | `[[hooks]]` ([Command Hooks]) and [`ox-plugin-guard`][Guard Plugin]                         | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                    |
+| MCP servers              | `.ox/mcp.toml` / `.ox/mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                           | Supports stdio and Streamable HTTP with `defer_tools = true`                                |
+| Cordis plugins / UI      | `[[plugins]]` ([Plugin Protocol]), [Plugin UI], [`ox-plugin-statusline`][Statusline Plugin] | Standalone executables with zero dependency on host internals                               |
+| Sessions                 | SQLite sessions with `/rewind`, `/fork`, `/side`, `/btw` ([Sessions], [Commands])           | Transactional SQLite epochs with non-destructive branching and pre-edit file snapshots      |
 
 ## Migrate with an Agent Skill
 
@@ -72,8 +72,6 @@ DSH's in-process Cordis architecture exposes internal monorepo packages directly
 [^desktop-gui]: Planned ACP-backed desktop GUI frontend reusing the `ox` core, tracked in [#1174][Issue 1174].
 
 [^sandbox]: Planned OS-level sandboxing for bash and file tools, tracked in [#133][Issue 133].
-
-[^snapshots]: Planned pre-edit file snapshots so `/rewind` can restore workspace files alongside transcript state, tracked in [#292][Issue 292].
 
 [Architectural Principles]: ../../architecture/principles.md
 [Building Plugins]: ../building-plugins.md
@@ -101,7 +99,6 @@ DSH's in-process Cordis architecture exposes internal monorepo packages directly
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [hn-49289293]: https://news.ycombinator.com/item?id=49289293
 [Issue 133]: https://github.com/hakulab/oxide-code/issues/133
-[Issue 292]: https://github.com/hakulab/oxide-code/issues/292
 [Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [migrate-skill]: index.md#migrate-with-an-agent-skill

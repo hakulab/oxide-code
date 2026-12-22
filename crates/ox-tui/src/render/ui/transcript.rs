@@ -195,14 +195,7 @@ pub(super) fn render_rewind_transcript(
 ) {
     let prepared = prepare_transcript_frame(app, ctx, config, area);
     let mut caches = app.markdown_caches().borrow_mut();
-    let built = build_transcript_lines(
-        app.entries(),
-        0,
-        0,
-        Some(state.selected_turn),
-        prepared.ctx,
-        &mut caches,
-    );
+    let built = build_transcript_lines(app.entries(), 0, 0, Some(state), prepared.ctx, &mut caches);
     let (lines, raw_to_wrapped) =
         wrap_owned_lines_with_offsets(built.lines, usize::from(prepared.ctx.inner_width));
     let selected_wrapped_start = built
@@ -381,7 +374,7 @@ fn build_transcript_lines(
     entries: &[TranscriptEntry],
     entry_offset: usize,
     hidden_turns: usize,
-    highlight_user_turn: Option<usize>,
+    rewind: Option<&RewindState>,
     ctx: TranscriptCtx<'_>,
     markdown_caches: &mut Vec<MarkdownCache>,
 ) -> BuiltTranscript {
@@ -413,7 +406,8 @@ fn build_transcript_lines(
         }
 
         let is_turn = entry.is_user_turn_entry();
-        let is_selected = is_turn && highlight_user_turn == Some(user_turn_idx);
+        let is_selected =
+            is_turn && rewind.is_some_and(|state| state.selected_turn == user_turn_idx);
         let entry_start = lines.len();
 
         let toggleable = render_transcript_entry(
@@ -433,11 +427,29 @@ fn build_transcript_lines(
         }
 
         if is_turn {
+            if let Some(state) = rewind {
+                let file_count = state.files_for_turn(user_turn_idx);
+                if file_count > 0
+                    && lines.len() > entry_start
+                    && let Some(tail_line) = lines.last_mut()
+                {
+                    let file_word = crate::pluralize(file_count, "file", "files");
+                    let badge_style = if is_selected {
+                        ctx.render.theme.overlay.selected
+                    } else {
+                        ctx.render.theme.chrome.muted
+                    };
+                    tail_line.spans.push(Span::styled(
+                        format!(" [{file_count} {file_word}]"),
+                        badge_style,
+                    ));
+                }
+            }
             let raw_range = entry_start..lines.len();
             if is_selected {
                 selected_range = Some(raw_range.clone());
             }
-            if highlight_user_turn.is_some() {
+            if rewind.is_some() {
                 raw_spans.push(RawEntrySpan {
                     raw_range,
                     target: HitTarget::RewindTurn(user_turn_idx),

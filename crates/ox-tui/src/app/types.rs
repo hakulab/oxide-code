@@ -9,7 +9,9 @@ use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::client::ReasoningEffort;
 use ox_core::message::ContentBlock;
 use ox_core::permissions::SessionMode;
-use ox_core::session::{ForkPoint, SessionArchiveFilter, SessionEpoch, SessionSummary};
+use ox_core::session::{
+    ConflictPolicy, FileRestorePlan, ForkPoint, SessionArchiveFilter, SessionEpoch, SessionSummary,
+};
 use ox_protocol::display::ToolDisplay;
 
 use super::state::{ScrollState, TopScrollState};
@@ -201,6 +203,16 @@ pub enum AppAction {
         /// When `true`, prefill the composer with the rewound turn's prompt.
         prefill: bool,
     },
+    ExecuteRewind {
+        /// Zero-based user turn index to rewind before.
+        turn_index: usize,
+        /// When `true`, prefill the composer with the rewound turn's prompt.
+        prefill: bool,
+        /// Whether to rewind chat history, restore files, or both.
+        mode: RewindMode,
+        /// Policy for handling external filesystem drift conflicts.
+        conflict_policy: ConflictPolicy,
+    },
     OpenEditor,
     Clear,
     ClearScreen,
@@ -319,6 +331,13 @@ pub(super) struct LastClick {
     pub(super) at: Instant,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RewindMode {
+    ChatAndFiles,
+    ChatOnly,
+    FilesOnly,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RewindState {
     /// Zero-based user turn index.
@@ -326,6 +345,10 @@ pub struct RewindState {
     pub turn_count: usize,
     pub prefill: bool,
     pub saved_expanded: bool,
+    /// Distinct modified file counts for each active user turn.
+    pub per_turn_file_counts: Vec<usize>,
+    /// Cumulative distinct modified file counts from each active user turn to session head.
+    pub cumulative_file_counts: Vec<usize>,
     /// Lines scrolled upward from the bottom (`0` = bottom).
     pub scroll: Cell<u16>,
     pub needs_scroll_to_selected: Cell<bool>,
@@ -466,6 +489,16 @@ pub(super) enum OverlayKind {
     },
     SessionModeSelect {
         modes: Vec<SessionMode>,
+    },
+    RewindModeSelect {
+        turn_index: usize,
+        prefill: bool,
+        plan: FileRestorePlan,
+    },
+    RewindConflictConfirm {
+        turn_index: usize,
+        prefill: bool,
+        mode: RewindMode,
     },
     PermissionConfirm,
     PluginInspector,

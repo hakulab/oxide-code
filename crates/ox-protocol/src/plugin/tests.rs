@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::time::Duration;
 
@@ -6,12 +7,12 @@ use ox_jsonrpc::INVALID_PARAMS;
 use serde_json::{Value, json};
 
 use super::{
-    DEFAULT_PLUGIN_TIMEOUT_MS, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE,
-    HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
-    HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams, HostCompleteParams, HostInvokeToolParams,
-    HostListPeersParams, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
-    InitializeParams, PROTOCOL_VERSION, PluginCapabilities, PluginConfig, PluginHint,
-    ReasoningEffort, SessionMode, ToolCallParams,
+    DEFAULT_PLUGIN_TIMEOUT_MS, FileChangeSnapshot, HOST_METHOD_ASK_PERMISSION,
+    HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS,
+    HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams, HostCompleteParams,
+    HostInvokeToolParams, HostListPeersParams, HostLogLevel, HostLogParams, HostRequest,
+    HostSendMessageParams, InitializeParams, PROTOCOL_VERSION, PluginCapabilities, PluginConfig,
+    PluginHint, ReasoningEffort, SessionMode, ToolCallParams, ToolCallResult,
 };
 
 #[test]
@@ -350,4 +351,44 @@ fn tool_call_params_defaults_missing_arguments_to_empty_object() {
     let name_only: ToolCallParams =
         serde_json::from_str(r#"{"name": "echo"}"#).expect("parse params without arguments");
     assert_eq!(name_only.arguments, json!({}));
+}
+
+#[test]
+fn tool_call_result_and_file_change_snapshot_round_trip_and_omit_defaults() {
+    let empty_result = ToolCallResult {
+        content: "ok".into(),
+        is_error: false,
+        display: None,
+        file_changes: Vec::new(),
+    };
+    let empty_json = serde_json::to_value(&empty_result).expect("serialize empty result");
+    assert_eq!(empty_json, json!({ "content": "ok" }));
+
+    let snapshot = FileChangeSnapshot {
+        path: PathBuf::from("/tmp/example.rs"),
+        existed: true,
+        staged_pre_path: Some(PathBuf::from("/tmp/ox-snap-123")),
+        pre_size_bytes: Some(42),
+        pre_mode: Some(0o644),
+        oversized: false,
+        post_sha256: "deadbeef".into(),
+    };
+    let snap_json = serde_json::to_value(&snapshot).expect("serialize snapshot");
+    assert!(
+        snap_json.get("oversized").is_none(),
+        "false oversized flag must be omitted"
+    );
+    let parsed_snap: FileChangeSnapshot =
+        serde_json::from_value(snap_json).expect("deserialize snapshot");
+    assert_eq!(parsed_snap, snapshot);
+
+    let full_result = ToolCallResult {
+        content: "edited".into(),
+        is_error: false,
+        display: None,
+        file_changes: vec![snapshot],
+    };
+    let encoded = serde_json::to_string(&full_result).expect("serialize full result");
+    let decoded: ToolCallResult = serde_json::from_str(&encoded).expect("deserialize full result");
+    assert_eq!(decoded, full_result);
 }

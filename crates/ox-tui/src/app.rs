@@ -64,7 +64,8 @@ pub use self::types::{
     AppAction, AppStatus, CodeBlockId, CodeBlockSurface, DEFAULT_CLEAR_KEEP_TURNS, FocusTarget,
     FullscreenMode, FullscreenNotice, ModePolicySummary, NormalFocus, PendingAttachment,
     PendingSubmit, PluginRestartStatus, PluginViewState, ResumePreviewTarget, ResumeState,
-    RewindState, SidePane, TaskId, TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
+    RewindMode, RewindState, SidePane, TaskId, TaskPreviewState, TaskState, ToolCallStatus,
+    TranscriptEntry,
 };
 #[cfg(test)]
 pub use self::types::{CODE_BLOCK_COPIED_TTL, QUIT_CONFIRM_WINDOW};

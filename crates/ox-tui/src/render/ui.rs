@@ -177,7 +177,13 @@ fn render_rewind_footer(
 ) {
     let selected = state.selected_turn + 1;
     let total = state.turn_count;
-    let prefix = format!("Rewind [turn {selected}/{total}]");
+    let file_count = state.cumulative_files_for_selected();
+    let prefix = if file_count > 0 {
+        let file_word = crate::pluralize(file_count, "file", "files");
+        format!("Rewind [turn {selected}/{total}, {file_count} {file_word} to restore]")
+    } else {
+        format!("Rewind [turn {selected}/{total}]")
+    };
     let items = [
         (HintItem::new("↑/↓ turn", 2), None),
         (HintItem::new("Shift+↑/↓ scroll", 4), None),

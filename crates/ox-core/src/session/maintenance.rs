@@ -322,6 +322,23 @@ fn find_orphan_blobs(
             }
         }
     }
+    {
+        let mut stmt = tx.prepare(indoc! {"
+            SELECT session_id, pre_blob_sha256
+            FROM file_snapshots
+            WHERE pre_blob_sha256 IS NOT NULL
+        "})?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (session_id, sha256) = row?;
+            if pruned_session_ids.contains(session_id.as_str()) {
+                continue;
+            }
+            referenced.insert(sha256);
+        }
+    }
 
     Ok(blobs
         .into_iter()

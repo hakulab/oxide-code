@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -1104,4 +1105,155 @@ async fn multiple_usage_events_in_single_turn_emit_turn_usage_once_with_final_us
         })
         .collect();
     assert_eq!(usage_events, vec![final_usage]);
+}
+
+#[tokio::test]
+async fn agent_ingests_file_snapshots_on_success_and_always_unlinks_staged_temps() {
+    let dir = tempdir().expect("tempdir");
+    let target = dir.path().join("f.rs");
+    let store = Arc::new(std::sync::Mutex::new(
+        crate::session::SessionStore::open_in_memory().expect("store"),
+    ));
+    store
+        .lock()
+        .unwrap()
+        .create_session("s1", "Snap", TEST_MODEL, "/tmp")
+        .expect("create");
+
+    let staged_ok = write_test_staged_snapshot();
+    let mut reg_ok = ToolRegistry::new();
+    reg_ok.register(Arc::new(SnapshotTestTool {
+        is_error: false,
+        staged_path: staged_ok.clone(),
+        target_path: target.clone(),
+    }));
+    let agent_ok = AgentTestBuilder::new(dir.path())
+        .session_mode(crate::permissions::SessionMode::Yolo)
+        .tools(reg_ok)
+        .turns([
+            tool_call_turn("call-ok", "snap_edit", serde_json::json!({})),
+            text_turn("done"),
+        ])
+        .build()
+        .with_session(Arc::clone(&store), "s1");
+    let _: Vec<_> = agent_ok
+        .run(vec![Message::user("go")], RunOptions::default())
+        .collect()
+        .await;
+    assert!(!staged_ok.exists(), "staged temp must be unlinked");
+    assert_eq!(
+        store
+            .lock()
+            .unwrap()
+            .list_file_snapshots("s1")
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let staged_err = write_test_staged_snapshot();
+    let mut reg_err = ToolRegistry::new();
+    reg_err.register(Arc::new(SnapshotTestTool {
+        is_error: true,
+        staged_path: staged_err.clone(),
+        target_path: target.clone(),
+    }));
+    let agent_err = AgentTestBuilder::new(dir.path())
+        .session_mode(crate::permissions::SessionMode::Yolo)
+        .tools(reg_err)
+        .turns([
+            tool_call_turn("call-err", "snap_edit", serde_json::json!({})),
+            text_turn("done"),
+        ])
+        .build()
+        .with_session(Arc::clone(&store), "s1");
+    let _: Vec<_> = agent_err
+        .run(vec![Message::user("go")], RunOptions::default())
+        .collect()
+        .await;
+    assert!(!staged_err.exists(), "error staged temp must be unlinked");
+    assert_eq!(
+        store
+            .lock()
+            .unwrap()
+            .list_file_snapshots("s1")
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let staged_detached = write_test_staged_snapshot();
+    let mut reg_detached = ToolRegistry::new();
+    reg_detached.register(Arc::new(SnapshotTestTool {
+        is_error: false,
+        staged_path: staged_detached.clone(),
+        target_path: target,
+    }));
+    let agent_detached = AgentTestBuilder::new(dir.path())
+        .session_mode(crate::permissions::SessionMode::Yolo)
+        .tools(reg_detached)
+        .turns([
+            tool_call_turn("call-detached", "snap_edit", serde_json::json!({})),
+            text_turn("done"),
+        ])
+        .build();
+    let _: Vec<_> = agent_detached
+        .run(vec![Message::user("go")], RunOptions::default())
+        .collect()
+        .await;
+    assert!(
+        !staged_detached.exists(),
+        "detached staged temp must be unlinked"
+    );
+}
+
+struct SnapshotTestTool {
+    is_error: bool,
+    staged_path: std::path::PathBuf,
+    target_path: std::path::PathBuf,
+}
+
+#[async_trait::async_trait]
+impl crate::tools::Tool for SnapshotTestTool {
+    fn spec(&self) -> crate::message::ToolSpec {
+        crate::message::ToolSpec {
+            name: "snap_edit".into(),
+            description: "emits a staged snapshot".into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+            deferred: false,
+            read_only: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &crate::tools::ToolContext,
+        _args: serde_json::Value,
+    ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
+        let snap = ox_protocol::plugin::FileChangeSnapshot {
+            path: self.target_path.clone(),
+            existed: true,
+            staged_pre_path: Some(self.staged_path.clone()),
+            pre_size_bytes: Some(5),
+            pre_mode: Some(0o644),
+            oversized: false,
+            post_sha256: "abc".into(),
+        };
+        let out = if self.is_error {
+            crate::tools::ToolOutput::error("failed")
+        } else {
+            crate::tools::ToolOutput::ok("ok")
+        };
+        Ok(out.with_file_changes(vec![snap]))
+    }
+}
+
+fn write_test_staged_snapshot() -> std::path::PathBuf {
+    let mut temp = tempfile::Builder::new()
+        .prefix("ox-snap-")
+        .tempfile()
+        .expect("tempfile");
+    temp.write_all(b"prior").expect("write");
+    temp.into_temp_path().keep().expect("keep")
 }

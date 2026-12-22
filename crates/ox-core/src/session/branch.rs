@@ -1,7 +1,7 @@
 //! Session rewind and forking operations.
 
 use indoc::indoc;
-use rusqlite::{OptionalExtension as _, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 use super::{
     SessionError, SessionRecord, SessionStore, generate_session_id, is_user_turn, role_from_str,
@@ -55,53 +55,24 @@ impl SessionStore {
 
         touch_session(&tx, session_id, now)?;
 
-        let (target_seq, delete_target) = match target {
-            RewindTarget::Message(message_id) => {
-                let target_seq: Option<i64> = tx
-                    .query_row(
-                        "SELECT seq FROM messages WHERE session_id = ?1 AND id = ?2",
-                        params![session_id, message_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                let Some(target_seq) = target_seq else {
-                    return Err(SessionError::MessageNotFound {
-                        session_id: session_id.to_owned(),
-                        message_id,
-                    });
-                };
-                (target_seq, false)
-            }
+        let (target_seq, delete_target) = resolve_rewind_target(&tx, session_id, target)?;
 
-            RewindTarget::AfterUserTurn(user_turn_index) => (
-                resolve_user_turn_seq(&tx, session_id, user_turn_index, false)?,
-                false,
-            ),
-
-            RewindTarget::BeforeUserTurn(user_turn_index) => (
-                resolve_user_turn_seq(&tx, session_id, user_turn_index, false)?,
-                true,
-            ),
-
-            RewindTarget::BeforeActiveUserTurn(user_turn_index) => (
-                resolve_user_turn_seq(&tx, session_id, user_turn_index, true)?,
-                true,
-            ),
-        };
-
-        let (messages_sql, compactions_sql) = if delete_target {
+        let (messages_sql, compactions_sql, snapshots_sql) = if delete_target {
             (
                 "DELETE FROM messages WHERE session_id = ?1 AND seq >= ?2",
                 "DELETE FROM compactions WHERE session_id = ?1 AND up_to_seq >= ?2",
+                "DELETE FROM file_snapshots WHERE session_id = ?1 AND (turn_seq >= ?2 OR turn_seq IS NULL)",
             )
         } else {
             (
                 "DELETE FROM messages WHERE session_id = ?1 AND seq > ?2",
                 "DELETE FROM compactions WHERE session_id = ?1 AND up_to_seq > ?2",
+                "DELETE FROM file_snapshots WHERE session_id = ?1 AND (turn_seq > ?2 OR turn_seq IS NULL)",
             )
         };
         let deleted = tx.execute(messages_sql, params![session_id, target_seq])?;
         tx.execute(compactions_sql, params![session_id, target_seq])?;
+        tx.execute(snapshots_sql, params![session_id, target_seq])?;
 
         tx.commit()?;
         Ok(deleted)
@@ -201,6 +172,23 @@ impl SessionStore {
 
         if let Some(limit) = effective_seq {
             copy_forked_compactions(&tx, source_id, &new_id, limit, exclude_boundary_compaction)?;
+            tx.execute(
+                indoc! {"
+                    INSERT INTO file_snapshots (
+                        session_id, turn_seq, tool_call_id, path, existed,
+                        pre_blob_sha256, pre_size_bytes, pre_mode, oversized,
+                        post_sha256, created_at
+                    )
+                    SELECT
+                        ?1, turn_seq, tool_call_id, path, existed,
+                        pre_blob_sha256, pre_size_bytes, pre_mode, oversized,
+                        post_sha256, created_at
+                    FROM file_snapshots
+                    WHERE session_id = ?2 AND turn_seq IS NOT NULL AND turn_seq <= ?3
+                    ORDER BY id ASC
+                "},
+                params![new_id, source_id, limit],
+            )?;
         }
 
         tx.commit()?;
@@ -215,6 +203,46 @@ impl SessionStore {
             updated_at: now,
             archived_at: None,
         })
+    }
+}
+
+pub(super) fn resolve_rewind_target(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    target: RewindTarget,
+) -> Result<(i64, bool), SessionError> {
+    match target {
+        RewindTarget::Message(message_id) => {
+            let target_seq: Option<i64> = tx
+                .query_row(
+                    "SELECT seq FROM messages WHERE session_id = ?1 AND id = ?2",
+                    params![session_id, message_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(target_seq) = target_seq else {
+                return Err(SessionError::MessageNotFound {
+                    session_id: session_id.to_owned(),
+                    message_id,
+                });
+            };
+            Ok((target_seq, false))
+        }
+
+        RewindTarget::AfterUserTurn(user_turn_index) => Ok((
+            resolve_user_turn_seq(tx, session_id, user_turn_index, false)?,
+            false,
+        )),
+
+        RewindTarget::BeforeUserTurn(user_turn_index) => Ok((
+            resolve_user_turn_seq(tx, session_id, user_turn_index, false)?,
+            true,
+        )),
+
+        RewindTarget::BeforeActiveUserTurn(user_turn_index) => Ok((
+            resolve_user_turn_seq(tx, session_id, user_turn_index, true)?,
+            true,
+        )),
     }
 }
 
@@ -264,14 +292,13 @@ fn copy_forked_compactions(
     Ok(())
 }
 
-fn resolve_user_turn_seq(
-    tx: &Transaction<'_>,
+pub(super) fn list_user_turn_sequences(
+    conn: &Connection,
     session_id: &str,
-    user_turn_index: usize,
     active_only: bool,
-) -> Result<i64, SessionError> {
+) -> Result<Vec<i64>, SessionError> {
     let min_seq: Option<i64> = if active_only {
-        tx.query_row(
+        conn.query_row(
             "SELECT up_to_seq FROM compactions WHERE session_id = ?1 ORDER BY up_to_seq DESC, id DESC LIMIT 1",
             params![session_id],
             |row| row.get(0),
@@ -281,7 +308,7 @@ fn resolve_user_turn_seq(
         None
     };
 
-    let mut stmt = tx.prepare(indoc! {"
+    let mut stmt = conn.prepare(indoc! {"
         SELECT seq, role, content
         FROM messages
         WHERE session_id = ?1 AND (?2 IS NULL OR seq > ?2)
@@ -307,7 +334,16 @@ fn resolve_user_turn_seq(
             sequences.push(seq);
         }
     }
+    Ok(sequences)
+}
 
+fn resolve_user_turn_seq(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    user_turn_index: usize,
+    active_only: bool,
+) -> Result<i64, SessionError> {
+    let sequences = list_user_turn_sequences(tx, session_id, active_only)?;
     sequences
         .get(user_turn_index)
         .copied()

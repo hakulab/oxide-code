@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
+use ox_sys::sync::lock_unpoisoned;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -16,6 +17,7 @@ use crate::permissions::{
     evaluate_pre_tool_use, evaluate_tool_permission, format_permission_denied,
     format_plan_mode_tool_disabled,
 };
+use crate::session::cleanup_staged_file_snapshots;
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
 use crate::tools::{
     EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME, Tool, ToolError, ToolOutput,
@@ -309,10 +311,12 @@ async fn run_single_tool(
             Some(tool) => tool.execute(&tool_ctx, arguments.clone()).await,
             None => Err(ToolError::NotFound(name.to_owned())),
         };
-        match result {
+        let mut out = match result {
             Ok(out) => out,
             Err(err) => ToolOutput::error(err.to_string()),
-        }
+        };
+        ingest_and_cleanup_file_snapshots(ctx, tool_call_id, &mut out).await;
+        out
     };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
@@ -477,6 +481,41 @@ fn collect_matching_skills(
         }
     }
     injected
+}
+
+async fn ingest_and_cleanup_file_snapshots(
+    ctx: &RunContext,
+    tool_call_id: &str,
+    out: &mut ToolOutput,
+) {
+    let file_changes = std::mem::take(&mut out.file_changes);
+    if file_changes.is_empty() {
+        return;
+    }
+    let ingest_session = if out.is_error {
+        None
+    } else {
+        ctx.runtime
+            .session
+            .as_ref()
+            .map(|(store, id)| (Arc::clone(store), id.clone()))
+    };
+    let call_id = tool_call_id.to_owned();
+    _ = tokio::task::spawn_blocking(move || {
+        if let Some((store, session_id)) = ingest_session {
+            let guard = lock_unpoisoned(&store);
+            if let Err(err) = guard.record_file_snapshots(&session_id, &call_id, &file_changes) {
+                tracing::warn!(
+                    session_id = %session_id,
+                    tool_call_id = %call_id,
+                    error = %err,
+                    "failed to ingest pre-edit file snapshots"
+                );
+            }
+        }
+        cleanup_staged_file_snapshots(&file_changes);
+    })
+    .await;
 }
 
 fn record_explicit_skill_load(

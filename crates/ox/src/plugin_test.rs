@@ -373,15 +373,28 @@ async fn check_tools(client: &PluginClient) -> CheckResult {
         )
         .await
     {
-        Ok(out) if out.is_error => CheckResult {
-            name: "capability:tools".into(),
-            status: CheckStatus::Pass,
-            duration_ms: elapsed_ms(start),
-            detail: format!(
-                "{} tool(s) valid, unknown tool returned error output",
-                tools.len()
-            ),
-        },
+        Ok(out) if out.is_error => {
+            ox_core::session::cleanup_staged_file_snapshots(&out.file_changes);
+            CheckResult {
+                name: "capability:tools".into(),
+                status: CheckStatus::Pass,
+                duration_ms: elapsed_ms(start),
+                detail: format!(
+                    "{} tool(s) valid, unknown tool returned error output",
+                    tools.len()
+                ),
+            }
+        }
+
+        Ok(out) => {
+            ox_core::session::cleanup_staged_file_snapshots(&out.file_changes);
+            CheckResult {
+                name: "capability:tools".into(),
+                status: CheckStatus::Fail,
+                duration_ms: elapsed_ms(start),
+                detail: "unknown tool call succeeded without is_error or RPC error".into(),
+            }
+        }
 
         Err(PluginError::Rpc { code, .. }) => CheckResult {
             name: "capability:tools".into(),
@@ -391,13 +404,6 @@ async fn check_tools(client: &PluginClient) -> CheckResult {
                 "{} tool(s) valid, unknown tool returned RPC {code}",
                 tools.len()
             ),
-        },
-
-        Ok(_) => CheckResult {
-            name: "capability:tools".into(),
-            status: CheckStatus::Fail,
-            duration_ms: elapsed_ms(start),
-            detail: "unknown tool call succeeded without is_error or RPC error".into(),
         },
 
         Err(err) => CheckResult {
@@ -1283,6 +1289,7 @@ mod tests {
                         content: "unknown tool".into(),
                         is_error: true,
                         display: None,
+                        file_changes: Vec::new(),
                     })
                     .unwrap(),
                 )
@@ -1301,6 +1308,7 @@ mod tests {
                         content: "ok".into(),
                         is_error: false,
                         display: None,
+                        file_changes: Vec::new(),
                     })
                     .unwrap(),
                 )

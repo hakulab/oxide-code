@@ -6,6 +6,15 @@ use tempfile::{TempDir, tempdir};
 
 use crate::{DisplayBlock, ToolDisplay, ToolError, ToolOutput};
 
+/// Removes any staged pre-edit snapshot temporary files attached to `output`.
+pub(crate) fn cleanup_staged_snapshots(output: &ToolOutput) {
+    for change in &output.file_changes {
+        if let Some(path) = &change.staged_pre_path {
+            _ = fs::remove_file(path);
+        }
+    }
+}
+
 /// Keep shell commands and their display summaries independent of the checkout path.
 pub(crate) fn bash_fixture_dir() -> TempDir {
     let dir = tempdir().expect("tempdir");

@@ -190,10 +190,13 @@ impl WorkspaceHostCallback {
         };
 
         let result = match outcome {
-            Ok(output) => HostInvokeToolResult {
-                content: output.content,
-                is_error: output.is_error,
-            },
+            Ok(mut output) => {
+                cleanup_invoke_tool_snapshots(std::mem::take(&mut output.file_changes)).await;
+                HostInvokeToolResult {
+                    content: output.content,
+                    is_error: output.is_error,
+                }
+            }
             Err(err) => HostInvokeToolResult {
                 content: err.to_string(),
                 is_error: true,
@@ -396,4 +399,13 @@ fn invoke_tool_error_json(content: String) -> Result<Value, RpcError> {
     };
     serde_json::to_value(result)
         .map_err(|err| RpcError::internal_error(format!("failed to serialize tool result: {err}")))
+}
+
+async fn cleanup_invoke_tool_snapshots(file_changes: Vec<ox_core::plugin::FileChangeSnapshot>) {
+    if !file_changes.is_empty() {
+        _ = tokio::task::spawn_blocking(move || {
+            ox_core::session::cleanup_staged_file_snapshots(&file_changes);
+        })
+        .await;
+    }
 }

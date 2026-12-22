@@ -4,6 +4,7 @@ mod idle_recap;
 mod loop_events;
 mod plugin_loading;
 mod prompt_wait;
+mod rewind_restore;
 mod sessions;
 
 use std::io;

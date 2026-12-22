@@ -1004,6 +1004,7 @@ fn convert_call_tool_result(result: CallToolResult) -> ToolCallResult {
         content,
         is_error,
         display,
+        file_changes: Vec::new(),
     }
 }
 

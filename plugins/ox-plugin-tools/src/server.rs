@@ -160,6 +160,13 @@ fn dispatch_tool_call(
         let result = dispatch_tool(&tool_name, &ctx, tool_args).await;
 
         if cancel.is_cancelled() {
+            if let Ok(output) = result {
+                for change in &output.file_changes {
+                    if let Some(path) = &change.staged_pre_path {
+                        _ = std::fs::remove_file(path);
+                    }
+                }
+            }
             Response::err(id, RpcError::request_cancelled("request cancelled"))
         } else {
             match result {

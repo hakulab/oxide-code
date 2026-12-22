@@ -32,7 +32,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/quit`                                  | Exit the TUI (aliases: `/exit`, `/q`)                                                                                                             |
 | `/recap`                                 | Generate a read-only session recap card without modifying history or invalidating the prompt cache (see [`[tui.recap]`][tui-recap])               |
 | `/resume [id]`                           | Open fullscreen searchable session tree to browse, fold, preview sessions and epochs, resume, fork, rename, or delete, or switch directly to `id` |
-| `/rewind [--no-prefill]`                 | Open fullscreen transcript rewind mode to browse, rewind, or fork from a previous user turn                                                       |
+| `/rewind [--no-prefill]`                 | Open fullscreen transcript rewind mode to browse, rewind chat or restore pre-edit file snapshots, or fork from a previous user turn               |
 | `/side [topic \| list \| close]`         | Open or focus the concurrent read-only side-chat pane, fork a titled branch, reopen a child branch, or close the pane                             |
 | `/theme [name]`                          | Preview and switch [themes] for the current session without modifying `config.toml`                                                               |
 | `/unarchive`                             | Restore the current persisted session from archived to active                                                                                     |
@@ -80,6 +80,10 @@ Open the fullscreen searchable session picker with `/resume` to browse a collaps
 ### Transcript Rewind
 
 Open fullscreen transcript rewind mode with `/rewind [--no-prefill]` (or `Esc Esc`) to browse earlier user turns and rewind or fork from any point (see [Rewind Mode] for navigation shortcuts).
+
+- **File badges**: Turns that modified files via `edit` or `write` display a `[N files]` badge, and the footer shows the cumulative file count to restore for the selected turn. Files larger than 10 MiB before editing are skipped.
+- **Restore modes**: Confirming a turn with recorded file snapshots opens a picker to choose between `Rewind chat + restore files`, `Rewind chat only`, and `Restore files only`.
+- **Drift and shell warnings**: When external edits or deletions are detected, the picker prompts to skip or force-restore each affected file. Any `bash` commands in the rewound range are noted as not undone automatically.
 
 ![Fullscreen transcript rewind mode selecting an earlier user turn](../../assets/tui/rewind-picker.webp)
 

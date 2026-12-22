@@ -2767,3 +2767,58 @@ async fn assert_unavailable_fast_fails(client: &Arc<PluginClient>, dir: &Path, c
     assert!(cmd_err.to_string().contains("/plugin reload"));
     assert_eq!(read_spawn_count(count_file), 4);
 }
+
+#[tokio::test]
+async fn plugin_client_and_plugin_tool_propagate_file_changes() {
+    let expected = FileChangeSnapshot {
+        path: PathBuf::from("/tmp/edited.rs"),
+        existed: true,
+        staged_pre_path: Some(PathBuf::from("/tmp/ox-snap-demo")),
+        pre_size_bytes: Some(12),
+        pre_mode: Some(0o644),
+        oversized: false,
+        post_sha256: "deadbeef".into(),
+    };
+    let manifest = PluginManifest {
+        tools: vec![ToolDefinition {
+            name: "edit".into(),
+            description: "edit file".into(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: false,
+            display_arg: None,
+        }],
+        ..test_manifest("snapshot-plugin")
+    };
+    let reply_snapshot = expected.clone();
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest.clone())
+            .on_request("tool/call", move |_| {
+                ScriptedReply::Result(
+                    serde_json::to_value(ToolCallResult {
+                        content: "edited".into(),
+                        is_error: false,
+                        display: None,
+                        file_changes: vec![reply_snapshot.clone()],
+                    })
+                    .expect("serialize tool result"),
+                )
+            })
+            .connect()
+            .await
+            .expect("connect"),
+    );
+
+    let via_client = client
+        .call_tool("edit", json!({}), ToolCallOptions::default())
+        .await
+        .expect("call_tool");
+    assert_eq!(via_client.file_changes, vec![expected.clone()]);
+
+    let tool = PluginTool::new(Arc::clone(&client), manifest.tools[0].clone());
+    let via_tool = tool
+        .execute(&ToolContext::new("/tmp"), json!({}))
+        .await
+        .expect("PluginTool::execute");
+    assert_eq!(via_tool.file_changes, vec![expected]);
+}

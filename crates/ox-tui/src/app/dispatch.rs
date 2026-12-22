@@ -533,6 +533,22 @@ impl App {
                     .copied()
                     .and_then(|mode| self.request_session_mode(mode))
             }
+            (
+                OverlayKind::RewindModeSelect {
+                    turn_index,
+                    prefill,
+                    plan,
+                },
+                OverlayOutcome::Selected { index, .. },
+            ) => self.complete_rewind_mode_overlay(turn_index, prefill, &plan, *index),
+            (
+                OverlayKind::RewindConflictConfirm {
+                    turn_index,
+                    prefill,
+                    mode,
+                },
+                OverlayOutcome::Selected { index, .. },
+            ) => Self::complete_rewind_conflict_overlay(turn_index, prefill, mode, *index),
             (OverlayKind::PermissionConfirm, outcome) => {
                 let (decision, scope) = match outcome {
                     OverlayOutcome::Permission(choice) => (choice.decision(), choice.scope()),

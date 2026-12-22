@@ -35,7 +35,7 @@ pub use ox_jsonrpc::{
 pub use ox_protocol::plugin::{
     AttachmentConvertParams, AttachmentConvertResult, CANCEL_REQUEST_METHOD, CancelRequestParams,
     CommandInvokeParams, CommandListResult, CompactionRpcResult, DEFAULT_PLUGIN_TIMEOUT_MS,
-    HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
+    FileChangeSnapshot, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
     HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
     HostAskPermissionParams, HostAskPermissionResult, HostCapabilities, HostCompleteParams,
     HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
@@ -358,6 +358,7 @@ impl PluginClient {
             content: parsed.content,
             is_error: parsed.is_error,
             display: parsed.display,
+            file_changes: parsed.file_changes,
         })
     }
 
