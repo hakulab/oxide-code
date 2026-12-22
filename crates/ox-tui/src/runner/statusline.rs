@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result, anyhow};
 use ox_core::plugin::resolve_plugin_binary;
 use ox_jsonrpc::{Request, send_request};
 use ox_sys::process::ProcessGroupChild;
-use ratatui::text::Line;
+use serde::Deserialize;
 use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
@@ -20,7 +20,8 @@ use tokio::time::Instant;
 
 use crate::app::App;
 use crate::render::statusline::{
-    StatusLineInput, StatusLineOutput, parse_ansi_lines, run_statusline_command,
+    MAX_HIT_REGIONS, RenderedStatusline, StatusLineInput, StatusLineOutput, SurfaceHitRegion,
+    parse_ansi_lines, run_statusline_command,
 };
 
 const PLUGIN_BINARY_BASE: &str = "ox-plugin-statusline";
@@ -32,12 +33,12 @@ const RPC_RENDER_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct PluginWorkerRequest {
     input: StatusLineInput,
-    reply_tx: mpsc::UnboundedSender<Vec<Line<'static>>>,
+    reply_tx: mpsc::UnboundedSender<RenderedStatusline>,
 }
 
 pub(super) struct StatuslineRefresher {
-    result_tx: mpsc::UnboundedSender<Vec<Line<'static>>>,
-    pub(super) result_rx: mpsc::UnboundedReceiver<Vec<Line<'static>>>,
+    result_tx: mpsc::UnboundedSender<RenderedStatusline>,
+    pub(super) result_rx: mpsc::UnboundedReceiver<RenderedStatusline>,
     pub(super) in_flight: bool,
     last_sent: Option<(Option<Vec<String>>, StatusLineInput)>,
     pending_input: Option<(Option<Vec<String>>, StatusLineInput)>,
@@ -151,7 +152,7 @@ impl StatuslineRefresher {
                         Vec::new()
                     }
                 };
-                _ = tx.send(lines);
+                _ = tx.send(RenderedStatusline::from_lines(lines));
             });
             return;
         }
@@ -245,7 +246,36 @@ where
     let result = response
         .into_result()
         .map_err(|err| anyhow!("statusline render RPC error: {err:?}"))?;
-    serde_json::from_value(result).context("deserialize statusline render output")
+    decode_statusline_output(result)
+}
+
+#[derive(Deserialize)]
+struct RawStatusLineOutput {
+    lines: Vec<String>,
+    #[serde(default)]
+    regions: Vec<serde_json::Value>,
+}
+
+fn decode_statusline_output(result: serde_json::Value) -> Result<StatusLineOutput> {
+    let raw: RawStatusLineOutput =
+        serde_json::from_value(result).context("deserialize statusline render output")?;
+    let mut regions = Vec::new();
+    for (index, value) in raw.regions.into_iter().take(MAX_HIT_REGIONS).enumerate() {
+        match serde_json::from_value::<SurfaceHitRegion>(value) {
+            Ok(region) => regions.push(region),
+            Err(err) => {
+                tracing::debug!(
+                    index,
+                    error = %err,
+                    "skipping unrecognized statusline hit region"
+                );
+            }
+        }
+    }
+    Ok(StatusLineOutput {
+        lines: raw.lines,
+        regions,
+    })
 }
 
 async fn plugin_worker_loop(mut rx: mpsc::UnboundedReceiver<PluginWorkerRequest>) {
@@ -255,18 +285,18 @@ async fn plugin_worker_loop(mut rx: mpsc::UnboundedReceiver<PluginWorkerRequest>
 
     while let Some(req) = rx.recv().await {
         if binary_missing {
-            _ = req.reply_tx.send(Vec::new());
+            _ = req.reply_tx.send(RenderedStatusline::default());
             continue;
         }
 
-        let lines = render_with_reconnect(
+        let rendered = render_with_reconnect(
             &mut transport,
             &mut next_id,
             &mut binary_missing,
             &req.input,
         )
         .await;
-        _ = req.reply_tx.send(lines);
+        _ = req.reply_tx.send(rendered);
     }
 }
 
@@ -275,7 +305,7 @@ async fn render_with_reconnect(
     next_id: &mut u64,
     binary_missing: &mut bool,
     input: &StatusLineInput,
-) -> Vec<Line<'static>> {
+) -> RenderedStatusline {
     render_with_reconnect_using(
         transport,
         next_id,
@@ -298,7 +328,7 @@ async fn render_with_reconnect_using<F, Fut>(
     input: &StatusLineInput,
     timeout: Duration,
     mut connect: F,
-) -> Vec<Line<'static>>
+) -> RenderedStatusline
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = (Option<PluginTransport>, bool)>,
@@ -312,7 +342,7 @@ where
                 if attempt > 0 {
                     tracing::debug!("statusline plugin reconnect failed");
                 }
-                return Vec::new();
+                return RenderedStatusline::default();
             }
         }
 
@@ -320,7 +350,7 @@ where
         *next_id = next_id.wrapping_add(1);
         if let Some(conn) = transport.as_mut() {
             match tokio::time::timeout(timeout, conn.render(id, input)).await {
-                Ok(Ok(output)) => return parse_ansi_lines(&output.lines),
+                Ok(Ok(output)) => return RenderedStatusline::from_output(&output),
                 Ok(Err(err)) => {
                     tracing::debug!(
                         attempt,
@@ -336,7 +366,7 @@ where
         *transport = None;
     }
 
-    Vec::new()
+    RenderedStatusline::default()
 }
 
 async fn connect_transport(binary_missing: &mut bool) -> Option<PluginTransport> {

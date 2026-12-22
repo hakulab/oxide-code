@@ -29,11 +29,12 @@ use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, render_interactive_hint_bar};
 pub(crate) use self::primitives::WIDE_SPLIT_MIN_WIDTH;
 use self::primitives::render_fullscreen_notice_footer;
+pub(crate) use self::side_pane::statusline_slot_width;
 use self::task_strip::{plan_task_strip_for_viewport, render_background_task_strip};
 use crate::app::{App, FullscreenMode, RewindState};
 use crate::input::trigger::ActiveTrigger;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
-use crate::render::statusline::{render_statusline, statusline_height};
+use crate::render::statusline::{render_statusline_with_hits, statusline_height};
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
 
@@ -291,7 +292,7 @@ fn render_main_layout(
             }
 
             ResolvedSlot::Configured(LayoutSlot::Statusline) => {
-                render_statusline(app, frame, area);
+                render_statusline_with_hits(app, frame, area, hits);
             }
 
             ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {

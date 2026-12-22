@@ -15,7 +15,7 @@ use super::render_main_layout;
 use super::side_chat::{SideChatRenderCtx, render_side_chat};
 use crate::app::{App, FocusTarget, NormalFocus, SidePane};
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::statusline::{render_statusline, statusline_height};
+use crate::render::statusline::{render_statusline_with_hits, statusline_height};
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
 
@@ -129,6 +129,17 @@ pub(super) fn push_right_aligned_span(
 }
 
 #[must_use]
+pub(crate) fn statusline_slot_width(app: &App, terminal_width: u16) -> u16 {
+    if terminal_width >= WIDE_SPLIT_MIN_WIDTH
+        && let Some(pane) = app.active_side_pane()
+    {
+        let [main_area, _] = split_wide(pane, Rect::new(0, 0, terminal_width, 1));
+        return main_area.width;
+    }
+    terminal_width
+}
+
+#[must_use]
 pub(super) fn split_wide(pane: SidePane, area: Rect) -> [Rect; 2] {
     match pane {
         SidePane::Chat => Layout::horizontal([
@@ -219,7 +230,7 @@ fn render_narrow_fullscreen(
         let [side_area, sl_area] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(sl_h)]).areas(frame_area);
         render_pane_content(ctx, frame, side_area, hits);
-        render_statusline(ctx.app, frame, sl_area);
+        render_statusline_with_hits(ctx.app, frame, sl_area, hits);
     } else {
         render_pane_content(ctx, frame, frame_area, hits);
     }

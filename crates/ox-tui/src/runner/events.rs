@@ -28,6 +28,8 @@ use super::state::{
 use super::statusline::StatuslineRefresher;
 use super::{SignalEvent, SyncOutputBackend, draw_synchronized};
 use crate::app::{App, AppAction, FullscreenMode, with_session_store};
+use crate::render::statusline::RenderedStatusline;
+use crate::render::ui::statusline_slot_width;
 
 const SPINNER_TICK_INTERVAL: Duration = Duration::from_millis(100);
 pub(super) const FRAME_INTERVAL: Duration = Duration::from_millis(16);
@@ -54,7 +56,7 @@ where
     }
     sync_spinner_interval(app.needs_spinner(), spinner_tick);
     if redraw.needs_redraw {
-        refresher.poll_refresh(app, terminal_width);
+        refresher.poll_refresh(app, statusline_slot_width(app, terminal_width));
         draw_synchronized(terminal, app)?;
         redraw.needs_redraw = false;
         redraw.redraw_pending = false;
@@ -951,11 +953,11 @@ pub(super) fn handle_mailbox_notify<B: Backend, H: RunnerHost<B>>(
 pub(super) fn apply_statusline_result(
     app: &mut App,
     refresher: &mut StatuslineRefresher,
-    lines: Vec<ratatui::text::Line<'static>>,
+    rendered: RenderedStatusline,
 ) -> bool {
-    let changed = app.statusline_lines() != lines.as_slice();
+    let changed = app.statusline_output() != &rendered;
     if changed {
-        app.set_statusline_lines(lines);
+        app.set_statusline_output(rendered);
     }
     refresher.complete_in_flight();
     changed

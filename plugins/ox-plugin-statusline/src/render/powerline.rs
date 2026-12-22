@@ -1,8 +1,8 @@
 //! Powerline-style statusline renderer.
 
 use super::{
-    BarLayout, RenderContext, RenderedSegment, SegmentSlot, Side, render_bar, render_label_spans,
-    render_text_segment,
+    BarLayout, CollectedSlot, RenderContext, RenderedBar, RenderedSegment, SegmentSlot, Side,
+    render_bar, render_label_spans, render_text_segment,
 };
 use crate::color::{Style, StyledSpan, contrast_fg_for};
 use crate::config::StatusLineConfig;
@@ -12,7 +12,7 @@ pub(super) fn render_powerline_bar(
     config: &StatusLineConfig,
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
-) -> Vec<StyledSpan> {
+) -> RenderedBar {
     let (left_chevron, right_chevron) = if !ctx.ascii && ctx.nerd {
         ("\u{e0b0}", "\u{e0b2}")
     } else {
@@ -34,10 +34,9 @@ pub(super) fn render_powerline_bar(
         |segment| {
             let (label, payload) =
                 render_text_segment(segment, config.context_thresholds, ctx, theme)?;
-            Some(SegmentSlot {
+            Some(CollectedSlot {
                 label,
                 overhead: 3,
-                priority: segment.effective_priority(),
                 payload,
             })
         },
@@ -56,8 +55,8 @@ fn build_powerline_side(
     side: Side,
     chevron: &'static str,
     theme: &ResolvedTheme,
-) -> Vec<StyledSpan> {
-    let mut out = Vec::new();
+) -> RenderedBar {
+    let mut bar = RenderedBar::default();
     for (idx, slot) in slots.iter().enumerate() {
         let pill = slot_pill_style(idx, slot, theme);
         let neighbor = match side {
@@ -70,23 +69,28 @@ fn build_powerline_side(
         }
         .unwrap_or(theme.status_bar);
         let cap = StyledSpan::styled(chevron, chevron_style(pill, neighbor));
+        let content_spans = build_powerline_content(slot, pill, theme);
 
         match side {
             Side::Left => {
-                out.push(StyledSpan::styled(" ", pill));
-                out.extend(build_powerline_content(slot, pill, theme));
-                out.push(StyledSpan::styled(" ", pill));
-                out.push(cap);
+                bar.push_region(slot.action.as_ref(), |bar| {
+                    bar.push_span(StyledSpan::styled(" ", pill));
+                    bar.extend_spans(content_spans);
+                    bar.push_span(StyledSpan::styled(" ", pill));
+                });
+                bar.push_span(cap);
             }
             Side::Right => {
-                out.push(cap);
-                out.push(StyledSpan::styled(" ", pill));
-                out.extend(build_powerline_content(slot, pill, theme));
-                out.push(StyledSpan::styled(" ", pill));
+                bar.push_span(cap);
+                bar.push_region(slot.action.as_ref(), |bar| {
+                    bar.push_span(StyledSpan::styled(" ", pill));
+                    bar.extend_spans(content_spans);
+                    bar.push_span(StyledSpan::styled(" ", pill));
+                });
             }
         }
     }
-    out
+    bar
 }
 
 fn slot_pill_style(

@@ -8,7 +8,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use ox_core::context::effective_context_tokens;
 pub use ox_protocol::tui::{
-    ContextInput, ModelInput, StatusLineInput, StatusLineOutput, ThemeInput,
+    ContextInput, HitRegionAction, MAX_HIT_REGIONS, ModelInput, StatusLineInput, StatusLineOutput,
+    SurfaceHitRegion, ThemeInput,
 };
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use ratatui::Frame;
@@ -16,16 +17,55 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 use serde_json::Value;
 
+pub use self::config::StatusLineConfig;
 use crate::app::{App, AppStatus};
+use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::plugin_render::{
     glyphs_input_from_config, parse_single_ansi_line, theme_style_from_style,
 };
 use crate::style::theme::Theme;
 
-pub use self::config::StatusLineConfig;
-
 pub const MAX_EXTERNAL_STATUSLINE_LINES: usize = 4;
 const MAX_STATUSLINE_OUTPUT_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StatuslineHitRegion {
+    pub(crate) local_area: Rect,
+    pub(crate) target: HitTarget,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RenderedStatusline {
+    lines: Vec<Line<'static>>,
+    regions: Vec<StatuslineHitRegion>,
+}
+
+impl RenderedStatusline {
+    #[must_use]
+    pub(crate) fn from_output(output: &StatusLineOutput) -> Self {
+        let lines = parse_ansi_lines(&output.lines);
+        let regions = parse_statusline_regions(&output.regions, lines.len());
+        Self { lines, regions }
+    }
+
+    #[must_use]
+    pub(crate) fn from_lines(lines: Vec<Line<'static>>) -> Self {
+        Self {
+            lines,
+            regions: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn lines(&self) -> &[Line<'static>] {
+        &self.lines
+    }
+
+    #[must_use]
+    pub(crate) fn regions(&self) -> &[StatuslineHitRegion] {
+        &self.regions
+    }
+}
 
 pub fn theme_input_from_theme(theme: &Theme) -> ThemeInput {
     ThemeInput {
@@ -160,8 +200,21 @@ pub(crate) fn statusline_height(app: &App) -> u16 {
     u16::try_from(cached.len().min(MAX_EXTERNAL_STATUSLINE_LINES)).unwrap_or(1)
 }
 
+pub(crate) fn render_statusline_with_hits(
+    app: &App,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    render_statusline_inner(app, frame, area, Some(hits));
+}
+
 pub fn render_statusline(app: &App, frame: &mut Frame, area: Rect) {
-    if area.height == 0 || !app.statusline().enabled {
+    render_statusline_inner(app, frame, area, None);
+}
+
+fn render_statusline_inner(app: &App, frame: &mut Frame, area: Rect, hits: Option<&mut HitMap>) {
+    if area.height == 0 || area.width == 0 || !app.statusline().enabled {
         return;
     }
     let cached = app.statusline_lines();
@@ -178,6 +231,45 @@ pub fn render_statusline(app: &App, frame: &mut Frame, area: Rect) {
             .saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
         frame.render_widget(line, Rect::new(area.x, row_y, area.width, 1));
     }
+    if let Some(hits) = hits {
+        let rendered_area = Rect::new(
+            area.x,
+            area.y,
+            area.width,
+            u16::try_from(count).unwrap_or(area.height),
+        );
+        for region in app.statusline_regions() {
+            hits.push_local(rendered_area, region.local_area, region.target);
+        }
+    }
+}
+
+/// Validates and maps plugin-supplied statusline hit regions to allowlisted host targets.
+#[must_use]
+pub(crate) fn parse_statusline_regions(
+    regions: &[SurfaceHitRegion],
+    line_count: usize,
+) -> Vec<StatuslineHitRegion> {
+    let max_rows = line_count.min(MAX_EXTERNAL_STATUSLINE_LINES);
+    regions
+        .iter()
+        .take(MAX_HIT_REGIONS)
+        .filter_map(|region| {
+            if region.width == 0 || region.height == 0 || usize::from(region.row) >= max_rows {
+                return None;
+            }
+            let target = match &region.action {
+                HitRegionAction::SlashCommand { command } if command.trim() == "/context" => {
+                    HitTarget::StatuslineContext
+                }
+                HitRegionAction::SlashCommand { .. } => return None,
+            };
+            Some(StatuslineHitRegion {
+                local_area: Rect::new(region.col, region.row, region.width, region.height),
+                target,
+            })
+        })
+        .collect()
 }
 
 /// Parses up to `MAX_EXTERNAL_STATUSLINE_LINES` ANSI lines, dropping trailing empties and

@@ -74,6 +74,7 @@ pub(crate) enum HitTarget {
     AttachmentChip(usize),
     TaskChip(usize),
     NoticeBar,
+    StatuslineContext,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +146,13 @@ impl HitMap {
         self.push(rect, HitTarget::CodeBlockCopy(idx));
     }
 
+    /// Records `local` in `area`-relative coordinates, clipped to `area`.
+    pub(crate) fn push_local(&mut self, area: Rect, local: Rect, target: HitTarget) {
+        if let Some(rect) = clipped_local(area, local) {
+            self.push(rect, target);
+        }
+    }
+
     pub(crate) fn code_block(&self, idx: usize) -> Option<&CodeBlockHit> {
         self.code_blocks.get(idx)
     }
@@ -172,17 +180,21 @@ fn clipped_row_span(
     col_offset: usize,
     width: usize,
 ) -> Option<Rect> {
-    if row_offset >= usize::from(area.height) || col_offset >= usize::from(area.width) || width == 0
-    {
+    let x = u16::try_from(col_offset).ok()?;
+    let y = u16::try_from(row_offset).ok()?;
+    let w = u16::try_from(width).unwrap_or(u16::MAX);
+    clipped_local(area, Rect::new(x, y, w, 1))
+}
+
+fn clipped_local(area: Rect, local: Rect) -> Option<Rect> {
+    if local.x >= area.width || local.y >= area.height || local.width == 0 || local.height == 0 {
         return None;
     }
     let rect = Rect::new(
-        area.x
-            .saturating_add(u16::try_from(col_offset).unwrap_or(u16::MAX)),
-        area.y
-            .saturating_add(u16::try_from(row_offset).unwrap_or(u16::MAX)),
-        u16::try_from(width).unwrap_or(u16::MAX),
-        1,
+        area.x.saturating_add(local.x),
+        area.y.saturating_add(local.y),
+        local.width,
+        local.height,
     )
     .intersection(area);
     (rect.width > 0 && rect.height > 0).then_some(rect)

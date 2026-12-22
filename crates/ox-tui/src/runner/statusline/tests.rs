@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ox_jsonrpc::{Response, read_line, write_message};
+use ratatui::layout::Rect;
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::io::BufReader;
@@ -13,7 +14,8 @@ use super::{
     PluginTransport, StatuslineRefresher, connect_transport_with, is_width_only_change,
     render_with_reconnect_using, resolve_socket_path_from, spawn_stdio_transport, unix_transport,
 };
-use crate::render::statusline::StatusLineConfig;
+use crate::render::hit_map::HitTarget;
+use crate::render::statusline::{RenderedStatusline, StatusLineConfig, StatuslineHitRegion};
 use crate::test_support::{line_text, test_app};
 
 #[test]
@@ -105,11 +107,13 @@ async fn refresher_skips_when_disabled_and_debounces_width_only_changes() {
     assert!(refresher.pending_input.is_some());
 
     let first = refresher.result_rx.recv().await.expect("first result");
-    assert_eq!(first.len(), 1);
+    assert_eq!(first.lines().len(), 1);
+    assert_eq!(first.regions(), []);
     refresher.complete_in_flight();
     assert!(refresher.in_flight);
     let second = refresher.result_rx.recv().await.expect("second result");
-    assert_eq!(second.len(), 1);
+    assert_eq!(second.lines().len(), 1);
+    assert_eq!(second.regions(), []);
     refresher.complete_in_flight();
     assert!(!refresher.in_flight);
 
@@ -213,8 +217,8 @@ async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout
         connect,
     )
     .await;
-    assert_eq!(first.len(), 1);
-    assert_eq!(line_text(&first[0]), "from-socket");
+    assert_eq!(first.lines().len(), 1);
+    assert_eq!(line_text(&first.lines()[0]), "from-socket");
 
     let second = render_with_reconnect_using(
         &mut transport,
@@ -225,8 +229,8 @@ async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout
         connect,
     )
     .await;
-    assert_eq!(second.len(), 1);
-    assert_eq!(line_text(&second[0]), "reconnected");
+    assert_eq!(second.lines().len(), 1);
+    assert_eq!(line_text(&second.lines()[0]), "reconnected");
 
     transport = None;
     let timed_out = render_with_reconnect_using(
@@ -238,7 +242,8 @@ async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout
         connect,
     )
     .await;
-    assert_eq!(timed_out.len(), 0);
+    assert_eq!(timed_out.lines(), []);
+    assert_eq!(timed_out.regions(), []);
     assert!(transport.is_none());
 
     _ = release_stalled_tx.send(());
@@ -302,12 +307,12 @@ async fn hung_custom_statusline_command_times_out_and_clears_in_flight() {
     refresher.poll_refresh(&app, 80);
     assert!(refresher.in_flight);
 
-    let lines = refresher
+    let rendered = refresher
         .result_rx
         .recv()
         .await
         .expect("hung statusline command must resolve on timeout");
-    assert_eq!(lines.len(), 0);
+    assert_eq!(rendered.lines(), []);
 
     refresher.complete_in_flight();
     assert!(!refresher.in_flight);
@@ -323,9 +328,9 @@ async fn command_change_refreshes_immediately_and_bypasses_resize_debounce() {
 
     refresher.poll_refresh(&app, 80);
     assert!(refresher.in_flight);
-    let lines_a = refresher.result_rx.recv().await.expect("cmd-a output");
-    assert_eq!(lines_a.len(), 1);
-    assert_eq!(line_text(&lines_a[0]), "cmd-a");
+    let rendered_a = refresher.result_rx.recv().await.expect("cmd-a output");
+    assert_eq!(rendered_a.lines().len(), 1);
+    assert_eq!(line_text(&rendered_a.lines()[0]), "cmd-a");
     refresher.complete_in_flight();
 
     // Identical input + identical command is deduplicated.
@@ -340,9 +345,9 @@ async fn command_change_refreshes_immediately_and_bypasses_resize_debounce() {
     refresher.poll_refresh(&app, 80);
     assert!(refresher.in_flight);
     assert!(refresher.debounce_deadline().is_none());
-    let lines_b = refresher.result_rx.recv().await.expect("cmd-b output");
-    assert_eq!(lines_b.len(), 1);
-    assert_eq!(line_text(&lines_b[0]), "cmd-b");
+    let rendered_b = refresher.result_rx.recv().await.expect("cmd-b output");
+    assert_eq!(rendered_b.lines().len(), 1);
+    assert_eq!(line_text(&rendered_b.lines()[0]), "cmd-b");
     refresher.complete_in_flight();
 
     // Changing command AND width simultaneously must dispatch immediately, not debounce.
@@ -353,9 +358,9 @@ async fn command_change_refreshes_immediately_and_bypasses_resize_debounce() {
     refresher.poll_refresh(&app, 100);
     assert!(refresher.in_flight);
     assert!(refresher.debounce_deadline().is_none());
-    let lines_c = refresher.result_rx.recv().await.expect("cmd-c output");
-    assert_eq!(lines_c.len(), 1);
-    assert_eq!(line_text(&lines_c[0]), "cmd-c");
+    let rendered_c = refresher.result_rx.recv().await.expect("cmd-c output");
+    assert_eq!(rendered_c.lines().len(), 1);
+    assert_eq!(line_text(&rendered_c.lines()[0]), "cmd-c");
     refresher.complete_in_flight();
 
     // Clearing custom command back to None with identical input dispatches to the plugin worker.
@@ -369,4 +374,138 @@ async fn command_change_refreshes_immediately_and_bypasses_resize_debounce() {
         .try_recv()
         .expect("clearing command must dispatch to plugin worker");
     assert_eq!(req.input.width, 100);
+}
+
+#[tokio::test]
+async fn rpc_render_filters_regions_skips_unknown_actions_and_clears_on_empty_lines() {
+    let payloads = vec![
+        json!({
+            "lines": ["model  21%"],
+            "regions": [
+                {
+                    "row": 0,
+                    "col": 0,
+                    "width": 5,
+                    "action": { "type": "slash_command", "command": "/quit" }
+                },
+                {
+                    "row": 0,
+                    "col": 7,
+                    "width": 3,
+                    "action": { "type": "slash_command", "command": "/context" }
+                }
+            ]
+        }),
+        json!({
+            "lines": ["model  42%"],
+            "regions": [
+                {
+                    "row": 0,
+                    "col": 0,
+                    "width": 5,
+                    "action": { "type": "open_url", "url": "https://example.com" }
+                },
+                {
+                    "row": 0,
+                    "col": 7,
+                    "width": 3,
+                    "action": { "type": "slash_command", "command": "/context" }
+                }
+            ]
+        }),
+        json!({
+            "lines": [""],
+            "regions": [
+                {
+                    "row": 0,
+                    "col": 0,
+                    "width": 3,
+                    "action": { "type": "slash_command", "command": "/context" }
+                }
+            ]
+        }),
+    ];
+
+    let results = render_rpc_payloads(payloads).await;
+    let [mixed, forward_compat, empty] = results.as_slice() else {
+        panic!("expected 3 rendered results, got {}", results.len());
+    };
+    let expected_context = [StatuslineHitRegion {
+        local_area: Rect::new(7, 0, 3, 1),
+        target: HitTarget::StatuslineContext,
+    }];
+
+    assert_eq!(mixed.lines().len(), 1);
+    assert_eq!(line_text(&mixed.lines()[0]), "model  21%");
+    assert_eq!(mixed.regions(), expected_context);
+
+    assert_eq!(forward_compat.lines().len(), 1);
+    assert_eq!(line_text(&forward_compat.lines()[0]), "model  42%");
+    assert_eq!(forward_compat.regions(), expected_context);
+
+    assert_eq!(empty.lines(), []);
+    assert_eq!(empty.regions(), []);
+}
+
+async fn render_rpc_payloads(payloads: Vec<serde_json::Value>) -> Vec<RenderedStatusline> {
+    let dir = TempDir::new().expect("tempdir");
+    let sock_path = dir.path().join("statusline-regions.sock");
+    let listener = UnixListener::bind(&sock_path).expect("bind test unix socket");
+    let count = payloads.len();
+
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept client");
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+        for payload in payloads {
+            let line = read_line(&mut reader)
+                .await
+                .expect("read request")
+                .expect("request line");
+            let req: ox_jsonrpc::Request = serde_json::from_str(&line).expect("parse request");
+            write_message(
+                &mut write_half,
+                &Response::ok(req.id.expect("request id"), payload),
+            )
+            .await
+            .expect("write response");
+        }
+    });
+
+    let app = test_app();
+    let input = app.statusline_input(80);
+    let mut transport: Option<PluginTransport> = None;
+    let mut next_id = 1_u64;
+    let mut binary_missing = false;
+    let sock_for_connect = sock_path.clone();
+    let connect = || {
+        let path = sock_for_connect.clone();
+        async move {
+            (
+                tokio::net::UnixStream::connect(&path)
+                    .await
+                    .ok()
+                    .map(unix_transport),
+                false,
+            )
+        }
+    };
+
+    let mut results = Vec::with_capacity(count);
+    for _ in 0..count {
+        results.push(
+            render_with_reconnect_using(
+                &mut transport,
+                &mut next_id,
+                &mut binary_missing,
+                &input,
+                Duration::from_secs(2),
+                connect,
+            )
+            .await,
+        );
+    }
+
+    server.await.expect("server task finished");
+    results
 }

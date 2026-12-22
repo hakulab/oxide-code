@@ -873,6 +873,28 @@
     "title": "GlyphsInput",
     "type": "object"
   },
+  "HitRegionAction": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Action triggered when clicking a [`SurfaceHitRegion`].",
+    "oneOf": [
+      {
+        "description": "Invoke a slash command (for example `\"/context\"`).",
+        "properties": {
+          "command": {
+            "description": "Slash command string to invoke.",
+            "type": "string"
+          },
+          "type": {
+            "const": "slash_command",
+            "type": "string"
+          }
+        },
+        "required": ["type", "command"],
+        "type": "object"
+      }
+    ],
+    "title": "HitRegionAction"
+  },
   "HookErrorPolicy": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Policy controlling how hook execution errors are handled on blocking-capable events.\n\nHonored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`],\n[`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].",
@@ -4943,6 +4965,68 @@
     "type": "object"
   },
   "StatusLineOutput": {
+    "$defs": {
+      "HitRegionAction": {
+        "description": "Action triggered when clicking a [`SurfaceHitRegion`].",
+        "oneOf": [
+          {
+            "description": "Invoke a slash command (for example `\"/context\"`).",
+            "properties": {
+              "command": {
+                "description": "Slash command string to invoke.",
+                "type": "string"
+              },
+              "type": {
+                "const": "slash_command",
+                "type": "string"
+              }
+            },
+            "required": ["type", "command"],
+            "type": "object"
+          }
+        ]
+      },
+      "SurfaceHitRegion": {
+        "description": "Clickable region within a plugin-rendered surface, in 0-based surface-local cell coordinates.",
+        "properties": {
+          "action": {
+            "$ref": "#/$defs/HitRegionAction",
+            "description": "Action triggered when the region is clicked."
+          },
+          "col": {
+            "description": "0-based display column offset within the rendered surface.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "height": {
+            "default": 1,
+            "description": "Height in rows (defaults to `1`).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "row": {
+            "description": "0-based row offset within the rendered surface.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "width": {
+            "description": "Width in display columns.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["row", "col", "width", "action"],
+        "type": "object"
+      }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Rendered statusline output returned by `ox-plugin-statusline` `render` RPC calls.",
     "properties": {
@@ -4952,10 +5036,81 @@
           "type": "string"
         },
         "type": "array"
+      },
+      "regions": {
+        "description": "Optional clickable regions in 0-based statusline-local cell coordinates.",
+        "items": {
+          "$ref": "#/$defs/SurfaceHitRegion"
+        },
+        "type": "array"
       }
     },
     "required": ["lines"],
     "title": "StatusLineOutput",
+    "type": "object"
+  },
+  "SurfaceHitRegion": {
+    "$defs": {
+      "HitRegionAction": {
+        "description": "Action triggered when clicking a [`SurfaceHitRegion`].",
+        "oneOf": [
+          {
+            "description": "Invoke a slash command (for example `\"/context\"`).",
+            "properties": {
+              "command": {
+                "description": "Slash command string to invoke.",
+                "type": "string"
+              },
+              "type": {
+                "const": "slash_command",
+                "type": "string"
+              }
+            },
+            "required": ["type", "command"],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Clickable region within a plugin-rendered surface, in 0-based surface-local cell coordinates.",
+    "properties": {
+      "action": {
+        "$ref": "#/$defs/HitRegionAction",
+        "description": "Action triggered when the region is clicked."
+      },
+      "col": {
+        "description": "0-based display column offset within the rendered surface.",
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "height": {
+        "default": 1,
+        "description": "Height in rows (defaults to `1`).",
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "row": {
+        "description": "0-based row offset within the rendered surface.",
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "width": {
+        "description": "Width in display columns.",
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": ["row", "col", "width", "action"],
+    "title": "SurfaceHitRegion",
     "type": "object"
   },
   "TaskCancelParams": {

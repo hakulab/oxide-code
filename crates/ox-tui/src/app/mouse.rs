@@ -589,6 +589,10 @@ impl App {
                         _ => None,
                     };
                 }
+                if matches!(hit, Some(HitTarget::StatuslineContext)) {
+                    self.open_context_overlay();
+                    return None;
+                }
                 self.focus_composer();
                 match hit {
                     Some(HitTarget::CodeBlockCopy(idx)) => {

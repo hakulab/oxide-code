@@ -29,11 +29,15 @@ use tokio::sync::mpsc;
 
 use super::{
     CompactPrepared, CompleteFuture, DetachedCompactFuture, EditorOutcome, PluginReloadOutcome,
-    PluginReloader, PreparedPlugins, RunnerHost, SinglePluginReloadOutcome, SyncOutputBackend,
+    PluginReloader, PreparedPlugins, RunnerHost, SinglePluginReloadOutcome, StatuslineRefresher,
+    SyncOutputBackend, apply_statusline_result,
 };
 use crate::app::App;
 use crate::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
 use crate::input::overlay::Overlay;
+use crate::render::statusline::{
+    HitRegionAction, RenderedStatusline, StatusLineOutput, SurfaceHitRegion,
+};
 use crate::test_support::{buffer_text, ctrl, key, test_app};
 
 macro_rules! delegate_test_backend_methods {
@@ -616,4 +620,48 @@ async fn run_loop_executes_doctor_overlay_and_reruns_in_place() {
 
     assert_eq!(runner.runs.load(Ordering::SeqCst), 2);
     assert!(matches!(app.overlay(), Some(Overlay::Inspector(_))));
+}
+
+#[test]
+fn apply_statusline_result_returns_true_when_only_regions_change() {
+    let mut app = test_app();
+    let mut refresher = StatuslineRefresher::new();
+    let initial = RenderedStatusline::from_output(&StatusLineOutput {
+        lines: vec!["model  21%".to_owned()],
+        regions: Vec::new(),
+    });
+    let with_region = RenderedStatusline::from_output(&StatusLineOutput {
+        lines: vec!["model  21%".to_owned()],
+        regions: vec![SurfaceHitRegion {
+            row: 0,
+            col: 7,
+            width: 3,
+            height: 1,
+            action: HitRegionAction::SlashCommand {
+                command: "/context".to_owned(),
+            },
+        }],
+    });
+
+    refresher.in_flight = true;
+    assert!(apply_statusline_result(
+        &mut app,
+        &mut refresher,
+        initial.clone()
+    ));
+    assert!(!refresher.in_flight);
+    assert_eq!(app.statusline_regions(), []);
+
+    refresher.in_flight = true;
+    assert!(!apply_statusline_result(&mut app, &mut refresher, initial));
+    assert!(!refresher.in_flight);
+
+    refresher.in_flight = true;
+    assert!(apply_statusline_result(
+        &mut app,
+        &mut refresher,
+        with_region.clone()
+    ));
+    assert!(!refresher.in_flight);
+    assert_eq!(app.statusline_regions(), with_region.regions());
 }

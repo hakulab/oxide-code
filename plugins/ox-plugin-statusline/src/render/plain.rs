@@ -3,8 +3,8 @@
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    BarLayout, RenderContext, RenderedSegment, SegmentSlot, render_bar, render_label_spans,
-    render_text_segment,
+    BarLayout, CollectedSlot, RenderContext, RenderedBar, RenderedSegment, SegmentSlot, render_bar,
+    render_label_spans, render_text_segment,
 };
 use crate::color::StyledSpan;
 use crate::config::StatusLineConfig;
@@ -14,7 +14,7 @@ pub(super) fn render_plain_bar(
     config: &StatusLineConfig,
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
-) -> Vec<StyledSpan> {
+) -> RenderedBar {
     let layout = BarLayout {
         available: usize::from(ctx.width).saturating_sub(2),
         sep_width: ctx.separator.width(),
@@ -31,28 +31,27 @@ pub(super) fn render_plain_bar(
         |segment| {
             let (label, payload) =
                 render_text_segment(segment, config.context_thresholds, ctx, theme)?;
-            Some(SegmentSlot {
+            Some(CollectedSlot {
                 label,
                 overhead: 0,
-                priority: segment.effective_priority(),
                 payload,
             })
         },
-        |slots, _side| build_plain_spans(slots, ctx, theme),
+        |slots, _side| build_plain_side(slots, ctx, theme),
     )
 }
 
-fn build_plain_spans(
+fn build_plain_side(
     slots: &[SegmentSlot<RenderedSegment>],
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
-) -> Vec<StyledSpan> {
+) -> RenderedBar {
     let bar_style = theme.status_bar;
     let sep_style = bar_style.patch(theme.muted);
-    let mut out = Vec::new();
+    let mut bar = RenderedBar::default();
     for (idx, slot) in slots.iter().enumerate() {
         if idx > 0 {
-            out.push(StyledSpan::styled(ctx.separator.to_owned(), sep_style));
+            bar.push_span(StyledSpan::styled(ctx.separator.to_owned(), sep_style));
         }
         let payload = &slot.payload;
         let base_style = if payload.ansi_spans.is_empty() {
@@ -60,14 +59,17 @@ fn build_plain_spans(
         } else {
             bar_style
         };
-        out.extend(render_label_spans(
+        let label_spans = render_label_spans(
             &slot.label,
             &payload.ansi_spans,
             base_style,
             payload.override_style,
-        ));
+        );
+        bar.push_region(slot.action.as_ref(), |bar| {
+            bar.extend_spans(label_spans);
+        });
     }
-    out
+    bar
 }
 
 #[cfg(test)]

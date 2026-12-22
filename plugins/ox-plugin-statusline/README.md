@@ -23,8 +23,7 @@ All fields under `[statusline]` other than `enabled` and `command` are forwarded
 enabled = true
 style = "pill"
 left = [
-  # Inline tables accept optional style overrides
-  # (fg, bg, bold, dim, italic, underlined) and priority:
+  # Inline tables accept optional style overrides and priority:
   { segment = "model", fg = "#1e1e2e", bg = "#cba6f7", bold = true },
   "context",
   {
@@ -54,13 +53,13 @@ To show turn status in the statusline instead of the inline spinner, add `"statu
 
 ### Segments
 
-| Segment    | Default priority | Description                                               |
-| ---------- | ---------------- | --------------------------------------------------------- |
-| `model`    | `100`            | Active model display name (or wire model identifier)      |
-| `status`   | `60`             | Current agent activity (hidden when idle)                 |
-| `context`  | `50`             | Context token usage with configurable color thresholds    |
-| `command`  | `40`             | First stdout line from an external command as one segment |
-| `expanded` | `10`             | Shown as `expanded` when tool call details are expanded   |
+| Segment    | Default priority | Description                                                                                      |
+| ---------- | ---------------- | ------------------------------------------------------------------------------------------------ |
+| `model`    | `100`            | Active model display name (or wire model identifier)                                             |
+| `status`   | `60`             | Current agent activity (hidden when idle)                                                        |
+| `context`  | `50`             | Context token usage with configurable color thresholds (clickable in the TUI to open `/context`) |
+| `command`  | `40`             | First stdout line from an external command as one segment                                        |
+| `expanded` | `10`             | Shown as `expanded` when tool call details are expanded                                          |
 
 Each entry in `left` or `right` is either a built-in name string (`"model"`) or an inline table specifying `segment = "<name>"` or `command = ["..."]` with optional style overrides and a signed integer `priority`.
 
@@ -76,7 +75,7 @@ In `pill` and `powerline` styles, setting `bg` without `fg` automatically picks 
 
 ### Narrow-Terminal Priority
 
-When a row overflows the terminal width, whole segments drop from lowest to highest `priority` (breaking ties by dropping `right` before `left`, rightmost first). If only one segment remains and still overflows, it is truncated with an ellipsis, or hidden if its chrome does not fit.
+When a row overflows the available width, whole segments drop from lowest to highest `priority` (breaking ties by dropping `right` before `left`, rightmost first). If only one segment remains and still overflows, it is truncated with an ellipsis, or hidden if its chrome does not fit.
 
 ## Shared Daemon Architecture
 
@@ -98,21 +97,21 @@ The `ox` TUI connects to a single shared `ox-plugin-statusline` daemon over a Un
 
 Running `ox-plugin-statusline` with no arguments starts a private stdio NDJSON-RPC 2.0 server loop.
 
-| Flag              | Value  | Description                                                                 |
-| ----------------- | ------ | --------------------------------------------------------------------------- |
-| `--once`          | None   | Read one statusline JSON payload from stdin, write rendered lines, and exit |
-| `--socket`        | `PATH` | Run as a shared Unix-socket NDJSON-RPC 2.0 daemon at `PATH`                 |
-| `--idle-timeout`  | `SECS` | Idle exit timeout in seconds for `--socket` mode (default `30`)             |
-| `-V`, `--version` | None   | Print the plugin name and version, then exit                                |
+| Flag              | Value     | Description                                                                 |
+| ----------------- | --------- | --------------------------------------------------------------------------- |
+| `--once`          | None      | Read one statusline JSON payload from stdin, write rendered lines, and exit |
+| `--socket`        | `PATH`    | Run as a shared Unix-socket NDJSON-RPC 2.0 daemon at `PATH`                 |
+| `--idle-timeout`  | `SECONDS` | Idle exit timeout in seconds for `--socket` mode (default `30`)             |
+| `-V`, `--version` | None      | Print the plugin name and version, then exit                                |
 
 `--once` and `--socket` are mutually exclusive, and `--idle-timeout` requires `--socket`.
 
 `ox-plugin-statusline` does not use an `initialize` handshake and handles these JSON-RPC methods:
 
-| Method     | Description                                                                                           |
-| ---------- | ----------------------------------------------------------------------------------------------------- |
-| `render`   | Accepts a statusline JSON payload and returns `{ lines }` containing ANSI SGR-styled status bar lines |
-| `shutdown` | Replies `{}` and exits cleanly over stdio, and returns `-32600` (`Invalid Request`) over `--socket`   |
+| Method     | Description                                                                                                          |
+| ---------- | -------------------------------------------------------------------------------------------------------------------- |
+| `render`   | Accepts a statusline JSON payload and returns `{ lines, regions? }` with ANSI SGR-styled lines and clickable regions |
+| `shutdown` | Replies `{}` and exits cleanly over stdio, and returns `-32600` (`Invalid Request`) over `--socket`                  |
 
 [Statusline]: ../../docs/reference/tui/statusline.md
 [Themes]: ../../docs/reference/tui/themes.md#color-values
