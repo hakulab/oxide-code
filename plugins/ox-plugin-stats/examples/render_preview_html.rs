@@ -53,10 +53,10 @@ fn parse_output_path(
 }
 
 fn preview_report() -> StatsReport {
-    let daily_trends = preview_daily_trends();
-    let heatmap = preview_heatmap();
     let by_model = preview_models();
     let tools = preview_tools();
+    let daily_trends = preview_daily_trends();
+    let heatmap = preview_heatmap();
 
     let input_tokens = by_model.iter().map(|m| m.input_tokens).sum();
     let output_tokens = by_model.iter().map(|m| m.output_tokens).sum();

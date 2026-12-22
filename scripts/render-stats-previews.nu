@@ -21,15 +21,15 @@ def write-fontconfig [
   let sarasa_fonts = ($sarasa_out | path join "share/fonts")
   let maple_fonts = ($maple_out | path join "share/fonts")
   let xml = (
-    $"
-    <?xml version=\"1.0\"?>
-    <!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">
+    $'
+    <?xml version="1.0"?>
+    <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
     <fontconfig>
       <dir>($sarasa_fonts)</dir>
       <dir>($maple_fonts)</dir>
       <cachedir>($cache_dir)</cachedir>
     </fontconfig>
-    "
+    '
     | str dedent
   )
   $xml | save --force $fonts_conf
@@ -50,16 +50,14 @@ def render-screenshots [
   dark_png: path
   fonts_conf: path
 ]: nothing -> nothing {
+  if not (has-playwright) {
+    error make {
+      msg: "python3 with playwright and Chromium is required; run inside a browser dev shell or virtual environment with playwright installed"
+    }
+  }
   let helper = ($SCRIPT_DIR | path join $PREVIEW_HELPER)
   with-env {FONTCONFIG_FILE: $fonts_conf} {
-    if (has-playwright) {
-      ^python3 $helper $html_path $light_png $dark_png
-    } else {
-      (
-        ^nix develop "nixos-config#browser"
-          --command python3 $helper $html_path $light_png $dark_png
-      )
-    }
+    ^python3 $helper $html_path $light_png $dark_png
   }
 }
 
