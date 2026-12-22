@@ -92,12 +92,15 @@ impl App {
                         None
                     }
 
-                    Some(
-                        HitTarget::TranscriptToggleExpand
-                        | HitTarget::RewindAction(RewindFooterAction::ToggleExpand),
-                    ) => {
+                    Some(HitTarget::TranscriptToggleEntry(idx)) => {
                         self.last_click = None;
-                        self.transcript.expanded = !self.transcript.expanded;
+                        self.toggle_entry_expanded(idx);
+                        None
+                    }
+
+                    Some(HitTarget::RewindAction(RewindFooterAction::ToggleExpand)) => {
+                        self.last_click = None;
+                        self.transcript.expand.toggle_all();
                         None
                     }
 
@@ -357,12 +360,16 @@ impl App {
                 self.last_click = None;
                 let hit = self.hit_map().borrow().hit_test(mouse.column, mouse.row);
                 match hit {
-                    Some(
-                        HitTarget::TranscriptToggleExpand
-                        | HitTarget::TaskPreviewAction(TaskPreviewFooterAction::ToggleExpand),
-                    ) => {
+                    Some(HitTarget::TranscriptToggleEntry(idx)) => {
                         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
-                            state.expanded = !state.expanded;
+                            state.expand.toggle_entry(idx);
+                        }
+                        None
+                    }
+
+                    Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::ToggleExpand)) => {
+                        if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
+                            state.expand.toggle_all();
                         }
                         None
                     }
@@ -553,72 +560,80 @@ impl App {
             }
 
             MouseEventKind::Down(MouseButton::Left) => {
-                self.last_click = None;
-                let (hit, inside_side, inside_diff) = {
-                    let hits = self.hit_map().borrow();
-                    (
-                        hits.hit_test(mouse.column, mouse.row),
-                        hits.hit_test_matching(mouse.column, mouse.row, |t| {
-                            matches!(t, HitTarget::SideChatPane)
-                        })
-                        .is_some(),
-                        hits.hit_test_matching(mouse.column, mouse.row, |t| {
-                            matches!(t, HitTarget::DiffPane)
-                        })
-                        .is_some(),
-                    )
-                };
-                if inside_side {
-                    _ = self.focus_side_chat();
-                    if let Some(HitTarget::CodeBlockCopy(idx)) = hit {
-                        return self.copy_code_block_hit(idx);
-                    }
-                    if matches!(hit, Some(HitTarget::TranscriptToggleExpand)) {
-                        self.transcript.expanded = !self.transcript.expanded;
-                    }
-                    return None;
-                }
-                if inside_diff {
-                    _ = self.focus_diff_pane();
-                    return match hit {
-                        Some(HitTarget::DiffFileRow(idx)) => {
-                            self.select_diff_file(idx);
-                            None
-                        }
-                        Some(HitTarget::DiffScopeToggle) => Some(self.toggle_diff_scope()),
-                        _ => None,
-                    };
-                }
-                if matches!(hit, Some(HitTarget::StatuslineContext)) {
-                    self.open_context_overlay();
-                    return None;
-                }
-                self.focus_composer();
-                match hit {
-                    Some(HitTarget::CodeBlockCopy(idx)) => {
-                        return self.copy_code_block_hit(idx);
-                    }
-                    Some(HitTarget::TaskChip(idx)) => {
-                        _ = self.open_task_preview(idx);
-                    }
-                    Some(HitTarget::NoticeBar) if !cleared_pending_quit => {
-                        self.handle_notice_bar_click(now);
-                    }
-                    Some(HitTarget::TranscriptToggleExpand) => {
-                        self.transcript.expanded = !self.transcript.expanded;
-                    }
-                    Some(HitTarget::AttachmentChip(idx))
-                        if !self.is_busy() && idx < self.composer.pending_attachments.len() =>
-                    {
-                        self.composer.pending_attachments.remove(idx);
-                    }
-                    _ => {}
-                }
-                None
+                self.handle_main_click(mouse.column, mouse.row, now, cleared_pending_quit)
             }
 
             _ => None,
         }
+    }
+
+    fn handle_main_click(
+        &mut self,
+        col: u16,
+        row: u16,
+        now: Instant,
+        cleared_pending_quit: bool,
+    ) -> Option<AppAction> {
+        self.last_click = None;
+        let (hit, inside_side, inside_diff) = {
+            let hits = self.hit_map().borrow();
+            (
+                hits.hit_test(col, row),
+                hits.hit_test_matching(col, row, |t| matches!(t, HitTarget::SideChatPane))
+                    .is_some(),
+                hits.hit_test_matching(col, row, |t| matches!(t, HitTarget::DiffPane))
+                    .is_some(),
+            )
+        };
+        if inside_side {
+            _ = self.focus_side_chat();
+            if let Some(HitTarget::CodeBlockCopy(idx)) = hit {
+                return self.copy_code_block_hit(idx);
+            }
+            if let Some(HitTarget::TranscriptToggleEntry(idx)) = hit
+                && let Some(side) = self.side_chat.as_mut()
+            {
+                side.toggle_entry_expanded(idx);
+            }
+            return None;
+        }
+        if inside_diff {
+            _ = self.focus_diff_pane();
+            return match hit {
+                Some(HitTarget::DiffFileRow(idx)) => {
+                    self.select_diff_file(idx);
+                    None
+                }
+                Some(HitTarget::DiffScopeToggle) => Some(self.toggle_diff_scope()),
+                _ => None,
+            };
+        }
+        if matches!(hit, Some(HitTarget::StatuslineContext)) {
+            self.open_context_overlay();
+            return None;
+        }
+        self.focus_composer();
+        match hit {
+            Some(HitTarget::CodeBlockCopy(idx)) => {
+                return self.copy_code_block_hit(idx);
+            }
+            Some(HitTarget::TaskChip(idx)) => {
+                _ = self.open_task_preview(idx);
+            }
+            Some(HitTarget::NoticeBar) if !cleared_pending_quit => {
+                self.handle_notice_bar_click(now);
+            }
+            Some(HitTarget::TranscriptToggleEntry(idx)) => {
+                self.toggle_entry_expanded(idx);
+            }
+            Some(HitTarget::AttachmentChip(idx))
+                if !self.is_busy() && idx < self.composer.pending_attachments.len() =>
+            {
+                self.composer.pending_attachments.remove(idx);
+            }
+            _ => {}
+        }
+        None
     }
 
     fn copy_code_block_hit(&self, idx: usize) -> Option<AppAction> {

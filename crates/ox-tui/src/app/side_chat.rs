@@ -11,7 +11,9 @@ use super::dispatch::apply_text_input_command;
 use super::events::{
     apply_stream_event_to_entries, cancel_running_tool_calls, messages_to_transcript_entries,
 };
-use super::{App, AppAction, FocusTarget, NormalFocus, ScrollState, TranscriptEntry};
+use super::{
+    App, AppAction, ExpandOverrides, FocusTarget, NormalFocus, ScrollState, TranscriptEntry,
+};
 use crate::input::keymap::CommandId;
 use crate::input::paste::normalize_pasted_text;
 use crate::input::plain_char;
@@ -28,6 +30,7 @@ pub struct SideChatState {
     pub entries: Vec<TranscriptEntry>,
     pub(crate) input: TextInput,
     pub scroll: ScrollState,
+    expand_overrides: ExpandOverrides,
     pub(crate) markdown_caches: RefCell<Vec<MarkdownCache>>,
     pub streaming: bool,
     pub visible: bool,
@@ -58,10 +61,30 @@ impl SideChatState {
             entries,
             input: TextInput::default(),
             scroll: ScrollState::new(),
+            expand_overrides: ExpandOverrides::new(),
             markdown_caches: RefCell::new(Vec::new()),
             streaming: false,
             visible: true,
         }
+    }
+
+    #[must_use]
+    pub const fn expand_overrides(&self) -> &ExpandOverrides {
+        &self.expand_overrides
+    }
+
+    #[must_use]
+    pub fn is_entry_expanded(&self, entry_idx: usize, default_expanded: bool) -> bool {
+        self.expand_overrides
+            .is_expanded(default_expanded, entry_idx)
+    }
+
+    pub(crate) fn toggle_entry_expanded(&mut self, entry_idx: usize) {
+        self.expand_overrides.toggle(entry_idx);
+    }
+
+    pub(crate) fn clear_expand_overrides(&mut self) {
+        self.expand_overrides.clear();
     }
 
     #[must_use]
@@ -120,6 +143,7 @@ impl SideChatState {
                     .rposition(|entry| matches!(entry, TranscriptEntry::User(_)))
                 {
                     self.entries.remove(pos);
+                    self.expand_overrides.remove_at(pos);
                     let mut caches = self.markdown_caches.borrow_mut();
                     if pos < caches.len() {
                         caches.remove(pos);
@@ -288,7 +312,7 @@ impl App {
             CommandId::PasteClipboard => Some(AppAction::PasteClipboard),
 
             CommandId::ToggleExpand => {
-                self.transcript.expanded = !self.transcript.expanded;
+                self.set_expanded(!self.expanded());
                 None
             }
 

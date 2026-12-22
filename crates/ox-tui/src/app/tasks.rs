@@ -14,7 +14,7 @@ use super::events::{
     StreamEntryUpdate, apply_stream_event_to_entries, cancel_running_tool_calls, message_text,
 };
 use super::{
-    App, AppAction, FocusTarget, FullscreenMode, NormalFocus, ScrollState, TaskId,
+    App, AppAction, ExpandState, FocusTarget, FullscreenMode, NormalFocus, ScrollState, TaskId,
     TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
 };
 use crate::hints::sanitize_single_line_text;
@@ -60,6 +60,7 @@ pub struct BackgroundTaskRecord {
     /// Freezes elapsed duration once the task reaches a terminal state.
     pub finished_at: Option<Instant>,
     pub entries: Vec<TranscriptEntry>,
+    evicted_entries: usize,
     preview_bytes: usize,
     finished_seq: Option<u64>,
 }
@@ -83,6 +84,7 @@ impl BackgroundTaskRecord {
             started_at: now,
             finished_at,
             entries: Vec::new(),
+            evicted_entries: 0,
             preview_bytes: 0,
             finished_seq: None,
         }
@@ -117,6 +119,7 @@ impl BackgroundTaskRecord {
             started_at: now,
             finished_at: None,
             entries: Vec::new(),
+            evicted_entries: 0,
             preview_bytes: 0,
             finished_seq: None,
         }
@@ -151,6 +154,11 @@ impl BackgroundTaskRecord {
         self.finished_at
             .unwrap_or(now)
             .saturating_duration_since(self.started_at)
+    }
+
+    #[must_use]
+    pub const fn evicted_entries(&self) -> usize {
+        self.evicted_entries
     }
 
     #[must_use]
@@ -334,11 +342,13 @@ impl BackgroundTaskRecord {
         if self.entries.len() > MAX_TASK_PREVIEW_ENTRIES {
             let excess = self.entries.len() - MAX_TASK_PREVIEW_ENTRIES;
             self.entries.drain(..excess);
+            self.evicted_entries = self.evicted_entries.saturating_add(excess);
         }
 
         let mut total_bytes: usize = self.entries.iter().map(transcript_entry_bytes).sum();
         while self.entries.len() > 1 && total_bytes > MAX_TASK_PREVIEW_BYTES {
             let removed = self.entries.remove(0);
+            self.evicted_entries = self.evicted_entries.saturating_add(1);
             total_bytes = total_bytes.saturating_sub(transcript_entry_bytes(&removed));
         }
 
@@ -581,11 +591,11 @@ impl BackgroundTaskStripState {
 
 impl TaskPreviewState {
     #[must_use]
-    pub const fn new(task_id: TaskId, expanded: bool) -> Self {
+    pub fn new(task_id: TaskId, expanded: bool) -> Self {
         Self {
             task_id,
             scroll: ScrollState::new(),
-            expanded,
+            expand: ExpandState::new(expanded),
             message_draft: None,
             message_cursor: 0,
             notice: None,
@@ -694,7 +704,7 @@ impl App {
         self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
         self.set_fullscreen(FullscreenMode::TaskPreview(TaskPreviewState::new(
             id,
-            self.transcript.expanded || !is_subagent,
+            self.transcript.expand.default_expanded() || !is_subagent,
         )));
         self.last_click = None;
         true
@@ -757,7 +767,9 @@ impl App {
         };
         if next != current {
             state.task_id.clone_from(&records[next].id);
-            state.expanded = self.transcript.expanded || !records[next].is_subagent();
+            state.expand.set_default(
+                self.transcript.expand.default_expanded() || !records[next].is_subagent(),
+            );
             state.scroll.reset();
             state.message_draft = None;
             state.message_cursor = 0;
@@ -782,7 +794,9 @@ impl App {
             .or_else(|| self.tasks.records().first())
         {
             state.task_id.clone_from(&fallback.id);
-            state.expanded = self.transcript.expanded || !fallback.is_subagent();
+            state
+                .expand
+                .set_default(self.transcript.expand.default_expanded() || !fallback.is_subagent());
             state.scroll.reset();
             state.message_draft = None;
             state.message_cursor = 0;
@@ -861,7 +875,7 @@ impl App {
 
         if self.keymap.resolve(&key) == Some(CommandId::ToggleExpand) {
             if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
-                state.expanded = !state.expanded;
+                state.expand.toggle_all();
             }
             return None;
         }

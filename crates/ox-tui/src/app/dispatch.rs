@@ -376,7 +376,12 @@ impl App {
     pub(super) fn execute_transcript_viewport_command(&mut self, command: CommandId) -> bool {
         match command {
             CommandId::ToggleExpand => {
-                self.transcript.expanded = !self.transcript.expanded;
+                self.transcript.expand.toggle_all();
+                if !matches!(self.fullscreen, Some(FullscreenMode::Rewind(_)))
+                    && let Some(side) = self.side_chat.as_mut()
+                {
+                    side.clear_expand_overrides();
+                }
             }
             CommandId::ScrollUp => self.adjust_active_transcript_scroll(1, true),
             CommandId::ScrollDown => self.adjust_active_transcript_scroll(1, false),

@@ -1,6 +1,8 @@
 //! Private cohesive sub-state structs backing [`super::App`].
 
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -252,6 +254,113 @@ impl SessionMeta {
     }
 }
 
+/// Per-entry expand overrides keyed by absolute transcript entry index.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExpandOverrides {
+    entries: HashSet<usize>,
+}
+
+impl ExpandOverrides {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[must_use]
+    pub fn is_expanded(&self, default_expanded: bool, entry_idx: usize) -> bool {
+        default_expanded ^ self.entries.contains(&entry_idx)
+    }
+
+    pub fn toggle(&mut self, entry_idx: usize) {
+        if !self.entries.remove(&entry_idx) {
+            _ = self.entries.insert(entry_idx);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub fn truncate(&mut self, len: usize) {
+        self.entries.retain(|&idx| idx < len);
+    }
+
+    pub fn remove_at(&mut self, pos: usize) {
+        self.entries = self
+            .entries
+            .drain()
+            .filter_map(|idx| match idx.cmp(&pos) {
+                Ordering::Less => Some(idx),
+                Ordering::Equal => None,
+                Ordering::Greater => Some(idx - 1),
+            })
+            .collect();
+    }
+}
+
+/// Default expand state with per-entry overrides keyed by absolute transcript entry index.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExpandState {
+    default_expanded: bool,
+    overrides: ExpandOverrides,
+}
+
+impl ExpandState {
+    #[must_use]
+    pub fn new(default_expanded: bool) -> Self {
+        Self {
+            default_expanded,
+            overrides: ExpandOverrides::new(),
+        }
+    }
+
+    #[must_use]
+    pub const fn default_expanded(&self) -> bool {
+        self.default_expanded
+    }
+
+    #[must_use]
+    pub const fn overrides(&self) -> &ExpandOverrides {
+        &self.overrides
+    }
+
+    pub fn set_default(&mut self, expanded: bool) {
+        self.default_expanded = expanded;
+        self.overrides.clear();
+    }
+
+    pub fn toggle_all(&mut self) {
+        self.default_expanded = !self.default_expanded;
+        self.overrides.clear();
+    }
+
+    #[must_use]
+    pub fn is_expanded(&self, entry_idx: usize) -> bool {
+        self.overrides.is_expanded(self.default_expanded, entry_idx)
+    }
+
+    pub fn toggle_entry(&mut self, entry_idx: usize) {
+        self.overrides.toggle(entry_idx);
+    }
+
+    pub fn clear_overrides(&mut self) {
+        self.overrides.clear();
+    }
+
+    pub fn truncate(&mut self, len: usize) {
+        self.overrides.truncate(len);
+    }
+
+    pub fn remove_at(&mut self, pos: usize) {
+        self.overrides.remove_at(pos);
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct TranscriptState {
     pub(super) entries: Vec<TranscriptEntry>,
@@ -261,7 +370,7 @@ pub(super) struct TranscriptState {
     pub(super) messages: Vec<Message>,
     pub(super) has_leading_compaction_summary: bool,
     pub(super) scroll: ScrollState,
-    pub(super) expanded: bool,
+    pub(super) expand: ExpandState,
     pub(super) markdown_caches: RefCell<Vec<MarkdownCache>>,
 }
 
@@ -275,7 +384,7 @@ impl Default for TranscriptState {
             messages: Vec::new(),
             has_leading_compaction_summary: false,
             scroll: ScrollState::new(),
-            expanded: false,
+            expand: ExpandState::default(),
             markdown_caches: RefCell::new(Vec::new()),
         }
     }
@@ -323,6 +432,7 @@ impl TranscriptState {
         };
         self.messages.remove(msg_pos);
         self.entries.remove(entry_pos);
+        self.expand.remove_at(entry_pos);
         if entry_pos < self.visible_start {
             self.visible_start -= 1;
             self.hidden_turns = self.hidden_turns.saturating_sub(1);
@@ -345,6 +455,7 @@ impl TranscriptState {
         self.visible_start = 0;
         self.hidden_turns = 0;
         self.scroll.reset();
+        self.expand.clear_overrides();
         self.markdown_caches.borrow_mut().clear();
         self.messages = messages;
         self.has_leading_compaction_summary = has_leading_compaction_summary;
@@ -441,6 +552,7 @@ impl TranscriptState {
         self.messages.clear();
         self.has_leading_compaction_summary = false;
         self.scroll.reset();
+        self.expand.clear_overrides();
         self.markdown_caches.borrow_mut().clear();
     }
 
@@ -466,6 +578,7 @@ impl TranscriptState {
             let old_visible_start = self.visible_start;
             self.messages.truncate(msg_idx);
             self.entries.truncate(idx);
+            self.expand.truncate(idx);
             self.visible_start = self.visible_start.min(self.entries.len());
             self.hidden_turns = self
                 .entries
@@ -908,7 +1021,7 @@ impl ActivityState {
 
 #[cfg(test)]
 mod tests {
-    use super::TopScrollState;
+    use super::{ExpandState, TopScrollState};
 
     #[test]
     fn top_scroll_reset_clears_stale_viewport_and_max_scroll() {
@@ -927,5 +1040,48 @@ mod tests {
         assert_eq!(scroll.offset(), 0);
         assert_eq!(scroll.max_scroll(), 0);
         assert_eq!(scroll.viewport_height(), 0);
+    }
+
+    #[test]
+    fn expand_state_toggles_per_entry_clears_on_global_and_maintains_index_invariants() {
+        let mut expand = ExpandState::default();
+        assert!(!expand.default_expanded());
+        assert!(!expand.is_expanded(0));
+        assert!(!expand.is_expanded(1));
+
+        expand.toggle_entry(1);
+        assert!(!expand.is_expanded(0));
+        assert!(expand.is_expanded(1));
+
+        expand.toggle_entry(1);
+        assert!(!expand.is_expanded(1));
+
+        expand.toggle_entry(0);
+        expand.toggle_entry(2);
+        expand.toggle_entry(4);
+        expand.remove_at(2);
+        assert!(expand.is_expanded(0));
+        assert!(!expand.is_expanded(1));
+        assert!(!expand.is_expanded(2));
+        assert!(expand.is_expanded(3));
+        assert!(!expand.is_expanded(4));
+
+        expand.truncate(3);
+        assert!(expand.is_expanded(0));
+        assert!(!expand.is_expanded(3));
+
+        expand.toggle_all();
+        assert!(expand.default_expanded());
+        assert!(expand.is_expanded(0));
+        assert!(expand.is_expanded(1));
+
+        expand.toggle_entry(1);
+        assert!(expand.is_expanded(0));
+        assert!(!expand.is_expanded(1));
+
+        expand.set_default(false);
+        assert!(!expand.default_expanded());
+        assert!(!expand.is_expanded(0));
+        assert!(!expand.is_expanded(1));
     }
 }
