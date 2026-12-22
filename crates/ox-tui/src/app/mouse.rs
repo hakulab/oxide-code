@@ -34,6 +34,7 @@ impl App {
         ) {
             return None;
         }
+        self.pending_chord = None;
         let cleared_pending_quit = self.clear_pending_quit_at(now);
         if matches!(
             mouse.kind,

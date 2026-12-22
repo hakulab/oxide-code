@@ -9,6 +9,7 @@ use crate::diff::{DiffFile, DiffFileStatus, DiffScope, DiffSnapshot};
 use crate::input::overlay::Overlay;
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::HitTarget;
+use crate::render::statusline::parse_ansi_lines;
 use crate::render::ui::side_pane::split_wide;
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::test_support::key;
@@ -200,6 +201,7 @@ fn narrow_terminal_renders_diff_pane_fullscreen_and_hides_to_header_badge_on_esc
 #[test]
 fn narrow_diff_pane_renders_notice_bar_and_handles_tiny_height() {
     let mut app = test_app().with_messages(vec![Message::user("main msg")]);
+    app.set_statusline_lines(parse_ansi_lines(["status-row"]));
     _ = app.open_diff_pane(true);
     app.set_diff_snapshot(sample_snapshot(DiffScope::WorkingTree));
     app.upsert_notice(
@@ -220,9 +222,24 @@ fn narrow_diff_pane_renders_notice_bar_and_handles_tiny_height() {
         rendered.contains("Mouse capture: off, native text selection enabled (session only)"),
         "narrow focused diff pane must render primary notice in NoticeBar:\n{rendered}"
     );
+    assert!(
+        rendered.contains("status-row"),
+        "narrow focused diff pane should keep statusline below NoticeBar:\n{rendered}"
+    );
 
-    let tiny = render_buffer(&app, 80, 2);
-    assert_eq!(tiny.area, Rect::new(0, 0, 80, 2));
+    let tiny = render_to_string(&app, 80, 2);
+    assert!(
+        tiny.contains('╭'),
+        "tiny narrow diff pane should still render the diff pane frame:\n{tiny}"
+    );
+    assert!(
+        tiny.contains("status-row"),
+        "tiny narrow diff pane should keep the statusline row at height 2:\n{tiny}"
+    );
+    assert!(
+        !tiny.contains("Mouse capture: off"),
+        "tiny narrow diff pane must omit notice bar when height 2 leaves no room:\n{tiny}"
+    );
 }
 
 #[test]

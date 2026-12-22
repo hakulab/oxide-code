@@ -367,6 +367,15 @@ impl App {
     }
 
     fn continues_pending_chord(&self, key: &KeyEvent) -> bool {
+        let consumes_chords = matches!(
+            self.focus_target(),
+            FocusTarget::Normal(NormalFocus::DiffPane)
+        ) || (self.focus_target()
+            == FocusTarget::Normal(NormalFocus::Composer)
+            && self.composer.active_trigger.is_none());
+        if !consumes_chords {
+            return false;
+        }
         let Some(pending) = &self.pending_chord else {
             return false;
         };

@@ -421,8 +421,8 @@ mod tests {
     use crossterm::event::{
         DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
     };
-    use crossterm::execute;
     use crossterm::terminal::{EndSynchronizedUpdate, LeaveAlternateScreen};
+    use crossterm::{Command, execute};
 
     use super::{
         enter_screen, enter_screen_with, leave_screen, leave_screen_with,
@@ -444,10 +444,8 @@ mod tests {
             }
         }
 
-        let mut expected_enable = Vec::new();
-        execute!(&mut expected_enable, EnableMouseCapture).expect("encode EnableMouseCapture");
-        let mut expected_disable = Vec::new();
-        execute!(&mut expected_disable, DisableMouseCapture).expect("encode DisableMouseCapture");
+        let expected_enable = encode_seq(EnableMouseCapture);
+        let expected_disable = encode_seq(DisableMouseCapture);
 
         let state = AtomicBool::new(false);
         let mut out = Vec::new();
@@ -480,11 +478,8 @@ mod tests {
 
     #[test]
     fn terminal_mouse_capture_lifecycle_shares_atomic_state_across_suspend_resume_and_leave() {
-        let mut enable_mouse_seq = Vec::new();
-        execute!(&mut enable_mouse_seq, EnableMouseCapture).expect("encode EnableMouseCapture");
-        let mut disable_mouse_seq = Vec::new();
-        execute!(&mut disable_mouse_seq, DisableMouseCapture).expect("encode DisableMouseCapture");
-        let has_seq = |buf: &[u8], seq: &[u8]| buf.windows(seq.len()).any(|w| w == seq);
+        let enable_mouse_seq = encode_seq(EnableMouseCapture);
+        let disable_mouse_seq = encode_seq(DisableMouseCapture);
 
         let state = AtomicBool::new(false);
 
@@ -492,7 +487,7 @@ mod tests {
         enter_screen_with(&mut entered, &state, true, false).expect("enter_screen_with");
         assert!(state.load(Ordering::Acquire));
         assert!(
-            has_seq(&entered, &enable_mouse_seq),
+            contains_seq(&entered, &enable_mouse_seq),
             "enter_screen_with(mouse_capture=true) must emit EnableMouseCapture"
         );
 
@@ -504,7 +499,7 @@ mod tests {
         let mut suspended = Vec::new();
         leave_screen_with(&mut suspended, &state, false).expect("leave_screen_with while disabled");
         assert!(
-            !has_seq(&suspended, &disable_mouse_seq),
+            !contains_seq(&suspended, &disable_mouse_seq),
             "leave_screen_with must omit DisableMouseCapture after runtime disable"
         );
 
@@ -512,7 +507,7 @@ mod tests {
         reenter_screen_with(&mut resumed, &state, false)
             .expect("reenter_screen_with while disabled");
         assert!(
-            !has_seq(&resumed, &enable_mouse_seq),
+            !contains_seq(&resumed, &enable_mouse_seq),
             "reenter_screen_with must omit EnableMouseCapture while runtime capture is disabled"
         );
 
@@ -524,7 +519,7 @@ mod tests {
         let mut left = Vec::new();
         leave_screen_with(&mut left, &state, false).expect("leave_screen_with after re-enable");
         assert!(
-            has_seq(&left, &disable_mouse_seq),
+            contains_seq(&left, &disable_mouse_seq),
             "leave_screen_with must emit DisableMouseCapture after runtime re-enable"
         );
     }
@@ -557,52 +552,41 @@ mod tests {
 
     #[test]
     fn enter_and_leave_screen_omit_mouse_capture_when_disabled() {
-        let mut enable_mouse_seq = Vec::new();
-        execute!(&mut enable_mouse_seq, EnableMouseCapture).expect("encode EnableMouseCapture");
-        let mut disable_mouse_seq = Vec::new();
-        execute!(&mut disable_mouse_seq, DisableMouseCapture).expect("encode DisableMouseCapture");
+        let enable_mouse_seq = encode_seq(EnableMouseCapture);
+        let disable_mouse_seq = encode_seq(DisableMouseCapture);
 
         let mut entered_without_mouse = Vec::new();
         enter_screen(&mut entered_without_mouse, false, false).expect("enter_screen without mouse");
         assert!(
-            !entered_without_mouse
-                .windows(enable_mouse_seq.len())
-                .any(|w| w == enable_mouse_seq.as_slice()),
+            !contains_seq(&entered_without_mouse, &enable_mouse_seq),
             "enter_screen with mouse_capture=false must omit EnableMouseCapture"
         );
 
         let mut entered_with_mouse = Vec::new();
         enter_screen(&mut entered_with_mouse, true, false).expect("enter_screen with mouse");
         assert!(
-            entered_with_mouse
-                .windows(enable_mouse_seq.len())
-                .any(|w| w == enable_mouse_seq.as_slice()),
+            contains_seq(&entered_with_mouse, &enable_mouse_seq),
             "enter_screen with mouse_capture=true must emit EnableMouseCapture"
         );
 
         let mut left_without_mouse = Vec::new();
         leave_screen(&mut left_without_mouse, false, false).expect("leave_screen without mouse");
         assert!(
-            !left_without_mouse
-                .windows(disable_mouse_seq.len())
-                .any(|w| w == disable_mouse_seq.as_slice()),
+            !contains_seq(&left_without_mouse, &disable_mouse_seq),
             "leave_screen with mouse_capture=false must omit DisableMouseCapture"
         );
 
         let mut left_with_mouse = Vec::new();
         leave_screen(&mut left_with_mouse, true, false).expect("leave_screen with mouse");
         assert!(
-            left_with_mouse
-                .windows(disable_mouse_seq.len())
-                .any(|w| w == disable_mouse_seq.as_slice()),
+            contains_seq(&left_with_mouse, &disable_mouse_seq),
             "leave_screen with mouse_capture=true must emit DisableMouseCapture"
         );
     }
 
     #[test]
     fn reenter_screen_pops_before_pushing_keyboard_enhancement() {
-        let mut enable_mouse_seq = Vec::new();
-        execute!(&mut enable_mouse_seq, EnableMouseCapture).expect("encode EnableMouseCapture");
+        let enable_mouse_seq = encode_seq(EnableMouseCapture);
 
         for (mouse_capture, keyboard_enhancement) in
             [(false, false), (true, false), (false, true), (true, true)]
@@ -610,10 +594,7 @@ mod tests {
             let mut out = Vec::new();
             reenter_screen(&mut out, mouse_capture, keyboard_enhancement)
                 .expect("reenter_screen should succeed");
-            let has_mouse = out
-                .windows(enable_mouse_seq.len())
-                .any(|w| w == enable_mouse_seq.as_slice());
-            assert_eq!(has_mouse, mouse_capture);
+            assert_eq!(contains_seq(&out, &enable_mouse_seq), mouse_capture);
 
             let seq = String::from_utf8(out).expect("valid utf-8");
             if keyboard_enhancement {
@@ -636,10 +617,8 @@ mod tests {
 
     #[test]
     fn leave_screen_emits_end_synchronized_update_before_leaving_alternate_screen() {
-        let mut end_sync_seq = Vec::new();
-        execute!(&mut end_sync_seq, EndSynchronizedUpdate).expect("encode EndSynchronizedUpdate");
-        let mut leave_alt_seq = Vec::new();
-        execute!(&mut leave_alt_seq, LeaveAlternateScreen).expect("encode LeaveAlternateScreen");
+        let end_sync_seq = encode_seq(EndSynchronizedUpdate);
+        let leave_alt_seq = encode_seq(LeaveAlternateScreen);
 
         for (mouse_capture, keyboard_enhancement) in
             [(false, false), (true, false), (false, true), (true, true)]
@@ -664,34 +643,27 @@ mod tests {
 
     #[test]
     fn enter_reenter_and_leave_screen_toggle_focus_change_events() {
-        let mut enable_focus_seq = Vec::new();
-        execute!(&mut enable_focus_seq, EnableFocusChange).expect("encode EnableFocusChange");
-        let mut disable_focus_seq = Vec::new();
-        execute!(&mut disable_focus_seq, DisableFocusChange).expect("encode DisableFocusChange");
+        let enable_focus_seq = encode_seq(EnableFocusChange);
+        let disable_focus_seq = encode_seq(DisableFocusChange);
 
         let mut entered = Vec::new();
         enter_screen(&mut entered, false, false).expect("enter_screen should succeed");
         assert!(
-            entered
-                .windows(enable_focus_seq.len())
-                .any(|w| w == enable_focus_seq.as_slice()),
+            contains_seq(&entered, &enable_focus_seq),
             "enter_screen must emit EnableFocusChange"
         );
 
         let mut reentered = Vec::new();
         reenter_screen(&mut reentered, false, false).expect("reenter_screen should succeed");
         assert!(
-            reentered
-                .windows(enable_focus_seq.len())
-                .any(|w| w == enable_focus_seq.as_slice()),
+            contains_seq(&reentered, &enable_focus_seq),
             "reenter_screen must emit EnableFocusChange"
         );
 
         let mut left = Vec::new();
         leave_screen(&mut left, false, false).expect("leave_screen should succeed");
         assert!(
-            left.windows(disable_focus_seq.len())
-                .any(|w| w == disable_focus_seq.as_slice()),
+            contains_seq(&left, &disable_focus_seq),
             "leave_screen must emit DisableFocusChange"
         );
     }
@@ -757,5 +729,15 @@ mod tests {
                 .to_string()
                 .contains("unterminated quote")
         );
+    }
+
+    fn encode_seq(cmd: impl Command) -> Vec<u8> {
+        let mut seq = Vec::new();
+        execute!(&mut seq, cmd).expect("encode terminal command");
+        seq
+    }
+
+    fn contains_seq(buf: &[u8], seq: &[u8]) -> bool {
+        buf.windows(seq.len()).any(|window| window == seq)
     }
 }

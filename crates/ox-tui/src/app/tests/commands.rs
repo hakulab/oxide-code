@@ -1374,6 +1374,53 @@ fn toggle_mouse_capture_preserves_multi_chord_sequences_when_bound_to_second_cho
 }
 
 #[test]
+fn toggle_mouse_capture_ignores_stale_pending_chord_when_focus_leaves_chord_surface() {
+    let mut app = test_app();
+    app.keymap_mut()
+        .bind(KeyChord::ctrl('e'), CommandId::ToggleMouseCapture);
+    let t0 = Instant::now();
+
+    assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
+    app.open_palette();
+    assert!(app.overlay().is_some());
+
+    assert_eq!(
+        app.handle_key_at(ctrl('e'), t0 + Duration::from_millis(50)),
+        Some(AppAction::SetMouseCapture(false)),
+        "stale pending chord must not block global ToggleMouseCapture once focus moves to an overlay"
+    );
+    assert!(
+        app.overlay().is_some(),
+        "global ToggleMouseCapture should leave the overlay open"
+    );
+
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Esc), t0 + Duration::from_millis(60)),
+        None
+    );
+    assert!(app.overlay().is_none());
+
+    assert_eq!(
+        app.handle_key_at(ctrl('x'), t0 + Duration::from_millis(100)),
+        None
+    );
+    _ = app.handle_mouse_at(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        },
+        t0 + Duration::from_millis(120),
+    );
+    assert_eq!(
+        app.handle_key_at(ctrl('e'), t0 + Duration::from_millis(140)),
+        Some(AppAction::SetMouseCapture(false)),
+        "mouse interaction must clear a pending chord prefix before ToggleMouseCapture"
+    );
+}
+
+#[test]
 fn set_mouse_capture_false_clears_last_click_and_ignores_mouse_events() {
     let mut app =
         test_app().with_messages(vec![Message::user("first"), Message::assistant("reply")]);
