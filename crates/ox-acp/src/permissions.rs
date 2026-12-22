@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 /// Pending permission request awaiting an ACP `session/request_permission` response.
 #[derive(Debug)]
 pub(crate) struct PendingAcpPermission {
+    pub(crate) is_root: bool,
     pub(crate) tool_call_id: Option<String>,
     pub(crate) tool_name: String,
     pub(crate) arguments: Value,
@@ -57,6 +58,17 @@ impl PendingAcpPermission {
 pub(crate) struct AcpPermissionHandler {
     tx: mpsc::UnboundedSender<PendingAcpPermission>,
     cache: Arc<SessionPermissionCache>,
+    is_root: bool,
+}
+
+impl AcpPermissionHandler {
+    pub(crate) fn for_subagent(&self) -> Arc<Self> {
+        Arc::new(Self {
+            tx: self.tx.clone(),
+            cache: Arc::clone(&self.cache),
+            is_root: false,
+        })
+    }
 }
 
 #[async_trait]
@@ -72,6 +84,7 @@ impl PermissionHandler for AcpPermissionHandler {
         let cache_target = classify_permission_target(request);
         let (reply_tx, reply_rx) = oneshot::channel();
         let pending = PendingAcpPermission {
+            is_root: self.is_root,
             tool_call_id: request.tool_call_id.map(str::to_owned),
             tool_name: request.tool_name.to_owned(),
             arguments: request.arguments.clone(),
@@ -96,7 +109,14 @@ pub(crate) fn permission_channel() -> (
 ) {
     let (tx, rx) = mpsc::unbounded_channel();
     let cache = Arc::new(SessionPermissionCache::new());
-    (Arc::new(AcpPermissionHandler { tx, cache }), rx)
+    (
+        Arc::new(AcpPermissionHandler {
+            tx,
+            cache,
+            is_root: true,
+        }),
+        rx,
+    )
 }
 
 /// Maps an `ox` tool name and optional `read_only` hint to an ACP `ToolKind` string.

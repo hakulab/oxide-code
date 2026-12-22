@@ -48,7 +48,7 @@ Persistence-backed session methods (`session/list`, `session/load`, `session/res
 | `session/load`                         | Client → Server | Loads a persisted session by `sessionId`, replays history via `session/update`, and returns `{ modes, configOptions }`                                                |
 | `session/resume`                       | Client → Server | Reopens a persisted session by `sessionId` without replaying history and returns `{ modes, configOptions }`                                                           |
 | `session/fork`                         | Client → Server | Forks a persisted session into a new session with copied history, optional `cwd`, and no history replay, returning `{ sessionId, modes, configOptions }`              |
-| `session/close`                        | Client → Server | Cancels active and queued prompts on the session, runs `SessionEnd` hooks, and releases in-memory state while keeping persisted records intact                        |
+| `session/close`                        | Client → Server | Cancels active and queued prompts, shuts down background subagents, runs `SessionEnd` hooks, and releases in-memory state while keeping persisted records intact      |
 | `session/set_mode`                     | Client → Server | Updates the active session mode (`auto`, `plan`, `manual`, `yolo`)                                                                                                    |
 | `session/set_config_option`            | Client → Server | Updates `mode`, `model`, or `thought_level` and returns `{ configOptions }`                                                                                           |
 | `session/prompt`                       | Client → Server | Runs or queues a prompt turn on the target session, streams `session/update`, and returns `stopReason` and optional `usage`                                           |
@@ -57,7 +57,7 @@ Persistence-backed session methods (`session/list`, `session/load`, `session/res
 | `$/cancel_request` / `$/cancelRequest` | Client → Server | Cancels a single active or queued prompt matching `params.requestId` or `params.id` (no-op when unmatched)                                                            |
 | `shutdown`                             | Client → Server | Cancels active sessions, waits for clean teardown, acknowledges shutdown, and exits the stdio server loop                                                             |
 | `session/request_permission`           | Server → Client | Requests per-call or per-session approval for tool calls and `exit_plan_mode` transitions from the ACP client                                                         |
-| `session/update`                       | Server → Client | Streams text, reasoning, tool lifecycle (with locations and diffs), steering injections, usage, mode, config option, available commands, and compaction notifications |
+| `session/update`                       | Server → Client | Streams text, reasoning, tool lifecycle (with locations and diffs), steering injections, usage, mode, config option, available commands, compaction, and team updates |
 
 ## Concurrent Sessions, Queueing, and Steering
 
@@ -110,6 +110,15 @@ During `session/prompt` and `session/load` history replay, `ox acp` emits `sessi
 - `available_commands_update`: deterministically ordered `availableCommands` array emitted after `session/new`, `session/load`, `session/resume`, `session/fork`, and plugin restarts.
 - `steering_injected`: emitted when a mid-turn `_session/steering` message is injected into the conversation, carrying `mode` (`"queue"` or `"interrupt"`) and the encoded `content` block array. If a `UserPromptSubmit` hook blocks a user steering message, the server skips injection and persistence and emits a warning `notice` (or an `agent_thought_chunk` fallback when `clientCapabilities.session.notices` is not advertised).
 - `compaction_update` and `notice`: emitted when the client advertises `clientCapabilities.session.compaction` or `clientCapabilities.session.notices` during `initialize`. Clients that do not advertise these capabilities receive concise `agent_thought_chunk` fallback updates instead (`[compaction]` prefixed for compaction events).
+- `team_update`: emitted when the client advertises `clientCapabilities.session.team` during `initialize` and a session spawns background subagents or teammates. Structured payloads cover `spawned`, `state_changed`, and `agent_event` (`text_delta`, `thinking_delta`, `tool_call_start`, `tool_result`, `error`, and `prompt_rejected`). Clients that do not advertise `clientCapabilities.session.team` receive `[team]`-prefixed `agent_thought_chunk` summaries only for lifecycle transitions (`spawned` and `state_changed`) and omit incremental subagent execution events.
+
+## Background Subagents
+
+Each live ACP session owns an isolated [Subagent] team and in-memory peer mailbox (`root` plus any spawned background subagents or persistent teammates):
+
+- **Peer mail delivery**: Completion notifications and peer messages sent to `root` are replayed into the next root `session/prompt` turn via steering and pruned from the inbox once injected.
+- **Subagent-safe permission scoping**: Tool approval requests originating from background subagents are session-scoped rather than tied to the active root prompt turn. Completing or cancelling a single root prompt does not deny pending subagent permission prompts.
+- **Clean teardown**: `session/close`, `shutdown`, and stdio disconnect deny pending session-scoped permissions while draining new permission requests, cancel and await all background subagents, and unregister the session mailbox before running `SessionEnd` hooks or acknowledging `session/close`.
 
 ## Stop Reasons and Usage
 
@@ -124,4 +133,5 @@ During `session/prompt` and `session/load` history replay, `ox acp` emits `sessi
 [Permissions]: ../core/permissions.md#session-modes
 [Provider]: ../core/cli.md#provider-flags
 [Session]: ../core/cli.md#session-flags
+[Subagent]: ./subagents.md
 [Workspace]: ../core/cli.md#workspace-flags

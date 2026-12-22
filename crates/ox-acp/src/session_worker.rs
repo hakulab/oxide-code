@@ -11,15 +11,17 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use ox_core::agent::{
     AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, RunOptions, SteeringMessage,
-    SteeringMode, SteeringSender, steering_channel,
+    SteeringMode, SteeringOrigin, SteeringSender, steering_channel,
 };
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{StopReason, Usage};
 use ox_core::commands::HeadlessCommandCatalog;
 use ox_core::hooks::PermissionDecision;
+use ox_core::mailbox::ROOT_PEER_ID;
 use ox_core::message::{ContentBlock, Message};
 use ox_core::prompt::PromptSection;
 use ox_core::session::{SessionLease, SessionStore, derive_session_title};
+use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::RpcError;
 use ox_sys::sync::lock_unpoisoned;
@@ -51,6 +53,7 @@ const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) struct ClientSessionCapabilities {
     pub(crate) compaction: bool,
     pub(crate) notices: bool,
+    pub(crate) team: bool,
 }
 
 /// A decoded `session/prompt` request waiting to execute on its session worker.
@@ -133,6 +136,8 @@ pub(crate) struct SessionWorkerInit {
     pub(crate) session: AcpSession,
     pub(crate) messages: Vec<Message>,
     pub(crate) permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
+    pub(crate) team: Option<Arc<TeamHandle>>,
+    pub(crate) team_event_rx: Option<mpsc::UnboundedReceiver<TeamEvent>>,
     pub(crate) needs_title_update: bool,
     pub(crate) command_catalog: HeadlessCommandCatalog,
     pub(crate) writer: OutboundWriter,
@@ -150,6 +155,8 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         session: init.session,
         messages: init.messages,
         permission_rx: init.permission_rx,
+        team: init.team,
+        team_event_rx: init.team_event_rx,
         cumulative_usage: Usage::default(),
         cumulative_cost_usd: None,
         latest_context_tokens: 0,
@@ -175,6 +182,8 @@ struct SessionWorker {
     session: AcpSession,
     messages: Vec<Message>,
     permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
+    team: Option<Arc<TeamHandle>>,
+    team_event_rx: Option<mpsc::UnboundedReceiver<TeamEvent>>,
     cumulative_usage: Usage,
     cumulative_cost_usd: Option<f64>,
     latest_context_tokens: u64,
@@ -223,6 +232,19 @@ impl SessionWorker {
                     }
                     continue;
                 }
+                event = recv_team_event(&mut self.team_event_rx) => {
+                    match event {
+                        Some(event) => {
+                            if self.write_team_event(&event).await == WriteStatus::Closed {
+                                break;
+                            }
+                        }
+                        None => {
+                            self.team_event_rx = None;
+                        }
+                    }
+                    continue;
+                }
                 cmd = self.cmd_rx.recv() => match cmd {
                     Some(cmd) => cmd,
                     None => break,
@@ -235,6 +257,7 @@ impl SessionWorker {
         }
 
         self.session_cancel.cancel();
+        self.shutdown_team().await;
         self.permissions.deny_for_session(&self.session_id);
         while let Ok(stale) = self.permission_rx.try_recv() {
             stale.respond(PermissionDecision::Deny);
@@ -313,6 +336,7 @@ impl SessionWorker {
             SessionCommand::Close { id } => {
                 self.session_cancel.cancel();
                 _ = self.cancel_queued_prompts().await;
+                self.shutdown_team().await;
                 self.session.agent().run_session_end_hooks().await;
                 if let Some(id) = id {
                     _ = self.send_result(id, json!({})).await;
@@ -323,6 +347,7 @@ impl SessionWorker {
             SessionCommand::Shutdown => {
                 self.session_cancel.cancel();
                 _ = self.cancel_queued_prompts().await;
+                self.shutdown_team().await;
                 true
             }
         }
@@ -338,6 +363,10 @@ impl SessionWorker {
 
         let cancel = CancellationToken::new();
         let (steering_tx, steering_rx) = steering_channel();
+        if let Some(team) = &self.team {
+            team.mailbox()
+                .rebind_and_replay(ROOT_PEER_ID, steering_tx.clone());
+        }
         let session_end_count_before = self.session.agent().session_end_hook_count();
         let tools = Arc::clone(self.session.agent().tools());
         let stream = self.session.agent().run(
@@ -351,7 +380,15 @@ impl SessionWorker {
             .drive_prompt_stream(id.as_ref(), &tools, stream, cancel, steering_tx)
             .await;
 
-        if self.in_flight_commands.is_empty() {
+        let peer_mail_injected = outcome.peer_mail_injected();
+        if peer_mail_injected > 0
+            && let Some(team) = &self.team
+        {
+            team.mailbox()
+                .prune_inbox_prefix(ROOT_PEER_ID, peer_mail_injected);
+        }
+
+        if self.in_flight_commands.is_empty() && self.team.is_none() {
             while let Ok(stale) = self.permission_rx.try_recv() {
                 stale.respond(PermissionDecision::Deny);
             }
@@ -363,6 +400,7 @@ impl SessionWorker {
                 compacted,
                 saw_steering_injected,
                 saw_assistant_output,
+                ..
             } => {
                 if compacted || saw_steering_injected {
                     self.reload_session_messages(user_message);
@@ -423,7 +461,7 @@ impl SessionWorker {
                 }
 
                 Some(pending) = self.permission_rx.recv() => {
-                    let is_prompt_owned = pending.tool_call_id.is_some();
+                    let is_prompt_owned = pending.is_root && pending.tool_call_id.is_some();
                     match self.send_permission_request(pending).await {
                         PermissionSendStatus::Closed => break WorkerControl::OutputClosed,
                         PermissionSendStatus::Written(Some(req_id)) => {
@@ -434,6 +472,19 @@ impl SessionWorker {
                             }
                         }
                         PermissionSendStatus::Written(None) => {}
+                    }
+                }
+
+                event = recv_team_event(&mut self.team_event_rx) => {
+                    match event {
+                        Some(event) => {
+                            if self.write_team_event(&event).await == WriteStatus::Closed {
+                                break WorkerControl::OutputClosed;
+                            }
+                        }
+                        None => {
+                            self.team_event_rx = None;
+                        }
                     }
                 }
 
@@ -482,8 +533,11 @@ impl SessionWorker {
                             Some(AgentEvent::Compacted { .. }) => {
                                 state.compacted = true;
                             }
-                            Some(AgentEvent::SteeringInjected { .. }) => {
+                            Some(AgentEvent::SteeringInjected { origin, .. }) => {
                                 state.saw_steering_injected = true;
+                                if origin == SteeringOrigin::PeerMail {
+                                    state.peer_mail_injected += 1;
+                                }
                             }
                             Some(AgentEvent::PromptRejected { .. }) => {
                                 prompt_rejected = true;
@@ -495,7 +549,11 @@ impl SessionWorker {
                     }
 
                     Some(pending) = self.permission_rx.recv() => {
-                        if pending.tool_call_id.is_some() || self.in_flight_commands.is_empty() {
+                        let is_prompt_owned = pending.is_root && pending.tool_call_id.is_some();
+                        if !matches!(control, WorkerControl::CancelActivePrompt)
+                            || is_prompt_owned
+                            || (self.in_flight_commands.is_empty() && self.team.is_none())
+                        {
                             pending.respond(PermissionDecision::Deny);
                         } else if let PermissionSendStatus::Written(Some(req_id)) =
                             self.send_permission_request(pending).await
@@ -518,6 +576,7 @@ impl SessionWorker {
             turn_usage: state.turn_usage,
             compacted: state.compacted,
             saw_steering_injected: state.saw_steering_injected,
+            peer_mail_injected: state.peer_mail_injected,
             prompt_rejected,
             control,
         })
@@ -538,6 +597,7 @@ impl SessionWorker {
                 turn_usage: state.turn_usage,
                 compacted: state.compacted,
                 saw_steering_injected: state.saw_steering_injected,
+                peer_mail_injected: state.peer_mail_injected,
                 prompt_rejected: false,
                 control: WorkerControl::Continue,
             }));
@@ -554,6 +614,7 @@ impl SessionWorker {
                     turn_usage: state.turn_usage,
                     compacted: state.compacted,
                     saw_steering_injected: state.saw_steering_injected,
+                    peer_mail_injected: state.peer_mail_injected,
                     prompt_rejected: false,
                     control: WorkerControl::Continue,
                 }))
@@ -566,6 +627,7 @@ impl SessionWorker {
                     compacted: state.compacted,
                     saw_steering_injected: state.saw_steering_injected,
                     saw_assistant_output: state.saw_assistant_output,
+                    peer_mail_injected: state.peer_mail_injected,
                 })
             }
 
@@ -576,6 +638,7 @@ impl SessionWorker {
                     compacted: state.compacted,
                     saw_steering_injected: state.saw_steering_injected,
                     saw_assistant_output: state.saw_assistant_output,
+                    peer_mail_injected: state.peer_mail_injected,
                 })
             }
 
@@ -595,6 +658,15 @@ impl SessionWorker {
             other => {
                 state.compacted |= matches!(other, AgentEvent::Compacted { .. });
                 state.saw_steering_injected |= matches!(other, AgentEvent::SteeringInjected { .. });
+                if matches!(
+                    other,
+                    AgentEvent::SteeringInjected {
+                        origin: SteeringOrigin::PeerMail,
+                        ..
+                    }
+                ) {
+                    state.peer_mail_injected += 1;
+                }
                 state.saw_assistant_output |= is_assistant_output(&other);
                 if self
                     .write_agent_update(tools, &mut state.tool_calls, other)
@@ -718,6 +790,7 @@ impl SessionWorker {
             saw_steering_injected,
             prompt_rejected,
             control,
+            ..
         } = done;
 
         if let Some(updated) = final_messages {
@@ -793,12 +866,14 @@ impl SessionWorker {
 
             WorkerControl::OutputClosed => {
                 self.session_cancel.cancel();
+                self.shutdown_team().await;
                 true
             }
 
             WorkerControl::Close(close_id) => {
                 self.session_cancel.cancel();
                 _ = self.cancel_queued_prompts().await;
+                self.shutdown_team().await;
                 if self.session.agent().session_end_hook_count() == session_end_count_before {
                     self.session.agent().run_session_end_hooks().await;
                 }
@@ -811,9 +886,31 @@ impl SessionWorker {
             WorkerControl::Shutdown => {
                 self.session_cancel.cancel();
                 _ = self.cancel_queued_prompts().await;
+                self.shutdown_team().await;
                 true
             }
         }
+    }
+
+    async fn shutdown_team(&mut self) {
+        let Some(team) = self.team.take() else {
+            self.team_event_rx = None;
+            return;
+        };
+        self.permissions.deny_for_session(&self.session_id);
+        let shutdown = team.shutdown_all();
+        tokio::pin!(shutdown);
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut shutdown => break,
+                Some(pending) = self.permission_rx.recv() => {
+                    pending.respond(PermissionDecision::Deny);
+                }
+            }
+        }
+        team.mailbox().unregister(ROOT_PEER_ID);
+        self.team_event_rx = None;
     }
 
     async fn handle_enqueue_prompt(
@@ -979,6 +1076,7 @@ struct ActiveTurnState {
     tool_calls: HashMap<String, InFlightToolCall>,
     compacted: bool,
     saw_steering_injected: bool,
+    peer_mail_injected: usize,
     saw_assistant_output: bool,
     turn_usage: Option<Usage>,
     context_window: Option<u64>,
@@ -1006,6 +1104,7 @@ struct CompletedPromptTurn {
     turn_usage: Option<Usage>,
     compacted: bool,
     saw_steering_injected: bool,
+    peer_mail_injected: usize,
     prompt_rejected: bool,
     control: WorkerControl,
 }
@@ -1017,7 +1116,28 @@ enum PromptOutcome {
         compacted: bool,
         saw_steering_injected: bool,
         saw_assistant_output: bool,
+        peer_mail_injected: usize,
     },
+}
+
+impl PromptOutcome {
+    const fn peer_mail_injected(&self) -> usize {
+        match self {
+            Self::Done(done) => done.peer_mail_injected,
+            Self::Error {
+                peer_mail_injected, ..
+            } => *peer_mail_injected,
+        }
+    }
+}
+
+pub(super) async fn recv_team_event(
+    rx: &mut Option<mpsc::UnboundedReceiver<TeamEvent>>,
+) -> Option<TeamEvent> {
+    match rx.as_mut() {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
 }
 
 fn is_assistant_output(event: &AgentEvent) -> bool {

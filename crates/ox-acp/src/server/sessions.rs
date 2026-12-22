@@ -72,10 +72,12 @@ where
 
         let session_id = generate_session_id();
         let (permission_handler, permission_rx) = permission_channel();
+        let subagent_permission_handler = permission_handler.for_subagent();
         let req = AcpSessionRequest {
             session_id: session_id.clone(),
             cwd: parsed.cwd,
             permission_handler,
+            subagent_permission_handler,
         };
         let mut session = match (self.factory)(req).await {
             Ok(session) => session,
@@ -277,10 +279,12 @@ where
             persisted.is_dir().then_some(persisted)
         });
         let (permission_handler, permission_rx) = permission_channel();
+        let subagent_permission_handler = permission_handler.for_subagent();
         let req = AcpSessionRequest {
             session_id: forked.id.clone(),
             cwd,
             permission_handler,
+            subagent_permission_handler,
         };
         let mut session = match (self.factory)(req).await {
             Ok(session) => session,
@@ -422,10 +426,12 @@ where
             persisted.is_dir().then_some(persisted)
         });
         let (permission_handler, permission_rx) = permission_channel();
+        let subagent_permission_handler = permission_handler.for_subagent();
         let mut session = match (self.factory)(AcpSessionRequest {
             session_id: parsed.session_id.clone(),
             cwd,
             permission_handler,
+            subagent_permission_handler,
         })
         .await
         {
@@ -544,7 +550,7 @@ where
     ) {
         let SessionRegistration {
             session_id,
-            session,
+            mut session,
             messages,
             permission_rx,
             needs_title_update,
@@ -554,11 +560,14 @@ where
             _ = old.cmd_tx.send(SessionCommand::Shutdown);
             self.retire_task(session_id.clone(), old.join);
         }
+        let (team, team_event_rx) = session.take_team();
         let handle = spawn_session_worker(SessionWorkerInit {
             session_id: session_id.clone(),
             session,
             messages,
             permission_rx,
+            team,
+            team_event_rx,
             needs_title_update,
             command_catalog,
             writer: self.writer.clone(),

@@ -24,7 +24,7 @@ use ox_core::doctor::DoctorRunner;
 use ox_core::plugin::PluginLifecycleEvent;
 use ox_core::prompt::PromptSection;
 use ox_core::session::SessionStore;
-use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
+use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle};
 use ox_jsonrpc::RpcError;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
@@ -79,8 +79,11 @@ pub struct AcpSessionRequest {
     pub session_id: String,
     /// Optional working directory override supplied by the ACP client.
     pub cwd: Option<PathBuf>,
-    /// Permission handler bridging tool approval requests back over ACP stdio.
+    /// Permission handler bridging root agent tool approval requests back over ACP stdio.
     pub permission_handler: Arc<dyn PermissionHandler>,
+    /// Permission handler bridging background subagent tool approval requests back over ACP stdio
+    /// with session-scoped lifetime.
+    pub subagent_permission_handler: Arc<dyn PermissionHandler>,
 }
 
 type ModelChangeCallback = Box<dyn FnMut(&ResolvedModelTarget) + Send>;
@@ -95,6 +98,8 @@ pub struct AcpSession {
     active_model_key: Option<String>,
     provider: Option<String>,
     doctor_runner: Option<Arc<dyn DoctorRunner>>,
+    team: Option<Arc<TeamHandle>>,
+    team_event_rx: Option<mpsc::UnboundedReceiver<TeamEvent>>,
     on_model_change: Option<ModelChangeCallback>,
     on_plugin_manifest_refresh: Option<PluginManifestRefreshCallback>,
     on_drop: Option<DropCallback>,
@@ -109,10 +114,25 @@ impl AcpSession {
             active_model_key: None,
             provider: None,
             doctor_runner: None,
+            team: None,
+            team_event_rx: None,
             on_model_change: None,
             on_plugin_manifest_refresh: None,
             on_drop: None,
         }
+    }
+
+    /// Attaches a per-session [`TeamHandle`] and live [`TeamEvent`] receiver for background
+    /// subagent orchestration and status streaming.
+    #[must_use]
+    pub fn with_team(
+        mut self,
+        team: Arc<TeamHandle>,
+        event_rx: mpsc::UnboundedReceiver<TeamEvent>,
+    ) -> Self {
+        self.team = Some(team);
+        self.team_event_rx = Some(event_rx);
+        self
     }
 
     /// Attaches a [`DoctorRunner`], advertising and enabling the headless `/doctor` command.
@@ -225,6 +245,15 @@ impl AcpSession {
 
     pub(crate) fn doctor_runner(&self) -> Option<&Arc<dyn DoctorRunner>> {
         self.doctor_runner.as_ref()
+    }
+
+    pub(crate) fn take_team(
+        &mut self,
+    ) -> (
+        Option<Arc<TeamHandle>>,
+        Option<mpsc::UnboundedReceiver<TeamEvent>>,
+    ) {
+        (self.team.take(), self.team_event_rx.take())
     }
 }
 

@@ -11,6 +11,7 @@ use ox_core::compaction::CompactionTrigger;
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
 use ox_core::permissions::SessionMode;
+use ox_core::subagent::TeamEvent;
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::{Request as RpcRequest, RpcError};
 use serde_json::{Value, json};
@@ -20,7 +21,8 @@ use super::registry::permission_options_for;
 use crate::config::{SessionConfigOption, build_config_options};
 use crate::permissions::{PendingAcpPermission, classify_tool_kind, format_tool_title};
 use crate::updates::{
-    ToolResultUpdate, build_tool_result_updates, build_usage_update, extract_tool_locations,
+    ToolResultUpdate, build_team_update, build_tool_result_updates, build_usage_update,
+    extract_tool_locations,
 };
 use crate::writer::{OutboundWriter, WriteStatus};
 
@@ -126,6 +128,13 @@ impl SessionWorker {
             return PermissionSendStatus::Closed;
         }
         PermissionSendStatus::Written(Some(req_id))
+    }
+
+    pub(super) async fn write_team_event(&mut self, event: &TeamEvent) -> WriteStatus {
+        let Some(update) = build_team_update(event, self.client_session_caps.team) else {
+            return self.write_status();
+        };
+        self.send_session_update(update).await
     }
 
     pub(super) async fn write_usage_update(

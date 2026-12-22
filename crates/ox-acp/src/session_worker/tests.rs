@@ -66,6 +66,8 @@ fn make_worker(
         session: AcpSession::new(agent),
         messages,
         permission_rx,
+        team: None,
+        team_event_rx: None,
         cumulative_usage: Usage::default(),
         cumulative_cost_usd: None,
         latest_context_tokens: 0,
@@ -83,6 +85,7 @@ fn make_worker(
         client_session_caps: ClientSessionCapabilities {
             compaction: compaction_cap,
             notices: false,
+            team: false,
         },
     };
     (worker, cmd_tx, out_rx, permissions, perm_handler)
@@ -109,6 +112,7 @@ async fn finish_prompt_turn_and_persist_helpers_handle_store_errors() {
                 turn_usage: None,
                 compacted: false,
                 saw_steering_injected: false,
+                peer_mail_injected: 0,
                 prompt_rejected: false,
                 control: WorkerControl::Continue,
             },
@@ -139,6 +143,7 @@ async fn finish_prompt_turn_and_persist_helpers_handle_store_errors() {
                 turn_usage: None,
                 compacted: false,
                 saw_steering_injected: false,
+                peer_mail_injected: 0,
                 prompt_rejected: false,
                 control: WorkerControl::Continue,
             },
@@ -2085,6 +2090,7 @@ async fn prompt_rejected_returns_error_and_skips_persistence_on_normal_and_cance
             compacted: false,
             saw_steering_injected: false,
             saw_assistant_output: false,
+            peer_mail_injected: 0,
         } if message == "Blocked by hook: blocked by policy"
     ));
 

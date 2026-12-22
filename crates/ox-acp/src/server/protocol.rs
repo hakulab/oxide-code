@@ -23,6 +23,7 @@ pub(super) struct RawClientCapabilities {
 pub(super) struct RawClientSessionCapabilities {
     pub(super) compaction: Option<bool>,
     pub(super) notices: Option<bool>,
+    pub(super) team: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
