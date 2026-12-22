@@ -24,21 +24,33 @@ use crate::test_support::{
 };
 
 fn render_frame(app: &App, width: u16, height: u16) -> (Buffer, Position) {
+    let (buf, cursor) = render_frame_with_visible_cursor(app, width, height);
+    (buf, cursor.expect("expected visible cursor"))
+}
+
+fn render_frame_with_visible_cursor(
+    app: &App,
+    width: u16,
+    height: u16,
+) -> (Buffer, Option<Position>) {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
     terminal
         .draw(|frame| render(app, frame))
         .expect("draw frame");
-    let cursor = terminal.get_cursor_position().expect("cursor position");
+    let cursor = terminal
+        .backend()
+        .cursor_visible()
+        .then(|| terminal.backend().cursor_position());
     (terminal.backend().buffer().clone(), cursor)
 }
 
 fn render_buffer(app: &App, width: u16, height: u16) -> Buffer {
-    render_frame(app, width, height).0
+    render_frame_with_visible_cursor(app, width, height).0
 }
 
 fn render_to_string(app: &App, width: u16, height: u16) -> String {
-    render_with_cursor(app, width, height).0
+    buffer_text(&render_buffer(app, width, height))
 }
 
 fn render_with_cursor(app: &App, width: u16, height: u16) -> (String, Position) {
@@ -47,7 +59,7 @@ fn render_with_cursor(app: &App, width: u16, height: u16) -> (String, Position) 
 }
 
 fn render_snapshot(app: &App, width: u16, height: u16) -> String {
-    render_snapshot_with_cursor(app, width, height).0
+    buffer_snapshot(&render_buffer(app, width, height))
 }
 
 fn render_snapshot_with_cursor(app: &App, width: u16, height: u16) -> (String, Position) {
