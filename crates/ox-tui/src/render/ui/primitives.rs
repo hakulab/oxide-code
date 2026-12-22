@@ -185,12 +185,6 @@ pub(super) fn render_divider(
     frame.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), area);
 }
 
-pub(super) fn fg_only(style: Style) -> Style {
-    style
-        .fg
-        .map_or_else(Style::default, |fg| Style::default().fg(fg))
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct InlineDraftFooter<'a> {
     pub(super) prefix: &'a str,

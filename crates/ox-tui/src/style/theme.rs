@@ -452,6 +452,12 @@ pub struct RenderCtx<'a> {
     pub expanded: bool,
 }
 
+pub(crate) fn fg_only(style: Style) -> Style {
+    style
+        .fg
+        .map_or_else(Style::default, |fg| Style::default().fg(fg))
+}
+
 fn parse_builtin_table(raw: &str) -> toml::Table {
     toml::from_str(raw).expect("bundled built-in theme TOML must be valid")
 }

@@ -5,12 +5,15 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::message::Message;
 use ox_core::subagent::TeammateState;
+use ratatui::buffer::Buffer;
+use ratatui::style::Modifier;
+use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
-    type_text,
+    ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, row_text,
+    test_app, type_text,
 };
-use crate::app::AppAction;
+use crate::app::{App, AppAction};
 use crate::render::hit_map::HitTarget;
 use crate::style::config::{
     Density, GlyphFrames, MessagePrefix, TuiConfig, load_builtin_tui_preset, resolve_tui_config,
@@ -425,41 +428,292 @@ fn render_trims_trailing_blank_lines_in_thinking_blocks() {
 }
 
 #[test]
-fn render_collapsed_thinking_truncates_utf8_preview_and_skips_leading_blank_line() {
-    let fifty_nine = "é".repeat(59);
-    let sixty = "é".repeat(60);
+fn render_collapsed_thinking_renders_inline_markdown_and_skips_blank_or_syntax_only_lines() {
     let cases = [
-        (
-            "exact_60",
-            format!("{sixty}\nsecond"),
-            format!("▎ ▸ {sixty} (+1 line)"),
+        CollapsedThinkingCase::new(
+            "bold_code_italic_link",
+            "**Inspect** `Cargo.toml` and *verify* [docs](https://example.com)\nline two",
+            Some("line two"),
+            "▸  Inspect Cargo.toml and verify docs (+1 line)",
         ),
-        (
-            "over_60",
-            format!("{sixty}é\nsecond"),
-            format!("▎ ▸ {fifty_nine}… (+1 line)"),
+        CollapsedThinkingCase::new(
+            "heading",
+            "# Investigate layout\ndetails",
+            Some("details"),
+            "▸  Investigate layout (+1 line)",
         ),
-        (
+        CollapsedThinkingCase::new(
+            "indented_markdown",
+            "    **bold**\nsecond",
+            Some("second"),
+            "▸  bold (+1 line)",
+        ),
+        CollapsedThinkingCase::new(
+            "trimmed_inline_code_spaces",
+            "`  foo`\nsecond",
+            Some("second"),
+            "▸  foo (+1 line)",
+        ),
+        CollapsedThinkingCase::new(
+            "trimmed_link_spaces",
+            "[ docs ](https://example.com)\nsecond",
+            Some("second"),
+            "▸  docs (+1 line)",
+        ),
+        CollapsedThinkingCase::new(
             "leading_blank",
-            "\nfirst real line\nsecond".to_owned(),
-            "▎ ▸ first real line (+2 lines)".to_owned(),
+            "\nfirst real line\nsecond",
+            Some("second"),
+            "▸  first real line (+2 lines)",
+        ),
+        CollapsedThinkingCase::new(
+            "syntax_only_rule_first_line",
+            "---\nreal thought",
+            None,
+            "▸  real thought (+1 line)",
+        ),
+        CollapsedThinkingCase::new(
+            "syntax_only_bold_spaces",
+            "** **\nactual plan\nmore",
+            Some("more"),
+            "▸  actual plan (+2 lines)",
+        ),
+        CollapsedThinkingCase::new(
+            "whitespace_only_inline_code",
+            "` `\nactual plan",
+            None,
+            "▸  actual plan (+1 line)",
+        ),
+        CollapsedThinkingCase::new(
+            "all_syntax_only_fallback",
+            "---\n***",
+            None,
+            "▸  ... (+1 line)",
         ),
     ];
 
-    for (name, thinking, expected_row) in cases {
-        let mut app = test_app();
-        app.submit_user_message("hi".into(), Vec::new());
-        app.set_turn_started_at(None);
-        app.apply_agent_event(AgentEvent::ThinkingDelta(thinking));
+    assert_collapsed_thinking_cases(&cases);
+}
 
-        let screen = render_snapshot(&app, 100, 12);
-        assert!(!screen.contains("second"), "{name}:\n{screen}");
+#[test]
+fn render_collapsed_thinking_truncates_utf8_ascii_and_cjk_previews() {
+    let fifty_nine_e = "é".repeat(59);
+    let sixty_e = "é".repeat(60);
+    let seventy = "a".repeat(70);
+    let fifty_nine = "a".repeat(59);
+    let fifty_seven = "a".repeat(57);
+    let thirty_one_cjk = "你".repeat(31);
+    let twenty_nine_cjk = "你".repeat(29);
+
+    let cases = [
+        CollapsedThinkingCase::new(
+            "exact_60_utf8",
+            format!("{sixty_e}\nsecond"),
+            Some("second"),
+            format!("▸  {sixty_e} (+1 line)"),
+        ),
+        CollapsedThinkingCase::new(
+            "over_60_utf8",
+            format!("{sixty_e}é\nsecond"),
+            Some("second"),
+            format!("▸  {fifty_nine_e}… (+1 line)"),
+        ),
+        CollapsedThinkingCase::new(
+            "over_60_bold",
+            format!("**{seventy}**\nsecond"),
+            Some("second"),
+            format!("▸  {fifty_nine}… (+1 line)"),
+        ),
+        CollapsedThinkingCase::new(
+            "over_60_ascii_preset",
+            format!("{seventy}\nsecond"),
+            Some("second"),
+            format!(">  {fifty_seven}... (+1 line)"),
+        )
+        .with_preset("ascii", ">  "),
+        CollapsedThinkingCase::new(
+            "over_60_cjk",
+            format!("{thirty_one_cjk}\nsecond"),
+            Some("second"),
+            format!("▸  {twenty_nine_cjk}… (+1 line)"),
+        ),
+    ];
+
+    assert_collapsed_thinking_cases(&cases);
+}
+
+#[test]
+fn render_collapsed_thinking_aligns_gutter_with_collapsed_tool_calls() {
+    for (name, marker) in [("default", "▸"), ("custom_ascii_brackets", "[+]")] {
+        let mut cfg = TuiConfig::default();
+        cfg.glyphs.tool_collapsed = marker.to_owned();
+        let mut app = test_app().with_tui_config(cfg);
+        let theme = app.theme().clone();
+        app.submit_user_message("check".into(), Vec::new());
+        app.apply_agent_event(AgentEvent::ThinkingDelta("step one\nstep two".into()));
+        app.apply_agent_event(AgentEvent::ToolCallStart {
+            id: "c1".into(),
+            name: "read".into(),
+            arguments: serde_json::json!({"path": "Cargo.toml"}),
+            summary: None,
+        });
+        app.apply_agent_event(AgentEvent::ToolResult {
+            call_id: "c1".into(),
+            name: "read".into(),
+            content: "ok".into(),
+            is_error: false,
+            display: None,
+        });
+        app.set_turn_started_at(None);
+
+        let screen = render_snapshot(&app, 80, 16);
+        let expected_prefix = format!("{marker}  ");
         let thinking_row = screen
             .lines()
-            .find(|row| row.contains("▎ ▸"))
+            .find(|line| line.contains("step one (+1 line)"))
             .unwrap_or_else(|| panic!("{name}: missing collapsed thinking row:\n{screen}"));
-        assert_eq!(thinking_row, expected_row, "{name}");
+        let tool_row = screen
+            .lines()
+            .find(|line| line.contains("read") && line.contains("Cargo.toml"))
+            .unwrap_or_else(|| panic!("{name}: missing collapsed tool row:\n{screen}"));
+
+        assert!(
+            thinking_row.starts_with(&expected_prefix),
+            "{name}: collapsed thinking should start at col 0 with `{expected_prefix}`, got `{thinking_row}`"
+        );
+        assert!(
+            tool_row.starts_with(&expected_prefix),
+            "{name}: collapsed tool should start at col 0 with `{expected_prefix}`, got `{tool_row}`"
+        );
+
+        let buf = render_buffer(&app, 80, 16);
+        let thinking_y = (0..16)
+            .find(|&y| row_text(&buf, y).contains("step one (+1 line)"))
+            .expect("thinking row y");
+        assert_eq!(buf[(0, thinking_y)].style().fg, theme.chrome.muted.fg);
+        assert_eq!(
+            buf[(0, thinking_y)].style().add_modifier,
+            theme.chrome.muted.add_modifier
+        );
     }
+}
+
+#[test]
+fn render_collapsed_thinking_styles_inline_markdown_and_truncated_ellipsis() {
+    let app = collapsed_thinking_app("**Bold** `code` [link](https://example.com)\nsecond", None);
+    let theme = app.theme().clone();
+
+    let buf = render_buffer(&app, 80, 12);
+
+    let y = (0..12)
+        .find(|&row| buf[(0, row)].symbol() == "▸")
+        .expect("collapsed thinking row");
+    assert_eq!(buf[(0, y)].style().fg, theme.chrome.muted.fg);
+    assert_eq!(
+        buf[(0, y)].style().add_modifier,
+        theme.chrome.muted.add_modifier
+    );
+    assert_eq!(buf[(3, y)].symbol(), "B");
+    assert!(
+        buf[(3, y)].style().add_modifier.contains(Modifier::BOLD),
+        "expected BOLD on `B` of Bold"
+    );
+    assert_eq!(buf[(8, y)].symbol(), "c");
+    assert_eq!(buf[(8, y)].style().fg, theme.markdown.inline_code.fg);
+    assert!(
+        !buf[(8, y)].style().add_modifier.contains(Modifier::ITALIC),
+        "inline code in thinking summary should not be italic"
+    );
+    assert_eq!(buf[(13, y)].symbol(), "l");
+    assert_eq!(buf[(13, y)].style().fg, theme.markdown.link.fg);
+
+    let seventy = "a".repeat(70);
+    let truncated_thinking = format!("**{seventy}**\nsecond");
+    let truncated_app = collapsed_thinking_app(&truncated_thinking, None);
+
+    let truncated_buf = render_buffer(&truncated_app, 100, 12);
+
+    let ty = (0..12)
+        .find(|&row| truncated_buf[(0, row)].symbol() == "▸")
+        .expect("truncated collapsed thinking row");
+    assert_eq!(truncated_buf[(0, ty)].style().fg, theme.chrome.muted.fg);
+    assert_eq!(
+        truncated_buf[(0, ty)].style().add_modifier,
+        theme.chrome.muted.add_modifier
+    );
+    assert_eq!(truncated_buf[(3, ty)].symbol(), "a");
+    assert!(
+        truncated_buf[(3, ty)]
+            .style()
+            .add_modifier
+            .contains(Modifier::BOLD),
+        "first truncated preview cell should be BOLD"
+    );
+    assert_eq!(truncated_buf[(61, ty)].symbol(), "a");
+    assert!(
+        truncated_buf[(61, ty)]
+            .style()
+            .add_modifier
+            .contains(Modifier::BOLD),
+        "last truncated preview cell should be BOLD"
+    );
+    assert_eq!(truncated_buf[(62, ty)].symbol(), "…");
+    assert_eq!(
+        truncated_buf[(62, ty)].style().fg,
+        theme.message.thinking_body.fg
+    );
+    assert_eq!(
+        truncated_buf[(62, ty)].style().add_modifier,
+        theme.message.thinking_body.add_modifier
+    );
+    assert!(
+        !truncated_buf[(62, ty)]
+            .style()
+            .add_modifier
+            .contains(Modifier::BOLD),
+        "ellipsis cell should not inherit BOLD from truncated span"
+    );
+}
+
+#[test]
+fn render_collapsed_thinking_wraps_with_gutter_indent_and_narrow_fallback() {
+    for (name, marker, expected_indent) in [
+        ("default_marker", "▸", "   "),
+        ("multi_column_marker", "[+]", "     "),
+    ] {
+        let mut cfg = TuiConfig::default();
+        cfg.glyphs.tool_collapsed = marker.to_owned();
+        let app = collapsed_thinking_app("alpha beta gamma delta epsilon\nsecond", Some(cfg));
+
+        let wrapped = render_snapshot(&app, 24, 14);
+
+        let lines: Vec<&str> = wrapped.lines().collect();
+        let expected_prefix = format!("{marker}  ");
+        let start_idx = lines
+            .iter()
+            .position(|row| row.starts_with(&expected_prefix))
+            .unwrap_or_else(|| {
+                panic!("{name}: missing wrapped collapsed thinking row:\n{wrapped}")
+            });
+        let continuation = lines[start_idx + 1];
+        assert!(
+            continuation.starts_with(expected_indent)
+                && !continuation[expected_indent.len()..].starts_with(' '),
+            "{name}: expected continuation indent `{expected_indent}`, got `{continuation}`:\n{wrapped}"
+        );
+    }
+
+    // With default marker `"▸"`, `indent_width` is 3, so `width == 5` hits the
+    // `width <= indent_width + 2` fallback and wraps without leading gutter spaces.
+    let narrow_app = collapsed_thinking_app("alpha\nsecond", None);
+
+    let narrow = render_snapshot(&narrow_app, 5, 16);
+
+    let narrow_lines: Vec<&str> = narrow.lines().collect();
+    assert!(
+        narrow_lines.contains(&"alpha"),
+        "narrow fallback should render wrapped preview text flush-left without gutter indent:\n{narrow}"
+    );
 }
 
 #[test]
@@ -919,4 +1173,85 @@ fn transcript_and_composer_sanitize_escape_sequences_and_keep_tab_cursor_aligned
         prompt_width + 6,
         "cursor after `a\\tb` must align after `a    b`"
     );
+}
+
+struct CollapsedThinkingCase {
+    name: &'static str,
+    preset: Option<&'static str>,
+    prefix: &'static str,
+    thinking: String,
+    hidden_line: Option<&'static str>,
+    expected_row: String,
+}
+
+impl CollapsedThinkingCase {
+    fn new(
+        name: &'static str,
+        thinking: impl Into<String>,
+        hidden_line: Option<&'static str>,
+        expected_row: impl Into<String>,
+    ) -> Self {
+        Self {
+            name,
+            preset: None,
+            prefix: "▸  ",
+            thinking: thinking.into(),
+            hidden_line,
+            expected_row: expected_row.into(),
+        }
+    }
+
+    const fn with_preset(mut self, preset: &'static str, prefix: &'static str) -> Self {
+        self.preset = Some(preset);
+        self.prefix = prefix;
+        self
+    }
+}
+
+fn assert_collapsed_thinking_cases(cases: &[CollapsedThinkingCase]) {
+    for case in cases {
+        let name = case.name;
+        let cfg = case.preset.map(|preset_name| {
+            let table = load_builtin_tui_preset(preset_name).expect("built-in preset");
+            resolve_tui_config(None, Some(&table), &toml::Table::new()).expect("resolve preset")
+        });
+        let app = collapsed_thinking_app(&case.thinking, cfg);
+
+        let buf = render_buffer(&app, 100, 12);
+        let rows: Vec<String> = (0..12).map(|y| logical_row_text(&buf, y)).collect();
+        let screen = rows.join("\n");
+
+        if let Some(hidden) = case.hidden_line {
+            assert!(!screen.contains(hidden), "{name}:\n{screen}");
+        }
+        let thinking_row = rows
+            .iter()
+            .find(|row| row.starts_with(case.prefix))
+            .unwrap_or_else(|| panic!("{name}: missing collapsed thinking row:\n{screen}"));
+        assert_eq!(thinking_row, &case.expected_row, "{name}");
+    }
+}
+
+fn collapsed_thinking_app(thinking: &str, cfg: Option<TuiConfig>) -> App {
+    let mut app = match cfg {
+        Some(cfg) => test_app().with_tui_config(cfg),
+        None => test_app(),
+    };
+    app.submit_user_message("hi".into(), Vec::new());
+    app.set_turn_started_at(None);
+    app.apply_agent_event(AgentEvent::ThinkingDelta(thinking.to_owned()));
+    app
+}
+
+/// Reads a rendered buffer row while skipping Ratatui's placeholder cells after wide glyphs.
+fn logical_row_text(buf: &Buffer, row: u16) -> String {
+    let mut out = String::new();
+    let mut x = 0;
+    while x < buf.area.width {
+        let sym = buf[(x, row)].symbol();
+        out.push_str(sym);
+        let advance = u16::try_from(sym.width()).unwrap_or(1);
+        x += advance.max(1);
+    }
+    out.trim_end_matches(' ').to_owned()
 }

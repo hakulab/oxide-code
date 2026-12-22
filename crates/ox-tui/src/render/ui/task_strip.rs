@@ -11,7 +11,7 @@ use super::primitives::visible_window;
 use super::{LayoutPlanInputs, reserved_rows_without_task_strip};
 use crate::app::{App, BackgroundTaskRecord, TaskState, format_elapsed_compact};
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::wrapping::{ellipsis_for_width, truncate_styled_spans, truncate_to_width};
+use crate::render::wrapping::{truncate_spans_to_width, truncate_to_width};
 use crate::style::config::{TaskStripSegment, TuiConfig};
 use crate::style::theme::RenderCtx;
 
@@ -137,19 +137,12 @@ pub(super) fn render_background_task_strip(
             selected,
             ascii,
         });
-        let total_width: usize = row_spans.iter().map(Span::width).sum();
-        let rendered_spans = if total_width > width {
-            let ellipsis = ellipsis_for_width(width, ascii);
-            let visible_limit = width.saturating_sub(ellipsis.width());
-            let ellipsis_style = if selected {
-                ctx.theme.overlay.selected
-            } else {
-                ctx.theme.chrome.muted
-            };
-            truncate_styled_spans(row_spans, visible_limit, ellipsis, ellipsis_style)
+        let ellipsis_style = if selected {
+            ctx.theme.overlay.selected
         } else {
-            row_spans
+            ctx.theme.chrome.muted
         };
+        let rendered_spans = truncate_spans_to_width(row_spans, width, ascii, ellipsis_style);
         lines.push(Line::from(rendered_spans));
         if row_y < height {
             hits.push_row_span(area, row_y, 0, width, HitTarget::TaskChip(idx));

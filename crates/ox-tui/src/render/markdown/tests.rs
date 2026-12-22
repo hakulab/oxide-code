@@ -1,14 +1,14 @@
 use indoc::indoc;
 use ratatui::style::Modifier;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 
 use super::cache::complete_blocks_len;
 use super::{
     CodeBlockCopyAnchor, CodeBlockSnippet, MarkdownCache, MarkdownOptions, THEMATIC_BREAK_RULE,
-    extract_code_blocks, render_markdown, render_markdown_incremental,
+    extract_code_blocks, render_inline_markdown, render_markdown, render_markdown_incremental,
     render_markdown_incremental_with_anchors, render_markdown_with_anchors,
 };
-use crate::style::theme::Theme;
+use crate::style::theme::{Theme, fg_only};
 use crate::test_support::line_text;
 
 #[test]
@@ -1235,6 +1235,223 @@ fn render_markdown_multi_paragraph_and_nested_lists_use_exact_cumulative_indent(
               Task second paragraph."
     };
     assert_eq!(rendered_text(&lines), expected);
+}
+
+#[test]
+fn render_inline_markdown_styles_inline_syntax_strips_markers_and_coalesces_spans() {
+    let theme = Theme::default();
+    let plain_base = theme.message.assistant_body;
+
+    let spans = render_inline_markdown(
+        "Check **bold**, *italic*, ~~struck~~, `code`, and [docs](https://example.com).",
+        plain_base,
+        &theme,
+    );
+
+    let plain: String = spans.iter().map(|s| s.content.as_ref()).collect();
+    assert_eq!(plain, "Check bold, italic, struck, code, and docs.");
+
+    let bold = spans
+        .iter()
+        .find(|s| s.content == "bold")
+        .expect("bold span");
+    assert_eq!(bold.style, plain_base.add_modifier(Modifier::BOLD));
+
+    let italic = spans
+        .iter()
+        .find(|s| s.content == "italic")
+        .expect("italic span");
+    assert_eq!(italic.style, plain_base.add_modifier(Modifier::ITALIC));
+
+    let struck = spans
+        .iter()
+        .find(|s| s.content == "struck")
+        .expect("strikethrough span");
+    assert_eq!(struck.style, plain_base.add_modifier(Modifier::CROSSED_OUT));
+
+    let code = spans
+        .iter()
+        .find(|s| s.content == "code")
+        .expect("inline code span");
+    assert_eq!(
+        code.style,
+        plain_base
+            .remove_modifier(Modifier::ITALIC)
+            .patch(fg_only(theme.markdown.inline_code))
+    );
+
+    let link = spans
+        .iter()
+        .find(|s| s.content == "docs")
+        .expect("link span");
+    assert_eq!(link.style, plain_base.patch(fg_only(theme.markdown.link)));
+
+    let period = spans.last().expect("trailing period span");
+    assert_eq!(period.content, ".");
+    assert_eq!(period.style, plain_base);
+
+    let thinking_base = theme.message.thinking_body;
+    let thinking_spans = render_inline_markdown("run `cargo test` *now*", thinking_base, &theme);
+
+    let thinking_code = thinking_spans
+        .iter()
+        .find(|s| s.content == "cargo test")
+        .expect("thinking inline code span");
+    assert_eq!(
+        thinking_code.style,
+        thinking_base
+            .remove_modifier(Modifier::ITALIC)
+            .patch(fg_only(theme.markdown.inline_code))
+    );
+    let trailing = thinking_spans.last().expect("trailing span");
+    assert_eq!(
+        trailing.content, " now",
+        "italic span matching thinking_body style should coalesce with surrounding plain text"
+    );
+
+    let heading = render_inline_markdown("## Plan heading", thinking_base, &theme);
+    assert_eq!(
+        heading,
+        vec![Span::styled(
+            "Plan heading",
+            thinking_base.add_modifier(Modifier::BOLD),
+        )]
+    );
+
+    let indented = render_inline_markdown("    **bold**", plain_base, &theme);
+    assert_eq!(
+        indented,
+        vec![Span::styled(
+            "bold",
+            plain_base.add_modifier(Modifier::BOLD)
+        )]
+    );
+
+    let escaped = render_inline_markdown("\x1b[31m**clean**\x1b[0m a & b", thinking_base, &theme);
+    let escaped_text: String = escaped.iter().map(|s| s.content.as_ref()).collect();
+    assert_eq!(escaped_text, "clean a & b");
+    assert_eq!(
+        escaped.len(),
+        2,
+        "adjacent plain text events (`a `, `&`, ` b`) should coalesce into one span"
+    );
+}
+
+#[test]
+fn render_inline_markdown_composes_nested_formatting() {
+    let theme = Theme::default();
+    let plain_base = theme.message.assistant_body;
+    let thinking_base = theme.message.thinking_body;
+
+    let bold_link =
+        render_inline_markdown("**[bold link](https://example.com)**", plain_base, &theme);
+    assert_eq!(
+        bold_link,
+        vec![Span::styled(
+            "bold link",
+            plain_base
+                .add_modifier(Modifier::BOLD)
+                .patch(fg_only(theme.markdown.link)),
+        )]
+    );
+
+    let bold_italic = render_inline_markdown("***both***", plain_base, &theme);
+    assert_eq!(
+        bold_italic,
+        vec![Span::styled(
+            "both",
+            plain_base.add_modifier(Modifier::BOLD | Modifier::ITALIC),
+        )]
+    );
+
+    let bold_code_in_thinking =
+        render_inline_markdown("**Inspect `Cargo.toml`**", thinking_base, &theme);
+    assert_eq!(
+        bold_code_in_thinking,
+        vec![
+            Span::styled("Inspect ", thinking_base.add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "Cargo.toml",
+                thinking_base
+                    .add_modifier(Modifier::BOLD)
+                    .remove_modifier(Modifier::ITALIC)
+                    .patch(fg_only(theme.markdown.inline_code)),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn render_inline_markdown_preserves_html_skips_rules_and_keeps_whitespace_only_spans() {
+    let theme = Theme::default();
+    let base_style = theme.message.thinking_body;
+
+    let html_cases = [
+        ("generic type inline html", "Option<usize>", "Option<usize>"),
+        (
+            "custom tag inline html",
+            "<compaction-summary>",
+            "<compaction-summary>",
+        ),
+        ("block html tag", "<div>", "<div>"),
+    ];
+    for (label, input, expected) in html_cases {
+        let spans = render_inline_markdown(input, base_style, &theme);
+        assert_eq!(spans, vec![Span::styled(expected, base_style)], "{label}");
+    }
+
+    for (label, input) in [
+        ("hyphen rule", "---"),
+        ("asterisk rule", "***"),
+        ("spaced asterisk rule", "** **"),
+    ] {
+        let spans = render_inline_markdown(input, base_style, &theme);
+        assert_eq!(spans, Vec::new(), "{label}");
+    }
+
+    for (label, input) in [
+        ("whitespace inline code", "` `"),
+        ("whitespace link label", "[ ](https://example.com)"),
+    ] {
+        let spans = render_inline_markdown(input, base_style, &theme);
+        assert!(!spans.is_empty(), "{label}: expected non-empty spans");
+        assert!(
+            spans
+                .iter()
+                .all(|s| s.content.chars().all(char::is_whitespace)),
+            "{label}: expected only whitespace spans, got {spans:?}"
+        );
+    }
+}
+
+#[test]
+fn render_inline_markdown_sanitizes_html_entity_control_characters() {
+    let theme = Theme::default();
+    let base_style = theme.message.thinking_body;
+    let cases = [
+        ("osc52 entity", "&#27;]52;c;ZGF0YQ==&#7;", None),
+        ("csi entity", concat!("&#x1b;[31m", "red"), Some("red")),
+        ("c1 csi entity", "&#x9b;31m", Some("31m")),
+        ("numeric newline entity", "a&#10;b", Some("ab")),
+        ("named newline entity", "a&NewLine;b", Some("ab")),
+        ("numeric tab entity", "a&#9;b", Some("a    b")),
+        ("named tab entity", "a&Tab;b", Some("a    b")),
+    ];
+
+    for (label, input, expected) in cases {
+        let spans = render_inline_markdown(input, base_style, &theme);
+
+        assert!(
+            !spans
+                .iter()
+                .any(|s| s.content.chars().any(char::is_control)),
+            "{label}: spans must not contain control characters: {spans:?}"
+        );
+        let expected_spans = expected
+            .map(|text| vec![Span::styled(text, base_style)])
+            .unwrap_or_default();
+        assert_eq!(spans, expected_spans, "{label}");
+    }
 }
 
 fn rendered_text(lines: &[Line<'_>]) -> String {

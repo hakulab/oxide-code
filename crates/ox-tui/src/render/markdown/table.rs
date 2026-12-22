@@ -5,7 +5,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr as _;
 
-use crate::render::wrapping::truncate_styled_spans;
+use crate::render::wrapping::truncate_spans_with_ellipsis;
 use crate::style::theme::Theme;
 
 pub(super) struct ParsedTable {
@@ -173,19 +173,9 @@ fn format_table_cell(
     base: Style,
     ascii: bool,
 ) -> Vec<Span<'static>> {
-    let raw_width = spans_display_width(cell);
-    let (fitted, fitted_width) = if raw_width > target_width {
-        let truncated = if target_width == 0 {
-            Vec::new()
-        } else {
-            let ellipsis = if ascii { "." } else { "…" };
-            truncate_styled_spans(cell.to_vec(), target_width - 1, ellipsis, base)
-        };
-        let width = spans_display_width(&truncated);
-        (truncated, width)
-    } else {
-        (cell.to_vec(), raw_width)
-    };
+    let ellipsis = if ascii { "." } else { "…" };
+    let fitted = truncate_spans_with_ellipsis(cell.to_vec(), target_width, ellipsis, base);
+    let fitted_width = spans_display_width(&fitted);
     let pad = target_width.saturating_sub(fitted_width);
     let (left_pad, right_pad) = match alignment {
         Alignment::None | Alignment::Left => (0, pad),

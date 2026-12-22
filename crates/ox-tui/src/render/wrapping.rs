@@ -85,20 +85,6 @@ fn strip_list_marker(text: &str) -> Option<&str> {
     None
 }
 
-pub(crate) const fn ellipsis_for_width(max_width: usize, ascii: bool) -> &'static str {
-    if max_width == 0 {
-        ""
-    } else if ascii {
-        match max_width {
-            1 => ".",
-            2 => "..",
-            _ => "...",
-        }
-    } else {
-        "…"
-    }
-}
-
 pub(crate) fn truncate_to_width(text: &str, max_width: usize, ascii: bool) -> String {
     let text = crate::sanitize_body_line(text);
     if text.width() <= max_width {
@@ -129,12 +115,34 @@ pub(crate) fn truncate_to_width(text: &str, max_width: usize, ascii: bool) -> St
     out
 }
 
-pub(crate) fn truncate_styled_spans(
+pub(crate) fn truncate_spans_to_width(
     spans: Vec<Span<'static>>,
-    visible_limit: usize,
+    max_width: usize,
+    ascii: bool,
+    ellipsis_style: Style,
+) -> Vec<Span<'static>> {
+    truncate_spans_with_ellipsis(
+        spans,
+        max_width,
+        ellipsis_for_width(max_width, ascii),
+        ellipsis_style,
+    )
+}
+
+pub(crate) fn truncate_spans_with_ellipsis(
+    spans: Vec<Span<'static>>,
+    max_width: usize,
     ellipsis: &str,
     ellipsis_style: Style,
 ) -> Vec<Span<'static>> {
+    if max_width == 0 {
+        return Vec::new();
+    }
+    if spans_width(&spans) <= max_width {
+        return spans;
+    }
+
+    let visible_limit = max_width.saturating_sub(ellipsis.width());
     let mut out = Vec::new();
     let mut used = 0usize;
     for span in spans {
@@ -165,6 +173,20 @@ pub(crate) fn truncate_styled_spans(
         out.push(Span::styled(ellipsis.to_owned(), ellipsis_style));
     }
     out
+}
+
+const fn ellipsis_for_width(max_width: usize, ascii: bool) -> &'static str {
+    if max_width == 0 {
+        ""
+    } else if ascii {
+        match max_width {
+            1 => ".",
+            2 => "..",
+            _ => "...",
+        }
+    } else {
+        "…"
+    }
 }
 
 /// Returns `(start, end)` byte ranges into `raw_line` for each wrapped row.
@@ -481,8 +503,9 @@ mod tests {
     use ratatui::text::{Line, Span};
 
     use super::{
-        WrapOptions, clamp_wrapped_lines, list_hanging_indent_width, truncate_to_width, wrap_line,
-        wrap_lines, wrap_markdown_lines, wrap_owned_line, wrap_raw_line_ranges,
+        WrapOptions, clamp_wrapped_lines, list_hanging_indent_width, truncate_spans_to_width,
+        truncate_to_width, wrap_line, wrap_lines, wrap_markdown_lines, wrap_owned_line,
+        wrap_raw_line_ranges,
     };
     use crate::test_support::line_text;
 
@@ -530,6 +553,72 @@ mod tests {
 
         for (label, input, max_width, ascii, expected) in cases {
             let actual = truncate_to_width(input, max_width, ascii);
+            assert_eq!(actual, expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn truncate_spans_to_width_preserves_styles_and_handles_ellipsis_and_cjk() {
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let accent = Style::default().fg(Color::Cyan);
+        let ellipsis_style = Style::default().fg(Color::DarkGray);
+        let cases = [
+            (
+                "exact fit omits ellipsis",
+                vec![Span::styled("hi", bold), Span::styled(" ok", accent)],
+                5,
+                false,
+                vec![Span::styled("hi", bold), Span::styled(" ok", accent)],
+            ),
+            (
+                "unicode ellipsis splits styled span",
+                vec![Span::styled("hi", bold), Span::styled(" rust", accent)],
+                5,
+                false,
+                vec![
+                    Span::styled("hi", bold),
+                    Span::styled(" r", accent),
+                    Span::styled("…", ellipsis_style),
+                ],
+            ),
+            (
+                "ascii ellipsis uses three dots",
+                vec![Span::styled("hi", bold), Span::styled(" rust", accent)],
+                5,
+                true,
+                vec![
+                    Span::styled("hi", bold),
+                    Span::styled("...", ellipsis_style),
+                ],
+            ),
+            (
+                "two-column cjk boundary avoids splitting wide char",
+                vec![Span::styled("你好世界", bold)],
+                4,
+                false,
+                vec![Span::styled("你", bold), Span::styled("…", ellipsis_style)],
+            ),
+            (
+                "two-column cjk odd boundary fits two chars plus ellipsis",
+                vec![Span::styled("你好世界", bold)],
+                5,
+                false,
+                vec![
+                    Span::styled("你好", bold),
+                    Span::styled("…", ellipsis_style),
+                ],
+            ),
+            (
+                "zero max width returns empty",
+                vec![Span::styled("hello", bold)],
+                0,
+                false,
+                Vec::new(),
+            ),
+        ];
+
+        for (label, spans, max_width, ascii, expected) in cases {
+            let actual = truncate_spans_to_width(spans, max_width, ascii, ellipsis_style);
             assert_eq!(actual, expected, "{label}");
         }
     }

@@ -8,14 +8,14 @@ use ratatui::widgets::Paragraph;
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use super::hint_bar::{HintItem, fit_hint_bar};
-use super::primitives::{fg_only, render_divider};
+use super::primitives::render_divider;
 use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_side_pane_frame};
 use crate::app::{App, DiffPaneState, SidePane};
 use crate::diff::{DiffFile, DiffScope};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_lines, wrap_owned_line};
 use crate::style::config::TuiConfig;
-use crate::style::theme::{RenderCtx, Theme};
+use crate::style::theme::{RenderCtx, Theme, fg_only};
 
 const MAX_VISIBLE_FILE_ROWS: usize = 5;
 
