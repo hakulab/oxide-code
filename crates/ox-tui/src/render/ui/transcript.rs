@@ -19,9 +19,7 @@ use crate::render::markdown::{
     CodeBlockCopyAnchor, MarkdownCache, MarkdownOptions, RenderedMarkdown, apply_copied_feedback,
     render_inline_markdown, render_markdown_incremental_with_anchors,
 };
-use crate::render::wrapping::{
-    WrapOptions, ellipsis_for_width, truncate_styled_spans, wrap_line, wrap_owned_line,
-};
+use crate::render::wrapping::{WrapOptions, truncate_spans_to_width, wrap_line, wrap_owned_line};
 use crate::style::config::{Density, MessagePrefix, TuiConfig};
 use crate::style::theme::RenderCtx;
 
@@ -632,28 +630,21 @@ fn render_collapsed_thinking_entry(
     let body_style = theme.message.thinking_body;
     let extra_lines = trimmed.split('\n').count().saturating_sub(1);
 
-    let mut preview_spans = trimmed
+    let preview_spans = trimmed
         .split('\n')
         .find_map(|raw_line| {
-            let clean = crate::sanitize_body_line(raw_line);
-            let candidate = clean.trim();
-            if candidate.is_empty() {
-                return None;
-            }
-            let rendered = render_inline_markdown(candidate, body_style, theme);
-            let has_text = rendered
-                .iter()
-                .any(|span| span.content.chars().any(|ch| !ch.is_whitespace()));
-            has_text.then_some(rendered)
+            let rendered =
+                trim_spans_whitespace(render_inline_markdown(raw_line, body_style, theme));
+            (!rendered.is_empty()).then_some(rendered)
         })
         .unwrap_or_else(|| vec![Span::styled("...", body_style)]);
 
-    let preview_width: usize = preview_spans.iter().map(Span::width).sum();
-    if preview_width > THINKING_PREVIEW_MAX_COLS {
-        let ellipsis = ellipsis_for_width(THINKING_PREVIEW_MAX_COLS, ctx.ascii);
-        let visible_limit = THINKING_PREVIEW_MAX_COLS.saturating_sub(ellipsis.width());
-        preview_spans = truncate_styled_spans(preview_spans, visible_limit, ellipsis, body_style);
-    }
+    let mut preview_spans = truncate_spans_to_width(
+        preview_spans,
+        THINKING_PREVIEW_MAX_COLS,
+        ctx.ascii,
+        body_style,
+    );
 
     let noun = crate::pluralize(extra_lines, "line", "lines");
     preview_spans.push(Span::styled(
@@ -662,12 +653,17 @@ fn render_collapsed_thinking_entry(
     ));
 
     let marker = ctx.config.glyphs.tool_collapsed.as_str();
-    let marker_span = Span::styled(format!("{marker}  "), theme.chrome.muted);
+    let marker_span = Span::styled(
+        super::tool_call::fold_marker_prefix(marker),
+        theme.chrome.muted,
+    );
+    let indent_width = marker_span.width();
     let width = usize::from(ctx.inner_width);
-    if width > marker.width() + 4 {
+    // Require 3 content columns after the gutter so wide glyphs and ASCII "..." still fit.
+    if width > indent_width + 2 {
         let options = WrapOptions::new(width)
             .initial_indent(vec![marker_span])
-            .subsequent_indent(vec![Span::raw(" ".repeat(marker.width() + 2))]);
+            .subsequent_indent(vec![Span::raw(" ".repeat(indent_width))]);
         out.extend(wrap_owned_line(Line::from(preview_spans), &options));
     } else {
         preview_spans.insert(0, marker_span);
@@ -676,6 +672,43 @@ fn render_collapsed_thinking_entry(
             &WrapOptions::new(width),
         ));
     }
+}
+
+fn trim_spans_whitespace(spans: Vec<Span<'static>>) -> Vec<Span<'static>> {
+    let mut trimmed = Vec::with_capacity(spans.len());
+    let mut leading = true;
+
+    for span in spans {
+        let content = if leading {
+            let rest = span.content.trim_start();
+            if rest.is_empty() {
+                continue;
+            }
+            leading = false;
+            if rest.len() == span.content.len() {
+                span.content
+            } else {
+                Cow::Owned(rest.to_owned())
+            }
+        } else {
+            span.content
+        };
+        trimmed.push(Span::styled(content, span.style));
+    }
+
+    while let Some(last) = trimmed.last_mut() {
+        let trimmed_len = last.content.trim_end().len();
+        if trimmed_len == 0 {
+            _ = trimmed.pop();
+        } else {
+            if trimmed_len < last.content.len() {
+                last.content.to_mut().truncate(trimmed_len);
+            }
+            break;
+        }
+    }
+
+    trimmed
 }
 
 fn render_entry_markdown(

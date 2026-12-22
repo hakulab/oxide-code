@@ -15,12 +15,12 @@ use serde_json::Value;
 use unicode_width::UnicodeWidthStr as _;
 
 use self::blocks::{is_block_empty, render_display_blocks};
-use super::primitives::fg_only;
 use crate::app::ToolCallStatus;
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_owned_line};
 use crate::style::config::TuiGlyphsConfig;
-use crate::style::theme::{RenderCtx, Theme};
+use crate::style::theme::{RenderCtx, Theme, fg_only};
 
+const FOLD_MARKER_GAP: &str = "  ";
 const MAX_INLINE_SUMMARY_KEYS: usize = 3;
 const MIN_TARGET_COLS: usize = 4;
 
@@ -143,7 +143,7 @@ impl<'a> GutterCtx<'a> {
         style_override: Option<Style>,
     ) -> Self {
         let rail = if ascii { '|' } else { '│' };
-        let icon_col = marker.width() + 2;
+        let icon_col = marker.width() + FOLD_MARKER_GAP.width();
         let gutter_str = format!("{}{rail} ", " ".repeat(icon_col));
         let gutter_width = gutter_str.width();
         let width = usize::from(inner_width);
@@ -449,7 +449,7 @@ fn render_collapsed_error_line(
     theme: &Theme,
     ascii: bool,
 ) {
-    let icon_col = marker.width() + 2;
+    let icon_col = marker.width() + FOLD_MARKER_GAP.width();
     let branch = if ascii { "`- " } else { "└ " };
     let prefix_w = icon_col + branch.width();
     if width <= prefix_w {
@@ -480,7 +480,7 @@ pub(super) fn build_header_line(
         return Line::default();
     }
 
-    let marker_str = format!("{}  ", parts.marker);
+    let marker_str = fold_marker_prefix(parts.marker);
     let marker_w = marker_str.width();
     if marker_w >= width {
         return Line::from(Span::styled(
@@ -569,6 +569,10 @@ pub(super) fn build_header_line(
     }
 
     Line::from(spans)
+}
+
+pub(super) fn fold_marker_prefix(marker: &str) -> String {
+    format!("{marker}{FOLD_MARKER_GAP}")
 }
 
 fn summarize_args(arguments: &str) -> (Option<String>, Option<DisplayBlock>) {
