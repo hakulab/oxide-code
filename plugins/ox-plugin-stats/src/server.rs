@@ -1,6 +1,8 @@
 //! NDJSON-RPC 2.0 server loop and request dispatch for `/stats`.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{
@@ -18,6 +20,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use crate::db::{
     StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis, query_stats_report, resolve_db_path,
 };
+use crate::html::{render_html_report, report_filename, resolve_report_dir, write_html_report};
+use crate::open::{OsReportLauncher, ReportLauncher, file_uri_from_path, format_osc8_link};
 use crate::report::format_usage_markdown;
 use crate::view::{RenderContext, build_stats_view};
 
@@ -27,12 +31,13 @@ const PLUGIN_NAME: &str = "ox-plugin-stats";
 #[serde(deny_unknown_fields)]
 struct PluginConfig {
     db_path: Option<PathBuf>,
+    report_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ParsedStatsArgs {
-    range: StatsRange,
-    plain: bool,
+enum ParsedStatsCommand {
+    View { range: StatsRange, plain: bool },
+    Report { range: StatsRange, open: bool },
 }
 
 /// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
@@ -41,7 +46,20 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut config_db_path: Option<PathBuf> = None;
+    serve_with_launcher(reader, writer, Arc::new(OsReportLauncher)).await
+}
+
+pub(crate) async fn serve_with_launcher<R, W, L>(
+    reader: R,
+    writer: W,
+    launcher: Arc<L>,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    L: ReportLauncher + 'static,
+{
+    let mut config = PluginConfig::default();
     let mut store: Option<StatsStore> = None;
 
     serve_ndjson(reader, writer, async move |_lines, _writer, req| {
@@ -49,7 +67,7 @@ where
         let params = req.params.unwrap_or(Value::Null);
 
         match req.method.as_str() {
-            "initialize" => match handle_initialize(params, &mut config_db_path, &mut store) {
+            "initialize" => match handle_initialize(params, &mut config, &mut store) {
                 Ok(manifest) => DispatchAction::Reply(Response::ok_serialize(id, &manifest)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
@@ -61,13 +79,15 @@ where
                 DispatchAction::Reply(Response::ok_serialize(id, &result))
             }
 
-            "command/invoke" => match handle_command_invoke(params, config_db_path.as_deref()) {
-                Ok(output) => DispatchAction::Reply(Response::ok_serialize(id, &output)),
-                Err(err) => DispatchAction::Reply(Response::err(id, err)),
-            },
+            "command/invoke" => {
+                match handle_command_invoke(params, &config, launcher.as_ref()).await {
+                    Ok(output) => DispatchAction::Reply(Response::ok_serialize(id, &output)),
+                    Err(err) => DispatchAction::Reply(Response::err(id, err)),
+                }
+            }
 
             "hook/invoke" => {
-                match handle_hook_invoke(params, config_db_path.as_deref(), &mut store) {
+                match handle_hook_invoke(params, config.db_path.as_deref(), &mut store) {
                     Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
                     Err(err) => DispatchAction::Reply(Response::err(id, err)),
                 }
@@ -84,12 +104,12 @@ where
 
 fn handle_initialize(
     params: Value,
-    config_db_path: &mut Option<PathBuf>,
+    config: &mut PluginConfig,
     store: &mut Option<StatsStore>,
 ) -> std::result::Result<PluginManifest, RpcError> {
     let parsed: InitializeParams<Option<PluginConfig>> =
         parse_optional_params("initialize", params)?;
-    *config_db_path = parsed.config.and_then(|cfg| cfg.db_path);
+    *config = parsed.config.unwrap_or_default();
     *store = None;
     Ok(plugin_manifest())
 }
@@ -111,7 +131,7 @@ fn plugin_manifest() -> PluginManifest {
         ],
         hints: vec![PluginHint {
             id: "stats_command".to_owned(),
-            text: "Run /stats [24h|7d|30d|all] [--plain] to inspect usage, models, tools, and session context."
+            text: "Run /stats [24h|7d|30d|all] [--plain] or /stats report [24h|7d|30d|all] [--open] to inspect usage, models, tools, and session context."
                 .to_owned(),
             priority: 0,
         }],
@@ -128,16 +148,18 @@ fn stats_command() -> PluginCommand {
         arguments: vec![PluginCommandArg {
             name: "range".to_owned(),
             description: Some(
-                "Time window: 24h, 7d, 30d, or all (default: 30d, supports --plain)".to_owned(),
+                "Time window: 24h, 7d, 30d, or all (default: 30d, supports --plain), or report [range] [--open]"
+                    .to_owned(),
             ),
             required: false,
         }],
     }
 }
 
-fn handle_command_invoke(
+async fn handle_command_invoke<L: ReportLauncher>(
     params: Value,
-    config_db_path: Option<&Path>,
+    config: &PluginConfig,
+    launcher: &L,
 ) -> std::result::Result<PluginCommandOutput, RpcError> {
     let invoke: CommandInvokeParams = parse_params("command/invoke", params)?;
 
@@ -149,49 +171,142 @@ fn handle_command_invoke(
     }
 
     let parsed = parse_command_args(&invoke.args).map_err(RpcError::invalid_params)?;
-    let db_path = resolve_db_path(config_db_path)
+    let db_path = resolve_db_path(config.db_path.as_deref())
         .ok_or_else(|| RpcError::internal_error("could not resolve stats database path"))?;
 
-    let report = query_stats_report(&db_path, parsed.range, now_millis()).map_err(|err| {
-        RpcError::internal_error(format!(
-            "failed to query stats database {}: {err}",
-            db_path.display()
-        ))
-    })?;
+    match parsed {
+        ParsedStatsCommand::View { range, plain } => {
+            let report = query_stats_report(&db_path, range, now_millis()).map_err(|err| {
+                RpcError::internal_error(format!(
+                    "failed to query stats database {}: {err}",
+                    db_path.display()
+                ))
+            })?;
 
-    let content = format_usage_markdown(parsed.range, &report.usage);
-    let description = format!("Usage summary ({})", parsed.range.label());
-    let view = if parsed.plain {
-        None
-    } else {
-        let render_ctx = RenderContext::from_value(invoke.context.render.as_ref());
-        let stats_view = build_stats_view(
-            parsed.range,
-            &report,
-            invoke.context.session_context.as_ref(),
-            &render_ctx,
-        );
-        Some(serde_json::to_value(&stats_view).map_err(|err| {
-            RpcError::internal_error(format!("failed to serialize stats view: {err}"))
-        })?)
-    };
+            let content = format_usage_markdown(range, &report.usage);
+            let description = format!("Usage summary ({})", range.label());
+            let view = if plain {
+                None
+            } else {
+                let render_ctx = RenderContext::from_value(invoke.context.render.as_ref());
+                let stats_view = build_stats_view(
+                    range,
+                    &report,
+                    invoke.context.session_context.as_ref(),
+                    &render_ctx,
+                );
+                Some(serde_json::to_value(&stats_view).map_err(|err| {
+                    RpcError::internal_error(format!("failed to serialize stats view: {err}"))
+                })?)
+            };
 
-    Ok(PluginCommandOutput {
-        content,
-        description: Some(description),
-        mode: PluginCommandOutputMode::Markdown,
-        view,
-    })
+            Ok(PluginCommandOutput {
+                content,
+                description: Some(description),
+                mode: PluginCommandOutputMode::Markdown,
+                view,
+            })
+        }
+
+        ParsedStatsCommand::Report { range, open } => {
+            let now = now_millis();
+            let report = query_stats_report(&db_path, range, now).map_err(|err| {
+                RpcError::internal_error(format!(
+                    "failed to query stats database {}: {err}",
+                    db_path.display()
+                ))
+            })?;
+            let html = render_html_report(range, &report, now);
+            let report_dir = resolve_report_dir(config.report_dir.as_deref()).ok_or_else(|| {
+                RpcError::internal_error("could not resolve stats report directory")
+            })?;
+            let filename = report_filename(range, now);
+            let abs_path = write_html_report(&report_dir, &filename, &html).map_err(|err| {
+                RpcError::internal_error(format!(
+                    "failed to write HTML report in {}: {err}",
+                    report_dir.display()
+                ))
+            })?;
+
+            let file_uri = file_uri_from_path(&abs_path);
+            let osc8_link = format_osc8_link(&file_uri);
+            let range_label = range.label();
+            let mut content =
+                format!("HTML analytics report ({range_label}) written to:\n\n{osc8_link}\n");
+
+            if open {
+                match launcher.open(&abs_path).await {
+                    Ok(()) => {
+                        content.push_str("\nOpened in default browser.\n");
+                    }
+                    Err(err) => {
+                        _ = writeln!(
+                            content,
+                            "\nWarning: failed to open report automatically ({err}). Open the link above in a browser."
+                        );
+                    }
+                }
+            }
+
+            Ok(PluginCommandOutput {
+                content,
+                description: Some(format!("HTML analytics report ({range_label})")),
+                mode: PluginCommandOutputMode::Markdown,
+                view: None,
+            })
+        }
+    }
 }
 
-fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsArgs, String> {
+fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, String> {
+    let mut tokens = raw.split_whitespace().peekable();
+
+    if tokens
+        .peek()
+        .is_some_and(|token| token.eq_ignore_ascii_case("report"))
+    {
+        _ = tokens.next();
+        let mut range: Option<StatsRange> = None;
+        let mut open = false;
+
+        for token in tokens {
+            if token.eq_ignore_ascii_case("--open") {
+                open = true;
+                continue;
+            }
+            if token.eq_ignore_ascii_case("--plain") {
+                return Err("--plain is not supported with /stats report".to_owned());
+            }
+            if range.is_some() {
+                return Err(format!(
+                    "unexpected extra argument {token:?}: expected at most one range and optional --open"
+                ));
+            }
+            range = Some(StatsRange::parse(token)?);
+        }
+
+        return Ok(ParsedStatsCommand::Report {
+            range: range.unwrap_or(StatsRange::Month),
+            open,
+        });
+    }
+
     let mut range: Option<StatsRange> = None;
     let mut plain = false;
 
-    for token in raw.split_whitespace() {
+    for token in tokens {
         if token.eq_ignore_ascii_case("--plain") {
             plain = true;
             continue;
+        }
+        if token.eq_ignore_ascii_case("--open") {
+            return Err("--open is only supported with /stats report".to_owned());
+        }
+        if token.eq_ignore_ascii_case("report") {
+            return Err(
+                "report must be the first argument (for example: /stats report 30d --open)"
+                    .to_owned(),
+            );
         }
         if range.is_some() {
             return Err(format!(
@@ -201,7 +316,7 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsArgs, String>
         range = Some(StatsRange::parse(token)?);
     }
 
-    Ok(ParsedStatsArgs {
+    Ok(ParsedStatsCommand::View {
         range: range.unwrap_or(StatsRange::Month),
         plain,
     })

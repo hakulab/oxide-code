@@ -97,13 +97,28 @@ fn query_stats_report_aggregates_usage_and_tool_events() {
 
     assert_eq!(report.usage.by_model.len(), 2);
     assert_eq!(report.usage.by_model[0].model, "test-model");
+    assert_eq!(report.usage.by_model[0].error_turns, 0);
+    assert_eq!(report.usage.by_model[0].avg_duration_ms, Some(2_000.0));
+    assert_eq!(report.usage.by_model[0].avg_ttft_ms, Some(200.0));
     assert_eq!(report.usage.by_model[1].model, "test-model-alt");
+    assert_eq!(report.usage.by_model[1].error_turns, 1);
+    assert_eq!(report.usage.by_model[1].avg_duration_ms, Some(3_000.0));
+    assert_eq!(report.usage.by_model[1].avg_ttft_ms, Some(400.0));
     assert_eq!(
         report.favorite_model.as_ref().map(|(m, _)| m.as_str()),
         Some("test-model")
     );
 
     assert_eq!(report.heatmap.len(), HEATMAP_DAYS);
+    assert_eq!(report.daily_trends.len(), 2);
+    assert!(report.daily_trends[0].date < report.daily_trends[1].date);
+    assert_eq!(report.daily_trends[0].turns, 1);
+    assert_eq!(report.daily_trends[0].error_turns, 1);
+    assert_eq!(report.daily_trends[0].cost_micros, None);
+    assert_eq!(report.daily_trends[1].turns, 1);
+    assert_eq!(report.daily_trends[1].error_turns, 0);
+    assert_eq!(report.daily_trends[1].reasoning_tokens, 100);
+    assert_eq!(report.daily_trends[1].cost_micros, Some(15_000));
     assert!(report.current_streak_days >= 2);
     assert!(report.longest_streak_days >= 2);
     assert!(report.peak_day.is_some());
@@ -113,10 +128,12 @@ fn query_stats_report_aggregates_usage_and_tool_events() {
     assert_eq!(report.tools[0].calls, 2);
     assert_eq!(report.tools[0].error_count, 0);
     assert_eq!(report.tools[0].avg_duration_ms, Some(30.0));
+    assert_eq!(report.tools[0].max_duration_ms, Some(40));
     assert_eq!(report.tools[0].avg_output_bytes, Some(1_536.0));
     assert_eq!(report.tools[1].tool_name, "bash");
     assert_eq!(report.tools[1].calls, 1);
     assert_eq!(report.tools[1].error_count, 1);
+    assert_eq!(report.tools[1].max_duration_ms, Some(100));
     assert!((report.tools[1].error_pct - 100.0).abs() < 1e-6);
 }
 
