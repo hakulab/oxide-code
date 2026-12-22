@@ -1,7 +1,9 @@
 //! Overlay stack and permission request queue management for [`App`].
 
 use std::mem;
+use std::time::Instant;
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::{PermissionDecisionScope, SessionMode};
 use ox_core::session::SessionSummary;
@@ -9,12 +11,16 @@ use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
 use serde_json::Value;
 
 use super::App;
-use super::types::{ActiveOverlay, FullscreenMode, ModePolicySummary, OverlayKind};
+use super::types::{
+    ActiveOverlay, FullscreenMode, ModePolicySummary, OverlayKind, PERMISSION_GUARD_WINDOW,
+    PERMISSION_TYPING_RECENCY,
+};
 use crate::input::inspector::{InspectorItem, InspectorStatus};
 use crate::input::keymap::CommandId;
 #[cfg(test)]
 use crate::input::overlay::OverlayOutcome;
 use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget};
+use crate::input::plain_char;
 use crate::notices::NoticeSeverity;
 use crate::permissions::PendingPermissionRequest;
 
@@ -163,10 +169,81 @@ impl App {
             && matches!(
                 self.overlay,
                 Some(ActiveOverlay {
-                    kind: OverlayKind::PermissionConfirm,
+                    kind: OverlayKind::PermissionConfirm { .. },
                     ..
                 })
             )
+    }
+
+    #[must_use]
+    pub(crate) fn is_permission_guard_active(&self, now: Instant) -> bool {
+        self.permission_guard_expiry()
+            .is_some_and(|until| now < until)
+    }
+
+    #[must_use]
+    pub(crate) const fn permission_guard_expiry(&self) -> Option<Instant> {
+        match self.overlay {
+            Some(ActiveOverlay {
+                kind: OverlayKind::PermissionConfirm { guard_until },
+                ..
+            }) => guard_until,
+            _ => None,
+        }
+    }
+
+    pub(crate) fn expire_permission_guard(&mut self, now: Instant) -> bool {
+        let Some(ActiveOverlay {
+            kind: OverlayKind::PermissionConfirm { guard_until },
+            ..
+        }) = self.overlay.as_mut()
+        else {
+            return false;
+        };
+        if guard_until.is_some_and(|until| now >= until) {
+            *guard_until = None;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn extend_permission_guard(&mut self, now: Instant) {
+        let Some(ActiveOverlay {
+            kind: OverlayKind::PermissionConfirm { guard_until },
+            ..
+        }) = self.overlay.as_mut()
+        else {
+            return;
+        };
+        let Some(until) = *guard_until else {
+            return;
+        };
+        if now >= until {
+            *guard_until = None;
+        } else {
+            *guard_until = Some(now + PERMISSION_GUARD_WINDOW);
+        }
+    }
+
+    pub(super) fn consume_guarded_permission_key(&mut self, key: KeyEvent, now: Instant) -> bool {
+        let Some(ActiveOverlay {
+            overlay,
+            kind: OverlayKind::PermissionConfirm { guard_until },
+        }) = self.overlay.as_mut()
+        else {
+            return false;
+        };
+        let Some(until) = *guard_until else {
+            return false;
+        };
+        if now >= until {
+            *guard_until = None;
+            return false;
+        }
+        if is_continued_typing_key(key, overlay) {
+            *guard_until = Some(now + PERMISSION_GUARD_WINDOW);
+        }
+        true
     }
 
     pub(crate) fn notify_permission_pending(&mut self) {
@@ -181,7 +258,7 @@ impl App {
         let replacing_with_permission = matches!(
             next,
             Some(ActiveOverlay {
-                kind: OverlayKind::PermissionConfirm,
+                kind: OverlayKind::PermissionConfirm { .. },
                 ..
             })
         );
@@ -251,7 +328,8 @@ impl App {
         if self.active_permission.is_some() || self.overlay.is_some() {
             self.queued_permissions.push_back(request);
         } else {
-            self.activate_permission_request(request);
+            let now = self.task_clock_now();
+            self.activate_permission_request_at(request, now);
         }
     }
 
@@ -273,7 +351,7 @@ impl App {
         if matches!(
             self.overlay,
             Some(ActiveOverlay {
-                kind: OverlayKind::PermissionConfirm,
+                kind: OverlayKind::PermissionConfirm { .. },
                 ..
             })
         ) {
@@ -281,10 +359,11 @@ impl App {
         }
     }
 
-    pub(super) fn resolve_active_permission(
+    pub(super) fn resolve_active_permission_at(
         &mut self,
         decision: PermissionDecision,
         scope: PermissionDecisionScope,
+        now: Instant,
     ) {
         if let Some((_, active)) = self.active_permission.take() {
             if scope == PermissionDecisionScope::Session {
@@ -294,10 +373,15 @@ impl App {
             }
             active.respond(decision);
         }
-        self.promote_next_permission();
+        self.promote_next_permission_at(now);
     }
 
     pub(super) fn promote_next_permission(&mut self) {
+        let now = self.task_clock_now();
+        self.promote_next_permission_at(now);
+    }
+
+    pub(super) fn promote_next_permission_at(&mut self, now: Instant) {
         while let Some(next) = self.queued_permissions.pop_front() {
             if next.is_cancelled() {
                 continue;
@@ -306,12 +390,12 @@ impl App {
                 next.respond(decision);
                 continue;
             }
-            self.activate_permission_request(next);
+            self.activate_permission_request_at(next, now);
             return;
         }
     }
 
-    fn activate_permission_request(&mut self, request: PendingPermissionRequest) {
+    fn activate_permission_request_at(&mut self, request: PendingPermissionRequest, now: Instant) {
         let id = self.next_permission_id;
         self.next_permission_id = self.next_permission_id.wrapping_add(1);
         let overlay = if request.tool_name == EXIT_PLAN_MODE_TOOL_NAME {
@@ -333,9 +417,13 @@ impl App {
                 request.cache_target.display_summary(),
             )
         };
+        let guard_until = self
+            .activity
+            .take_recent_typing(now, PERMISSION_TYPING_RECENCY)
+            .then_some(now + PERMISSION_GUARD_WINDOW);
         self.active_permission = Some((id, request));
         self.close_fullscreen();
-        self.open_overlay_with_kind(overlay, OverlayKind::PermissionConfirm);
+        self.open_overlay_with_kind(overlay, OverlayKind::PermissionConfirm { guard_until });
     }
 
     fn close_fullscreen(&mut self) {
@@ -386,6 +474,22 @@ fn format_mode_policy_details(policy: &ModePolicySummary) -> Vec<String> {
         )
     };
     vec![hooks_line, guard_line]
+}
+
+fn is_continued_typing_key(key: KeyEvent, overlay: &Overlay) -> bool {
+    if let Some(ch) = plain_char(key) {
+        return !overlay.is_decision_char(ch);
+    }
+    matches!(
+        (key.code, key.modifiers),
+        (
+            KeyCode::Backspace | KeyCode::Delete,
+            KeyModifiers::NONE | KeyModifiers::SHIFT
+        ) | (
+            KeyCode::Backspace,
+            KeyModifiers::ALT | KeyModifiers::CONTROL
+        ) | (KeyCode::Char('w' | 'u' | 'k' | 'j'), KeyModifiers::CONTROL)
+    )
 }
 
 fn format_exit_plan_mode_prompt(request: &PendingPermissionRequest) -> String {

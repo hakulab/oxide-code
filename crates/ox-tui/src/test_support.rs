@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ox_core::hooks::PermissionDecision;
 use ox_core::plugin::{
     PluginClient, PluginCommand, PluginManifest, PluginTaskEvent, TaskStartedParams,
 };
@@ -14,8 +15,11 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::text::Line;
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 use crate::app::App;
+use crate::permissions::PendingPermissionRequest;
 
 pub(crate) trait IntoKeyEvent {
     fn into_key_event(self) -> KeyEvent;
@@ -77,6 +81,25 @@ pub(crate) fn test_app() -> App {
     let mut app = App::new(TEST_MODEL);
     app.set_task_clock_override(Some(Instant::now()));
     app
+}
+
+pub(crate) fn enqueue_permission(
+    app: &mut App,
+    tool_name: &str,
+    arguments: Value,
+) -> oneshot::Receiver<PermissionDecision> {
+    let (tx, rx) = oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        tool_name, arguments, None, tx,
+    ));
+    rx
+}
+
+pub(crate) fn enqueue_bash_permission(
+    app: &mut App,
+    command: &str,
+) -> oneshot::Receiver<PermissionDecision> {
+    enqueue_permission(app, "bash", json!({ "command": command }))
 }
 
 pub(crate) fn spawn_subagent_event(

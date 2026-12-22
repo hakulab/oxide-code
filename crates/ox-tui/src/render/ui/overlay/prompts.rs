@@ -24,6 +24,7 @@ pub(super) struct ConfirmView<'a> {
     pub(super) confirm_label: &'a str,
     pub(super) cancel_label: &'a str,
     pub(super) scroll: &'a TopScrollState,
+    pub(super) guarded: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -35,6 +36,7 @@ pub(super) struct PermissionView<'a> {
     pub(super) allow_session: bool,
     pub(super) selected: PermissionChoice,
     pub(super) scroll: &'a TopScrollState,
+    pub(super) guarded: bool,
 }
 
 struct ButtonPromptView<'a, T> {
@@ -46,6 +48,7 @@ struct ButtonPromptView<'a, T> {
     selected: T,
     scroll: &'a TopScrollState,
     button_rows: Vec<Vec<(T, String)>>,
+    guarded: bool,
 }
 
 pub(super) fn render_confirm_overlay(
@@ -69,6 +72,7 @@ pub(super) fn render_confirm_overlay(
             view.cancel_label,
             area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME),
         ),
+        guarded: view.guarded,
     };
     render_button_prompt_overlay(
         prompt,
@@ -105,6 +109,7 @@ pub(super) fn render_permission_overlay(
             view.allow_session,
             area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME),
         ),
+        guarded: view.guarded,
     };
     render_button_prompt_overlay(
         prompt,
@@ -126,8 +131,13 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
     area: Rect,
     hits: &mut HitMap,
 ) {
+    let hint = if view.guarded {
+        "keys guarded"
+    } else {
+        view.hint
+    };
     let border_budget = usize::from(area.width.saturating_sub(2));
-    let block_title = format_overlay_title(view.title, view.hint, border_budget, ascii);
+    let block_title = format_overlay_title(view.title, hint, border_budget, ascii);
     let mut block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
     let inner = block.inner(area);
 
@@ -197,7 +207,9 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
                 spans.push(Span::raw(CONFIRM_BUTTON_GAP));
                 col_offset += gap_width;
             }
-            let style = if view.selected == choice {
+            let style = if view.guarded {
+                ctx.theme.chrome.muted
+            } else if view.selected == choice {
                 ctx.theme.overlay.selected
             } else {
                 ctx.theme.overlay.item

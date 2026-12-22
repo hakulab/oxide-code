@@ -48,10 +48,7 @@ where
     B::Error: Send + Sync + 'static,
 {
     let now = app.task_clock_now();
-    let expired_quit = app.expire_pending_quit(now);
-    let expired_notices = app.prune_expired_notices(now);
-    let expired_copied = app.expire_copied_code_block(now);
-    if expired_quit || expired_notices || expired_copied {
+    if app.expire_transients(now) {
         redraw.needs_redraw = true;
     }
     sync_spinner_interval(app.needs_spinner(), spinner_tick);
@@ -80,15 +77,7 @@ fn sync_spinner_interval(active: bool, spinner_tick: &mut Option<tokio::time::In
 
 pub(super) fn notice_expiry_deadline(app: &App) -> Option<(Instant, std::time::Instant)> {
     let now = app.task_clock_now();
-    let expires_at = [
-        app.next_notice_expiry(),
-        app.quit_confirm_remaining(now)
-            .map(|remaining| now + remaining),
-        app.copied_code_block_expiry(),
-    ]
-    .into_iter()
-    .flatten()
-    .min()?;
+    let expires_at = app.next_transient_expiry(now)?;
     let remaining = expires_at.saturating_duration_since(now);
     Some((Instant::now() + remaining, expires_at))
 }
@@ -988,8 +977,6 @@ pub(super) fn handle_notice_expiry(
 ) {
     let now = app.task_clock_now();
     let prune_at = notice_deadline.map_or(now, |(_, expires_at)| now.max(expires_at));
-    _ = app.expire_pending_quit(prune_at);
-    _ = app.prune_expired_notices(prune_at);
-    _ = app.expire_copied_code_block(prune_at);
+    _ = app.expire_transients(prune_at);
     redraw.needs_redraw = true;
 }

@@ -31,6 +31,10 @@ pub const QUIT_CONFIRM_WINDOW: Duration = Duration::from_millis(2000);
 
 pub const CODE_BLOCK_COPIED_TTL: Duration = Duration::from_secs(2);
 
+pub const PERMISSION_TYPING_RECENCY: Duration = Duration::from_millis(1000);
+
+pub const PERMISSION_GUARD_WINDOW: Duration = Duration::from_millis(500);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodeBlockSurface {
     Transcript,
@@ -500,7 +504,9 @@ pub(super) enum OverlayKind {
         prefill: bool,
         mode: RewindMode,
     },
-    PermissionConfirm,
+    PermissionConfirm {
+        guard_until: Option<Instant>,
+    },
     PluginInspector,
     DoctorInspector,
     ContextBreakdown,

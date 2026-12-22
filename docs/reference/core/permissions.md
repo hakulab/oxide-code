@@ -100,6 +100,8 @@ When the interactive TUI prompts for permission, it opens a confirmation overlay
 
 When a request is cacheable, the prompt shows the session rule it will record (the tool name for non-shell tools, or the command prefix for plain `bash` commands). Complex shell syntax (redirections, subshells, variable expansions, wrappers like `sudo` or `sh`) and `exit_plan_mode` cannot be cached and show only `y` and `n`. Session decisions stay in memory only and clear when you switch sessions or exit.
 
+When a prompt opens while you are actively typing, overlay keys are briefly guarded (`keys guarded`) until typing pauses, as described in [Confirmation][keybindings-confirmation].
+
 ## Persistent Policy via External Plugins
 
 Interactive session choices are ephemeral and never written to disk. Teams or workflows that need persistent allowlists, pattern-based rules, or custom policy caches can implement them in external `PermissionRequest` hooks or out-of-process plugins (see [Hooks] and [Plugin Methods]).
@@ -112,6 +114,7 @@ When running `ox` alongside OS-level or container sandboxes, treat the host poli
 - **No self-escalation via plugins**: Tool calls initiated by plugins pass through the same unified gate, and spawned subagents inherit the parent session's interactive approval channel.
 
 [Hooks]: ../extensions/hooks.md
+[keybindings-confirmation]: ../tui/keybindings.md#confirmation
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md
 [ox-plugin-guard-file-edits]: ../../../plugins/ox-plugin-guard/README.md#workspace-file-edit-policy-file_edits
 [Plugin Methods]: ../plugins/methods.md

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyModifiers, MouseEvent, MouseEventKind};
 use futures_util::StreamExt as _;
@@ -7,9 +8,9 @@ use ox_core::agent::{Agent, AgentConfig, AgentEvent, RunOptions};
 use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use ox_core::message::Message;
 use ox_core::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, text_turn, tool_call_turn};
-use ox_core::tools::{ToolContext, ToolRegistry};
+use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, ToolContext, ToolRegistry};
 use ratatui::layout::Position;
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use unicode_width::UnicodeWidthStr as _;
 
@@ -17,11 +18,13 @@ use super::{
     key, render_buffer, render_frame, render_snapshot, render_snapshot_matrix, render_to_string,
     row_text, test_app, type_text,
 };
-use crate::app::App;
-use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget};
+use crate::app::{App, PERMISSION_GUARD_WINDOW};
+use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget, PermissionChoice};
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::permissions::{PendingPermissionRequest, permission_channel};
+use crate::render::hit_map::HitTarget;
 use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
+use crate::test_support::{enqueue_permission, find_text};
 
 #[test]
 fn render_displays_inline_overlays_between_transcript_and_input() {
@@ -915,4 +918,98 @@ fn searchable_overlays_place_cursor_on_search_bar_for_select_and_palette() {
         "cursor must stay inside overlay inner width, got x={}",
         cjk_cursor.x
     );
+}
+
+#[test]
+fn permission_overlay_renders_keys_guarded_hint_and_restores_hotkeys_after_expiry() {
+    assert_guarded_permission_overlay_render(
+        "bash",
+        json!({ "command": "cargo test" }),
+        "Permission Required (keys guarded)",
+        "Permission Required (y/a/n/d, Esc cancel)",
+        &[(
+            "[y] Allow once",
+            HitTarget::PermissionButton(PermissionChoice::AllowOnce),
+            true,
+        )],
+    );
+}
+
+#[test]
+fn exit_plan_mode_overlay_renders_keys_guarded_hint_and_restores_hotkeys_after_expiry() {
+    assert_guarded_permission_overlay_render(
+        EXIT_PLAN_MODE_TOOL_NAME,
+        json!({ "summary": "Ready to implement" }),
+        "Exit Plan Mode (keys guarded)",
+        "Exit Plan Mode (y/n, Esc cancel)",
+        &[
+            ("[y] Exit Plan", HitTarget::ConfirmButton(true), false),
+            ("[n] Stay in Plan", HitTarget::ConfirmButton(false), true),
+        ],
+    );
+}
+
+fn assert_guarded_permission_overlay_render(
+    tool_name: &str,
+    arguments: Value,
+    guarded_title: &str,
+    unlocked_title: &str,
+    buttons: &[(&str, HitTarget, bool)],
+) {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(t0));
+    _ = app.handle_key_at(key('t'), t0);
+
+    let t_open = t0 + Duration::from_millis(100);
+    app.set_task_clock_override(Some(t_open));
+    let _reply_rx = enqueue_permission(&mut app, tool_name, arguments);
+
+    let guarded_buf = render_buffer(&app, 90, 16);
+    let guarded_screen = render_to_string(&app, 90, 16);
+    assert!(
+        guarded_screen.contains(guarded_title),
+        "expected guarded title hint {guarded_title:?}:\n{guarded_screen}"
+    );
+
+    let positions: Vec<(u16, u16)> = buttons
+        .iter()
+        .map(|&(label, expected_target, _)| {
+            let (x, y) = find_text(&guarded_buf, label);
+            assert_eq!(
+                guarded_buf[(x, y)].style().fg,
+                app.theme().chrome.muted.fg,
+                "guarded button {label:?} should be dimmed with chrome.muted"
+            );
+            assert_eq!(
+                app.hit_map().borrow().hit_test(x, y),
+                Some(expected_target),
+                "guarded button {label:?} mouse hit target must stay registered"
+            );
+            (x, y)
+        })
+        .collect();
+
+    let t_unlock = t_open + PERMISSION_GUARD_WINDOW;
+    app.set_task_clock_override(Some(t_unlock));
+    assert!(app.expire_permission_guard(t_unlock));
+
+    let unlocked_buf = render_buffer(&app, 90, 16);
+    let unlocked_screen = render_to_string(&app, 90, 16);
+    assert!(
+        unlocked_screen.contains(unlocked_title),
+        "expected normal hotkey hint {unlocked_title:?} after guard expiry:\n{unlocked_screen}"
+    );
+    for (&(label, _, selected), &(x, y)) in buttons.iter().zip(&positions) {
+        let expected_fg = if selected {
+            app.theme().overlay.selected.fg
+        } else {
+            app.theme().overlay.item.fg
+        };
+        assert_eq!(
+            unlocked_buf[(x, y)].style().fg,
+            expected_fg,
+            "unlocked button {label:?} should restore expected overlay style"
+        );
+    }
 }
