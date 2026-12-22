@@ -6,6 +6,10 @@
 
 ![/stats Context tab rendered in the TUI](../../docs/assets/plugins/stats-context.webp)
 
+![/stats report HTML analytics preview in light mode](../../docs/assets/plugins/stats-report-light.webp)
+
+![/stats report HTML analytics preview in dark mode](../../docs/assets/plugins/stats-report-dark.webp)
+
 ## Building
 
 ```bash
@@ -13,7 +17,7 @@ cargo build --release -p ox-plugin-stats
 nix build '.#ox-plugin-stats'
 ```
 
-The compiled Tailwind CSS v4 stylesheet (`assets/report.css`) is checked in so Rust builds need no Node or CSS toolchain. After editing `assets/report.input.css` or `assets/report.html`, rebuild it with:
+The compiled Tailwind CSS v4 stylesheet (`assets/report.css`) is checked in so Rust builds need no Node or CSS toolchain. After editing `assets/report.input.css` (or adding new utility classes to `@source inline(...)` when updating `src/html.rs` / `src/html/*.rs`), rebuild it with:
 
 ```bash
 ./scripts/build-stats-css.nu

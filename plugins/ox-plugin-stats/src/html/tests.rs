@@ -15,7 +15,7 @@ fn render_html_report_is_self_contained_with_csp_and_ssr_markup() {
     let report = sample_report();
     let html = render_html_report(StatsRange::Month, &report, 1_750_000_000_000);
 
-    assert!(html.contains("<!doctype html>"));
+    assert!(html.contains("<!DOCTYPE html>"));
     assert!(html.contains(
         r#"Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;""#
     ));
@@ -66,7 +66,7 @@ fn render_html_report_is_self_contained_with_csp_and_ssr_markup() {
 fn render_html_report_escapes_hostile_strings_and_blocks_template_injection() {
     let hostile =
         r#"</script><script>alert(1)</script><!--{{SCRIPT}}{{STYLES}}{{TITLE}}{{MAIN}}&"'"#;
-    let escaped = "&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;!--{{SCRIPT}}{{STYLES}}{{TITLE}}{{MAIN}}&amp;&quot;&#39;";
+    let escaped = "&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;!--{{SCRIPT}}{{STYLES}}{{TITLE}}{{MAIN}}&amp;&quot;'";
     let mut report = sample_report();
     report.usage.by_model[0].model = hostile.to_owned();
     report.tools[0].tool_name = hostile.to_owned();

@@ -2,7 +2,8 @@
 
 use std::fmt::Write as _;
 
-use super::dom::HtmlWriter;
+use maud::{Markup, html};
+
 use crate::db::{DailyTrendPoint, u64_to_f64};
 use crate::format::{format_int, format_pct, format_tokens};
 use crate::metrics::i64_to_f64;
@@ -73,7 +74,7 @@ struct DisclosureHeader {
     num: bool,
 }
 
-pub(super) fn render_trends(w: &mut HtmlWriter, trends: &[DailyTrendPoint]) {
+pub(super) fn render_trends(trends: &[DailyTrendPoint]) -> Markup {
     let cost_points: Vec<LinePoint<'_>> = trends
         .iter()
         .filter_map(|point| {
@@ -93,139 +94,114 @@ pub(super) fn render_trends(w: &mut HtmlWriter, trends: &[DailyTrendPoint]) {
         })
         .collect();
 
-    w.el(
-        "section",
-        &[
-            ("class", "report-section"),
-            ("aria-labelledby", "trends-heading"),
-        ],
-        |w| {
-            w.text_el(
-                "h2",
-                &[("id", "trends-heading"), ("class", "section-heading")],
-                "Daily trends",
-            );
-            w.el("div", &[("class", "charts-grid")], |w| {
-                render_tokens_chart(w, trends);
-                render_line_chart(
-                    w,
-                    &LineChartConfig {
-                        id: "cost-chart",
-                        title: "Daily estimated cost",
-                        desc: "Line chart of estimated daily provider cost in USD.",
-                        caption_text: "Daily estimated spend in USD",
-                        empty_text: "No priced usage events recorded in this timeframe.",
-                        color: "var(--series-cost)",
-                        fixed_max: None,
-                        value_label: "Est. cost (USD)",
-                        format_axis: format_cost_axis_usd,
-                        format_value: format_dollars_value,
-                        points: &cost_points,
-                    },
-                );
-                render_line_chart(
-                    w,
-                    &LineChartConfig {
-                        id: "cache-chart",
-                        title: "Daily cache hit rate",
-                        desc: "Line chart of daily prompt cache hit percentage from 0% to 100%.",
-                        caption_text: "Daily prompt cache hit ratio (%)",
-                        empty_text: "No prompt cache samples recorded in this timeframe.",
-                        color: "var(--series-cache-pct)",
-                        fixed_max: Some(100.0),
-                        value_label: "Cache hit (%)",
-                        format_axis: format_pct_axis,
-                        format_value: format_pct,
-                        points: &cache_points,
-                    },
-                );
-            });
-        },
-    );
-}
-
-fn render_tokens_chart(w: &mut HtmlWriter, trends: &[DailyTrendPoint]) {
-    w.el("div", &[("class", "chart-card")], |w| {
-        w.text_el("h3", &[("class", "chart-title")], "Daily token volume");
-
-        let Some(peak) = trends.iter().max_by_key(|d| d.total_tokens()) else {
-            w.text_el(
-                "div",
-                &[("class", "chart-empty")],
-                "No daily token activity recorded in this timeframe.",
-            );
-            return;
-        };
-
-        let peak_tokens = format_tokens(peak.total_tokens());
-        let takeaway = format!(
-            "Peak day {} reached {peak_tokens} tokens (axis starts at 0).",
-            peak.date
-        );
-        w.text_el("p", &[("class", "chart-takeaway")], &takeaway);
-
-        w.el("div", &[("class", "chart-legend")], |w| {
-            for series in TOKEN_SERIES {
-                w.el("span", &[("class", "chart-legend-item")], |w| {
-                    w.leaf_el(
-                        "span",
-                        &[
-                            ("class", "legend-swatch"),
-                            ("style", series.swatch_style),
-                            ("aria-hidden", "true"),
-                        ],
-                    );
-                    w.text_el("span", &[], series.label);
-                });
+    html! {
+        section class="report-section" aria-labelledby="trends-heading" {
+            h2 id="trends-heading" class="section-heading" { "Daily trends" }
+            div class="charts-grid" {
+                (render_tokens_chart(trends))
+                (render_line_chart(&LineChartConfig {
+                    id: "cost-chart",
+                    title: "Daily estimated cost",
+                    desc: "Line chart of estimated daily provider cost in USD.",
+                    caption_text: "Daily estimated spend in USD",
+                    empty_text: "No priced usage events recorded in this timeframe.",
+                    color: "var(--series-cost)",
+                    fixed_max: None,
+                    value_label: "Est. cost (USD)",
+                    format_axis: format_cost_axis_usd,
+                    format_value: format_dollars_value,
+                    points: &cost_points,
+                }))
+                (render_line_chart(&LineChartConfig {
+                    id: "cache-chart",
+                    title: "Daily cache hit rate",
+                    desc: "Line chart of daily prompt cache hit percentage from 0% to 100%.",
+                    caption_text: "Daily prompt cache hit ratio (%)",
+                    empty_text: "No prompt cache samples recorded in this timeframe.",
+                    color: "var(--series-cache-pct)",
+                    fixed_max: Some(100.0),
+                    value_label: "Cache hit (%)",
+                    format_axis: format_pct_axis,
+                    format_value: format_pct,
+                    points: &cache_points,
+                }))
             }
-        });
-
-        render_tokens_svg(w, trends, peak);
-
-        let headers = [
-            DisclosureHeader {
-                label: "Date",
-                num: false,
-            },
-            DisclosureHeader {
-                label: "Input",
-                num: true,
-            },
-            DisclosureHeader {
-                label: "Output",
-                num: true,
-            },
-            DisclosureHeader {
-                label: "Cache read",
-                num: true,
-            },
-            DisclosureHeader {
-                label: "Cache write",
-                num: true,
-            },
-            DisclosureHeader {
-                label: "Total",
-                num: true,
-            },
-        ];
-        let rows: Vec<Vec<String>> = trends
-            .iter()
-            .map(|d| {
-                vec![
-                    d.date.clone(),
-                    format_int(d.input_tokens),
-                    format_int(d.output_tokens),
-                    format_int(d.cache_read_tokens),
-                    format_int(d.cache_write_tokens),
-                    format_int(d.total_tokens()),
-                ]
-            })
-            .collect();
-        render_data_disclosure(w, "Daily token counts by bucket (tokens)", &headers, &rows);
-    });
+        }
+    }
 }
 
-fn render_tokens_svg(w: &mut HtmlWriter, trends: &[DailyTrendPoint], peak: &DailyTrendPoint) {
+fn render_tokens_chart(trends: &[DailyTrendPoint]) -> Markup {
+    let Some(peak) = trends.iter().max_by_key(|d| d.total_tokens()) else {
+        return html! {
+            div class="chart-card" {
+                h3 class="chart-title" { "Daily token volume" }
+                div class="chart-empty" { "No daily token activity recorded in this timeframe." }
+            }
+        };
+    };
+
+    let headers = [
+        DisclosureHeader {
+            label: "Date",
+            num: false,
+        },
+        DisclosureHeader {
+            label: "Input",
+            num: true,
+        },
+        DisclosureHeader {
+            label: "Output",
+            num: true,
+        },
+        DisclosureHeader {
+            label: "Cache read",
+            num: true,
+        },
+        DisclosureHeader {
+            label: "Cache write",
+            num: true,
+        },
+        DisclosureHeader {
+            label: "Total",
+            num: true,
+        },
+    ];
+    let rows: Vec<Vec<String>> = trends
+        .iter()
+        .map(|d| {
+            vec![
+                d.date.clone(),
+                format_int(d.input_tokens),
+                format_int(d.output_tokens),
+                format_int(d.cache_read_tokens),
+                format_int(d.cache_write_tokens),
+                format_int(d.total_tokens()),
+            ]
+        })
+        .collect();
+
+    html! {
+        div class="chart-card" {
+            h3 class="chart-title" { "Daily token volume" }
+            p class="chart-takeaway" {
+                "Peak day " (peak.date) " reached " (format_tokens(peak.total_tokens()))
+                " tokens (axis starts at 0)."
+            }
+            div class="chart-legend" {
+                @for series in TOKEN_SERIES {
+                    span class="chart-legend-item" {
+                        span class="legend-swatch" style=(series.swatch_style) aria-hidden="true" {}
+                        span { (series.label) }
+                    }
+                }
+            }
+            (render_tokens_svg(trends, peak))
+            (render_data_disclosure("Daily token counts by bucket (tokens)", &headers, &rows))
+        }
+    }
+}
+
+fn render_tokens_svg(trends: &[DailyTrendPoint], peak: &DailyTrendPoint) -> Markup {
     const WIDTH: f64 = 380.0;
     const HEIGHT: f64 = 176.0;
     const PAD_L: f64 = 48.0;
@@ -252,113 +228,105 @@ fn render_tokens_svg(w: &mut HtmlWriter, trends: &[DailyTrendPoint], peak: &Dail
         peak.date
     );
     let max_label = format_tokens(max_val);
+    let bar_w_str = format!("{bar_w:.1}");
+    let tick_y = format!("{:.0}", HEIGHT - 8.0);
 
-    w.el(
-        "svg",
-        &[
-            ("class", "chart-svg"),
-            ("viewBox", "0 0 380 176"),
-            ("role", "img"),
-            ("aria-labelledby", "tokens-chart-title tokens-chart-desc"),
-        ],
-        |w| {
-            w.text_el(
-                "title",
-                &[("id", "tokens-chart-title")],
-                "Daily token volume stacked bar chart",
-            );
-            w.text_el("desc", &[("id", "tokens-chart-desc")], &desc);
-            render_axis_baseline(w, BOUNDS, &max_label, "0");
-
-            for (idx, day) in trends.iter().enumerate() {
-                let x = PAD_L + usize_to_f64(idx) * slot_w + (slot_w - bar_w) / 2.0;
-                let mut y_cursor = PAD_T + PLOT_H;
-                for series in TOKEN_SERIES {
-                    let val = (series.extract)(day);
-                    if val == 0 {
-                        continue;
+    html! {
+        svg class="chart-svg"
+            viewBox="0 0 380 176"
+            role="img"
+            aria-labelledby="tokens-chart-title tokens-chart-desc" {
+            title id="tokens-chart-title" { "Daily token volume stacked bar chart" }
+            desc id="tokens-chart-desc" { (desc) }
+            (render_axis_baseline(BOUNDS, &max_label, "0"))
+            @for (idx, day) in trends.iter().enumerate() {
+                @let x = PAD_L + usize_to_f64(idx) * slot_w + (slot_w - bar_w) / 2.0;
+                @let x_str = format!("{x:.1}");
+                @let segments = build_token_bar_segments(day, max_val_f, PAD_T + PLOT_H, PLOT_H);
+                @for (y_str, h_str, color, tip) in segments {
+                    rect x=(x_str) y=(y_str) width=(bar_w_str) height=(h_str) fill=(color) {
+                        title { (tip) }
                     }
-                    let h = (u64_to_f64(val) / max_val_f) * PLOT_H;
-                    y_cursor -= h;
-                    let x_str = format!("{x:.1}");
-                    let y_str = format!("{y_cursor:.1}");
-                    let w_str = format!("{bar_w:.1}");
-                    let h_str = format!("{:.1}", h.max(0.5));
-                    let tip = format!("{} {}: {}", day.date, series.label, format_int(val));
-                    w.el(
-                        "rect",
-                        &[
-                            ("x", &x_str),
-                            ("y", &y_str),
-                            ("width", &w_str),
-                            ("height", &h_str),
-                            ("fill", series.color),
-                        ],
-                        |w| {
-                            w.text_el("title", &[], &tip);
-                        },
-                    );
                 }
-
-                if is_x_tick(idx, len) {
-                    let tx = format!("{:.1}", x + bar_w / 2.0);
-                    let ty = format!("{:.0}", HEIGHT - 8.0);
-                    w.text_el(
-                        "text",
-                        &[
-                            ("x", &tx),
-                            ("y", &ty),
-                            ("text-anchor", "middle"),
-                            ("font-size", "10"),
-                            ("fill", "var(--ink-secondary)"),
-                        ],
-                        short_date(&day.date),
-                    );
+                @if is_x_tick(idx, len) {
+                    text x=(format!("{:.1}", x + bar_w / 2.0))
+                        y=(tick_y)
+                        text-anchor="middle"
+                        font-size="10"
+                        fill="var(--ink-secondary)" {
+                        (short_date(&day.date))
+                    }
                 }
             }
-        },
-    );
+        }
+    }
 }
 
-fn render_line_chart(w: &mut HtmlWriter, config: &LineChartConfig<'_>) {
-    w.el("div", &[("class", "chart-card")], |w| {
-        w.text_el("h3", &[("class", "chart-title")], config.title);
+fn build_token_bar_segments(
+    day: &DailyTrendPoint,
+    max_val_f: f64,
+    baseline_y: f64,
+    plot_h: f64,
+) -> Vec<(String, String, &'static str, String)> {
+    let mut y_cursor = baseline_y;
+    let mut out = Vec::with_capacity(TOKEN_SERIES.len());
+    for series in TOKEN_SERIES {
+        let val = (series.extract)(day);
+        if val == 0 {
+            continue;
+        }
+        let h = (u64_to_f64(val) / max_val_f) * plot_h;
+        y_cursor -= h;
+        out.push((
+            format!("{y_cursor:.1}"),
+            format!("{:.1}", h.max(0.5)),
+            series.color,
+            format!("{} {}: {}", day.date, series.label, format_int(val)),
+        ));
+    }
+    out
+}
 
-        let Some(latest) = config.points.last() else {
-            w.text_el("div", &[("class", "chart-empty")], config.empty_text);
-            return;
+fn render_line_chart(config: &LineChartConfig<'_>) -> Markup {
+    let Some(latest) = config.points.last() else {
+        return html! {
+            div class="chart-card" {
+                h3 class="chart-title" { (config.title) }
+                div class="chart-empty" { (config.empty_text) }
+            }
         };
+    };
 
-        let takeaway = format!(
-            "Latest ({}): {} across {} days.",
-            latest.date,
-            (config.format_value)(latest.value),
-            config.points.len()
-        );
-        w.text_el("p", &[("class", "chart-takeaway")], &takeaway);
+    let headers = [
+        DisclosureHeader {
+            label: "Date",
+            num: false,
+        },
+        DisclosureHeader {
+            label: config.value_label,
+            num: true,
+        },
+    ];
+    let rows: Vec<Vec<String>> = config
+        .points
+        .iter()
+        .map(|p| vec![p.date.to_owned(), (config.format_value)(p.value)])
+        .collect();
 
-        render_line_svg(w, config);
-
-        let headers = [
-            DisclosureHeader {
-                label: "Date",
-                num: false,
-            },
-            DisclosureHeader {
-                label: config.value_label,
-                num: true,
-            },
-        ];
-        let rows: Vec<Vec<String>> = config
-            .points
-            .iter()
-            .map(|p| vec![p.date.to_owned(), (config.format_value)(p.value)])
-            .collect();
-        render_data_disclosure(w, config.caption_text, &headers, &rows);
-    });
+    html! {
+        div class="chart-card" {
+            h3 class="chart-title" { (config.title) }
+            p class="chart-takeaway" {
+                "Latest (" (latest.date) "): " ((config.format_value)(latest.value))
+                " across " (config.points.len()) " days."
+            }
+            (render_line_svg(config))
+            (render_data_disclosure(config.caption_text, &headers, &rows))
+        }
+    }
 }
 
-fn render_line_svg(w: &mut HtmlWriter, config: &LineChartConfig<'_>) {
+fn render_line_svg(config: &LineChartConfig<'_>) -> Markup {
     const WIDTH: f64 = 380.0;
     const HEIGHT: f64 = 184.0;
     const PAD_L: f64 = 56.0;
@@ -404,104 +372,84 @@ fn render_line_svg(w: &mut HtmlWriter, config: &LineChartConfig<'_>) {
     let top_axis = (config.format_axis)(max_val);
     let zero_axis = (config.format_axis)(0.0);
 
-    w.el(
-        "svg",
-        &[
-            ("class", "chart-svg"),
-            ("viewBox", "0 0 380 184"),
-            ("role", "img"),
-            ("aria-labelledby", &labelled_by),
-        ],
-        |w| {
-            w.text_el("title", &[("id", &title_id)], config.title);
-            w.text_el("desc", &[("id", &desc_id)], config.desc);
-            render_axis_baseline(w, BOUNDS, &top_axis, &zero_axis);
-            render_line_series(w, config, &coords, HEIGHT);
-
-            if let Some(&(last_x, last_y, last_point)) = coords.last() {
-                let label_text = (config.format_value)(last_point.value);
-                render_endpoint_pill(w, BOUNDS, last_x, last_y, &label_text);
+    html! {
+        svg class="chart-svg"
+            viewBox="0 0 380 184"
+            role="img"
+            aria-labelledby=(labelled_by) {
+            title id=(title_id) { (config.title) }
+            desc id=(desc_id) { (config.desc) }
+            (render_axis_baseline(BOUNDS, &top_axis, &zero_axis))
+            (render_line_series(config, &coords, HEIGHT))
+            @if let Some(&(last_x, last_y, last_point)) = coords.last() {
+                (render_endpoint_pill(
+                    BOUNDS,
+                    last_x,
+                    last_y,
+                    &(config.format_value)(last_point.value),
+                ))
             }
-        },
-    );
+        }
+    }
 }
 
 fn render_line_series(
-    w: &mut HtmlWriter,
     config: &LineChartConfig<'_>,
     coords: &[(f64, f64, &LinePoint<'_>)],
     height: f64,
-) {
+) -> Markup {
     let len = coords.len();
-    if len > 1 {
-        let mut path_d = String::with_capacity(len * 14);
+    let path_d = (len > 1).then(|| {
+        let mut d = String::with_capacity(len * 14);
         for (idx, &(x, y, _)) in coords.iter().enumerate() {
             if idx > 0 {
-                path_d.push(' ');
+                d.push(' ');
             }
             let cmd = if idx == 0 { 'M' } else { 'L' };
-            _ = write!(path_d, "{cmd} {x:.1} {y:.1}");
+            _ = write!(d, "{cmd} {x:.1} {y:.1}");
         }
-        w.leaf_el(
-            "path",
-            &[
-                ("d", &path_d),
-                ("fill", "none"),
-                ("stroke", config.color),
-                ("stroke-width", "2.2"),
-            ],
-        );
-    }
-
+        d
+    });
     let dot_r = if len > 24 { "2.5" } else { "3.5" };
     let tick_y = format!("{:.0}", height - 8.0);
-    for (idx, &(x, y, point)) in coords.iter().enumerate() {
-        let cx = format!("{x:.1}");
-        let cy = format!("{y:.1}");
-        let tip = format!("{}: {}", point.date, (config.format_value)(point.value));
-        w.el(
-            "circle",
-            &[
-                ("cx", &cx),
-                ("cy", &cy),
-                ("r", dot_r),
-                ("fill", config.color),
-            ],
-            |w| {
-                w.text_el("title", &[], &tip);
-            },
-        );
 
-        if is_x_tick(idx, len) {
-            let anchor = if len > 1 && idx == 0 {
-                "start"
-            } else if len > 1 && idx + 1 == len {
-                "end"
-            } else {
-                "middle"
-            };
-            w.text_el(
-                "text",
-                &[
-                    ("x", &cx),
-                    ("y", &tick_y),
-                    ("text-anchor", anchor),
-                    ("font-size", "10"),
-                    ("fill", "var(--ink-secondary)"),
-                ],
-                short_date(point.date),
-            );
+    html! {
+        @if let Some(d) = path_d {
+            path d=(d) fill="none" stroke=(config.color) stroke-width="2.2" {}
+        }
+        @for (idx, &(x, y, point)) in coords.iter().enumerate() {
+            @let cx = format!("{x:.1}");
+            @let cy = format!("{y:.1}");
+            @let tip = format!("{}: {}", point.date, (config.format_value)(point.value));
+            circle cx=(cx) cy=(cy) r=(dot_r) fill=(config.color) {
+                title { (tip) }
+            }
+            @if is_x_tick(idx, len) {
+                @let anchor = if len > 1 && idx == 0 {
+                    "start"
+                } else if len > 1 && idx + 1 == len {
+                    "end"
+                } else {
+                    "middle"
+                };
+                text x=(cx)
+                    y=(tick_y)
+                    text-anchor=(anchor)
+                    font-size="10"
+                    fill="var(--ink-secondary)" {
+                    (short_date(point.date))
+                }
+            }
         }
     }
 }
 
 fn render_endpoint_pill(
-    w: &mut HtmlWriter,
     bounds: PlotBounds,
     anchor_x: f64,
     anchor_y: f64,
     label_text: &str,
-) {
+) -> Markup {
     let width = (usize_to_f64(label_text.len()) * 6.5 + 10.0).max(36.0);
     let height = 16.0;
     let place_below = anchor_y < bounds.top + 20.0;
@@ -513,121 +461,87 @@ fn render_endpoint_pill(
     let left = (anchor_x - width + 4.0)
         .min(bounds.right - width)
         .max(bounds.left);
-    let rect_left = format!("{left:.1}");
-    let rect_top = format!("{top:.1}");
-    let rect_width = format!("{width:.1}");
-    let text_center = format!("{:.1}", left + width / 2.0);
-    let text_baseline = format!("{:.1}", top + 11.5);
 
-    w.leaf_el(
-        "rect",
-        &[
-            ("x", &rect_left),
-            ("y", &rect_top),
-            ("width", &rect_width),
-            ("height", "16"),
-            ("rx", "3"),
-            ("fill", "var(--surface-card)"),
-            ("stroke", "var(--border-subtle)"),
-            ("stroke-width", "1"),
-        ],
-    );
-    w.text_el(
-        "text",
-        &[
-            ("x", &text_center),
-            ("y", &text_baseline),
-            ("text-anchor", "middle"),
-            ("font-size", "10"),
-            ("font-weight", "600"),
-            ("fill", "var(--ink-primary)"),
-        ],
-        label_text,
-    );
+    html! {
+        rect x=(format!("{left:.1}"))
+            y=(format!("{top:.1}"))
+            width=(format!("{width:.1}"))
+            height="16"
+            rx="3"
+            fill="var(--surface-card)"
+            stroke="var(--border-subtle)"
+            stroke-width="1" {}
+        text x=(format!("{:.1}", left + width / 2.0))
+            y=(format!("{:.1}", top + 11.5))
+            text-anchor="middle"
+            font-size="10"
+            font-weight="600"
+            fill="var(--ink-primary)" {
+            (label_text)
+        }
+    }
 }
 
-fn render_axis_baseline(w: &mut HtmlWriter, bounds: PlotBounds, top_label: &str, zero_label: &str) {
-    let x1_s = format!("{:.0}", bounds.left);
-    let x2_s = format!("{:.0}", bounds.right);
-    let base_y_s = format!("{:.0}", bounds.top + bounds.height);
+fn render_axis_baseline(bounds: PlotBounds, top_label: &str, zero_label: &str) -> Markup {
+    let base_y = format!("{:.0}", bounds.top + bounds.height);
     let label_x = format!("{:.0}", bounds.left - 6.0);
-    let top_y = format!("{:.0}", bounds.top + 4.0);
-    let zero_y = format!("{:.0}", bounds.top + bounds.height + 3.0);
 
-    w.leaf_el(
-        "line",
-        &[
-            ("x1", &x1_s),
-            ("y1", &base_y_s),
-            ("x2", &x2_s),
-            ("y2", &base_y_s),
-            ("stroke", "var(--border-strong)"),
-        ],
-    );
-    w.text_el(
-        "text",
-        &[
-            ("x", &label_x),
-            ("y", &top_y),
-            ("text-anchor", "end"),
-            ("font-size", "10"),
-            ("fill", "var(--ink-secondary)"),
-        ],
-        top_label,
-    );
-    w.text_el(
-        "text",
-        &[
-            ("x", &label_x),
-            ("y", &zero_y),
-            ("text-anchor", "end"),
-            ("font-size", "10"),
-            ("fill", "var(--ink-secondary)"),
-        ],
-        zero_label,
-    );
+    html! {
+        line x1=(format!("{:.0}", bounds.left))
+            y1=(base_y)
+            x2=(format!("{:.0}", bounds.right))
+            y2=(base_y)
+            stroke="var(--border-strong)" {}
+        text x=(label_x)
+            y=(format!("{:.0}", bounds.top + 4.0))
+            text-anchor="end"
+            font-size="10"
+            fill="var(--ink-secondary)" {
+            (top_label)
+        }
+        text x=(label_x)
+            y=(format!("{:.0}", bounds.top + bounds.height + 3.0))
+            text-anchor="end"
+            font-size="10"
+            fill="var(--ink-secondary)" {
+            (zero_label)
+        }
+    }
 }
 
 fn render_data_disclosure(
-    w: &mut HtmlWriter,
     caption: &str,
     headers: &[DisclosureHeader],
     rows: &[Vec<String>],
-) {
-    w.el("details", &[("class", "data-disclosure")], |w| {
-        w.text_el("summary", &[], "View data table");
-        w.el(
-            "div",
-            &[("class", "table-scroll mt-2"), ("tabindex", "0")],
-            |w| {
-                w.el("table", &[("class", "data-table")], |w| {
-                    w.text_el("caption", &[("class", "sr-only")], caption);
-                    w.el("thead", &[], |w| {
-                        w.el("tr", &[], |w| {
-                            for header in headers {
-                                let cls = header.num.then_some("num");
-                                w.text_el_opt(
-                                    "th",
-                                    &[("scope", Some("col")), ("class", cls)],
-                                    header.label,
-                                );
-                            }
-                        });
-                    });
-                    w.el("tbody", &[], |w| {
-                        for row in rows {
-                            w.el("tr", &[], |w| {
-                                for (header, cell) in headers.iter().zip(row.iter()) {
-                                    let cls = header.num.then_some("num");
-                                    w.text_el_opt("td", &[("class", cls)], cell);
+) -> Markup {
+    html! {
+        details class="data-disclosure" {
+            summary { "View data table" }
+            div class="table-scroll mt-2" tabindex="0" {
+                table class="data-table" {
+                    caption class="sr-only" { (caption) }
+                    thead {
+                        tr {
+                            @for header in headers {
+                                th scope="col" class=[header.num.then_some("num")] {
+                                    (header.label)
                                 }
-                            });
+                            }
                         }
-                    });
-                });
-            },
-        );
-    });
+                    }
+                    tbody {
+                        @for row in rows {
+                            tr {
+                                @for (header, cell) in headers.iter().zip(row.iter()) {
+                                    td class=[header.num.then_some("num")] { (cell) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn is_x_tick(idx: usize, len: usize) -> bool {

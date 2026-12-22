@@ -1,7 +1,6 @@
 //! Self-contained, zero-CDN HTML analytics report renderer and private file writer.
 
 mod charts;
-mod dom;
 mod heatmap;
 mod highlights;
 mod tables;
@@ -10,10 +9,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use maud::{DOCTYPE, Markup, PreEscaped, html};
 use ox_sys::{fs as ox_fs, xdg};
 
 use self::charts::render_trends;
-use self::dom::{HtmlWriter, escape_html};
 use self::heatmap::render_heatmap;
 use self::highlights::derive_highlights;
 use self::tables::{render_models_table, render_tools_table};
@@ -25,7 +24,6 @@ use crate::format::{
 use crate::metrics::optional_ratio_pct;
 
 const OX_STATS_REPORT_DIR_ENV: &str = "OX_STATS_REPORT_DIR";
-const REPORT_HTML_TEMPLATE: &str = include_str!("../assets/report.html");
 const REPORT_CSS: &str = include_str!("../assets/report.css");
 const REPORT_JS: &str = include_str!("../assets/report.js");
 
@@ -72,47 +70,51 @@ pub(crate) fn write_html_report(
 /// Renders a self-contained single-file HTML analytics report for `report` over `range`.
 pub fn render_html_report(range: StatsRange, report: &StatsReport, now_ms: i64) -> String {
     let title = format!("oxide-code Usage Analytics ({})", range.label());
-    let escaped_title = escape_html(&title);
     let generated_at = format_display_timestamp(now_ms);
 
-    let mut w = HtmlWriter::with_capacity(16 * 1024);
-    render_header(&mut w, range, &generated_at);
-    render_kpis(&mut w, &report.usage);
-    render_highlights(&mut w, report);
-    render_heatmap(&mut w, report);
-    render_trends(&mut w, &report.daily_trends);
-    render_models_table(&mut w, &report.usage);
-    render_tools_table(&mut w, &report.tools);
-    render_footer(&mut w, range);
-    let main_html = w.finish();
-
-    substitute_template(
-        REPORT_HTML_TEMPLATE,
-        &[
-            ("{{TITLE}}", &escaped_title),
-            ("{{STYLES}}", REPORT_CSS),
-            ("{{MAIN}}", &main_html),
-            ("{{SCRIPT}}", REPORT_JS),
-        ],
-    )
+    html! {
+        (DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                meta http-equiv="Content-Security-Policy"
+                    content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;";
+                title { (title) }
+                style { (PreEscaped(REPORT_CSS)) }
+            }
+            body class="report-body" {
+                a class="skip-link" href="#app" { "Skip to report content" }
+                main id="app" tabindex="-1" class="report-main" {
+                    (render_header(range, &generated_at))
+                    (render_kpis(&report.usage))
+                    (render_highlights(report))
+                    (render_heatmap(report))
+                    (render_trends(&report.daily_trends))
+                    (render_models_table(&report.usage))
+                    (render_tools_table(&report.tools))
+                    (render_footer(range))
+                }
+                script { (PreEscaped(REPORT_JS)) }
+            }
+        }
+    }
+    .into_string()
 }
 
-fn render_header(w: &mut HtmlWriter, range: StatsRange, generated_at: &str) {
-    let generated_text = format!("Generated {generated_at}");
-    w.el("header", &[("class", "report-header")], |w| {
-        w.text_el(
-            "h1",
-            &[("class", "report-title")],
-            "oxide-code usage analytics",
-        );
-        w.el("div", &[("class", "report-meta")], |w| {
-            w.text_el("span", &[("class", "range-badge")], range.label());
-            w.text_el("span", &[], &generated_text);
-        });
-    });
+fn render_header(range: StatsRange, generated_at: &str) -> Markup {
+    html! {
+        header class="report-header" {
+            h1 class="report-title" { "oxide-code usage analytics" }
+            div class="report-meta" {
+                span class="range-badge" { (range.label()) }
+                span { "Generated " (generated_at) }
+            }
+        }
+    }
 }
 
-fn render_kpis(w: &mut HtmlWriter, usage: &UsageSummary) {
+fn render_kpis(usage: &UsageSummary) -> Markup {
     let error_rate_pct = optional_ratio_pct(usage.error_turns, usage.turns);
     let reliability_value = if usage.turns > 0 {
         format_pct(100.0 - error_rate_pct.unwrap_or(0.0))
@@ -174,104 +176,56 @@ fn render_kpis(w: &mut HtmlWriter, usage: &UsageSummary) {
         ("Reliability", reliability_value, reliability_sub),
     ];
 
-    w.el(
-        "section",
-        &[
-            ("class", "report-section"),
-            ("aria-labelledby", "kpi-heading"),
-        ],
-        |w| {
-            w.text_el(
-                "h2",
-                &[("id", "kpi-heading"), ("class", "section-heading")],
-                "Overview",
-            );
-            w.el("div", &[("class", "kpi-grid")], |w| {
-                for (label, value, sub) in &cards {
-                    w.el("div", &[("class", "kpi-card")], |w| {
-                        w.text_el("div", &[("class", "kpi-label")], label);
-                        w.text_el("div", &[("class", "kpi-value")], value);
-                        w.text_el("div", &[("class", "kpi-sub")], sub);
-                    });
+    html! {
+        section class="report-section" aria-labelledby="kpi-heading" {
+            h2 id="kpi-heading" class="section-heading" { "Overview" }
+            div class="kpi-grid" {
+                @for (label, value, sub) in &cards {
+                    div class="kpi-card" {
+                        div class="kpi-label" { (label) }
+                        div class="kpi-value" { (value) }
+                        div class="kpi-sub" { (sub) }
+                    }
                 }
-            });
-        },
-    );
-}
-
-fn render_highlights(w: &mut HtmlWriter, report: &StatsReport) {
-    let highlights = derive_highlights(report);
-    if highlights.is_empty() {
-        return;
-    }
-
-    w.el(
-        "section",
-        &[
-            ("class", "report-section"),
-            ("aria-labelledby", "highlights-heading"),
-        ],
-        |w| {
-            w.text_el(
-                "h2",
-                &[("id", "highlights-heading"), ("class", "section-heading")],
-                "Highlights and friction",
-            );
-            w.el("div", &[("class", "highlights-grid")], |w| {
-                for item in &highlights {
-                    let heading = format!("{} - {}", item.severity.badge_label(), item.category);
-                    w.el("article", &[("class", item.severity.card_class())], |w| {
-                        w.el("div", &[("class", "highlight-head")], |w| {
-                            w.text_el(
-                                "span",
-                                &[("class", "highlight-glyph"), ("aria-hidden", "true")],
-                                item.severity.badge_icon(),
-                            );
-                            w.text_el("span", &[], &heading);
-                        });
-                        w.text_el("div", &[("class", "highlight-title")], &item.title);
-                        w.text_el("p", &[("class", "highlight-detail")], &item.detail);
-                    });
-                }
-            });
-        },
-    );
-}
-
-fn render_footer(w: &mut HtmlWriter, range: StatsRange) {
-    let window_text = format!("Window: {} ({})", range.label(), range.filter_id());
-    w.el("footer", &[("class", "report-footer")], |w| {
-        w.text_el(
-            "span",
-            &[],
-            "Self-contained offline report generated by ox-plugin-stats",
-        );
-        w.text_el("span", &[], &window_text);
-    });
-}
-
-fn substitute_template(template: &str, replacements: &[(&str, &str)]) -> String {
-    let extra: usize = replacements.iter().map(|(_, value)| value.len()).sum();
-    let mut out = String::with_capacity(template.len().saturating_add(extra));
-    let mut rest = template;
-    while let Some(open) = rest.find("{{") {
-        out.push_str(&rest[..open]);
-        let after_open = &rest[open + 2..];
-        if let Some(close) = after_open.find("}}") {
-            let token = &rest[open..open + 2 + close + 2];
-            if let Some((_, value)) = replacements.iter().find(|&&(key, _)| key == token) {
-                out.push_str(value);
-            } else {
-                out.push_str(token);
             }
-            rest = &after_open[close + 2..];
-        } else {
-            out.push_str(&rest[open..]);
-            rest = "";
         }
     }
-    out.push_str(rest);
-    out
+}
+
+fn render_highlights(report: &StatsReport) -> Markup {
+    let highlights = derive_highlights(report);
+    if highlights.is_empty() {
+        return html! {};
+    }
+
+    html! {
+        section class="report-section" aria-labelledby="highlights-heading" {
+            h2 id="highlights-heading" class="section-heading" { "Highlights and friction" }
+            div class="highlights-grid" {
+                @for item in &highlights {
+                    article class=(item.severity.card_class()) {
+                        div class="highlight-head" {
+                            span class="highlight-glyph" aria-hidden="true" {
+                                (item.severity.badge_icon())
+                            }
+                            span { (item.severity.badge_label()) " - " (item.category) }
+                        }
+                        div class="highlight-title" { (item.title) }
+                        p class="highlight-detail" { (item.detail) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn render_footer(range: StatsRange) -> Markup {
+    html! {
+        footer class="report-footer" {
+            span { "Self-contained offline report generated by ox-plugin-stats" }
+            span { "Window: " (range.label()) " (" (range.filter_id()) ")" }
+        }
+    }
 }
 
 #[cfg(test)]

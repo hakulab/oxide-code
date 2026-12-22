@@ -677,7 +677,7 @@ async fn serve_report_command_writes_html_and_honors_open_flag() {
     assert_eq!(opened.len(), 1);
     assert!(opened[0].is_absolute());
     let html = fs::read_to_string(&opened[0]).expect("generated report should be readable");
-    assert!(html.contains("<!doctype html>"));
+    assert!(html.contains("<!DOCTYPE html>"));
     assert!(html.contains("test-model"));
     assert!(html.contains("test-model-alt"));
 

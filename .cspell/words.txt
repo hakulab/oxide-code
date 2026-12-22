@@ -80,6 +80,7 @@ rustc
 rustix
 rustls
 saphyr
+Sarasa
 schemars
 serde
 sgconfig

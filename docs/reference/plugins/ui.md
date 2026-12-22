@@ -65,6 +65,12 @@ When `command/invoke` returns a `view` object alongside `content` and `mode`, th
 
 ![Fullscreen plugin view shell rendering the multi-tab /stats view](../../assets/plugins/stats-command.webp)
 
+Plugins can also return clickable `file://` links to self-contained offline HTML reports (for example `/stats report`), adapting automatically to light and dark color schemes:
+
+![Self-contained /stats report HTML analytics view in light mode](../../assets/plugins/stats-report-light.webp)
+
+![Self-contained /stats report HTML analytics view in dark mode](../../assets/plugins/stats-report-dark.webp)
+
 ### Payload Forms
 
 The shell accepts these payload forms:

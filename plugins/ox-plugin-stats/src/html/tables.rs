@@ -1,6 +1,7 @@
 //! Pre-sorted Model and Tool breakdown tables with progressive-enhancement sort hooks.
 
-use super::dom::HtmlWriter;
+use maud::{Markup, html};
+
 use crate::db::{ModelUsageSummary, ToolUsageSummary, UsageSummary};
 use crate::format::{
     format_bytes, format_cost_usd, format_duration_ms, format_int, format_opt, format_pct,
@@ -145,7 +146,7 @@ const TOOL_COLUMNS: [ColumnSpec; 8] = [
     },
 ];
 
-pub(super) fn render_models_table(w: &mut HtmlWriter, usage: &UsageSummary) {
+pub(super) fn render_models_table(usage: &UsageSummary) -> Markup {
     let mut sorted: Vec<&ModelUsageSummary> = usage.by_model.iter().collect();
     sorted.sort_by(|a, b| {
         b.total_tokens()
@@ -186,21 +187,18 @@ pub(super) fn render_models_table(w: &mut HtmlWriter, usage: &UsageSummary) {
         format_opt(usage.cost_micros, format_cost_usd),
     ];
 
-    render_sortable_table(
-        w,
-        &SortableTable {
-            heading_id: "models-table-heading",
-            title: "Model breakdown",
-            caption: "Click any column header to sort models. Totals stay pinned in the footer.",
-            empty_text: "No model usage recorded for this period. Run a session in oxide-code to collect metrics.",
-            columns: &MODEL_COLUMNS,
-            rows: &rows,
-            footer: &footer,
-        },
-    );
+    render_sortable_table(&SortableTable {
+        heading_id: "models-table-heading",
+        title: "Model breakdown",
+        caption: "Click any column header to sort models. Totals stay pinned in the footer.",
+        empty_text: "No model usage recorded for this period. Run a session in oxide-code to collect metrics.",
+        columns: &MODEL_COLUMNS,
+        rows: &rows,
+        footer: &footer,
+    })
 }
 
-pub(super) fn render_tools_table(w: &mut HtmlWriter, tools: &[ToolUsageSummary]) {
+pub(super) fn render_tools_table(tools: &[ToolUsageSummary]) -> Markup {
     let mut sorted: Vec<&ToolUsageSummary> = tools.iter().collect();
     sorted.sort_by(|a, b| {
         b.calls
@@ -240,147 +238,111 @@ pub(super) fn render_tools_table(w: &mut HtmlWriter, tools: &[ToolUsageSummary])
         format_opt(totals.avg_output_bytes, format_bytes),
     ];
 
-    render_sortable_table(
-        w,
-        &SortableTable {
-            heading_id: "tools-table-heading",
-            title: "Tool execution breakdown",
-            caption: "Click any column header to sort tools. Weighted averages appear in the footer.",
-            empty_text: "No tool calls recorded for this period. Tool metrics appear after PostToolUse events.",
-            columns: &TOOL_COLUMNS,
-            rows: &rows,
-            footer: &footer,
-        },
-    );
+    render_sortable_table(&SortableTable {
+        heading_id: "tools-table-heading",
+        title: "Tool execution breakdown",
+        caption: "Click any column header to sort tools. Weighted averages appear in the footer.",
+        empty_text: "No tool calls recorded for this period. Tool metrics appear after PostToolUse events.",
+        columns: &TOOL_COLUMNS,
+        rows: &rows,
+        footer: &footer,
+    })
 }
 
-fn render_sortable_table(w: &mut HtmlWriter, table: &SortableTable<'_>) {
-    let full_caption = format!("{}. {}", table.title, table.caption);
-
-    w.el(
-        "section",
-        &[
-            ("class", "report-section"),
-            ("aria-labelledby", table.heading_id),
-        ],
-        |w| {
-            w.text_el(
-                "h2",
-                &[("id", table.heading_id), ("class", "section-heading")],
-                table.title,
-            );
-
-            if table.rows.is_empty() {
-                w.text_el("div", &[("class", "empty-state")], table.empty_text);
-                return;
-            }
-
-            w.text_el("p", &[("class", "table-hint")], table.caption);
-            w.el(
-                "div",
-                &[
-                    ("class", "table-scroll"),
-                    ("tabindex", "0"),
-                    ("role", "region"),
-                    ("aria-labelledby", table.heading_id),
-                ],
-                |w| {
-                    w.el(
-                        "table",
-                        &[("class", "data-table"), ("data-sortable", "")],
-                        |w| {
-                            w.text_el("caption", &[("class", "sr-only")], &full_caption);
-                            render_table_head(w, table.columns);
-                            render_table_body(w, table.columns, table.rows);
-                            render_table_foot(w, table.columns, table.footer);
-                        },
-                    );
-                },
-            );
-        },
-    );
-}
-
-fn render_table_head(w: &mut HtmlWriter, columns: &[ColumnSpec]) {
-    w.el("thead", &[], |w| {
-        w.el("tr", &[], |w| {
-            for col in columns {
-                let aria_sort = col.default_sort.unwrap_or("none");
-                let indicator = match col.default_sort {
-                    Some("ascending") => "^",
-                    Some("descending") => "v",
-                    _ => "",
-                };
-                w.el_opt(
-                    "th",
-                    &[
-                        ("scope", Some("col")),
-                        ("class", col.num.then_some("num")),
-                        ("data-sort-type", Some(col.sort_type)),
-                        ("aria-sort", Some(aria_sort)),
-                    ],
-                    |w| {
-                        w.el(
-                            "button",
-                            &[("type", "button"), ("class", "sort-btn")],
-                            |w| {
-                                w.text_el("span", &[], col.label);
-                                w.text_el(
-                                    "span",
-                                    &[("class", "sort-indicator"), ("aria-hidden", "true")],
-                                    indicator,
-                                );
-                            },
-                        );
-                    },
-                );
-            }
-        });
-    });
-}
-
-fn render_table_body(w: &mut HtmlWriter, columns: &[ColumnSpec], rows: &[Vec<SortableCell>]) {
-    w.el("tbody", &[], |w| {
-        for row in rows {
-            w.el("tr", &[], |w| {
-                for (idx, (col, cell)) in columns.iter().zip(row.iter()).enumerate() {
-                    let cls = match (col.num, cell.mono) {
-                        (true, true) => Some("num font-mono"),
-                        (true, false) => Some("num"),
-                        (false, true) => Some("font-mono"),
-                        (false, false) => None,
-                    };
-                    let tag = if idx == 0 { "th" } else { "td" };
-                    let scope = (idx == 0).then_some("row");
-                    w.text_el_opt(
-                        tag,
-                        &[
-                            ("scope", scope),
-                            ("class", cls),
-                            ("data-sort-value", cell.sort_value.as_deref()),
-                        ],
-                        &cell.display,
-                    );
+fn render_sortable_table(table: &SortableTable<'_>) -> Markup {
+    html! {
+        section class="report-section" aria-labelledby=(table.heading_id) {
+            h2 id=(table.heading_id) class="section-heading" { (table.title) }
+            @if table.rows.is_empty() {
+                div class="empty-state" { (table.empty_text) }
+            } @else {
+                p class="table-hint" { (table.caption) }
+                div class="table-scroll"
+                    tabindex="0"
+                    role="region"
+                    aria-labelledby=(table.heading_id) {
+                    table class="data-table" data-sortable="" {
+                        caption class="sr-only" { (table.title) ". " (table.caption) }
+                        (render_table_head(table.columns))
+                        (render_table_body(table.columns, table.rows))
+                        (render_table_foot(table.columns, table.footer))
+                    }
                 }
-            });
+            }
         }
-    });
+    }
 }
 
-fn render_table_foot(w: &mut HtmlWriter, columns: &[ColumnSpec], footer: &[String]) {
-    w.el("tfoot", &[], |w| {
-        w.el("tr", &[], |w| {
-            for (idx, (col, text)) in columns.iter().zip(footer.iter()).enumerate() {
-                let tag = if idx == 0 { "th" } else { "td" };
-                let scope = (idx == 0).then_some("row");
-                w.text_el_opt(
-                    tag,
-                    &[("scope", scope), ("class", col.num.then_some("num"))],
-                    text,
-                );
+fn render_table_head(columns: &[ColumnSpec]) -> Markup {
+    html! {
+        thead {
+            tr {
+                @for col in columns {
+                    @let aria_sort = col.default_sort.unwrap_or("none");
+                    @let indicator = match col.default_sort {
+                        Some("ascending") => "^",
+                        Some("descending") => "v",
+                        _ => "",
+                    };
+                    th scope="col"
+                        class=[col.num.then_some("num")]
+                        data-sort-type=(col.sort_type)
+                        aria-sort=(aria_sort) {
+                        button type="button" class="sort-btn" {
+                            span { (col.label) }
+                            span class="sort-indicator" aria-hidden="true" { (indicator) }
+                        }
+                    }
+                }
             }
-        });
-    });
+        }
+    }
+}
+
+fn render_table_body(columns: &[ColumnSpec], rows: &[Vec<SortableCell>]) -> Markup {
+    html! {
+        tbody {
+            @for row in rows {
+                tr {
+                    @for (idx, (col, cell)) in columns.iter().zip(row.iter()).enumerate() {
+                        @let cls = match (col.num, cell.mono) {
+                            (true, true) => Some("num font-mono"),
+                            (true, false) => Some("num"),
+                            (false, true) => Some("font-mono"),
+                            (false, false) => None,
+                        };
+                        @if idx == 0 {
+                            th scope="row"
+                                class=[cls]
+                                data-sort-value=[cell.sort_value.as_deref()] {
+                                (cell.display)
+                            }
+                        } @else {
+                            td class=[cls] data-sort-value=[cell.sort_value.as_deref()] {
+                                (cell.display)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn render_table_foot(columns: &[ColumnSpec], footer: &[String]) -> Markup {
+    html! {
+        tfoot {
+            tr {
+                @for (idx, (col, text)) in columns.iter().zip(footer.iter()).enumerate() {
+                    @if idx == 0 {
+                        th scope="row" class=[col.num.then_some("num")] { (text) }
+                    } @else {
+                        td class=[col.num.then_some("num")] { (text) }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn string_cell(value: &str) -> SortableCell {
