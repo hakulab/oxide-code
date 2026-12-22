@@ -6,15 +6,18 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::Result;
 use ox_acp::{AcpServerConfig, AcpSession, AcpSessionRequest};
-use ox_core::agent::{Agent, AgentConfig, PermissionHandler};
+use ox_core::agent::{Agent, AgentConfig, PermissionHandler, steering_channel};
 use ox_core::catalog::{CatalogModel, ModelCatalog};
 use ox_core::client::ReasoningEffort;
 use ox_core::config::AgentProfile;
+use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::permissions::SessionMode;
 use ox_core::prompt::PromptSection;
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
-use ox_core::subagent::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
+use ox_core::subagent::{
+    AgentSpawner, ConfigModelResolver, ModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle,
+};
 use ox_core::tools::ToolRegistry;
 use ox_core::trust::TrustDecision;
 use tokio::sync::mpsc;
@@ -105,7 +108,10 @@ struct SessionAssembly {
     profiles: Arc<BTreeMap<String, AgentProfile>>,
     session_mode: Arc<RwLock<SessionMode>>,
     permission_handler: Arc<dyn PermissionHandler>,
+    subagent_permission_handler: Arc<dyn PermissionHandler>,
     model_resolver: Arc<dyn ModelResolver>,
+    mailbox: Arc<AgentMailbox>,
+    team: Arc<TeamHandle>,
 }
 
 impl SessionAssembly {
@@ -120,6 +126,8 @@ struct WrapSessionInputs {
     session_context: SessionContextUpdate,
     permission_handler: Arc<dyn PermissionHandler>,
     plugin_refresher: AcpSessionPluginRefresher,
+    team: Arc<TeamHandle>,
+    team_event_rx: mpsc::UnboundedReceiver<TeamEvent>,
     is_trusted: bool,
     session_id: String,
 }
@@ -157,20 +165,14 @@ impl AcpSessionFactory {
         );
         let session_mode = Arc::new(RwLock::new(default_mode));
 
-        let mut agent_cfg = self
-            .ws
-            .runtime
-            .agent_config(self.explicit_system.clone(), self.max_turns);
-        agent_cfg.pricing = default_target.pricing;
-        agent_cfg.context_window = default_target.context_window;
-        agent_cfg.max_output_tokens = default_target.max_output_tokens;
-        agent_cfg.reasoning_effort = reasoning_effort;
-        agent_cfg.session_mode = default_mode;
+        let agent_cfg =
+            self.build_session_agent_config(&default_target, reasoning_effort, default_mode);
 
         let prompt_sections_by_plugin =
             collect_plugin_prompt_sections_by_plugin(&self.plugins.clients, &workdir, trust).await;
         let prompt_sections =
             flatten_plugin_prompt_sections(&self.plugins.clients, &prompt_sections_by_plugin);
+        let (mailbox, team, team_event_rx) = self.build_session_team();
 
         let assembly = SessionAssembly {
             workdir,
@@ -179,7 +181,10 @@ impl AcpSessionFactory {
             profiles,
             session_mode,
             permission_handler: req.permission_handler,
+            subagent_permission_handler: req.subagent_permission_handler,
             model_resolver,
+            mailbox,
+            team,
         };
         let is_trusted = assembly.is_trusted();
 
@@ -201,8 +206,10 @@ impl AcpSessionFactory {
                     skills: assembly.skills,
                     profiles: assembly.profiles,
                     session_mode: assembly.session_mode,
-                    permission_handler: Arc::clone(&assembly.permission_handler),
+                    permission_handler: Arc::clone(&assembly.subagent_permission_handler),
                     model_resolver: assembly.model_resolver,
+                    mailbox: Some(assembly.mailbox),
+                    team: Some(Arc::clone(&assembly.team)),
                     session_store: self.session_store.clone(),
                     host_callback: Arc::clone(&self.plugins.host_callback),
                     clients: self.plugins.clients.clone(),
@@ -216,6 +223,8 @@ impl AcpSessionFactory {
             session_context,
             permission_handler: assembly.permission_handler,
             plugin_refresher,
+            team: assembly.team,
+            team_event_rx,
             is_trusted,
             session_id: req.session_id,
         }))
@@ -301,6 +310,47 @@ impl AcpSessionFactory {
         }
     }
 
+    fn build_session_agent_config(
+        &self,
+        default_target: &ResolvedModelTarget,
+        reasoning_effort: Option<ReasoningEffort>,
+        default_mode: SessionMode,
+    ) -> AgentConfig {
+        let mut agent_cfg = self
+            .ws
+            .runtime
+            .agent_config(self.explicit_system.clone(), self.max_turns);
+        agent_cfg.pricing = default_target.pricing;
+        agent_cfg.context_window = default_target.context_window;
+        agent_cfg.max_output_tokens = default_target.max_output_tokens;
+        agent_cfg.reasoning_effort = reasoning_effort;
+        agent_cfg.session_mode = default_mode;
+        agent_cfg
+    }
+
+    fn build_session_team(
+        &self,
+    ) -> (
+        Arc<AgentMailbox>,
+        Arc<TeamHandle>,
+        mpsc::UnboundedReceiver<TeamEvent>,
+    ) {
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (initial_steering_tx, _initial_steering_rx) = steering_channel();
+        _ = mailbox.register(ROOT_PEER_ID, initial_steering_tx);
+        let (team_event_tx, team_event_rx) = mpsc::unbounded_channel();
+        let placeholder_spawner = AgentSpawner::new(
+            Arc::clone(&self.ws.wire),
+            Arc::new(ToolRegistry::new()),
+            &self.ws.runtime.model.wire_model,
+        );
+        let team = Arc::new(
+            TeamHandle::with_mailbox(placeholder_spawner, Arc::clone(&mailbox))
+                .with_event_sender(team_event_tx),
+        );
+        (mailbox, team, team_event_rx)
+    }
+
     fn build_session_tools(
         &self,
         assembly: &SessionAssembly,
@@ -321,11 +371,11 @@ impl AcpSessionFactory {
                 hooks: &self.plugins.hook_runner,
                 model_resolver: Arc::clone(&assembly.model_resolver),
                 profiles: Arc::clone(&assembly.profiles),
-                permission_handler: Some(Arc::clone(&assembly.permission_handler)),
+                permission_handler: Some(Arc::clone(&assembly.subagent_permission_handler)),
                 session_mode: Some(Arc::clone(&assembly.session_mode)),
-                mailbox: None,
+                mailbox: Some(Arc::clone(&assembly.mailbox)),
                 session_store: self.session_store.clone(),
-                team: None,
+                team: Some(Arc::clone(&assembly.team)),
             },
         );
 
@@ -334,6 +384,7 @@ impl AcpSessionFactory {
             trusted: Some(is_trusted),
             tools: Arc::clone(&tools),
             base_spawner: spawner,
+            team: Some(Arc::clone(&assembly.team)),
             session_mode: Arc::clone(&assembly.session_mode),
             wire: Arc::clone(&self.ws.wire),
             model: self.ws.runtime.model.wire_model.clone(),
@@ -381,10 +432,11 @@ impl AcpSessionFactory {
             session_context,
             permission_handler,
             mut plugin_refresher,
+            team,
+            team_event_rx,
             is_trusted,
             session_id,
         } = inputs;
-
         let doctor_args = DoctorArgs {
             config: self.explicit_config.clone(),
             cwd: Some(agent.workdir().to_path_buf()),
@@ -408,6 +460,7 @@ impl AcpSessionFactory {
         let mut session = AcpSession::new(agent)
             .with_model_resolver(config_model_resolver)
             .with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)))
+            .with_team(team, team_event_rx)
             .with_on_model_change(move |target| {
                 model_host_callback.set_model_for_session(
                     &model_session_id,

@@ -124,9 +124,11 @@ async fn acp_session_factory_gates_project_overrides_on_cwd_trust() {
 }
 
 #[tokio::test]
-async fn acp_session_factory_rejects_background_subagents() {
+async fn acp_session_factory_wires_team_handle_and_mailbox_for_background_subagents() {
     let dir = TempDir::new().expect("temp dir");
-    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
+        ox_core::test_support::text_turn("background complete"),
+    ]));
     let host_callback = Arc::new(WorkspaceHostCallback::new(
         dir.path().to_path_buf(),
         Arc::clone(&wire),
@@ -162,6 +164,7 @@ async fn acp_session_factory_rejects_background_subagents() {
             session_id: "test-session".to_owned(),
             cwd: None,
             permission_handler: Arc::new(AllowAllPermissionHandler),
+            subagent_permission_handler: Arc::new(AllowAllPermissionHandler),
         })
         .await
         .expect("create_session should succeed");
@@ -174,18 +177,20 @@ async fn acp_session_factory_rejects_background_subagents() {
                 "arguments": {
                     "prompt": "run in background",
                     "background": true,
+                    "name": "bg-worker",
                 },
                 "session_id": "test-session",
             }),
         )
         .await
-        .expect("host/invoke_tool should return structured tool error");
+        .expect("host/invoke_tool should spawn background subagent");
     let res: HostInvokeToolResult =
         serde_json::from_value(val).expect("deserialize invoke_tool result");
-    assert!(res.is_error);
+    assert!(!res.is_error, "unexpected tool error: {}", res.content);
     assert!(
+        res.content.contains("bg-worker"),
+        "expected spawned agent name in output: {}",
         res.content
-            .contains("background subagents are not supported in this runtime")
     );
 }
 
@@ -2311,6 +2316,7 @@ async fn acp_concurrent_sessions_preserve_distinct_session_ids() {
             session_id: "session-a".to_owned(),
             cwd: None,
             permission_handler: Arc::new(AllowAllPermissionHandler),
+            subagent_permission_handler: Arc::new(AllowAllPermissionHandler),
         })
         .await
         .expect("create session-a");
@@ -2319,6 +2325,7 @@ async fn acp_concurrent_sessions_preserve_distinct_session_ids() {
             session_id: "session-b".to_owned(),
             cwd: None,
             permission_handler: Arc::new(AllowAllPermissionHandler),
+            subagent_permission_handler: Arc::new(AllowAllPermissionHandler),
         })
         .await
         .expect("create session-b");

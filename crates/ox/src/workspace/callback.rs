@@ -46,6 +46,7 @@ pub(crate) struct SessionContextUpdate {
     pub(crate) trusted: Option<bool>,
     pub(crate) tools: Arc<ToolRegistry>,
     pub(crate) base_spawner: AgentSpawner,
+    pub(crate) team: Option<Arc<TeamHandle>>,
     pub(crate) session_mode: Arc<RwLock<SessionMode>>,
     pub(crate) wire: Arc<dyn Wire>,
     pub(crate) model: String,

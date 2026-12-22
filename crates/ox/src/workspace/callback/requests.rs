@@ -328,7 +328,7 @@ impl WorkspaceHostCallback {
             let subagent_allowed =
                 is_subagent && ctx.context.tools.get(INVOKE_SUBAGENT_TOOL_NAME).is_some();
             let base_spawner = subagent_allowed.then_some(ctx.context.base_spawner);
-            let team = base_spawner.is_some().then(|| state.team.clone()).flatten();
+            let team = base_spawner.is_some().then_some(ctx.context.team).flatten();
             let tools = base_spawner.is_none().then_some(ctx.context.tools);
             ResolvedInvokeToolContext {
                 workdir: ctx.context.workdir,

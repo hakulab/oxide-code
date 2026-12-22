@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+use ox_core::agent::AgentEvent;
 use ox_core::client::Usage;
+use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateState};
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use serde_json::{Value, json};
 
@@ -148,6 +150,194 @@ pub(crate) fn build_prompt_response_usage(turn_usage: Usage) -> Value {
     usage
 }
 
+/// Builds an ACP `session/update` payload for a background subagent [`TeamEvent`].
+///
+/// When `structured` is `true`, emits `"sessionUpdate": "team_update"` for lifecycle transitions
+/// and user-visible subagent execution events. When `structured` is `false`, emits concise
+/// `agent_thought_chunk` summaries only for lifecycle transitions (`Spawned` and `StateChanged`)
+/// and returns `None` for incremental `AgentEvent` updates.
+#[must_use]
+pub(crate) fn build_team_update(event: &TeamEvent, structured: bool) -> Option<Value> {
+    if structured {
+        build_structured_team_update(event)
+    } else {
+        build_fallback_team_update(event)
+    }
+}
+
+fn build_structured_team_update(event: &TeamEvent) -> Option<Value> {
+    match event {
+        TeamEvent::Spawned(snapshot) => {
+            let (state, error) = encode_teammate_state(&snapshot.state);
+            let mut update = json!({
+                "sessionUpdate": "team_update",
+                "event": "spawned",
+                "name": snapshot.name,
+                "description": snapshot.description,
+                "model": snapshot.model,
+                "lifecycle": encode_spawn_lifecycle(snapshot.lifecycle),
+                "state": state,
+                "turns": snapshot.turns,
+            });
+            if let Some(profile) = &snapshot.profile {
+                update["profile"] = json!(profile);
+            }
+            if let Some(session_id) = &snapshot.session_id {
+                update["sessionId"] = json!(session_id);
+            }
+            if let Some(error) = error {
+                update["error"] = json!(error);
+            }
+            Some(update)
+        }
+
+        TeamEvent::StateChanged {
+            name,
+            state,
+            turns,
+            session_id,
+        } => {
+            let (state_str, error) = encode_teammate_state(state);
+            let mut update = json!({
+                "sessionUpdate": "team_update",
+                "event": "state_changed",
+                "name": name,
+                "state": state_str,
+                "turns": turns,
+            });
+            if let Some(session_id) = session_id {
+                update["sessionId"] = json!(session_id);
+            }
+            if let Some(error) = error {
+                update["error"] = json!(error);
+            }
+            Some(update)
+        }
+
+        TeamEvent::AgentEvent { name, event } => build_structured_team_agent_event(name, event),
+    }
+}
+
+fn build_structured_team_agent_event(name: &str, event: &AgentEvent) -> Option<Value> {
+    match event {
+        AgentEvent::TextDelta(text) if !text.is_empty() => Some(json!({
+            "sessionUpdate": "team_update",
+            "event": "agent_event",
+            "name": name,
+            "kind": "text_delta",
+            "text": text,
+        })),
+
+        AgentEvent::ThinkingDelta(text) if !text.is_empty() => Some(json!({
+            "sessionUpdate": "team_update",
+            "event": "agent_event",
+            "name": name,
+            "kind": "thinking_delta",
+            "text": text,
+        })),
+
+        AgentEvent::ToolCallStart {
+            id,
+            name: tool_name,
+            summary,
+            ..
+        } => {
+            let mut update = json!({
+                "sessionUpdate": "team_update",
+                "event": "agent_event",
+                "name": name,
+                "kind": "tool_call_start",
+                "toolCallId": id,
+                "toolName": tool_name,
+            });
+            if let Some(summary) = summary {
+                update["summary"] = json!(summary);
+            }
+            Some(update)
+        }
+
+        AgentEvent::ToolResult {
+            call_id,
+            name: tool_name,
+            is_error,
+            ..
+        } => Some(json!({
+            "sessionUpdate": "team_update",
+            "event": "agent_event",
+            "name": name,
+            "kind": "tool_result",
+            "toolCallId": call_id,
+            "toolName": tool_name,
+            "isError": is_error,
+        })),
+
+        AgentEvent::Error(message) => Some(json!({
+            "sessionUpdate": "team_update",
+            "event": "agent_event",
+            "name": name,
+            "kind": "error",
+            "message": message,
+        })),
+
+        AgentEvent::PromptRejected { reason } => Some(json!({
+            "sessionUpdate": "team_update",
+            "event": "agent_event",
+            "name": name,
+            "kind": "prompt_rejected",
+            "reason": reason,
+        })),
+
+        _ => None,
+    }
+}
+
+fn build_fallback_team_update(event: &TeamEvent) -> Option<Value> {
+    let text = match event {
+        TeamEvent::Spawned(snapshot) => {
+            let name = &snapshot.name;
+            let model = &snapshot.model;
+            let description = snapshot.description.trim();
+            if description.is_empty() {
+                format!("[team] Spawned {name} ({model}).")
+            } else {
+                format!("[team] Spawned {name} ({model}): {description}")
+            }
+        }
+
+        TeamEvent::StateChanged { name, state, .. } => match state {
+            TeammateState::Running => format!("[team] {name} is running."),
+            TeammateState::Waiting => format!("[team] {name} is waiting."),
+            TeammateState::Completed => format!("[team] {name} completed."),
+            TeammateState::Cancelled => format!("[team] {name} was cancelled."),
+            TeammateState::Failed(err) => format!("[team] {name} failed: {err}"),
+        },
+
+        TeamEvent::AgentEvent { .. } => return None,
+    };
+
+    Some(json!({
+        "sessionUpdate": "agent_thought_chunk",
+        "content": { "type": "text", "text": text },
+    }))
+}
+
+const fn encode_spawn_lifecycle(lifecycle: SpawnLifecycle) -> &'static str {
+    match lifecycle {
+        SpawnLifecycle::OneShot => "one_shot",
+        SpawnLifecycle::Persistent => "persistent",
+    }
+}
+
+fn encode_teammate_state(state: &TeammateState) -> (&'static str, Option<&str>) {
+    match state {
+        TeammateState::Running => ("running", None),
+        TeammateState::Waiting => ("waiting", None),
+        TeammateState::Completed => ("completed", None),
+        TeammateState::Cancelled => ("cancelled", None),
+        TeammateState::Failed(err) => ("failed", Some(err.as_str())),
+    }
+}
+
 fn extract_argument_path(arguments: &Value) -> Option<&str> {
     arguments
         .get("path")
@@ -196,13 +386,15 @@ fn merge_location(locations: &mut Vec<(String, Option<u64>)>, path: String, line
 mod tests {
     use std::path::Path;
 
+    use ox_core::agent::{AgentEvent, AgentStopReason};
     use ox_core::catalog::ModelPricing;
-    use ox_core::client::Usage;
+    use ox_core::client::{StopReason, Usage};
+    use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
     use serde_json::json;
 
     use super::{
-        build_prompt_response_usage, build_tool_result_updates, build_usage_update,
-        extract_tool_locations,
+        build_prompt_response_usage, build_team_update, build_tool_result_updates,
+        build_usage_update, extract_tool_locations,
     };
 
     #[test]
@@ -440,5 +632,221 @@ mod tests {
             })
         );
         assert!(resp_usage.get("cachedWriteTokens").is_none());
+    }
+
+    #[test]
+    fn build_team_update_emits_structured_lifecycle_updates() {
+        let spawned = TeamEvent::Spawned(TeammateSnapshot {
+            name: "audit-1".to_owned(),
+            description: "audit crate".to_owned(),
+            profile: Some("reviewer".to_owned()),
+            model: "claude-sonnet".to_owned(),
+            lifecycle: SpawnLifecycle::OneShot,
+            state: TeammateState::Running,
+            turns: 0,
+            session_id: Some("child-session-1".to_owned()),
+        });
+        assert_eq!(
+            build_team_update(&spawned, true),
+            Some(json!({
+                "sessionUpdate": "team_update",
+                "event": "spawned",
+                "name": "audit-1",
+                "description": "audit crate",
+                "profile": "reviewer",
+                "model": "claude-sonnet",
+                "lifecycle": "one_shot",
+                "state": "running",
+                "turns": 0,
+                "sessionId": "child-session-1",
+            }))
+        );
+
+        let failed = TeamEvent::StateChanged {
+            name: "audit-1".to_owned(),
+            state: TeammateState::Failed("timeout".to_owned()),
+            turns: 2,
+            session_id: None,
+        };
+        assert_eq!(
+            build_team_update(&failed, true),
+            Some(json!({
+                "sessionUpdate": "team_update",
+                "event": "state_changed",
+                "name": "audit-1",
+                "state": "failed",
+                "turns": 2,
+                "error": "timeout",
+            }))
+        );
+    }
+
+    #[test]
+    fn build_team_update_emits_structured_agent_events_and_omits_internal_variants() {
+        let cases = [
+            (
+                AgentEvent::TextDelta("hello".to_owned()),
+                Some(json!({
+                    "sessionUpdate": "team_update",
+                    "event": "agent_event",
+                    "name": "audit-1",
+                    "kind": "text_delta",
+                    "text": "hello",
+                })),
+            ),
+            (
+                AgentEvent::ThinkingDelta("plan".to_owned()),
+                Some(json!({
+                    "sessionUpdate": "team_update",
+                    "event": "agent_event",
+                    "name": "audit-1",
+                    "kind": "thinking_delta",
+                    "text": "plan",
+                })),
+            ),
+            (
+                AgentEvent::ToolCallStart {
+                    id: "call-1".to_owned(),
+                    name: "read".to_owned(),
+                    arguments: json!({ "path": "Cargo.toml" }),
+                    summary: Some("Cargo.toml".to_owned()),
+                },
+                Some(json!({
+                    "sessionUpdate": "team_update",
+                    "event": "agent_event",
+                    "name": "audit-1",
+                    "kind": "tool_call_start",
+                    "toolCallId": "call-1",
+                    "toolName": "read",
+                    "summary": "Cargo.toml",
+                })),
+            ),
+            (
+                AgentEvent::ToolResult {
+                    call_id: "call-1".to_owned(),
+                    name: "read".to_owned(),
+                    content: "ok".to_owned(),
+                    is_error: false,
+                    display: None,
+                },
+                Some(json!({
+                    "sessionUpdate": "team_update",
+                    "event": "agent_event",
+                    "name": "audit-1",
+                    "kind": "tool_result",
+                    "toolCallId": "call-1",
+                    "toolName": "read",
+                    "isError": false,
+                })),
+            ),
+            (
+                AgentEvent::Error("boom".to_owned()),
+                Some(json!({
+                    "sessionUpdate": "team_update",
+                    "event": "agent_event",
+                    "name": "audit-1",
+                    "kind": "error",
+                    "message": "boom",
+                })),
+            ),
+            (
+                AgentEvent::PromptRejected {
+                    reason: "policy".to_owned(),
+                },
+                Some(json!({
+                    "sessionUpdate": "team_update",
+                    "event": "agent_event",
+                    "name": "audit-1",
+                    "kind": "prompt_rejected",
+                    "reason": "policy",
+                })),
+            ),
+        ];
+
+        for (event, expected) in cases {
+            assert_eq!(
+                build_team_update(
+                    &TeamEvent::AgentEvent {
+                        name: "audit-1".to_owned(),
+                        event,
+                    },
+                    true,
+                ),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn build_team_update_omits_empty_deltas_and_internal_agent_events() {
+        let omitted = [
+            AgentEvent::TextDelta(String::new()),
+            AgentEvent::ThinkingDelta(String::new()),
+            AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                messages: Vec::new(),
+                turns: 1,
+            },
+        ];
+
+        for event in omitted {
+            assert_eq!(
+                build_team_update(
+                    &TeamEvent::AgentEvent {
+                        name: "audit-1".to_owned(),
+                        event,
+                    },
+                    true,
+                ),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn build_team_update_emits_thought_chunk_only_for_lifecycle_when_unstructured() {
+        let spawned = TeamEvent::Spawned(TeammateSnapshot {
+            name: "worker-1".to_owned(),
+            description: "check tests".to_owned(),
+            profile: None,
+            model: "test-model".to_owned(),
+            lifecycle: SpawnLifecycle::Persistent,
+            state: TeammateState::Running,
+            turns: 0,
+            session_id: None,
+        });
+        assert_eq!(
+            build_team_update(&spawned, false),
+            Some(json!({
+                "sessionUpdate": "agent_thought_chunk",
+                "content": {
+                    "type": "text",
+                    "text": "[team] Spawned worker-1 (test-model): check tests",
+                },
+            }))
+        );
+
+        let completed = TeamEvent::StateChanged {
+            name: "worker-1".to_owned(),
+            state: TeammateState::Completed,
+            turns: 1,
+            session_id: None,
+        };
+        assert_eq!(
+            build_team_update(&completed, false),
+            Some(json!({
+                "sessionUpdate": "agent_thought_chunk",
+                "content": {
+                    "type": "text",
+                    "text": "[team] worker-1 completed.",
+                },
+            }))
+        );
+
+        let delta = TeamEvent::AgentEvent {
+            name: "worker-1".to_owned(),
+            event: AgentEvent::TextDelta("ignored".to_owned()),
+        };
+        assert_eq!(build_team_update(&delta, false), None);
     }
 }

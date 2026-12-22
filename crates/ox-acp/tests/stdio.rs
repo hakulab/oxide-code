@@ -7,4 +7,5 @@ mod stdio {
     mod persistence;
     mod sessions;
     mod support;
+    mod team;
 }

@@ -269,6 +269,7 @@ where
             self.client_session_caps = ClientSessionCapabilities {
                 compaction: session.compaction.unwrap_or(false),
                 notices: session.notices.unwrap_or(false),
+                team: session.team.unwrap_or(false),
             };
         }
 

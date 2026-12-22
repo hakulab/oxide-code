@@ -767,6 +767,18 @@ impl TestHarness {
         self.client_tx.take();
     }
 
+    pub(super) async fn shutdown(mut self, id: u64) -> Result<()> {
+        self.send_rpc(id, "shutdown", None).await?;
+        loop {
+            let frame = self.read().await?;
+            if frame.get("id") == Some(&json!(id)) {
+                assert_eq!(frame["result"], json!({}));
+                break;
+            }
+        }
+        self.finish().await
+    }
+
     pub(super) async fn finish(mut self) -> Result<()> {
         self.close();
         self.server_task.await?
