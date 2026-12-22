@@ -137,10 +137,12 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
         None => None,
     };
 
-    let meta = tokio::fs::metadata(&search_root).await?;
+    let display_root = base_prefix.as_deref().unwrap_or(".");
+    let meta = tokio::fs::metadata(&search_root)
+        .await
+        .map_err(|err| ToolError::path_io(display_root, err))?;
     let is_dir = meta.is_dir();
     if !is_dir && !meta.is_file() {
-        let display_root = base_prefix.as_deref().unwrap_or(".");
         return Err(ToolError::InvalidArgs(format!(
             "path is not a regular file or directory: {display_root}"
         )));
@@ -240,7 +242,8 @@ fn run_search(params: &SearchParams) -> Result<SearchState, ToolError> {
             return Ok(state);
         }
 
-        _ = search_file(&params.root, &display_path, params, &mut state)?;
+        _ = search_file(&params.root, &display_path, params, &mut state)
+            .map_err(|err| ToolError::path_io(display_path, err))?;
         return Ok(state);
     }
 

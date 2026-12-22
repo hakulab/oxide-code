@@ -76,7 +76,7 @@ pub(crate) fn format_tool_error(err: &ToolError) -> String {
     let kind = match err {
         ToolError::Cancelled => "cancelled",
         ToolError::InvalidArgs(_) => "invalid_args",
-        ToolError::Io(_) => "io",
+        ToolError::Io(_) | ToolError::PathIo { .. } => "io",
         ToolError::PreconditionFailed(_) => "precondition_failed",
     };
     format!("error ({kind}): {err}")

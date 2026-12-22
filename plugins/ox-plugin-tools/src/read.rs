@@ -76,13 +76,19 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     let open_path = resolved.clone();
     let display_path = args.path.clone();
     let (std_file, canonical, stamp) = tokio::task::spawn_blocking(move || {
-        let Some(file) = ox_sys::fs::open_regular_nonblocking(&open_path)? else {
+        let Some(file) = ox_sys::fs::open_regular_nonblocking(&open_path)
+            .map_err(|err| ToolError::path_io(&display_path, err))?
+        else {
             return Err(ToolError::PreconditionFailed(format!(
                 "'{display_path}' is not a regular file"
             )));
         };
-        let canonical = std::fs::canonicalize(&open_path)?;
-        let stamp = FileStamp::from_metadata(&file.metadata()?)?;
+        let canonical = std::fs::canonicalize(&open_path)
+            .map_err(|err| ToolError::path_io(&display_path, err))?;
+        let metadata = file
+            .metadata()
+            .map_err(|err| ToolError::path_io(&display_path, err))?;
+        let stamp = FileStamp::from_metadata(&metadata)?;
         Ok((file, canonical, stamp))
     })
     .await
@@ -94,7 +100,9 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     let reader = BufReader::new(Cursor::new(prefix).chain(file));
     let start_idx = args.offset.unwrap_or(1).saturating_sub(1);
     let max_lines = args.limit.unwrap_or(DEFAULT_MAX_LINES);
-    let read = read_lines_bounded(reader, start_idx, max_lines).await?;
+    let read = read_lines_bounded(reader, start_idx, max_lines)
+        .await
+        .map_err(|err| ToolError::path_io(&args.path, err))?;
 
     if ctx.cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
@@ -327,7 +335,10 @@ async fn sniff_binary_prefix(
     let mut len = 0usize;
 
     while len < BINARY_SNIFF_BYTES {
-        let read = file.read(&mut buf[len..]).await?;
+        let read = file
+            .read(&mut buf[len..])
+            .await
+            .map_err(|err| ToolError::path_io(display_path, err))?;
         if read == 0 {
             break;
         }
@@ -396,7 +407,7 @@ mod tests {
         let err = execute(&ctx, json!({ "path": "invalid.txt" }))
             .await
             .expect_err("invalid utf8 must fail");
-        assert!(matches!(err, ToolError::Io(_)));
+        assert!(matches!(err, ToolError::PathIo { ref path, .. } if path == "invalid.txt"));
 
         let write_err =
             crate::write::execute(&ctx, json!({ "path": "invalid.txt", "content": "new" }))
@@ -560,6 +571,30 @@ mod tests {
             let err = execute(&ctx, args).await.expect_err(label);
             assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
         }
+    }
+
+    #[tokio::test]
+    async fn read_missing_path_returns_path_io_error() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+
+        let err = execute(&ctx, json!({ "path": "missing/file.rs" }))
+            .await
+            .expect_err("missing path must fail");
+
+        assert!(
+            matches!(
+                &err,
+                ToolError::PathIo { path, source }
+                    if path == "missing/file.rs" && source.kind() == io::ErrorKind::NotFound
+            ),
+            "unexpected error: {err:?}"
+        );
+        let rendered = err.to_string();
+        assert!(
+            rendered.starts_with("I/O error: missing/file.rs: "),
+            "rendered={rendered:?}"
+        );
     }
 
     #[tokio::test]

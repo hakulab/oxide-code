@@ -79,9 +79,26 @@ pub(crate) enum ToolError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// Underlying filesystem I/O error associated with a target path.
+    #[error("I/O error: {path}: {source}")]
+    PathIo {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+
     /// A tool precondition failed (for example, read-before-edit or ambiguous match).
     #[error("{0}")]
     PreconditionFailed(String),
+}
+
+impl ToolError {
+    pub(crate) fn path_io(path: impl Into<String>, source: io::Error) -> Self {
+        Self::PathIo {
+            path: path.into(),
+            source,
+        }
+    }
 }
 
 /// Output produced by a tool invocation.

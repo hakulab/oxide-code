@@ -76,9 +76,11 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     let (search_root, base_prefix) = resolve_optional_path(ctx, args.path.as_deref())?;
     let matcher = compile_glob_pattern(&args.pattern, "pattern")?;
 
-    let meta = tokio::fs::metadata(&search_root).await?;
+    let display_root = base_prefix.as_deref().unwrap_or(".");
+    let meta = tokio::fs::metadata(&search_root)
+        .await
+        .map_err(|err| ToolError::path_io(display_root, err))?;
     if !meta.is_dir() {
-        let display_root = base_prefix.as_deref().unwrap_or(".");
         return Err(ToolError::InvalidArgs(format!(
             "path is not a directory: {display_root}"
         )));
@@ -337,6 +339,30 @@ mod tests {
             let err = execute(&ctx, args).await.expect_err(label);
             assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
         }
+    }
+
+    #[tokio::test]
+    async fn glob_missing_path_returns_path_io_error() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+
+        let err = execute(&ctx, json!({ "pattern": "*.rs", "path": "missing/dir" }))
+            .await
+            .expect_err("missing path must fail");
+
+        assert!(
+            matches!(
+                &err,
+                ToolError::PathIo { path, source }
+                    if path == "missing/dir" && source.kind() == io::ErrorKind::NotFound
+            ),
+            "unexpected error: {err:?}"
+        );
+        let rendered = err.to_string();
+        assert!(
+            rendered.starts_with("I/O error: missing/dir: "),
+            "rendered={rendered:?}"
+        );
     }
 
     #[tokio::test]

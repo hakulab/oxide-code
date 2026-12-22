@@ -413,6 +413,30 @@ async fn grep_rejects_invalid_args() {
 }
 
 #[tokio::test]
+async fn grep_missing_path_returns_path_io_error() {
+    let dir = tempdir().expect("tempdir");
+    let ctx = ToolContext::new(dir.path());
+
+    let err = execute(&ctx, json!({ "pattern": "needle", "path": "missing/dir" }))
+        .await
+        .expect_err("missing path must fail");
+
+    assert!(
+        matches!(
+            &err,
+            ToolError::PathIo { path, source }
+                if path == "missing/dir" && source.kind() == io::ErrorKind::NotFound
+        ),
+        "unexpected error: {err:?}"
+    );
+    let rendered = err.to_string();
+    assert!(
+        rendered.starts_with("I/O error: missing/dir: "),
+        "rendered={rendered:?}"
+    );
+}
+
+#[tokio::test]
 async fn grep_contract_snapshot() {
     let dir = tempdir().expect("tempdir");
     fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
