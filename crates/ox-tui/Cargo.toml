@@ -36,6 +36,7 @@ tokio = { workspace = true, features = ["net", "signal"] }
 toml.workspace = true
 tracing.workspace = true
 two-face.workspace = true
+unicode-general-category.workspace = true
 unicode-width.workspace = true
 walkdir.workspace = true
 

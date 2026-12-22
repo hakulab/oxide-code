@@ -4,6 +4,8 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use ox_core::skills::SkillRegistry;
+use unicode_general_category::{GeneralCategory, get_general_category};
+use unicode_width::UnicodeWidthChar as _;
 use walkdir::WalkDir;
 
 use crate::input::command::CommandRegistry;
@@ -14,18 +16,25 @@ const MAX_FILE_WALK_ENTRIES: usize = 5_000;
 const SKIPPED_DIRS: &[&str] = &[".git", "target", "node_modules"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TriggerSource {
+enum TriggerSource {
     Command,
     Skill,
     File,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TriggerScope {
+enum TriggerScope {
     /// Active only at the start of input (ignoring leading whitespace).
     LineStart,
-    /// Active at the start of input or after whitespace.
+    /// Active at the start of input or after whitespace, wide characters, or boundary punctuation.
     Inline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ActiveToken {
+    prefix: char,
+    start_byte: usize,
+    end_byte: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,11 +48,10 @@ pub struct TriggerCandidate {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct TriggerContext<'a> {
-    pub commands: &'a CommandRegistry,
-    pub skills: Option<&'a SkillRegistry>,
-    pub cwd: Option<&'a Path>,
-    pub cached_files: Option<&'a [String]>,
+pub(crate) struct TriggerContext<'a> {
+    pub(crate) commands: &'a CommandRegistry,
+    pub(crate) skills: Option<&'a SkillRegistry>,
+    pub(crate) cwd: Option<&'a Path>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,33 +94,180 @@ impl ActiveTrigger {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TriggerRouter {
+pub(crate) struct TriggerRouter {
     config: TuiTriggerConfig,
 }
 
 impl TriggerRouter {
     #[must_use]
-    pub const fn from_config(cfg: &TuiTriggerConfig) -> Self {
+    pub(crate) const fn from_config(cfg: &TuiTriggerConfig) -> Self {
         Self { config: *cfg }
     }
 
     /// Detects an active trigger token ending at `cursor`, deduplicating exact `label` collisions
-    /// in priority order (command, skill, file).
+    /// in priority order (command, skill, file). Populates `cached_files` from `ctx.cwd` when
+    /// `None` while the cursor stays on a file trigger token, and clears it otherwise.
     #[must_use]
-    pub fn detect(
+    pub(crate) fn detect_with_file_cache(
         &self,
         text: &str,
         cursor: usize,
         ctx: &TriggerContext<'_>,
+        cached_files: &mut Option<Vec<String>>,
     ) -> Option<ActiveTrigger> {
-        let (token_start, end_byte) = current_token_range(text, cursor);
-        let token = &text[token_start..end_byte];
-        let mut chars = token.chars();
-        let prefix = chars.next()?;
-        let query = chars.as_str();
-        let at_line_start = text[..token_start].trim().is_empty();
+        let Some(token) = self.active_token(text, cursor) else {
+            *cached_files = None;
+            return None;
+        };
+        let prefix = token.prefix;
+        let query = &text[token.start_byte + prefix.len_utf8()..token.end_byte];
+        let at_line_start = text[..token.start_byte].trim().is_empty();
 
-        let sources = [
+        if prefix == self.config.file {
+            if cached_files.is_none()
+                && let Some(root) = ctx.cwd
+            {
+                *cached_files = Some(collect_workspace_files(root));
+            }
+        } else {
+            *cached_files = None;
+        }
+
+        let mut seen = HashSet::new();
+        let mut candidates = Vec::new();
+        for (source, scope, trigger_prefix) in self.sources() {
+            let scope_ok = match scope {
+                TriggerScope::LineStart => at_line_start,
+                TriggerScope::Inline => true,
+            };
+            if trigger_prefix != prefix || !scope_ok {
+                continue;
+            }
+            let source_candidates = match source {
+                TriggerSource::Command => command_candidates(prefix, query, ctx),
+                TriggerSource::Skill => skill_candidates(prefix, query, ctx),
+                TriggerSource::File => file_candidates(prefix, query, cached_files.as_deref()),
+            };
+            for candidate in source_candidates {
+                if seen.insert(candidate.label.clone()) {
+                    candidates.push(candidate);
+                }
+            }
+        }
+
+        if candidates.is_empty() {
+            return None;
+        }
+
+        Some(ActiveTrigger {
+            prefix,
+            start_byte: token.start_byte,
+            end_byte: token.end_byte,
+            query: query.to_owned(),
+            candidates,
+            selected: 0,
+        })
+    }
+
+    /// Prepends `<skill>` blocks for unique `user_invocable` `<skill><name>` tokens in order of
+    /// first appearance, leaving unknown tokens and shell-prefixed inputs untouched.
+    #[must_use]
+    pub(crate) fn expand_inline_skills(&self, text: &str, skills: &SkillRegistry) -> String {
+        if text.trim_start().starts_with(self.config.shell) {
+            return text.to_owned();
+        }
+
+        let trigger = self.config.skill;
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut blocks = Vec::new();
+
+        for (idx, ch) in text.char_indices() {
+            if ch != trigger || !is_inline_trigger_start(text, idx, trigger) {
+                continue;
+            }
+
+            let name_start = idx + ch.len_utf8();
+            let rest = &text[name_start..];
+            let raw_len = rest
+                .char_indices()
+                .find(|(_, c)| !is_skill_name_char(*c, trigger))
+                .map_or(rest.len(), |(i, _)| i);
+            let name = rest[..raw_len].trim_end_matches([':', '.']);
+            if name.is_empty() {
+                continue;
+            }
+
+            let after = rest[raw_len..].chars().next();
+            if !is_inline_skill_trailing_boundary(after) || !seen.insert(name) {
+                continue;
+            }
+            let Some(meta) = skills.get(name) else {
+                continue;
+            };
+            if !meta.user_invocable {
+                continue;
+            }
+            let Ok(body) = skills.load_body(name) else {
+                continue;
+            };
+            blocks.push(ox_core::skills::format_skill_block(name, body.trim()));
+        }
+
+        if blocks.is_empty() {
+            return text.to_owned();
+        }
+
+        let joined = blocks.join("\n\n");
+        format!("{joined}\n\n{text}")
+    }
+
+    #[cfg(test)]
+    fn detect(&self, text: &str, cursor: usize, ctx: &TriggerContext<'_>) -> Option<ActiveTrigger> {
+        self.detect_with_file_cache(text, cursor, ctx, &mut None)
+    }
+
+    fn active_token(&self, text: &str, cursor: usize) -> Option<ActiveToken> {
+        let end = text.floor_char_boundary(cursor);
+        if text[..end].trim_start().starts_with(self.config.shell) {
+            return None;
+        }
+        let ws_start = text[..end]
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| ch.is_whitespace())
+            .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+        let slice = &text[ws_start..end];
+        if slice.is_empty() {
+            return None;
+        }
+
+        let sources = self.sources();
+        for (rel_idx, ch) in slice.char_indices().rev() {
+            let abs_idx = ws_start + rel_idx;
+            let matches_source = sources.iter().any(|&(_, scope, prefix)| {
+                prefix == ch
+                    && match scope {
+                        TriggerScope::LineStart => {
+                            text[..abs_idx].trim().is_empty()
+                                && !text[abs_idx + ch.len_utf8()..].starts_with(ch)
+                        }
+                        TriggerScope::Inline => is_inline_trigger_start(text, abs_idx, ch),
+                    }
+            });
+            if matches_source {
+                return Some(ActiveToken {
+                    prefix: ch,
+                    start_byte: abs_idx,
+                    end_byte: end,
+                });
+            }
+        }
+
+        None
+    }
+
+    const fn sources(&self) -> [(TriggerSource, TriggerScope, char); 3] {
+        [
             (
                 TriggerSource::Command,
                 TriggerScope::LineStart,
@@ -124,44 +279,7 @@ impl TriggerRouter {
                 self.config.skill,
             ),
             (TriggerSource::File, TriggerScope::Inline, self.config.file),
-        ];
-
-        let mut seen = HashSet::new();
-        let mut candidates = Vec::new();
-        let mut matched_any = false;
-        for (source, scope, trigger_prefix) in sources {
-            let scope_ok = match scope {
-                TriggerScope::LineStart => at_line_start,
-                TriggerScope::Inline => true,
-            };
-            if trigger_prefix != prefix || !scope_ok {
-                continue;
-            }
-            matched_any = true;
-            let source_candidates = match source {
-                TriggerSource::Command => command_candidates(prefix, query, ctx),
-                TriggerSource::Skill => skill_candidates(prefix, query, ctx),
-                TriggerSource::File => file_candidates(prefix, query, ctx),
-            };
-            for candidate in source_candidates {
-                if seen.insert(candidate.label.clone()) {
-                    candidates.push(candidate);
-                }
-            }
-        }
-
-        if !matched_any || candidates.is_empty() {
-            return None;
-        }
-
-        Some(ActiveTrigger {
-            prefix,
-            start_byte: token_start,
-            end_byte,
-            query: query.to_owned(),
-            candidates,
-            selected: 0,
-        })
+        ]
     }
 }
 
@@ -242,18 +360,15 @@ fn skill_candidates(prefix: char, query: &str, ctx: &TriggerContext<'_>) -> Vec<
     matches
 }
 
-fn file_candidates(prefix: char, query: &str, ctx: &TriggerContext<'_>) -> Vec<TriggerCandidate> {
-    let needle = query.to_ascii_lowercase();
-    let owned_files;
-    let files: &[String] = if let Some(cached) = ctx.cached_files {
-        cached
-    } else if let Some(root) = ctx.cwd {
-        owned_files = collect_workspace_files(root);
-        &owned_files
-    } else {
+fn file_candidates(
+    prefix: char,
+    query: &str,
+    cached_files: Option<&[String]>,
+) -> Vec<TriggerCandidate> {
+    let Some(files) = cached_files else {
         return Vec::new();
     };
-
+    let needle = query.to_ascii_lowercase();
     let mut matches: Vec<TriggerCandidate> = files
         .iter()
         .filter(|rel| rel.to_ascii_lowercase().contains(&needle))
@@ -268,8 +383,7 @@ fn file_candidates(prefix: char, query: &str, ctx: &TriggerContext<'_>) -> Vec<T
     matches
 }
 
-#[must_use]
-pub(crate) fn collect_workspace_files(root: &Path) -> Vec<String> {
+fn collect_workspace_files(root: &Path) -> Vec<String> {
     WalkDir::new(root)
         .min_depth(1)
         .sort_by_file_name()
@@ -313,61 +427,60 @@ fn sort_by_prefix_then_label(candidates: &mut [TriggerCandidate], needle: &str) 
     });
 }
 
-pub(crate) fn current_token_range(text: &str, cursor: usize) -> (usize, usize) {
-    let end = text.floor_char_boundary(cursor);
-    let start = text[..end]
-        .char_indices()
-        .rev()
-        .find(|(_, ch)| ch.is_whitespace())
-        .map_or(0, |(idx, ch)| idx + ch.len_utf8());
-    (start, end)
+fn is_inline_trigger_start(text: &str, idx: usize, trigger: char) -> bool {
+    let prev_ok = text[..idx]
+        .chars()
+        .next_back()
+        .is_none_or(|prev| prev != trigger && is_inline_trigger_leading_boundary(prev));
+    let next_repeats = text[idx + trigger.len_utf8()..].starts_with(trigger);
+    prev_ok && !next_repeats
 }
 
-/// Prepends `<skill>` blocks for unique `user_invocable` `<trigger><name>` tokens in order of
-/// first appearance, leaving unknown tokens untouched.
-#[must_use]
-pub fn expand_inline_skills(text: &str, trigger: char, skills: &SkillRegistry) -> String {
-    let mut seen: HashSet<&str> = HashSet::new();
-    let mut blocks = Vec::new();
+fn is_inline_trigger_leading_boundary(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(ch, '(' | '[' | '{' | '<' | ',' | ';' | ':')
+        || is_wide_or_unicode_punctuation(ch)
+}
 
-    for token in text.split_whitespace() {
-        let Some(rest) = token.strip_prefix(trigger) else {
-            continue;
-        };
-        let name =
-            rest.trim_end_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_');
-        if name.is_empty() || !seen.insert(name) {
-            continue;
-        }
-        let Some(meta) = skills.get(name) else {
-            continue;
-        };
-        if !meta.user_invocable {
-            continue;
-        }
-        let Ok(body) = skills.load_body(name) else {
-            continue;
-        };
-        blocks.push(ox_core::skills::format_skill_block(name, body.trim()));
-    }
+fn is_skill_name_char(ch: char, trigger: char) -> bool {
+    ch != trigger && (ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
+}
 
-    if blocks.is_empty() {
-        return text.to_owned();
-    }
+fn is_inline_skill_trailing_boundary(next: Option<char>) -> bool {
+    next.is_none_or(|ch| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                ')' | ']' | '}' | '>' | '!' | '?' | '"' | '\'' | '`' | ',' | ';' | ':'
+            )
+            || is_wide_or_unicode_punctuation(ch)
+    })
+}
 
-    format!("{}\n\n{text}", blocks.join("\n\n"))
+fn is_wide_or_unicode_punctuation(ch: char) -> bool {
+    ch.width() == Some(2)
+        || (!ch.is_ascii()
+            && matches!(
+                get_general_category(ch),
+                GeneralCategory::OpenPunctuation
+                    | GeneralCategory::ClosePunctuation
+                    | GeneralCategory::InitialPunctuation
+                    | GeneralCategory::FinalPunctuation
+                    | GeneralCategory::OtherPunctuation
+                    | GeneralCategory::DashPunctuation
+            ))
 }
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
-    use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+    use indoc::{formatdoc, indoc};
+    use ox_core::skills::SkillRegistry;
     use tempfile::TempDir;
 
-    use super::{TriggerContext, TriggerRouter, expand_inline_skills};
+    use super::{TriggerContext, TriggerRouter};
     use crate::input::command::CommandRegistry;
     use crate::style::config::TuiTriggerConfig;
-    use crate::test_support::{mock_plugin, plugin_cmd};
+    use crate::test_support::{mock_plugin, plugin_cmd, write_test_skill};
 
     #[test]
     fn shared_prefix_merges_commands_and_skills_at_line_start_and_skills_only_inline() {
@@ -386,7 +499,6 @@ mod tests {
             commands: &commands,
             skills: Some(&skills),
             cwd: Some(temp.path()),
-            cached_files: None,
         };
 
         let at_start = router.detect("/", 1, &ctx).expect("trigger at line start");
@@ -412,6 +524,13 @@ mod tests {
         assert_eq!(review_entry.source_tag, "[skill]");
         assert_eq!(review_entry.insert_text, "/review");
 
+        let leading_ws = router
+            .detect("  /help", "  /help".len(), &ctx)
+            .expect("leading whitespace command");
+        assert_eq!(leading_ws.start_byte, 2);
+        assert_eq!(leading_ws.candidates[0].label, "help");
+        assert_eq!(leading_ws.candidates[0].source_tag, "[cmd]");
+
         let text = "please /rev";
         let inline = router
             .detect(text, text.len(), &ctx)
@@ -421,108 +540,22 @@ mod tests {
         assert_eq!(inline.candidates.len(), 1);
         assert_eq!(inline.candidates[0].label, "review");
         assert_eq!(inline.candidates[0].source_tag, "[skill]");
-    }
 
-    #[test]
-    fn file_trigger_walks_workspace_and_skips_ignored_dirs() {
-        let temp = TempDir::new().expect("tempdir");
-        std::fs::create_dir_all(temp.path().join("src")).unwrap();
-        std::fs::create_dir_all(temp.path().join(".git")).unwrap();
-        std::fs::create_dir_all(temp.path().join("target")).unwrap();
-        std::fs::create_dir_all(temp.path().join("node_modules")).unwrap();
-        std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").unwrap();
-        std::fs::write(temp.path().join(".git/HEAD"), "ref").unwrap();
-        std::fs::write(temp.path().join("target/out"), "bin").unwrap();
-        std::fs::write(temp.path().join("node_modules/pkg.js"), "").unwrap();
+        let cjk_inline = router
+            .detect("用/help", "用/help".len(), &ctx)
+            .expect("cjk inline shared slash skill");
+        assert_eq!(cjk_inline.start_byte, "用".len());
+        assert_eq!(cjk_inline.candidates.len(), 1);
+        assert_eq!(cjk_inline.candidates[0].label, "help");
+        assert_eq!(cjk_inline.candidates[0].source_tag, "[skill]");
 
-        let commands = CommandRegistry::with_builtins();
-        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
-        let ctx = TriggerContext {
-            commands: &commands,
-            skills: None,
-            cwd: Some(temp.path()),
-            cached_files: None,
-        };
-
-        let active = router
-            .detect("check @main", "check @main".len(), &ctx)
-            .expect("file trigger");
-        assert_eq!(active.candidates.len(), 1);
-        assert_eq!(active.candidates[0].label, "src/main.rs");
-        assert_eq!(active.candidates[0].insert_text, "@src/main.rs");
-        assert_eq!(active.candidates[0].source_tag, "[file]");
-    }
-
-    #[test]
-    fn walk_workspace_files_terminates_on_symlink_cycle() {
-        let temp = TempDir::new().expect("tempdir");
-        std::fs::create_dir_all(temp.path().join("src")).unwrap();
-        std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").unwrap();
-        std::os::unix::fs::symlink(temp.path(), temp.path().join("src/loop")).unwrap();
-
-        let files = super::collect_workspace_files(temp.path());
-
-        assert!(files.iter().any(|path| path == "src/main.rs"));
-    }
-
-    #[test]
-    fn collect_workspace_files_descends_into_symlink_root_without_empty_entry() {
-        let temp = TempDir::new().expect("tempdir");
-        let real_root = temp.path().join("workspace");
-        std::fs::create_dir_all(real_root.join("src")).unwrap();
-        std::fs::write(real_root.join("src/main.rs"), "fn main() {}").unwrap();
-        let symlink_root = temp.path().join("link-workspace");
-        std::os::unix::fs::symlink(&real_root, &symlink_root).unwrap();
-
-        let files = super::collect_workspace_files(&symlink_root);
-
-        assert_eq!(files, vec!["src/main.rs"]);
-    }
-
-    #[test]
-    fn expand_inline_skills_expands_unique_known_tokens_and_preserves_unknowns() {
-        let temp = TempDir::new().expect("tempdir");
-        let skills = sample_skills(temp.path());
-
-        let untouched = expand_inline_skills("echo $HOME and $PATH", '$', &skills);
-        assert_eq!(untouched, "echo $HOME and $PATH");
-
-        let expanded = expand_inline_skills("please $review this and $review $HOME", '$', &skills);
-        assert_eq!(expanded.matches(r#"<skill name="review">"#).count(), 1);
-        assert!(expanded.contains("Inspect all modified files carefully."));
-        assert!(expanded.ends_with("please $review this and $review $HOME"));
-    }
-
-    #[test]
-    fn detect_suppresses_mid_word_slash_at_and_skill_triggers() {
-        let temp = TempDir::new().expect("tempdir");
-        std::fs::create_dir_all(temp.path().join("src")).expect("create src");
-        std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").expect("write main.rs");
-        let skills = sample_skills(temp.path());
-        let commands = CommandRegistry::with_builtins();
-        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
-        let ctx = TriggerContext {
-            commands: &commands,
-            skills: Some(&skills),
-            cwd: Some(temp.path()),
-            cached_files: None,
-        };
-
-        let suppressed = [
-            ("url with slash", "https://example.com/help"),
-            ("relative path with slash", "path/to/file"),
-            ("email with at", "user@example.com"),
-            ("mid-word file trigger", "foo@main"),
-            ("mid-word skill trigger", "price$review"),
-            ("mid-line command trigger", "please /help"),
-        ];
-
-        for (name, input) in suppressed {
+        for repeated in ["//", "//help"] {
             assert_eq!(
-                router.detect(input, input.len(), &ctx),
+                router.detect(repeated, repeated.len(), &ctx),
                 None,
-                "{name}: `{input}` must not activate a trigger"
+                "`{repeated}` must stay suppressed with shared slash prefix"
             );
+            assert_eq!(router.active_token(repeated, repeated.len()), None);
         }
     }
 
@@ -544,7 +577,6 @@ mod tests {
             commands: &commands,
             skills: None,
             cwd: None,
-            cached_files: None,
         };
 
         let stats_trigger = router
@@ -599,7 +631,6 @@ mod tests {
             commands: &commands,
             skills: None,
             cwd: None,
-            cached_files: None,
         };
 
         let exit_trigger = router
@@ -615,14 +646,465 @@ mod tests {
         assert_eq!(stats_trigger.candidates[1].label, "alpha:stats-all");
     }
 
-    fn write_skill(root: &std::path::Path, dir: &str, content: &str) {
-        let skill_dir = root.join(dir);
-        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-        std::fs::write(skill_dir.join(SKILL_FILENAME), content).expect("write SKILL.md");
+    #[test]
+    fn file_trigger_walks_workspace_and_skips_ignored_dirs() {
+        let temp = TempDir::new().expect("tempdir");
+        std::fs::create_dir_all(temp.path().join("src")).unwrap();
+        std::fs::create_dir_all(temp.path().join(".git")).unwrap();
+        std::fs::create_dir_all(temp.path().join("target")).unwrap();
+        std::fs::create_dir_all(temp.path().join("node_modules")).unwrap();
+        std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(temp.path().join(".git/HEAD"), "ref").unwrap();
+        std::fs::write(temp.path().join("target/out"), "bin").unwrap();
+        std::fs::write(temp.path().join("node_modules/pkg.js"), "").unwrap();
+
+        let commands = CommandRegistry::with_builtins();
+        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
+        let ctx = TriggerContext {
+            commands: &commands,
+            skills: None,
+            cwd: Some(temp.path()),
+        };
+
+        let active = router
+            .detect("check @main", "check @main".len(), &ctx)
+            .expect("file trigger");
+        assert_eq!(active.candidates.len(), 1);
+        assert_eq!(active.candidates[0].label, "src/main.rs");
+        assert_eq!(active.candidates[0].insert_text, "@src/main.rs");
+        assert_eq!(active.candidates[0].source_tag, "[file]");
+    }
+
+    #[test]
+    fn detect_allows_inline_triggers_after_cjk_and_punctuation() {
+        let ws = TestWorkspace::new();
+        let ctx = ws.ctx();
+
+        let leading_ws = ws
+            .router
+            .detect("  /help", "  /help".len(), &ctx)
+            .expect("leading whitespace command");
+        assert_eq!(leading_ws.prefix, '/');
+        assert_eq!(leading_ws.start_byte, 2);
+        assert_eq!(leading_ws.candidates[0].label, "help");
+
+        let skill_cases = [
+            ("cjk prefix", "用$rev", "用".len()),
+            ("hiragana prefix", "あ$rev", "あ".len()),
+            ("katakana prefix", "ア$rev", "ア".len()),
+            ("hangul prefix", "한$rev", "한".len()),
+            ("fullwidth comma", "，$rev", "，".len()),
+            ("unicode quote", "「$rev", "「".len()),
+            ("guillemet", "«$rev", "«".len()),
+            ("em dash", "—$rev", "—".len()),
+            ("opening paren", "($rev", 1),
+            (
+                "file then comma then skill",
+                "@src/main.rs,$rev",
+                "@src/main.rs,".len(),
+            ),
+        ];
+
+        for (name, input, expected_start) in skill_cases {
+            let active = ws
+                .router
+                .detect(input, input.len(), &ctx)
+                .unwrap_or_else(|| panic!("{name}: `{input}` should activate skill trigger"));
+            assert_eq!(active.prefix, '$', "{name}");
+            assert_eq!(active.start_byte, expected_start, "{name}");
+            assert_eq!(active.end_byte, input.len(), "{name}");
+            assert_eq!(active.query, "rev", "{name}");
+            assert_eq!(active.candidates[0].label, "review", "{name}");
+        }
+
+        let bare_skill = ws
+            .router
+            .detect("用$", "用$".len(), &ctx)
+            .expect("bare inline skill trigger");
+        assert_eq!(bare_skill.prefix, '$');
+        assert_eq!(bare_skill.start_byte, "用".len());
+        assert_eq!(bare_skill.query, "");
+        assert!(
+            !bare_skill
+                .candidates
+                .iter()
+                .any(|c| c.label == "internal-only"),
+            "non-user-invocable skill must be omitted from detect"
+        );
+        assert_eq!(ws.router.detect("$internal", "$internal".len(), &ctx), None);
+
+        let bare_file = ws
+            .router
+            .detect("看@", "看@".len(), &ctx)
+            .expect("bare inline file trigger");
+        assert_eq!(bare_file.prefix, '@');
+        assert_eq!(bare_file.start_byte, "看".len());
+        assert_eq!(bare_file.query, "");
+        assert!(
+            bare_file
+                .candidates
+                .iter()
+                .any(|c| c.label == "src/main.rs")
+        );
+
+        let colon_cfg = TuiTriggerConfig {
+            skill: ':',
+            ..TuiTriggerConfig::default()
+        };
+        let colon_router = TriggerRouter::from_config(&colon_cfg);
+        for (name, input, expected_start) in [
+            ("custom colon skill at start", ":review", 0),
+            ("custom colon skill after cjk", "用:review", "用".len()),
+        ] {
+            let active = colon_router
+                .detect(input, input.len(), &ctx)
+                .unwrap_or_else(|| panic!("{name}: `{input}` should activate colon skill"));
+            assert_eq!(active.prefix, ':', "{name}");
+            assert_eq!(active.start_byte, expected_start, "{name}");
+            assert_eq!(active.candidates[0].label, "review", "{name}");
+        }
+    }
+
+    #[test]
+    fn detect_resolves_cjk_file_triggers_and_mid_token_cursors() {
+        let ws = TestWorkspace::new();
+        std::fs::create_dir_all(ws.temp.path().join("文档")).expect("create cjk dir");
+        std::fs::write(ws.temp.path().join("文档/说明.md"), "# 说明").expect("write cjk doc");
+        let ctx = ws.ctx();
+
+        let file_cases = [
+            (
+                "cjk before ascii path",
+                "看@src/main",
+                "看".len(),
+                "src/main.rs",
+            ),
+            (
+                "cjk before cjk path",
+                "看@文档/说明.md",
+                "看".len(),
+                "文档/说明.md",
+            ),
+            (
+                "skill then cjk then file",
+                "用$review看@main",
+                "用$review看".len(),
+                "src/main.rs",
+            ),
+        ];
+
+        for (name, input, expected_start, expected_label) in file_cases {
+            let active = ws
+                .router
+                .detect(input, input.len(), &ctx)
+                .unwrap_or_else(|| panic!("{name}: `{input}` should activate file trigger"));
+            assert_eq!(active.prefix, '@', "{name}");
+            assert_eq!(active.start_byte, expected_start, "{name}");
+            assert_eq!(active.end_byte, input.len(), "{name}");
+            assert_eq!(active.candidates[0].label, expected_label, "{name}");
+        }
+
+        let mixed = "用$review看@main";
+        let mid_cursor = "用$review".len();
+        let mid_active = ws
+            .router
+            .detect(mixed, mid_cursor, &ctx)
+            .expect("mid-string cursor after skill");
+        assert_eq!(mid_active.prefix, '$');
+        assert_eq!(mid_active.start_byte, "用".len());
+        assert_eq!(mid_active.end_byte, mid_cursor);
+        assert_eq!(mid_active.candidates[0].label, "review");
+
+        assert_eq!(ws.router.active_token("用$rev", 1), None);
+        assert_eq!(ws.router.detect("用$rev", 1, &ctx), None);
+        let cjk_path = "看@文档/说明.md";
+        let mid_cjk_cursor = "看@文".len() + 1;
+        let floored = ws
+            .router
+            .detect(cjk_path, mid_cjk_cursor, &ctx)
+            .expect("floored mid-char cursor");
+        assert_eq!(floored.end_byte, "看@文".len());
+        assert_eq!(floored.query, "文");
+    }
+
+    #[test]
+    fn detect_suppresses_invalid_and_ambiguous_triggers() {
+        let ws = TestWorkspace::new();
+        let ctx = ws.ctx();
+
+        let suppressed = [
+            ("url with slash", "https://example.com/help"),
+            ("relative path with slash", "path/to/file"),
+            ("ascii email", "foo@bar.com"),
+            ("non-cjk accented email", "café@example.com"),
+            ("mid-word file trigger", "foo@main"),
+            ("mid-word skill trigger", "price$review"),
+            ("mid-line command trigger", "please /help"),
+            ("cjk before slash command", "用/help"),
+            ("repeated command prefix", "//help"),
+            ("repeated skill prefix", "$$review"),
+            ("cjk repeated skill prefix", "用$$review"),
+            ("repeated file prefix", "@@main"),
+            ("assignment before skill", "FOO=$review"),
+            ("slash before file", "path/@main"),
+            ("closing paren before skill", ")$review"),
+            ("shell prefix before skill", "!$review"),
+            ("indented shell command before file", "  !cat @main"),
+            ("double quote before skill", r#"echo "$review""#),
+            ("single quote before skill", "echo '$review'"),
+            ("backtick before skill", "`$review`"),
+            ("url query before skill", "https://example.com?$review"),
+            ("fullwidth at before file", "＠main"),
+            ("zero-width space before skill", "\u{200B}$review"),
+            ("word joiner before skill", "\u{2060}$review"),
+        ];
+
+        for (name, input) in suppressed {
+            assert_eq!(
+                ws.router.detect(input, input.len(), &ctx),
+                None,
+                "{name}: `{input}` must not activate a trigger"
+            );
+            assert_eq!(
+                ws.router.active_token(input, input.len()),
+                None,
+                "{name}: `{input}` must not report an active token"
+            );
+        }
+
+        for (name, input, cursor) in [
+            ("cursor between repeated skill triggers", "$$review", 1),
+            ("cursor between repeated command triggers", "//help", 1),
+            ("cursor between repeated file triggers", "@@main", 1),
+        ] {
+            assert_eq!(ws.router.detect(input, cursor, &ctx), None, "{name}");
+            assert_eq!(ws.router.active_token(input, cursor), None, "{name}");
+        }
+
+        let colon_cfg = TuiTriggerConfig {
+            skill: ':',
+            ..TuiTriggerConfig::default()
+        };
+        let colon_router = TriggerRouter::from_config(&colon_cfg);
+        assert_eq!(
+            colon_router.detect("::review", "::review".len(), &ctx),
+            None
+        );
+        assert_eq!(
+            colon_router.active_token("::review", "::review".len()),
+            None
+        );
+    }
+
+    #[test]
+    fn expand_inline_skills_expands_unique_known_tokens_and_preserves_unknowns() {
+        let temp = TempDir::new().expect("tempdir");
+        let skills = sample_skills(temp.path());
+        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
+
+        let untouched = router.expand_inline_skills("echo $HOME and $PATH", &skills);
+        assert_eq!(untouched, "echo $HOME and $PATH");
+
+        let expanded =
+            router.expand_inline_skills("please $review this and $review $HOME", &skills);
+        assert_eq!(expanded.matches(r#"<skill name="review">"#).count(), 1);
+        assert!(expanded.contains("Inspect all modified files carefully."));
+        assert!(expanded.ends_with("please $review this and $review $HOME"));
+    }
+
+    #[test]
+    fn expand_inline_skills_handles_cjk_punctuation_skill_name_shapes_and_dedup() {
+        let temp = TempDir::new().expect("tempdir");
+        _ = sample_skills(temp.path());
+        for (dir, name) in [
+            ("code-review", "code-review"),
+            ("my_skill", "my_skill"),
+            ("ops-review", "ops:review"),
+            ("ox-review", "ox.review"),
+        ] {
+            write_test_skill(
+                temp.path(),
+                dir,
+                &formatdoc! {"
+                    ---
+                    name: {name}
+                    description: Skill {name}
+                    ---
+
+                    Body for {name}.
+                "},
+            );
+        }
+        let skills = SkillRegistry::discover(&[temp.path().to_path_buf()]);
+        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
+
+        let cjk = router.expand_inline_skills("用$review检查一下", &skills);
+        assert_eq!(cjk.matches(r#"<skill name="review">"#).count(), 1);
+        assert!(cjk.ends_with("用$review检查一下"));
+
+        let multi = router.expand_inline_skills("用$review，再用$help！再来$review。", &skills);
+        let review_pos = multi
+            .find(r#"<skill name="review">"#)
+            .expect("review block");
+        let help_pos = multi.find(r#"<skill name="help">"#).expect("help block");
+        assert!(
+            review_pos < help_pos,
+            "blocks must preserve first appearance order"
+        );
+        assert_eq!(multi.matches(r#"<skill name="review">"#).count(), 1);
+        assert_eq!(multi.matches(r#"<skill name="help">"#).count(), 1);
+
+        for (input, expected_name) in [
+            ("($review)", "review"),
+            ("（$review）", "review"),
+            ("«$review»", "review"),
+            ("—$review—", "review"),
+            ("用$review（只看安全）", "review"),
+            ("用$review「严格模式」", "review"),
+            ("用$review【重点】", "review"),
+            ("Please run $review.", "review"),
+            ("$review...", "review"),
+            ("$review.检查", "review"),
+            ("Please run $review: check this", "review"),
+            ("$review.rs 用$review", "review"),
+            ("run $code-review now", "code-review"),
+            ("run $my_skill now", "my_skill"),
+            ("run $ops:review now", "ops:review"),
+            ("run $ox.review now", "ox.review"),
+            ("run $ox.review.", "ox.review"),
+        ] {
+            let expanded = router.expand_inline_skills(input, &skills);
+            let marker = format!(r#"<skill name="{expected_name}">"#);
+            assert_eq!(
+                expanded.matches(&marker).count(),
+                1,
+                "`{input}` should expand `{expected_name}` once"
+            );
+        }
+
+        let colon_cfg = TuiTriggerConfig {
+            skill: ':',
+            ..TuiTriggerConfig::default()
+        };
+        let colon_router = TriggerRouter::from_config(&colon_cfg);
+        for input in [":review", "用:review"] {
+            let expanded = colon_router.expand_inline_skills(input, &skills);
+            assert_eq!(
+                expanded.matches(r#"<skill name="review">"#).count(),
+                1,
+                "`{input}` should expand with custom colon trigger"
+            );
+        }
+    }
+
+    #[test]
+    fn expand_inline_skills_suppresses_ambiguous_and_non_invocable_tokens() {
+        let temp = TempDir::new().expect("tempdir");
+        let skills = sample_skills(temp.path());
+        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
+        let colon_cfg = TuiTriggerConfig {
+            skill: ':',
+            ..TuiTriggerConfig::default()
+        };
+        let colon_router = TriggerRouter::from_config(&colon_cfg);
+
+        assert_eq!(
+            colon_router.expand_inline_skills("::review", &skills),
+            "::review"
+        );
+
+        for input in [
+            "$review(bar)",
+            "$review.(bar)",
+            "$review:(bar)",
+            "$review./foo",
+            "$review:/foo",
+            "$review.rs",
+            "$review._helper",
+            "$review/foo",
+            "a$review",
+            "$$review",
+            "FOO=$review",
+            "café$review",
+            "!$review",
+            "!echo $review",
+            "  !echo $review",
+            r#"echo "$review""#,
+            "echo '$review'",
+            "`$review`",
+            "https://example.com?$review",
+            "\u{200B}$review",
+            "\u{2060}$review",
+            "$internal-only",
+        ] {
+            assert_eq!(
+                router.expand_inline_skills(input, &skills),
+                input,
+                "`{input}` must stay untouched"
+            );
+        }
+    }
+
+    #[test]
+    fn walk_workspace_files_terminates_on_symlink_cycle() {
+        let temp = TempDir::new().expect("tempdir");
+        std::fs::create_dir_all(temp.path().join("src")).unwrap();
+        std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").unwrap();
+        std::os::unix::fs::symlink(temp.path(), temp.path().join("src/loop")).unwrap();
+
+        let files = super::collect_workspace_files(temp.path());
+
+        assert!(files.iter().any(|path| path == "src/main.rs"));
+    }
+
+    #[test]
+    fn collect_workspace_files_descends_into_symlink_root_without_empty_entry() {
+        let temp = TempDir::new().expect("tempdir");
+        let real_root = temp.path().join("workspace");
+        std::fs::create_dir_all(real_root.join("src")).unwrap();
+        std::fs::write(real_root.join("src/main.rs"), "fn main() {}").unwrap();
+        let symlink_root = temp.path().join("link-workspace");
+        std::os::unix::fs::symlink(&real_root, &symlink_root).unwrap();
+
+        let files = super::collect_workspace_files(&symlink_root);
+
+        assert_eq!(files, vec!["src/main.rs"]);
+    }
+
+    struct TestWorkspace {
+        temp: TempDir,
+        commands: CommandRegistry,
+        skills: SkillRegistry,
+        router: TriggerRouter,
+    }
+
+    impl TestWorkspace {
+        fn new() -> Self {
+            let temp = TempDir::new().expect("tempdir");
+            std::fs::create_dir_all(temp.path().join("src")).expect("create src");
+            std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").expect("write main.rs");
+            let skills = sample_skills(temp.path());
+            let commands = CommandRegistry::with_builtins();
+            let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
+            Self {
+                temp,
+                commands,
+                skills,
+                router,
+            }
+        }
+
+        fn ctx(&self) -> TriggerContext<'_> {
+            TriggerContext {
+                commands: &self.commands,
+                skills: Some(&self.skills),
+                cwd: Some(self.temp.path()),
+            }
+        }
     }
 
     fn sample_skills(root: &std::path::Path) -> SkillRegistry {
-        write_skill(
+        write_test_skill(
             root,
             "review",
             indoc! {"
@@ -634,7 +1116,7 @@ mod tests {
                 Inspect all modified files carefully.
             "},
         );
-        write_skill(
+        write_test_skill(
             root,
             "help",
             indoc! {"
@@ -644,6 +1126,19 @@ mod tests {
                 ---
 
                 Skill help body.
+            "},
+        );
+        write_test_skill(
+            root,
+            "internal-only",
+            indoc! {"
+                ---
+                name: internal-only
+                description: Hidden from direct user invocation
+                user-invocable: false
+                ---
+
+                Internal skill body.
             "},
         );
         SkillRegistry::discover(&[root.to_path_buf()])

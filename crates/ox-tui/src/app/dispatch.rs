@@ -26,10 +26,7 @@ use crate::input::paste::{
 };
 use crate::input::plain_char;
 use crate::input::text_input::TextInput;
-use crate::input::trigger::{
-    TriggerContext, TriggerRouter, collect_workspace_files, current_token_range,
-    expand_inline_skills,
-};
+use crate::input::trigger::{TriggerContext, TriggerRouter};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::markdown::CodeBlockSnippet;
 use crate::render::wrapping::truncate_to_width;
@@ -714,31 +711,18 @@ impl App {
             self.composer.clear_trigger();
             return;
         }
-        let triggers = self.tui_config.input.triggers;
-        let router = TriggerRouter::from_config(&triggers);
-        let text = self.composer.input.as_str();
-        let cursor = self.composer.input.cursor();
-        let token_prefix = current_token_prefix(text, cursor);
-        if token_prefix == Some(triggers.file) {
-            if self.composer.cached_trigger_files.is_none()
-                && let Some(cwd) = self.session.cwd.as_deref()
-            {
-                self.composer.cached_trigger_files = Some(collect_workspace_files(Path::new(cwd)));
-            }
-        } else {
-            self.composer.cached_trigger_files = None;
-        }
+        let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
         let ctx = TriggerContext {
             commands: &self.commands,
             skills: self.session.skills.as_deref(),
             cwd: self.session.cwd.as_deref().map(Path::new),
-            cached_files: self.composer.cached_trigger_files.as_deref(),
         };
-        let next = router.detect(text, cursor, &ctx);
-        if next.as_ref().is_none_or(|t| t.prefix != triggers.file) {
-            self.composer.cached_trigger_files = None;
-        }
-        self.composer.active_trigger = next;
+        self.composer.active_trigger = router.detect_with_file_cache(
+            self.composer.input.as_str(),
+            self.composer.input.cursor(),
+            &ctx,
+            &mut self.composer.cached_trigger_files,
+        );
     }
 
     fn dispatch_chord_or_prefix(&mut self, key: KeyEvent, now: Instant) -> ChordDispatch {
@@ -1040,8 +1024,8 @@ impl App {
         let Some(skills) = self.session.skills.as_deref() else {
             return text;
         };
-        let trigger = self.tui_config.input.triggers.skill;
-        expand_inline_skills(&text, trigger, skills)
+        let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
+        router.expand_inline_skills(&text, skills)
     }
 
     #[cfg(test)]
@@ -1660,11 +1644,6 @@ pub(super) fn apply_text_input_command(input: &mut TextInput, command: CommandId
         CommandId::Redo => input.redo(),
         _ => false,
     }
-}
-
-fn current_token_prefix(text: &str, cursor: usize) -> Option<char> {
-    let (start, end) = current_token_range(text, cursor);
-    text[start..end].chars().next()
 }
 
 fn format_code_block_picker_item(
