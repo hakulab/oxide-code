@@ -2,7 +2,6 @@
 //! buffers, and strip focus.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -15,7 +14,7 @@ use super::events::{
     StreamEntryUpdate, apply_stream_event_to_entries, cancel_running_tool_calls, message_text,
 };
 use super::{
-    App, AppAction, FocusTarget, FullscreenMode, NormalFocus, ScrollState, TaskId,
+    App, AppAction, ExpandState, FocusTarget, FullscreenMode, NormalFocus, ScrollState, TaskId,
     TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
 };
 use crate::hints::sanitize_single_line_text;
@@ -586,33 +585,11 @@ impl TaskPreviewState {
         Self {
             task_id,
             scroll: ScrollState::new(),
-            expanded,
-            expand_overrides: HashSet::new(),
+            expand: ExpandState::new(expanded),
             message_draft: None,
             message_cursor: 0,
             notice: None,
         }
-    }
-
-    #[must_use]
-    pub fn is_entry_expanded(&self, entry_idx: usize) -> bool {
-        self.expanded ^ self.expand_overrides.contains(&entry_idx)
-    }
-
-    pub(crate) fn toggle_entry_expanded(&mut self, entry_idx: usize) {
-        if !self.expand_overrides.remove(&entry_idx) {
-            _ = self.expand_overrides.insert(entry_idx);
-        }
-    }
-
-    pub(crate) fn toggle_all_expanded(&mut self) {
-        self.expanded = !self.expanded;
-        self.expand_overrides.clear();
-    }
-
-    pub(crate) fn set_expanded(&mut self, expanded: bool) {
-        self.expanded = expanded;
-        self.expand_overrides.clear();
     }
 
     pub fn scroll_by(&self, lines: u16, up: bool) {
@@ -780,7 +757,7 @@ impl App {
         };
         if next != current {
             state.task_id.clone_from(&records[next].id);
-            state.set_expanded(
+            state.expand.set_default(
                 self.transcript.expand.default_expanded() || !records[next].is_subagent(),
             );
             state.scroll.reset();
@@ -808,7 +785,8 @@ impl App {
         {
             state.task_id.clone_from(&fallback.id);
             state
-                .set_expanded(self.transcript.expand.default_expanded() || !fallback.is_subagent());
+                .expand
+                .set_default(self.transcript.expand.default_expanded() || !fallback.is_subagent());
             state.scroll.reset();
             state.message_draft = None;
             state.message_cursor = 0;
@@ -883,7 +861,7 @@ impl App {
 
         if self.keymap.resolve(&key) == Some(CommandId::ToggleExpand) {
             if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
-                state.toggle_all_expanded();
+                state.expand.toggle_all();
             }
             return None;
         }

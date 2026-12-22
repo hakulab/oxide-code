@@ -256,67 +256,73 @@ impl SessionMeta {
 
 /// Default expand state with per-entry overrides keyed by absolute transcript entry index.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ExpandState {
+pub struct ExpandState {
     default_expanded: bool,
     overrides: HashSet<usize>,
 }
 
 impl ExpandState {
     #[must_use]
-    pub(crate) const fn default_expanded(&self) -> bool {
+    pub fn new(default_expanded: bool) -> Self {
+        Self {
+            default_expanded,
+            overrides: HashSet::new(),
+        }
+    }
+
+    #[must_use]
+    pub const fn default_expanded(&self) -> bool {
         self.default_expanded
     }
 
     #[must_use]
-    pub(crate) const fn overrides(&self) -> &HashSet<usize> {
+    pub const fn overrides(&self) -> &HashSet<usize> {
         &self.overrides
     }
 
-    pub(crate) fn set_default(&mut self, expanded: bool) {
+    pub fn set_default(&mut self, expanded: bool) {
         self.default_expanded = expanded;
         self.overrides.clear();
     }
 
-    pub(crate) fn toggle_all(&mut self) {
+    pub fn toggle_all(&mut self) {
         self.default_expanded = !self.default_expanded;
         self.overrides.clear();
     }
 
     #[must_use]
-    pub(crate) fn is_expanded(&self, entry_idx: usize) -> bool {
+    pub fn is_expanded(&self, entry_idx: usize) -> bool {
         self.default_expanded ^ self.overrides.contains(&entry_idx)
     }
 
-    pub(crate) fn toggle_entry(&mut self, entry_idx: usize) {
+    pub fn toggle_entry(&mut self, entry_idx: usize) {
         if !self.overrides.remove(&entry_idx) {
             _ = self.overrides.insert(entry_idx);
         }
     }
 
-    pub(crate) fn clear_overrides(&mut self) {
+    pub fn clear_overrides(&mut self) {
         self.overrides.clear();
     }
 
-    pub(crate) fn restore(&mut self, default_expanded: bool, overrides: HashSet<usize>) {
-        self.default_expanded = default_expanded;
-        self.overrides = overrides;
-    }
-
-    pub(crate) fn truncate(&mut self, len: usize) {
+    pub fn truncate(&mut self, len: usize) {
         self.overrides.retain(|&idx| idx < len);
     }
 
-    pub(crate) fn remove_at(&mut self, pos: usize) {
-        self.overrides = self
-            .overrides
-            .drain()
-            .filter_map(|idx| match idx.cmp(&pos) {
-                Ordering::Less => Some(idx),
-                Ordering::Equal => None,
-                Ordering::Greater => Some(idx - 1),
-            })
-            .collect();
+    pub fn remove_at(&mut self, pos: usize) {
+        remove_override_at(&mut self.overrides, pos);
     }
+}
+
+pub(super) fn remove_override_at(overrides: &mut HashSet<usize>, pos: usize) {
+    *overrides = overrides
+        .drain()
+        .filter_map(|idx| match idx.cmp(&pos) {
+            Ordering::Less => Some(idx),
+            Ordering::Equal => None,
+            Ordering::Greater => Some(idx - 1),
+        })
+        .collect();
 }
 
 #[derive(Debug)]

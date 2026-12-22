@@ -12,6 +12,7 @@ use super::dispatch::apply_text_input_command;
 use super::events::{
     apply_stream_event_to_entries, cancel_running_tool_calls, messages_to_transcript_entries,
 };
+use super::state::remove_override_at;
 use super::{App, AppAction, FocusTarget, NormalFocus, ScrollState, TranscriptEntry};
 use crate::input::keymap::CommandId;
 use crate::input::paste::normalize_pasted_text;
@@ -138,15 +139,7 @@ impl SideChatState {
                     .rposition(|entry| matches!(entry, TranscriptEntry::User(_)))
                 {
                     self.entries.remove(pos);
-                    self.expand_overrides = self
-                        .expand_overrides
-                        .drain()
-                        .filter_map(|idx| match idx.cmp(&pos) {
-                            std::cmp::Ordering::Less => Some(idx),
-                            std::cmp::Ordering::Equal => None,
-                            std::cmp::Ordering::Greater => Some(idx - 1),
-                        })
-                        .collect();
+                    remove_override_at(&mut self.expand_overrides, pos);
                     let mut caches = self.markdown_caches.borrow_mut();
                     if pos < caches.len() {
                         caches.remove(pos);

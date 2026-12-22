@@ -52,7 +52,7 @@ pub use self::side_chat::SideChatState;
 use self::state::{
     ActivityState, ComposerState, SessionMeta, StatuslineState, TranscriptState, UsageState,
 };
-pub use self::state::{ScrollState, TopScrollState};
+pub use self::state::{ExpandState, ScrollState, TopScrollState};
 use self::tasks::BackgroundTaskStripState;
 pub use self::tasks::{BackgroundTaskRecord, TaskKind, format_elapsed_compact};
 use self::theme_picker::TuiOverrideLayers;

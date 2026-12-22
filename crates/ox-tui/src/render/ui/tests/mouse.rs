@@ -1279,7 +1279,7 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
     let (expand_col, expand_row) = find_text(&active_buf, "Ctrl+O expand");
     assert_eq!(app.handle_mouse(left_click(expand_col, expand_row)), None);
     match app.fullscreen() {
-        Some(FullscreenMode::TaskPreview(state)) => assert!(state.expanded),
+        Some(FullscreenMode::TaskPreview(state)) => assert!(state.expand.default_expanded()),
         other => panic!("expected TaskPreview after expand click, got {other:?}"),
     }
 
@@ -2221,9 +2221,9 @@ fn per_entry_toggle_works_in_task_preview() {
     assert_eq!(app.handle_mouse(left_click(tf_col, tf_row)), None);
     match app.fullscreen() {
         Some(FullscreenMode::TaskPreview(state)) => {
-            assert!(!state.expanded);
-            assert!(state.is_entry_expanded(0));
-            assert!(!state.is_entry_expanded(1));
+            assert!(!state.expand.default_expanded());
+            assert!(state.expand.is_expanded(0));
+            assert!(!state.expand.is_expanded(1));
         }
         other => panic!("expected TaskPreview, got {other:?}"),
     }
@@ -2235,7 +2235,7 @@ fn per_entry_toggle_works_in_task_preview() {
     assert_eq!(app.handle_key(key(KeyCode::Right)), None);
     match app.fullscreen() {
         Some(FullscreenMode::TaskPreview(state)) => {
-            assert!(state.expand_overrides.is_empty());
+            assert!(state.expand.overrides().is_empty());
         }
         other => panic!("expected TaskPreview after switch, got {other:?}"),
     }
@@ -2248,10 +2248,10 @@ fn per_entry_toggle_works_in_task_preview() {
     assert_eq!(app.handle_mouse(left_click(exp_col, exp_row)), None);
     match app.fullscreen() {
         Some(FullscreenMode::TaskPreview(state)) => {
-            assert!(state.expanded);
-            assert!(state.expand_overrides.is_empty());
-            assert!(state.is_entry_expanded(0));
-            assert!(state.is_entry_expanded(1));
+            assert!(state.expand.default_expanded());
+            assert!(state.expand.overrides().is_empty());
+            assert!(state.expand.is_expanded(0));
+            assert!(state.expand.is_expanded(1));
         }
         other => panic!("expected TaskPreview after footer toggle, got {other:?}"),
     }

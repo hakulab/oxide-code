@@ -492,7 +492,7 @@ fn task_preview_open_switch_scroll_expand_kill_message_and_permission_auto_exit(
     assert!(!app.is_task_strip_focused());
     let state = expect_task_preview(&app);
     assert_eq!(state.task_id, TaskId::Subagent("worker-1".into()));
-    assert!(!state.expanded);
+    assert!(!state.expand.default_expanded());
     assert_eq!(state.scroll.offset(), 0);
 
     state.scroll.set_viewport_height(10);
@@ -506,7 +506,7 @@ fn task_preview_open_switch_scroll_expand_kill_message_and_permission_auto_exit(
     assert_eq!(expect_task_preview(&app).scroll.offset(), 0);
 
     app.handle_key(ctrl('o'));
-    assert!(expect_task_preview(&app).expanded);
+    assert!(expect_task_preview(&app).expand.default_expanded());
 
     assert_eq!(app.handle_key(super_key('k')), None);
     assert_eq!(
@@ -695,7 +695,7 @@ fn plugin_task_events_track_elapsed_live_summary_shell_preview_and_disable_messa
     ));
 
     assert!(app.open_task_preview(0));
-    assert!(expect_task_preview(&app).expanded);
+    assert!(expect_task_preview(&app).expand.default_expanded());
     assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
     assert_eq!(expect_task_preview(&app).message_draft, None);
     assert_eq!(

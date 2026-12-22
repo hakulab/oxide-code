@@ -226,7 +226,7 @@ fn render_body(
             entry_offset: 0,
             hidden_turns: 0,
             scroll: &view.state.scroll,
-            expand_overrides: Some(&view.state.expand_overrides),
+            expand_overrides: Some(view.state.expand.overrides()),
             markdown_caches: view.app.task_preview_markdown_caches(),
             spinner_tick: view.app.spinner_tick(),
             surface: crate::app::CodeBlockSurface::TaskPreview,
@@ -235,7 +235,7 @@ fn render_body(
             now: view.app.task_clock_now(),
         },
         RenderCtx {
-            expanded: view.state.expanded,
+            expanded: view.state.expand.default_expanded(),
             ..view.render
         },
         view.config,
@@ -298,7 +298,7 @@ fn render_footer(
 
     let is_active = record.is_some_and(BackgroundTaskRecord::is_active);
     let can_message = record.is_some_and(|r| r.is_active() && r.is_subagent());
-    let expand_label = if view.state.expanded {
+    let expand_label = if view.state.expand.default_expanded() {
         "Ctrl+O collapse"
     } else {
         "Ctrl+O expand"

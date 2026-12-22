@@ -362,14 +362,14 @@ impl App {
                 match hit {
                     Some(HitTarget::TranscriptToggleEntry(idx)) => {
                         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
-                            state.toggle_entry_expanded(idx);
+                            state.expand.toggle_entry(idx);
                         }
                         None
                     }
 
                     Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::ToggleExpand)) => {
                         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
-                            state.toggle_all_expanded();
+                            state.expand.toggle_all();
                         }
                         None
                     }

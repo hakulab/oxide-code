@@ -14,7 +14,7 @@ use ox_core::session::{
 };
 use ox_protocol::display::ToolDisplay;
 
-use super::state::{ScrollState, TopScrollState};
+use super::state::{ExpandState, ScrollState, TopScrollState};
 use crate::diff::DiffScope;
 use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::Overlay;
@@ -344,8 +344,7 @@ pub struct RewindState {
     pub selected_turn: usize,
     pub turn_count: usize,
     pub prefill: bool,
-    pub saved_expanded: bool,
-    pub saved_expand_overrides: HashSet<usize>,
+    pub saved_expand: ExpandState,
     /// Distinct modified file counts for each active user turn.
     pub per_turn_file_counts: Vec<usize>,
     /// Cumulative distinct modified file counts from each active user turn to session head.
@@ -436,8 +435,7 @@ pub enum FocusTarget {
 pub struct TaskPreviewState {
     pub task_id: TaskId,
     pub scroll: ScrollState,
-    pub expanded: bool,
-    pub expand_overrides: HashSet<usize>,
+    pub expand: ExpandState,
     pub message_draft: Option<String>,
     /// Cursor byte offset within [`Self::message_draft`].
     pub message_cursor: usize,
