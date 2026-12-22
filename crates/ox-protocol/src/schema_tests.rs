@@ -25,9 +25,9 @@ use crate::plugin::{
     ToolCallResult, ToolDefinition, negotiate_protocol,
 };
 use crate::tui::{
-    AnsiPalette, ContextInput, GlyphsInput, ModelInput, PluginThemeInput, PluginViewPayload,
-    RenderContextInput, StatusLineInput, StatusLineOutput, ThemeInput, ThemeStyle, ViewFilter,
-    ViewTab,
+    AnsiPalette, ContextInput, GlyphsInput, HitRegionAction, ModelInput, PluginThemeInput,
+    PluginViewPayload, RenderContextInput, StatusLineInput, StatusLineOutput, SurfaceHitRegion,
+    ThemeInput, ThemeStyle, ViewFilter, ViewTab,
 };
 
 #[test]
@@ -455,12 +455,14 @@ fn current_v1_wire_schema() -> Value {
     insert_schema::<AnsiPalette>(&mut schemas, "AnsiPalette");
     insert_schema::<ContextInput>(&mut schemas, "ContextInput");
     insert_schema::<GlyphsInput>(&mut schemas, "GlyphsInput");
+    insert_schema::<HitRegionAction>(&mut schemas, "HitRegionAction");
     insert_schema::<ModelInput>(&mut schemas, "ModelInput");
     insert_schema::<PluginThemeInput>(&mut schemas, "PluginThemeInput");
     insert_schema::<PluginViewPayload>(&mut schemas, "PluginViewPayload");
     insert_schema::<RenderContextInput>(&mut schemas, "RenderContextInput");
     insert_schema::<StatusLineInput>(&mut schemas, "StatusLineInput");
     insert_schema::<StatusLineOutput>(&mut schemas, "StatusLineOutput");
+    insert_schema::<SurfaceHitRegion>(&mut schemas, "SurfaceHitRegion");
     insert_schema::<ThemeInput>(&mut schemas, "ThemeInput");
     insert_schema::<ThemeStyle>(&mut schemas, "ThemeStyle");
     insert_schema::<ViewFilter>(&mut schemas, "ViewFilter");

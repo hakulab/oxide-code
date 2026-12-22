@@ -6,6 +6,9 @@ use serde_json::Value;
 const DEFAULT_WIDTH: u16 = 80;
 const DEFAULT_STATUS_SEPARATOR: &str = " · ";
 
+/// Maximum number of clickable hit regions accepted per rendered plugin surface.
+pub const MAX_HIT_REGIONS: usize = 64;
+
 /// Serializable style slot passed to plugins in render and statusline contexts.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -395,12 +398,48 @@ impl StatusLineInput {
     }
 }
 
+/// Action triggered when clicking a [`SurfaceHitRegion`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HitRegionAction {
+    /// Invoke a slash command (for example `"/context"`).
+    SlashCommand {
+        /// Slash command string to invoke.
+        command: String,
+    },
+}
+
+/// Clickable region within a plugin-rendered surface, in 0-based surface-local cell coordinates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct SurfaceHitRegion {
+    /// 0-based row offset within the rendered surface.
+    pub row: u16,
+    /// 0-based display column offset within the rendered surface.
+    pub col: u16,
+    /// Width in display columns.
+    pub width: u16,
+    /// Height in rows (defaults to `1`).
+    #[serde(default = "default_region_height")]
+    pub height: u16,
+    /// Action triggered when the region is clicked.
+    pub action: HitRegionAction,
+}
+
 /// Rendered statusline output returned by `ox-plugin-statusline` `render` RPC calls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct StatusLineOutput {
     /// ANSI SGR-styled lines to render in the status bar.
     pub lines: Vec<String>,
+    /// Optional clickable regions in 0-based statusline-local cell coordinates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub regions: Vec<SurfaceHitRegion>,
+}
+
+const fn default_region_height() -> u16 {
+    1
 }
 
 fn default_status() -> String {
@@ -453,7 +492,9 @@ fn color_to_sgr(color: &str, is_bg: bool) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::ThemeStyle;
+    use serde_json::json;
+
+    use super::{HitRegionAction, StatusLineOutput, SurfaceHitRegion, ThemeStyle};
 
     #[test]
     fn theme_style_to_ansi_sgr_formats_rgb_named_reset_and_modifiers() {
@@ -485,5 +526,49 @@ mod tests {
             ..ThemeStyle::default()
         };
         assert_eq!(non_ascii_hex.to_ansi_sgr(), "");
+    }
+
+    #[test]
+    fn statusline_output_and_hit_regions_serialize_and_default_cleanly() {
+        let legacy: StatusLineOutput = serde_json::from_value(json!({ "lines": ["ok"] }))
+            .expect("deserialize without regions");
+        assert_eq!(
+            legacy,
+            StatusLineOutput {
+                lines: vec!["ok".to_owned()],
+                regions: Vec::new(),
+            }
+        );
+        let serialized_legacy = serde_json::to_value(&legacy).expect("serialize without regions");
+        assert_eq!(serialized_legacy, json!({ "lines": ["ok"] }));
+
+        let parsed: StatusLineOutput = serde_json::from_value(json!({
+            "lines": ["model 21%"],
+            "regions": [
+                {
+                    "row": 0,
+                    "col": 6,
+                    "width": 3,
+                    "action": { "type": "slash_command", "command": "/context" }
+                }
+            ]
+        }))
+        .expect("deserialize with region defaulting height");
+        assert_eq!(
+            parsed.regions,
+            vec![SurfaceHitRegion {
+                row: 0,
+                col: 6,
+                width: 3,
+                height: 1,
+                action: HitRegionAction::SlashCommand {
+                    command: "/context".to_owned(),
+                },
+            }]
+        );
+        let roundtrip: StatusLineOutput =
+            serde_json::from_value(serde_json::to_value(&parsed).expect("serialize with regions"))
+                .expect("roundtrip");
+        assert_eq!(roundtrip, parsed);
     }
 }

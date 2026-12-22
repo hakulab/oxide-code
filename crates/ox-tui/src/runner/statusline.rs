@@ -20,7 +20,8 @@ use tokio::time::Instant;
 
 use crate::app::App;
 use crate::render::statusline::{
-    StatusLineInput, StatusLineOutput, parse_ansi_lines, run_statusline_command,
+    StatusLineInput, StatusLineOutput, StatuslineHitRegion, parse_ansi_lines,
+    parse_statusline_regions, run_statusline_command,
 };
 
 const PLUGIN_BINARY_BASE: &str = "ox-plugin-statusline";
@@ -30,14 +31,20 @@ const SOCKET_CONNECT_BACKOFF: Duration = Duration::from_millis(20);
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(60);
 const RPC_RENDER_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct RenderedStatusline {
+    pub(super) lines: Vec<Line<'static>>,
+    pub(super) regions: Vec<StatuslineHitRegion>,
+}
+
 struct PluginWorkerRequest {
     input: StatusLineInput,
-    reply_tx: mpsc::UnboundedSender<Vec<Line<'static>>>,
+    reply_tx: mpsc::UnboundedSender<RenderedStatusline>,
 }
 
 pub(super) struct StatuslineRefresher {
-    result_tx: mpsc::UnboundedSender<Vec<Line<'static>>>,
-    pub(super) result_rx: mpsc::UnboundedReceiver<Vec<Line<'static>>>,
+    result_tx: mpsc::UnboundedSender<RenderedStatusline>,
+    pub(super) result_rx: mpsc::UnboundedReceiver<RenderedStatusline>,
     pub(super) in_flight: bool,
     last_sent: Option<(Option<Vec<String>>, StatusLineInput)>,
     pending_input: Option<(Option<Vec<String>>, StatusLineInput)>,
@@ -151,7 +158,10 @@ impl StatuslineRefresher {
                         Vec::new()
                     }
                 };
-                _ = tx.send(lines);
+                _ = tx.send(RenderedStatusline {
+                    lines,
+                    regions: Vec::new(),
+                });
             });
             return;
         }
@@ -255,18 +265,18 @@ async fn plugin_worker_loop(mut rx: mpsc::UnboundedReceiver<PluginWorkerRequest>
 
     while let Some(req) = rx.recv().await {
         if binary_missing {
-            _ = req.reply_tx.send(Vec::new());
+            _ = req.reply_tx.send(RenderedStatusline::default());
             continue;
         }
 
-        let lines = render_with_reconnect(
+        let rendered = render_with_reconnect(
             &mut transport,
             &mut next_id,
             &mut binary_missing,
             &req.input,
         )
         .await;
-        _ = req.reply_tx.send(lines);
+        _ = req.reply_tx.send(rendered);
     }
 }
 
@@ -275,7 +285,7 @@ async fn render_with_reconnect(
     next_id: &mut u64,
     binary_missing: &mut bool,
     input: &StatusLineInput,
-) -> Vec<Line<'static>> {
+) -> RenderedStatusline {
     render_with_reconnect_using(
         transport,
         next_id,
@@ -298,7 +308,7 @@ async fn render_with_reconnect_using<F, Fut>(
     input: &StatusLineInput,
     timeout: Duration,
     mut connect: F,
-) -> Vec<Line<'static>>
+) -> RenderedStatusline
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = (Option<PluginTransport>, bool)>,
@@ -312,7 +322,7 @@ where
                 if attempt > 0 {
                     tracing::debug!("statusline plugin reconnect failed");
                 }
-                return Vec::new();
+                return RenderedStatusline::default();
             }
         }
 
@@ -320,7 +330,15 @@ where
         *next_id = next_id.wrapping_add(1);
         if let Some(conn) = transport.as_mut() {
             match tokio::time::timeout(timeout, conn.render(id, input)).await {
-                Ok(Ok(output)) => return parse_ansi_lines(&output.lines),
+                Ok(Ok(output)) => {
+                    let lines = parse_ansi_lines(&output.lines);
+                    let regions = if lines.is_empty() {
+                        Vec::new()
+                    } else {
+                        parse_statusline_regions(&output.regions)
+                    };
+                    return RenderedStatusline { lines, regions };
+                }
                 Ok(Err(err)) => {
                     tracing::debug!(
                         attempt,
@@ -336,7 +354,7 @@ where
         *transport = None;
     }
 
-    Vec::new()
+    RenderedStatusline::default()
 }
 
 async fn connect_transport(binary_missing: &mut bool) -> Option<PluginTransport> {

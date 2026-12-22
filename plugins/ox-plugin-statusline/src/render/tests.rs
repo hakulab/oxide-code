@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 
 use insta::assert_snapshot;
 use serde_json::Value;
-use unicode_width::UnicodeWidthStr as _;
+use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
-use super::render_statusline_line;
+use super::{render_statusline_line, render_statusline_output};
 use crate::color::{AnsiColor, Color, Effects, parse_ansi_spans, rgb};
 use crate::config::{StatusLineConfig, StatusLineStyle, StatusSegment};
 use crate::protocol::{
-    ContextInput, GlyphsInput, ModelInput, StatusLineInput, ThemeInput, ThemeStyle,
+    ContextInput, GlyphsInput, HitRegionAction, ModelInput, StatusLineInput, SurfaceHitRegion,
+    ThemeInput, ThemeStyle,
 };
 
 pub(super) fn sample_input() -> StatusLineInput {
@@ -333,5 +334,102 @@ fn explicit_status_segment_renders_before_expanded_when_busy() {
     assert!(
         !idle.contains("bash") && idle.ends_with(" expanded "),
         "expected idle status to stay hidden while keeping expanded: {idle:?}"
+    );
+}
+
+fn slice_display_cols(text: &str, col: u16, width: u16) -> String {
+    let start = usize::from(col);
+    let end = start + usize::from(width);
+    let mut out = String::new();
+    let mut cursor = 0usize;
+    for ch in text.chars() {
+        let ch_w = ch.width().unwrap_or(0);
+        if cursor >= start && cursor < end {
+            out.push(ch);
+        }
+        cursor += ch_w;
+    }
+    out
+}
+
+#[test]
+fn context_hit_region_matches_rendered_columns_across_styles_and_sides() {
+    let expected_action = HitRegionAction::SlashCommand {
+        command: "/context".to_owned(),
+    };
+
+    let default_cfg = StatusLineConfig::default();
+    for (label, nerd, ascii, expected_slice) in [
+        ("pill-unicode", false, false, " ◔ 21% "),
+        ("pill-nerd", true, false, "\u{e0b6}\u{f0a9f} 21%\u{e0b4}"),
+        ("pill-ascii", false, true, "[21%]"),
+    ] {
+        let mut input = sample_input();
+        input.glyphs.nerd = nerd;
+        input.glyphs.ascii = ascii;
+        let out = render_statusline_output(&default_cfg, &input, &BTreeMap::new());
+        let plain = strip_ansi(&out.line);
+        assert_eq!(out.regions.len(), 1, "{label}");
+        let region = &out.regions[0];
+        assert_eq!(region.row, 0, "{label}");
+        assert_eq!(region.height, 1, "{label}");
+        assert_eq!(region.action, expected_action, "{label}");
+        assert_eq!(
+            slice_display_cols(&plain, region.col, region.width),
+            expected_slice,
+            "{label}: plain={plain:?} region={region:?}"
+        );
+    }
+
+    let plain_cfg = StatusLineConfig::default().with_style(StatusLineStyle::Plain);
+    let plain_out = render_statusline_output(&plain_cfg, &sample_input(), &BTreeMap::new());
+    let plain_text = strip_ansi(&plain_out.line);
+    assert_eq!(plain_out.regions.len(), 1);
+    assert_eq!(
+        slice_display_cols(
+            &plain_text,
+            plain_out.regions[0].col,
+            plain_out.regions[0].width
+        ),
+        "Ctx: 21%"
+    );
+
+    let powerline_cfg = StatusLineConfig::default().with_style(StatusLineStyle::Powerline);
+    let pl_out = render_statusline_output(&powerline_cfg, &sample_input(), &BTreeMap::new());
+    let pl_text = strip_ansi(&pl_out.line);
+    assert_eq!(pl_out.regions.len(), 1);
+    assert_eq!(
+        slice_display_cols(&pl_text, pl_out.regions[0].col, pl_out.regions[0].width),
+        " Ctx: 21% "
+    );
+
+    for (style, expected_slice) in [
+        (StatusLineStyle::Pill, " ◔ 21% "),
+        (StatusLineStyle::Plain, "Ctx: 21%"),
+        (StatusLineStyle::Powerline, " Ctx: 21% "),
+    ] {
+        let right_cfg = StatusLineConfig::with_segments(
+            vec![StatusSegment::model()],
+            vec![StatusSegment::context(), StatusSegment::expanded()],
+        )
+        .with_style(style);
+        let out = render_statusline_output(&right_cfg, &sample_input(), &BTreeMap::new());
+        let plain = strip_ansi(&out.line);
+        assert_eq!(out.regions.len(), 1, "right-aligned {style:?}");
+        assert_eq!(
+            slice_display_cols(&plain, out.regions[0].col, out.regions[0].width),
+            expected_slice,
+            "right-aligned {style:?}: plain={plain:?} region={:?}",
+            out.regions[0]
+        );
+    }
+
+    let mut narrow = sample_input();
+    narrow.width = 12;
+    let narrow_out = render_statusline_output(&default_cfg, &narrow, &BTreeMap::new());
+    assert_eq!(
+        narrow_out.regions,
+        Vec::<SurfaceHitRegion>::new(),
+        "dropped context segment must emit no hit region"
     );
 }

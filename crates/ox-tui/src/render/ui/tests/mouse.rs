@@ -20,7 +20,9 @@ use crate::app::{
 };
 use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
 use crate::notices::{Notice, NoticeSeverity};
-use crate::render::statusline::parse_ansi_lines;
+use crate::render::statusline::{
+    HitRegionAction, SurfaceHitRegion, parse_ansi_lines, parse_statusline_regions,
+};
 use crate::test_support::{buffer_text, find_text, spawn_subagent_event, try_find_text};
 
 #[test]
@@ -909,6 +911,49 @@ fn clicking_readonly_statusline_does_not_toggle_expanded() {
     assert!(
         app.expanded(),
         "statusline is read-only and clicking it must not toggle expanded"
+    );
+}
+
+#[test]
+fn clicking_statusline_context_region_opens_and_second_click_dismisses_overlay() {
+    let mut app = test_app();
+    let line = "model  21%  expanded";
+    let ctx_start = u16::try_from(line.find("21%").expect("context label")).expect("fits u16");
+    app.set_statusline_output(
+        parse_ansi_lines([line]),
+        parse_statusline_regions(&[SurfaceHitRegion {
+            row: 0,
+            col: ctx_start,
+            width: 3,
+            height: 1,
+            action: HitRegionAction::SlashCommand {
+                command: "/context".to_owned(),
+            },
+        }]),
+    );
+
+    let buf = render_buffer(&app, 80, 14);
+    let (model_col, status_row) = find_text(&buf, "model");
+    let (ctx_col, ctx_row) = find_text(&buf, "21%");
+    assert_eq!(ctx_row, status_row);
+
+    assert_eq!(app.handle_mouse(left_click(model_col, status_row)), None);
+    assert!(
+        app.overlay().is_none(),
+        "clicking a non-context statusline segment must not open the context overlay"
+    );
+
+    assert_eq!(app.handle_mouse(left_click(ctx_col, ctx_row)), None);
+    match app.overlay() {
+        Some(Overlay::Info { title, .. }) => assert_eq!(title, "Context Breakdown"),
+        other => panic!("expected Context Breakdown info overlay, got {other:?}"),
+    }
+
+    let _open_buf = render_buffer(&app, 80, 14);
+    assert_eq!(app.handle_mouse(left_click(ctx_col, ctx_row)), None);
+    assert!(
+        app.overlay().is_none(),
+        "clicking the statusline context region again should dismiss the overlay"
     );
 }
 

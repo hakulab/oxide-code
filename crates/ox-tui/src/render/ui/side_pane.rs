@@ -15,7 +15,7 @@ use super::render_main_layout;
 use super::side_chat::{SideChatRenderCtx, render_side_chat};
 use crate::app::{App, FocusTarget, NormalFocus, SidePane};
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::statusline::{render_statusline, statusline_height};
+use crate::render::statusline::{render_statusline_with_hits, statusline_height};
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
 
@@ -219,7 +219,7 @@ fn render_narrow_fullscreen(
         let [side_area, sl_area] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(sl_h)]).areas(frame_area);
         render_pane_content(ctx, frame, side_area, hits);
-        render_statusline(ctx.app, frame, sl_area);
+        render_statusline_with_hits(ctx.app, frame, sl_area, hits);
     } else {
         render_pane_content(ctx, frame, frame_area, hits);
     }

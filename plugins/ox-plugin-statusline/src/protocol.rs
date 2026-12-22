@@ -1,8 +1,8 @@
 //! Wire protocol re-exports and local theme and config resolution for `ox-plugin-statusline`.
 
 pub use ox_protocol::tui::{
-    ContextInput, GlyphsInput, ModelInput, StatusLineInput, StatusLineOutput, ThemeInput,
-    ThemeStyle,
+    ContextInput, GlyphsInput, HitRegionAction, ModelInput, StatusLineInput, StatusLineOutput,
+    SurfaceHitRegion, ThemeInput, ThemeStyle,
 };
 use serde::Deserialize as _;
 

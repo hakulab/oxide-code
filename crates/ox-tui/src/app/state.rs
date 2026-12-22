@@ -29,7 +29,7 @@ use crate::input::paste::PasteStore;
 use crate::input::text_input::TextInput;
 use crate::input::trigger::ActiveTrigger;
 use crate::render::markdown::MarkdownCache;
-use crate::render::statusline::StatusLineConfig;
+use crate::render::statusline::{StatusLineConfig, StatuslineHitRegion};
 
 pub(crate) const DEFAULT_PAGE_SCROLL_STEP: u16 = 5;
 const DEFAULT_TOP_PAGE_SCROLL_STEP: u16 = 10;
@@ -656,6 +656,7 @@ impl ComposerState {
 pub(super) struct StatuslineState {
     pub(super) config: StatusLineConfig,
     pub(super) cached_lines: Vec<Line<'static>>,
+    pub(super) cached_regions: Vec<StatuslineHitRegion>,
 }
 
 #[derive(Debug, Default)]

@@ -18,10 +18,12 @@ use ratatui::text::{Line, Span};
 use serde_json::{Value, json};
 
 use super::{
-    ContextInput, MAX_EXTERNAL_STATUSLINE_LINES, ModelInput, StatusLineConfig, StatusLineInput,
-    ThemeInput, parse_ansi_lines, parse_single_ansi_line, render_statusline,
-    run_statusline_command, statusline_height, theme_input_from_theme,
+    ContextInput, HitRegionAction, MAX_EXTERNAL_STATUSLINE_LINES, MAX_HIT_REGIONS, ModelInput,
+    StatusLineConfig, StatusLineInput, StatuslineHitRegion, SurfaceHitRegion, ThemeInput,
+    parse_ansi_lines, parse_single_ansi_line, parse_statusline_regions, render_statusline,
+    render_statusline_with_hits, run_statusline_command, statusline_height, theme_input_from_theme,
 };
+use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::plugin_render::theme_style_from_style;
 use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::Theme;
@@ -265,6 +267,101 @@ fn statusline_input_tracks_streaming_and_tool_statuses_and_formats_theme_colors(
         assert_eq!(style.fg.as_deref(), expected, "color {color:?}");
         assert_eq!(style.bold, Some(false), "color {color:?}");
     }
+}
+
+#[test]
+fn parse_statusline_regions_enforces_allowlist_bounds_and_cap() {
+    let context_region = |row, col, width, height, command: &str| SurfaceHitRegion {
+        row,
+        col,
+        width,
+        height,
+        action: HitRegionAction::SlashCommand {
+            command: command.to_owned(),
+        },
+    };
+
+    let parsed = parse_statusline_regions(&[
+        context_region(0, 12, 7, 1, "/context"),
+        context_region(0, 20, 7, 1, " /context "),
+        context_region(0, 0, 5, 1, "/quit"),
+        context_region(0, 0, 5, 1, "/context --extra"),
+        context_region(0, 5, 0, 1, "/context"),
+        context_region(0, 5, 4, 0, "/context"),
+        context_region(
+            u16::try_from(MAX_EXTERNAL_STATUSLINE_LINES).expect("fits u16"),
+            0,
+            4,
+            1,
+            "/context",
+        ),
+    ]);
+    assert_eq!(
+        parsed,
+        vec![
+            StatuslineHitRegion {
+                row: 0,
+                col: 12,
+                width: 7,
+                height: 1,
+                target: HitTarget::StatuslineContext,
+            },
+            StatuslineHitRegion {
+                row: 0,
+                col: 20,
+                width: 7,
+                height: 1,
+                target: HitTarget::StatuslineContext,
+            },
+        ]
+    );
+
+    let oversized: Vec<_> = (0..MAX_HIT_REGIONS + 10)
+        .map(|i| context_region(0, u16::try_from(i).expect("fits u16"), 1, 1, "/context"))
+        .collect();
+    assert_eq!(parse_statusline_regions(&oversized).len(), MAX_HIT_REGIONS);
+}
+
+#[test]
+fn render_statusline_with_hits_translates_and_clips_regions_to_area() {
+    let mut app = test_app();
+    app.set_statusline_output(
+        vec![Line::raw("model  21%")],
+        parse_statusline_regions(&[
+            SurfaceHitRegion {
+                row: 0,
+                col: 7,
+                width: 10,
+                height: 2,
+                action: HitRegionAction::SlashCommand {
+                    command: "/context".to_owned(),
+                },
+            },
+            SurfaceHitRegion {
+                row: 0,
+                col: 25,
+                width: 4,
+                height: 1,
+                action: HitRegionAction::SlashCommand {
+                    command: "/context".to_owned(),
+                },
+            },
+        ]),
+    );
+
+    let mut hits = HitMap::default();
+    let mut term = Terminal::new(TestBackend::new(20, 10)).expect("test terminal");
+    _ = term
+        .draw(|frame| {
+            render_statusline_with_hits(&app, frame, Rect::new(3, 5, 10, 2), &mut hits);
+        })
+        .expect("draw statusline with hits");
+
+    assert_eq!(hits.hit_test(9, 5), None);
+    assert_eq!(hits.hit_test(10, 5), Some(HitTarget::StatuslineContext));
+    assert_eq!(hits.hit_test(12, 5), Some(HitTarget::StatuslineContext));
+    assert_eq!(hits.hit_test(13, 5), None);
+    assert_eq!(hits.hit_test(10, 6), None);
 }
 
 #[test]

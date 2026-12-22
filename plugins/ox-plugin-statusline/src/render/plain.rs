@@ -3,8 +3,8 @@
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    BarLayout, RenderContext, RenderedSegment, SegmentSlot, render_bar, render_label_spans,
-    render_text_segment,
+    BarLayout, RenderContext, RenderedBar, RenderedSegment, SegmentSlot, push_row0_region,
+    render_bar, render_label_spans, render_text_segment, segment_action,
 };
 use crate::color::StyledSpan;
 use crate::config::StatusLineConfig;
@@ -14,7 +14,7 @@ pub(super) fn render_plain_bar(
     config: &StatusLineConfig,
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
-) -> Vec<StyledSpan> {
+) -> RenderedBar {
     let layout = BarLayout {
         available: usize::from(ctx.width).saturating_sub(2),
         sep_width: ctx.separator.width(),
@@ -35,6 +35,7 @@ pub(super) fn render_plain_bar(
                 label,
                 overhead: 0,
                 priority: segment.effective_priority(),
+                action: segment_action(&segment.kind),
                 payload,
             })
         },
@@ -46,28 +47,40 @@ fn build_plain_spans(
     slots: &[SegmentSlot<RenderedSegment>],
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
-) -> Vec<StyledSpan> {
+) -> RenderedBar {
     let bar_style = theme.status_bar;
     let sep_style = bar_style.patch(theme.muted);
+    let sep_width = ctx.separator.width();
     let mut out = Vec::new();
+    let mut regions = Vec::new();
+    let mut col = 0usize;
     for (idx, slot) in slots.iter().enumerate() {
         if idx > 0 {
             out.push(StyledSpan::styled(ctx.separator.to_owned(), sep_style));
+            col += sep_width;
         }
+        let start_col = col;
         let payload = &slot.payload;
         let base_style = if payload.ansi_spans.is_empty() {
             bar_style.patch(payload.style)
         } else {
             bar_style
         };
-        out.extend(render_label_spans(
+        let label_spans = render_label_spans(
             &slot.label,
             &payload.ansi_spans,
             base_style,
             payload.override_style,
-        ));
+        );
+        let label_width: usize = label_spans.iter().map(StyledSpan::width).sum();
+        out.extend(label_spans);
+        push_row0_region(&mut regions, start_col, label_width, slot.action.as_ref());
+        col += label_width;
     }
-    out
+    RenderedBar {
+        spans: out,
+        regions,
+    }
 }
 
 #[cfg(test)]

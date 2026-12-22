@@ -1350,7 +1350,7 @@ impl App {
         }
     }
 
-    fn open_context_overlay(&mut self) {
+    pub(super) fn open_context_overlay(&mut self) {
         let body = crate::render::context::format_context_breakdown_markdown(
             &self.session_context_snapshot(),
         );

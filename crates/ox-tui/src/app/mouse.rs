@@ -608,6 +608,9 @@ impl App {
                     {
                         self.composer.pending_attachments.remove(idx);
                     }
+                    Some(HitTarget::StatuslineContext) => {
+                        self.open_context_overlay();
+                    }
                     _ => {}
                 }
                 None

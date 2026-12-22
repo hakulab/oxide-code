@@ -74,4 +74,25 @@ The TUI sends the same enriched JSON payload to `ox-plugin-statusline` `render` 
 
 Each rendered line is parsed with an ANSI SGR parser supporting 16-color, 256-color, and 24-bit RGB foreground and background colors along with bold, dim, italic, underline, and reset modifiers.
 
+## Clickable Regions
+
+`ox-plugin-statusline` `render` responses may include an optional `regions` array alongside `lines` to declare clickable segments in 0-based statusline-local cell coordinates:
+
+```jsonc
+{
+  "lines": ["..."],
+  "regions": [
+    {
+      "row": 0,
+      "col": 13,
+      "width": 7,
+      "height": 1, // optional, defaults to 1
+      "action": { "type": "slash_command", "command": "/context" },
+    },
+  ],
+}
+```
+
+The TUI validates up to 64 regions per response, clips coordinates to the rendered statusline area, and allowlists only `slash_command` actions targeting `"/context"`. Clicking the rendered `context` segment opens the Context Breakdown overlay (equivalent to `/context`), and clicking outside the overlay dismisses it. One-shot `statusline.command` mode renders plain ANSI lines without interactive regions.
+
 [ox-plugin-statusline]: ../../../plugins/ox-plugin-statusline/README.md

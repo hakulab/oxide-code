@@ -74,6 +74,7 @@ pub(crate) enum HitTarget {
     AttachmentChip(usize),
     TaskChip(usize),
     NoticeBar,
+    StatuslineContext,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

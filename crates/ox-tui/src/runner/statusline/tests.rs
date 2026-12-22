@@ -105,11 +105,13 @@ async fn refresher_skips_when_disabled_and_debounces_width_only_changes() {
     assert!(refresher.pending_input.is_some());
 
     let first = refresher.result_rx.recv().await.expect("first result");
-    assert_eq!(first.len(), 1);
+    assert_eq!(first.lines.len(), 1);
+    assert_eq!(first.regions, Vec::new());
     refresher.complete_in_flight();
     assert!(refresher.in_flight);
     let second = refresher.result_rx.recv().await.expect("second result");
-    assert_eq!(second.len(), 1);
+    assert_eq!(second.lines.len(), 1);
+    assert_eq!(second.regions, Vec::new());
     refresher.complete_in_flight();
     assert!(!refresher.in_flight);
 
@@ -213,8 +215,8 @@ async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout
         connect,
     )
     .await;
-    assert_eq!(first.len(), 1);
-    assert_eq!(line_text(&first[0]), "from-socket");
+    assert_eq!(first.lines.len(), 1);
+    assert_eq!(line_text(&first.lines[0]), "from-socket");
 
     let second = render_with_reconnect_using(
         &mut transport,
@@ -225,8 +227,8 @@ async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout
         connect,
     )
     .await;
-    assert_eq!(second.len(), 1);
-    assert_eq!(line_text(&second[0]), "reconnected");
+    assert_eq!(second.lines.len(), 1);
+    assert_eq!(line_text(&second.lines[0]), "reconnected");
 
     transport = None;
     let timed_out = render_with_reconnect_using(
@@ -238,7 +240,8 @@ async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout
         connect,
     )
     .await;
-    assert_eq!(timed_out.len(), 0);
+    assert_eq!(timed_out.lines.len(), 0);
+    assert_eq!(timed_out.regions, Vec::new());
     assert!(transport.is_none());
 
     _ = release_stalled_tx.send(());
@@ -302,12 +305,12 @@ async fn hung_custom_statusline_command_times_out_and_clears_in_flight() {
     refresher.poll_refresh(&app, 80);
     assert!(refresher.in_flight);
 
-    let lines = refresher
+    let rendered = refresher
         .result_rx
         .recv()
         .await
         .expect("hung statusline command must resolve on timeout");
-    assert_eq!(lines.len(), 0);
+    assert_eq!(rendered.lines.len(), 0);
 
     refresher.complete_in_flight();
     assert!(!refresher.in_flight);
@@ -323,9 +326,9 @@ async fn command_change_refreshes_immediately_and_bypasses_resize_debounce() {
 
     refresher.poll_refresh(&app, 80);
     assert!(refresher.in_flight);
-    let lines_a = refresher.result_rx.recv().await.expect("cmd-a output");
-    assert_eq!(lines_a.len(), 1);
-    assert_eq!(line_text(&lines_a[0]), "cmd-a");
+    let rendered_a = refresher.result_rx.recv().await.expect("cmd-a output");
+    assert_eq!(rendered_a.lines.len(), 1);
+    assert_eq!(line_text(&rendered_a.lines[0]), "cmd-a");
     refresher.complete_in_flight();
 
     // Identical input + identical command is deduplicated.
@@ -340,9 +343,9 @@ async fn command_change_refreshes_immediately_and_bypasses_resize_debounce() {
     refresher.poll_refresh(&app, 80);
     assert!(refresher.in_flight);
     assert!(refresher.debounce_deadline().is_none());
-    let lines_b = refresher.result_rx.recv().await.expect("cmd-b output");
-    assert_eq!(lines_b.len(), 1);
-    assert_eq!(line_text(&lines_b[0]), "cmd-b");
+    let rendered_b = refresher.result_rx.recv().await.expect("cmd-b output");
+    assert_eq!(rendered_b.lines.len(), 1);
+    assert_eq!(line_text(&rendered_b.lines[0]), "cmd-b");
     refresher.complete_in_flight();
 
     // Changing command AND width simultaneously must dispatch immediately, not debounce.
@@ -353,9 +356,9 @@ async fn command_change_refreshes_immediately_and_bypasses_resize_debounce() {
     refresher.poll_refresh(&app, 100);
     assert!(refresher.in_flight);
     assert!(refresher.debounce_deadline().is_none());
-    let lines_c = refresher.result_rx.recv().await.expect("cmd-c output");
-    assert_eq!(lines_c.len(), 1);
-    assert_eq!(line_text(&lines_c[0]), "cmd-c");
+    let rendered_c = refresher.result_rx.recv().await.expect("cmd-c output");
+    assert_eq!(rendered_c.lines.len(), 1);
+    assert_eq!(line_text(&rendered_c.lines[0]), "cmd-c");
     refresher.complete_in_flight();
 
     // Clearing custom command back to None with identical input dispatches to the plugin worker.

@@ -1,8 +1,9 @@
 //! Pill-style statusline renderer.
 
 use super::{
-    BarLayout, ContextUsage, ParsedStatus, RenderContext, SegmentSlot, render_bar,
-    render_label_spans, resolve_command_segment, resolve_context_usage, resolved_segment_override,
+    BarLayout, ContextUsage, ParsedStatus, RenderContext, RenderedBar, SegmentSlot,
+    push_row0_region, render_bar, render_label_spans, resolve_command_segment,
+    resolve_context_usage, resolved_segment_override, segment_action,
 };
 use crate::color::{Color, Effects, Style, StyledSpan, contrast_fg_for};
 use crate::config::{ContextThresholds, StatusLineConfig, StatusSegment, StatusSegmentKind};
@@ -19,7 +20,7 @@ pub(super) fn render_pill_bar(
     config: &StatusLineConfig,
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
-) -> Vec<StyledSpan> {
+) -> RenderedBar {
     let layout = BarLayout {
         available: usize::from(ctx.width),
         sep_width: 1,
@@ -54,6 +55,7 @@ fn collect_pill_slot(
         label,
         overhead,
         priority: segment.effective_priority(),
+        action: segment_action(&segment.kind),
         payload,
     })
 }
@@ -263,14 +265,18 @@ fn build_pill_spans(
     slots: &[SegmentSlot<PillPayload>],
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
-) -> Vec<StyledSpan> {
+) -> RenderedBar {
     let bar_style = track_style(theme);
     let mut out = Vec::new();
+    let mut regions = Vec::new();
+    let mut col = 0usize;
 
     for (idx, slot) in slots.iter().enumerate() {
         if idx > 0 {
             out.push(StyledSpan::styled(" ", bar_style));
+            col += 1;
         }
+        let start_col = col;
         let payload = &slot.payload;
         let body_spans = render_label_spans(
             &slot.label,
@@ -278,11 +284,13 @@ fn build_pill_spans(
             payload.body_style,
             payload.override_style,
         );
-        if ctx.ascii {
+        let body_width: usize = body_spans.iter().map(StyledSpan::width).sum();
+        let slot_width = if ctx.ascii {
             let cap_style = bar_style.patch(theme.muted);
             out.push(StyledSpan::styled("[", cap_style));
             out.extend(body_spans);
             out.push(StyledSpan::styled("]", cap_style));
+            body_width + 2
         } else if let Some(bg) = payload.pill_bg {
             if ctx.nerd {
                 let cap_style = bar_style.fg(bg);
@@ -295,12 +303,19 @@ fn build_pill_spans(
                 out.extend(body_spans);
                 out.push(StyledSpan::styled(" ", pad_style));
             }
+            body_width + 2
         } else {
             out.extend(body_spans);
-        }
+            body_width
+        };
+        push_row0_region(&mut regions, start_col, slot_width, slot.action.as_ref());
+        col += slot_width;
     }
 
-    out
+    RenderedBar {
+        spans: out,
+        regions,
+    }
 }
 
 #[cfg(test)]

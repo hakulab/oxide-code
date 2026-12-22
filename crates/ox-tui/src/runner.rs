@@ -282,8 +282,8 @@ where
                 handle_mailbox_notify(app, &mut state.active_turn, &mut state.active_idle_compact, &mut host, &mut state.redraw);
             }
 
-            Some(lines) = state.refresher.result_rx.recv(), if state.refresher.in_flight => {
-                state.redraw.needs_redraw |= apply_statusline_result(app, &mut state.refresher, lines);
+            Some(rendered) = state.refresher.result_rx.recv(), if state.refresher.in_flight => {
+                state.redraw.needs_redraw |= apply_statusline_result(app, &mut state.refresher, rendered);
             }
 
             () = sleep_until_optional(statusline_debounce), if statusline_debounce.is_some() => {

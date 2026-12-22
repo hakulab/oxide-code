@@ -16,7 +16,18 @@ use crate::commands::CommandCache;
 use crate::config::{
     ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment, StatusSegmentKind,
 };
-use crate::protocol::{ResolvedTheme, StatusLineInput, StatusLineOutput};
+use crate::protocol::{
+    HitRegionAction, ResolvedTheme, StatusLineInput, StatusLineOutput, SurfaceHitRegion,
+};
+
+/// Rendered single statusline line paired with its clickable regions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedStatuslineOutput {
+    /// ANSI SGR-encoded statusline text.
+    pub line: String,
+    /// Clickable regions in 0-based statusline-local coordinates.
+    pub regions: Vec<SurfaceHitRegion>,
+}
 
 /// Stateful statusline engine owning the shared [`CommandCache`].
 #[derive(Debug, Default, Clone)]
@@ -49,9 +60,12 @@ impl StatuslineEngine {
             .collect();
 
         let command_outputs = self.cache.resolve_commands(&input.cwd, &commands).await;
-        let line = render_statusline_line(&config, input, &command_outputs);
+        let rendered = render_statusline_output(&config, input, &command_outputs);
 
-        Ok(StatusLineOutput { lines: vec![line] })
+        Ok(StatusLineOutput {
+            lines: vec![rendered.line],
+            regions: rendered.regions,
+        })
     }
 }
 
@@ -61,6 +75,16 @@ pub fn render_statusline_line(
     input: &StatusLineInput,
     command_outputs: &BTreeMap<Vec<String>, String>,
 ) -> String {
+    render_statusline_output(config, input, command_outputs).line
+}
+
+/// Renders a single ANSI SGR statusline string and its clickable regions from already-resolved
+/// command outputs.
+pub fn render_statusline_output(
+    config: &StatusLineConfig,
+    input: &StatusLineInput,
+    command_outputs: &BTreeMap<Vec<String>, String>,
+) -> RenderedStatuslineOutput {
     let theme = crate::protocol::resolve_theme(&input.theme);
     let status = ParsedStatus::parse(&input.status);
     let ctx = RenderContext {
@@ -76,13 +100,16 @@ pub fn render_statusline_line(
         command_outputs,
     };
 
-    let spans = match config.style {
+    let rendered = match config.style {
         StatusLineStyle::Pill => pill::render_pill_bar(config, &ctx, &theme),
         StatusLineStyle::Plain => plain::render_plain_bar(config, &ctx, &theme),
         StatusLineStyle::Powerline => powerline::render_powerline_bar(config, &ctx, &theme),
     };
 
-    render_ansi_line(&spans)
+    RenderedStatuslineOutput {
+        line: render_ansi_line(&rendered.spans),
+        regions: rendered.regions,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,7 +165,66 @@ struct SegmentSlot<T> {
     label: String,
     overhead: usize,
     priority: i32,
+    action: Option<HitRegionAction>,
     payload: T,
+}
+
+struct RenderedBar {
+    spans: Vec<StyledSpan>,
+    regions: Vec<SurfaceHitRegion>,
+}
+
+fn segment_action(kind: &StatusSegmentKind) -> Option<HitRegionAction> {
+    match kind {
+        StatusSegmentKind::Context => Some(HitRegionAction::SlashCommand {
+            command: "/context".to_owned(),
+        }),
+        StatusSegmentKind::Model
+        | StatusSegmentKind::Expanded
+        | StatusSegmentKind::Status
+        | StatusSegmentKind::Command(_) => None,
+    }
+}
+
+fn push_row0_region(
+    regions: &mut Vec<SurfaceHitRegion>,
+    col: usize,
+    width: usize,
+    action: Option<&HitRegionAction>,
+) {
+    let Some(action) = action else {
+        return;
+    };
+    let (Ok(col), Ok(width)) = (u16::try_from(col), u16::try_from(width)) else {
+        return;
+    };
+    if width == 0 {
+        return;
+    }
+    regions.push(SurfaceHitRegion {
+        row: 0,
+        col,
+        width,
+        height: 1,
+        action: action.clone(),
+    });
+}
+
+fn push_shifted_regions(
+    out: &mut Vec<SurfaceHitRegion>,
+    regions: Vec<SurfaceHitRegion>,
+    col_offset: usize,
+) {
+    for mut region in regions {
+        let Some(shifted) = usize::from(region.col)
+            .checked_add(col_offset)
+            .and_then(|c| u16::try_from(c).ok())
+        else {
+            continue;
+        };
+        region.col = shifted;
+        out.push(region);
+    }
 }
 
 struct RenderedSegment {
@@ -173,8 +259,8 @@ fn render_bar<T>(
     ctx: &RenderContext<'_>,
     layout: BarLayout,
     collect: impl Fn(&StatusSegment) -> Option<SegmentSlot<T>>,
-    build: impl Fn(&[SegmentSlot<T>], Side) -> Vec<StyledSpan>,
-) -> Vec<StyledSpan> {
+    build: impl Fn(&[SegmentSlot<T>], Side) -> RenderedBar,
+) -> RenderedBar {
     let mut left_slots: Vec<_> = config.left.iter().filter_map(&collect).collect();
     let mut right_slots: Vec<_> = config.right.iter().filter_map(&collect).collect();
     fit_status_segments(
@@ -188,42 +274,51 @@ fn render_bar<T>(
         },
     );
 
-    let left_spans = build(&left_slots, Side::Left);
-    let right_spans = build(&right_slots, Side::Right);
-    if left_spans.is_empty() && right_spans.is_empty() {
+    let left = build(&left_slots, Side::Left);
+    let right = build(&right_slots, Side::Right);
+    if left.spans.is_empty() && right.spans.is_empty() {
         let mut empty = Vec::new();
         if let Some(fill) = layout.pad_fill {
             pad_to_width(&mut empty, ctx.width, fill);
         }
-        return empty;
+        return RenderedBar {
+            spans: empty,
+            regions: Vec::new(),
+        };
     }
 
-    let min_gap = if left_spans.is_empty() {
+    let min_gap = if left.spans.is_empty() {
         0
     } else {
         layout.min_gap
     };
-    let mut spans = Vec::with_capacity(left_spans.len() + usize::from(layout.leading_pad));
+    let left_offset = usize::from(layout.leading_pad);
+    let mut spans = Vec::with_capacity(left.spans.len() + left_offset);
     if layout.leading_pad {
         spans.push(StyledSpan::styled(" ", layout.gap_style));
     }
-    spans.extend(left_spans);
+    spans.extend(left.spans);
 
-    append_right_aligned(
+    let mut regions = Vec::with_capacity(left.regions.len() + right.regions.len());
+    push_shifted_regions(&mut regions, left.regions, left_offset);
+
+    if let Some(right_offset) = append_right_aligned(
         &mut spans,
-        right_spans,
+        right.spans,
         RightAlignOpts {
             width: ctx.width,
             trailing_pad: layout.trailing_pad,
             min_gap,
             gap_style: layout.gap_style,
         },
-    );
+    ) {
+        push_shifted_regions(&mut regions, right.regions, right_offset);
+    }
     if let Some(fill) = layout.pad_fill {
         pad_to_width(&mut spans, ctx.width, fill);
     }
 
-    spans
+    RenderedBar { spans, regions }
 }
 
 fn fit_status_segments<T>(
@@ -334,9 +429,9 @@ fn append_right_aligned(
     spans: &mut Vec<StyledSpan>,
     right_spans: Vec<StyledSpan>,
     opts: RightAlignOpts,
-) {
+) -> Option<usize> {
     if right_spans.is_empty() {
-        return;
+        return None;
     }
     let left_width: usize = spans.iter().map(StyledSpan::width).sum();
     let right_width: usize = right_spans.iter().map(StyledSpan::width).sum();
@@ -349,7 +444,9 @@ fn append_right_aligned(
     if gap_len > 0 {
         spans.push(StyledSpan::styled(" ".repeat(gap_len), opts.gap_style));
     }
+    let right_offset = left_width + gap_len;
     spans.extend(right_spans);
+    Some(right_offset)
 }
 
 fn pad_to_width(spans: &mut Vec<StyledSpan>, width: u16, fill_style: Style) {

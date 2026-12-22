@@ -25,7 +25,7 @@ use super::state::{
     ActiveBackgroundOp, ActiveBtw, ActiveSideTurn, ActiveTurn, BackgroundEvent, LoopContext,
     LoopControl, LoopState, RedrawState, ShellCommandOutcome, TurnPersistence,
 };
-use super::statusline::StatuslineRefresher;
+use super::statusline::{RenderedStatusline, StatuslineRefresher};
 use super::{SignalEvent, SyncOutputBackend, draw_synchronized};
 use crate::app::{App, AppAction, FullscreenMode, with_session_store};
 
@@ -951,11 +951,12 @@ pub(super) fn handle_mailbox_notify<B: Backend, H: RunnerHost<B>>(
 pub(super) fn apply_statusline_result(
     app: &mut App,
     refresher: &mut StatuslineRefresher,
-    lines: Vec<ratatui::text::Line<'static>>,
+    rendered: RenderedStatusline,
 ) -> bool {
-    let changed = app.statusline_lines() != lines.as_slice();
+    let changed = app.statusline_lines() != rendered.lines.as_slice()
+        || app.statusline_regions() != rendered.regions.as_slice();
     if changed {
-        app.set_statusline_lines(lines);
+        app.set_statusline_output(rendered.lines, rendered.regions);
     }
     refresher.complete_in_flight();
     changed

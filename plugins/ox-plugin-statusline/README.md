@@ -54,13 +54,13 @@ To show turn status in the statusline instead of the inline spinner, add `"statu
 
 ### Segments
 
-| Segment    | Default priority | Description                                               |
-| ---------- | ---------------- | --------------------------------------------------------- |
-| `model`    | `100`            | Active model display name (or wire model identifier)      |
-| `status`   | `60`             | Current agent activity (hidden when idle)                 |
-| `context`  | `50`             | Context token usage with configurable color thresholds    |
-| `command`  | `40`             | First stdout line from an external command as one segment |
-| `expanded` | `10`             | Shown as `expanded` when tool call details are expanded   |
+| Segment    | Default priority | Description                                                                                      |
+| ---------- | ---------------- | ------------------------------------------------------------------------------------------------ |
+| `model`    | `100`            | Active model display name (or wire model identifier)                                             |
+| `status`   | `60`             | Current agent activity (hidden when idle)                                                        |
+| `context`  | `50`             | Context token usage with configurable color thresholds (clickable in the TUI to open `/context`) |
+| `command`  | `40`             | First stdout line from an external command as one segment                                        |
+| `expanded` | `10`             | Shown as `expanded` when tool call details are expanded                                          |
 
 Each entry in `left` or `right` is either a built-in name string (`"model"`) or an inline table specifying `segment = "<name>"` or `command = ["..."]` with optional style overrides and a signed integer `priority`.
 
@@ -109,10 +109,10 @@ Running `ox-plugin-statusline` with no arguments starts a private stdio NDJSON-R
 
 `ox-plugin-statusline` does not use an `initialize` handshake and handles these JSON-RPC methods:
 
-| Method     | Description                                                                                           |
-| ---------- | ----------------------------------------------------------------------------------------------------- |
-| `render`   | Accepts a statusline JSON payload and returns `{ lines }` containing ANSI SGR-styled status bar lines |
-| `shutdown` | Replies `{}` and exits cleanly over stdio, and returns `-32600` (`Invalid Request`) over `--socket`   |
+| Method     | Description                                                                                                          |
+| ---------- | -------------------------------------------------------------------------------------------------------------------- |
+| `render`   | Accepts a statusline JSON payload and returns `{ lines, regions? }` with ANSI SGR-styled lines and clickable regions |
+| `shutdown` | Replies `{}` and exits cleanly over stdio, and returns `-32600` (`Invalid Request`) over `--socket`                  |
 
 [Statusline]: ../../docs/reference/tui/statusline.md
 [Themes]: ../../docs/reference/tui/themes.md#color-values
