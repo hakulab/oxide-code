@@ -20,8 +20,12 @@ use self::heatmap::{render_heatmap, render_heatmap_and_table};
 use self::table::{TableSpec, render_table_lines};
 use self::theme::{Breakpoint, DrawCtx, ViewGlyphs, fg_only};
 pub use self::theme::{RenderContext, StatsTheme};
-use crate::db::{StatsRange, StatsReport, ToolUsageSummary, UsageSummary, u64_to_f64};
-use crate::report::{format_bytes, format_cost_usd, format_duration_ms, format_pct, format_tokens};
+use crate::db::{StatsRange, StatsReport, ToolUsageSummary, UsageSummary};
+use crate::format::{
+    format_bytes, format_calls, format_cost_usd, format_days, format_duration_ms, format_opt,
+    format_pct, format_tokens, format_tps, format_tps_value,
+};
+use crate::metrics::summarize_tools;
 
 const TOP_MODELS_LIMIT: usize = 5;
 
@@ -219,8 +223,7 @@ fn build_tools_tab(
         lines.extend(render_bar_list("Tool Call Share", &items, width, ctx));
         lines.push(String::new());
 
-        let total_calls: u64 = tools.iter().map(|t| t.calls).sum();
-        let total_errors: u64 = tools.iter().map(|t| t.error_count).sum();
+        let totals = summarize_tools(tools);
         let table = TableSpec {
             title: Some("Tool Breakdown"),
             show_header: true,
@@ -240,23 +243,19 @@ fn build_tools_tab(
                         t.calls.to_string(),
                         format_pct(t.share_pct),
                         format_pct(t.error_pct),
-                        t.avg_duration_ms
-                            .map_or_else(|| "--".to_owned(), format_duration_ms),
-                        t.avg_output_bytes
-                            .map_or_else(|| "--".to_owned(), format_bytes),
+                        format_opt(t.avg_duration_ms, format_duration_ms),
+                        format_opt(t.avg_output_bytes, format_bytes),
                     ]
                 })
                 .collect(),
             row_swatches: Vec::new(),
             footer: Some(vec![
                 "Total".to_owned(),
-                total_calls.to_string(),
+                totals.calls.to_string(),
                 format_pct(100.0),
-                format_pct(ratio_pct(total_errors, total_calls)),
-                weighted_mean(tools, |t| (t.duration_samples, t.avg_duration_ms))
-                    .map_or_else(|| "--".to_owned(), format_duration_ms),
-                weighted_mean(tools, |t| (t.output_bytes_samples, t.avg_output_bytes))
-                    .map_or_else(|| "--".to_owned(), format_bytes),
+                format_pct(totals.error_pct.unwrap_or(0.0)),
+                format_opt(totals.avg_duration_ms, format_duration_ms),
+                format_opt(totals.avg_output_bytes, format_bytes),
             ]),
         };
         lines.extend(render_table_lines(&table, width, ctx));
@@ -322,17 +321,15 @@ fn build_kpi_items(usage: &UsageSummary, sep: &str) -> Vec<KpiItem> {
     };
     let fourth = if let Some(cost_micros) = usage.cost_micros {
         let detail = match (usage.output_tps, latency) {
-            (Some(tps), Some(lat)) => Some(format!("{tps:.1} tok/s{sep}{lat}")),
-            (Some(tps), None) => Some(format!("{tps:.1} tok/s")),
+            (Some(tps), Some(lat)) => Some(format!("{}{sep}{lat}", format_tps(tps))),
+            (Some(tps), None) => Some(format_tps(tps)),
             (None, lat) => lat,
         };
         ("Est. Cost", format_cost_usd(cost_micros), detail)
     } else {
         (
             "Output TPS",
-            usage
-                .output_tps
-                .map_or_else(|| "--".to_owned(), |tps| format!("{tps:.1} tok/s")),
+            format_opt(usage.output_tps, format_tps),
             latency,
         )
     };
@@ -346,9 +343,7 @@ fn build_kpi_items(usage: &UsageSummary, sep: &str) -> Vec<KpiItem> {
         ),
         (
             "Cache Hit Rate",
-            usage
-                .cache_hit_pct
-                .map_or_else(|| "--".to_owned(), format_pct),
+            format_opt(usage.cache_hit_pct, format_pct),
             Some(format!("{} read", format_tokens(usage.cache_read_tokens))),
         ),
         fourth,
@@ -592,9 +587,6 @@ fn build_highlights_spec(report: &StatsReport) -> TableSpec {
 }
 
 fn build_models_table_spec(usage: &UsageSummary) -> TableSpec {
-    let fmt_opt_tps = |tps: Option<f64>| tps.map_or_else(|| "--".to_owned(), |v| format!("{v:.1}"));
-    let fmt_opt_pct = |pct: Option<f64>| pct.map_or_else(|| "--".to_owned(), format_pct);
-    let fmt_opt_cost = |c: Option<i64>| c.map_or_else(|| "--".to_owned(), format_cost_usd);
     TableSpec {
         title: Some("Model Breakdown"),
         show_header: true,
@@ -616,9 +608,9 @@ fn build_models_table_spec(usage: &UsageSummary) -> TableSpec {
                     m.turns.to_string(),
                     format_tokens(m.input_tokens),
                     format_tokens(m.output_tokens),
-                    fmt_opt_pct(m.cache_hit_pct),
-                    fmt_opt_tps(m.output_tps),
-                    fmt_opt_cost(m.cost_micros),
+                    format_opt(m.cache_hit_pct, format_pct),
+                    format_opt(m.output_tps, format_tps_value),
+                    format_opt(m.cost_micros, format_cost_usd),
                 ]
             })
             .collect(),
@@ -628,9 +620,9 @@ fn build_models_table_spec(usage: &UsageSummary) -> TableSpec {
             usage.turns.to_string(),
             format_tokens(usage.input_tokens),
             format_tokens(usage.output_tokens),
-            fmt_opt_pct(usage.cache_hit_pct),
-            fmt_opt_tps(usage.output_tps),
-            fmt_opt_cost(usage.cost_micros),
+            format_opt(usage.cache_hit_pct, format_pct),
+            format_opt(usage.output_tps, format_tps_value),
+            format_opt(usage.cost_micros, format_cost_usd),
         ]),
     }
 }
@@ -692,44 +684,6 @@ fn section_heading_line(title: &str, subtitle: Option<&str>, ctx: DrawCtx) -> Li
         spans.push(Span::styled(sub.to_owned(), ctx.theme.muted));
     }
     Line::from(spans)
-}
-
-fn ratio_pct(part: u64, total: u64) -> f64 {
-    if total == 0 {
-        0.0
-    } else {
-        (u64_to_f64(part) / u64_to_f64(total)) * 100.0
-    }
-}
-
-fn weighted_mean<T>(items: &[T], extract: impl Fn(&T) -> (u64, Option<f64>)) -> Option<f64> {
-    let (mut w_sum, mut total) = (0u64, 0.0);
-    for item in items {
-        let (weight, value) = extract(item);
-        if let Some(v) = value
-            && weight > 0
-        {
-            w_sum = w_sum.saturating_add(weight);
-            total += v * u64_to_f64(weight);
-        }
-    }
-    (w_sum > 0).then(|| total / u64_to_f64(w_sum))
-}
-
-fn format_days(days: u64) -> String {
-    if days == 1 {
-        "1 day".to_owned()
-    } else {
-        format!("{days} days")
-    }
-}
-
-fn format_calls(calls: u64) -> String {
-    if calls == 1 {
-        "1 call".to_owned()
-    } else {
-        format!("{calls} calls")
-    }
 }
 
 #[expect(

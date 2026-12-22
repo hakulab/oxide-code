@@ -13,10 +13,11 @@ cargo build --release -p ox-plugin-stats
 nix build '.#ox-plugin-stats'
 ```
 
-The compiled Tailwind CSS v4 stylesheet (`assets/report.css`) is checked in so Rust builds need no Node or CSS toolchain. After editing `assets/report.input.css`, `assets/report.html`, or `assets/report.js`, rebuild it with:
+The compiled Tailwind CSS v4 stylesheet (`assets/report.css`) is checked in so Rust builds need no Node or CSS toolchain. After editing `assets/report.input.css`, `assets/report.html`, `assets/report.js`, `src/html.rs`, or `src/html/*.rs`, rebuild it with:
 
 ```bash
-nix shell nixpkgs#tailwindcss_4 -c tailwindcss -i plugins/ox-plugin-stats/assets/report.input.css -o plugins/ox-plugin-stats/assets/report.css --optimize
+./scripts/build-stats-css.nu
+./scripts/build-stats-css.nu --check
 ```
 
 ## Usage

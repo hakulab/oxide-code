@@ -1,7 +1,9 @@
-/* Rebuild: nix shell nixpkgs#tailwindcss_4 -c tailwindcss -i plugins/ox-plugin-stats/assets/report.input.css -o plugins/ox-plugin-stats/assets/report.css --optimize */
 @import 'tailwindcss' source(none);
 @source "./report.html";
 @source "./report.js";
+@source "../src/html.rs";
+@source "../src/html";
+@source not "../src/html/tests.rs";
 
 :root {
   color-scheme: light dark;
@@ -116,13 +118,6 @@
 
   .report-main {
     @apply mx-auto max-w-[1200px] px-4 py-6 sm:px-6 md:py-8;
-  }
-
-  .noscript-banner {
-    @apply rounded-lg border p-4;
-    background: var(--warn-bg);
-    border-color: var(--warn-border);
-    color: var(--warn-text);
   }
 
   .report-header {

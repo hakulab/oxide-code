@@ -35,6 +35,7 @@ indoc
 insta
 isom
 kbytes
+labelledby
 libiconv
 libwebp
 ltrace
@@ -55,6 +56,7 @@ noclobber
 nohup
 noindex
 NOMEM
+noscript
 NTFS
 nums
 openpty

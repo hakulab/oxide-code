@@ -6,7 +6,9 @@
 //! analytics report.
 
 mod db;
+mod format;
 mod html;
+mod metrics;
 mod open;
 mod report;
 mod server;

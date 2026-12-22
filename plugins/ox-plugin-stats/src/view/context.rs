@@ -10,9 +10,10 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::table::{TableSpec, render_table_lines};
 use super::theme::{DrawCtx, fg_only};
-use super::{ratio_pct, render_notice, rounded_share_cells, section_heading_line};
+use super::{render_notice, rounded_share_cells, section_heading_line};
 use crate::db::u64_to_f64;
-use crate::report::{format_pct, format_tokens};
+use crate::format::{format_opt, format_pct, format_tokens};
+use crate::metrics::ratio_pct;
 
 struct ContextTotals {
     used: u64,
@@ -298,7 +299,7 @@ fn build_context_table_spec(
         footer: Some(vec![
             "Total Used".to_owned(),
             format_tokens(totals.used),
-            totals.fill_pct.map_or_else(|| "--".to_owned(), format_pct),
+            format_opt(totals.fill_pct, format_pct),
             totals.window.map_or_else(
                 || "Window size unknown".to_owned(),
                 |w| match snapshot.compaction_threshold_tokens {

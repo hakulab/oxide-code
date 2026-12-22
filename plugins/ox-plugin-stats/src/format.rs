@@ -1,0 +1,237 @@
+//! Shared metric, unit, and timestamp formatters for Markdown, TUI, and HTML reports.
+
+use jiff::Timestamp;
+use jiff::tz::Offset;
+
+use crate::db::{compute_cache_hit_pct, u64_to_f64};
+
+pub(crate) const EMPTY_METRIC: &str = "--";
+
+pub(crate) fn format_int(value: u64) -> String {
+    let digits = value.to_string();
+    let len = digits.len();
+    if len <= 3 {
+        return digits;
+    }
+    let commas = (len - 1) / 3;
+    let mut out = String::with_capacity(len + commas);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub(crate) fn format_tokens(tokens: u64) -> String {
+    if tokens >= 1_000_000_000 {
+        format!("{:.2}B", u64_to_f64(tokens) / 1_000_000_000.0)
+    } else if tokens >= 1_000_000 {
+        format!("{:.2}M", u64_to_f64(tokens) / 1_000_000.0)
+    } else if tokens >= 1_000 {
+        format!("{:.1}K", u64_to_f64(tokens) / 1_000.0)
+    } else {
+        tokens.to_string()
+    }
+}
+
+pub(crate) fn format_cost_usd(cost_micros: i64) -> String {
+    let scaled = cost_micros.unsigned_abs().saturating_add(50) / 100;
+    let sign = if cost_micros < 0 && scaled > 0 {
+        "-"
+    } else {
+        ""
+    };
+    let dollars = scaled / 10_000;
+    let frac = scaled % 10_000;
+    format!("{sign}${dollars}.{frac:04}")
+}
+
+pub(crate) fn format_cost_axis_usd(dollars: f64) -> String {
+    if dollars == 0.0 {
+        "$0".to_owned()
+    } else if dollars.abs() < 0.01 {
+        format!("${dollars:.4}")
+    } else {
+        format!("${dollars:.2}")
+    }
+}
+
+pub(crate) fn format_pct(pct: f64) -> String {
+    format!("{pct:.1}%")
+}
+
+pub(crate) fn format_duration_ms(ms: f64) -> String {
+    if ms >= 60_000.0 {
+        let total_secs = (ms / 1_000.0).round();
+        let mins = (total_secs / 60.0).floor();
+        let secs = total_secs - mins * 60.0;
+        format!("{mins:.0}m {secs:.0}s")
+    } else if ms >= 1_000.0 {
+        format!("{:.2}s", ms / 1_000.0)
+    } else {
+        format!("{ms:.0}ms")
+    }
+}
+
+pub(crate) fn format_bytes(bytes: f64) -> String {
+    if bytes >= 1_048_576.0 {
+        format!("{:.1} MB", bytes / 1_048_576.0)
+    } else if bytes >= 1_024.0 {
+        format!("{:.1} KB", bytes / 1_024.0)
+    } else {
+        format!("{bytes:.0} B")
+    }
+}
+
+pub(crate) fn format_tps(tps: f64) -> String {
+    format!("{tps:.1} tok/s")
+}
+
+pub(crate) fn format_tps_value(tps: f64) -> String {
+    format!("{tps:.1}")
+}
+
+pub(crate) fn format_opt<T>(value: Option<T>, format: impl FnOnce(T) -> String) -> String {
+    value.map_or_else(|| EMPTY_METRIC.to_owned(), format)
+}
+
+pub(crate) fn format_cache_hit(
+    explicit_pct: Option<f64>,
+    input_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
+) -> String {
+    format_opt(
+        explicit_pct
+            .or_else(|| compute_cache_hit_pct(input_tokens, cache_read_tokens, cache_write_tokens)),
+        format_pct,
+    )
+}
+
+pub(crate) fn format_days(days: u64) -> String {
+    if days == 1 {
+        "1 day".to_owned()
+    } else {
+        format!("{days} days")
+    }
+}
+
+pub(crate) fn format_calls(calls: u64) -> String {
+    if calls == 1 {
+        "1 call".to_owned()
+    } else {
+        format!("{calls} calls")
+    }
+}
+
+pub(crate) fn format_display_timestamp(now_ms: i64) -> String {
+    let dt = timestamp_to_datetime(now_ms);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second()
+    )
+}
+
+pub(crate) fn format_filename_timestamp(now_ms: i64) -> String {
+    let dt = timestamp_to_datetime(now_ms);
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second()
+    )
+}
+
+fn timestamp_to_datetime(now_ms: i64) -> jiff::civil::DateTime {
+    let ts = Timestamp::from_millisecond(now_ms).unwrap_or(Timestamp::UNIX_EPOCH);
+    Offset::UTC.to_datetime(ts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        EMPTY_METRIC, format_bytes, format_calls, format_cost_axis_usd, format_cost_usd,
+        format_days, format_display_timestamp, format_duration_ms, format_filename_timestamp,
+        format_int, format_opt, format_pct, format_tokens, format_tps, format_tps_value,
+    };
+
+    #[test]
+    fn format_int_groups_us_thousands() {
+        for (value, expected) in [
+            (0, "0"),
+            (9, "9"),
+            (999, "999"),
+            (1_000, "1,000"),
+            (12_345, "12,345"),
+            (1_234_567, "1,234,567"),
+        ] {
+            assert_eq!(format_int(value), expected, "value={value}");
+        }
+    }
+
+    #[test]
+    fn compact_formatters_scale_units() {
+        for (micros, expected) in [
+            (0, "$0.0000"),
+            (49, "$0.0000"),
+            (50, "$0.0001"),
+            (-49, "$0.0000"),
+            (-50, "-$0.0001"),
+            (12_500, "$0.0125"),
+            (12_550, "$0.0126"),
+            (999_950, "$1.0000"),
+            (-250_000, "-$0.2500"),
+            (-12_550, "-$0.0126"),
+        ] {
+            assert_eq!(format_cost_usd(micros), expected, "micros={micros}");
+        }
+        assert_eq!(format_cost_axis_usd(0.0), "$0");
+        assert_eq!(format_cost_axis_usd(0.0025), "$0.0025");
+        assert_eq!(format_cost_axis_usd(1.25), "$1.25");
+
+        for (tokens, expected) in [
+            (850, "850"),
+            (42_500, "42.5K"),
+            (1_250_000, "1.25M"),
+            (2_500_000_000, "2.50B"),
+        ] {
+            assert_eq!(format_tokens(tokens), expected, "tokens={tokens}");
+        }
+        for (ms, expected) in [
+            (420.0, "420ms"),
+            (1_450.0, "1.45s"),
+            (119_600.0, "2m 0s"),
+            (125_000.0, "2m 5s"),
+        ] {
+            assert_eq!(format_duration_ms(ms), expected, "ms={ms}");
+        }
+        for (bytes, expected) in [
+            (512.0, "512 B"),
+            (1_536.0, "1.5 KB"),
+            (2_097_152.0, "2.0 MB"),
+        ] {
+            assert_eq!(format_bytes(bytes), expected, "bytes={bytes}");
+        }
+        assert_eq!(format_pct(42.34), "42.3%");
+        assert_eq!(format_tps(45.24), "45.2 tok/s");
+        assert_eq!(format_tps_value(45.24), "45.2");
+        assert_eq!(format_opt(None::<u64>, format_int), EMPTY_METRIC);
+        assert_eq!(format_opt(Some(1_000), format_int), "1,000");
+        assert_eq!(format_days(1), "1 day");
+        assert_eq!(format_days(3), "3 days");
+        assert_eq!(format_calls(1), "1 call");
+        assert_eq!(format_calls(7), "7 calls");
+        assert_eq!(format_display_timestamp(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(format_filename_timestamp(0), "19700101-000000");
+    }
+}
