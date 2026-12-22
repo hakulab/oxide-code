@@ -18,6 +18,7 @@ direnv
 doas
 dorny
 dtracehelper
+EBUSY
 envrc
 EPERM
 EROFS

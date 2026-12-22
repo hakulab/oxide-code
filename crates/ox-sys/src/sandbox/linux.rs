@@ -1,9 +1,10 @@
 //! Linux hybrid sandbox backend combining `bwrap` mount isolation with Landlock and seccomp.
 
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, ErrorKind, Seek as _, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
 
@@ -19,7 +20,8 @@ use seccompiler::{
 use tokio::process::Command;
 
 use super::{
-    SANDBOX_EXEC_FLAG, SPEC_FD_FLAG, SandboxBackend, SandboxProbe, exec_command, run_probe_command,
+    SANDBOX_EXEC_FLAG, SPEC_FD_FLAG, SandboxBackend, SandboxProbe, collect_protected_ancestors,
+    exec_command, run_probe_command,
 };
 
 const DEV_WRITE_PATHS: &[&str] = &["/dev/null", "/dev/zero", "/dev/tty", "/dev/full"];
@@ -40,7 +42,7 @@ const SYS_SOCKET: i64 = 198;
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
 const SYS_SOCKETPAIR: i64 = 199;
 
-/// `io_uring_setup` syscall number (425 across x86_64, aarch64, and riscv64).
+/// `io_uring_setup` syscall number (425 across `x86_64`, `aarch64`, and `riscv64`).
 const SYS_IO_URING_SETUP: i64 = 425;
 
 #[derive(Debug, Clone)]
@@ -232,12 +234,27 @@ fn build_bwrap_argv(
             bwrap_args.push(root.as_os_str().to_os_string());
         }
     }
-    for ro_path in &spec.read_only_subpaths {
-        if ro_path.exists() {
-            bwrap_args.push(OsString::from("--ro-bind"));
-            bwrap_args.push(ro_path.as_os_str().to_os_string());
-            bwrap_args.push(ro_path.as_os_str().to_os_string());
+
+    let existing_ro_paths: Vec<PathBuf> = spec
+        .read_only_subpaths
+        .iter()
+        .filter(|path| path.exists())
+        .cloned()
+        .collect();
+    let ro_set: BTreeSet<&Path> = existing_ro_paths.iter().map(PathBuf::as_path).collect();
+    // Pin ancestor directories between each writable root and its read-only subpaths as writable
+    // mountpoints so Linux `rename(2)` returns `EBUSY` instead of moving the subtree aside.
+    for ancestor in collect_protected_ancestors(&spec.writable_roots, &existing_ro_paths) {
+        if !ro_set.contains(ancestor.as_path()) {
+            bwrap_args.push(OsString::from("--bind"));
+            bwrap_args.push(ancestor.as_os_str().to_os_string());
+            bwrap_args.push(ancestor.as_os_str().to_os_string());
         }
+    }
+    for ro_path in &existing_ro_paths {
+        bwrap_args.push(OsString::from("--ro-bind"));
+        bwrap_args.push(ro_path.as_os_str().to_os_string());
+        bwrap_args.push(ro_path.as_os_str().to_os_string());
     }
     for deny_path in &spec.deny_read_paths {
         if deny_path.is_dir() {
@@ -268,6 +285,10 @@ fn build_bwrap_argv(
     bwrap_args
 }
 
+/// Applies Landlock allowlist rules for filesystem writes.
+///
+/// Landlock has no deny rules, so `read_only_subpaths`, ancestor rename protection, and
+/// `deny_read_paths` are enforced by `bwrap` mounts rather than Landlock alone.
 fn apply_landlock(spec: &SandboxSpec) -> io::Result<()> {
     let mut ruleset = Ruleset::default()
         .set_compatibility(CompatLevel::BestEffort)
@@ -382,7 +403,8 @@ mod tests {
     fn build_bwrap_argv_maps_existing_paths_masks_secrets_and_toggles_network() {
         let dir = TempDir::new().expect("tempdir");
         let workdir = dir.path().join("work");
-        let hooks = workdir.join(".git/hooks");
+        let git_dir = workdir.join(".git");
+        let hooks = git_dir.join("hooks");
         let secret_dir = dir.path().join("ssh");
         let secret_file = dir.path().join("netrc");
         let missing = dir.path().join("does-not-exist");
@@ -411,20 +433,19 @@ mod tests {
             argv.windows(2)
                 .any(|w| w[0] == OsString::from(flag) && w[1] == path.as_os_str())
         };
-        let contains_triple = |flag: &str, src: &Path, dst: &Path| {
-            argv.windows(3).any(|w| {
+        let triple_pos = |flag: &str, src: &Path, dst: &Path| {
+            argv.windows(3).position(|w| {
                 w[0] == OsString::from(flag) && w[1] == src.as_os_str() && w[2] == dst.as_os_str()
             })
         };
 
-        assert!(contains_triple("--bind", &workdir, &workdir));
-        assert!(contains_triple("--ro-bind", &hooks, &hooks));
+        let workdir_pos = triple_pos("--bind", &workdir, &workdir).expect("workdir bind");
+        let git_pos = triple_pos("--bind", &git_dir, &git_dir).expect("ancestor bind");
+        let hooks_pos = triple_pos("--ro-bind", &hooks, &hooks).expect("hooks ro-bind");
+        assert!(workdir_pos < git_pos);
+        assert!(git_pos < hooks_pos);
         assert!(contains_pair("--tmpfs", &secret_dir));
-        assert!(contains_triple(
-            "--ro-bind",
-            Path::new("/dev/null"),
-            &secret_file
-        ));
+        assert!(triple_pos("--ro-bind", Path::new("/dev/null"), &secret_file).is_some());
         assert!(!argv.iter().any(|arg| arg == missing.as_os_str()));
         assert!(argv.contains(&OsString::from("--unshare-net")));
 
@@ -445,6 +466,6 @@ mod tests {
     #[test]
     fn build_network_seccomp_filter_compiles_bpf_program() {
         let bpf = build_network_seccomp_filter().expect("compile seccomp BPF filter");
-        assert_ne!(bpf.len(), 0);
+        assert!(!bpf.is_empty());
     }
 }

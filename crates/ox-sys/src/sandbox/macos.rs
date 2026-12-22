@@ -1,18 +1,19 @@
 //! macOS Seatbelt (`/usr/bin/sandbox-exec`) sandbox backend using parameterized SBPL profiles.
 
-use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 
 use indoc::indoc;
 use ox_protocol::sandbox::SandboxSpec;
 use tokio::process::Command;
 
-use super::{SandboxBackend, SandboxProbe, exec_command, run_probe_command};
+use super::{
+    SandboxBackend, SandboxProbe, collect_protected_ancestors, exec_command, run_probe_command,
+};
 
 const SANDBOX_EXEC_PATH: &str = "/usr/bin/sandbox-exec";
 
@@ -199,31 +200,6 @@ fn build_seatbelt_profile(spec: &SandboxSpec) -> (String, Vec<(String, OsString)
     }
 
     (profile, params)
-}
-
-/// Collects ancestor directories strictly between any writable root and a protected subpath so
-/// Seatbelt can block renaming or unlinking them (such as `mv .git .git-tmp`).
-fn collect_protected_ancestors(
-    writable_roots: &[PathBuf],
-    read_only_subpaths: &[PathBuf],
-) -> Vec<PathBuf> {
-    let mut ancestors = BTreeSet::new();
-    for ro_path in read_only_subpaths {
-        for root in writable_roots {
-            if !ro_path.starts_with(root) || ro_path == root {
-                continue;
-            }
-            let mut cursor = ro_path.parent();
-            while let Some(dir) = cursor {
-                if dir == root || !dir.starts_with(root) {
-                    break;
-                }
-                ancestors.insert(dir.to_path_buf());
-                cursor = dir.parent();
-            }
-        }
-    }
-    ancestors.into_iter().collect()
 }
 
 #[cfg(test)]

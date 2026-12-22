@@ -6,12 +6,13 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::process::CommandExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use ox_protocol::sandbox::SandboxSpec;
@@ -160,6 +161,32 @@ fn read_spec_from_reader(reader: impl Read) -> io::Result<SandboxSpec> {
             format!("invalid sandbox spec JSON: {err}"),
         )
     })
+}
+
+/// Collects ancestor directories strictly between any writable root and a protected subpath so
+/// backends can block renaming or unlinking them (such as `mv .git .git-tmp`).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn collect_protected_ancestors(
+    writable_roots: &[PathBuf],
+    read_only_subpaths: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut ancestors = BTreeSet::new();
+    for ro_path in read_only_subpaths {
+        for root in writable_roots {
+            if !ro_path.starts_with(root) || ro_path == root {
+                continue;
+            }
+            let mut cursor = ro_path.parent();
+            while let Some(dir) = cursor {
+                if dir == root || !dir.starts_with(root) {
+                    break;
+                }
+                ancestors.insert(dir.to_path_buf());
+                cursor = dir.parent();
+            }
+        }
+    }
+    ancestors.into_iter().collect()
 }
 
 /// Synchronous `exec` boundary used after applying OS sandbox restrictions.
