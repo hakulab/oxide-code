@@ -200,6 +200,10 @@ pub(crate) fn row_text(buf: &Buffer, row: u16) -> String {
         .collect()
 }
 
+pub(crate) fn is_blank_boxed_row(line: &str) -> bool {
+    line.starts_with('│') && line.ends_with('│') && line.trim_matches(['│', ' ']).is_empty()
+}
+
 pub(crate) fn buffer_text(buf: &Buffer) -> String {
     let mut out = String::new();
     for y in 0..buf.area.height {

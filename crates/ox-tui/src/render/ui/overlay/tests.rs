@@ -20,7 +20,7 @@ use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget, PermissionChoi
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::statusline::parse_ansi_lines;
 use crate::style::theme::{RenderCtx, Theme};
-use crate::test_support::{buffer_text, line_text};
+use crate::test_support::{buffer_text, is_blank_boxed_row, line_text};
 
 #[test]
 fn fit_palette_row_hides_shortcut_then_description_then_truncates_name() {
@@ -605,10 +605,6 @@ fn draw_overlay(
         })
         .expect("draw overlay");
     (buffer_text(terminal.backend().buffer()), hits)
-}
-
-fn is_blank_boxed_row(row: &str) -> bool {
-    row.starts_with('│') && row.ends_with('│') && row.trim_matches(['│', ' ']).is_empty()
 }
 
 fn sample_inspector_items(count: usize) -> Vec<InspectorItem> {

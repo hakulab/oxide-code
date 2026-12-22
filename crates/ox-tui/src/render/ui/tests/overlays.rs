@@ -29,7 +29,9 @@ use crate::permissions::{PendingPermissionRequest, permission_channel};
 use crate::render::hit_map::HitTarget;
 use crate::render::statusline::parse_ansi_lines;
 use crate::style::config::{LayoutSlot, TuiConfig, load_builtin_tui_preset, resolve_tui_config};
-use crate::test_support::{enqueue_permission, find_text, spawn_subagent_event};
+use crate::test_support::{
+    enqueue_permission, find_text, is_blank_boxed_row, spawn_subagent_event,
+};
 
 #[test]
 fn render_displays_inline_overlays_between_transcript_and_input() {
@@ -1251,18 +1253,14 @@ fn tall_overlays_preserve_multi_task_strip_and_top_margin_on_tall_viewport() {
             "{label}: expected overlay to use remaining height without starving task strip"
         );
         for idx in 1..=3 {
-            let task_row = row_text(&buf, 36 + idx);
+            let row = 36 + idx;
+            let task_row = row_text(&buf, row);
             assert!(
                 task_row.contains(&format!("worker-{idx}")),
-                "{label}: expected multi-row task strip entry worker-{idx} on row {}, got {task_row:?}",
-                36 + idx
+                "{label}: expected multi-row task strip entry worker-{idx} on row {row}, got {task_row:?}"
             );
         }
     }
-}
-
-fn is_blank_boxed_row(row: &str) -> bool {
-    row.starts_with('│') && row.ends_with('│') && row.trim_matches(['│', ' ']).is_empty()
 }
 
 fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool, u16)> {
