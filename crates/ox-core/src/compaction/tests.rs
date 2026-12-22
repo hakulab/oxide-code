@@ -9,8 +9,8 @@ use tempfile::tempdir;
 use super::{
     ATTACHMENT_TOKEN_ESTIMATE, CompactRequest, CompactionError, CompactionSummaryView,
     CompactionTrigger, MAX_PRESERVED_SKILLS_CHARS, MAX_PRESERVED_SUBAGENT_OUTPUTS,
-    SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG, attach_archive_pointer, compact_messages,
-    estimate_message_tokens, estimate_text_tokens, extract_active_skills_block,
+    SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG, attach_archive_pointer, collect_loaded_skill_names,
+    compact_messages, estimate_message_tokens, estimate_text_tokens, extract_active_skills_block,
     extract_active_skills_block_excluding, extract_prior_summary, extract_subagent_outputs_block,
     find_cut_point, format_active_skills_block_with_budget, parse_compaction_summary,
     prune_deferred_tools, rewrite_archive_pointer_session, strip_envelope_blocks,
@@ -1134,6 +1134,94 @@ fn extract_active_skills_excludes_failed_and_unpaired_load_skill_calls() {
     assert!(!block.contains("Blocked body."));
     assert!(!block.contains("unpaired"));
     assert!(!block.contains("Unpaired body."));
+}
+
+#[test]
+fn collect_loaded_skill_names_skips_compaction_summary_errors_assistant_text_and_inline_prose() {
+    let summary = Message::user(indoc! {r#"
+        <compaction-summary>
+        ## Goal
+        Continue after compaction.
+
+        <active-skills>
+        <skill name="compacted-only">
+        Body from before compaction.
+        </skill>
+        </active-skills>
+        </compaction-summary>"#
+    });
+    let user_inline_prose = Message::user(indoc! {r#"
+        Explain `<skill name="inline-prose">` and `<skill name="same-line">body</skill>`.
+        <skill name="valid-user">
+        User-invoked body.
+        </skill>
+        <skill name="unclosed">
+        Missing closing tag."#
+    });
+    let assistant_echo = Message::assistant(indoc! {r#"
+        <skill name="assistant-echo">
+        Assistant text must never suppress skill injection.
+        </skill>"#
+    });
+    let tool_calls = Message {
+        role: Role::Assistant,
+        content: vec![
+            ContentBlock::ToolCall {
+                id: "call-err".into(),
+                name: "load_skill".into(),
+                arguments: json!({ "name": "failed-load" }),
+                thought_signature: None,
+            },
+            ContentBlock::ToolCall {
+                id: "call-ok".into(),
+                name: "read".into(),
+                arguments: json!({ "path": "lib.rs" }),
+                thought_signature: None,
+            },
+        ],
+    };
+    let tool_results = Message {
+        role: Role::User,
+        content: vec![
+            ContentBlock::ToolResult {
+                call_id: "call-err".into(),
+                content: indoc! {r#"
+                    <skill name="failed-load">
+                    Error output must be ignored.
+                    </skill>"#
+                }
+                .into(),
+                is_error: true,
+            },
+            ContentBlock::ToolResult {
+                call_id: "call-ok".into(),
+                content: indoc! {r#"
+                    1: <skill name="numbered-line">
+                    2: Body from read output.
+                    3: </skill>
+
+                    <skill name="real-injected">
+                    Real auto-loaded skill body.
+                    </skill>"#
+                }
+                .into(),
+                is_error: false,
+            },
+        ],
+    };
+
+    let loaded = collect_loaded_skill_names(&[
+        summary,
+        user_inline_prose,
+        assistant_echo,
+        tool_calls,
+        tool_results,
+    ]);
+
+    assert_eq!(
+        loaded,
+        BTreeSet::from(["real-injected".to_owned(), "valid-user".to_owned()])
+    );
 }
 
 #[test]

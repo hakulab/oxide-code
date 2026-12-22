@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt as _;
 use indoc::indoc;
@@ -10,8 +10,10 @@ use super::stub_file_tools_registry;
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{CompactionTrigger, extract_active_skills_block};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
-use crate::message::Message;
+use crate::message::{ContentBlock, Message, Role};
 use crate::plugin::{PluginManager, PluginManifest};
+use crate::session::SessionStore;
+use crate::skills::{LoadSkillTool, format_skill_block, format_skill_prompt};
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, events_turn,
     test_manifest, text_turn, tool_call_turn,
@@ -215,6 +217,336 @@ async fn auto_compaction_keeps_always_skills_preloaded_and_resets_on_demand_matc
     assert!(tool_results[1].contains(r#"<skill name="read-tool">"#));
     assert!(tool_results[1].contains(r#"<skill name="rust-files">"#));
     assert!(!tool_results[1].contains("always-policy"));
+}
+
+#[tokio::test]
+async fn multi_turn_deduplicates_auto_loaded_skills_across_turns() {
+    let dir = tempdir().expect("create tempdir");
+    std::fs::write(dir.path().join("lib.rs"), "pub fn demo() {}\n").expect("write lib.rs");
+
+    let skills = write_test_skills(&dir.path().join("skills"));
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "read", json!({ "path": "lib.rs" })),
+        text_turn("turn 1 done"),
+        tool_call_turn("call_2", "read", json!({ "path": "lib.rs" })),
+        text_turn("turn 2 done"),
+    ]));
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .model(TEST_MODEL)
+        .build()
+        .with_skills(skills);
+
+    let (turn1_results, mut history) =
+        run_and_collect(&agent, vec![Message::user("check lib.rs")]).await;
+    assert_eq!(turn1_results.len(), 1);
+    assert!(turn1_results[0].contains(r#"<skill name="read-tool">"#));
+    assert!(turn1_results[0].contains(r#"<skill name="rust-files">"#));
+
+    history.push(Message::user("check lib.rs again"));
+    let (turn2_results, _) = run_and_collect(&agent, history).await;
+    assert_eq!(turn2_results.len(), 1);
+    assert!(!turn2_results[0].contains("<skill name="));
+}
+
+#[tokio::test]
+async fn explicit_load_skill_in_prior_turn_suppresses_auto_load_in_next_turn() {
+    let dir = tempdir().expect("create tempdir");
+    std::fs::write(dir.path().join("lib.rs"), "pub fn demo() {}\n").expect("write lib.rs");
+
+    let skills = write_test_skills(&dir.path().join("skills"));
+    let mut registry = stub_file_tools_registry();
+    registry.register(Arc::new(LoadSkillTool::new(Arc::clone(&skills))));
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "load_skill", json!({ "name": "manual-first" })),
+        text_turn("loaded"),
+        tool_call_turn("call_2", "read", json!({ "path": "lib.rs" })),
+        text_turn("done"),
+    ]));
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(registry)
+        .model(TEST_MODEL)
+        .build()
+        .with_skills(skills);
+
+    let (turn1_results, mut history) =
+        run_and_collect(&agent, vec![Message::user("load manual-first")]).await;
+    assert_eq!(turn1_results.len(), 1);
+    assert!(turn1_results[0].contains(r#"<skill name="manual-first">"#));
+
+    history.push(Message::user("now read lib.rs"));
+    let (turn2_results, _) = run_and_collect(&agent, history).await;
+    assert_eq!(turn2_results.len(), 1);
+    assert!(turn2_results[0].contains(r#"<skill name="read-tool">"#));
+    assert!(turn2_results[0].contains(r#"<skill name="rust-files">"#));
+    assert!(!turn2_results[0].contains(r#"<skill name="manual-first">"#));
+}
+
+#[tokio::test]
+async fn user_invoked_skill_prompt_suppresses_matching_auto_load_in_next_turn() {
+    let dir = tempdir().expect("create tempdir");
+    std::fs::write(dir.path().join("lib.rs"), "pub fn demo() {}\n").expect("write lib.rs");
+
+    let skills = write_test_skills(&dir.path().join("skills"));
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("acknowledged"),
+        tool_call_turn("call_1", "read", json!({ "path": "lib.rs" })),
+        text_turn("done"),
+    ]));
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(stub_file_tools_registry())
+        .model(TEST_MODEL)
+        .build()
+        .with_skills(skills);
+
+    let invoked = format_skill_prompt("rust-files", "Follow clippy lints.", "check lib.rs");
+    let (_, mut history) = run_and_collect(&agent, vec![Message::user(invoked)]).await;
+
+    history.push(Message::user("read lib.rs"));
+    let (turn2_results, _) = run_and_collect(&agent, history).await;
+    assert_eq!(turn2_results.len(), 1);
+    assert!(turn2_results[0].contains(r#"<skill name="read-tool">"#));
+    assert!(!turn2_results[0].contains(r#"<skill name="rust-files">"#));
+}
+
+#[tokio::test]
+async fn resumed_session_deduplicates_skills_loaded_before_resume() {
+    let dir = tempdir().expect("create tempdir");
+    std::fs::write(dir.path().join("lib.rs"), "pub fn demo() {}\n").expect("write lib.rs");
+
+    let skills = write_test_skills(&dir.path().join("skills"));
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory session store"),
+    ));
+    let session_id = "session-resume-skills";
+    let working_dir = dir.path().display().to_string();
+    store
+        .lock()
+        .expect("lock store")
+        .create_session(session_id, "Resume skills", TEST_MODEL, &working_dir)
+        .expect("create session");
+
+    let wire1 = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "read", json!({ "path": "lib.rs" })),
+        text_turn("turn 1 done"),
+    ]));
+    let agent1 = AgentTestBuilder::new(dir.path())
+        .wire(wire1)
+        .tools(stub_file_tools_registry())
+        .model(TEST_MODEL)
+        .build()
+        .with_skills(Arc::clone(&skills))
+        .with_session(Arc::clone(&store), session_id);
+
+    let (turn1_results, turn1_history) =
+        run_and_collect(&agent1, vec![Message::user("check lib.rs")]).await;
+    assert_eq!(turn1_results.len(), 1);
+    assert!(turn1_results[0].contains(r#"<skill name="read-tool">"#));
+    assert!(turn1_results[0].contains(r#"<skill name="rust-files">"#));
+
+    {
+        let store = store.lock().expect("lock store");
+        for message in &turn1_history {
+            store
+                .append_message(session_id, message)
+                .expect("persist turn 1 message");
+        }
+    }
+
+    let mut resumed_messages = store
+        .lock()
+        .expect("lock store")
+        .load_active_messages(session_id)
+        .expect("load active messages");
+    assert_eq!(resumed_messages.len(), turn1_history.len());
+    resumed_messages.push(Message::user("check lib.rs after resume"));
+
+    let wire2 = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_2", "read", json!({ "path": "lib.rs" })),
+        text_turn("turn 2 done"),
+    ]));
+    let agent2 = AgentTestBuilder::new(dir.path())
+        .wire(wire2)
+        .tools(stub_file_tools_registry())
+        .model(TEST_MODEL)
+        .build()
+        .with_skills(skills)
+        .with_session(store, session_id);
+
+    let (turn2_results, _) = run_and_collect(&agent2, resumed_messages).await;
+    assert_eq!(turn2_results.len(), 1);
+    assert!(!turn2_results[0].contains("<skill name="));
+}
+
+#[tokio::test]
+async fn compaction_summary_boundary_allows_re_injection_then_deduplicates_again() {
+    let dir = tempdir().expect("create tempdir");
+    std::fs::write(dir.path().join("lib.rs"), "pub fn demo() {}\n").expect("write lib.rs");
+
+    let skills = write_test_skills(&dir.path().join("skills"));
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "read", json!({ "path": "lib.rs" })),
+        text_turn("post-compact turn 1"),
+        tool_call_turn("call_2", "read", json!({ "path": "lib.rs" })),
+        text_turn("post-compact turn 2"),
+    ]));
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(stub_file_tools_registry())
+        .model(TEST_MODEL)
+        .build()
+        .with_skills(skills);
+
+    let summary = Message::user(indoc! {r#"
+        <compaction-summary>
+        ## Goal
+        Continue after compaction.
+
+        <active-skills>
+        <skill name="read-tool">
+        Inspect context around matches.
+        </skill>
+        <skill name="rust-files">
+        Follow clippy lints.
+        </skill>
+        </active-skills>
+        </compaction-summary>"#
+    });
+
+    let (turn1_results, mut history) =
+        run_and_collect(&agent, vec![summary, Message::user("check lib.rs")]).await;
+    assert_eq!(turn1_results.len(), 1);
+    assert!(turn1_results[0].contains(r#"<skill name="read-tool">"#));
+    assert!(turn1_results[0].contains(r#"<skill name="rust-files">"#));
+
+    history.push(Message::user("check lib.rs again"));
+    let (turn2_results, _) = run_and_collect(&agent, history).await;
+    assert_eq!(turn2_results.len(), 1);
+    assert!(!turn2_results[0].contains("<skill name="));
+}
+
+#[tokio::test]
+async fn pinned_skills_still_inject_into_system_prompt_when_skill_tag_is_in_history() {
+    let dir = tempdir().expect("create tempdir");
+    std::fs::write(dir.path().join("lib.rs"), "pub fn demo() {}\n").expect("write lib.rs");
+
+    let skills = write_test_skills(&dir.path().join("skills"));
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "read", json!({ "path": "lib.rs" })),
+        text_turn("done"),
+    ]));
+
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.system = Some("Base system.".into());
+    cfg.pinned_skills = vec!["rust-files".into()];
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .config(cfg)
+        .build()
+        .with_skills(skills);
+
+    let prior_history = vec![
+        Message::user(format_skill_block("rust-files", "Follow clippy lints.")),
+        Message::assistant("noted"),
+        Message::user("check lib.rs"),
+    ];
+    let (results, _) = run_and_collect(&agent, prior_history).await;
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    let system = requests[0].system.as_deref().expect("system prompt");
+    assert!(system.contains("Base system."));
+    assert!(system.contains(r#"<skill name="rust-files">"#));
+    assert!(system.contains("Follow clippy lints."));
+
+    assert_eq!(results.len(), 1);
+    assert!(results[0].contains(r#"<skill name="read-tool">"#));
+    assert!(!results[0].contains(r#"<skill name="rust-files">"#));
+}
+
+#[tokio::test]
+async fn assistant_text_and_line_numbered_read_output_do_not_suppress_skill_injection() {
+    let dir = tempdir().expect("create tempdir");
+    std::fs::write(dir.path().join("lib.rs"), "pub fn demo() {}\n").expect("write lib.rs");
+
+    let skills = write_test_skills(&dir.path().join("skills"));
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_2", "read", json!({ "path": "lib.rs" })),
+        text_turn("done"),
+    ]));
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(stub_file_tools_registry())
+        .model(TEST_MODEL)
+        .build()
+        .with_skills(skills);
+
+    let prior_history = vec![
+        Message::user("inspect fixture"),
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolCall {
+                id: "call_1".into(),
+                name: "read".into(),
+                arguments: json!({ "path": "fixture.md" }),
+                thought_signature: None,
+            }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                call_id: "call_1".into(),
+                content: indoc! {r#"
+                    1: <skill name="rust-files">
+                    2: Follow clippy lints.
+                    3: </skill>"#
+                }
+                .into(),
+                is_error: false,
+            }],
+        },
+        Message::assistant(indoc! {r#"
+            <skill name="read-tool">
+            Inspect context around matches.
+            </skill>"#
+        }),
+        Message::user("now read lib.rs"),
+    ];
+
+    let (results, _) = run_and_collect(&agent, prior_history).await;
+    assert_eq!(results.len(), 1);
+    assert!(results[0].contains(r#"<skill name="read-tool">"#));
+    assert!(results[0].contains(r#"<skill name="rust-files">"#));
+}
+
+async fn run_and_collect(
+    agent: &super::super::Agent,
+    messages: Vec<Message>,
+) -> (Vec<String>, Vec<Message>) {
+    let events: Vec<AgentEvent> = agent.run(messages, RunOptions::default()).collect().await;
+    let tool_results = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolResult { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .collect();
+    let final_messages = match events.into_iter().last() {
+        Some(AgentEvent::Done { messages, .. }) => messages,
+        other => panic!("expected AgentEvent::Done, got {other:?}"),
+    };
+    (tool_results, final_messages)
 }
 
 fn write_test_skills(skills_root: &std::path::Path) -> Arc<crate::skills::SkillRegistry> {

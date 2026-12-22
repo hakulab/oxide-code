@@ -31,7 +31,7 @@ use self::turn::{TurnResult, run_turn};
 use crate::attachments::AttachmentResolver;
 use crate::catalog::{CatalogModel, ModelPricing};
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
-use crate::compaction::CompactionTrigger;
+use crate::compaction::{CompactionTrigger, collect_loaded_skill_names};
 use crate::config::{AttachmentsConfig, CompactionConfig};
 use crate::hooks::{HookOutcome, HookRunner, HookUsage, PermissionDecision};
 use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
@@ -797,6 +797,9 @@ impl LoopState {
             &mut self.config.system,
             &mut self.loaded_skills,
         );
+        // Seed after pinned injection so a skill tag in history cannot skip system-prompt pinning.
+        self.loaded_skills
+            .extend(collect_loaded_skill_names(&self.messages));
 
         let start = run_session_start_hooks(
             &self.ctx,

@@ -315,6 +315,19 @@ pub(crate) fn extract_active_skills_block_excluding(
     format_active_skills_block_with_budget(&names, skills, MAX_PRESERVED_SKILLS_CHARS)
 }
 
+/// Collects skill names already injected into the active post-compaction history.
+///
+/// Skips a leading `<compaction-summary>` message so skills listed in `<active-skills>` can be
+/// re-injected after compaction.
+pub(crate) fn collect_loaded_skill_names(messages: &[Message]) -> BTreeSet<String> {
+    let active_messages = if extract_prior_summary(messages).is_some() {
+        &messages[1..]
+    } else {
+        messages
+    };
+    collect_active_skill_names(active_messages, None)
+}
+
 fn collect_active_skill_names(prefix: &[Message], prior_summary: Option<&str>) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
 
@@ -371,7 +384,7 @@ fn collect_active_skill_names(prefix: &[Message], prior_summary: Option<&str>) -
                     collect_skill_tag_names(content, &mut names);
                 }
 
-                ContentBlock::Text { text } => {
+                ContentBlock::Text { text } if msg.role == Role::User => {
                     collect_skill_tag_names(text, &mut names);
                 }
 
@@ -1059,18 +1072,42 @@ fn parse_seq_range(raw: &str) -> Option<(i64, i64)> {
 }
 
 fn collect_skill_tag_names(text: &str, out: &mut BTreeSet<String>) {
-    let mut rest = text;
     let marker = r#"<skill name=""#;
-    while let Some(pos) = rest.find(marker) {
-        let after = &rest[pos + marker.len()..];
-        let Some(end) = after.find('"') else {
+    let close_tag = "</skill>";
+    let mut search_from = 0;
+
+    while let Some(offset) = text[search_from..].find(marker) {
+        let pos = search_from + offset;
+        let name_start = pos + marker.len();
+        search_from = name_start;
+
+        if pos > 0 && text.as_bytes()[pos - 1] != b'\n' {
+            continue;
+        }
+
+        let after_name_start = &text[name_start..];
+        let Some(quote_offset) = after_name_start.find('"') else {
             break;
         };
-        let name = &after[..end];
-        if !name.is_empty() {
+        let name = &after_name_start[..quote_offset];
+        let after_quote = &after_name_start[quote_offset + 1..];
+
+        let Some(after_open) = after_quote.strip_prefix('>') else {
+            continue;
+        };
+        if !after_open.is_empty() && !after_open.starts_with('\n') {
+            continue;
+        }
+
+        let Some(close_offset) = after_open.find(close_tag) else {
+            continue;
+        };
+        if !name.is_empty() && !name.contains('\n') {
             out.insert(unescape_xml_attr(name));
         }
-        rest = &after[end + 1..];
+
+        let after_open_start = name_start + quote_offset + 2;
+        search_from = after_open_start + close_offset + close_tag.len();
     }
 }
 
