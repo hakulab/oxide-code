@@ -1,6 +1,6 @@
 //! 24-week activity heatmap section renderer.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::db::StatsReport;
 use crate::format::{format_int, format_tokens};
@@ -14,7 +14,7 @@ const LEGEND_STYLES: [&str; 5] = [
     "background: var(--heat-4)",
 ];
 
-pub(super) fn render_heatmap(report: &StatsReport) -> Markup {
+pub(super) fn render_heatmap(report: &StatsReport) -> Html {
     let active_days = active_days_count(&report.heatmap);
 
     html! {
@@ -39,7 +39,7 @@ pub(super) fn render_heatmap(report: &StatsReport) -> Markup {
     }
 }
 
-fn render_heatmap_header(report: &StatsReport, active_days: u64) -> Markup {
+fn render_heatmap_header(report: &StatsReport, active_days: u64) -> Html {
     html! {
         div class="heatmap-header" {
             div class="heatmap-stats" {
@@ -61,7 +61,7 @@ fn render_heatmap_header(report: &StatsReport, active_days: u64) -> Markup {
     }
 }
 
-fn render_heatmap_grid(report: &StatsReport) -> Markup {
+fn render_heatmap_grid(report: &StatsReport) -> Html {
     let last_idx = report.heatmap.len().saturating_sub(1);
 
     html! {

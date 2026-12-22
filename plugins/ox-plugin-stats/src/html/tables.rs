@@ -1,6 +1,6 @@
 //! Pre-sorted Model and Tool breakdown tables with progressive-enhancement sort hooks.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::db::{ModelUsageSummary, ToolUsageSummary, UsageSummary};
 use crate::format::{
@@ -146,7 +146,7 @@ const TOOL_COLUMNS: [ColumnSpec; 8] = [
     },
 ];
 
-pub(super) fn render_models_table(usage: &UsageSummary) -> Markup {
+pub(super) fn render_models_table(usage: &UsageSummary) -> Html {
     let mut sorted: Vec<&ModelUsageSummary> = usage.by_model.iter().collect();
     sorted.sort_by(|a, b| {
         b.total_tokens()
@@ -198,7 +198,7 @@ pub(super) fn render_models_table(usage: &UsageSummary) -> Markup {
     })
 }
 
-pub(super) fn render_tools_table(tools: &[ToolUsageSummary]) -> Markup {
+pub(super) fn render_tools_table(tools: &[ToolUsageSummary]) -> Html {
     let mut sorted: Vec<&ToolUsageSummary> = tools.iter().collect();
     sorted.sort_by(|a, b| {
         b.calls
@@ -249,7 +249,7 @@ pub(super) fn render_tools_table(tools: &[ToolUsageSummary]) -> Markup {
     })
 }
 
-fn render_sortable_table(table: &SortableTable<'_>) -> Markup {
+fn render_sortable_table(table: &SortableTable<'_>) -> Html {
     html! {
         section class="report-section" aria-labelledby=(table.heading_id) {
             h2 id=(table.heading_id) class="section-heading" { (table.title) }
@@ -273,7 +273,7 @@ fn render_sortable_table(table: &SortableTable<'_>) -> Markup {
     }
 }
 
-fn render_table_head(columns: &[ColumnSpec]) -> Markup {
+fn render_table_head(columns: &[ColumnSpec]) -> Html {
     html! {
         thead {
             tr {
@@ -299,7 +299,7 @@ fn render_table_head(columns: &[ColumnSpec]) -> Markup {
     }
 }
 
-fn render_table_body(columns: &[ColumnSpec], rows: &[Vec<SortableCell>]) -> Markup {
+fn render_table_body(columns: &[ColumnSpec], rows: &[Vec<SortableCell>]) -> Html {
     html! {
         tbody {
             @for row in rows {
@@ -329,7 +329,7 @@ fn render_table_body(columns: &[ColumnSpec], rows: &[Vec<SortableCell>]) -> Mark
     }
 }
 
-fn render_table_foot(columns: &[ColumnSpec], footer: &[String]) -> Markup {
+fn render_table_foot(columns: &[ColumnSpec], footer: &[String]) -> Html {
     html! {
         tfoot {
             tr {
