@@ -263,6 +263,7 @@ pub(super) struct PluginCommandOutcome {
     pub(super) viewport: (u16, u16),
     pub(super) resize_generation: Option<u64>,
     pub(super) parsed_view: Option<CachedPluginView>,
+    pub(super) refreshed_prompt_sections: Option<Vec<PromptSection>>,
     pub(super) result: Result<PluginCommandOutput, PluginError>,
 }
 

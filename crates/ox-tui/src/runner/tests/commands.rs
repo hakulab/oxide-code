@@ -593,6 +593,7 @@ fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() 
                 viewport: (104, 25),
                 resize_generation: None,
                 parsed_view: None,
+                refreshed_prompt_sections: None,
                 result,
             },
             &mut active_turn,
@@ -639,6 +640,7 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
             viewport: (104, 25),
             resize_generation: None,
             parsed_view: None,
+            refreshed_prompt_sections: None,
             result: Ok(PluginCommandOutput {
                 content: "Review this PR".into(),
                 description: None,
@@ -664,6 +666,7 @@ fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_p
         viewport: (104, 25),
         resize_generation: None,
         parsed_view: None,
+        refreshed_prompt_sections: None,
         result: Ok(PluginCommandOutput {
             content: content.into(),
             description: None,
@@ -762,6 +765,7 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
             viewport: (104, 25),
             resize_generation: None,
             parsed_view: Some(make_view("week")),
+            refreshed_prompt_sections: None,
             result: Ok(PluginCommandOutput {
                 content: "## Fallback Markdown".into(),
                 description: None,
@@ -794,6 +798,7 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
             viewport: (104, 25),
             resize_generation: None,
             parsed_view: Some(make_view("all")),
+            refreshed_prompt_sections: None,
             result: Ok(PluginCommandOutput {
                 content: "## Fallback Markdown".into(),
                 description: None,
@@ -831,6 +836,7 @@ fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
             viewport: (104, 25),
             resize_generation: None,
             parsed_view: Some(crate::render::plugin_view_types::CachedPluginView::default()),
+            refreshed_prompt_sections: None,
             result: Ok(PluginCommandOutput {
                 content: "## Fallback Markdown".into(),
                 description: None,
@@ -847,6 +853,65 @@ fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
     assert_eq!(
         app.entries().last(),
         Some(&TranscriptEntry::Markdown("## Fallback Markdown".into()))
+    );
+}
+
+#[test]
+fn apply_plugin_command_outcome_refreshes_host_when_output_carries_manifest() {
+    let mut app = App::new(TEST_MODEL);
+    let mut active_turn = ActiveTurn::default();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(
+        String,
+        Option<Vec<ox_core::prompt::PromptSection>>,
+    )>::new()));
+    let seen_hook = Arc::clone(&seen);
+    let mut host = TestHost::<TestBackend> {
+        on_apply_service_restart: Box::new(move |plugin, sections| {
+            seen_hook
+                .lock()
+                .expect("lock seen")
+                .push((plugin.to_owned(), sections));
+        }),
+        ..Default::default()
+    };
+
+    let refreshed_section = ox_core::prompt::PromptSection {
+        name: "mcp_tools".into(),
+        content: "## MCP Tools".into(),
+    };
+    let manifest = ox_core::plugin::PluginManifest::new("ox-plugin-mcp", "0.2.0");
+
+    apply_plugin_command_outcome(
+        &mut app,
+        PluginCommandOutcome {
+            plugin: "ox-plugin-mcp".into(),
+            command: "mcp".into(),
+            args: "reconnect remote".into(),
+            viewport: (104, 25),
+            resize_generation: None,
+            parsed_view: None,
+            refreshed_prompt_sections: Some(vec![refreshed_section.clone()]),
+            result: Ok(PluginCommandOutput {
+                content: "Reconnected MCP server `remote`: ready (1 tool).".into(),
+                description: None,
+                mode: PluginCommandOutputMode::Markdown,
+                view: None,
+                manifest: Some(manifest),
+            }),
+        },
+        &mut active_turn,
+        &mut host,
+    );
+
+    let recorded = seen.lock().expect("lock seen");
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0, "ox-plugin-mcp");
+    assert_eq!(recorded[0].1, Some(vec![refreshed_section]));
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::Markdown(
+            "Reconnected MCP server `remote`: ready (1 tool).".into()
+        ))
     );
 }
 
@@ -885,6 +950,7 @@ fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
             viewport,
             resize_generation: Some(generation),
             parsed_view: Some(make_view(filter)),
+            refreshed_prompt_sections: None,
             result: Ok(PluginCommandOutput {
                 content: String::new(),
                 description: None,

@@ -194,6 +194,26 @@ impl WorkspaceHostCallback {
         state.model = model;
     }
 
+    pub(crate) fn set_tools_for_session(
+        &self,
+        session_id: &str,
+        hooks: HookRunner,
+        tools: Arc<ToolRegistry>,
+        base_spawner: AgentSpawner,
+    ) {
+        if let Some(entry) = self.write_sessions().get_mut(session_id) {
+            entry.context.tools = Arc::clone(&tools);
+            entry.context.base_spawner = base_spawner.clone();
+        }
+        if self.current_session_id().as_deref() != Some(session_id) {
+            return;
+        }
+        let mut state = self.write_state();
+        state.hooks = Some(hooks);
+        state.tools = Some(tools);
+        state.base_spawner = Some(base_spawner);
+    }
+
     #[cfg(test)]
     pub(crate) fn session_model(&self, session_id: &str) -> Option<String> {
         self.read_sessions()

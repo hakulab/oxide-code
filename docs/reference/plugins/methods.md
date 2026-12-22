@@ -181,7 +181,8 @@ Response:
     "content": "## Weekly Usage\n...",
     // Optional
     "description": "Weekly usage summary", // omitted when unset
-    "mode": "markdown" // "markdown" (default), "system", or "prompt"
+    "mode": "markdown", // "markdown" (default), "system", or "prompt"
+    "manifest": { /* full updated PluginManifest when services or tools changed */ }
   }
 }
 ```
@@ -193,6 +194,8 @@ Response:
 - `"prompt"`: Submits `content` as a user prompt to the agent.
 
 The result may also include an optional `view` object with an ANSI-rendered payload for interactive UI hosts. Headless hosts ignore `view` and fall back to `content` and `mode`. See [Plugin UI][plugin-ui-views] for `view` schemas, shell controls, resize refresh, and safety caps.
+
+When a command modifies managed sub-services, tools, commands, or prompt sections (such as `/mcp reconnect`), the plugin may include an optional `manifest` object carrying the updated [`PluginManifest`][plugin-manifest]. Hosts replace their cached manifest snapshot and refresh exposed tools, slash commands, dynamic prompt sections, and service status from it.
 
 ## `hook/invoke`
 
@@ -458,6 +461,7 @@ Response:
 [hook-invoke]: #hookinvoke
 [Hooks]: ../extensions/hooks.md#stdin-payload
 [Plugin Callbacks]: callbacks.md
+[plugin-manifest]: protocol.md#pluginmanifest
 [Plugin Protocol]: protocol.md
 [plugin-ui-render-context]: ui.md#shared-render-context
 [plugin-ui-tooldisplay]: ui.md#semantic-tool-display-blocks

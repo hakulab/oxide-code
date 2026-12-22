@@ -22,6 +22,7 @@ use ox_core::agent::{Agent, PermissionHandler};
 use ox_core::diagnostics::format_internal_bug_hint;
 use ox_core::doctor::DoctorRunner;
 use ox_core::plugin::PluginLifecycleEvent;
+use ox_core::prompt::PromptSection;
 use ox_core::session::SessionStore;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 use ox_jsonrpc::RpcError;
@@ -83,6 +84,8 @@ pub struct AcpSessionRequest {
 }
 
 type ModelChangeCallback = Box<dyn FnMut(&ResolvedModelTarget) + Send>;
+type PluginManifestRefreshCallback =
+    Box<dyn FnMut(&mut Agent, &str, Option<Vec<PromptSection>>) + Send>;
 type DropCallback = Box<dyn FnOnce() + Send>;
 
 /// Cached per-session [`Agent`], optional model resolver, and lifecycle callbacks.
@@ -93,6 +96,7 @@ pub struct AcpSession {
     provider: Option<String>,
     doctor_runner: Option<Arc<dyn DoctorRunner>>,
     on_model_change: Option<ModelChangeCallback>,
+    on_plugin_manifest_refresh: Option<PluginManifestRefreshCallback>,
     on_drop: Option<DropCallback>,
 }
 
@@ -106,6 +110,7 @@ impl AcpSession {
             provider: None,
             doctor_runner: None,
             on_model_change: None,
+            on_plugin_manifest_refresh: None,
             on_drop: None,
         }
     }
@@ -149,6 +154,16 @@ impl AcpSession {
         self
     }
 
+    /// Sets a callback invoked after a plugin command returns an updated manifest snapshot.
+    #[must_use]
+    pub fn with_on_plugin_manifest_refresh<F>(mut self, on_plugin_manifest_refresh: F) -> Self
+    where
+        F: FnMut(&mut Agent, &str, Option<Vec<PromptSection>>) + Send + 'static,
+    {
+        self.on_plugin_manifest_refresh = Some(Box::new(on_plugin_manifest_refresh));
+        self
+    }
+
     /// Sets a callback invoked when this session is dropped.
     #[must_use]
     pub fn with_on_drop<F>(mut self, on_drop: F) -> Self
@@ -162,6 +177,17 @@ impl AcpSession {
     pub(crate) fn notify_model_change(&mut self, target: &ResolvedModelTarget) {
         if let Some(hook) = &mut self.on_model_change {
             hook(target);
+        }
+    }
+
+    pub(crate) fn notify_plugin_manifest_refresh(
+        &mut self,
+        plugin_name: &str,
+        refreshed_prompt_sections: Option<Vec<PromptSection>>,
+    ) {
+        if let Some(mut hook) = self.on_plugin_manifest_refresh.take() {
+            hook(&mut self.agent, plugin_name, refreshed_prompt_sections);
+            self.on_plugin_manifest_refresh = Some(hook);
         }
     }
 
