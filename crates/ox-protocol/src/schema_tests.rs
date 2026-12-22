@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 
+use indoc::indoc;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -384,6 +385,66 @@ fn check_schema_compatibility_rejects_unconstrained_narrowing_and_allows_widenin
     }
 }
 
+#[test]
+fn normalize_description_folds_single_wraps_and_preserves_structure() {
+    let wrapped_paragraphs = indoc! {"
+        First paragraph wraps
+        across two lines.
+
+        Second paragraph also wraps
+        across lines without double spaces."
+    };
+    assert_eq!(
+        normalize_description(wrapped_paragraphs),
+        "First paragraph wraps across two lines.\n\nSecond paragraph also wraps across lines without double spaces."
+    );
+
+    let list_and_blocks = indoc! {r#"
+        Supported modes:
+        - auto
+        - plan
+
+        Steps:
+        1. Read config
+        2. Run hook
+
+        Example:
+
+        ```json
+        {
+          "a": 1,
+
+          "b": 2
+        }
+        ```
+
+            indented line one
+            indented line two"#
+    };
+    assert_eq!(normalize_description(list_and_blocks), list_and_blocks);
+
+    let mut schema = json!({
+        "description": "Outer\ndescription.",
+        "properties": {
+            "description": {
+                "description": "Field\ndescription.",
+                "default": { "description": "keep\nliteral" },
+                "type": "string"
+            }
+        }
+    });
+    normalize_schema_descriptions(&mut schema);
+    assert_eq!(schema["description"], json!("Outer description."));
+    assert_eq!(
+        schema["properties"]["description"]["description"],
+        json!("Field description.")
+    );
+    assert_eq!(
+        schema["properties"]["description"]["default"]["description"],
+        json!("keep\nliteral")
+    );
+}
+
 fn current_v1_wire_schema() -> Value {
     let mut schemas = BTreeMap::new();
 
@@ -471,8 +532,170 @@ fn current_v1_wire_schema() -> Value {
 
 fn insert_schema<T: JsonSchema>(map: &mut BTreeMap<String, Value>, name: &str) {
     let schema = schemars::schema_for!(T);
-    let value = serde_json::to_value(schema).expect("serialize JSON schema");
+    let mut value = serde_json::to_value(schema).expect("serialize JSON schema");
+    normalize_schema_descriptions(&mut value);
     _ = map.insert(name.to_owned(), value);
+}
+
+fn normalize_schema_descriptions(node: &mut Value) {
+    match node {
+        Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                if matches!(key.as_str(), "default" | "const" | "enum" | "examples") {
+                    continue;
+                }
+                if key == "description"
+                    && let Value::String(text) = value
+                {
+                    *text = normalize_description(text);
+                } else {
+                    normalize_schema_descriptions(value);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                normalize_schema_descriptions(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn normalize_description(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_fence: Option<(char, usize)> = None;
+    let mut prev_was_prose = false;
+    let mut pending_blank = false;
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim_end();
+
+        if let Some((fence_char, fence_len)) = in_fence {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(line);
+            if is_closing_fence(line, fence_char, fence_len) {
+                in_fence = None;
+            }
+            prev_was_prose = false;
+            continue;
+        }
+
+        if let Some(fence) = opening_fence(line) {
+            push_line_break(&mut out, &mut pending_blank);
+            out.push_str(line);
+            in_fence = Some(fence);
+            prev_was_prose = false;
+            continue;
+        }
+
+        if line.trim().is_empty() {
+            if !out.is_empty() {
+                pending_blank = true;
+            }
+            prev_was_prose = false;
+            continue;
+        }
+
+        if is_non_prose_line(line) {
+            push_line_break(&mut out, &mut pending_blank);
+            out.push_str(line);
+            prev_was_prose = false;
+            continue;
+        }
+
+        if pending_blank {
+            out.push_str("\n\n");
+            pending_blank = false;
+            out.push_str(line.trim_start());
+        } else if prev_was_prose {
+            out.push(' ');
+            out.push_str(line.trim_start());
+        } else {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(line.trim_start());
+        }
+        prev_was_prose = true;
+    }
+
+    out
+}
+
+fn is_closing_fence(line: &str, fence_char: char, fence_len: usize) -> bool {
+    let trimmed = strip_up_to_three_spaces(line);
+    let count = trimmed.chars().take_while(|&c| c == fence_char).count();
+    count >= fence_len && trimmed[count..].trim().is_empty()
+}
+
+fn opening_fence(line: &str) -> Option<(char, usize)> {
+    let trimmed = strip_up_to_three_spaces(line);
+    let fence_char = trimmed.chars().next()?;
+    if fence_char != '`' && fence_char != '~' {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|&c| c == fence_char).count();
+    if count < 3 {
+        return None;
+    }
+    if fence_char == '`' && trimmed[count..].contains('`') {
+        return None;
+    }
+    Some((fence_char, count))
+}
+
+fn strip_up_to_three_spaces(line: &str) -> &str {
+    let spaces = line.bytes().take(3).take_while(|&b| b == b' ').count();
+    &line[spaces..]
+}
+
+fn push_line_break(out: &mut String, pending_blank: &mut bool) {
+    if out.is_empty() {
+        *pending_blank = false;
+        return;
+    }
+    if *pending_blank {
+        out.push_str("\n\n");
+        *pending_blank = false;
+    } else {
+        out.push('\n');
+    }
+}
+
+fn is_non_prose_line(line: &str) -> bool {
+    if line.starts_with("    ") || line.starts_with('\t') {
+        return true;
+    }
+    let trimmed = line.trim_start();
+    trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with("+ ")
+        || trimmed.starts_with("> ")
+        || trimmed == ">"
+        || trimmed.starts_with('|')
+        || is_heading(trimmed)
+        || is_ordered_list_item(trimmed)
+}
+
+fn is_heading(trimmed: &str) -> bool {
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    (1..=6).contains(&hashes)
+        && trimmed[hashes..]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace)
+}
+
+fn is_ordered_list_item(trimmed: &str) -> bool {
+    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return false;
+    }
+    let rest = &trimmed[digits..];
+    rest.starts_with(". ") || rest.starts_with(") ")
 }
 
 fn check_schema_compatibility(golden: &Value, current: &Value) -> Vec<SchemaBreakingChange> {

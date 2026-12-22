@@ -273,7 +273,7 @@
           },
           "instructions_tokens": {
             "default": 0,
-            "description": "Estimated tokens occupied by instruction sections (`AGENTS.md`, base system prompt, and\nother non-skill, non-MCP sections).",
+            "description": "Estimated tokens occupied by instruction sections (`AGENTS.md`, base system prompt, and other non-skill, non-MCP sections).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -529,7 +529,7 @@
         "type": ["string", "null"]
       },
       "prompt_append": {
-        "description": "Optional instructions appended after the resolved compaction prompt from\n`[compaction].compact_prompt_append`.",
+        "description": "Optional instructions appended after the resolved compaction prompt from `[compaction].compact_prompt_append`.",
         "type": ["string", "null"]
       },
       "prompt_file": {
@@ -834,7 +834,7 @@
   },
   "HookErrorPolicy": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "description": "Policy controlling how hook execution errors are handled on blocking-capable events.\n\nHonored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`],\n[`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].",
+    "description": "Policy controlling how hook execution errors are handled on blocking-capable events.\n\nHonored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`], [`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].",
     "oneOf": [
       {
         "const": "allow",
@@ -1035,26 +1035,26 @@
         ]
       },
       "SessionMode": {
-        "description": "Execution and approval posture for an agent session.\n\nTransitions are restricted to direct human input: the model cannot mutate [`SessionMode`]\ndirectly and may only request leaving [`SessionMode::Plan`] via `exit_plan_mode` for user\nconfirmation.",
+        "description": "Execution and approval posture for an agent session.\n\nTransitions are restricted to direct human input: the model cannot mutate [`SessionMode`] directly and may only request leaving [`SessionMode::Plan`] via `exit_plan_mode` for user confirmation.",
         "oneOf": [
           {
             "const": "auto",
-            "description": "Classifier-driven posture: delegates mutating tool approvals to active permission\nclassifiers and `PermissionRequest` hooks, safely degrading to user confirmation when no\ndecisive decision is returned.",
+            "description": "Classifier-driven posture: delegates mutating tool approvals to active permission classifiers and `PermissionRequest` hooks, safely degrading to user confirmation when no decisive decision is returned.",
             "type": "string"
           },
           {
             "const": "plan",
-            "description": "Read-only planning posture: restricts available tools to `read_only` specs, injects\nplanning guidance, and exposes `exit_plan_mode` for user-confirmed handoff.",
+            "description": "Read-only planning posture: restricts available tools to `read_only` specs, injects planning guidance, and exposes `exit_plan_mode` for user-confirmed handoff.",
             "type": "string"
           },
           {
             "const": "manual",
-            "description": "Safe default when no permission classifier is active: allows read-only tools and prompts\nfor confirmation before executing mutating tools unless a `PermissionRequest` hook\nexplicitly allows or denies them.",
+            "description": "Safe default when no permission classifier is active: allows read-only tools and prompts for confirmation before executing mutating tools unless a `PermissionRequest` hook explicitly allows or denies them.",
             "type": "string"
           },
           {
             "const": "yolo",
-            "description": "Unattended bypass posture: bypasses `PermissionRequest` checks while still running\n`PreToolUse` safety hooks.",
+            "description": "Unattended bypass posture: bypasses `PermissionRequest` checks while still running `PreToolUse` safety hooks.",
             "type": "string"
           }
         ]
@@ -1072,7 +1072,7 @@
         "type": "string"
       },
       "duration_ms": {
-        "description": "Elapsed wall-clock duration in milliseconds, when firing [`HookEvent::TurnEnd`] or\n[`HookEvent::PostToolUse`].",
+        "description": "Elapsed wall-clock duration in milliseconds, when firing [`HookEvent::TurnEnd`] or [`HookEvent::PostToolUse`].",
         "format": "uint64",
         "minimum": 0,
         "type": ["integer", "null"]
@@ -1086,7 +1086,7 @@
         "type": ["boolean", "null"]
       },
       "last_assistant_message": {
-        "description": "Latest assistant text message, when firing [`HookEvent::PostToolUse`], [`HookEvent::Stop`],\nor [`HookEvent::SubagentStop`].",
+        "description": "Latest assistant text message, when firing [`HookEvent::PostToolUse`], [`HookEvent::Stop`], or [`HookEvent::SubagentStop`].",
         "type": ["string", "null"]
       },
       "model": {
@@ -1102,7 +1102,7 @@
         "type": ["string", "null"]
       },
       "reason": {
-        "description": "Optional reason or context attached to [`HookEvent::PermissionRequest`] or\n[`HookEvent::PromptWait`].",
+        "description": "Optional reason or context attached to [`HookEvent::PermissionRequest`] or [`HookEvent::PromptWait`].",
         "type": ["string", "null"]
       },
       "session_id": {
@@ -1154,7 +1154,7 @@
         "type": ["boolean", "null"]
       },
       "ttft_ms": {
-        "description": "Elapsed time to first streamed text or reasoning token in milliseconds, when firing\n[`HookEvent::TurnEnd`].",
+        "description": "Elapsed time to first streamed text or reasoning token in milliseconds, when firing [`HookEvent::TurnEnd`].",
         "format": "uint64",
         "minimum": 0,
         "type": ["integer", "null"]
@@ -2013,7 +2013,7 @@
           },
           "instructions_tokens": {
             "default": 0,
-            "description": "Estimated tokens occupied by instruction sections (`AGENTS.md`, base system prompt, and\nother non-skill, non-MCP sections).",
+            "description": "Estimated tokens occupied by instruction sections (`AGENTS.md`, base system prompt, and other non-skill, non-MCP sections).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -2287,13 +2287,13 @@
         "type": "string"
       },
       "startup_timeout_ms": {
-        "description": "Optional `initialize` handshake timeout in milliseconds (defaults to [`Self::timeout_ms`]\nwhen positive or [`DEFAULT_PLUGIN_TIMEOUT_MS`] otherwise, or `0` to disable the host-side\n`initialize` timeout for plugins that enforce their own startup budgets).",
+        "description": "Optional `initialize` handshake timeout in milliseconds (defaults to [`Self::timeout_ms`] when positive or [`DEFAULT_PLUGIN_TIMEOUT_MS`] otherwise, or `0` to disable the host-side `initialize` timeout for plugins that enforce their own startup budgets).",
         "format": "uint64",
         "minimum": 0,
         "type": ["integer", "null"]
       },
       "timeout_ms": {
-        "description": "Optional per-request timeout in milliseconds (defaults to [`DEFAULT_PLUGIN_TIMEOUT_MS`],\nor `0` to disable per-RPC timeouts while keeping `initialize` and `shutdown` bounded).",
+        "description": "Optional per-request timeout in milliseconds (defaults to [`DEFAULT_PLUGIN_TIMEOUT_MS`], or `0` to disable per-RPC timeouts while keeping `initialize` and `shutdown` bounded).",
         "format": "uint64",
         "minimum": 0,
         "type": ["integer", "null"]
@@ -2410,7 +2410,7 @@
   "PluginHookSubscription": {
     "$defs": {
       "HookErrorPolicy": {
-        "description": "Policy controlling how hook execution errors are handled on blocking-capable events.\n\nHonored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`],\n[`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].",
+        "description": "Policy controlling how hook execution errors are handled on blocking-capable events.\n\nHonored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`], [`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].",
         "oneOf": [
           {
             "const": "allow",
@@ -2493,7 +2493,7 @@
         "description": "Lifecycle event that triggers this hook."
       },
       "matchers": {
-        "description": "Optional exact names or `globset` patterns, such as `[\"write\", \"edit\", \"github__*\"]`.\nMatches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`].\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
+        "description": "Optional exact names or `globset` patterns, such as `[\"write\", \"edit\", \"github__*\"]`. Matches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`]. Empty or containing `\"*\"` matches all invocations of [`Self::event`].",
         "items": {
           "type": "string"
         },
@@ -2512,7 +2512,7 @@
   "PluginManifest": {
     "$defs": {
       "HookErrorPolicy": {
-        "description": "Policy controlling how hook execution errors are handled on blocking-capable events.\n\nHonored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`],\n[`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].",
+        "description": "Policy controlling how hook execution errors are handled on blocking-capable events.\n\nHonored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`], [`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].",
         "oneOf": [
           {
             "const": "allow",
@@ -2690,7 +2690,7 @@
             "description": "Lifecycle event that triggers this hook."
           },
           "matchers": {
-            "description": "Optional exact names or `globset` patterns, such as `[\"write\", \"edit\", \"github__*\"]`.\nMatches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`].\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
+            "description": "Optional exact names or `globset` patterns, such as `[\"write\", \"edit\", \"github__*\"]`. Matches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`]. Empty or containing `\"*\"` matches all invocations of [`Self::event`].",
             "items": {
               "type": "string"
             },
@@ -2798,7 +2798,7 @@
     "description": "Capabilities and metadata returned by a plugin in response to `initialize`.",
     "properties": {
       "attachment_converters": {
-        "description": "Media types or wildcard patterns (for example `application/pdf`, `video/*`) supported by\nthis plugin's `attachment/convert` RPC.",
+        "description": "Media types or wildcard patterns (for example `application/pdf`, `video/*`) supported by this plugin's `attachment/convert` RPC.",
         "items": {
           "type": "string"
         },
@@ -3566,7 +3566,7 @@
   "ServiceRestartResult": {
     "$defs": {
       "HookErrorPolicy": {
-        "description": "Policy controlling how hook execution errors are handled on blocking-capable events.\n\nHonored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`],\n[`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].",
+        "description": "Policy controlling how hook execution errors are handled on blocking-capable events.\n\nHonored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`], [`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].",
         "oneOf": [
           {
             "const": "allow",
@@ -3744,7 +3744,7 @@
             "description": "Lifecycle event that triggers this hook."
           },
           "matchers": {
-            "description": "Optional exact names or `globset` patterns, such as `[\"write\", \"edit\", \"github__*\"]`.\nMatches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`].\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
+            "description": "Optional exact names or `globset` patterns, such as `[\"write\", \"edit\", \"github__*\"]`. Matches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`]. Empty or containing `\"*\"` matches all invocations of [`Self::event`].",
             "items": {
               "type": "string"
             },
@@ -3763,7 +3763,7 @@
         "description": "Capabilities and metadata returned by a plugin in response to `initialize`.",
         "properties": {
           "attachment_converters": {
-            "description": "Media types or wildcard patterns (for example `application/pdf`, `video/*`) supported by\nthis plugin's `attachment/convert` RPC.",
+            "description": "Media types or wildcard patterns (for example `application/pdf`, `video/*`) supported by this plugin's `attachment/convert` RPC.",
             "items": {
               "type": "string"
             },
@@ -3949,7 +3949,7 @@
             "type": "null"
           }
         ],
-        "description": "Optional refreshed plugin manifest when restarting the service changed tools,\ncommands, prompt sections, or the full services list."
+        "description": "Optional refreshed plugin manifest when restarting the service changed tools, commands, prompt sections, or the full services list."
       },
       "service": {
         "$ref": "#/$defs/PluginServiceStatus",
@@ -4020,7 +4020,7 @@
       },
       "instructions_tokens": {
         "default": 0,
-        "description": "Estimated tokens occupied by instruction sections (`AGENTS.md`, base system prompt, and\nother non-skill, non-MCP sections).",
+        "description": "Estimated tokens occupied by instruction sections (`AGENTS.md`, base system prompt, and other non-skill, non-MCP sections).",
         "format": "uint64",
         "minimum": 0,
         "type": "integer"
@@ -4158,26 +4158,26 @@
   },
   "SessionMode": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "description": "Execution and approval posture for an agent session.\n\nTransitions are restricted to direct human input: the model cannot mutate [`SessionMode`]\ndirectly and may only request leaving [`SessionMode::Plan`] via `exit_plan_mode` for user\nconfirmation.",
+    "description": "Execution and approval posture for an agent session.\n\nTransitions are restricted to direct human input: the model cannot mutate [`SessionMode`] directly and may only request leaving [`SessionMode::Plan`] via `exit_plan_mode` for user confirmation.",
     "oneOf": [
       {
         "const": "auto",
-        "description": "Classifier-driven posture: delegates mutating tool approvals to active permission\nclassifiers and `PermissionRequest` hooks, safely degrading to user confirmation when no\ndecisive decision is returned.",
+        "description": "Classifier-driven posture: delegates mutating tool approvals to active permission classifiers and `PermissionRequest` hooks, safely degrading to user confirmation when no decisive decision is returned.",
         "type": "string"
       },
       {
         "const": "plan",
-        "description": "Read-only planning posture: restricts available tools to `read_only` specs, injects\nplanning guidance, and exposes `exit_plan_mode` for user-confirmed handoff.",
+        "description": "Read-only planning posture: restricts available tools to `read_only` specs, injects planning guidance, and exposes `exit_plan_mode` for user-confirmed handoff.",
         "type": "string"
       },
       {
         "const": "manual",
-        "description": "Safe default when no permission classifier is active: allows read-only tools and prompts\nfor confirmation before executing mutating tools unless a `PermissionRequest` hook\nexplicitly allows or denies them.",
+        "description": "Safe default when no permission classifier is active: allows read-only tools and prompts for confirmation before executing mutating tools unless a `PermissionRequest` hook explicitly allows or denies them.",
         "type": "string"
       },
       {
         "const": "yolo",
-        "description": "Unattended bypass posture: bypasses `PermissionRequest` checks while still running\n`PreToolUse` safety hooks.",
+        "description": "Unattended bypass posture: bypasses `PermissionRequest` checks while still running `PreToolUse` safety hooks.",
         "type": "string"
       }
     ],
@@ -4868,7 +4868,7 @@
     "description": "Parameters for the `tool/call` host request.",
     "properties": {
       "agent_id": {
-        "description": "Optional calling agent identifier forwarded by the host (for example `\"root\"`,\n`\"subagent-1\"`, or `\"teammate:reviewer\"`).",
+        "description": "Optional calling agent identifier forwarded by the host (for example `\"root\"`, `\"subagent-1\"`, or `\"teammate:reviewer\"`).",
         "type": ["string", "null"]
       },
       "arguments": {
@@ -5164,7 +5164,7 @@
         "type": "array"
       },
       "preview": {
-        "description": "Optional compact single-line status or result preview\n(for example `\"+4 -2\"` or `\"42 lines\"`).",
+        "description": "Optional compact single-line status or result preview (for example `\"+4 -2\"` or `\"42 lines\"`).",
         "type": ["string", "null"]
       },
       "summary": {
