@@ -34,7 +34,9 @@ use super::actions::{
     persist_agent_turn_messages, rewind_agent_session, set_agent_reasoning_effort,
     switch_agent_model, switch_agent_session,
 };
-use super::terminal::{resume_terminal, suspend_and_edit, suspend_and_resume};
+use super::terminal::{
+    resume_terminal, set_terminal_mouse_capture, suspend_and_edit, suspend_and_resume,
+};
 use crate::app::App;
 use crate::doctor::DoctorRunner;
 
@@ -307,6 +309,10 @@ pub(super) trait RunnerHost<B: Backend> {
 
     fn set_session_mode(&mut self, _mode: SessionMode) {}
 
+    fn set_mouse_capture(&mut self, _terminal: &mut Terminal<B>, _enabled: bool) -> Result<()> {
+        Ok(())
+    }
+
     fn on_auto_compacted(&mut self, _app: &mut App) {}
 
     fn on_suspend(&mut self, terminal: &mut Terminal<B>) -> Result<()>;
@@ -563,6 +569,16 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
 
     fn set_session_mode(&mut self, mode: SessionMode) {
         self.agent.set_session_mode(mode);
+    }
+
+    fn set_mouse_capture(
+        &mut self,
+        terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+        enabled: bool,
+    ) -> Result<()> {
+        set_terminal_mouse_capture(terminal, enabled)?;
+        self.mouse_capture = enabled;
+        Ok(())
     }
 
     fn on_auto_compacted(&mut self, app: &mut App) {

@@ -36,7 +36,7 @@ pub fn restore_terminal_on_panic() {
     if !TERMINAL_ACTIVE.swap(false, Ordering::AcqRel) {
         return;
     }
-    let mouse_capture = TERMINAL_MOUSE_CAPTURE.load(Ordering::Relaxed);
+    let mouse_capture = TERMINAL_MOUSE_CAPTURE.load(Ordering::Acquire);
     let keyboard_enhancement = TERMINAL_KEYBOARD_ENHANCEMENT.load(Ordering::Relaxed);
     let mut stdout = io::stdout();
     _ = disable_raw_mode();
@@ -46,7 +46,6 @@ pub fn restore_terminal_on_panic() {
 
 pub(super) struct TerminalGuard {
     terminal: Terminal<CrosstermBackend<io::Stdout>>,
-    mouse_capture: bool,
     keyboard_enhancement: bool,
 }
 
@@ -62,12 +61,11 @@ impl TerminalGuard {
         let backend = CrosstermBackend::new(stdout);
         match Terminal::new(backend) {
             Ok(terminal) => {
-                TERMINAL_MOUSE_CAPTURE.store(mouse_capture, Ordering::Relaxed);
+                TERMINAL_MOUSE_CAPTURE.store(mouse_capture, Ordering::Release);
                 TERMINAL_KEYBOARD_ENHANCEMENT.store(keyboard_enhancement, Ordering::Relaxed);
                 TERMINAL_ACTIVE.store(true, Ordering::Release);
                 Ok(Self {
                     terminal,
-                    mouse_capture,
                     keyboard_enhancement,
                 })
             }
@@ -92,14 +90,40 @@ impl TerminalGuard {
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         if TERMINAL_ACTIVE.swap(false, Ordering::AcqRel) {
+            let mouse_capture = TERMINAL_MOUSE_CAPTURE.load(Ordering::Acquire);
             _ = disable_raw_mode();
             _ = leave_screen(
                 self.terminal.backend_mut(),
-                self.mouse_capture,
+                mouse_capture,
                 self.keyboard_enhancement,
             );
             _ = self.terminal.show_cursor();
         }
+    }
+}
+
+pub(super) fn set_terminal_mouse_capture(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    enabled: bool,
+) -> io::Result<()> {
+    set_mouse_capture_with(terminal.backend_mut(), &TERMINAL_MOUSE_CAPTURE, enabled)
+}
+
+fn set_mouse_capture_with(
+    writer: &mut impl io::Write,
+    state: &AtomicBool,
+    enabled: bool,
+) -> io::Result<()> {
+    write_mouse_capture(writer, enabled)?;
+    state.store(enabled, Ordering::Release);
+    Ok(())
+}
+
+fn write_mouse_capture(writer: &mut impl io::Write, enabled: bool) -> io::Result<()> {
+    if enabled {
+        execute!(writer, EnableMouseCapture)
+    } else {
+        execute!(writer, DisableMouseCapture)
     }
 }
 
@@ -354,6 +378,9 @@ fn parse_editor_command(cmd: &str) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use crossterm::event::{
         DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
     };
@@ -362,7 +389,7 @@ mod tests {
 
     use super::{
         enter_screen, leave_screen, open_in_external_editor_with, parse_editor_command,
-        reenter_screen,
+        reenter_screen, set_mouse_capture_with, write_mouse_capture,
     };
 
     #[test]
@@ -487,6 +514,63 @@ mod tests {
                 assert!(!seq.contains("\x1b[>1u"));
             }
         }
+    }
+
+    #[test]
+    fn write_mouse_capture_emits_enable_and_disable_sequences() {
+        let mut expected_enable = Vec::new();
+        execute!(&mut expected_enable, EnableMouseCapture).expect("encode EnableMouseCapture");
+        let mut expected_disable = Vec::new();
+        execute!(&mut expected_disable, DisableMouseCapture).expect("encode DisableMouseCapture");
+
+        let mut enabled_out = Vec::new();
+        write_mouse_capture(&mut enabled_out, true).expect("write EnableMouseCapture");
+        assert_eq!(enabled_out, expected_enable);
+
+        let mut disabled_out = Vec::new();
+        write_mouse_capture(&mut disabled_out, false).expect("write DisableMouseCapture");
+        assert_eq!(disabled_out, expected_disable);
+    }
+
+    #[test]
+    fn set_mouse_capture_with_updates_state_only_on_write_success() {
+        struct FailingWriter;
+
+        impl io::Write for FailingWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("write failed"))
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::other("flush failed"))
+            }
+        }
+
+        let state = AtomicBool::new(false);
+        let mut out = Vec::new();
+
+        set_mouse_capture_with(&mut out, &state, true).expect("enable should succeed");
+        assert!(state.load(Ordering::Acquire));
+
+        let err = set_mouse_capture_with(&mut FailingWriter, &state, false)
+            .expect_err("failing disable write must return error");
+        assert!(err.to_string().contains("write failed"));
+        assert!(
+            state.load(Ordering::Acquire),
+            "failed disable must leave atomic state enabled"
+        );
+
+        out.clear();
+        set_mouse_capture_with(&mut out, &state, false).expect("disable should succeed");
+        assert!(!state.load(Ordering::Acquire));
+
+        let err = set_mouse_capture_with(&mut FailingWriter, &state, true)
+            .expect_err("failing enable write must return error");
+        assert!(err.to_string().contains("write failed"));
+        assert!(
+            !state.load(Ordering::Acquire),
+            "failed enable must leave atomic state disabled"
+        );
     }
 
     #[test]

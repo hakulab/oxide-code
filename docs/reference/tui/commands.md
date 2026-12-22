@@ -26,6 +26,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/help`                                  | Show available slash commands and keybindings                                                                                                     |
 | `/mode [auto \| plan \| manual \| yolo]` | Switch session mode directly or open the interactive mode selector showing active hooks and guard rules                                           |
 | `/model [name]`                          | Switch the active model for the current session (or open the filterable model picker) without modifying `config.toml`                             |
+| `/mouse [on \| off \| toggle]`           | Toggle or set terminal [mouse capture][mouse] for the current session without modifying `config.toml`, restoring native text selection when off   |
 | `/palette`                               | Open searchable command palette                                                                                                                   |
 | `/peers`                                 | List active in-process peers and other running `ox` sessions                                                                                      |
 | `/plugin [reload]`                       | Open the live inline plugin and child-service status overlay, or pass `reload` to restart and reload all configured plugins in the background     |
@@ -114,6 +115,7 @@ See [Overlays and Completion] for completion popup navigation keys.
 [Compaction]: ../core/compaction.md
 [Keybindings]: keybindings.md
 [keybindings-session-picker]: keybindings.md#session-picker
+[mouse]: keybindings.md#mouse
 [Overlays and Completion]: keybindings.md#overlays-and-completion
 [ox-plugin-stats]: ../../../plugins/ox-plugin-stats/README.md
 [Rewind Mode]: keybindings.md#rewind-mode

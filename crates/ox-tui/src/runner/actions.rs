@@ -63,7 +63,8 @@ use super::{
     ActiveBackgroundOp, ActiveTurn, EditorOutcome, LoopContext, LoopControl, RunnerHost,
     TurnPersistence, prune_injected_peer_mail, reconcile_persisted_history_after_incomplete_turn,
 };
-use crate::app::{App, AppAction};
+use crate::app::{App, AppAction, MOUSE_CAPTURE_NOTICE_KEY, MOUSE_CAPTURE_NOTICE_TTL};
+use crate::notices::{Notice, NoticeSeverity};
 
 pub(super) async fn handle_app_action<B, H>(
     ctx: &mut LoopContext<'_, B, H>,
@@ -150,6 +151,7 @@ where
         AppAction::SwitchModel(target) => handle_switch_model(ctx, &target),
         AppAction::SetReasoningEffort(requested) => handle_set_reasoning_effort(ctx, requested),
         AppAction::SetSessionMode(mode) => ctx.host.set_session_mode(mode),
+        AppAction::SetMouseCapture(enabled) => handle_set_mouse_capture(ctx, enabled),
         AppAction::InterruptTurn => {
             handle_interrupt_turn(
                 ctx.app,
@@ -176,6 +178,45 @@ fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B,
         }
     }
     Ok(())
+}
+
+fn handle_set_mouse_capture<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    enabled: bool,
+) {
+    let (severity, msg) = match ctx.host.set_mouse_capture(ctx.terminal, enabled) {
+        Ok(()) => {
+            ctx.app.set_mouse_capture(enabled);
+            let msg = if enabled {
+                "Mouse capture: on (session only)"
+            } else {
+                "Mouse capture: off — native text selection enabled (session only)"
+            };
+            (NoticeSeverity::Info, msg.to_owned())
+        }
+        Err(err) => {
+            let msg = match (enabled, ctx.app.mouse_capture()) {
+                (true, true) => format!("Failed to enable mouse capture (still on): {err}"),
+                (true, false) => format!("Failed to enable mouse capture (still off): {err}"),
+                (false, true) => format!(
+                    "Failed to disable mouse capture (still on, hold Shift to select): {err}"
+                ),
+                (false, false) => format!("Failed to disable mouse capture (still off): {err}"),
+            };
+            (NoticeSeverity::Error, msg)
+        }
+    };
+
+    if ctx.app.fullscreen().is_some() {
+        ctx.app.remove_notice(MOUSE_CAPTURE_NOTICE_KEY);
+        ctx.app
+            .set_fullscreen_notice(severity, msg, MOUSE_CAPTURE_NOTICE_TTL);
+    } else {
+        ctx.app.upsert_notice(
+            Notice::new(MOUSE_CAPTURE_NOTICE_KEY, severity, msg)
+                .queued_for(MOUSE_CAPTURE_NOTICE_TTL),
+        );
+    }
 }
 
 fn handle_interrupt_turn(

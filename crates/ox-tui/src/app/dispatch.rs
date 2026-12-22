@@ -18,7 +18,9 @@ use super::{
     QuitConfirmKey, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::clipboard::is_remote_session;
-use crate::input::command::{CommandContext, CommandEffect, DiffPaneCmd, PluginCmd, SideChatCmd};
+use crate::input::command::{
+    CommandContext, CommandEffect, DiffPaneCmd, MouseCaptureCmd, PluginCmd, SideChatCmd,
+};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
 use crate::input::paste::{
@@ -214,6 +216,11 @@ impl App {
                 self.pending_chord = None;
                 _ = self.clear_pending_quit_at(now);
                 return Some(AppAction::Suspend);
+            }
+            Some(CommandId::ToggleMouseCapture) => {
+                self.pending_chord = None;
+                _ = self.clear_pending_quit_at(now);
+                return Some(AppAction::SetMouseCapture(!self.mouse_capture()));
             }
             _ => {}
         }
@@ -862,6 +869,9 @@ impl App {
             }
             CommandId::ToggleSideChat => self.toggle_side_chat(),
             CommandId::ToggleDiffPane => self.toggle_diff_pane(),
+            CommandId::ToggleMouseCapture => {
+                Some(AppAction::SetMouseCapture(!self.mouse_capture()))
+            }
             CommandId::SelectModel => {
                 self.open_model_picker();
                 None
@@ -1190,6 +1200,12 @@ impl App {
             CommandEffect::SideChat(cmd) => self.apply_side_chat_command(cmd),
 
             CommandEffect::DiffPane(cmd) => self.apply_diff_pane_command(cmd),
+
+            CommandEffect::MouseCapture(cmd) => Some(AppAction::SetMouseCapture(match cmd {
+                MouseCaptureCmd::Toggle => !self.mouse_capture(),
+                MouseCaptureCmd::Enable => true,
+                MouseCaptureCmd::Disable => false,
+            })),
 
             CommandEffect::OpenDoctor => Some(self.open_doctor_overlay()),
 

@@ -9,27 +9,28 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 
 ## Global and Session
 
-| Key                           | Action Name          | Description                                                                                                                                     |
-| ----------------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Shift+Up`                    | `scroll-up`          | Scroll transcript up by 1 line                                                                                                                  |
-| `Shift+Down`                  | `scroll-down`        | Scroll transcript down by 1 line                                                                                                                |
-| `PageUp`                      | `page-up`            | Scroll transcript up by one page                                                                                                                |
-| `PageDown`                    | `page-down`          | Scroll transcript down by one page                                                                                                              |
-| `Ctrl+Shift+P`, `Cmd+Shift+P` | `open-palette`       | Open searchable command palette                                                                                                                 |
-| `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`        | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                                                           |
-| `Esc Esc`                     | `open-rewind`        | Open fullscreen transcript rewind mode                                                                                                          |
-| `Ctrl+L`                      | `clear-screen`       | Redraw the terminal and hide earlier turns while keeping recent turns and history                                                               |
-| `Ctrl+O`                      | `toggle-expand`      | Toggle expanded thinking blocks, tool call details, shell output, and compaction summary cards                                                  |
-| `Alt+S`                       | `toggle-side-chat`   | Open the concurrent side-chat pane or switch focus between it and main                                                                          |
-| `Ctrl+X Ctrl+D`               | `toggle-diff-pane`   | Toggle the right-hand Git diff side pane                                                                                                        |
-| `Alt+M`                       | `select-model`       | Open the filterable model picker to switch the active model for the current session                                                             |
-| `Alt+T`                       | `cycle-effort`       | Cycle through the active model's supported reasoning effort levels for the current session                                                      |
-| `Shift+Tab`                   | `cycle-session-mode` | Cycle the active session mode (`Manual → Plan → YOLO → Manual`, or `Auto → Plan → Manual → YOLO → Auto` when a permission classifier is active) |
-| `Esc`                         | `dismiss-overlay`    | Dismiss active overlay, popup, or hint, or return focus to main (hiding narrow drawer without cancelling side chat)                             |
-| `Ctrl+Z`                      | `suspend`            | Suspend the TUI to the background (`SIGTSTP`)                                                                                                   |
-| `Ctrl+C`                      | `interrupt`          | Dismiss overlay or popup, cancel focused side-chat stream, clear input, or hide pane, or interrupt main turn / double-press exit                |
-| `Ctrl+D`                      | `delete-or-eof`      | Delete character at cursor, or press twice within 2s to exit when idle with an empty composer                                                   |
-| _(unbound)_                   | `quit`               | Exit the TUI immediately (also available via `/quit`, command palette, or custom `[keybindings]`)                                               |
+| Key                           | Action Name            | Description                                                                                                                                     |
+| ----------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Shift+Up`                    | `scroll-up`            | Scroll transcript up by 1 line                                                                                                                  |
+| `Shift+Down`                  | `scroll-down`          | Scroll transcript down by 1 line                                                                                                                |
+| `PageUp`                      | `page-up`              | Scroll transcript up by one page                                                                                                                |
+| `PageDown`                    | `page-down`            | Scroll transcript down by one page                                                                                                              |
+| `Ctrl+Shift+P`, `Cmd+Shift+P` | `open-palette`         | Open searchable command palette                                                                                                                 |
+| `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`          | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                                                           |
+| `Esc Esc`                     | `open-rewind`          | Open fullscreen transcript rewind mode                                                                                                          |
+| `Ctrl+L`                      | `clear-screen`         | Redraw the terminal and hide earlier turns while keeping recent turns and history                                                               |
+| `Ctrl+O`                      | `toggle-expand`        | Toggle expanded thinking blocks, tool call details, shell output, and compaction summary cards                                                  |
+| `Alt+S`                       | `toggle-side-chat`     | Open the concurrent side-chat pane or switch focus between it and main                                                                          |
+| `Ctrl+X Ctrl+D`               | `toggle-diff-pane`     | Toggle the right-hand Git diff side pane                                                                                                        |
+| _(unbound)_                   | `toggle-mouse-capture` | Toggle terminal mouse capture for native text selection (also available via `/mouse`, command palette, or custom `[keybindings]`)               |
+| `Alt+M`                       | `select-model`         | Open the filterable model picker to switch the active model for the current session                                                             |
+| `Alt+T`                       | `cycle-effort`         | Cycle through the active model's supported reasoning effort levels for the current session                                                      |
+| `Shift+Tab`                   | `cycle-session-mode`   | Cycle the active session mode (`Manual → Plan → YOLO → Manual`, or `Auto → Plan → Manual → YOLO → Auto` when a permission classifier is active) |
+| `Esc`                         | `dismiss-overlay`      | Dismiss active overlay, popup, or hint, or return focus to main (hiding narrow drawer without cancelling side chat)                             |
+| `Ctrl+Z`                      | `suspend`              | Suspend the TUI to the background (`SIGTSTP`)                                                                                                   |
+| `Ctrl+C`                      | `interrupt`            | Dismiss overlay or popup, cancel focused side-chat stream, clear input, or hide pane, or interrupt main turn / double-press exit                |
+| `Ctrl+D`                      | `delete-or-eof`        | Delete character at cursor, or press twice within 2s to exit when idle with an empty composer                                                   |
+| _(unbound)_                   | `quit`                 | Exit the TUI immediately (also available via `/quit`, command palette, or custom `[keybindings]`)                                               |
 
 ## Composer
 
@@ -283,7 +284,9 @@ When mouse capture is enabled (the default), scrolling, clicking controls (butto
 | Task preview                                   | Scroll wheel or click controls                                           | Scroll the preview output, toggle entry or global expand, or trigger footer actions                         |
 | Plugin view                                    | Click tabs, filters, footer, or wheel                                    | Switch tabs, cycle filters, scroll the view body, or copy, refresh, and close via footer actions            |
 
-Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) to bypass mouse capture for native terminal text selection. Set `capture = false` under [`[tui.input.mouse]`][tui-input-mouse] in `config.toml` to disable mouse capture completely.
+For one-off native terminal text selection while capture is enabled, hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app). To toggle or set capture for the current session without modifying `config.toml`, run `/mouse [on | off | toggle]` (see [Commands]), select `toggle-mouse-capture` from `/palette`, or bind it under [`[keybindings]`][keybindings-config]. Single-chord bindings work globally across overlays, side panes, and fullscreen modes without closing them, while multi-chord bindings trigger from the main composer.
+
+Running `/mouse` with no argument toggles capture, while `/mouse on` and `/mouse off` set capture and resynchronize terminal state even when it already matches. While mouse capture is disabled, native terminal text selection works normally and TUI mouse clicks and scrolling are ignored until capture is re-enabled. To start sessions with mouse capture disabled, set `capture = false` under [`[tui.input.mouse]`][tui-input-mouse] in `config.toml`.
 
 ## Customizing Keybindings
 

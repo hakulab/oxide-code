@@ -43,11 +43,15 @@ use super::{
     delegate_test_backend_methods, run_loop_with_noop_handlers, run_test_loop,
     wait_for_frame_containing,
 };
-use crate::app::{App, AppStatus, PERMISSION_GUARD_WINDOW, TaskState, TranscriptEntry};
-use crate::notices::{Notice, NoticeAction, NoticeSeverity};
+use crate::app::{
+    App, AppStatus, FullscreenMode, MOUSE_CAPTURE_NOTICE_KEY, MOUSE_CAPTURE_NOTICE_TTL,
+    PERMISSION_GUARD_WINDOW, TaskState, TranscriptEntry,
+};
+use crate::input::keymap::{CommandId, KeyChord};
+use crate::notices::{Notice, NoticeAction, NoticeLifetime, NoticeSeverity};
 use crate::render::statusline::StatusLineConfig;
 use crate::test_support::{
-    buffer_text, ctrl, enqueue_bash_permission, find_rendered_text, key, spawn_subagent_event,
+    alt, buffer_text, ctrl, enqueue_bash_permission, find_rendered_text, key, spawn_subagent_event,
     test_app,
 };
 
@@ -2791,6 +2795,175 @@ async fn run_loop_drops_rejected_prompt_before_next_accepted_prompt() {
     );
 }
 
+#[tokio::test]
+async fn run_loop_handles_set_mouse_capture_success() {
+    let mut app = test_app();
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+    let mut recorded = Vec::new();
+    let mut signals = stream::pending();
+
+    let mut off_events = Box::pin(stream::iter(line_events("/mouse off")));
+    run_loop(
+        &mut terminal,
+        &mut app,
+        &mut off_events,
+        &mut signals,
+        TestHost {
+            on_set_mouse_capture: Box::new(|_, enabled| {
+                recorded.push(enabled);
+                Ok(())
+            }),
+            ..TestHost::default()
+        },
+    )
+    .await
+    .expect("run_loop should disable mouse capture");
+
+    assert_eq!(recorded, vec![false]);
+    assert!(!app.mouse_capture());
+    assert_mouse_capture_notice(
+        &app,
+        NoticeSeverity::Info,
+        "Mouse capture: off — native text selection enabled (session only)",
+    );
+
+    let mut on_events = Box::pin(stream::iter(line_events("/mouse on")));
+    run_loop(
+        &mut terminal,
+        &mut app,
+        &mut on_events,
+        &mut signals,
+        TestHost {
+            on_set_mouse_capture: Box::new(|_, enabled| {
+                recorded.push(enabled);
+                Ok(())
+            }),
+            ..TestHost::default()
+        },
+    )
+    .await
+    .expect("run_loop should re-enable mouse capture");
+
+    assert_eq!(recorded, vec![false, true]);
+    assert!(app.mouse_capture());
+    assert_mouse_capture_notice(
+        &app,
+        NoticeSeverity::Info,
+        "Mouse capture: on (session only)",
+    );
+}
+
+#[tokio::test]
+async fn run_loop_handles_set_mouse_capture_error() {
+    let mut app = test_app();
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+    let mut signals = stream::pending();
+
+    let mut err_input = line_events("/mouse off");
+    err_input.push(Ok(Event::Key(key('z'))));
+    let mut err_events = Box::pin(stream::iter(err_input));
+    run_loop(
+        &mut terminal,
+        &mut app,
+        &mut err_events,
+        &mut signals,
+        TestHost {
+            on_set_mouse_capture: Box::new(|_, _| bail!("tty write failed")),
+            ..TestHost::default()
+        },
+    )
+    .await
+    .expect("run_loop should survive mouse capture failure");
+
+    assert!(
+        app.mouse_capture(),
+        "failed terminal toggle must leave app mouse_capture unchanged"
+    );
+    assert_eq!(
+        app.input(),
+        "z",
+        "event loop should continue after mouse capture failure"
+    );
+    assert_mouse_capture_notice(
+        &app,
+        NoticeSeverity::Error,
+        "Failed to disable mouse capture (still on, hold Shift to select): tty write failed",
+    );
+}
+
+#[tokio::test]
+async fn run_loop_reports_mouse_capture_notices_in_fullscreen() {
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+    let mut signals = stream::pending();
+    let mut app =
+        test_app().with_messages(vec![Message::user("first"), Message::assistant("reply")]);
+    app.keymap_mut()
+        .bind(KeyChord::alt('x'), CommandId::ToggleMouseCapture);
+    app.upsert_notice(
+        Notice::new(
+            MOUSE_CAPTURE_NOTICE_KEY,
+            NoticeSeverity::Info,
+            "Mouse capture: on (session only)",
+        )
+        .queued_for(MOUSE_CAPTURE_NOTICE_TTL),
+    );
+    assert!(app.notices().get(MOUSE_CAPTURE_NOTICE_KEY).is_some());
+
+    app.set_input("/rewind".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))));
+
+    let mut ok_events = Box::pin(stream::iter(vec![Ok(Event::Key(alt('x')))]));
+    run_loop(
+        &mut terminal,
+        &mut app,
+        &mut ok_events,
+        &mut signals,
+        TestHost::default(),
+    )
+    .await
+    .expect("run_loop should toggle mouse capture in fullscreen");
+
+    assert!(!app.mouse_capture());
+    assert_eq!(
+        app.notices().get(MOUSE_CAPTURE_NOTICE_KEY),
+        None,
+        "fullscreen mouse capture toggle should clear stale normal-mode notice"
+    );
+    let fs_notice = app
+        .fullscreen_notice()
+        .expect("fullscreen info notice should be set");
+    assert_eq!(fs_notice.severity, NoticeSeverity::Info);
+    assert_eq!(
+        fs_notice.message,
+        "Mouse capture: off — native text selection enabled (session only)"
+    );
+
+    let mut err_events = Box::pin(stream::iter(vec![Ok(Event::Key(alt('x')))]));
+    run_loop(
+        &mut terminal,
+        &mut app,
+        &mut err_events,
+        &mut signals,
+        TestHost {
+            on_set_mouse_capture: Box::new(|_, _| bail!("broken pipe")),
+            ..TestHost::default()
+        },
+    )
+    .await
+    .expect("run_loop should report fullscreen error notice");
+
+    assert!(!app.mouse_capture());
+    let fs_err_notice = app
+        .fullscreen_notice()
+        .expect("fullscreen error notice should be set");
+    assert_eq!(fs_err_notice.severity, NoticeSeverity::Error);
+    assert_eq!(
+        fs_err_notice.message,
+        "Failed to enable mouse capture (still off): broken pipe"
+    );
+}
+
 async fn prompt_block_hook_runner(
     blocked_prompt: &'static str,
     reason: &'static str,
@@ -2827,4 +3000,26 @@ fn send_line(events_tx: &mpsc::UnboundedSender<io::Result<Event>>, text: &str) {
     events_tx
         .send(Ok(Event::Key(key(KeyCode::Enter))))
         .expect("send enter");
+}
+
+fn line_events(text: &str) -> Vec<io::Result<Event>> {
+    text.chars()
+        .map(|ch| Ok(Event::Key(key(ch))))
+        .chain(std::iter::once(Ok(Event::Key(key(KeyCode::Enter)))))
+        .collect()
+}
+
+fn assert_mouse_capture_notice(app: &App, severity: NoticeSeverity, expected_message: &str) {
+    let notice = app
+        .notices()
+        .get(MOUSE_CAPTURE_NOTICE_KEY)
+        .expect("mouse capture notice should be present");
+    assert_eq!(notice.severity, severity);
+    assert_eq!(
+        notice.lifetime,
+        NoticeLifetime::Queued {
+            duration: MOUSE_CAPTURE_NOTICE_TTL,
+        }
+    );
+    assert_eq!(notice.message, expected_message);
 }

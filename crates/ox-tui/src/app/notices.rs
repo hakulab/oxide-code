@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use super::App;
 use super::types::{
-    CODE_BLOCK_COPIED_TTL, CodeBlockId, CodeBlockSurface, CopiedCodeBlock, FullscreenNotice,
-    PendingQuit, QUIT_CONFIRM_WINDOW, QuitConfirmKey,
+    CODE_BLOCK_COPIED_TTL, CodeBlockId, CodeBlockSurface, CopiedCodeBlock, FullscreenMode,
+    FullscreenNotice, PendingQuit, QUIT_CONFIRM_WINDOW, QuitConfirmKey,
 };
 use crate::notices::{Notice, NoticeAction, NoticeCenter, NoticeSeverity};
 
@@ -131,8 +131,13 @@ impl App {
         duration: Duration,
         now: Instant,
     ) {
-        if self.fullscreen.is_none() {
+        let Some(mode) = self.fullscreen.as_mut() else {
             return;
+        };
+        match mode {
+            FullscreenMode::Resume(state) => state.notice = None,
+            FullscreenMode::TaskPreview(state) => state.notice = None,
+            FullscreenMode::Rewind(_) | FullscreenMode::PluginView(_) => {}
         }
         self.fullscreen_notice = Some(FullscreenNotice {
             severity,
@@ -230,5 +235,71 @@ impl App {
                 _ = self.notices.dismiss_primary_at(now);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use crossterm::event::KeyCode;
+    use ox_core::test_support::SessionSeed;
+
+    use crate::app::{FullscreenMode, TaskId, TaskPreviewState};
+    use crate::notices::NoticeSeverity;
+    use crate::test_support::{key, test_app, test_app_with_sessions, type_text};
+
+    #[test]
+    fn set_fullscreen_notice_clears_inline_resume_and_task_preview_notices() {
+        let (mut resume_app, _store) =
+            test_app_with_sessions([SessionSeed::new("s-1").working_dir("/repo/ox")]);
+        resume_app = resume_app.with_cwd("/repo/ox").with_session_id("s-1");
+        type_text(&mut resume_app, "/resume");
+        assert_eq!(resume_app.handle_key(key(KeyCode::Enter)), None);
+        if let Some(FullscreenMode::Resume(state)) = resume_app.fullscreen_mut() {
+            state.notice = Some("stale inline resume notice".into());
+        } else {
+            panic!("expected FullscreenMode::Resume");
+        }
+
+        resume_app.set_fullscreen_notice(
+            NoticeSeverity::Info,
+            "Mouse capture: off",
+            Duration::from_secs(5),
+        );
+
+        match resume_app.fullscreen() {
+            Some(FullscreenMode::Resume(state)) => assert_eq!(state.notice, None),
+            other => panic!("expected FullscreenMode::Resume, got {other:?}"),
+        }
+        assert_eq!(
+            resume_app.fullscreen_notice().map(|n| n.message.as_str()),
+            Some("Mouse capture: off")
+        );
+
+        let mut task_app = test_app();
+        task_app.set_fullscreen(FullscreenMode::TaskPreview(TaskPreviewState {
+            task_id: TaskId::Subagent("agent-1".into()),
+            scroll: crate::app::ScrollState::default(),
+            expand: crate::app::ExpandState::default(),
+            message_draft: None,
+            message_cursor: 0,
+            notice: Some("stale inline task notice".into()),
+        }));
+
+        task_app.set_fullscreen_notice(
+            NoticeSeverity::Error,
+            "Failed to disable mouse capture",
+            Duration::from_secs(5),
+        );
+
+        match task_app.fullscreen() {
+            Some(FullscreenMode::TaskPreview(state)) => assert_eq!(state.notice, None),
+            other => panic!("expected FullscreenMode::TaskPreview, got {other:?}"),
+        }
+        assert_eq!(
+            task_app.fullscreen_notice().map(|n| n.message.as_str()),
+            Some("Failed to disable mouse capture")
+        );
     }
 }

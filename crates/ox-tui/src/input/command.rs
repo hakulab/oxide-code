@@ -49,6 +49,13 @@ pub enum DiffPaneCmd {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseCaptureCmd {
+    Toggle,
+    Enable,
+    Disable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginCmd {
     Status,
     Reload,
@@ -80,6 +87,7 @@ pub enum CommandEffect {
     Fork(Option<usize>),
     SideChat(SideChatCmd),
     DiffPane(DiffPaneCmd),
+    MouseCapture(MouseCaptureCmd),
     OpenDoctor,
     Plugin(PluginCmd),
     /// Optional focus instruction for compaction.

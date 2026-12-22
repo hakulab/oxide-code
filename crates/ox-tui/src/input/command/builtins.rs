@@ -12,7 +12,7 @@ use ox_core::permissions::SessionMode;
 
 use super::{
     CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, DiffPaneCmd,
-    PluginCmd, SideChatCmd,
+    MouseCaptureCmd, PluginCmd, SideChatCmd,
 };
 use crate::app::TranscriptEntry;
 use crate::transcript::{
@@ -155,6 +155,14 @@ fn register_ui_builtins(registry: &mut CommandRegistry) {
         handle_diff_command,
     );
     register_builtin_meta(registry, BUILTIN_DOCTOR, handle_doctor_command);
+    register_spec(
+        registry,
+        "mouse",
+        "Toggle or set terminal mouse capture for this session",
+        Some("[on | off | toggle]"),
+        CommandExecution::Immediate,
+        handle_mouse_command,
+    );
     register_spec(
         registry,
         "palette",
@@ -396,6 +404,18 @@ fn handle_mode_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
 fn handle_model_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
     let target = (!args.is_empty()).then(|| args.to_owned());
     CommandEffect::Model(target)
+}
+
+fn handle_mouse_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    let trimmed = args.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "" | "toggle" => CommandEffect::MouseCapture(MouseCaptureCmd::Toggle),
+        "on" => CommandEffect::MouseCapture(MouseCaptureCmd::Enable),
+        "off" => CommandEffect::MouseCapture(MouseCaptureCmd::Disable),
+        _ => CommandEffect::SystemMessage(format!(
+            "invalid arguments for /mouse: {trimmed} (usage: /mouse [on | off | toggle])"
+        )),
+    }
 }
 
 fn handle_plugin_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {

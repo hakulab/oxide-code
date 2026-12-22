@@ -361,6 +361,20 @@ fn tui_config_overrides_mouse_capture_and_scroll_lines() {
         row: 0,
         modifiers: KeyModifiers::NONE,
     });
+    assert_eq!(
+        app.scroll(),
+        0,
+        "mouse scroll should be ignored while mouse capture is disabled"
+    );
+
+    app.set_mouse_capture(true);
+    assert!(app.mouse_capture());
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    });
     assert_eq!(app.scroll(), 5);
 
     let clamped_table: toml::Table = toml::from_str(indoc! {"
