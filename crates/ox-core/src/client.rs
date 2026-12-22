@@ -104,6 +104,20 @@ pub enum StopReason {
     Other(String),
 }
 
+impl StopReason {
+    /// Returns the wire-normalized identifier for this stop reason.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::EndTurn => "end_turn",
+            Self::MaxTokens => "max_tokens",
+            Self::ToolUse => "tool_use",
+            Self::StopSequence => "stop_sequence",
+            Self::Other(other) => other.as_str(),
+        }
+    }
+}
+
 /// Token accounting reported by a provider.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Usage {

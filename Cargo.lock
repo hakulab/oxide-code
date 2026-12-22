@@ -2102,6 +2102,7 @@ dependencies = [
  "indoc",
  "ox-jsonrpc",
  "ox-protocol",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

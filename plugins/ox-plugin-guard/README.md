@@ -155,7 +155,7 @@ enabled = true
 profile = "fast"
 # Optional overrides (values below are the defaults):
 # reasoning_effort = "low"
-# max_tokens = 1024
+# max_tokens = 4096
 # timeout_ms = 15000
 # on_error = "ask"          # "ask", "block", or "allow"
 # system = "..."

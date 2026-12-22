@@ -148,12 +148,14 @@ Request:
 
 Response:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 104,
   "result": {
-    "content": "Updated parser error handling."
+    "content": "Updated parser error handling.",
+    // Optional (omitted when unset)
+    "stop_reason": "end_turn"
   }
 }
 ```

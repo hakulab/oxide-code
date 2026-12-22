@@ -375,6 +375,7 @@ async fn manual_and_lazy_on_return_recap_use_host_complete_without_mutating_hist
                 recorded.lock().unwrap().push(params);
                 Some(Ok(HostCompleteResult {
                     content: "- Goal: caching\n- Next: verify tests".into(),
+                    stop_reason: None,
                 }))
             }))
         }),
@@ -489,6 +490,7 @@ async fn resume_of_older_session_triggers_opt_in_recap() {
                 calls.fetch_add(1, Ordering::SeqCst);
                 Some(Ok(HostCompleteResult {
                     content: "- Resumed summary".into(),
+                    stop_reason: None,
                 }))
             }))
         }),
@@ -622,6 +624,7 @@ fn manual_recap_reports_unavailable_empty_and_error_outcomes() {
             manual: true,
             result: Ok(HostCompleteResult {
                 content: "   \n ".into(),
+                stop_reason: None,
             }),
         },
         &mut active_recap,
@@ -662,6 +665,7 @@ fn auto_recap_silently_ignores_empty_error_and_stale_outcomes() {
             manual: false,
             result: Ok(HostCompleteResult {
                 content: " \t ".into(),
+                stop_reason: None,
             }),
         },
         &mut auto_recap,
@@ -686,6 +690,7 @@ fn auto_recap_silently_ignores_empty_error_and_stale_outcomes() {
             manual: false,
             result: Ok(HostCompleteResult {
                 content: "- Stale summary".into(),
+                stop_reason: None,
             }),
         },
         &mut auto_recap,
@@ -723,6 +728,7 @@ async fn paste_after_idle_triggers_recap_once_and_inserts_text() {
                 calls.fetch_add(1, Ordering::SeqCst);
                 Some(Ok(HostCompleteResult {
                     content: "- Paste return summary".into(),
+                    stop_reason: None,
                 }))
             }))
         }),
@@ -905,6 +911,7 @@ fn non_manual_recap_is_ignored_while_agent_is_busy() {
             manual: false,
             result: Ok(HostCompleteResult {
                 content: "- Stale auto recap".into(),
+                stop_reason: None,
             }),
         },
         &mut active_recap,

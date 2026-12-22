@@ -142,15 +142,23 @@ async fn execute_complete_request(
         .await
         .map_err(|err| HostCompleteError::Internal(format!("completion request failed: {err}")))?;
     let mut content = String::new();
+    let mut stop_reason = None;
     while let Some(event) = stream.next().await {
         let event = event.map_err(|err| {
             HostCompleteError::Internal(format!("completion stream failed: {err}"))
         })?;
-        if let ResponseEvent::TextDelta(delta) = event {
-            content.push_str(&delta);
+        match event {
+            ResponseEvent::TextDelta(delta) => content.push_str(&delta),
+            ResponseEvent::Done(reason) => {
+                stop_reason = Some(reason.as_str().to_owned());
+            }
+            _ => {}
         }
     }
-    Ok(HostCompleteResult { content })
+    Ok(HostCompleteResult {
+        content,
+        stop_reason,
+    })
 }
 
 #[cfg(test)]
@@ -161,7 +169,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use crate::agent::{Agent, AgentConfig};
-    use crate::client::ResponseEvent;
+    use crate::client::{ResponseEvent, StopReason};
     use crate::test_support::{ScriptedWire, TEST_MODEL};
     use crate::tools::{ToolContext, ToolRegistry};
 
@@ -235,5 +243,55 @@ mod tests {
             cancelled.is_none(),
             "pre-cancelled token should return None"
         );
+    }
+
+    #[tokio::test]
+    async fn complete_detached_preserves_stop_reason_variants_and_omitted_done() {
+        let wire = Arc::new(ScriptedWire::new(vec![
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("finished".into())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("cut off".into())),
+                Ok(ResponseEvent::Done(StopReason::MaxTokens)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("filtered".into())),
+                Ok(ResponseEvent::Done(StopReason::Other(
+                    "content_filter".into(),
+                ))),
+            ]),
+            Ok(vec![Ok(ResponseEvent::TextDelta("no done event".into()))]),
+        ]));
+        let agent = test_agent(Arc::clone(&wire));
+        let params = HostCompleteParams {
+            prompt: "Classify".into(),
+            system: None,
+            profile: None,
+            model: None,
+            reasoning_effort: None,
+            max_tokens: Some(64),
+            session_id: None,
+        };
+
+        for (label, expected_content, expected_reason) in [
+            ("end_turn", "finished", Some("end_turn")),
+            ("max_tokens", "cut off", Some("max_tokens")),
+            ("other", "filtered", Some("content_filter")),
+            ("omitted done", "no done event", None),
+        ] {
+            let res = agent
+                .complete_detached(&params, None, CancellationToken::new())
+                .await
+                .expect("not cancelled")
+                .expect("completion should succeed");
+            assert_eq!(res.content, expected_content, "case `{label}`");
+            assert_eq!(
+                res.stop_reason.as_deref(),
+                expected_reason,
+                "case `{label}`"
+            );
+        }
     }
 }

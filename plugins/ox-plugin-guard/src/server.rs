@@ -252,6 +252,12 @@ where
     })
 }
 
+#[derive(Debug)]
+struct RawGuardOutput {
+    content: String,
+    stop_reason: Option<String>,
+}
+
 async fn evaluate_rule<R, W>(
     rule: &GuardRule,
     hook_input: &Value,
@@ -296,7 +302,10 @@ where
                 };
                 let result: HostCompleteResult =
                     request_host(lines, writer, callback_id, HOST_METHOD_COMPLETE, &params).await?;
-                Ok(result.content)
+                Ok(RawGuardOutput {
+                    content: result.content,
+                    stop_reason: result.stop_reason,
+                })
             }
 
             GuardKind::Agent => {
@@ -315,7 +324,10 @@ where
                         result.content.trim()
                     ));
                 }
-                Ok(result.content)
+                Ok(RawGuardOutput {
+                    content: result.content,
+                    stop_reason: None,
+                })
             }
         }
     };
@@ -328,9 +340,9 @@ where
     };
 
     if rule.event == HookEvent::PermissionRequest {
-        parse_permission_verdict(&raw_output)
+        parse_permission_verdict(&raw_output.content, raw_output.stop_reason.as_deref())
     } else {
-        let verdict = parse_verdict(&raw_output)?;
+        let verdict = parse_verdict(&raw_output.content, raw_output.stop_reason.as_deref())?;
         Ok(verdict.into_hook_result())
     }
 }
