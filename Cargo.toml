@@ -65,7 +65,7 @@ indoc = "2"
 insta = { version = "1", default-features = false, features = ["json"] }
 jiff = { version = "1", default-features = false, features = ["std"] }
 landlock = "0.4"
-maud = "0.27"
+maud = "0.28"
 ox-acp = { path = "crates/ox-acp" }
 ox-core = { path = "crates/ox-core" }
 ox-jsonrpc = { path = "crates/ox-jsonrpc" }
