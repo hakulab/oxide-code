@@ -52,7 +52,7 @@ def render-screenshots [
 ]: nothing -> nothing {
   if not (has-playwright) {
     error make {
-      msg: "python3 with playwright and Chromium is required; run inside a browser dev shell or virtual environment with playwright installed"
+      msg: "python3 with playwright and Chromium is required. Run inside a browser dev shell or virtual environment with playwright installed."
     }
   }
   let helper = ($SCRIPT_DIR | path join $PREVIEW_HELPER)
