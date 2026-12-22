@@ -1320,6 +1320,236 @@ async fn service_restart_validates_name_before_lazy_init_and_avoids_double_conne
 }
 
 #[tokio::test]
+async fn mcp_reconnect_reports_failure_unknown_empty_and_shutdown_rejection() {
+    let empty_bridge = TestBridge::new(McpConfig::default());
+    let (resp, _) = empty_bridge
+        .handle_request(RpcRequest::new(
+            1,
+            "command/invoke",
+            json!({ "name": "mcp", "args": "reconnect ghost" }),
+        ))
+        .await;
+    let err = resp
+        .expect("response")
+        .error
+        .expect("unknown server on empty config must fail");
+    assert_eq!(err.code, ox_jsonrpc::INVALID_PARAMS);
+    assert!(
+        err.message.contains("no MCP servers are configured"),
+        "unexpected error: {}",
+        err.message
+    );
+    empty_bridge.shutdown().await;
+
+    let dead_server = MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(wiremock::ResponseTemplate::new(401))
+        .mount(&dead_server)
+        .await;
+    let mut servers = BTreeMap::new();
+    servers.insert("dead".to_owned(), http_server_config(dead_server.uri()));
+    let bridge = TestBridge::new(McpConfig {
+        defer_tools: false,
+        servers,
+        ..McpConfig::default()
+    });
+    _ = bridge
+        .handle_request(RpcRequest::new(
+            1,
+            "initialize",
+            json!({ "protocol_version": 1 }),
+        ))
+        .await;
+
+    let (fail_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            2,
+            "command/invoke",
+            json!({ "name": "mcp", "args": "reconnect dead" }),
+        ))
+        .await;
+    let output: ox_protocol::plugin::PluginCommandOutput =
+        serde_json::from_value(fail_resp.expect("response").result.expect("result"))
+            .expect("PluginCommandOutput");
+    assert!(
+        output
+            .content
+            .starts_with("Failed to reconnect MCP server `dead`:"),
+        "unexpected summary: {}",
+        output.content
+    );
+    let manifest = output
+        .manifest
+        .expect("manifest should accompany reconnect");
+    assert_eq!(manifest.services[0].state, PluginServiceState::Failed);
+
+    bridge.shutdown().await;
+
+    let (post_shutdown_cmd, _) = bridge
+        .handle_request(RpcRequest::new(
+            3,
+            "command/invoke",
+            json!({ "name": "mcp", "args": "reconnect" }),
+        ))
+        .await;
+    let cmd_err = post_shutdown_cmd
+        .expect("response")
+        .error
+        .expect("reconnect after shutdown must fail");
+    assert_eq!(cmd_err.code, ox_jsonrpc::INVALID_REQUEST);
+    assert!(cmd_err.message.contains("shutting down"));
+
+    let (post_shutdown_restart, _) = bridge
+        .handle_request(RpcRequest::new(
+            4,
+            METHOD_SERVICE_RESTART,
+            json!({ "name": "dead" }),
+        ))
+        .await;
+    let restart_err = post_shutdown_restart
+        .expect("response")
+        .error
+        .expect("service/restart after shutdown must fail");
+    assert_eq!(restart_err.code, ox_jsonrpc::INVALID_REQUEST);
+    assert!(restart_err.message.contains("shutting down"));
+}
+
+async fn mount_prompt_reconnect_server(
+    server: &MockServer,
+    fail_init: Arc<std::sync::atomic::AtomicBool>,
+) -> Arc<AtomicUsize> {
+    let init_calls = Arc::new(AtomicUsize::new(0));
+    let init_hook = Arc::clone(&init_calls);
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(move |req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("parse body");
+            let method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match method {
+                "initialize" => {
+                    if fail_init.load(Ordering::SeqCst) {
+                        return wiremock::ResponseTemplate::new(401);
+                    }
+                    init_hook.fetch_add(1, Ordering::SeqCst);
+                    wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": { "tools": {}, "prompts": {} },
+                            "serverInfo": { "name": "mock-mcp", "version": "1.0.0" }
+                        }
+                    }))
+                }
+                "notifications/initialized" => wiremock::ResponseTemplate::new(202),
+                "tools/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "tools": [] }
+                })),
+                "prompts/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "prompts": [{ "name": "hello", "description": "Say hello" }]
+                    }
+                })),
+                "prompts/get" => wiremock::ResponseTemplate::new(503),
+                _ => wiremock::ResponseTemplate::new(400),
+            }
+        })
+        .mount(server)
+        .await;
+    init_calls
+}
+
+#[tokio::test]
+async fn http_reconnect_deduplicates_stale_expected_client_and_surfaces_failed_prompt_retry() {
+    let fail_init = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server = MockServer::start().await;
+    let init_calls = mount_prompt_reconnect_server(&server, Arc::clone(&fail_init)).await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("svc".to_owned(), http_server_config(server.uri()));
+    let bridge = TestBridge::new(McpConfig {
+        defer_tools: false,
+        servers,
+        ..McpConfig::default()
+    });
+    let (init_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            1,
+            "initialize",
+            json!({ "protocol_version": 1 }),
+        ))
+        .await;
+    let init_manifest: PluginManifest =
+        serde_json::from_value(init_resp.expect("response").result.expect("manifest"))
+            .expect("PluginManifest");
+    assert_eq!(
+        init_manifest.services[0].state,
+        PluginServiceState::Ready,
+        "svc should connect: {:?}",
+        init_manifest.services[0]
+    );
+    let first_client = Arc::clone(
+        bridge
+            .lock()
+            .await
+            .clients
+            .get("svc")
+            .expect("svc client should be connected"),
+    );
+
+    // Reconnect via service/restart replaces the client; a stale caller passing `first_client`
+    // must observe the already-refreshed service without triggering another `initialize`.
+    let (restart_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            2,
+            METHOD_SERVICE_RESTART,
+            json!({ "name": "svc" }),
+        ))
+        .await;
+    assert!(restart_resp.expect("response").result.is_some());
+    assert_eq!(init_calls.load(Ordering::SeqCst), 2);
+
+    let mut logs = Vec::new();
+    let (dedup_status, _) =
+        McpBridge::reconnect_server(&bridge.0, "svc", Some(&first_client), &mut logs)
+            .await
+            .expect("stale expected client should short-circuit");
+    assert_eq!(dedup_status.state, PluginServiceState::Ready);
+    assert_eq!(
+        init_calls.load(Ordering::SeqCst),
+        2,
+        "stale expected client must not trigger a duplicate reconnect"
+    );
+
+    // Now force reconnect `initialize` to fail (401) when `prompts/get` hits a transient 503:
+    // the prompt invocation must fail with the reconnect error instead of retrying on a dead client.
+    fail_init.store(true, Ordering::SeqCst);
+    let (prompt_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            3,
+            "command/invoke",
+            json!({ "name": "svc:hello", "args": "" }),
+        ))
+        .await;
+    let prompt_err = prompt_resp
+        .expect("response")
+        .error
+        .expect("prompt invoke must fail when reconnect fails");
+    assert_eq!(prompt_err.code, ox_jsonrpc::INTERNAL_ERROR);
+    assert!(
+        prompt_err.message.contains("401") || prompt_err.message.contains("Authentication"),
+        "expected reconnect failure context, got: {}",
+        prompt_err.message
+    );
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
 async fn serve_isolates_stdio_server_stderr_and_emits_host_log_warn_on_startup_failure() {
     let mut servers = BTreeMap::new();
     servers.insert(

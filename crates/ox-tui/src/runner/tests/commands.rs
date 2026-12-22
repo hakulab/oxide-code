@@ -915,6 +915,80 @@ fn apply_plugin_command_outcome_refreshes_host_when_output_carries_manifest() {
     );
 }
 
+#[tokio::test]
+async fn spawn_plugin_command_fetches_refreshed_prompt_sections_and_degrades_gracefully_on_error() {
+    for (label, fail_prompt_sections) in [("success", false), ("prompt_sections_error", true)] {
+        let mut initial = ox_core::plugin::PluginManifest::new("mcp", "0.2.0");
+        initial.capabilities.dynamic_prompt_sections = true;
+        let refreshed = initial.clone();
+        let dynamic_section = ox_core::prompt::PromptSection {
+            name: "mcp_tools".into(),
+            content: "## MCP Tools".into(),
+        };
+        let section_for_reply = dynamic_section.clone();
+        let client = Arc::new(
+            ox_core::test_support::ScriptedPlugin::new(initial)
+                .on_request("command/invoke", move |_| {
+                    ox_core::test_support::ScriptedReply::Result(serde_json::json!({
+                        "content": "Reconnected.",
+                        "mode": "markdown",
+                        "manifest": refreshed.clone(),
+                    }))
+                })
+                .on_request("prompt/sections", move |_| {
+                    if fail_prompt_sections {
+                        ox_core::test_support::ScriptedReply::Error(
+                            ox_jsonrpc::RpcError::internal_error("prompt sections failed"),
+                        )
+                    } else {
+                        ox_core::test_support::ScriptedReply::Result(serde_json::json!({
+                            "sections": [section_for_reply.clone()],
+                        }))
+                    }
+                })
+                .connect()
+                .await
+                .expect("connect scripted plugin"),
+        );
+
+        let mut app = App::new(TEST_MODEL);
+        app.replace_plugins(vec![Arc::clone(&client)]);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+
+        super::super::actions::spawn_plugin_command(
+            &mut app,
+            &tx,
+            "mcp".into(),
+            "mcp".into(),
+            "reconnect".into(),
+            (104, 25),
+        );
+
+        let event = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .expect("background event should arrive")
+            .expect("channel open");
+        let super::super::BackgroundEvent::PluginCommand(outcome) = event else {
+            panic!("{label}: expected PluginCommand event");
+        };
+        assert!(outcome.result.is_ok(), "{label}: command should succeed");
+        if fail_prompt_sections {
+            assert_eq!(
+                outcome.refreshed_prompt_sections, None,
+                "{label}: failed prompt/sections must degrade to None"
+            );
+        } else {
+            assert_eq!(
+                outcome.refreshed_prompt_sections,
+                Some(vec![dynamic_section]),
+                "{label}: refreshed sections should be attached"
+            );
+        }
+
+        _ = client.shutdown().await;
+    }
+}
+
 #[test]
 fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
     let make_view = |filter: &str| {

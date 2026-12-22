@@ -903,4 +903,255 @@ mod tests {
             hint: None,
         }
     }
+
+    fn init_dyn_error<E: StdError + Send + Sync + 'static>(err: E) -> McpError {
+        McpError::Initialize {
+            source: Box::new(ClientInitializeError::TransportError {
+                error: DynamicTransportError::from_parts(
+                    "streamable-http",
+                    TypeId::of::<E>(),
+                    Box::new(err),
+                ),
+                context: Cow::Borrowed("send initialize request"),
+            }),
+            stderr_tail: None,
+            hint: None,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_with_backoff_handles_pre_cancelled_token_and_attempt_exhaustion() {
+        let policy = ReconnectPolicy {
+            max_attempts: 2,
+            initial_backoff: Duration::from_millis(50),
+            max_backoff: Duration::from_secs(1),
+        };
+
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let pre_cancel_attempts = Arc::new(AtomicUsize::new(0));
+        let pre_cancel_attempts_ref = Arc::clone(&pre_cancel_attempts);
+        let pre_cancel_res: Result<(), RetryFailure<&str>> = retry_with_backoff(
+            policy,
+            None,
+            &cancelled,
+            |_| {
+                pre_cancel_attempts_ref.fetch_add(1, Ordering::SeqCst);
+                async { Ok(()) }
+            },
+            |_| RetryDecision::FailFast,
+        )
+        .await;
+        assert!(matches!(pre_cancel_res, Err(RetryFailure::Cancelled)));
+        assert_eq!(pre_cancel_attempts.load(Ordering::SeqCst), 0);
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_ref = Arc::clone(&attempts);
+        let exhausted_res: Result<(), RetryFailure<usize>> = retry_with_backoff(
+            policy,
+            None,
+            &CancellationToken::new(),
+            |idx| {
+                attempts_ref.fetch_add(1, Ordering::SeqCst);
+                async move { Err(idx) }
+            },
+            |_| RetryDecision::Retry {
+                retry_after_secs: None,
+            },
+        )
+        .await;
+        assert!(matches!(exhausted_res, Err(RetryFailure::Exhausted(1))));
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    fn assert_error_classification_cases(
+        cases: Vec<(&str, McpError, RetryDecision, Option<&str>)>,
+    ) {
+        for (label, err, expected_decision, expected_hint) in cases {
+            assert_eq!(classify_mcp_error(&err), expected_decision, "{label}");
+            let hint = http_diagnostic_hint(&err, "edge", false);
+            match expected_hint {
+                Some(needle) => assert!(
+                    hint.as_deref().is_some_and(|h| h.contains(needle)),
+                    "{label}: expected hint containing `{needle}`, got {hint:?}"
+                ),
+                None => assert_eq!(hint, None, "{label}: expected no hint"),
+            }
+        }
+    }
+
+    #[test]
+    fn classify_and_inspect_worker_quit_errors() {
+        assert_error_classification_cases(vec![
+            (
+                "worker_fatal_503",
+                init_dyn_error(WorkerQuitReason::Fatal {
+                    error: StreamableHttpError::<reqwest::Error>::HttpStatus(HttpStatusError::new(
+                        503, None,
+                    )),
+                    context: Cow::Borrowed("worker"),
+                }),
+                RetryDecision::Retry {
+                    retry_after_secs: None,
+                },
+                Some("/mcp reconnect edge"),
+            ),
+            (
+                "worker_fatal_401",
+                init_dyn_error(WorkerQuitReason::Fatal {
+                    error: StreamableHttpError::<reqwest::Error>::AuthRequired(
+                        AuthRequiredError::new("Bearer".to_owned()),
+                    ),
+                    context: Cow::Borrowed("worker"),
+                }),
+                RetryDecision::FailFast,
+                Some("Authentication failed"),
+            ),
+            (
+                "worker_transport_closed",
+                init_dyn_error(
+                    WorkerQuitReason::<StreamableHttpError<reqwest::Error>>::TransportClosed,
+                ),
+                RetryDecision::Retry {
+                    retry_after_secs: None,
+                },
+                Some("/mcp reconnect edge"),
+            ),
+            (
+                "worker_idle_timeout",
+                init_dyn_error(
+                    WorkerQuitReason::<StreamableHttpError<reqwest::Error>>::IdleTimeout(
+                        Duration::from_secs(30),
+                    ),
+                ),
+                RetryDecision::Retry {
+                    retry_after_secs: None,
+                },
+                Some("/mcp reconnect edge"),
+            ),
+            (
+                "worker_cancelled",
+                init_dyn_error(WorkerQuitReason::<StreamableHttpError<reqwest::Error>>::Cancelled),
+                RetryDecision::FailFast,
+                None,
+            ),
+        ]);
+    }
+
+    #[test]
+    fn classify_and_inspect_dyn_status_io_and_fallback_errors() {
+        assert_error_classification_cases(vec![
+            (
+                "bare_http_status_407_proxy",
+                init_dyn_error(HttpStatusError::new(407, None)),
+                RetryDecision::FailFast,
+                Some("HTTP proxy connection failed"),
+            ),
+            (
+                "bare_http_status_429_retry_after",
+                init_dyn_error(HttpStatusError::new(429, Some("3".to_owned()))),
+                RetryDecision::Retry {
+                    retry_after_secs: Some(3),
+                },
+                Some("/mcp reconnect edge"),
+            ),
+            (
+                "bare_io_permission_denied",
+                init_dyn_error(io::Error::new(io::ErrorKind::PermissionDenied, "denied")),
+                RetryDecision::FailFast,
+                None,
+            ),
+            (
+                "bare_io_tls_message",
+                init_dyn_error(io::Error::other("unknown ca certificate")),
+                RetryDecision::FailFast,
+                Some("extra_ca_certs"),
+            ),
+            (
+                "legacy_fallback_failed_recurses",
+                McpError::Initialize {
+                    source: Box::new(ClientInitializeError::LegacyFallbackFailed {
+                        discover: Box::new(ClientInitializeError::Cancelled),
+                        fallback: Box::new(ClientInitializeError::TransportError {
+                            error: DynamicTransportError::from_parts(
+                                "streamable-http",
+                                TypeId::of::<HttpStatusError>(),
+                                Box::new(HttpStatusError::new(404, None)),
+                            ),
+                            context: Cow::Borrowed("fallback"),
+                        }),
+                    }),
+                    stderr_tail: None,
+                    hint: None,
+                },
+                RetryDecision::FailFast,
+                Some("Verify the MCP Streamable HTTP `url`"),
+            ),
+            (
+                "service_other_fail_fast_no_hint",
+                McpError::Service {
+                    source: Box::new(ServiceError::McpError(ErrorData::internal_error(
+                        "boom", None,
+                    ))),
+                    hint: None,
+                },
+                RetryDecision::FailFast,
+                None,
+            ),
+        ]);
+    }
+
+    #[tokio::test]
+    async fn classify_and_inspect_direct_http_reqwest_errors() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/transient"))
+            .respond_with(wiremock::ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::path("/missing"))
+            .respond_with(wiremock::ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build client");
+
+        let err_503 = McpError::Http(
+            client
+                .get(format!("{}/transient", server.uri()))
+                .send()
+                .await
+                .expect("503 response")
+                .error_for_status()
+                .expect_err("503 error"),
+        );
+        assert_eq!(
+            classify_mcp_error(&err_503),
+            RetryDecision::Retry {
+                retry_after_secs: None
+            }
+        );
+        assert!(
+            http_diagnostic_hint(&err_503, "edge", false)
+                .as_deref()
+                .is_some_and(|h| h.contains("/mcp reconnect edge"))
+        );
+
+        let err_404 = McpError::Http(
+            client
+                .get(format!("{}/missing", server.uri()))
+                .send()
+                .await
+                .expect("404 response")
+                .error_for_status()
+                .expect_err("404 error"),
+        );
+        assert_eq!(classify_mcp_error(&err_404), RetryDecision::FailFast);
+        assert!(
+            http_diagnostic_hint(&err_404, "edge", false)
+                .as_deref()
+                .is_some_and(|h| h.contains("Verify the MCP Streamable HTTP `url`"))
+        );
+    }
 }
