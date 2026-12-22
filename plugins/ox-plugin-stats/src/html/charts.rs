@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use super::dom::HtmlWriter;
 use crate::db::{DailyTrendPoint, u64_to_f64};
-use crate::format::{format_cost_axis_usd, format_int, format_pct, format_tokens};
+use crate::format::{format_int, format_pct, format_tokens};
 use crate::metrics::i64_to_f64;
 
 const TOKEN_SERIES: [TokenSeries; 4] = [
@@ -39,6 +39,14 @@ struct TokenSeries {
     color: &'static str,
     swatch_style: &'static str,
     extract: fn(&DailyTrendPoint) -> u64,
+}
+
+#[derive(Clone, Copy)]
+struct PlotBounds {
+    left: f64,
+    right: f64,
+    top: f64,
+    height: f64,
 }
 
 struct LineChartConfig<'a> {
@@ -140,15 +148,7 @@ fn render_tokens_chart(w: &mut HtmlWriter, trends: &[DailyTrendPoint]) {
     w.el("div", &[("class", "chart-card")], |w| {
         w.text_el("h3", &[("class", "chart-title")], "Daily token volume");
 
-        let Some(peak) = trends
-            .iter()
-            .fold(None, |best: Option<&DailyTrendPoint>, d| {
-                Some(match best {
-                    Some(prev) if d.total_tokens() < prev.total_tokens() => prev,
-                    _ => d,
-                })
-            })
-        else {
+        let Some(peak) = trends.iter().max_by_key(|d| d.total_tokens()) else {
             w.text_el(
                 "div",
                 &[("class", "chart-empty")],
@@ -234,13 +234,14 @@ fn render_tokens_svg(w: &mut HtmlWriter, trends: &[DailyTrendPoint], peak: &Dail
     const PAD_B: f64 = 26.0;
     const PLOT_W: f64 = WIDTH - PAD_L - PAD_R;
     const PLOT_H: f64 = HEIGHT - PAD_T - PAD_B;
+    const BOUNDS: PlotBounds = PlotBounds {
+        left: PAD_L,
+        right: WIDTH - PAD_R,
+        top: PAD_T,
+        height: PLOT_H,
+    };
 
-    let max_val = trends
-        .iter()
-        .map(DailyTrendPoint::total_tokens)
-        .max()
-        .unwrap_or(1)
-        .max(1);
+    let max_val = peak.total_tokens().max(1);
     let max_val_f = u64_to_f64(max_val);
     let len = trends.len();
     let slot_w = PLOT_W / usize_to_f64(len);
@@ -267,7 +268,7 @@ fn render_tokens_svg(w: &mut HtmlWriter, trends: &[DailyTrendPoint], peak: &Dail
                 "Daily token volume stacked bar chart",
             );
             w.text_el("desc", &[("id", "tokens-chart-desc")], &desc);
-            render_axis_baseline(w, PAD_L, WIDTH - PAD_R, PAD_T, PLOT_H, &max_label, "0");
+            render_axis_baseline(w, BOUNDS, &max_label, "0");
 
             for (idx, day) in trends.iter().enumerate() {
                 let x = PAD_L + usize_to_f64(idx) * slot_w + (slot_w - bar_w) / 2.0;
@@ -366,6 +367,12 @@ fn render_line_svg(w: &mut HtmlWriter, config: &LineChartConfig<'_>) {
     const PAD_B: f64 = 26.0;
     const PLOT_W: f64 = WIDTH - PAD_L - PAD_R;
     const PLOT_H: f64 = HEIGHT - PAD_T - PAD_B;
+    const BOUNDS: PlotBounds = PlotBounds {
+        left: PAD_L,
+        right: WIDTH - PAD_R,
+        top: PAD_T,
+        height: PLOT_H,
+    };
 
     let max_val = config.fixed_max.unwrap_or_else(|| {
         config
@@ -408,30 +415,12 @@ fn render_line_svg(w: &mut HtmlWriter, config: &LineChartConfig<'_>) {
         |w| {
             w.text_el("title", &[("id", &title_id)], config.title);
             w.text_el("desc", &[("id", &desc_id)], config.desc);
-            render_axis_baseline(
-                w,
-                PAD_L,
-                WIDTH - PAD_R,
-                PAD_T,
-                PLOT_H,
-                &top_axis,
-                &zero_axis,
-            );
-
+            render_axis_baseline(w, BOUNDS, &top_axis, &zero_axis);
             render_line_series(w, config, &coords, HEIGHT);
 
             if let Some(&(last_x, last_y, last_point)) = coords.last() {
                 let label_text = (config.format_value)(last_point.value);
-                render_endpoint_pill(
-                    w,
-                    last_x,
-                    last_y,
-                    PAD_L,
-                    WIDTH - PAD_R,
-                    PAD_T,
-                    PLOT_H,
-                    &label_text,
-                );
+                render_endpoint_pill(w, BOUNDS, last_x, last_y, &label_text);
             }
         },
     );
@@ -506,31 +495,24 @@ fn render_line_series(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "SVG endpoint pill placement requires explicit plot bounds and anchor coordinates"
-)]
 fn render_endpoint_pill(
     w: &mut HtmlWriter,
+    bounds: PlotBounds,
     anchor_x: f64,
     anchor_y: f64,
-    plot_left: f64,
-    plot_right: f64,
-    plot_top: f64,
-    plot_height: f64,
     label_text: &str,
 ) {
     let width = (usize_to_f64(label_text.len()) * 6.5 + 10.0).max(36.0);
     let height = 16.0;
-    let place_below = anchor_y < plot_top + 20.0;
+    let place_below = anchor_y < bounds.top + 20.0;
     let top = if place_below {
-        (anchor_y + 8.0).min(plot_top + plot_height - height - 2.0)
+        (anchor_y + 8.0).min(bounds.top + bounds.height - height - 2.0)
     } else {
         (anchor_y - height - 6.0).max(2.0)
     };
     let left = (anchor_x - width + 4.0)
-        .min(plot_right - width)
-        .max(plot_left);
+        .min(bounds.right - width)
+        .max(bounds.left);
     let rect_left = format!("{left:.1}");
     let rect_top = format!("{top:.1}");
     let rect_width = format!("{width:.1}");
@@ -564,21 +546,13 @@ fn render_endpoint_pill(
     );
 }
 
-fn render_axis_baseline(
-    w: &mut HtmlWriter,
-    x1: f64,
-    x2: f64,
-    pad_t: f64,
-    plot_h: f64,
-    top_label: &str,
-    zero_label: &str,
-) {
-    let x1_s = format!("{x1:.0}");
-    let x2_s = format!("{x2:.0}");
-    let base_y_s = format!("{:.0}", pad_t + plot_h);
-    let label_x = format!("{:.0}", x1 - 6.0);
-    let top_y = format!("{:.0}", pad_t + 4.0);
-    let zero_y = format!("{:.0}", pad_t + plot_h + 3.0);
+fn render_axis_baseline(w: &mut HtmlWriter, bounds: PlotBounds, top_label: &str, zero_label: &str) {
+    let x1_s = format!("{:.0}", bounds.left);
+    let x2_s = format!("{:.0}", bounds.right);
+    let base_y_s = format!("{:.0}", bounds.top + bounds.height);
+    let label_x = format!("{:.0}", bounds.left - 6.0);
+    let top_y = format!("{:.0}", bounds.top + 4.0);
+    let zero_y = format!("{:.0}", bounds.top + bounds.height + 3.0);
 
     w.leaf_el(
         "line",
@@ -664,11 +638,22 @@ fn short_date(date: &str) -> &str {
     date.get(5..).unwrap_or(date)
 }
 
-fn format_dollars_value(dollars: f64) -> String {
-    if dollars < 0.0 {
-        format!("-${:.4}", dollars.abs())
-    } else {
+fn format_cost_axis_usd(dollars: f64) -> String {
+    if dollars == 0.0 {
+        "$0".to_owned()
+    } else if dollars.abs() < 0.01 {
         format!("${dollars:.4}")
+    } else {
+        format!("${dollars:.2}")
+    }
+}
+
+fn format_dollars_value(dollars: f64) -> String {
+    let rounded = (dollars * 10_000.0).round() / 10_000.0;
+    if rounded < 0.0 {
+        format!("-${:.4}", rounded.abs())
+    } else {
+        format!("${:.4}", rounded.abs())
     }
 }
 

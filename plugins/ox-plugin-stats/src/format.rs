@@ -48,16 +48,6 @@ pub(crate) fn format_cost_usd(cost_micros: i64) -> String {
     format!("{sign}${dollars}.{frac:04}")
 }
 
-pub(crate) fn format_cost_axis_usd(dollars: f64) -> String {
-    if dollars == 0.0 {
-        "$0".to_owned()
-    } else if dollars.abs() < 0.01 {
-        format!("${dollars:.4}")
-    } else {
-        format!("${dollars:.2}")
-    }
-}
-
 pub(crate) fn format_pct(pct: f64) -> String {
     format!("{pct:.1}%")
 }
@@ -160,9 +150,9 @@ fn timestamp_to_datetime(now_ms: i64) -> jiff::civil::DateTime {
 #[cfg(test)]
 mod tests {
     use super::{
-        EMPTY_METRIC, format_bytes, format_calls, format_cost_axis_usd, format_cost_usd,
-        format_days, format_display_timestamp, format_duration_ms, format_filename_timestamp,
-        format_int, format_opt, format_pct, format_tokens, format_tps, format_tps_value,
+        format_bytes, format_calls, format_cost_usd, format_days, format_display_timestamp,
+        format_duration_ms, format_filename_timestamp, format_int, format_opt, format_pct,
+        format_tokens, format_tps, format_tps_value,
     };
 
     #[test]
@@ -180,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_formatters_scale_units() {
+    fn format_cost_usd_rounds_half_up_without_negative_zero() {
         for (micros, expected) in [
             (0, "$0.0000"),
             (49, "$0.0000"),
@@ -195,10 +185,10 @@ mod tests {
         ] {
             assert_eq!(format_cost_usd(micros), expected, "micros={micros}");
         }
-        assert_eq!(format_cost_axis_usd(0.0), "$0");
-        assert_eq!(format_cost_axis_usd(0.0025), "$0.0025");
-        assert_eq!(format_cost_axis_usd(1.25), "$1.25");
+    }
 
+    #[test]
+    fn format_tokens_scales_units() {
         for (tokens, expected) in [
             (850, "850"),
             (42_500, "42.5K"),
@@ -207,6 +197,10 @@ mod tests {
         ] {
             assert_eq!(format_tokens(tokens), expected, "tokens={tokens}");
         }
+    }
+
+    #[test]
+    fn format_duration_ms_scales_units() {
         for (ms, expected) in [
             (420.0, "420ms"),
             (1_450.0, "1.45s"),
@@ -215,6 +209,10 @@ mod tests {
         ] {
             assert_eq!(format_duration_ms(ms), expected, "ms={ms}");
         }
+    }
+
+    #[test]
+    fn format_bytes_scales_units() {
         for (bytes, expected) in [
             (512.0, "512 B"),
             (1_536.0, "1.5 KB"),
@@ -222,16 +220,34 @@ mod tests {
         ] {
             assert_eq!(format_bytes(bytes), expected, "bytes={bytes}");
         }
+    }
+
+    #[test]
+    fn format_rates_labels_and_timestamps() {
         assert_eq!(format_pct(42.34), "42.3%");
         assert_eq!(format_tps(45.24), "45.2 tok/s");
         assert_eq!(format_tps_value(45.24), "45.2");
-        assert_eq!(format_opt(None::<u64>, format_int), EMPTY_METRIC);
+        assert_eq!(format_opt(None::<u64>, format_int), "--");
         assert_eq!(format_opt(Some(1_000), format_int), "1,000");
         assert_eq!(format_days(1), "1 day");
         assert_eq!(format_days(3), "3 days");
         assert_eq!(format_calls(1), "1 call");
         assert_eq!(format_calls(7), "7 calls");
+
         assert_eq!(format_display_timestamp(0), "1970-01-01 00:00:00 UTC");
         assert_eq!(format_filename_timestamp(0), "19700101-000000");
+        assert_eq!(
+            format_display_timestamp(1_750_000_000_000),
+            "2025-06-15 15:06:40 UTC"
+        );
+        assert_eq!(
+            format_filename_timestamp(1_750_000_000_000),
+            "20250615-150640"
+        );
+        assert_eq!(
+            format_display_timestamp(i64::MAX),
+            "1970-01-01 00:00:00 UTC"
+        );
+        assert_eq!(format_filename_timestamp(i64::MAX), "19700101-000000");
     }
 }

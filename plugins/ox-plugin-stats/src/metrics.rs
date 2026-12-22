@@ -1,7 +1,6 @@
-//! Shared derived metrics, tool aggregates, and highlight rules for TUI and HTML reports.
+//! Shared derived metrics and tool aggregates for TUI and HTML reports.
 
-use crate::db::{DailyActivity, StatsReport, ToolUsageSummary, u64_to_f64};
-use crate::format::{format_duration_ms, format_pct};
+use crate::db::{DailyActivity, ToolUsageSummary, u64_to_f64};
 
 pub(crate) fn ratio_pct(part: u64, total: u64) -> f64 {
     optional_ratio_pct(part, total).unwrap_or(0.0)
@@ -71,199 +70,95 @@ pub(crate) fn active_days_count(heatmap: &[DailyActivity]) -> u64 {
     u64::try_from(heatmap.iter().filter(|day| day.value > 0).count()).unwrap_or(u64::MAX)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HighlightSeverity {
-    Info,
-    Warn,
-    Danger,
-}
+#[cfg(test)]
+mod tests {
+    use super::{ToolTotals, active_days_count, summarize_tools, weighted_mean};
+    use crate::db::{DailyActivity, ToolUsageSummary};
 
-impl HighlightSeverity {
-    pub(crate) const fn badge_icon(self) -> &'static str {
-        match self {
-            Self::Info => "i",
-            Self::Warn => "!",
-            Self::Danger => "x",
+    fn tool(
+        name: &str,
+        calls: u64,
+        error_count: u64,
+        duration: (Option<f64>, Option<i64>, u64),
+        output_bytes: (Option<f64>, u64),
+    ) -> ToolUsageSummary {
+        ToolUsageSummary {
+            tool_name: name.to_owned(),
+            calls,
+            share_pct: 0.0,
+            error_count,
+            error_pct: 0.0,
+            avg_duration_ms: duration.0,
+            max_duration_ms: duration.1,
+            duration_samples: duration.2,
+            avg_output_bytes: output_bytes.0,
+            output_bytes_samples: output_bytes.1,
         }
     }
 
-    pub(crate) const fn badge_label(self) -> &'static str {
-        match self {
-            Self::Info => "Info",
-            Self::Warn => "Warning",
-            Self::Danger => "Alert",
-        }
+    #[test]
+    fn summarize_tools_handles_empty_slice() {
+        assert_eq!(
+            summarize_tools(&[]),
+            ToolTotals {
+                calls: 0,
+                errors: 0,
+                error_pct: None,
+                avg_duration_ms: None,
+                max_duration_ms: None,
+                avg_output_bytes: None,
+            }
+        );
     }
 
-    pub(crate) const fn card_class(self) -> &'static str {
-        match self {
-            Self::Info => "highlight-card highlight-info",
-            Self::Warn => "highlight-card highlight-warn",
-            Self::Danger => "highlight-card highlight-danger",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HighlightItem {
-    pub(crate) severity: HighlightSeverity,
-    pub(crate) category: &'static str,
-    pub(crate) title: String,
-    pub(crate) detail: String,
-}
-
-pub(crate) fn derive_highlights(report: &StatsReport) -> Vec<HighlightItem> {
-    let error_rate_pct = optional_ratio_pct(report.usage.error_turns, report.usage.turns);
-    let mut items = Vec::new();
-    push_turn_error_highlight(report, error_rate_pct, &mut items);
-    push_tool_highlights(report, &mut items);
-    push_latency_and_cache_highlights(report, &mut items);
-
-    if items.is_empty() && report.usage.turns > 0 {
-        items.push(HighlightItem {
-            severity: HighlightSeverity::Info,
-            category: "Health",
-            title: "Healthy usage window".to_owned(),
-            detail: "No elevated error rates or latency anomalies detected in this window."
-                .to_owned(),
-        });
-    }
-
-    items
-}
-
-fn push_turn_error_highlight(
-    report: &StatsReport,
-    error_rate_pct: Option<f64>,
-    items: &mut Vec<HighlightItem>,
-) {
-    let usage = &report.usage;
-    if usage.error_turns == 0 {
-        return;
-    }
-    let rate = error_rate_pct.unwrap_or(0.0);
-    let severity = if rate >= 10.0 {
-        HighlightSeverity::Danger
-    } else {
-        HighlightSeverity::Warn
-    };
-    items.push(HighlightItem {
-        severity,
-        category: "Reliability",
-        title: format!("{} failed turns ({})", usage.error_turns, format_pct(rate)),
-        detail: format!(
-            "{} of {} recorded model turns ended in an error during this window.",
-            usage.error_turns, usage.turns
-        ),
-    });
-}
-
-fn push_tool_highlights(report: &StatsReport, items: &mut Vec<HighlightItem>) {
-    if let Some(tool) = report
-        .tools
-        .iter()
-        .filter(|t| t.error_count > 0)
-        .max_by(|a, b| {
-            a.error_count
-                .cmp(&b.error_count)
-                .then_with(|| a.error_pct.total_cmp(&b.error_pct))
-        })
-    {
-        let severity = if tool.error_pct >= 15.0 {
-            HighlightSeverity::Danger
-        } else {
-            HighlightSeverity::Warn
-        };
-        items.push(HighlightItem {
-            severity,
-            category: "Tool Friction",
-            title: format!(
-                "{} had {} errors ({})",
-                tool.tool_name,
-                tool.error_count,
-                format_pct(tool.error_pct)
+    #[test]
+    fn summarize_tools_weights_samples_and_ignores_none_or_zero_weights() {
+        let tools = [
+            tool(
+                "bash",
+                10,
+                2,
+                (Some(100.0), Some(500), 1),
+                (Some(1024.0), 2),
             ),
-            detail: format!(
-                "Highest tool failure volume across {} invocations in this window.",
-                tool.calls
-            ),
-        });
+            tool("read", 5, 1, (Some(400.0), Some(1200), 3), (None, 5)),
+            tool("grep", 5, 0, (Some(999.0), None, 0), (Some(2048.0), 2)),
+        ];
+
+        let totals = summarize_tools(&tools);
+        assert_eq!(totals.calls, 20);
+        assert_eq!(totals.errors, 3);
+        assert_eq!(totals.error_pct, Some(15.0));
+        assert_eq!(totals.avg_duration_ms, Some(325.0));
+        assert_eq!(totals.max_duration_ms, Some(1200));
+        assert_eq!(totals.avg_output_bytes, Some(1536.0));
     }
 
-    if let Some(slow_tool) = report
-        .tools
-        .iter()
-        .filter(|t| t.avg_duration_ms.is_some())
-        .max_by(|a, b| {
-            a.avg_duration_ms
-                .unwrap_or(0.0)
-                .total_cmp(&b.avg_duration_ms.unwrap_or(0.0))
-        })
-    {
-        let avg_ms = slow_tool.avg_duration_ms.unwrap_or(0.0);
-        if avg_ms >= 2_000.0 || slow_tool.max_duration_ms.is_some_and(|max| max >= 10_000) {
-            let max_note = slow_tool
-                .max_duration_ms
-                .map(|ms| format!(" (max {})", format_duration_ms(i64_to_f64(ms))))
-                .unwrap_or_default();
-            items.push(HighlightItem {
-                severity: HighlightSeverity::Warn,
-                category: "Tool Latency",
-                title: format!(
-                    "{} averaged {}{}",
-                    slow_tool.tool_name,
-                    format_duration_ms(avg_ms),
-                    max_note
-                ),
-                detail: format!(
-                    "Slowest tool by mean duration across {} timed calls.",
-                    slow_tool.duration_samples
-                ),
-            });
-        }
-    }
-}
-
-fn push_latency_and_cache_highlights(report: &StatsReport, items: &mut Vec<HighlightItem>) {
-    let usage = &report.usage;
-
-    if let Some(avg_ms) = usage.avg_duration_ms {
-        let slow_turn = avg_ms >= 10_000.0 || usage.avg_ttft_ms.is_some_and(|ttft| ttft >= 2_000.0);
-        if slow_turn {
-            let ttft_note = usage
-                .avg_ttft_ms
-                .map(|ttft| format!(" with {} average TTFT", format_duration_ms(ttft)))
-                .unwrap_or_default();
-            items.push(HighlightItem {
-                severity: HighlightSeverity::Warn,
-                category: "Latency",
-                title: format!("Elevated turn latency ({})", format_duration_ms(avg_ms)),
-                detail: format!(
-                    "Average turn duration reached {}{}.",
-                    format_duration_ms(avg_ms),
-                    ttft_note
-                ),
-            });
-        }
+    #[test]
+    fn weighted_mean_returns_none_when_all_weights_zero_or_values_missing() {
+        let items = [(0u64, Some(10.0)), (5u64, None)];
+        assert_eq!(weighted_mean(&items, |&pair| pair), None);
     }
 
-    if let Some(hit_pct) = usage.cache_hit_pct {
-        if hit_pct < 25.0 && usage.turns >= 5 {
-            items.push(HighlightItem {
-                severity: HighlightSeverity::Warn,
-                category: "Prompt Cache",
-                title: format!("Low cache hit rate ({})", format_pct(hit_pct)),
-                detail: "Fewer than a quarter of prompt tokens were served from provider cache."
-                    .to_owned(),
-            });
-        } else if hit_pct >= 60.0 {
-            items.push(HighlightItem {
-                severity: HighlightSeverity::Info,
-                category: "Prompt Cache",
-                title: format!("Strong cache hit rate ({})", format_pct(hit_pct)),
-                detail: "Most prompt tokens were served from provider cache in this window."
-                    .to_owned(),
-            });
-        }
+    #[test]
+    fn active_days_count_ignores_zero_value_days() {
+        let heatmap = [
+            DailyActivity {
+                date: "2026-12-01".to_owned(),
+                value: 0,
+                level: 0,
+            },
+            DailyActivity {
+                date: "2026-12-02".to_owned(),
+                value: 42,
+                level: 1,
+            },
+            DailyActivity {
+                date: "2026-12-03".to_owned(),
+                value: 0,
+                level: 0,
+            },
+        ];
+        assert_eq!(active_days_count(&heatmap), 1);
     }
 }

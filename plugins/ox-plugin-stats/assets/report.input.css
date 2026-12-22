@@ -1,9 +1,6 @@
 @import 'tailwindcss' source(none);
 @source "./report.html";
-@source "./report.js";
-@source "../src/html.rs";
-@source "../src/html";
-@source not "../src/html/tests.rs";
+@source inline("sr-only mt-2 font-mono");
 
 :root {
   color-scheme: light dark;
@@ -113,7 +110,7 @@
   }
 
   .skip-link {
-    @apply sr-only z-50 rounded-md bg-accent px-4 py-3 font-semibold text-on-accent no-underline focus:not-sr-only focus:fixed focus:top-4 focus:left-4;
+    @apply sr-only z-50 rounded-md bg-accent px-4 py-3 font-semibold text-on-accent no-underline focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:px-4 focus:py-3;
   }
 
   .report-main {

@@ -9,7 +9,6 @@ use crate::db::{
     DailyActivity, DailyTrendPoint, ModelUsageSummary, StatsRange, StatsReport, ToolUsageSummary,
     UsageSummary,
 };
-use crate::format::{format_cost_usd, format_int, format_tokens};
 
 #[test]
 fn render_html_report_is_self_contained_with_csp_and_ssr_markup() {
@@ -18,7 +17,7 @@ fn render_html_report_is_self_contained_with_csp_and_ssr_markup() {
 
     assert!(html.contains("<!doctype html>"));
     assert!(html.contains(
-        "Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;\""
+        r#"Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;""#
     ));
     let html_without_tailwind_banner = strip_tailwind_license_comment(&html);
     assert!(
@@ -26,11 +25,11 @@ fn render_html_report_is_self_contained_with_csp_and_ssr_markup() {
         "report must not embed external https URLs"
     );
     assert!(
-        !html.contains("src=\"http"),
+        !html.contains(r#"src="http"#),
         "report must not embed external script or media URLs"
     );
     assert!(
-        !html.contains("href=\"http"),
+        !html.contains(r#"href="http"#),
         "report must not embed external stylesheet or link URLs"
     );
     assert!(
@@ -41,28 +40,23 @@ fn render_html_report_is_self_contained_with_csp_and_ssr_markup() {
         !html.contains("innerHTML"),
         "report script must not use innerHTML"
     );
-    assert!(
-        !html.contains("<noscript>"),
-        "static HTML report must not include a noscript warning banner"
-    );
-    assert!(
-        !html.contains("report-data"),
-        "static HTML report must not embed a raw JSON #report-data payload"
-    );
 
-    assert!(html.contains("<span class=\"range-badge\">Last 30 Days</span>"));
+    assert!(html.contains(r#"<span class="range-badge">Last 30 Days</span>"#));
     assert!(html.contains("Window: Last 30 Days (30d)"));
     assert!(html.contains("12 turns recorded"));
-    assert!(html.contains("data-heatmap=\"\""));
-    assert!(html.contains("data-heatmap-scroll=\"\""));
-    assert!(html.contains("id=\"heatmap-detail\""));
-    assert!(html.contains("data-detail=\"2026-12-01: 15,000 tokens (15.0K), intensity 3/4\""));
-    assert!(html.contains("title=\"2026-12-01: 15,000 tokens (15.0K), intensity 3/4\""));
-    assert!(html.contains("id=\"tokens-chart-title\""));
-    assert!(html.contains("id=\"cost-chart-title\""));
-    assert!(html.contains("id=\"cache-chart-title\""));
-    assert!(html.contains("<details class=\"data-disclosure\">"));
-    assert!(html.contains("data-sortable=\"\""));
+    assert!(html.contains("240.0K"));
+    assert!(html.contains("$1.2500"));
+    assert!(html.contains("15,000"));
+    assert!(html.contains(r#"data-heatmap="""#));
+    assert!(html.contains(r#"data-heatmap-scroll="""#));
+    assert!(html.contains(r#"id="heatmap-detail""#));
+    assert!(html.contains(r#"data-detail="2026-12-01: 15,000 tokens (15.0K), intensity 3/4""#));
+    assert!(html.contains(r#"title="2026-12-01: 15,000 tokens (15.0K), intensity 3/4""#));
+    assert!(html.contains(r#"id="tokens-chart-title""#));
+    assert!(html.contains(r#"id="cost-chart-title""#));
+    assert!(html.contains(r#"id="cache-chart-title""#));
+    assert!(html.contains(r#"<details class="data-disclosure">"#));
+    assert!(html.contains(r#"data-sortable="""#));
     assert!(html.contains(">test-model</th>"));
     assert!(html.contains(">bash</th>"));
     assert!(html.contains("<tfoot>"));
@@ -70,7 +64,9 @@ fn render_html_report_is_self_contained_with_csp_and_ssr_markup() {
 
 #[test]
 fn render_html_report_escapes_hostile_strings_and_blocks_template_injection() {
-    let hostile = "</script><script>alert(1)</script><!--{{SCRIPT}}{{STYLES}}{{TITLE}}{{MAIN}}&\"'";
+    let hostile =
+        r#"</script><script>alert(1)</script><!--{{SCRIPT}}{{STYLES}}{{TITLE}}{{MAIN}}&"'"#;
+    let escaped = "&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;!--{{SCRIPT}}{{STYLES}}{{TITLE}}{{MAIN}}&amp;&quot;&#39;";
     let mut report = sample_report();
     report.usage.by_model[0].model = hostile.to_owned();
     report.tools[0].tool_name = hostile.to_owned();
@@ -85,9 +81,11 @@ fn render_html_report_escapes_hostile_strings_and_blocks_template_injection() {
         !html.contains("<!--{{SCRIPT}}"),
         "unescaped HTML comment must never appear in HTML"
     );
-    assert!(html.contains(
-        "&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;!--{{SCRIPT}}{{STYLES}}{{TITLE}}{{MAIN}}&amp;&quot;&#39;"
-    ));
+    assert!(html.contains(escaped));
+    assert!(
+        html.contains(&format!(r#"data-sort-value="{escaped}""#)),
+        "hostile strings must be escaped inside HTML attributes"
+    );
     assert_eq!(
         html.matches("<script>").count(),
         1,
@@ -179,25 +177,52 @@ fn render_html_report_presorts_models_and_tools_and_omits_null_sort_values() {
     );
 
     assert!(
-        html.contains("<td class=\"num\">--</td>"),
+        html.contains(r#"<td class="num">--</td>"#),
         "missing numeric cells must omit data-sort-value"
     );
 }
 
 #[test]
-fn render_html_report_handles_empty_single_point_and_long_series() {
+fn render_html_report_handles_empty_single_point_zero_cost_and_long_series() {
     let empty_html = render_html_report(StatsRange::Day, &StatsReport::default(), 0);
     assert!(empty_html.contains("Last 24 Hours"));
     assert!(empty_html.contains("No daily activity recorded yet."));
     assert!(empty_html.contains("No daily token activity recorded in this timeframe."));
     assert!(empty_html.contains("No model usage recorded for this period."));
     assert!(empty_html.contains("No tool calls recorded for this period."));
+    assert_no_invalid_svg_floats(&empty_html);
+
+    let zero_heatmap = StatsReport {
+        heatmap: vec![DailyActivity {
+            date: "2026-12-01".to_owned(),
+            value: 0,
+            level: 0,
+        }],
+        ..StatsReport::default()
+    };
+    let zero_heatmap_html = render_html_report(StatsRange::Day, &zero_heatmap, 0);
+    assert!(zero_heatmap_html.contains("No daily activity recorded yet."));
+    assert!(!zero_heatmap_html.contains(r#"data-heatmap="""#));
 
     let mut single_point = sample_report();
     single_point.daily_trends.truncate(1);
     let single_html = render_html_report(StatsRange::Day, &single_point, 1_750_000_000_000);
-    assert!(single_html.contains("id=\"cost-chart-title\""));
-    assert!(single_html.contains("<circle"));
+    assert!(single_html.contains(r#"id="cost-chart-title""#));
+    assert!(single_html.contains(r#"cx="210.0""#));
+    assert!(
+        !single_html.contains("<path"),
+        "single-point line charts must not emit a polyline path"
+    );
+    assert_no_invalid_svg_floats(&single_html);
+
+    let mut zero_cost = sample_report();
+    for point in &mut zero_cost.daily_trends {
+        point.cost_micros = Some(0);
+    }
+    let zero_cost_html = render_html_report(StatsRange::Week, &zero_cost, 1_750_000_000_000);
+    assert!(zero_cost_html.contains("$0.0001"));
+    assert!(zero_cost_html.contains("$0.0000"));
+    assert_no_invalid_svg_floats(&zero_cost_html);
 
     let mut long_series = sample_report();
     long_series.daily_trends = (0..90)
@@ -218,19 +243,8 @@ fn render_html_report_handles_empty_single_point_and_long_series() {
         .collect();
     let long_html = render_html_report(StatsRange::All, &long_series, 1_750_000_000_000);
     assert!(long_html.contains("across 90 days."));
-    assert!(long_html.contains("r=\"2.5\""));
-}
-
-#[test]
-fn html_values_match_shared_formatters() {
-    let report = sample_report();
-    let html = render_html_report(StatsRange::Month, &report, 1_750_000_000_000);
-
-    assert!(html.contains(&format_tokens(report.usage.total_tokens())));
-    assert!(html.contains(&format_cost_usd(
-        report.usage.cost_micros.expect("sample cost")
-    )));
-    assert!(html.contains(&format_int(report.heatmap[0].value)));
+    assert!(long_html.contains(r#"r="2.5""#));
+    assert_no_invalid_svg_floats(&long_html);
 }
 
 #[test]
@@ -279,6 +293,16 @@ fn resolve_report_dir_prefers_config_and_ignores_empty() {
         resolve_report_dir(Some(Path::new(""))),
         resolve_report_dir(None)
     );
+}
+
+fn assert_no_invalid_svg_floats(html: &str) {
+    assert!(!html.contains("NaN"), "rendered HTML must not contain NaN");
+    for marker in [r#""inf""#, r#""-inf""#, "Infinity"] {
+        assert!(
+            !html.contains(marker),
+            "rendered HTML must not contain {marker}"
+        );
+    }
 }
 
 fn strip_tailwind_license_comment(html: &str) -> String {

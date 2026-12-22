@@ -56,7 +56,6 @@ noclobber
 nohup
 noindex
 NOMEM
-noscript
 NTFS
 nums
 openpty

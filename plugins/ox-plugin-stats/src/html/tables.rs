@@ -18,8 +18,17 @@ struct ColumnSpec {
 struct SortableCell {
     display: String,
     sort_value: Option<String>,
-    num: bool,
     mono: bool,
+}
+
+struct SortableTable<'a> {
+    heading_id: &'static str,
+    title: &'static str,
+    caption: &'static str,
+    empty_text: &'static str,
+    columns: &'a [ColumnSpec],
+    rows: &'a [Vec<SortableCell>],
+    footer: &'a [String],
 }
 
 const MODEL_COLUMNS: [ColumnSpec; 10] = [
@@ -179,13 +188,15 @@ pub(super) fn render_models_table(w: &mut HtmlWriter, usage: &UsageSummary) {
 
     render_sortable_table(
         w,
-        "models-table-heading",
-        "Model breakdown",
-        "Click any column header to sort models. Totals stay pinned in the footer.",
-        "No model usage recorded for this period. Run a session in oxide-code to collect metrics.",
-        &MODEL_COLUMNS,
-        &rows,
-        &footer,
+        &SortableTable {
+            heading_id: "models-table-heading",
+            title: "Model breakdown",
+            caption: "Click any column header to sort models. Totals stay pinned in the footer.",
+            empty_text: "No model usage recorded for this period. Run a session in oxide-code to collect metrics.",
+            columns: &MODEL_COLUMNS,
+            rows: &rows,
+            footer: &footer,
+        },
     );
 }
 
@@ -231,55 +242,47 @@ pub(super) fn render_tools_table(w: &mut HtmlWriter, tools: &[ToolUsageSummary])
 
     render_sortable_table(
         w,
-        "tools-table-heading",
-        "Tool execution breakdown",
-        "Click any column header to sort tools. Weighted averages appear in the footer.",
-        "No tool calls recorded for this period. Tool metrics appear after PostToolUse events.",
-        &TOOL_COLUMNS,
-        &rows,
-        &footer,
+        &SortableTable {
+            heading_id: "tools-table-heading",
+            title: "Tool execution breakdown",
+            caption: "Click any column header to sort tools. Weighted averages appear in the footer.",
+            empty_text: "No tool calls recorded for this period. Tool metrics appear after PostToolUse events.",
+            columns: &TOOL_COLUMNS,
+            rows: &rows,
+            footer: &footer,
+        },
     );
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "table section renderer takes explicit static labels and pre-built rows"
-)]
-fn render_sortable_table(
-    w: &mut HtmlWriter,
-    heading_id: &str,
-    title: &str,
-    caption: &str,
-    empty_text: &str,
-    columns: &[ColumnSpec],
-    rows: &[Vec<SortableCell>],
-    footer: &[String],
-) {
-    let full_caption = format!("{title}. {caption}");
+fn render_sortable_table(w: &mut HtmlWriter, table: &SortableTable<'_>) {
+    let full_caption = format!("{}. {}", table.title, table.caption);
 
     w.el(
         "section",
-        &[("class", "report-section"), ("aria-labelledby", heading_id)],
+        &[
+            ("class", "report-section"),
+            ("aria-labelledby", table.heading_id),
+        ],
         |w| {
             w.text_el(
                 "h2",
-                &[("id", heading_id), ("class", "section-heading")],
-                title,
+                &[("id", table.heading_id), ("class", "section-heading")],
+                table.title,
             );
 
-            if rows.is_empty() {
-                w.text_el("div", &[("class", "empty-state")], empty_text);
+            if table.rows.is_empty() {
+                w.text_el("div", &[("class", "empty-state")], table.empty_text);
                 return;
             }
 
-            w.text_el("p", &[("class", "table-hint")], caption);
+            w.text_el("p", &[("class", "table-hint")], table.caption);
             w.el(
                 "div",
                 &[
                     ("class", "table-scroll"),
                     ("tabindex", "0"),
                     ("role", "region"),
-                    ("aria-labelledby", heading_id),
+                    ("aria-labelledby", table.heading_id),
                 ],
                 |w| {
                     w.el(
@@ -287,9 +290,9 @@ fn render_sortable_table(
                         &[("class", "data-table"), ("data-sortable", "")],
                         |w| {
                             w.text_el("caption", &[("class", "sr-only")], &full_caption);
-                            render_table_head(w, columns);
-                            render_table_body(w, rows);
-                            render_table_foot(w, columns, footer);
+                            render_table_head(w, table.columns);
+                            render_table_body(w, table.columns, table.rows);
+                            render_table_foot(w, table.columns, table.footer);
                         },
                     );
                 },
@@ -336,12 +339,12 @@ fn render_table_head(w: &mut HtmlWriter, columns: &[ColumnSpec]) {
     });
 }
 
-fn render_table_body(w: &mut HtmlWriter, rows: &[Vec<SortableCell>]) {
+fn render_table_body(w: &mut HtmlWriter, columns: &[ColumnSpec], rows: &[Vec<SortableCell>]) {
     w.el("tbody", &[], |w| {
         for row in rows {
             w.el("tr", &[], |w| {
-                for (idx, cell) in row.iter().enumerate() {
-                    let cls = match (cell.num, cell.mono) {
+                for (idx, (col, cell)) in columns.iter().zip(row.iter()).enumerate() {
+                    let cls = match (col.num, cell.mono) {
                         (true, true) => Some("num font-mono"),
                         (true, false) => Some("num"),
                         (false, true) => Some("font-mono"),
@@ -384,7 +387,6 @@ fn string_cell(value: &str) -> SortableCell {
     SortableCell {
         display: value.to_owned(),
         sort_value: Some(value.to_owned()),
-        num: false,
         mono: true,
     }
 }
@@ -393,7 +395,6 @@ fn u64_cell(value: u64, display: String) -> SortableCell {
     SortableCell {
         display,
         sort_value: Some(value.to_string()),
-        num: true,
         mono: false,
     }
 }
@@ -402,7 +403,6 @@ fn f64_cell(value: f64, display: String) -> SortableCell {
     SortableCell {
         display,
         sort_value: value.is_finite().then(|| value.to_string()),
-        num: true,
         mono: false,
     }
 }
@@ -411,7 +411,6 @@ fn opt_f64_cell(value: Option<f64>, format: fn(f64) -> String) -> SortableCell {
     SortableCell {
         display: format_opt(value, format),
         sort_value: value.filter(|v| v.is_finite()).map(|v| v.to_string()),
-        num: true,
         mono: false,
     }
 }
@@ -420,7 +419,6 @@ fn opt_i64_cell(value: Option<i64>, format: fn(i64) -> String) -> SortableCell {
     SortableCell {
         display: format_opt(value, format),
         sort_value: value.map(|v| v.to_string()),
-        num: true,
         mono: false,
     }
 }

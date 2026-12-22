@@ -27,7 +27,7 @@ pub(super) fn render_heatmap(w: &mut HtmlWriter, report: &StatsReport) {
                 "Activity heatmap (last 24 weeks)",
             );
 
-            if report.heatmap.is_empty() {
+            if active_days_count(&report.heatmap) == 0 {
                 w.el("div", &[("class", "surface-card")], |w| {
                     w.text_el(
                         "div",

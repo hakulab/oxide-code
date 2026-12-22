@@ -3,9 +3,8 @@
 mod charts;
 mod dom;
 mod heatmap;
+mod highlights;
 mod tables;
-#[cfg(test)]
-mod tests;
 
 use std::fs;
 use std::io;
@@ -16,13 +15,14 @@ use ox_sys::{fs as ox_fs, xdg};
 use self::charts::render_trends;
 use self::dom::{HtmlWriter, escape_html};
 use self::heatmap::render_heatmap;
+use self::highlights::derive_highlights;
 use self::tables::{render_models_table, render_tools_table};
 use crate::db::{StatsRange, StatsReport, UsageSummary};
 use crate::format::{
     EMPTY_METRIC, format_cost_usd, format_display_timestamp, format_duration_ms,
     format_filename_timestamp, format_int, format_opt, format_pct, format_tokens, format_tps,
 };
-use crate::metrics::{derive_highlights, optional_ratio_pct};
+use crate::metrics::optional_ratio_pct;
 
 const OX_STATS_REPORT_DIR_ENV: &str = "OX_STATS_REPORT_DIR";
 const REPORT_HTML_TEMPLATE: &str = include_str!("../assets/report.html");
@@ -95,30 +95,6 @@ pub fn render_html_report(range: StatsRange, report: &StatsReport, now_ms: i64) 
             ("{{SCRIPT}}", REPORT_JS),
         ],
     )
-}
-
-fn substitute_template(template: &str, replacements: &[(&str, &str)]) -> String {
-    let extra: usize = replacements.iter().map(|(_, value)| value.len()).sum();
-    let mut out = String::with_capacity(template.len().saturating_add(extra));
-    let mut rest = template;
-    while let Some(open) = rest.find("{{") {
-        out.push_str(&rest[..open]);
-        let after_open = &rest[open + 2..];
-        if let Some(close) = after_open.find("}}") {
-            let token = &rest[open..open + 2 + close + 2];
-            if let Some((_, value)) = replacements.iter().find(|&&(key, _)| key == token) {
-                out.push_str(value);
-            } else {
-                out.push_str(token);
-            }
-            rest = &after_open[close + 2..];
-        } else {
-            out.push_str(&rest[open..]);
-            rest = "";
-        }
-    }
-    out.push_str(rest);
-    out
 }
 
 fn render_header(w: &mut HtmlWriter, range: StatsRange, generated_at: &str) {
@@ -273,3 +249,30 @@ fn render_footer(w: &mut HtmlWriter, range: StatsRange) {
         w.text_el("span", &[], &window_text);
     });
 }
+
+fn substitute_template(template: &str, replacements: &[(&str, &str)]) -> String {
+    let extra: usize = replacements.iter().map(|(_, value)| value.len()).sum();
+    let mut out = String::with_capacity(template.len().saturating_add(extra));
+    let mut rest = template;
+    while let Some(open) = rest.find("{{") {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 2..];
+        if let Some(close) = after_open.find("}}") {
+            let token = &rest[open..open + 2 + close + 2];
+            if let Some((_, value)) = replacements.iter().find(|&&(key, _)| key == token) {
+                out.push_str(value);
+            } else {
+                out.push_str(token);
+            }
+            rest = &after_open[close + 2..];
+        } else {
+            out.push_str(&rest[open..]);
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests;
