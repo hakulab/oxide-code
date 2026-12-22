@@ -19,8 +19,9 @@ use ratatui::layout::Position;
 use ratatui::style::Modifier;
 
 use super::{
-    ctrl, key, render_snapshot, render_snapshot_matrix, render_snapshot_with_cursor,
-    render_to_string, render_with_cursor, shift, test_app, type_text,
+    ctrl, key, render_frame, render_frame_with_visible_cursor, render_snapshot,
+    render_snapshot_matrix, render_snapshot_with_cursor, render_to_string, render_with_cursor,
+    shift, test_app, type_text,
 };
 use crate::ModePolicySummary;
 use crate::app::{App, PluginLoadKind};
@@ -32,7 +33,7 @@ use crate::style::config::{
     GlyphFrames, InputBorderStyle, LayoutSlot, TaskStripSegment, TuiConfig,
     load_builtin_tui_preset, resolve_tui_config,
 };
-use crate::test_support::{plugin_task_started, spawn_subagent_event};
+use crate::test_support::{buffer_text, plugin_task_started, spawn_subagent_event};
 
 #[test]
 fn render_shows_borderless_transcript_prompt_placeholder_and_status_bar() {
@@ -283,6 +284,110 @@ fn render_input_border_styles_and_cursor_positioning() {
         });
 
     assert_snapshot!(render_snapshot_matrix(sections));
+}
+
+#[test]
+fn render_busy_composer_keeps_cursor_visible_with_dimmed_chrome() {
+    let mut app = test_app();
+    app.submit_user_message("run checks".into(), Vec::new());
+    assert!(app.is_busy());
+
+    let (empty_buf, empty_cursor) = render_frame_with_visible_cursor(&app, 80, 14);
+    let empty_screen = buffer_text(&empty_buf);
+    let composer_y = u16::try_from(find_row(&empty_screen, "Working...")).expect("row fits u16");
+
+    assert_eq!(empty_cursor, Some(Position::new(2, composer_y)));
+    assert_eq!(
+        empty_buf[(0, composer_y - 1)].style().fg,
+        app.theme().chrome.border.fg,
+        "busy composer border should remain dimmed"
+    );
+    assert_eq!(
+        empty_buf[(0, composer_y)].style().fg,
+        app.theme().chrome.muted.fg,
+        "busy composer prompt should remain dimmed"
+    );
+
+    type_text(&mut app, "steer");
+
+    let (typed_buf, typed_cursor) = render_frame_with_visible_cursor(&app, 80, 14);
+    let typed_screen = buffer_text(&typed_buf);
+    let typed_y = u16::try_from(find_row(&typed_screen, "❯ steer")).expect("row fits u16");
+
+    assert_eq!(typed_cursor, Some(Position::new(7, typed_y)));
+    assert_eq!(
+        typed_buf[(0, typed_y - 1)].style().fg,
+        app.theme().chrome.border.fg,
+        "busy composer border should remain dimmed while typing"
+    );
+}
+
+#[test]
+fn render_busy_composer_yields_cursor_to_non_composer_focus() {
+    let mut app = test_app();
+    app.submit_user_message("run checks".into(), Vec::new());
+    type_text(&mut app, "draft");
+    app.open_overlay(Overlay::confirm("Quit", "Exit now?"));
+
+    let (_, overlay_cursor) = render_frame_with_visible_cursor(&app, 80, 14);
+
+    assert_eq!(
+        overlay_cursor, None,
+        "composer must hide cursor while an overlay is open"
+    );
+
+    _ = app.handle_key(key(KeyCode::Esc));
+    assert!(app.overlay().is_none());
+    app.apply_team_event(spawn_subagent_event(
+        "reviewer",
+        "checking diff",
+        TeammateState::Running,
+    ));
+    assert!(app.focus_task_strip());
+
+    let (_, task_cursor) = render_frame_with_visible_cursor(&app, 80, 14);
+
+    assert_eq!(
+        task_cursor, None,
+        "busy main composer must hide cursor while task strip is focused"
+    );
+
+    app.open_side_chat(None, "Audit".into(), app.messages().to_vec(), 1);
+
+    let (side_buf, side_cursor) = render_frame_with_visible_cursor(&app, 120, 24);
+    let split_x = (0..120u16)
+        .find(|&x| side_buf[(x, 0)].symbol() == "╭")
+        .expect("side pane top-left border");
+    let cursor_x = side_cursor
+        .expect("focused side chat must keep cursor visible")
+        .x;
+
+    assert!(
+        cursor_x >= split_x,
+        "busy main composer must not steal cursor from focused side chat ({cursor_x} < {split_x})"
+    );
+
+    app.unfocus_side_chat();
+
+    let (returned_buf, returned_cursor) = render_frame_with_visible_cursor(&app, 120, 24);
+    let returned_screen = buffer_text(&returned_buf);
+    let returned_composer_y =
+        u16::try_from(find_row(&returned_screen, "❯ draft")).expect("row fits u16");
+
+    assert_eq!(
+        returned_cursor,
+        Some(Position::new(7, returned_composer_y)),
+        "leaving side chat must return cursor to busy main composer"
+    );
+
+    _ = app.open_diff_pane(true);
+
+    let (_, diff_cursor) = render_frame_with_visible_cursor(&app, 120, 24);
+
+    assert_eq!(
+        diff_cursor, None,
+        "busy main composer must hide cursor while diff pane is focused"
+    );
 }
 
 #[test]
@@ -1564,8 +1669,8 @@ fn render_main_composer_scrolls_vertically_past_max_height_and_adjusts_cursor_an
         .join("\n");
     app.set_input(lines);
 
-    let (buf, cursor) = super::render_frame(&app, 80, 16);
-    let screen = crate::test_support::buffer_text(&buf);
+    let (buf, cursor) = render_frame(&app, 80, 16);
+    let screen = buffer_text(&buf);
     assert!(
         screen.contains("composer-line-7"),
         "cursor's tail line must be visible in:\n{screen}"
@@ -1598,8 +1703,8 @@ fn render_main_composer_scrolls_vertically_past_max_height_and_adjusts_cursor_an
         app.handle_key(key(KeyCode::Left));
     }
     assert_eq!(app.cursor(), 0);
-    let (buf_top, cursor_top) = super::render_frame(&app, 80, 16);
-    let screen_top = crate::test_support::buffer_text(&buf_top);
+    let (buf_top, cursor_top) = render_frame(&app, 80, 16);
+    let screen_top = buffer_text(&buf_top);
     assert!(
         screen_top.contains("composer-line-0"),
         "moving cursor back to start must show top line in:\n{screen_top}"
