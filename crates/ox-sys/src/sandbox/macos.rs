@@ -156,20 +156,23 @@ fn build_seatbelt_profile(spec: &SandboxSpec) -> (String, Vec<(String, OsString)
         let key = format!("WRITABLE_ROOT_{idx}");
         params.push((key.clone(), root.as_os_str().to_os_string()));
         if ro_keys.is_empty() {
-            _ = writeln!(profile, "(allow file-write* (subpath (param \"{key}\")))");
+            _ = writeln!(profile, r#"(allow file-write* (subpath (param "{key}")))"#);
         } else {
             _ = writeln!(profile, "(allow file-write*");
             _ = writeln!(profile, "  (require-all");
-            _ = writeln!(profile, "    (subpath (param \"{key}\"))");
+            _ = writeln!(profile, r#"    (subpath (param "{key}"))"#);
             for ro_key in &ro_keys {
-                _ = writeln!(profile, "    (require-not (subpath (param \"{ro_key}\")))");
+                _ = writeln!(profile, r#"    (require-not (subpath (param "{ro_key}")))"#);
             }
             _ = writeln!(profile, "  ))");
         }
     }
 
     for ro_key in &ro_keys {
-        _ = writeln!(profile, "(deny file-write* (subpath (param \"{ro_key}\")))");
+        _ = writeln!(
+            profile,
+            r#"(deny file-write* (subpath (param "{ro_key}")))"#
+        );
     }
 
     let ancestors = collect_protected_ancestors(&spec.writable_roots, &spec.read_only_subpaths);
@@ -178,15 +181,15 @@ fn build_seatbelt_profile(spec: &SandboxSpec) -> (String, Vec<(String, OsString)
         params.push((key.clone(), ancestor.as_os_str().to_os_string()));
         _ = writeln!(
             profile,
-            "(deny file-write-unlink (literal (param \"{key}\")))"
+            r#"(deny file-write-unlink (literal (param "{key}")))"#
         );
     }
 
     for (idx, deny_path) in spec.deny_read_paths.iter().enumerate() {
         let key = format!("DENY_READ_{idx}");
         params.push((key.clone(), deny_path.as_os_str().to_os_string()));
-        _ = writeln!(profile, "(deny file-read* (subpath (param \"{key}\")))");
-        _ = writeln!(profile, "(deny file-write* (subpath (param \"{key}\")))");
+        _ = writeln!(profile, r#"(deny file-read* (subpath (param "{key}")))"#);
+        _ = writeln!(profile, r#"(deny file-write* (subpath (param "{key}")))"#);
     }
 
     if spec.allow_network {
