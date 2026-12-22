@@ -68,7 +68,9 @@ pub use self::types::{
     TranscriptEntry,
 };
 #[cfg(test)]
-pub use self::types::{CODE_BLOCK_COPIED_TTL, QUIT_CONFIRM_WINDOW};
+pub use self::types::{
+    CODE_BLOCK_COPIED_TTL, PERMISSION_GUARD_WINDOW, PERMISSION_TYPING_RECENCY, QUIT_CONFIRM_WINDOW,
+};
 pub(crate) use self::types::{PendingCompact, PluginLoadKind};
 use crate::doctor::DoctorRunner;
 use crate::hints::{ActiveHint, HintEngine, HintStore};
@@ -1117,6 +1119,14 @@ impl App {
 
     pub const fn record_activity(&mut self, now: Instant) {
         self.activity.record_activity(now);
+    }
+
+    pub(super) const fn record_typing(&mut self, now: Instant) {
+        self.activity.record_typing(now);
+    }
+
+    pub(super) const fn clear_typing(&mut self) {
+        self.activity.clear_typing();
     }
 
     pub(crate) fn idle_compaction_deadline(

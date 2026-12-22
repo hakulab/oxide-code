@@ -257,19 +257,24 @@ impl App {
         }
     }
 
-    pub(super) fn handle_side_chat_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+    pub(super) fn handle_side_chat_key(
+        &mut self,
+        key: KeyEvent,
+        now: Instant,
+    ) -> Option<AppAction> {
         if let Some(command) = self.keymap.resolve(&key) {
-            return self.execute_side_chat_command(command);
+            return self.execute_side_chat_command(command, now);
         }
         if let Some(ch) = plain_char(key)
             && let Some(side) = self.side_chat.as_mut()
         {
             side.input.insert_char(ch);
+            self.record_typing(now);
         }
         None
     }
 
-    fn execute_side_chat_command(&mut self, command: CommandId) -> Option<AppAction> {
+    fn execute_side_chat_command(&mut self, command: CommandId, now: Instant) -> Option<AppAction> {
         match command {
             CommandId::ToggleSideChat => self.toggle_side_chat(),
 
@@ -314,7 +319,7 @@ impl App {
             }
 
             other => {
-                self.execute_side_input_command(other);
+                self.execute_side_input_command(other, now);
                 None
             }
         }
@@ -338,6 +343,7 @@ impl App {
     }
 
     fn submit_side_chat_input(&mut self) -> Option<AppAction> {
+        self.clear_typing();
         let side = self.side_chat.as_mut()?;
         if side.streaming {
             return None;
@@ -359,16 +365,31 @@ impl App {
         }
     }
 
-    fn execute_side_input_command(&mut self, command: CommandId) {
+    fn execute_side_input_command(&mut self, command: CommandId, now: Instant) {
         let Some(side) = self.side_chat.as_mut() else {
             return;
         };
-        match command {
-            CommandId::Backspace => side.input.backspace(),
-            CommandId::Delete | CommandId::DeleteOrEof => side.input.delete(),
-            CommandId::HistoryPrev => _ = side.input.move_up(),
-            CommandId::HistoryNext => _ = side.input.move_down(),
-            other => _ = apply_text_input_command(&mut side.input, other),
+        let mutated = match command {
+            CommandId::Backspace => {
+                side.input.backspace();
+                true
+            }
+            CommandId::Delete | CommandId::DeleteOrEof => {
+                side.input.delete();
+                true
+            }
+            CommandId::HistoryPrev => {
+                _ = side.input.move_up();
+                false
+            }
+            CommandId::HistoryNext => {
+                _ = side.input.move_down();
+                false
+            }
+            other => apply_text_input_command(&mut side.input, other),
+        };
+        if mutated {
+            self.record_typing(now);
         }
     }
 

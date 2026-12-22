@@ -734,6 +734,7 @@ pub(super) struct ActivityState {
     spinner_tick: usize,
     active_steering: Option<SteeringSender>,
     last_activity_at: Instant,
+    last_typing_at: Option<Instant>,
     idle_compacted_this_window: bool,
     recapped_this_window: bool,
 }
@@ -749,6 +750,7 @@ impl Default for ActivityState {
             spinner_tick: 0,
             active_steering: None,
             last_activity_at: Instant::now(),
+            last_typing_at: None,
             idle_compacted_this_window: false,
             recapped_this_window: false,
         }
@@ -828,6 +830,20 @@ impl ActivityState {
         self.last_activity_at = now;
         self.idle_compacted_this_window = false;
         self.recapped_this_window = false;
+    }
+
+    pub(super) const fn record_typing(&mut self, now: Instant) {
+        self.last_typing_at = Some(now);
+    }
+
+    pub(super) const fn clear_typing(&mut self) {
+        self.last_typing_at = None;
+    }
+
+    pub(super) fn take_recent_typing(&mut self, now: Instant, window: Duration) -> bool {
+        self.last_typing_at
+            .take()
+            .is_some_and(|typed_at| now.saturating_duration_since(typed_at) < window)
     }
 
     pub(super) fn idle_compaction_deadline(&self, timeout: Duration) -> Option<Instant> {

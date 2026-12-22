@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use indoc::indoc;
@@ -10,18 +11,22 @@ use ox_core::permissions::{
     PermissionGateContext, PermissionRequest, SessionMode, evaluate_tool_permission,
 };
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
 use serde_json::json;
 use tempfile::TempDir;
 
-use super::super::{AppAction, TranscriptEntry};
+use super::super::{
+    AppAction, PERMISSION_GUARD_WINDOW, PERMISSION_TYPING_RECENCY, TranscriptEntry,
+};
 use super::{ctrl, key, shift, test_app, type_text};
 use crate::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport};
 use crate::input::command::CommandEffect;
 use crate::input::inspector::InspectorStatus;
 use crate::input::keymap::{CommandId, KeyChord};
-use crate::input::overlay::{Overlay, OverlayOutcome};
+use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
 use crate::notices::NoticeSeverity;
-use crate::permissions::permission_channel;
+use crate::permissions::{PendingPermissionRequest, permission_channel};
+use crate::render::hit_map::HitTarget;
 use crate::style::config::{InputBorderStyle, TuiConfig};
 use crate::style::theme::Theme;
 use crate::test_support::buffer_text;
@@ -816,4 +821,300 @@ fn context_overlay_refreshes_live_on_turn_usage() {
         body.contains("30.0K / 100.0K (30.0%)"),
         "expected live-refreshed context body, got: {body}"
     );
+}
+
+#[test]
+fn permission_typing_guard_allows_immediate_hotkeys_when_idle_submitted_or_stale() {
+    let t0 = Instant::now();
+
+    let mut idle_app = test_app();
+    idle_app.set_task_clock_override(Some(t0));
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    idle_app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "echo hi" }),
+        None,
+        tx,
+    ));
+    assert!(!idle_app.is_permission_guard_active(t0));
+    assert_eq!(idle_app.handle_key_at(key('y'), t0), None);
+    assert_eq!(rx.try_recv().ok(), Some(PermissionDecision::Allow));
+
+    let mut submitted_app = test_app();
+    submitted_app.set_task_clock_override(Some(t0));
+    _ = submitted_app.handle_key_at(key('h'), t0);
+    _ = submitted_app.handle_key_at(key(KeyCode::Enter), t0 + Duration::from_millis(50));
+    let t_open = t0 + Duration::from_millis(100);
+    submitted_app.set_task_clock_override(Some(t_open));
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    submitted_app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "echo hi" }),
+        None,
+        tx,
+    ));
+    assert!(!submitted_app.is_permission_guard_active(t_open));
+    assert_eq!(submitted_app.handle_key_at(key('y'), t_open), None);
+    assert_eq!(rx.try_recv().ok(), Some(PermissionDecision::Allow));
+
+    let mut stale_app = test_app();
+    stale_app.set_task_clock_override(Some(t0));
+    _ = stale_app.handle_key_at(key('h'), t0);
+    let t_stale = t0 + PERMISSION_TYPING_RECENCY;
+    stale_app.set_task_clock_override(Some(t_stale));
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    stale_app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "echo hi" }),
+        None,
+        tx,
+    ));
+    assert!(!stale_app.is_permission_guard_active(t_stale));
+    assert_eq!(stale_app.handle_key_at(key('n'), t_stale), None);
+    assert_eq!(rx.try_recv().ok(), Some(PermissionDecision::Deny));
+}
+
+#[test]
+fn permission_typing_guard_absorbs_decision_and_nav_keys_then_unlocks_at_expiry() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(t0));
+    _ = app.handle_key_at(key('a'), t0);
+
+    let t_open = t0 + Duration::from_millis(200);
+    app.set_task_clock_override(Some(t_open));
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "rm -rf /tmp/demo" }),
+        None,
+        tx,
+    ));
+    assert!(app.is_permission_guard_active(t_open));
+    assert_eq!(
+        app.permission_guard_expiry(),
+        Some(t_open + PERMISSION_GUARD_WINDOW)
+    );
+
+    for (offset_ms, key_event) in [
+        (50, key('y')),
+        (100, key('a')),
+        (150, key('n')),
+        (200, key('d')),
+        (250, key(KeyCode::Enter)),
+        (300, key(KeyCode::Esc)),
+        (350, key(KeyCode::Tab)),
+        (400, key(KeyCode::Right)),
+        (450, key(KeyCode::Down)),
+    ] {
+        let t = t_open + Duration::from_millis(offset_ms);
+        assert_eq!(app.handle_key_at(key_event, t), None);
+        assert!(app.has_active_permission_overlay());
+        assert_eq!(rx.try_recv().ok(), None);
+        assert_eq!(
+            app.permission_guard_expiry(),
+            Some(t_open + PERMISSION_GUARD_WINDOW)
+        );
+    }
+
+    let t_unlock = t_open + PERMISSION_GUARD_WINDOW;
+    assert!(!app.is_permission_guard_active(t_unlock));
+    assert_eq!(app.handle_key_at(key('y'), t_unlock), None);
+    assert!(!app.has_active_permission_overlay());
+    assert_eq!(rx.try_recv().ok(), Some(PermissionDecision::Allow));
+}
+
+#[test]
+fn permission_typing_guard_extends_on_continued_non_decision_typing_burst() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(t0));
+    _ = app.handle_key_at(key('h'), t0);
+
+    let t_open = t0 + Duration::from_millis(100);
+    app.set_task_clock_override(Some(t_open));
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "echo burst" }),
+        None,
+        tx,
+    ));
+
+    let t_burst_1 = t_open + Duration::from_millis(300);
+    assert_eq!(app.handle_key_at(key('e'), t_burst_1), None);
+    assert_eq!(
+        app.permission_guard_expiry(),
+        Some(t_burst_1 + PERMISSION_GUARD_WINDOW)
+    );
+
+    let t_burst_2 = t_burst_1 + Duration::from_millis(300);
+    assert_eq!(app.handle_key_at(key(KeyCode::Backspace), t_burst_2), None);
+    assert_eq!(
+        app.permission_guard_expiry(),
+        Some(t_burst_2 + PERMISSION_GUARD_WINDOW)
+    );
+
+    let t_still_guarded = t_burst_2 + Duration::from_millis(200);
+    assert_eq!(app.handle_key_at(key('y'), t_still_guarded), None);
+    assert!(app.has_active_permission_overlay());
+    assert_eq!(rx.try_recv().ok(), None);
+
+    let t_unlock = t_burst_2 + PERMISSION_GUARD_WINDOW;
+    assert_eq!(app.handle_key_at(key('y'), t_unlock), None);
+    assert_eq!(rx.try_recv().ok(), Some(PermissionDecision::Allow));
+}
+
+#[test]
+fn permission_typing_guard_applies_to_exit_plan_mode_while_allowing_ctrl_c_and_mouse_click() {
+    let t0 = Instant::now();
+
+    let mut app = test_app();
+    app.set_task_clock_override(Some(t0));
+    _ = app.handle_key_at(key('x'), t0);
+    let t_open = t0 + Duration::from_millis(100);
+    app.set_task_clock_override(Some(t_open));
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        EXIT_PLAN_MODE_TOOL_NAME,
+        json!({ "summary": "Ready to implement" }),
+        None,
+        tx,
+    ));
+    assert!(matches!(app.overlay(), Some(Overlay::Confirm { .. })));
+    assert!(app.is_permission_guard_active(t_open));
+
+    assert_eq!(
+        app.handle_key_at(key('y'), t_open + Duration::from_millis(100)),
+        None
+    );
+    assert!(app.has_active_permission_overlay());
+    assert_eq!(rx.try_recv().ok(), None);
+
+    assert_eq!(
+        app.handle_key_at(ctrl('c'), t_open + Duration::from_millis(150)),
+        None
+    );
+    assert!(!app.has_active_permission_overlay());
+    assert_eq!(rx.try_recv().ok(), Some(PermissionDecision::Deny));
+
+    let mut click_app = test_app();
+    click_app.set_task_clock_override(Some(t0));
+    _ = click_app.handle_key_at(key('x'), t0);
+    click_app.set_task_clock_override(Some(t_open));
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    click_app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "echo click" }),
+        None,
+        tx,
+    ));
+    assert!(click_app.is_permission_guard_active(t_open));
+
+    let mut hit_map = crate::render::hit_map::HitMap::default();
+    hit_map.push(
+        ratatui::layout::Rect::new(0, 0, 20, 3),
+        HitTarget::PermissionButton(PermissionChoice::AllowOnce),
+    );
+    click_app.set_hit_map(hit_map);
+    assert_eq!(
+        click_app.handle_mouse_at(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 2,
+                row: 1,
+                modifiers: KeyModifiers::NONE,
+            },
+            t_open + Duration::from_millis(50),
+        ),
+        None
+    );
+    assert!(!click_app.has_active_permission_overlay());
+    assert_eq!(rx.try_recv().ok(), Some(PermissionDecision::Allow));
+}
+
+#[test]
+fn permission_typing_guard_does_not_leak_to_queued_followup_permission() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(t0));
+    _ = app.handle_key_at(key('t'), t0);
+
+    let t_open = t0 + Duration::from_millis(100);
+    app.set_task_clock_override(Some(t_open));
+    let (tx1, mut rx1) = tokio::sync::oneshot::channel();
+    let (tx2, mut rx2) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "echo first" }),
+        None,
+        tx1,
+    ));
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "echo second" }),
+        None,
+        tx2,
+    ));
+    assert!(app.is_permission_guard_active(t_open));
+
+    let t_resolve = t_open + Duration::from_millis(100);
+    assert!(t_resolve < t0 + PERMISSION_TYPING_RECENCY);
+    assert_eq!(app.handle_key_at(ctrl('c'), t_resolve), None);
+    assert_eq!(rx1.try_recv().ok(), Some(PermissionDecision::Deny));
+
+    assert!(app.has_active_permission_overlay());
+    assert!(!app.is_permission_guard_active(t_resolve));
+    assert_eq!(app.handle_key_at(key('y'), t_resolve), None);
+    assert_eq!(rx2.try_recv().ok(), Some(PermissionDecision::Allow));
+}
+
+#[test]
+fn permission_typing_guard_protects_side_chat_typing_and_clears_on_side_submit() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(t0));
+    app.open_side_chat(None, "Side".into(), Vec::new(), 0);
+
+    _ = app.handle_key_at(key('s'), t0);
+    let t_open = t0 + Duration::from_millis(100);
+    app.set_task_clock_override(Some(t_open));
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "echo side" }),
+        None,
+        tx,
+    ));
+    assert!(app.is_permission_guard_active(t_open));
+    assert_eq!(
+        app.handle_key_at(key('y'), t_open + Duration::from_millis(100)),
+        None
+    );
+    assert_eq!(rx.try_recv().ok(), None);
+    assert_eq!(
+        app.handle_key_at(key('y'), t_open + PERMISSION_GUARD_WINDOW),
+        None
+    );
+    assert_eq!(rx.try_recv().ok(), Some(PermissionDecision::Allow));
+
+    let t_side = t_open + PERMISSION_GUARD_WINDOW + Duration::from_millis(50);
+    app.set_task_clock_override(Some(t_side));
+    _ = app.handle_key_at(key('q'), t_side);
+    assert!(matches!(
+        app.handle_key_at(key(KeyCode::Enter), t_side + Duration::from_millis(20)),
+        Some(AppAction::SubmitSideChat { .. })
+    ));
+    let t_after_submit = t_side + Duration::from_millis(40);
+    app.set_task_clock_override(Some(t_after_submit));
+    let (tx2, mut rx2) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "echo after-side-submit" }),
+        None,
+        tx2,
+    ));
+    assert!(!app.is_permission_guard_active(t_after_submit));
+    assert_eq!(app.handle_key_at(key('y'), t_after_submit), None);
+    assert_eq!(rx2.try_recv().ok(), Some(PermissionDecision::Allow));
 }

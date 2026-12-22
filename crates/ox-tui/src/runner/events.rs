@@ -51,7 +51,8 @@ where
     let expired_quit = app.expire_pending_quit(now);
     let expired_notices = app.prune_expired_notices(now);
     let expired_copied = app.expire_copied_code_block(now);
-    if expired_quit || expired_notices || expired_copied {
+    let expired_permission_guard = app.expire_permission_guard(now);
+    if expired_quit || expired_notices || expired_copied || expired_permission_guard {
         redraw.needs_redraw = true;
     }
     sync_spinner_interval(app.needs_spinner(), spinner_tick);
@@ -85,6 +86,7 @@ pub(super) fn notice_expiry_deadline(app: &App) -> Option<(Instant, std::time::I
         app.quit_confirm_remaining(now)
             .map(|remaining| now + remaining),
         app.copied_code_block_expiry(),
+        app.permission_guard_expiry(),
     ]
     .into_iter()
     .flatten()
@@ -991,5 +993,6 @@ pub(super) fn handle_notice_expiry(
     _ = app.expire_pending_quit(prune_at);
     _ = app.prune_expired_notices(prune_at);
     _ = app.expire_copied_code_block(prune_at);
+    _ = app.expire_permission_guard(prune_at);
     redraw.needs_redraw = true;
 }

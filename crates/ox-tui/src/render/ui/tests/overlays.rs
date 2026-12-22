@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyModifiers, MouseEvent, MouseEventKind};
 use futures_util::StreamExt as _;
@@ -17,7 +18,7 @@ use super::{
     key, render_buffer, render_frame, render_snapshot, render_snapshot_matrix, render_to_string,
     row_text, test_app, type_text,
 };
-use crate::app::App;
+use crate::app::{App, PERMISSION_GUARD_WINDOW};
 use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget};
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::permissions::{PendingPermissionRequest, permission_channel};
@@ -914,5 +915,58 @@ fn searchable_overlays_place_cursor_on_search_bar_for_select_and_palette() {
         cjk_cursor.x < 18,
         "cursor must stay inside overlay inner width, got x={}",
         cjk_cursor.x
+    );
+}
+
+#[test]
+fn permission_overlay_renders_keys_guarded_hint_and_restores_hotkeys_after_expiry() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(t0));
+    _ = app.handle_key_at(key('t'), t0);
+
+    let t_open = t0 + Duration::from_millis(100);
+    app.set_task_clock_override(Some(t_open));
+    let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "cargo test" }),
+        None,
+        reply_tx,
+    ));
+
+    let guarded_buf = render_buffer(&app, 90, 16);
+    let guarded_screen = render_to_string(&app, 90, 16);
+    assert!(
+        guarded_screen.contains("Permission Required (keys guarded)"),
+        "expected guarded title hint:\n{guarded_screen}"
+    );
+    let allow_y = (0..guarded_buf.area.height)
+        .find(|&y| row_text(&guarded_buf, y).contains("[y] Allow once"))
+        .expect("allow button row");
+    let allow_row = row_text(&guarded_buf, allow_y);
+    let allow_x =
+        u16::try_from(allow_row[..allow_row.find("[y] Allow once").expect("btn")].width())
+            .expect("x fits u16");
+    assert_eq!(
+        guarded_buf[(allow_x, allow_y)].style().fg,
+        app.theme().chrome.muted.fg,
+        "guarded permission buttons should be dimmed with chrome.muted"
+    );
+
+    let t_unlock = t_open + PERMISSION_GUARD_WINDOW;
+    app.set_task_clock_override(Some(t_unlock));
+    assert!(app.expire_permission_guard(t_unlock));
+
+    let unlocked_buf = render_buffer(&app, 90, 16);
+    let unlocked_screen = render_to_string(&app, 90, 16);
+    assert!(
+        unlocked_screen.contains("Permission Required (y/a/n/d, Esc cancel)"),
+        "expected normal hotkey hint after guard expiry:\n{unlocked_screen}"
+    );
+    assert_eq!(
+        unlocked_buf[(allow_x, allow_y)].style().fg,
+        app.theme().overlay.selected.fg,
+        "unlocked selected permission button should restore overlay.selected style"
     );
 }

@@ -184,6 +184,7 @@ pub(super) fn render_overlay(
             cancel_label,
             scroll,
         } => {
+            let guarded = app.is_permission_guard_active(app.task_clock_now());
             let view = ConfirmView {
                 title,
                 message,
@@ -191,6 +192,7 @@ pub(super) fn render_overlay(
                 confirm_label,
                 cancel_label,
                 scroll,
+                guarded,
             };
             render_confirm_overlay(view, ctx, chrome.ascii, frame, area, hits);
         }
@@ -204,6 +206,7 @@ pub(super) fn render_overlay(
             selected,
             scroll,
         } => {
+            let guarded = app.is_permission_guard_active(app.task_clock_now());
             let view = PermissionView {
                 title,
                 message,
@@ -212,6 +215,7 @@ pub(super) fn render_overlay(
                 allow_session: *allow_session,
                 selected: *selected,
                 scroll,
+                guarded,
             };
             render_permission_overlay(view, ctx, chrome.ascii, frame, area, hits);
         }

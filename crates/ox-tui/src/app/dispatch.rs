@@ -212,7 +212,7 @@ impl App {
             FocusTarget::Normal(NormalFocus::SideChat) => {
                 self.pending_chord = None;
                 _ = self.clear_pending_quit_at(now);
-                return self.handle_side_chat_key(key);
+                return self.handle_side_chat_key(key, now);
             }
             FocusTarget::Normal(NormalFocus::DiffPane) => {
                 _ = self.clear_pending_quit_at(now);
@@ -239,7 +239,7 @@ impl App {
         }
 
         _ = self.clear_pending_quit_at(now);
-        self.insert_plain_char(key);
+        self.insert_plain_char(key, now);
         None
     }
 
@@ -379,6 +379,9 @@ impl App {
     }
 
     fn handle_overlay_key(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
+        if self.consume_guarded_permission_key(key, now) {
+            return None;
+        }
         let Some(outcome) = self.overlay.as_mut()?.overlay.handle_key(key) else {
             self.sync_theme_preview();
             return None;
@@ -549,7 +552,7 @@ impl App {
                 },
                 OverlayOutcome::Selected { index, .. },
             ) => Self::complete_rewind_conflict_overlay(turn_index, prefill, mode, *index),
-            (OverlayKind::PermissionConfirm, outcome) => {
+            (OverlayKind::PermissionConfirm { .. }, outcome) => {
                 let (decision, scope) = match outcome {
                     OverlayOutcome::Permission(choice) => (choice.decision(), choice.scope()),
                     OverlayOutcome::Confirmed(true) => {
@@ -557,7 +560,7 @@ impl App {
                     }
                     _ => (PermissionDecision::Deny, PermissionDecisionScope::Once),
                 };
-                self.resolve_active_permission(decision, scope);
+                self.resolve_active_permission_at(decision, scope, now);
                 None
             }
             _ => None,
@@ -574,7 +577,7 @@ impl App {
             None
         };
         if self.overlay.is_none() && self.active_permission.is_none() {
-            self.promote_next_permission();
+            self.promote_next_permission_at(now);
         }
         result
     }
@@ -793,10 +796,11 @@ impl App {
         }
     }
 
-    fn insert_plain_char(&mut self, key: KeyEvent) {
+    fn insert_plain_char(&mut self, key: KeyEvent, now: Instant) {
         if let Some(ch) = plain_char(key) {
             self.composer.input.insert_char(ch);
             self.composer.reset_history_browsing();
+            self.record_typing(now);
             self.refresh_trigger();
         }
     }
@@ -826,8 +830,14 @@ impl App {
                 self.clear_screen(None);
                 Some(AppAction::ClearScreen)
             }
-            CommandId::Submit => self.handle_submit(),
-            CommandId::SteerInterrupt => self.handle_steer_interrupt(),
+            CommandId::Submit => {
+                self.clear_typing();
+                self.handle_submit()
+            }
+            CommandId::SteerInterrupt => {
+                self.clear_typing();
+                self.handle_steer_interrupt()
+            }
             CommandId::OpenPalette => {
                 self.open_palette();
                 None
@@ -853,7 +863,7 @@ impl App {
                 Some(self.select_session_mode(next))
             }
             other => {
-                self.execute_input_command(other);
+                self.execute_input_command_at(other, now);
                 None
             }
         }
@@ -876,6 +886,7 @@ impl App {
             _ = self.clear_pending_quit_at(now);
             self.composer.delete_at_cursor();
             self.composer.reset_history_browsing();
+            self.record_typing(now);
             return None;
         }
 
@@ -1002,15 +1013,23 @@ impl App {
         expand_inline_skills(&text, trigger, skills)
     }
 
+    #[cfg(test)]
     pub(super) fn execute_input_command(&mut self, command: CommandId) {
+        let now = self.task_clock_now();
+        self.execute_input_command_at(command, now);
+    }
+
+    fn execute_input_command_at(&mut self, command: CommandId, now: Instant) {
         match command {
             CommandId::Backspace => {
                 self.composer.backspace_at_cursor();
                 self.composer.reset_history_browsing();
+                self.record_typing(now);
             }
             CommandId::Delete => {
                 self.composer.delete_at_cursor();
                 self.composer.reset_history_browsing();
+                self.record_typing(now);
             }
             CommandId::HistoryPrev => {
                 if self.composer.is_empty() && self.recall_pending_steering() {
@@ -1029,6 +1048,7 @@ impl App {
             other => {
                 if apply_text_input_command(&mut self.composer.input, other) {
                     self.composer.reset_history_browsing();
+                    self.record_typing(now);
                 }
             }
         }
