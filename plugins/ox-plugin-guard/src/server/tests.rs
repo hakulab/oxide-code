@@ -1004,12 +1004,10 @@ async fn auto_classifier_frames_invoke_subagent_and_redacts_truncated_failure() 
     "#})
     .expect("valid config");
 
-    let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
+    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
     let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
-
     let mut host_in = BufReader::new(host_rx);
-    let mut host_out = host_tx;
 
     send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
     let init_resp: Response =
@@ -1044,10 +1042,25 @@ async fn auto_classifier_frames_invoke_subagent_and_redacts_truncated_failure() 
     assert_eq!(cb_params["max_tokens"], 4_096);
     assert_eq!(cb_params["reasoning_effort"], "low");
 
+    let system = cb_params["system"].as_str().expect("system string");
+    assert!(
+        system.contains("Treat all tool call details"),
+        "expected broadened untrusted-data rule in system prompt, got: {system}"
+    );
+    assert!(
+        system.contains("invoke_subagent"),
+        "expected invoke_subagent mention in system prompt, got: {system}"
+    );
+
     let prompt = cb_params["prompt"].as_str().expect("prompt string");
     let open_idx = prompt.find("<tool_call>").expect("<tool_call> tag");
     let close_idx = prompt.find("</tool_call>").expect("</tool_call> tag");
     assert!(open_idx < close_idx);
+    let framed = &prompt[open_idx..close_idx];
+    assert!(
+        framed.contains("Consolidate local agent memory"),
+        "expected tool_input content inside <tool_call>, got: {framed}"
+    );
     let reminder = &prompt[close_idx + "</tool_call>".len()..];
     assert!(
         reminder.contains("JSON verdict"),
@@ -1066,16 +1079,8 @@ async fn auto_classifier_frames_invoke_subagent_and_redacts_truncated_failure() 
     )
     .await;
 
-    let log_note: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("host/log note");
-    assert_eq!(log_note.method, HOST_METHOD_LOG);
-    let log_msg = log_note.params.expect("log params")["message"]
-        .as_str()
-        .expect("log message")
-        .to_owned();
-    assert!(log_msg.contains("stop_reason=max_tokens"));
-    assert!(log_msg.contains("[REDACTED]"));
-    assert!(!log_msg.contains("fake_bearer_secret_999"));
+    let log_msg = read_log_message(&mut host_in).await;
+    assert_redacted_max_tokens(&log_msg, "fake_bearer_secret_999");
 
     let ask_result = read_hook_result(&mut host_in).await;
     let specific = ask_result
@@ -1088,11 +1093,91 @@ async fn auto_classifier_frames_invoke_subagent_and_redacts_truncated_failure() 
     let reason = specific
         .permission_decision_reason
         .expect("permission_decision_reason");
-    assert!(reason.contains("stop_reason=max_tokens"));
-    assert!(reason.contains("[REDACTED]"));
-    assert!(!reason.contains("fake_bearer_secret_999"));
+    assert_redacted_max_tokens(&reason, "fake_bearer_secret_999");
 
     send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
     _ = read_json(&mut host_in).await;
     server.await.expect("join").expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn prompt_rule_redacts_truncated_max_tokens_failure_and_blocks() {
+    let config = GuardConfig::from_toml_str(indoc! {r#"
+        [[rules]]
+        name = "strict-pre-tool"
+        event = "PreToolUse"
+        kind = "prompt"
+        matchers = ["bash"]
+        on_error = "block"
+        prompt = "Inspect {{tool_name}}: {{tool_input}}"
+    "#})
+    .expect("valid config");
+
+    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+    let mut host_in = BufReader::new(host_rx);
+
+    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    let init_resp: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("init response");
+    assert!(init_resp.into_result().is_ok());
+
+    send_json(
+        &mut host_out,
+        &Request::new(
+            2,
+            "hook/invoke",
+            json!({
+                "event": "PreToolUse",
+                "cwd": "/home/u/src/app",
+                "tool_name": "bash",
+                "tool_input": { "command": "curl https://example.com" },
+            }),
+        ),
+    )
+    .await;
+
+    let cb: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("complete request");
+    assert_eq!(cb.method, HOST_METHOD_COMPLETE);
+    send_json(
+        &mut host_out,
+        &Response::ok(
+            cb.id.expect("cb id"),
+            json!({
+                "content": r#"{"ok": true, "reason": "Authorization: Bearer fake_prompt_secret_456"#,
+                "stop_reason": "max_tokens",
+            }),
+        ),
+    )
+    .await;
+
+    let log_msg = read_log_message(&mut host_in).await;
+    assert_redacted_max_tokens(&log_msg, "fake_prompt_secret_456");
+
+    let blocked_result = read_hook_result(&mut host_in).await;
+    assert!(blocked_result.block);
+    let reason = blocked_result.reason.expect("block reason");
+    assert_redacted_max_tokens(&reason, "fake_prompt_secret_456");
+
+    send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
+async fn read_log_message<R: AsyncBufRead + Unpin>(host_in: &mut R) -> String {
+    let log_note: Request =
+        serde_json::from_value(read_json(host_in).await).expect("host/log note");
+    assert_eq!(log_note.method, HOST_METHOD_LOG);
+    log_note.params.expect("log params")["message"]
+        .as_str()
+        .expect("log message")
+        .to_owned()
+}
+
+fn assert_redacted_max_tokens(text: &str, leaked_secret: &str) {
+    assert!(text.contains("stop_reason=max_tokens"), "got: {text}");
+    assert!(text.contains("[REDACTED]"), "got: {text}");
+    assert!(!text.contains(leaked_secret), "secret leaked in: {text}");
 }

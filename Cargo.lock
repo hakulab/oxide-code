@@ -2096,6 +2096,7 @@ dependencies = [
 name = "ox-plugin-guard"
 version = "0.2.0"
 dependencies = [
+ "anstyle-parse",
  "anyhow",
  "clap",
  "globset",

@@ -155,7 +155,7 @@ Response:
   "result": {
     "content": "Updated parser error handling.",
     // Optional (omitted when unset)
-    "stop_reason": "end_turn"
+    "stop_reason": "end_turn" // "end_turn", "max_tokens", "tool_use", "stop_sequence", or a provider-specific finish reason
   }
 }
 ```

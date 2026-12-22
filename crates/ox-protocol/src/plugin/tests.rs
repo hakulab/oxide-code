@@ -125,6 +125,35 @@ fn host_request_parse_handles_remaining_variants_and_unknown_methods() {
 }
 
 #[test]
+fn host_complete_result_round_trips_optional_stop_reason_and_legacy_json() {
+    let without_reason = HostCompleteResult {
+        content: "done".into(),
+        stop_reason: None,
+    };
+    let encoded_without =
+        serde_json::to_value(&without_reason).expect("serialize HostCompleteResult without reason");
+    assert_eq!(encoded_without, json!({ "content": "done" }));
+    assert!(encoded_without.get("stop_reason").is_none());
+    let decoded_without: HostCompleteResult =
+        serde_json::from_value(encoded_without).expect("deserialize legacy HostCompleteResult");
+    assert_eq!(decoded_without, without_reason);
+
+    let with_reason = HostCompleteResult {
+        content: "truncated".into(),
+        stop_reason: Some("max_tokens".into()),
+    };
+    let encoded_with =
+        serde_json::to_value(&with_reason).expect("serialize HostCompleteResult with reason");
+    assert_eq!(
+        encoded_with,
+        json!({ "content": "truncated", "stop_reason": "max_tokens" })
+    );
+    let decoded_with: HostCompleteResult =
+        serde_json::from_value(encoded_with).expect("deserialize HostCompleteResult with reason");
+    assert_eq!(decoded_with, with_reason);
+}
+
+#[test]
 fn initialize_params_deserializes_typed_config_and_defaults_when_omitted() {
     #[derive(Debug, Default, PartialEq, Eq, serde::Deserialize)]
     struct CustomConfig {
@@ -391,33 +420,4 @@ fn tool_call_result_and_file_change_snapshot_round_trip_and_omit_defaults() {
     let encoded = serde_json::to_string(&full_result).expect("serialize full result");
     let decoded: ToolCallResult = serde_json::from_str(&encoded).expect("deserialize full result");
     assert_eq!(decoded, full_result);
-}
-
-#[test]
-fn host_complete_result_round_trips_optional_stop_reason_and_legacy_json() {
-    let without_reason = HostCompleteResult {
-        content: "done".into(),
-        stop_reason: None,
-    };
-    let encoded_without =
-        serde_json::to_value(&without_reason).expect("serialize HostCompleteResult without reason");
-    assert_eq!(encoded_without, json!({ "content": "done" }));
-    assert!(encoded_without.get("stop_reason").is_none());
-    let decoded_without: HostCompleteResult =
-        serde_json::from_value(encoded_without).expect("deserialize legacy HostCompleteResult");
-    assert_eq!(decoded_without, without_reason);
-
-    let with_reason = HostCompleteResult {
-        content: "truncated".into(),
-        stop_reason: Some("max_tokens".into()),
-    };
-    let encoded_with =
-        serde_json::to_value(&with_reason).expect("serialize HostCompleteResult with reason");
-    assert_eq!(
-        encoded_with,
-        json!({ "content": "truncated", "stop_reason": "max_tokens" })
-    );
-    let decoded_with: HostCompleteResult =
-        serde_json::from_value(encoded_with).expect("deserialize HostCompleteResult with reason");
-    assert_eq!(decoded_with, with_reason);
 }

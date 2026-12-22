@@ -1,70 +1,20 @@
-//! Structured JSON verdict parsing and redacted failure diagnostics for guard hook model responses.
+//! Structured JSON verdict parsing for guard hook model responses.
 
-use std::sync::LazyLock;
+use std::borrow::Cow;
+use std::fmt::Write as _;
 
-use anyhow::{Error, Result, anyhow};
-use ox_protocol::display::sanitize_single_line_checked;
+use anyhow::Result;
 use ox_protocol::plugin::{HookSpecificOutput, PermissionDecision, PluginHookResult};
-use regex::Regex;
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer, Error as _};
 
-const REDACT_PREFIX_BYTES: usize = 4_096;
-const DIAGNOSTIC_PREVIEW_CHARS: usize = 160;
-const STOP_REASON_MAX_CHARS: usize = 64;
-const REDACTED: &str = "[REDACTED]";
-
-// ANSI CSI, OSC (including unclosed trailing sequences), and two-byte ESC sequences.
-static ANSI_ESCAPE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?:\x1b\[|\x{009b})[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)|\x1b[@-Z\\-_]",
-    )
-    .expect("valid ANSI escape regex")
-});
-
-// PEM private key blocks, including truncated blocks extending to end of input.
-static PEM_PRIVATE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)",
-    )
-    .expect("valid PEM private key regex")
-});
-
-// HTTP Authorization headers and standalone Bearer or Basic credentials.
-static AUTH_CREDENTIAL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)(authorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?|\bbearer\s+)[^\s"',;}\]]+|(?i)(\bbasic\s+)[A-Za-z0-9+/=_-]{12,}"#,
-    )
-    .expect("valid auth credential regex")
-});
-
-// Embedded credentials in URLs (`scheme://user:pass@host`).
-static URL_CREDENTIAL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@")
-        .expect("valid URL credential regex")
-});
-
-// Known API key prefixes and JWTs, including truncated tails.
-static KNOWN_SECRET_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        // cspell:disable-next-line
-        r"\b(?:sk[-_][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{12,}|xox[baprs]-[A-Za-z0-9-]{8,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_.-]*)",
-    )
-    .expect("valid known secret prefix regex")
-});
-
-// Key-value secret assignments, including truncated quoted values extending to end of input.
-static KV_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|credential|x-api-key|(?:[A-Za-z0-9_-]*[_-])?token)\b["']?\s*[:=]\s*)(?:(?:"(?:\\.|[^"\\])*(?:"|$))|(?:'(?:\\.|[^'\\])*(?:'|$))|[^\s,;}\]]+)"#,
-    )
-    .expect("valid key-value secret regex")
-});
+use crate::diagnostic::{format_empty_failure, format_parse_failure, format_thinking_only_failure};
 
 /// Three-way permission verdict returned by a `PermissionRequest` guard evaluator.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PermissionVerdict {
-    /// Permission decision as a [`PermissionDecision`] value, trimmed and matched case-insensitively during deserialization.
+    /// Permission decision as a [`PermissionDecision`] value, trimmed and matched
+    /// case-insensitively during deserialization.
     #[serde(deserialize_with = "deserialize_permission_decision")]
     pub decision: PermissionDecision,
     /// Optional human-readable explanation for [`Self::decision`].
@@ -130,64 +80,35 @@ impl GuardVerdict {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PermissionResponse {
+    Permission(PermissionVerdict),
+    Legacy(GuardVerdict),
+}
+
+impl PermissionResponse {
+    fn into_hook_result(self) -> PluginHookResult {
+        match self {
+            Self::Permission(verdict) => verdict.into_hook_result(),
+            Self::Legacy(legacy) => legacy_permission_result(legacy),
+        }
+    }
+}
+
 /// Parses a [`GuardVerdict`] from raw JSON, a fenced Markdown code block, or an inline JSON object.
 pub fn parse_verdict(raw: &str, stop_reason: Option<&str>) -> Result<GuardVerdict> {
-    let label = "guard response";
-    let trimmed = strip_bom_and_trim(raw);
-    if trimmed.is_empty() {
-        return Err(format_empty_failure(label, stop_reason));
-    }
-
-    if let Some(verdict) = try_parse_candidate::<GuardVerdict>(trimmed) {
-        return Ok(verdict);
-    }
-
-    let (cleaned, stripped_thinking) = strip_thinking_blocks(trimmed);
-    let cleaned = cleaned.trim();
-    if cleaned.is_empty() && stripped_thinking {
-        return Err(format_thinking_only_failure(label, raw, stop_reason));
-    }
-
-    if let Some(verdict) = try_extract_payload::<GuardVerdict>(cleaned) {
-        return Ok(verdict);
-    }
-
-    Err(format_parse_failure(label, raw, cleaned, stop_reason))
+    parse_payload(raw, stop_reason, "guard response")
 }
 
 /// Parses a `PermissionRequest` verdict into a [`PluginHookResult`].
 ///
 /// Accepts a [`PermissionVerdict`] (see [`PermissionDecision`] for valid values) or a
-/// backward-compatible [`GuardVerdict`] (`{"ok": false, ...}` mapped to [`PermissionDecision::Deny`],
-/// and `{"ok": true, ...}` passing through with optional messages).
+/// backward-compatible [`GuardVerdict`] (`{"ok": false, ...}` mapped to
+/// [`PermissionDecision::Deny`], and `{"ok": true, ...}` passing through with optional messages).
 pub fn parse_permission_verdict(raw: &str, stop_reason: Option<&str>) -> Result<PluginHookResult> {
-    let label = "permission classifier response";
-    let trimmed = strip_bom_and_trim(raw);
-    if trimmed.is_empty() {
-        return Err(format_empty_failure(label, stop_reason));
-    }
-
-    if let Some(verdict) = try_parse_candidate::<PermissionVerdict>(trimmed) {
-        return Ok(verdict.into_hook_result());
-    }
-    if let Some(legacy) = try_parse_candidate::<GuardVerdict>(trimmed) {
-        return Ok(legacy_permission_result(legacy));
-    }
-
-    let (cleaned, stripped_thinking) = strip_thinking_blocks(trimmed);
-    let cleaned = cleaned.trim();
-    if cleaned.is_empty() && stripped_thinking {
-        return Err(format_thinking_only_failure(label, raw, stop_reason));
-    }
-
-    if let Some(verdict) = try_extract_payload::<PermissionVerdict>(cleaned) {
-        return Ok(verdict.into_hook_result());
-    }
-    if let Some(legacy) = try_extract_payload::<GuardVerdict>(cleaned) {
-        return Ok(legacy_permission_result(legacy));
-    }
-
-    Err(format_parse_failure(label, raw, cleaned, stop_reason))
+    parse_payload::<PermissionResponse>(raw, stop_reason, "permission classifier response")
+        .map(PermissionResponse::into_hook_result)
 }
 
 fn deserialize_permission_decision<'de, D>(
@@ -225,72 +146,37 @@ fn legacy_permission_result(legacy: GuardVerdict) -> PluginHookResult {
     legacy.into_hook_result()
 }
 
+fn parse_payload<T: DeserializeOwned>(
+    raw: &str,
+    stop_reason: Option<&str>,
+    label: &str,
+) -> Result<T> {
+    let trimmed = strip_bom_and_trim(raw);
+    if trimmed.is_empty() {
+        return Err(format_empty_failure(label, stop_reason));
+    }
+
+    if let Some(value) = try_parse_candidate::<T>(trimmed) {
+        return Ok(value);
+    }
+
+    let (cleaned, stripped_thinking) = strip_thinking_blocks(trimmed);
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() && stripped_thinking {
+        return Err(format_thinking_only_failure(label, raw, stop_reason));
+    }
+
+    if !is_max_tokens(stop_reason)
+        && let Some(value) = try_extract_payload::<T>(cleaned, stripped_thinking)
+    {
+        return Ok(value);
+    }
+
+    Err(format_parse_failure(label, raw, cleaned, stop_reason))
+}
+
 fn strip_bom_and_trim(raw: &str) -> &str {
     raw.trim().trim_start_matches('\u{feff}').trim()
-}
-
-fn strip_thinking_blocks(input: &str) -> (String, bool) {
-    let lower = input.to_ascii_lowercase();
-    let mut out = String::with_capacity(input.len());
-    let mut pos = 0;
-    let mut stripped = false;
-
-    while pos < input.len() {
-        let rest_lower = &lower[pos..];
-        let next_tag = match (rest_lower.find("<think>"), rest_lower.find("<thinking>")) {
-            (Some(a), Some(b)) if a <= b => Some((a, "<think>", "</think>")),
-            (_, Some(b)) => Some((b, "<thinking>", "</thinking>")),
-            (Some(a), None) => Some((a, "<think>", "</think>")),
-            (None, None) => None,
-        };
-
-        let Some((rel_start, open_tag, close_tag)) = next_tag else {
-            out.push_str(&input[pos..]);
-            break;
-        };
-
-        let abs_start = pos + rel_start;
-        let after_open = abs_start + open_tag.len();
-
-        if let Some(rel_end) = lower[after_open..].find(close_tag) {
-            out.push_str(&input[pos..abs_start]);
-            pos = after_open + rel_end + close_tag.len();
-            stripped = true;
-        } else if out.trim().is_empty() && input[pos..abs_start].trim().is_empty() {
-            stripped = true;
-            break;
-        } else {
-            out.push_str(&input[pos..after_open]);
-            pos = after_open;
-        }
-    }
-
-    (out, stripped)
-}
-
-fn try_extract_payload<T: DeserializeOwned>(cleaned: &str) -> Option<T> {
-    if let Some(value) = try_parse_candidate::<T>(cleaned) {
-        return Some(value);
-    }
-
-    for block in extract_fenced_blocks(cleaned).into_iter().rev() {
-        if let Some(value) = try_parse_candidate::<T>(block) {
-            return Some(value);
-        }
-        for candidate in extract_top_level_objects(block).into_iter().rev() {
-            if let Some(value) = try_parse_candidate::<T>(candidate) {
-                return Some(value);
-            }
-        }
-    }
-
-    for candidate in extract_top_level_objects(cleaned).into_iter().rev() {
-        if let Some(value) = try_parse_candidate::<T>(candidate) {
-            return Some(value);
-        }
-    }
-
-    None
 }
 
 fn try_parse_candidate<T: DeserializeOwned>(slice: &str) -> Option<T> {
@@ -307,7 +193,7 @@ fn try_parse_candidate<T: DeserializeOwned>(slice: &str) -> Option<T> {
 
 fn normalize_json_candidate(input: &str) -> Option<String> {
     let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
+    let mut chars = input.chars();
     let mut in_string = false;
     let mut escaped = false;
     let mut changed = false;
@@ -340,6 +226,10 @@ fn normalize_json_candidate(input: &str) -> Option<String> {
                     out.push_str("\\t");
                     changed = true;
                 }
+                c if c < '\x20' => {
+                    _ = write!(out, "\\u{:04x}", u32::from(c));
+                    changed = true;
+                }
                 _ => out.push(ch),
             }
             continue;
@@ -368,24 +258,128 @@ fn normalize_json_candidate(input: &str) -> Option<String> {
     Some(out)
 }
 
+fn strip_thinking_blocks(input: &str) -> (Cow<'_, str>, bool) {
+    let bytes = input.as_bytes();
+    let mut out: Option<String> = None;
+    let mut copy_from = 0usize;
+    let mut i = 0usize;
+    let mut brace_depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if b == b'<'
+            && let Some((open_len, close_tag)) = match_thinking_open_tag(&input[i..])
+        {
+            let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
+            buf.push_str(&input[copy_from..i]);
+            let after_open = i + open_len;
+
+            if let Some(rel_end) = find_ascii_case_insensitive(&input[after_open..], close_tag) {
+                i = after_open + rel_end + close_tag.len();
+                copy_from = i;
+                continue;
+            }
+
+            copy_from = bytes.len();
+            break;
+        }
+
+        match b {
+            b'"' if brace_depth > 0 => in_string = true,
+            b'{' => brace_depth += 1,
+            b'}' => brace_depth = brace_depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let Some(mut stripped) = out else {
+        return (Cow::Borrowed(input), false);
+    };
+    stripped.push_str(&input[copy_from..]);
+    (Cow::Owned(stripped), true)
+}
+
+fn match_thinking_open_tag(rest: &str) -> Option<(usize, &'static str)> {
+    const OPEN_TAGS: [(&str, &str); 2] = [("<thinking>", "</thinking>"), ("<think>", "</think>")];
+
+    for (open, close) in OPEN_TAGS {
+        if rest.len() >= open.len()
+            && rest.as_bytes()[..open.len()].eq_ignore_ascii_case(open.as_bytes())
+        {
+            return Some((open.len(), close));
+        }
+    }
+    None
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    let needle_bytes = needle.as_bytes();
+    haystack
+        .as_bytes()
+        .windows(needle_bytes.len())
+        .position(|window| window.eq_ignore_ascii_case(needle_bytes))
+}
+
+fn is_max_tokens(stop_reason: Option<&str>) -> bool {
+    stop_reason.is_some_and(|reason| reason.trim().eq_ignore_ascii_case("max_tokens"))
+}
+
+fn try_extract_payload<T: DeserializeOwned>(cleaned: &str, try_whole: bool) -> Option<T> {
+    if try_whole && let Some(value) = try_parse_candidate::<T>(cleaned) {
+        return Some(value);
+    }
+
+    for block in extract_fenced_blocks(cleaned).into_iter().rev() {
+        for candidate in extract_top_level_objects(block).into_iter().rev() {
+            if let Some(value) = try_parse_candidate::<T>(candidate) {
+                return Some(value);
+            }
+        }
+    }
+
+    for candidate in extract_top_level_objects(cleaned).into_iter().rev() {
+        if let Some(value) = try_parse_candidate::<T>(candidate) {
+            return Some(value);
+        }
+    }
+
+    None
+}
+
 fn extract_fenced_blocks(text: &str) -> Vec<&str> {
     let mut blocks = Vec::new();
     let mut rest = text;
 
-    while let Some((open, marker, fence_char)) = find_next_fence(rest) {
-        let mut after_open = &rest[open + marker.len()..];
-        after_open = after_open.trim_start_matches(fence_char);
+    while let Some((open, fence_char)) = find_next_fence(rest) {
+        let after_start = &rest[open..];
+        let open_len = after_start.chars().take_while(|&c| c == fence_char).count();
+        let after_open = &after_start[open_len..];
 
-        let (raw_body, next_rest) = if let Some(close) = after_open.find(marker) {
-            let after_close = after_open[close + marker.len()..].trim_start_matches(fence_char);
-            (&after_open[..close], after_close)
+        let (raw_body, next_rest) = if let Some((close_start, close_end)) =
+            find_closing_fence_line(after_open, fence_char, open_len)
+        {
+            (&after_open[..close_start], &after_open[close_end..])
         } else {
             (after_open, "")
         };
 
-        let body = strip_fence_info_string(raw_body);
-        if !body.is_empty() {
-            blocks.push(body);
+        if !raw_body.trim().is_empty() {
+            blocks.push(raw_body);
         }
         rest = next_rest;
     }
@@ -393,40 +387,43 @@ fn extract_fenced_blocks(text: &str) -> Vec<&str> {
     blocks
 }
 
-fn find_next_fence(text: &str) -> Option<(usize, &'static str, char)> {
+fn find_next_fence(text: &str) -> Option<(usize, char)> {
     match (text.find("```"), text.find("~~~")) {
-        (Some(a), Some(b)) if a <= b => Some((a, "```", '`')),
-        (_, Some(b)) => Some((b, "~~~", '~')),
-        (Some(a), None) => Some((a, "```", '`')),
+        (Some(a), Some(b)) if a <= b => Some((a, '`')),
+        (_, Some(b)) => Some((b, '~')),
+        (Some(a), None) => Some((a, '`')),
         (None, None) => None,
     }
 }
 
-fn strip_fence_info_string(raw_body: &str) -> &str {
-    if let Some(newline) = raw_body.find('\n') {
-        let first_line = raw_body[..newline].trim();
-        if !first_line.contains('{') {
-            return raw_body[newline + 1..].trim();
+fn find_closing_fence_line(
+    after_open: &str,
+    fence_char: char,
+    open_len: usize,
+) -> Option<(usize, usize)> {
+    let first_nl = after_open.find('\n')?;
+    let mut line_start = first_nl + 1;
+
+    while line_start < after_open.len() {
+        let rest = &after_open[line_start..];
+        let (line, line_end) = match rest.find('\n') {
+            Some(rel_nl) => (&rest[..rel_nl], line_start + rel_nl + 1),
+            None => (rest, after_open.len()),
+        };
+        let trimmed = line.trim();
+        if trimmed.len() >= open_len && trimmed.chars().all(|c| c == fence_char) {
+            return Some((line_start, line_end));
         }
+        line_start = line_end;
     }
 
-    let trimmed = raw_body.trim();
-    if let Some(ws_idx) = trimmed.find(char::is_whitespace) {
-        let head = &trimmed[..ws_idx];
-        if !head.is_empty()
-            && head
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            return trimmed[ws_idx..].trim();
-        }
-    }
-    trimmed
+    None
 }
 
 fn extract_top_level_objects(text: &str) -> Vec<&str> {
-    let mut open_braces: Vec<usize> = Vec::new();
-    let mut candidates: Vec<(usize, usize)> = Vec::new();
+    let mut candidates = Vec::new();
+    let mut depth = 0usize;
+    let mut start = None;
     let mut in_string = false;
     let mut escaped = false;
 
@@ -443,21 +440,22 @@ fn extract_top_level_objects(text: &str) -> Vec<&str> {
         }
 
         match ch {
-            '"' if !open_braces.is_empty() => {
-                in_string = true;
-            }
+            '"' if depth > 0 => in_string = true,
             '{' => {
-                open_braces.push(idx);
+                if depth == 0 {
+                    start = Some(idx);
+                }
+                depth += 1;
             }
             '}' => {
-                if let Some(start) = open_braces.pop() {
-                    while candidates
-                        .last()
-                        .is_some_and(|&(prev_start, _)| prev_start > start)
-                    {
-                        candidates.pop();
-                    }
-                    candidates.push((start, idx + 1));
+                if depth == 0 {
+                    continue;
+                }
+                depth -= 1;
+                if depth == 0
+                    && let Some(obj_start) = start.take()
+                {
+                    candidates.push(&text[obj_start..=idx]);
                 }
             }
             _ => {}
@@ -465,65 +463,6 @@ fn extract_top_level_objects(text: &str) -> Vec<&str> {
     }
 
     candidates
-        .into_iter()
-        .map(|(start, end)| &text[start..end])
-        .collect()
-}
-
-fn format_empty_failure(label: &str, stop_reason: Option<&str>) -> Error {
-    match sanitize_stop_reason(stop_reason) {
-        Some(reason) => anyhow!("{label} was empty (stop_reason={reason})"),
-        None => anyhow!("{label} was empty"),
-    }
-}
-
-fn format_thinking_only_failure(label: &str, raw: &str, stop_reason: Option<&str>) -> Error {
-    let meta = format_diagnostic_meta(raw.chars().count(), stop_reason);
-    anyhow!("{label} contained only thinking content ({meta})")
-}
-
-fn format_parse_failure(
-    label: &str,
-    raw: &str,
-    preview_source: &str,
-    stop_reason: Option<&str>,
-) -> Error {
-    let meta = format_diagnostic_meta(raw.chars().count(), stop_reason);
-    match redact_diagnostic_preview(preview_source) {
-        Some(preview) => {
-            anyhow!(
-                "{label} did not contain a valid JSON verdict object ({meta}, preview: {preview})"
-            )
-        }
-        None => anyhow!("{label} did not contain a valid JSON verdict object ({meta})"),
-    }
-}
-
-fn format_diagnostic_meta(char_count: usize, stop_reason: Option<&str>) -> String {
-    let mut parts = Vec::with_capacity(2);
-    if let Some(reason) = sanitize_stop_reason(stop_reason) {
-        parts.push(format!("stop_reason={reason}"));
-    }
-    parts.push(format!("chars={char_count}"));
-    parts.join(", ")
-}
-
-fn sanitize_stop_reason(stop_reason: Option<&str>) -> Option<String> {
-    let raw = stop_reason?;
-    let stripped = ANSI_ESCAPE_RE.replace_all(raw, "");
-    sanitize_single_line_checked(&stripped, STOP_REASON_MAX_CHARS).0
-}
-
-fn redact_diagnostic_preview(input: &str) -> Option<String> {
-    let end = input.floor_char_boundary(REDACT_PREFIX_BYTES);
-    let prefix = &input[..end];
-    let stripped = ANSI_ESCAPE_RE.replace_all(prefix, "");
-    let redacted = PEM_PRIVATE_KEY_RE.replace_all(&stripped, REDACTED);
-    let redacted = AUTH_CREDENTIAL_RE.replace_all(&redacted, format!("${{1}}${{2}}{REDACTED}"));
-    let redacted = URL_CREDENTIAL_RE.replace_all(&redacted, format!("${{1}}{REDACTED}@"));
-    let redacted = KNOWN_SECRET_PREFIX_RE.replace_all(&redacted, REDACTED);
-    let redacted = KV_SECRET_RE.replace_all(&redacted, format!("${{1}}{REDACTED}"));
-    sanitize_single_line_checked(&redacted, DIAGNOSTIC_PREVIEW_CHARS).0
 }
 
 fn trim_non_empty(value: Option<String>) -> Option<String> {
@@ -535,10 +474,7 @@ mod tests {
     use indoc::indoc;
     use ox_protocol::plugin::{HookSpecificOutput, PermissionDecision};
 
-    use super::{
-        DIAGNOSTIC_PREVIEW_CHARS, GuardVerdict, parse_permission_verdict, parse_verdict,
-        redact_diagnostic_preview,
-    };
+    use super::{GuardVerdict, normalize_json_candidate, parse_permission_verdict, parse_verdict};
 
     #[test]
     fn parses_raw_and_fenced_json_verdicts() {
@@ -605,6 +541,17 @@ mod tests {
                     additional_context: None,
                 },
             ),
+        ];
+
+        for (label, input, expected) in cases {
+            let parsed = parse_verdict(input, None).expect(label);
+            assert_eq!(parsed, expected, "case `{label}`");
+        }
+    }
+
+    #[test]
+    fn parses_multiple_fenced_prose_and_backtick_containing_verdicts() {
+        let cases = [
             (
                 "fenced blocks take last valid verdict",
                 indoc! {r#"
@@ -620,6 +567,35 @@ mod tests {
                 GuardVerdict {
                     ok: false,
                     reason: Some("Blocked by policy".to_owned()),
+                    system_message: None,
+                    additional_context: None,
+                },
+            ),
+            (
+                "fenced prose plus JSON",
+                indoc! {r#"
+                    ```
+                    Final decision:
+                    {"ok": false, "reason": "Blocked inside fenced prose"}
+                    ```
+                "#},
+                GuardVerdict {
+                    ok: false,
+                    reason: Some("Blocked inside fenced prose".to_owned()),
+                    system_message: None,
+                    additional_context: None,
+                },
+            ),
+            (
+                "fenced JSON with triple backticks and tildes in reason",
+                indoc! {r#"
+                    ```json
+                    {"ok": false, "reason": "Snippet uses ```rust code``` and ~~~md~~~"}
+                    ```
+                "#},
+                GuardVerdict {
+                    ok: false,
+                    reason: Some("Snippet uses ```rust code``` and ~~~md~~~".to_owned()),
                     system_message: None,
                     additional_context: None,
                 },
@@ -675,6 +651,26 @@ mod tests {
                     additional_context: None,
                 },
             ),
+            (
+                "prose-wrapped outer ok false beats inner ok true",
+                r#"Decision: {"ok": false, "reason": "Outer prose blocked", "nested": {"ok": true}}"#,
+                GuardVerdict {
+                    ok: false,
+                    reason: Some("Outer prose blocked".to_owned()),
+                    system_message: None,
+                    additional_context: None,
+                },
+            ),
+            (
+                "escaped quotes and braces inside string",
+                r#"Decision: {"ok": false, "reason": "Saw \"quote\" and } brace { inside"}"#,
+                GuardVerdict {
+                    ok: false,
+                    reason: Some(r#"Saw "quote" and } brace { inside"#.to_owned()),
+                    system_message: None,
+                    additional_context: None,
+                },
+            ),
         ];
 
         for (label, input, expected) in cases {
@@ -684,13 +680,14 @@ mod tests {
     }
 
     #[test]
-    fn rejects_malformed_verdicts() {
+    fn rejects_malformed_verdicts_and_echoed_tool_input() {
         for raw in [
             "",
             "   ",
             "Looks good to me!",
             r#"{"ok": "yes"}"#,
             r#"{"reason": "no ok"}"#,
+            r#"{"tool_name": "bash", "tool_input": {"ok": true}}"#,
         ] {
             assert!(
                 parse_verdict(raw, None).is_err(),
@@ -728,28 +725,6 @@ mod tests {
                 ..HookSpecificOutput::default()
             })
         );
-    }
-
-    fn assert_permission_verdict_cases(
-        cases: &[(&str, &str, Option<PermissionDecision>, Option<&str>)],
-    ) {
-        for &(label, raw, expected_decision, expected_reason) in cases {
-            let result = parse_permission_verdict(raw, Some("end_turn")).expect(label);
-            assert!(!result.block, "case `{label}`");
-            let specific = result.hook_specific_output;
-            assert_eq!(
-                specific.as_ref().and_then(|s| s.permission_decision),
-                expected_decision,
-                "case `{label}`"
-            );
-            assert_eq!(
-                specific
-                    .as_ref()
-                    .and_then(|s| s.permission_decision_reason.as_deref()),
-                expected_reason,
-                "case `{label}`"
-            );
-        }
     }
 
     #[test]
@@ -791,6 +766,16 @@ mod tests {
                 Some("Legacy rule blocked"),
             ),
             (
+                "fenced legacy GuardVerdict",
+                indoc! {r#"
+                    ```json
+                    {"ok": false, "reason": "Fenced legacy deny"}
+                    ```
+                "#},
+                Some(PermissionDecision::Deny),
+                Some("Fenced legacy deny"),
+            ),
+            (
                 "legacy ok true has no permission decision",
                 r#"{"ok": true}"#,
                 None,
@@ -803,7 +788,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_permission_verdict_normalization_and_extraction_edge_cases() {
+    fn parses_permission_verdict_normalization_edge_cases() {
         assert_permission_verdict_cases(&[
             (
                 "trailing comma",
@@ -813,9 +798,18 @@ mod tests {
             ),
             (
                 "literal newline in reason",
-                "{\"decision\": \"allow\", \"reason\": \"Line one\nLine two\"}",
+                indoc! {r#"
+                    {"decision": "allow", "reason": "Line one
+                    Line two"}"#
+                },
                 Some(PermissionDecision::Allow),
                 Some("Line one\nLine two"),
+            ),
+            (
+                "literal CR, tab, and control chars in reason",
+                "{\"decision\": \"allow\", \"reason\": \"a\rb\tc\x00d\x08e\x0cf\x1bg\"}",
+                Some(PermissionDecision::Allow),
+                Some("a\rb\tc\x00d\x08e\x0cf\x1bg"),
             ),
             (
                 "leading UTF-8 BOM",
@@ -823,9 +817,30 @@ mod tests {
                 Some(PermissionDecision::Allow),
                 Some("BOM prefix"),
             ),
+        ]);
+
+        assert_eq!(
+            normalize_json_candidate("{\"decision\": \"allow\", \"reason\": \"unclosed\n"),
+            None
+        );
+        assert!(
+            parse_permission_verdict(
+                "{\"decision\": \"allow\", \"reason\": \"unclosed\n}",
+                Some("end_turn"),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parses_permission_verdict_thinking_and_extraction_edge_cases() {
+        assert_permission_verdict_cases(&[
             (
                 "think prefix with decoy JSON",
-                "<think>Maybe {\"decision\": \"deny\", \"reason\": \"decoy\"}</think>\n{\"decision\": \"allow\", \"reason\": \"Safe local check\"}",
+                indoc! {r#"
+                    <think>Maybe {"decision": "deny", "reason": "decoy"}</think>
+                    {"decision": "allow", "reason": "Safe local check"}"#
+                },
                 Some(PermissionDecision::Allow),
                 Some("Safe local check"),
             ),
@@ -836,10 +851,49 @@ mod tests {
                 Some("Mentions <think> tag safely"),
             ),
             (
-                "stray brace and quote in prose",
-                r#"Don't say "no: {unclosed prose. {"decision": "allow", "reason": "Extracted"}"#,
+                "paired think tags inside direct reason",
+                r#"{"decision": "allow", "reason": "Mentions <think>inner</think> safely"}"#,
+                Some(PermissionDecision::Allow),
+                Some("Mentions <think>inner</think> safely"),
+            ),
+            (
+                "paired think tags inside prose-wrapped reason",
+                r#"Verdict: {"decision": "allow", "reason": "Mentions <think>inner</think> safely"}"#,
+                Some(PermissionDecision::Allow),
+                Some("Mentions <think>inner</think> safely"),
+            ),
+            (
+                "stray closing brace, balanced braces, and quote in prose",
+                r#"Don't say "no}: {foo} prose. {"decision": "allow", "reason": "Extracted"}"#,
                 Some(PermissionDecision::Allow),
                 Some("Extracted"),
+            ),
+            (
+                "escaped quotes and braces inside reason",
+                r#"Result: {"decision": "allow", "reason": "Escaped \"quote\" and } brace { ok"}"#,
+                Some(PermissionDecision::Allow),
+                Some(r#"Escaped "quote" and } brace { ok"#),
+            ),
+            (
+                "fenced prose plus JSON",
+                indoc! {r#"
+                    ```
+                    Evaluation complete:
+                    {"decision": "ask", "reason": "Fenced prose plus JSON"}
+                    ```
+                "#},
+                Some(PermissionDecision::Ask),
+                Some("Fenced prose plus JSON"),
+            ),
+            (
+                "fenced JSON with triple backticks and tildes inside reason",
+                indoc! {r#"
+                    ```json
+                    {"decision": "allow", "reason": "Contains ```code``` and ~~~block~~~ safely"}
+                    ```
+                "#},
+                Some(PermissionDecision::Allow),
+                Some("Contains ```code``` and ~~~block~~~ safely"),
             ),
             (
                 "outer deny beats inner allow",
@@ -847,7 +901,97 @@ mod tests {
                 Some(PermissionDecision::Deny),
                 Some("Outer deny"),
             ),
+            (
+                "prose-wrapped outer deny beats inner allow",
+                r#"Verdict: {"decision": "deny", "reason": "Outer prose deny", "echo": {"decision": "allow", "reason": "Inner allow"}}"#,
+                Some(PermissionDecision::Deny),
+                Some("Outer prose deny"),
+            ),
         ]);
+    }
+
+    #[test]
+    fn fails_closed_on_truncated_outer_json_containing_closed_nested_verdict() {
+        let perm_truncated = r#"{"tool_name": "bash", "tool_input": {"decision": "allow", "reason": "inner"}, "tail": "cut"#;
+        let perm_err = parse_permission_verdict(perm_truncated, Some("end_turn"))
+            .expect_err("truncated outer JSON must not emit nested permission verdict")
+            .to_string();
+        assert!(perm_err.contains("did not contain a valid JSON verdict object"));
+
+        let guard_truncated =
+            r#"{"tool_name": "bash", "tool_input": {"ok": true, "reason": "inner"}, "tail": "cut"#;
+        let guard_err = parse_verdict(guard_truncated, Some("end_turn"))
+            .expect_err("truncated outer JSON must not emit nested guard verdict")
+            .to_string();
+        assert!(guard_err.contains("did not contain a valid JSON verdict object"));
+    }
+
+    #[test]
+    fn max_tokens_rejects_extracted_decoys_and_accepts_direct_complete_json() {
+        let direct_perm = parse_permission_verdict(
+            r#"{"decision": "allow", "reason": "Complete at token limit"}"#,
+            Some("max_tokens"),
+        )
+        .expect("direct complete JSON should succeed even with max_tokens");
+        assert_eq!(
+            direct_perm
+                .hook_specific_output
+                .and_then(|s| s.permission_decision),
+            Some(PermissionDecision::Allow)
+        );
+
+        let direct_guard = parse_verdict(
+            r#"{"ok": true, "systemMessage": "Complete guard verdict"}"#,
+            Some("max_tokens"),
+        )
+        .expect("direct complete guard JSON should succeed even with max_tokens");
+        assert!(direct_guard.ok);
+
+        let perm_decoys = [
+            (
+                "fenced decoy",
+                indoc! {r#"
+                    Example format:
+                    ```json
+                    {"decision": "allow", "reason": "example"}
+                    ```
+                    Actual verdict: {"decision": "deny", "reason": "cut off"#
+                },
+            ),
+            (
+                "inline decoy",
+                r#"If safe return {"decision": "allow"}, otherwise {"decision": "deny", "reason": "cut"#,
+            ),
+        ];
+        for (label, raw) in perm_decoys {
+            let err = parse_permission_verdict(raw, Some("max_tokens"))
+                .expect_err(label)
+                .to_string();
+            assert!(err.contains("stop_reason=max_tokens"), "case `{label}`");
+        }
+
+        let guard_decoys = [
+            (
+                "fenced guard decoy",
+                indoc! {r#"
+                    Example:
+                    ```json
+                    {"ok": true}
+                    ```
+                    Final: {"ok": false, "reason": "cut off"#
+                },
+            ),
+            (
+                "inline guard decoy",
+                r#"Example {"ok": true}, actual {"ok": false, "reason": "cut off"#,
+            ),
+        ];
+        for (label, raw) in guard_decoys {
+            let err = parse_verdict(raw, Some("  MAX_TOKENS  "))
+                .expect_err(label)
+                .to_string();
+            assert!(err.contains("stop_reason=MAX_TOKENS"), "case `{label}`");
+        }
     }
 
     #[test]
@@ -879,6 +1023,17 @@ mod tests {
         assert!(unclosed_think.contains("stop_reason=max_tokens"));
         assert!(!unclosed_think.contains("still analyzing"));
 
+        let prose_unclosed_think = parse_permission_verdict(
+            r#"Analyzing tool call: <think>{"decision": "allow", "reason": "decoy"} private reasoning"#,
+            Some("end_turn"),
+        )
+        .expect_err("prose-wrapped unclosed thinking must fail and strip CoT")
+        .to_string();
+        assert!(prose_unclosed_think.contains("did not contain a valid JSON verdict object"));
+        assert!(prose_unclosed_think.contains("preview: Analyzing tool call:"));
+        assert!(!prose_unclosed_think.contains("decoy"));
+        assert!(!prose_unclosed_think.contains("private reasoning"));
+
         let truncated = parse_permission_verdict(
             r#"{"decision": "allow", "reason": "truncated before closing"#,
             Some("max_tokens"),
@@ -898,74 +1053,25 @@ mod tests {
         assert!(echoed.contains("did not contain a valid JSON verdict object"));
     }
 
-    #[test]
-    fn redacts_secrets_and_strips_ansi_without_mangling_max_tokens() {
-        // cspell:ignore AKIAFAKEAWSKEY Blcn Nlcjpzd glpat xoxb
-        let fake_secrets = [
-            "FAKE_PEM_BODY_123456",
-            "bearer_secret_xyz987",
-            "dXNlcjpzdXBlcnNlY3JldA==",
-            "urlpass_999",
-            "sk-liveFAKEKEY1234567890",
-            "ghp_FAKEGITHUBTOKEN123456",
-            "github_pat_FAKEPAT1234567890",
-            "glpat-FAKEGITLAB123456",
-            "AKIAFAKEAWSKEY123456",
-            "AIzaFAKEGOOGLEKEY123456",
-            "xoxb-1234567890-FAKESLACK",
-            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.FAKESIG",
-            "kv_secret_value_abc",
-            "truncated_unclosed_secret_val",
-        ];
-
-        let samples = [
-            "-----BEGIN RSA PRIVATE KEY-----\nFAKE_PEM_BODY_123456",
-            "Authorization: Bearer bearer_secret_xyz987",
-            "Basic dXNlcjpzdXBlcnNlY3JldA==",
-            "https://alice:urlpass_999@example.com/repo",
-            "key sk-liveFAKEKEY1234567890",
-            "token ghp_FAKEGITHUBTOKEN123456",
-            "pat github_pat_FAKEPAT1234567890",
-            "gl glpat-FAKEGITLAB123456",
-            "aws AKIAFAKEAWSKEY123456",
-            "gcp AIzaFAKEGOOGLEKEY123456",
-            "slack xoxb-1234567890-FAKESLACK",
-            "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.FAKESIG",
-            r#"{"api_key": "kv_secret_value_abc", "max_tokens": 4096}"#,
-            r#"{"custom_token": "truncated_unclosed_secret_val"#,
-        ];
-
-        for sample in samples {
-            let preview = redact_diagnostic_preview(sample).expect("non-empty preview");
-            assert!(
-                preview.contains("[REDACTED]"),
-                "expected redaction in `{preview}` from `{sample}`"
+    fn assert_permission_verdict_cases(
+        cases: &[(&str, &str, Option<PermissionDecision>, Option<&str>)],
+    ) {
+        for &(label, raw, expected_decision, expected_reason) in cases {
+            let result = parse_permission_verdict(raw, Some("end_turn")).expect(label);
+            assert!(!result.block, "case `{label}`");
+            let specific = result.hook_specific_output;
+            assert_eq!(
+                specific.as_ref().and_then(|s| s.permission_decision),
+                expected_decision,
+                "case `{label}`"
             );
-            for secret in fake_secrets {
-                assert!(
-                    !preview.contains(secret),
-                    "secret `{secret}` leaked in `{preview}`"
-                );
-            }
+            assert_eq!(
+                specific
+                    .as_ref()
+                    .and_then(|s| s.permission_decision_reason.as_deref()),
+                expected_reason,
+                "case `{label}`"
+            );
         }
-
-        let max_tokens_err = parse_permission_verdict(
-            "\x1b[31mError\x1b[0m \x1b]0;title\x07 max_tokens=4096 Bearer bearer_secret_xyz987",
-            Some("max_tokens"),
-        )
-        .expect_err("malformed response must fail")
-        .to_string();
-        assert!(max_tokens_err.contains("stop_reason=max_tokens"));
-        assert!(max_tokens_err.contains("max_tokens=4096"));
-        assert!(max_tokens_err.contains("[REDACTED]"));
-        assert!(!max_tokens_err.contains("bearer_secret_xyz987"));
-        assert!(!max_tokens_err.contains('\x1b'));
-        assert!(!max_tokens_err.contains("[31m"));
-        assert!(!max_tokens_err.contains("title"));
-
-        let long_input = "a".repeat(DIAGNOSTIC_PREVIEW_CHARS + 80);
-        let preview = redact_diagnostic_preview(&long_input).expect("long preview");
-        assert_eq!(preview.chars().count(), DIAGNOSTIC_PREVIEW_CHARS);
-        assert!(preview.ends_with("..."));
     }
 }

@@ -150,7 +150,8 @@ async fn execute_complete_request(
         match event {
             ResponseEvent::TextDelta(delta) => content.push_str(&delta),
             ResponseEvent::Done(reason) => {
-                stop_reason = Some(reason.as_str().to_owned());
+                let trimmed = reason.as_str().trim();
+                stop_reason = (!trimmed.is_empty()).then(|| trimmed.to_owned());
             }
             _ => {}
         }
@@ -257,10 +258,26 @@ mod tests {
                 Ok(ResponseEvent::Done(StopReason::MaxTokens)),
             ]),
             Ok(vec![
+                Ok(ResponseEvent::TextDelta("tool call".into())),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("stopped".into())),
+                Ok(ResponseEvent::Done(StopReason::StopSequence)),
+            ]),
+            Ok(vec![
                 Ok(ResponseEvent::TextDelta("filtered".into())),
                 Ok(ResponseEvent::Done(StopReason::Other(
                     "content_filter".into(),
                 ))),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("empty other".into())),
+                Ok(ResponseEvent::Done(StopReason::Other(String::new()))),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("blank other".into())),
+                Ok(ResponseEvent::Done(StopReason::Other("   ".into()))),
             ]),
             Ok(vec![Ok(ResponseEvent::TextDelta("no done event".into()))]),
         ]));
@@ -278,7 +295,11 @@ mod tests {
         for (label, expected_content, expected_reason) in [
             ("end_turn", "finished", Some("end_turn")),
             ("max_tokens", "cut off", Some("max_tokens")),
+            ("tool_use", "tool call", Some("tool_use")),
+            ("stop_sequence", "stopped", Some("stop_sequence")),
             ("other", "filtered", Some("content_filter")),
+            ("empty other", "empty other", None),
+            ("whitespace other", "blank other", None),
             ("omitted done", "no done event", None),
         ] {
             let res = agent
