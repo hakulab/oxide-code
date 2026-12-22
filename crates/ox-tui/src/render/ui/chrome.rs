@@ -15,7 +15,7 @@ use crate::app::{App, AppStatus, YOLO_MODE_NOTICE_KEY, format_attachment_label};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{WrapOptions, clamp_wrapped_lines, truncate_to_width, wrap_line};
-use crate::style::config::{LayoutSlot, TuiConfig};
+use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 
 const HINT_ITEMS: &[HintItem<'static>] = &[
@@ -144,33 +144,12 @@ pub(super) struct HintPadding {
     pub(super) bottom: bool,
 }
 
-pub(super) fn contextual_hint_wants_top_pad(app: &App, config: &TuiConfig) -> bool {
-    app.active_hint().is_some()
-        && !config.layout.slots.contains(&LayoutSlot::Hints)
-        && !app.entries().is_empty()
-}
-
-pub(super) fn contextual_hint_wants_bottom_pad(
-    app: &App,
-    config: &TuiConfig,
-    has_lower_transient_row: bool,
-) -> bool {
-    app.active_hint().is_some()
-        && !config.layout.slots.contains(&LayoutSlot::Hints)
-        && has_lower_transient_row
-}
-
-pub(super) fn compute_hint_height(
-    app: &App,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    area_width: u16,
-) -> u16 {
+pub(super) fn compute_hint_height(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> u16 {
     let Some(hint) = app.active_hint() else {
         return 1;
     };
     let line = build_contextual_hint_line(&hint.text, ctx, config);
-    let rows = wrap_line(&line, &WrapOptions::new(usize::from(area_width))).len();
+    let rows = wrap_line(&line, &WrapOptions::new(usize::from(ctx.width))).len();
     u16::try_from(rows)
         .unwrap_or(MAX_HINT_ROWS)
         .clamp(1, MAX_HINT_ROWS)
