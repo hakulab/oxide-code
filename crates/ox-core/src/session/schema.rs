@@ -13,7 +13,7 @@ use crate::message::{AttachmentSource, ContentBlock};
 use crate::sqlite;
 
 /// Highest SQLite schema version supported by [`super::SessionStore`].
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -79,6 +79,37 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
                 ON compactions (session_id, up_to_seq DESC, id DESC);
 
             PRAGMA user_version = 1;
+        "})?;
+    }
+
+    if version < 2 {
+        tx.execute_batch(indoc! {"
+            CREATE TABLE IF NOT EXISTS file_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                turn_seq INTEGER,
+                tool_call_id TEXT NOT NULL,
+                path TEXT NOT NULL,
+                existed INTEGER NOT NULL,
+                pre_blob_sha256 TEXT REFERENCES blobs(sha256),
+                pre_size_bytes INTEGER,
+                pre_mode INTEGER,
+                oversized INTEGER NOT NULL DEFAULT 0,
+                post_sha256 TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_file_snapshots_session_turn
+                ON file_snapshots (session_id, turn_seq, id);
+
+            CREATE INDEX IF NOT EXISTS idx_file_snapshots_session_tool_call
+                ON file_snapshots (session_id, tool_call_id);
+
+            CREATE INDEX IF NOT EXISTS idx_file_snapshots_pre_blob
+                ON file_snapshots (pre_blob_sha256)
+                WHERE pre_blob_sha256 IS NOT NULL;
+
+            PRAGMA user_version = 2;
         "})?;
     }
 

@@ -5,6 +5,7 @@ mod compaction;
 mod lease;
 mod maintenance;
 mod schema;
+mod snapshots;
 mod tree;
 
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehav
 use thiserror::Error;
 
 use self::schema::{migrate, store_message_blobs};
+use self::snapshots::link_message_snapshots;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::sqlite::{self, now_millis};
 
@@ -27,6 +29,11 @@ pub use self::branch::{ForkPoint, RewindTarget};
 pub use self::lease::{PruneLeaseGuard, SessionLease, SessionLeaseDir};
 pub use self::maintenance::{BlobGcReport, PrunePolicy, PruneReport, PrunedSession, VacuumReport};
 pub use self::schema::CURRENT_SCHEMA_VERSION;
+pub use self::snapshots::{
+    ActiveTurnFileCounts, ConflictPolicy, FileRestoreEntryReport, FileRestoreOutcome,
+    FileRestorePlan, FileRestoreReport, FileSnapshotRecord, PlannedFileRestore, RestoreConflict,
+    RestoreOp,
+};
 pub use self::tree::{SessionTreeNode, build_session_tree};
 pub use crate::sqlite::SqliteInspection;
 
@@ -723,6 +730,7 @@ impl SessionStore {
             params![session_id, seq, role, content_json, now],
         )?;
         let id = tx.last_insert_rowid();
+        link_message_snapshots(&tx, session_id, seq, message)?;
 
         tx.commit()?;
 
@@ -808,6 +816,7 @@ impl SessionStore {
                     "},
                     params![session_id, seq, role, content_json, now],
                 )?;
+                link_message_snapshots(&tx, session_id, seq, message)?;
             }
         }
 

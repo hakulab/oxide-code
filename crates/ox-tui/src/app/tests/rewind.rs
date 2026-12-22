@@ -1,12 +1,23 @@
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
 use crossterm::event::KeyCode;
 use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::StopReason;
 use ox_core::compaction::CompactionTrigger;
-use ox_core::message::Message;
+use ox_core::message::{ContentBlock, Message, Role};
+use ox_core::session::{
+    ConflictPolicy, FileRestorePlan, PlannedFileRestore, RestoreConflict, RestoreOp, SessionStore,
+};
+use ox_protocol::plugin::FileChangeSnapshot;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use serde_json::json;
 
-use super::super::{App, AppAction, FullscreenMode, TranscriptEntry};
+use super::super::{App, AppAction, FullscreenMode, RewindMode, TranscriptEntry};
 use super::{alt, ctrl, key, shift, test_app, type_text};
+use crate::input::overlay::Overlay;
 
 const LONG_SECOND_PROMPT: &str =
     "second turn prompt with enough words to exceed sixty characters easily";
@@ -485,4 +496,232 @@ fn steering_injected_followed_by_done_does_not_duplicate_messages() {
         messages: final_messages.clone(),
     });
     assert_eq!(app.messages(), final_messages.as_slice());
+}
+
+#[test]
+fn rewind_mode_overlay_dispatches_modes_and_cancel() {
+    let mut app = app_with_two_completed_turns().with_cwd("/repo");
+    let clean_plan = FileRestorePlan {
+        entries: vec![
+            PlannedFileRestore {
+                path: PathBuf::from("/repo/src/lib.rs"),
+                op: RestoreOp::RestoreContent {
+                    pre_blob_sha256: "abc".into(),
+                    pre_mode: Some(0o644),
+                },
+                expected_post_sha256: "def".into(),
+                conflict: None,
+            },
+            PlannedFileRestore {
+                path: PathBuf::from("/repo/src/new.rs"),
+                op: RestoreOp::DeleteCreated,
+                expected_post_sha256: "123".into(),
+                conflict: None,
+            },
+        ],
+        bash_commands: vec!["cargo test".into()],
+    };
+
+    app.open_rewind_mode_overlay(1, true, clean_plan.clone());
+    match app.overlay() {
+        Some(Overlay::Select {
+            title,
+            list,
+            details,
+        }) => {
+            assert!(title.contains("2 files"));
+            assert_eq!(list.items.len(), 3);
+            assert!(
+                details
+                    .iter()
+                    .any(|line| line.contains("restore: src/lib.rs"))
+            );
+            assert!(
+                details
+                    .iter()
+                    .any(|line| line.contains("delete: src/new.rs"))
+            );
+            assert!(details.iter().any(|line| line.contains("cargo test")));
+        }
+        other => panic!("expected rewind mode select overlay, got {other:?}"),
+    }
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.overlay().is_none());
+
+    app.open_rewind_mode_overlay(1, true, clean_plan.clone());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::ExecuteRewind {
+            turn_index: 1,
+            prefill: true,
+            mode: RewindMode::ChatAndFiles,
+            conflict_policy: ConflictPolicy::SkipConflicting,
+        })
+    );
+
+    app.open_rewind_mode_overlay(1, true, clean_plan.clone());
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::ExecuteRewind {
+            turn_index: 1,
+            prefill: true,
+            mode: RewindMode::ChatOnly,
+            conflict_policy: ConflictPolicy::SkipConflicting,
+        })
+    );
+
+    app.open_rewind_mode_overlay(1, false, clean_plan);
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::ExecuteRewind {
+            turn_index: 1,
+            prefill: false,
+            mode: RewindMode::FilesOnly,
+            conflict_policy: ConflictPolicy::SkipConflicting,
+        })
+    );
+}
+
+#[test]
+fn rewind_conflict_overlay_dispatches_skip_overwrite_and_cancel() {
+    let mut app = app_with_two_completed_turns().with_cwd("/repo");
+    let conflict_plan = FileRestorePlan {
+        entries: vec![PlannedFileRestore {
+            path: PathBuf::from("/repo/src/lib.rs"),
+            op: RestoreOp::RestoreContent {
+                pre_blob_sha256: "abc".into(),
+                pre_mode: Some(0o644),
+            },
+            expected_post_sha256: "def".into(),
+            conflict: Some(RestoreConflict::ModifiedExternally {
+                expected_sha256: "def".into(),
+                actual_sha256: "999".into(),
+            }),
+        }],
+        bash_commands: Vec::new(),
+    };
+
+    app.open_rewind_mode_overlay(0, true, conflict_plan.clone());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(app.overlay(), Some(Overlay::Select { .. })));
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::ExecuteRewind {
+            turn_index: 0,
+            prefill: true,
+            mode: RewindMode::ChatAndFiles,
+            conflict_policy: ConflictPolicy::SkipConflicting,
+        })
+    );
+
+    app.open_rewind_mode_overlay(0, true, conflict_plan.clone());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::ExecuteRewind {
+            turn_index: 0,
+            prefill: true,
+            mode: RewindMode::ChatAndFiles,
+            conflict_policy: ConflictPolicy::OverwriteConflicting,
+        })
+    );
+
+    app.open_rewind_mode_overlay(0, true, conflict_plan);
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.overlay().is_none());
+}
+
+#[test]
+fn rewind_picker_shows_file_badges_and_footer_count_when_snapshots_exist() {
+    let store = SessionStore::open_in_memory().expect("open store");
+    store
+        .create_session("s1", "Demo", "m", "/tmp")
+        .expect("create");
+    store
+        .record_file_snapshots(
+            "s1",
+            "call-1",
+            &[
+                FileChangeSnapshot {
+                    path: PathBuf::from("/tmp/a.rs"),
+                    existed: false,
+                    staged_pre_path: None,
+                    pre_size_bytes: None,
+                    pre_mode: None,
+                    oversized: false,
+                    post_sha256: "aaa".into(),
+                },
+                FileChangeSnapshot {
+                    path: PathBuf::from("/tmp/b.rs"),
+                    existed: false,
+                    staged_pre_path: None,
+                    pre_size_bytes: None,
+                    pre_mode: None,
+                    oversized: false,
+                    post_sha256: "bbb".into(),
+                },
+            ],
+        )
+        .expect("record snapshots");
+    let msgs = vec![
+        Message::user("first turn"),
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolCall {
+                id: "call-1".into(),
+                name: "write".into(),
+                arguments: json!({}),
+                thought_signature: None,
+            }],
+        },
+        Message::user("second turn"),
+        Message::assistant("reply 2"),
+    ];
+    for msg in &msgs {
+        store.append_message("s1", msg).expect("append");
+    }
+
+    let mut app = test_app().with_session_store(Arc::new(Mutex::new(store)));
+    app.set_session_id("s1".to_owned());
+    app.replace_transcript_from_messages(msgs);
+
+    type_text(&mut app, "/rewind");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+
+    match app.fullscreen() {
+        Some(FullscreenMode::Rewind(state)) => {
+            assert_eq!(state.per_turn_file_counts, vec![2, 0]);
+            assert_eq!(state.cumulative_file_counts, vec![2, 0]);
+        }
+        other => panic!("expected rewind fullscreen, got {other:?}"),
+    }
+
+    // Move selection to turn 0 (which has 2 files).
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    let backend = TestBackend::new(100, 20);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| crate::render::ui::render(&app, frame))
+        .expect("draw");
+    let rendered: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect();
+    assert!(
+        rendered.contains("[2 files]"),
+        "expected per-turn badge: {rendered}"
+    );
+    assert!(
+        rendered.contains("Rewind [turn 1/2, 2 files]"),
+        "expected cumulative footer count: {rendered}"
+    );
 }

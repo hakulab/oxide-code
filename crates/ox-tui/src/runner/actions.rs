@@ -33,8 +33,9 @@ use self::plugins::{
     handle_restart_plugin_service,
 };
 use self::session::{
-    handle_archive_session_action, handle_clear_action, handle_fork_action,
-    handle_fork_session_action, handle_rewind_action, handle_switch_session_action,
+    handle_archive_session_action, handle_clear_action, handle_execute_rewind_action,
+    handle_fork_action, handle_fork_session_action, handle_rewind_action,
+    handle_switch_session_action,
 };
 #[cfg(test)]
 pub(super) use self::session::{handle_fork_session, handle_switch_session};
@@ -82,6 +83,12 @@ where
             turn_index,
             prefill,
         } => handle_rewind_action(ctx, turn_index, prefill),
+        AppAction::ExecuteRewind {
+            turn_index,
+            prefill,
+            mode,
+            conflict_policy,
+        } => handle_execute_rewind_action(ctx, turn_index, prefill, mode, conflict_policy),
         AppAction::OpenEditor => handle_open_editor(ctx)?,
         AppAction::Clear => handle_clear_action(ctx),
         AppAction::ClearScreen => ctx.terminal.clear()?,

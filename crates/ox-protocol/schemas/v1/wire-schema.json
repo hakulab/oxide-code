@@ -811,6 +811,47 @@
     "title": "DisplayField",
     "type": "object"
   },
+  "FileChangeSnapshot": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Pre-edit file snapshot metadata returned by a mutating tool in [`ToolCallResult`].",
+    "properties": {
+      "existed": {
+        "description": "Whether the file existed prior to the mutation.",
+        "type": "boolean"
+      },
+      "oversized": {
+        "description": "Whether the pre-edit file exceeded the snapshot size limit and was not captured.",
+        "type": "boolean"
+      },
+      "path": {
+        "description": "Canonical path of the mutated file on disk.",
+        "type": "string"
+      },
+      "post_sha256": {
+        "description": "Lowercase hex SHA-256 digest of the committed post-edit bytes.",
+        "type": "string"
+      },
+      "pre_mode": {
+        "description": "Pre-edit file permission mode bits when the file existed.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "pre_size_bytes": {
+        "description": "Pre-edit file size in bytes when the file existed.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "staged_pre_path": {
+        "description": "Temporary file path holding the pre-edit bytes when captured.",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["path", "existed", "post_sha256"],
+    "title": "FileChangeSnapshot",
+    "type": "object"
+  },
   "GlyphsInput": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Glyph capabilities and separator settings passed to plugins.",
@@ -5318,6 +5359,10 @@
         "description": "Optional active session identifier forwarded by the host.",
         "type": ["string", "null"]
       },
+      "tool_call_id": {
+        "description": "Optional tool call identifier forwarded by the host.",
+        "type": ["string", "null"]
+      },
       "trusted": {
         "description": "Whether the host trusts `cwd` to load project-local state or configuration.",
         "type": ["boolean", "null"]
@@ -5328,6 +5373,47 @@
     "type": "object"
   },
   "ToolCallResult": {
+    "$defs": {
+      "FileChangeSnapshot": {
+        "description": "Pre-edit file snapshot metadata returned by a mutating tool in [`ToolCallResult`].",
+        "properties": {
+          "existed": {
+            "description": "Whether the file existed prior to the mutation.",
+            "type": "boolean"
+          },
+          "oversized": {
+            "description": "Whether the pre-edit file exceeded the snapshot size limit and was not captured.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "Canonical path of the mutated file on disk.",
+            "type": "string"
+          },
+          "post_sha256": {
+            "description": "Lowercase hex SHA-256 digest of the committed post-edit bytes.",
+            "type": "string"
+          },
+          "pre_mode": {
+            "description": "Pre-edit file permission mode bits when the file existed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "pre_size_bytes": {
+            "description": "Pre-edit file size in bytes when the file existed.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "staged_pre_path": {
+            "description": "Temporary file path holding the pre-edit bytes when captured.",
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["path", "existed", "post_sha256"],
+        "type": "object"
+      }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Result payload for the `tool/call` host request.",
     "properties": {
@@ -5337,6 +5423,13 @@
       },
       "display": {
         "description": "Optional opaque structured presentation payload for UI hosts."
+      },
+      "file_changes": {
+        "description": "Pre-edit file snapshots recorded by mutating tools during this call.",
+        "items": {
+          "$ref": "#/$defs/FileChangeSnapshot"
+        },
+        "type": "array"
       },
       "is_error": {
         "description": "Whether the tool reported an error.",

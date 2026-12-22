@@ -1283,6 +1283,7 @@ mod tests {
                         content: "unknown tool".into(),
                         is_error: true,
                         display: None,
+                        file_changes: Vec::new(),
                     })
                     .unwrap(),
                 )
@@ -1301,6 +1302,7 @@ mod tests {
                         content: "ok".into(),
                         is_error: false,
                         display: None,
+                        file_changes: Vec::new(),
                     })
                     .unwrap(),
                 )

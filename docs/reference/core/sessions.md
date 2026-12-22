@@ -9,7 +9,7 @@ sidebar:
 
 ## SQLite Schema
 
-When opening the session database, `ox` enables `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, and a 5-second busy timeout, then applies idempotent migrations tracked by `PRAGMA user_version` (currently `1`).
+When opening the session database, `ox` enables `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, and a 5-second busy timeout, then applies idempotent migrations tracked by `PRAGMA user_version` (currently `2`).
 
 ### `sessions`
 
@@ -63,6 +63,25 @@ Indexes on `sessions` back recency-ordered session listing, active / archived fi
 
 An index on `compactions` backs loading the latest compaction record and listing session epochs in sequence order.
 
+### `file_snapshots`
+
+| Column            | Type         | Description                                                                   |
+| ----------------- | ------------ | ----------------------------------------------------------------------------- |
+| `id`              | `INTEGER PK` | Auto-incrementing row identifier                                              |
+| `session_id`      | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`)                  |
+| `turn_seq`        | `INTEGER`    | Assistant message sequence number containing `tool_call_id` (`NULL` unlinked) |
+| `tool_call_id`    | `TEXT`       | Tool call identifier that produced the mutation                               |
+| `path`            | `TEXT`       | Canonical path of the modified file on disk                                   |
+| `existed`         | `INTEGER`    | `1` when the file existed before the edit, `0` when newly created             |
+| `pre_blob_sha256` | `TEXT`       | SHA-256 digest of pre-edit bytes in `blobs` (`NULL` for new or oversized)     |
+| `pre_size_bytes`  | `INTEGER`    | Pre-edit file size in bytes when the file existed                             |
+| `pre_mode`        | `INTEGER`    | Pre-edit permission mode bits when the file existed                           |
+| `oversized`       | `INTEGER`    | `1` when the pre-edit file exceeded the 10 MiB snapshot cap                   |
+| `post_sha256`     | `TEXT`       | Lowercase hex SHA-256 digest of the committed post-edit file bytes            |
+| `created_at`      | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds                                |
+
+Mutating `edit` and `write` calls in `ox-plugin-tools` stage pre-edit file bytes into a private temporary file before committing atomically. The host ingests captured bytes into `blobs` (deduplicated by SHA-256) and records a row in `file_snapshots`, then backfills `turn_seq` inside the same transaction when the assistant message containing that `tool_call_id` is persisted. Indexes on `(session_id, turn_seq, id)`, `(session_id, tool_call_id)`, and `pre_blob_sha256` back rewind planning, turn linkage, and orphan blob garbage collection.
+
 ## Sequence Ordering Invariants
 
 - Every appended message runs in a single atomic SQLite transaction that updates `sessions.updated_at`, clears `sessions.archived_at` if the session was archived, assigns the next sequential `seq` starting from `0`, and inserts the row.
@@ -74,19 +93,19 @@ An index on `compactions` backs loading the latest compaction record and listing
 
 A message counts as a user turn only when its `role` is `"user"` and its `content` contains at least one non-tool-result block. In the TUI, `/rewind` and `/fork <turn>` count from the first user turn after the latest compaction boundary. The summary itself has no turn number.
 
-- Rewinding runs in a single atomic SQLite transaction that bumps `sessions.updated_at`, validates the session and target, deletes later message rows, and prunes any superseded compaction records. Rewind targets can address:
+- Rewinding runs in a single atomic SQLite transaction that bumps `sessions.updated_at`, validates the session and target, deletes later message rows, prunes any superseded compaction records, and deletes superseded `file_snapshots` rows. Rewind targets can address:
 
   - **A message row ID**: Keeps the specified message and deletes later rows.
   - **After a zero-based user turn**: Keeps the indexed user turn and deletes later rows.
   - **Before a zero-based user turn**: Deletes the indexed user turn and all later rows.
 
-- `ox` rewinds the SQLite database before reloading active conversation history, so a storage error leaves in-memory history unchanged. In ephemeral sessions with no attached database, user-turn rewinds truncate in-memory history directly.
+- `ox` rewinds the SQLite database before reloading active conversation history, so a storage error leaves in-memory history unchanged. When restoring files during `/rewind`, `ox` coalesces multiple edits per path (earliest snapshot for restore target, latest `post_sha256` for external drift detection), applies atomic restores or deletions before rewinding SQLite, and surfaces any `bash` commands in the rewound range that are not undone automatically. In ephemeral sessions with no attached database, user-turn rewinds truncate in-memory history directly.
 
 ## Forking Sessions
 
 Forking creates a new independent session from an existing parent session without modifying the parent or duplicating content-addressed attachment blobs.
 
-- Forking runs in a single atomic SQLite transaction that copies the parent's `title`, `model`, and `working_dir`, records `parent_session_id` and `forked_from_seq`, and copies messages up to the selected fork point:
+- Forking runs in a single atomic SQLite transaction that copies the parent's `title`, `model`, and `working_dir`, records `parent_session_id` and `forked_from_seq`, and copies messages and linked `file_snapshots` up to the selected fork point:
 
   - **Session head**: Copies all messages in the parent session.
   - **Sequence number**: Copies messages through an inclusive sequence number `up_to_seq`.
@@ -146,7 +165,7 @@ flowchart TD
 Session retention, orphan blob cleanup, and database compaction preserve referential integrity inside SQLite (see [`ox sessions`][cli-sessions] for CLI flags and live-session exclusion):
 
 - **Transactional pruning**: Pruning evaluates filters inside a single SQLite transaction while holding exclusive lease coordination so live CLI, TUI, and ACP sessions are excluded and stale lock files from crashed processes are cleaned up. Deleting a pruned session cascades to its `messages` and `compactions` rows and sets `parent_session_id = NULL` on any surviving child forks. Dry runs open existing databases read-only without modifying session data and report zero matches without creating a missing database.
-- **Orphan blob garbage collection**: In the same transaction, `ox` scans surviving `messages` for `blob_ref` attachments and deletes unreferenced rows from `blobs`.
+- **Orphan blob garbage collection**: In the same transaction, `ox` scans surviving `messages` for `blob_ref` attachments and surviving `file_snapshots` for `pre_blob_sha256` references, then deletes unreferenced rows from `blobs`.
 - **SQLite compaction**: `ox sessions vacuum` runs `VACUUM` followed by `PRAGMA wal_checkpoint(TRUNCATE)` to reclaim freed pages and truncate the `-wal` sidecar. `ox doctor` reports database and WAL sizes and warns only when a `-wal` sidecar exceeds 64 MiB.
 
 [cli-sessions]: cli.md#ox-sessions

@@ -146,12 +146,14 @@ fn dispatch_tool_call(
     let tool_args = parsed.arguments;
     let session_id = parsed.session_id;
     let agent_id = parsed.agent_id;
+    let tool_call_id = parsed.tool_call_id;
 
     ConcurrentAction::Spawn(Box::pin(async move {
         let ctx = ToolContext {
             cwd,
             session_id,
             agent_id,
+            tool_call_id,
             file_tracker: task_tracker,
             tasks: task_store,
             notifications: Some(notifications),
@@ -160,6 +162,13 @@ fn dispatch_tool_call(
         let result = dispatch_tool(&tool_name, &ctx, tool_args).await;
 
         if cancel.is_cancelled() {
+            if let Ok(output) = result {
+                for change in &output.file_changes {
+                    if let Some(path) = &change.staged_pre_path {
+                        _ = std::fs::remove_file(path);
+                    }
+                }
+            }
             Response::err(id, RpcError::request_cancelled("request cancelled"))
         } else {
             match result {

@@ -1,13 +1,15 @@
 //! `write` tool for creating or overwriting files atomically.
 
+use std::os::unix::fs::PermissionsExt as _;
+
 use ox_protocol::plugin::ToolDefinition;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::display::build_diff_block;
 use crate::{
-    ToolContext, ToolDisplay, ToolError, ToolOutput, WriteTarget, commit_tracked_write, parse_args,
-    resolve_non_empty_path,
+    MAX_SNAPSHOT_BYTES, StagedPreEdit, ToolContext, ToolDisplay, ToolError, ToolOutput,
+    WriteTarget, commit_tracked_write, parse_args, resolve_non_empty_path,
 };
 
 #[derive(Debug, Deserialize)]
@@ -61,16 +63,28 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
         Err(err) => return Err(err.into()),
     };
-    let (target, prior_file) = if existed {
+    let (target, prior_file, staged) = if existed {
         let canonical = ctx
             .file_tracker
             .check_unchanged(ctx.session_id.as_deref(), &resolved)?;
-        let prior = match tokio::fs::read_to_string(&canonical).await {
-            Ok(text) => PriorFile::Utf8(text),
-            Err(err) if err.kind() == std::io::ErrorKind::InvalidData => PriorFile::NonUtf8,
-            Err(err) => return Err(err.into()),
+        let meta = tokio::fs::metadata(&canonical).await?;
+        let pre_mode = meta.permissions().mode() & 0o7777;
+        let pre_size = meta.len();
+        let (prior, staged) = if pre_size > MAX_SNAPSHOT_BYTES {
+            (
+                PriorFile::NonUtf8,
+                StagedPreEdit::oversized(pre_size, pre_mode),
+            )
+        } else {
+            let raw_bytes = tokio::fs::read(&canonical).await?;
+            let staged = StagedPreEdit::from_existing_bytes(&raw_bytes, pre_mode)?;
+            let prior = match String::from_utf8(raw_bytes) {
+                Ok(text) => PriorFile::Utf8(text),
+                Err(_) => PriorFile::NonUtf8,
+            };
+            (prior, staged)
         };
-        (WriteTarget::Existing(canonical), prior)
+        (WriteTarget::Existing(canonical), prior, staged)
     } else {
         // Creating parents before the last `..` could add directories outside the approved target.
         if let Some(prefix) = resolved.ancestors().find(|prefix| prefix.ends_with(".."))
@@ -81,7 +95,11 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
                 args.path
             )));
         }
-        (WriteTarget::New(resolved), PriorFile::New)
+        (
+            WriteTarget::New(resolved),
+            PriorFile::New,
+            StagedPreEdit::new_file(),
+        )
     };
 
     let content_len = args.content.len();
@@ -103,9 +121,15 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
         PriorFile::NonUtf8 => {}
     }
 
-    commit_tracked_write(ctx, &mutation, target, args.content).await?;
+    let (canonical, post_sha256) =
+        commit_tracked_write(ctx, &mutation, target, args.content).await?;
+    let snapshot = staged.into_snapshot(canonical, post_sha256)?;
 
-    Ok(ToolOutput::ok(format!("Wrote {content_len} bytes to {}", args.path)).with_display(display))
+    Ok(
+        ToolOutput::ok(format!("Wrote {content_len} bytes to {}", args.path))
+            .with_display(display)
+            .with_file_change(snapshot),
+    )
 }
 
 #[cfg(test)]
@@ -389,5 +413,57 @@ mod tests {
             ("overwrite", format_tool_output(&overwritten)),
             ("create_empty", format_tool_output(&empty)),
         ]));
+    }
+
+    #[tokio::test]
+    async fn write_stages_new_binary_and_oversized_snapshots() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+
+        let created = execute(&ctx, json!({ "path": "new.txt", "content": "hello" }))
+            .await
+            .expect("create");
+        assert_eq!(created.file_changes.len(), 1);
+        assert!(!created.file_changes[0].existed);
+        assert!(created.file_changes[0].staged_pre_path.is_none());
+        assert!(!created.file_changes[0].oversized);
+        assert_eq!(
+            created.file_changes[0].post_sha256,
+            crate::sha256_hex(b"hello")
+        );
+
+        let bin_path = dir.path().join("bin.dat");
+        let bin_bytes = [0xff, 0x00, 0xfe, 0x01];
+        fs::write(&bin_path, bin_bytes).expect("write binary");
+        ctx.file_tracker
+            .record_read(ctx.session_id.as_deref(), &bin_path)
+            .expect("record read");
+        let overwritten_bin = execute(&ctx, json!({ "path": "bin.dat", "content": "text" }))
+            .await
+            .expect("overwrite binary");
+        let bin_snap = &overwritten_bin.file_changes[0];
+        assert!(bin_snap.existed);
+        assert!(!bin_snap.oversized);
+        let staged_bin = bin_snap.staged_pre_path.as_ref().expect("staged bin");
+        assert_eq!(fs::read(staged_bin).expect("read staged bin"), bin_bytes);
+        _ = fs::remove_file(staged_bin);
+
+        let large_path = dir.path().join("big.bin");
+        let large_size = crate::MAX_SNAPSHOT_BYTES + 1;
+        fs::File::create(&large_path)
+            .expect("create big")
+            .set_len(large_size)
+            .expect("set_len");
+        ctx.file_tracker
+            .record_read(ctx.session_id.as_deref(), &large_path)
+            .expect("record read big");
+        let overwritten_large = execute(&ctx, json!({ "path": "big.bin", "content": "small" }))
+            .await
+            .expect("overwrite big");
+        let large_snap = &overwritten_large.file_changes[0];
+        assert!(large_snap.existed);
+        assert!(large_snap.oversized);
+        assert!(large_snap.staged_pre_path.is_none());
+        assert_eq!(large_snap.pre_size_bytes, Some(large_size));
     }
 }

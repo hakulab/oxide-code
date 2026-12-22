@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ox_protocol::display::{DisplayBlock, DisplayField, ToolDisplay};
+use ox_protocol::plugin::FileChangeSnapshot;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -53,6 +54,8 @@ pub struct ToolOutput {
     pub is_error: bool,
     /// Optional opaque structured presentation payload for UI hosts.
     pub display: Option<Value>,
+    /// Pre-edit file snapshots recorded by mutating tools during this invocation.
+    pub file_changes: Vec<FileChangeSnapshot>,
 }
 
 impl ToolOutput {
@@ -62,6 +65,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: false,
             display: None,
+            file_changes: Vec::new(),
         }
     }
 
@@ -71,6 +75,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: true,
             display: None,
+            file_changes: Vec::new(),
         }
     }
 
@@ -78,6 +83,13 @@ impl ToolOutput {
     #[must_use]
     pub fn with_display(mut self, display: Value) -> Self {
         self.display = Some(display);
+        self
+    }
+
+    /// Attaches pre-edit file snapshots to this tool output.
+    #[must_use]
+    pub fn with_file_changes(mut self, file_changes: Vec<FileChangeSnapshot>) -> Self {
+        self.file_changes = file_changes;
         self
     }
 }
@@ -96,6 +108,8 @@ pub struct ToolContext {
     /// Identifier of the calling agent (for example `"root"`, `"subagent-1"`, or
     /// `"teammate:reviewer"`), if any.
     pub agent_id: Option<String>,
+    /// Identifier of the active tool call, if any.
+    pub tool_call_id: Option<String>,
 }
 
 impl ToolContext {
@@ -107,6 +121,7 @@ impl ToolContext {
             cancel: CancellationToken::new(),
             session_id: None,
             agent_id: None,
+            tool_call_id: None,
         }
     }
 
@@ -135,6 +150,13 @@ impl ToolContext {
     #[must_use]
     pub fn with_agent_id(mut self, agent_id: impl Into<String>) -> Self {
         self.agent_id = Some(agent_id.into());
+        self
+    }
+
+    /// Returns a copy of this context bound to `tool_call_id`.
+    #[must_use]
+    pub fn with_tool_call_id(mut self, tool_call_id: impl Into<String>) -> Self {
+        self.tool_call_id = Some(tool_call_id.into());
         self
     }
 

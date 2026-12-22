@@ -1,14 +1,16 @@
 //! `edit` tool for targeted text replacement in files with BOM / CRLF preservation, atomic edit
 //! batches, and unified diff display blocks.
 
+use std::os::unix::fs::PermissionsExt as _;
+
 use ox_protocol::plugin::ToolDefinition;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::display::build_diff_display;
 use crate::{
-    ToolContext, ToolError, ToolOutput, WriteTarget, commit_tracked_write, parse_args,
-    resolve_non_empty_path,
+    StagedPreEdit, ToolContext, ToolError, ToolOutput, WriteTarget, commit_tracked_write,
+    parse_args, resolve_non_empty_path,
 };
 
 #[derive(Debug, Deserialize)]
@@ -134,9 +136,16 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
 
     let display = build_diff_display(&args.path, Some(&raw_content), &updated);
 
-    commit_tracked_write(ctx, &mutation, WriteTarget::Existing(write_path), updated).await?;
+    let pre_mode = tokio::fs::metadata(&write_path).await?.permissions().mode() & 0o7777;
+    let staged = StagedPreEdit::from_existing_bytes(raw_content.as_bytes(), pre_mode)?;
 
-    Ok(ToolOutput::ok(summary).with_display(display))
+    let (canonical, post_sha256) =
+        commit_tracked_write(ctx, &mutation, WriteTarget::Existing(write_path), updated).await?;
+    let snapshot = staged.into_snapshot(canonical, post_sha256)?;
+
+    Ok(ToolOutput::ok(summary)
+        .with_display(display)
+        .with_file_change(snapshot))
 }
 
 fn validate_edits(edits: &[EditOp]) -> Result<(), ToolError> {
@@ -499,5 +508,42 @@ mod tests {
             ("error_not_found", format_tool_error(&not_found)),
             ("error_ambiguous", format_tool_error(&ambiguous)),
         ]));
+    }
+
+    #[tokio::test]
+    async fn edit_stages_0600_pre_edit_snapshot_with_post_sha256() {
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join("sample.rs");
+        fs::write(&file, "let x = 1;\n").expect("write initial");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).expect("chmod 0640");
+
+        let ctx = ToolContext::new(dir.path());
+        read::execute(&ctx, json!({ "path": "sample.rs" }))
+            .await
+            .expect("read");
+
+        let output = execute(
+            &ctx,
+            json!({
+                "path": "sample.rs",
+                "edits": [{ "old_text": "1", "new_text": "2" }]
+            }),
+        )
+        .await
+        .expect("edit");
+
+        assert_eq!(output.file_changes.len(), 1);
+        let snap = &output.file_changes[0];
+        assert!(snap.existed);
+        assert!(!snap.oversized);
+        assert_eq!(snap.pre_size_bytes, Some(11));
+        assert_eq!(snap.pre_mode, Some(0o640));
+        assert_eq!(snap.post_sha256, crate::sha256_hex(b"let x = 2;\n"));
+
+        let staged = snap.staged_pre_path.as_ref().expect("staged path");
+        assert_eq!(fs::read(staged).expect("read staged"), b"let x = 1;\n");
+        let staged_mode = fs::metadata(staged).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(staged_mode, 0o600);
+        _ = fs::remove_file(staged);
     }
 }

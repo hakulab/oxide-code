@@ -539,6 +539,7 @@ fn build_tool_output(
         content,
         is_error: !termination.is_success(),
         display: Some(display),
+        file_changes: Vec::new(),
     }
 }
 

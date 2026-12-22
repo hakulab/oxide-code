@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use crate::display::{DisplayBlock, DisplayField, ToolDisplay};
 use crate::plugin::{
     AttachmentConvertParams, AttachmentConvertResult, CommandInvokeParams, CommandListResult,
-    CompactionRpcParams, CompactionRpcResult, HookErrorPolicy, HookEvent, HookInput,
-    HookSpecificOutput, HookUsage, HostAskPermissionParams, HostAskPermissionResult,
+    CompactionRpcParams, CompactionRpcResult, FileChangeSnapshot, HookErrorPolicy, HookEvent,
+    HookInput, HookSpecificOutput, HookUsage, HostAskPermissionParams, HostAskPermissionResult,
     HostCapabilities, HostCompleteParams, HostCompleteResult, HostInvokeToolParams,
     HostInvokeToolResult, HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams,
     HostSendMessageParams, HostSendMessageResult, InitializeParams, InputModality,
@@ -394,6 +394,7 @@ fn current_v1_wire_schema() -> Value {
     insert_schema::<CommandListResult>(&mut schemas, "CommandListResult");
     insert_schema::<CompactionRpcParams>(&mut schemas, "CompactionRpcParams");
     insert_schema::<CompactionRpcResult>(&mut schemas, "CompactionRpcResult");
+    insert_schema::<FileChangeSnapshot>(&mut schemas, "FileChangeSnapshot");
     insert_schema::<HookErrorPolicy>(&mut schemas, "HookErrorPolicy");
     insert_schema::<HookEvent>(&mut schemas, "HookEvent");
     insert_schema::<HookInput>(&mut schemas, "HookInput");

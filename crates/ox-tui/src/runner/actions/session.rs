@@ -1,12 +1,19 @@
+use std::fmt::Write as _;
+
 use anyhow::Result;
 use ox_core::agent::Agent;
 use ox_core::message::Message;
-use ox_core::session::{ForkPoint, RewindTarget, SessionError, generate_session_id};
+use ox_core::session::{
+    ConflictPolicy, FileRestorePlan, FileRestoreReport, ForkPoint, RewindTarget, SessionError,
+    generate_session_id,
+};
 use ox_sys::sync::lock_unpoisoned;
 use ratatui::backend::Backend;
 
 use super::compact::{cancel_active_recap, spawn_recap};
-use crate::app::{App, BUSY_COMMAND_NOTICE_KEY, SESSION_ARCHIVE_NOTICE_KEY, with_session_store};
+use crate::app::{
+    App, BUSY_COMMAND_NOTICE_KEY, RewindMode, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
+};
 use crate::notices::NoticeSeverity;
 use crate::runner::recap::{current_unix_ms, is_session_older_than};
 use crate::runner::{LoopContext, RunnerHost, TurnPersistence};
@@ -24,29 +31,183 @@ pub(super) fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
     if !guard_no_active_turn(ctx, "rewind") {
         return;
     }
-    let needs_store_rewind = match (
+
+    let plan = match plan_rewind_files(ctx, turn_index) {
+        Ok(plan) => plan,
+        Err(err) => {
+            ctx.app.push_notice(
+                SESSION_REWIND_NOTICE_KEY,
+                NoticeSeverity::Error,
+                format!("Failed to rewind session: {err}"),
+            );
+            return;
+        }
+    };
+
+    if plan.is_empty() {
+        handle_execute_rewind_action(
+            ctx,
+            turn_index,
+            prefill,
+            RewindMode::ChatOnly,
+            ConflictPolicy::SkipConflicting,
+        );
+    } else {
+        ctx.app.open_rewind_mode_overlay(turn_index, prefill, plan);
+    }
+}
+
+pub(super) fn handle_execute_rewind_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    turn_index: usize,
+    prefill: bool,
+    mode: RewindMode,
+    conflict_policy: ConflictPolicy,
+) {
+    if !guard_no_active_turn(ctx, "rewind") {
+        return;
+    }
+
+    let restore_report = if mode == RewindMode::ChatOnly {
+        None
+    } else {
+        match execute_rewind_file_restore(ctx, turn_index, conflict_policy) {
+            Ok(report) => Some(report),
+            Err(err) => {
+                ctx.app.push_notice(
+                    SESSION_REWIND_NOTICE_KEY,
+                    NoticeSeverity::Error,
+                    format!("Failed to restore files: {err}"),
+                );
+                return;
+            }
+        }
+    };
+
+    if mode != RewindMode::FilesOnly {
+        let needs_store_rewind = rewind_needs_store_update(ctx, turn_index);
+        if needs_store_rewind && let Err(err) = ctx.host.on_rewind(turn_index) {
+            ctx.app.push_notice(
+                SESSION_REWIND_NOTICE_KEY,
+                NoticeSeverity::Error,
+                format!("Failed to rewind session: {err}"),
+            );
+            return;
+        }
+        ctx.state.active_idle_compact.cancel_and_clear();
+        cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
+        if ctx.app.apply_rewind(turn_index, prefill).is_some() {
+            ctx.host.reset_context_fill();
+        }
+        ctx.state
+            .turn_persistence
+            .clamp_to(ctx.app.messages().len());
+    }
+
+    if let Some(report) = restore_report
+        && let Some(summary) = format_file_restore_summary(&report)
+    {
+        ctx.app.push_system_message(summary);
+    }
+}
+
+fn rewind_needs_store_update<B: Backend, H: RunnerHost<B>>(
+    ctx: &LoopContext<'_, B, H>,
+    turn_index: usize,
+) -> bool {
+    match (
         ctx.app.rewind_turn_message_index(turn_index),
         effective_persisted_prefix_len(ctx.app, ctx.state.turn_persistence),
     ) {
         (Some(msg_idx), Some(persisted_len)) => msg_idx < persisted_len,
         _ => true,
+    }
+}
+
+fn plan_rewind_files<B: Backend, H: RunnerHost<B>>(
+    ctx: &LoopContext<'_, B, H>,
+    turn_index: usize,
+) -> std::result::Result<FileRestorePlan, String> {
+    let (Some(store), Some(session_id)) = (
+        ctx.app.session_store().cloned(),
+        ctx.app.session_id().map(str::to_owned),
+    ) else {
+        return Ok(FileRestorePlan::default());
     };
-    if needs_store_rewind && let Err(err) = ctx.host.on_rewind(turn_index) {
-        ctx.app.push_notice(
-            SESSION_REWIND_NOTICE_KEY,
-            NoticeSeverity::Error,
-            format!("Failed to rewind session: {err}"),
-        );
-        return;
+    let needs_store_rewind = rewind_needs_store_update(ctx, turn_index);
+    with_session_store(&store, |s| {
+        if needs_store_rewind {
+            s.plan_file_restore(&session_id, RewindTarget::BeforeActiveUserTurn(turn_index))
+        } else {
+            s.plan_file_restore_for_unpersisted_turn(&session_id)
+        }
+    })
+}
+
+fn execute_rewind_file_restore<B: Backend, H: RunnerHost<B>>(
+    ctx: &LoopContext<'_, B, H>,
+    turn_index: usize,
+    conflict_policy: ConflictPolicy,
+) -> std::result::Result<FileRestoreReport, String> {
+    let (Some(store), Some(session_id)) = (
+        ctx.app.session_store().cloned(),
+        ctx.app.session_id().map(str::to_owned),
+    ) else {
+        return Ok(FileRestoreReport::default());
+    };
+    let needs_store_rewind = rewind_needs_store_update(ctx, turn_index);
+    with_session_store(&store, |s| {
+        let plan = if needs_store_rewind {
+            s.plan_file_restore(&session_id, RewindTarget::BeforeActiveUserTurn(turn_index))?
+        } else {
+            s.plan_file_restore_for_unpersisted_turn(&session_id)?
+        };
+        s.execute_file_restore(&plan, conflict_policy)
+    })
+}
+
+fn format_file_restore_summary(report: &FileRestoreReport) -> Option<String> {
+    let mut parts = Vec::new();
+    let restored = report.restored_count();
+    if restored > 0 {
+        let word = crate::pluralize(restored, "file", "files");
+        parts.push(format!("restored {restored} {word}"));
     }
-    ctx.state.active_idle_compact.cancel_and_clear();
-    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
-    if ctx.app.apply_rewind(turn_index, prefill).is_some() {
-        ctx.host.reset_context_fill();
+    let deleted = report.deleted_count();
+    if deleted > 0 {
+        let word = crate::pluralize(deleted, "created file", "created files");
+        parts.push(format!("deleted {deleted} {word}"));
     }
-    ctx.state
-        .turn_persistence
-        .clamp_to(ctx.app.messages().len());
+    let skipped_conflict = report.skipped_conflict_count();
+    if skipped_conflict > 0 {
+        let word = crate::pluralize(skipped_conflict, "conflicting file", "conflicting files");
+        parts.push(format!("skipped {skipped_conflict} {word}"));
+    }
+    let skipped_oversized = report.skipped_oversized_count();
+    if skipped_oversized > 0 {
+        let word = crate::pluralize(skipped_oversized, "oversized file", "oversized files");
+        parts.push(format!("skipped {skipped_oversized} {word}"));
+    }
+    let failed = report.failed_count();
+    if failed > 0 {
+        let word = crate::pluralize(failed, "file", "files");
+        parts.push(format!("failed on {failed} {word}"));
+    }
+    if parts.is_empty() && report.bash_commands.is_empty() {
+        return None;
+    }
+
+    let mut summary = if parts.is_empty() {
+        "File restore: no file changes applied.".to_owned()
+    } else {
+        format!("File restore: {}.", parts.join(", "))
+    };
+    if !report.bash_commands.is_empty() {
+        let count = report.bash_commands.len();
+        let word = crate::pluralize(count, "bash command", "bash commands");
+        _ = write!(summary, " Note: {count} {word} were not undone.");
+    }
+    Some(summary)
 }
 
 pub(in crate::runner) fn rewind_agent_session(

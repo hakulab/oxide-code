@@ -16,15 +16,20 @@ mod tasks;
 mod test_support;
 mod write;
 
-use std::io;
+use std::fmt::Write as _;
+use std::io::{self, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use globset::{GlobBuilder, GlobMatcher};
 use ox_jsonrpc::NotificationSender;
+use ox_protocol::plugin::FileChangeSnapshot;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
+use tempfile::TempPath;
 use tokio::io::{AsyncWriteExt as _, BufWriter};
 use tokio::sync::MutexGuard as AsyncMutexGuard;
 use tokio_util::sync::CancellationToken;
@@ -49,6 +54,9 @@ pub(crate) const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 
 /// Byte budget reserved for the truncation footer in search tool outputs.
 pub(crate) const TRUNCATION_FOOTER_RESERVE: usize = 128;
+
+/// Maximum pre-edit file size in bytes captured in a staged snapshot.
+pub(crate) const MAX_SNAPSHOT_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Version-control metadata directories always skipped by file walks.
 const VCS_DIRS: &[&str] = &[".git", ".svn", ".hg", ".bzr", ".jj", ".sl"];
@@ -87,6 +95,9 @@ pub(crate) struct ToolOutput {
     /// Optional structured presentation payload for UI hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) display: Option<ToolDisplay>,
+    /// Pre-edit file snapshots recorded during this tool invocation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) file_changes: Vec<FileChangeSnapshot>,
 }
 
 impl ToolOutput {
@@ -96,6 +107,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: false,
             display: None,
+            file_changes: Vec::new(),
         }
     }
 
@@ -105,6 +117,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: true,
             display: None,
+            file_changes: Vec::new(),
         }
     }
 
@@ -112,6 +125,13 @@ impl ToolOutput {
     #[must_use]
     pub(crate) fn with_display(mut self, display: ToolDisplay) -> Self {
         self.display = Some(display);
+        self
+    }
+
+    /// Appends a pre-edit [`FileChangeSnapshot`] to this tool output.
+    #[must_use]
+    pub(crate) fn with_file_change(mut self, snapshot: FileChangeSnapshot) -> Self {
+        self.file_changes.push(snapshot);
         self
     }
 }
@@ -125,6 +145,9 @@ pub(crate) struct ToolContext {
     pub(crate) session_id: Option<String>,
     /// Optional calling agent identifier forwarded from `tool/call`.
     pub(crate) agent_id: Option<String>,
+    /// Optional tool call identifier forwarded from `tool/call`.
+    #[expect(dead_code, reason = "forwarded from tool/call for tool correlation")]
+    pub(crate) tool_call_id: Option<String>,
     /// Shared tracker enforcing read-before-edit and external drift detection.
     pub(crate) file_tracker: Arc<FileTracker>,
     /// Shared store managing background bash tasks.
@@ -142,6 +165,7 @@ impl ToolContext {
             cwd: cwd.into(),
             session_id: None,
             agent_id: None,
+            tool_call_id: None,
             file_tracker: Arc::new(FileTracker::new()),
             tasks: Arc::new(BackgroundTaskStore::new()),
             notifications: None,
@@ -278,6 +302,96 @@ pub(crate) fn format_search_summary(pattern: &str, path: Option<&str>) -> Option
     }
 }
 
+/// Computes the lowercase hexadecimal SHA-256 digest of `bytes`.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Drop-guarded staging handle for a pre-edit file snapshot.
+///
+/// Automatically unlinks its temporary file on drop unless [`Self::into_snapshot`] is called after
+/// the file mutation commits.
+pub(crate) struct StagedPreEdit {
+    existed: bool,
+    temp_path: Option<TempPath>,
+    pre_size_bytes: Option<u64>,
+    pre_mode: Option<u32>,
+    oversized: bool,
+}
+
+impl StagedPreEdit {
+    /// Stages metadata for a newly created file that did not exist before the edit.
+    pub(crate) const fn new_file() -> Self {
+        Self {
+            existed: false,
+            temp_path: None,
+            pre_size_bytes: None,
+            pre_mode: None,
+            oversized: false,
+        }
+    }
+
+    /// Stages metadata for an existing file whose pre-edit size exceeds [`MAX_SNAPSHOT_BYTES`].
+    pub(crate) const fn oversized(pre_size_bytes: u64, pre_mode: u32) -> Self {
+        Self {
+            existed: true,
+            temp_path: None,
+            pre_size_bytes: Some(pre_size_bytes),
+            pre_mode: Some(pre_mode),
+            oversized: true,
+        }
+    }
+
+    /// Stages pre-edit bytes for an existing file into a `0o600` temporary file.
+    pub(crate) fn from_existing_bytes(bytes: &[u8], pre_mode: u32) -> Result<Self, ToolError> {
+        let pre_size_bytes = bytes.len() as u64;
+        if pre_size_bytes > MAX_SNAPSHOT_BYTES {
+            return Ok(Self::oversized(pre_size_bytes, pre_mode));
+        }
+
+        let mut temp = tempfile::Builder::new().prefix("ox-snap-").tempfile()?;
+        temp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        temp.write_all(bytes)?;
+        temp.flush()?;
+        let temp_path = temp.into_temp_path();
+
+        Ok(Self {
+            existed: true,
+            temp_path: Some(temp_path),
+            pre_size_bytes: Some(pre_size_bytes),
+            pre_mode: Some(pre_mode),
+            oversized: false,
+        })
+    }
+
+    /// Releases the staged temporary file for host ingestion after the target write commits.
+    pub(crate) fn into_snapshot(
+        self,
+        path: PathBuf,
+        post_sha256: String,
+    ) -> Result<FileChangeSnapshot, ToolError> {
+        let staged_pre_path = match self.temp_path {
+            Some(temp_path) => Some(temp_path.keep().map_err(|err| ToolError::Io(err.error))?),
+            None => None,
+        };
+        Ok(FileChangeSnapshot {
+            path,
+            existed: self.existed,
+            staged_pre_path,
+            pre_size_bytes: self.pre_size_bytes,
+            pre_mode: self.pre_mode,
+            oversized: self.oversized,
+            post_sha256,
+        })
+    }
+}
+
 /// Destination for [`commit_tracked_write`].
 pub(crate) enum WriteTarget {
     /// Path that must not already exist (created atomically without clobbering).
@@ -288,17 +402,21 @@ pub(crate) enum WriteTarget {
 
 /// Atomically writes the target and records its new stamp for the calling session while the
 /// caller holds [`FileTracker::lock_mutations`].
+///
+/// Returns the canonical path of the written file and the lowercase hex SHA-256 digest of the
+/// committed content.
 pub(crate) async fn commit_tracked_write(
     ctx: &ToolContext,
     _mutation: &AsyncMutexGuard<'_, ()>,
     target: WriteTarget,
     content: String,
-) -> Result<(), ToolError> {
+) -> Result<(PathBuf, String), ToolError> {
     if ctx.cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
     }
 
-    let (canonical, stamp) = tokio::task::spawn_blocking(move || {
+    let (canonical, stamp, post_sha256) = tokio::task::spawn_blocking(move || {
+        let post_sha256 = sha256_hex(content.as_bytes());
         let (file, canonical) = match target {
             WriteTarget::New(path) => match ox_sys::fs::atomic_create(&path, content) {
                 Ok(file) => (file, path.canonicalize()?),
@@ -317,13 +435,13 @@ pub(crate) async fn commit_tracked_write(
         };
         // Another process may already have replaced the file at this path.
         let stamp = FileStamp::from_metadata(&file.metadata()?)?;
-        Ok((canonical, stamp))
+        Ok((canonical, stamp, post_sha256))
     })
     .await
     .map_err(|err| ToolError::Io(io::Error::other(err)))??;
     ctx.file_tracker
-        .insert_stamp(ctx.session_id.as_deref(), canonical, stamp);
-    Ok(())
+        .insert_stamp(ctx.session_id.as_deref(), canonical.clone(), stamp);
+    Ok((canonical, post_sha256))
 }
 
 /// Buffered async log file writer enforcing a hard byte cap and tolerating I/O failures.

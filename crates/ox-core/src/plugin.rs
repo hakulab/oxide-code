@@ -35,7 +35,7 @@ pub use ox_jsonrpc::{
 pub use ox_protocol::plugin::{
     AttachmentConvertParams, AttachmentConvertResult, CANCEL_REQUEST_METHOD, CancelRequestParams,
     CommandInvokeParams, CommandListResult, CompactionRpcResult, DEFAULT_PLUGIN_TIMEOUT_MS,
-    HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
+    FileChangeSnapshot, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
     HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
     HostAskPermissionParams, HostAskPermissionResult, HostCapabilities, HostCompleteParams,
     HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
@@ -101,6 +101,8 @@ pub struct ToolCallOptions<'a> {
     pub session_id: Option<&'a str>,
     /// Optional calling agent identifier forwarded to the plugin.
     pub agent_id: Option<&'a str>,
+    /// Optional tool call identifier forwarded to the plugin.
+    pub tool_call_id: Option<&'a str>,
 }
 
 impl<'a> ToolCallOptions<'a> {
@@ -136,6 +138,13 @@ impl<'a> ToolCallOptions<'a> {
     #[must_use]
     pub const fn with_agent_id(mut self, agent_id: &'a str) -> Self {
         self.agent_id = Some(agent_id);
+        self
+    }
+
+    /// Sets the tool call identifier forwarded in `tool/call`.
+    #[must_use]
+    pub const fn with_tool_call_id(mut self, tool_call_id: &'a str) -> Self {
+        self.tool_call_id = Some(tool_call_id);
         self
     }
 }
@@ -343,6 +352,7 @@ impl PluginClient {
             trusted: options.trusted,
             session_id: options.session_id.map(str::to_owned),
             agent_id: options.agent_id.map(str::to_owned),
+            tool_call_id: options.tool_call_id.map(str::to_owned),
         })?;
 
         let replay = if self.is_read_only_tool(name) {
@@ -358,6 +368,7 @@ impl PluginClient {
             content: parsed.content,
             is_error: parsed.is_error,
             display: parsed.display,
+            file_changes: parsed.file_changes,
         })
     }
 

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
+use ox_sys::sync::lock_unpoisoned;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -302,17 +303,24 @@ async fn run_single_tool(
                 .insert(name.to_owned(), state.current_turn);
         }
         let tool_ctx = match state.cancel {
-            Some(token) => ctx.runtime.tool_ctx.clone().with_cancel(token.clone()),
-            None => ctx.runtime.tool_ctx.clone(),
+            Some(token) => ctx
+                .runtime
+                .tool_ctx
+                .clone()
+                .with_cancel(token.clone())
+                .with_tool_call_id(tool_call_id),
+            None => ctx.runtime.tool_ctx.clone().with_tool_call_id(tool_call_id),
         };
         let result = match &call.tool {
             Some(tool) => tool.execute(&tool_ctx, arguments.clone()).await,
             None => Err(ToolError::NotFound(name.to_owned())),
         };
-        match result {
+        let mut out = match result {
             Ok(out) => out,
             Err(err) => ToolOutput::error(err.to_string()),
-        }
+        };
+        ingest_and_cleanup_file_snapshots(ctx, tool_call_id, &mut out).await;
+        out
     };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
@@ -349,6 +357,45 @@ async fn run_single_tool(
         append_tool_context(&mut out.content, &skill_ctx);
     }
     out
+}
+
+async fn ingest_and_cleanup_file_snapshots(
+    ctx: &RunContext,
+    tool_call_id: &str,
+    out: &mut ToolOutput,
+) {
+    let file_changes = std::mem::take(&mut out.file_changes);
+    if file_changes.is_empty() {
+        return;
+    }
+    let ingest_session = if out.is_error {
+        None
+    } else {
+        ctx.runtime
+            .session
+            .as_ref()
+            .map(|(store, id)| (Arc::clone(store), id.clone()))
+    };
+    let call_id = tool_call_id.to_owned();
+    _ = tokio::task::spawn_blocking(move || {
+        if let Some((store, session_id)) = ingest_session {
+            let guard = lock_unpoisoned(&store);
+            if let Err(err) = guard.record_file_snapshots(&session_id, &call_id, &file_changes) {
+                tracing::warn!(
+                    session_id = %session_id,
+                    tool_call_id = %call_id,
+                    error = %err,
+                    "failed to ingest pre-edit file snapshots"
+                );
+            }
+        }
+        for change in &file_changes {
+            if let Some(path) = &change.staged_pre_path {
+                _ = std::fs::remove_file(path);
+            }
+        }
+    })
+    .await;
 }
 
 fn plan_mode_blocked_output(

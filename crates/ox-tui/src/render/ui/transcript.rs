@@ -128,6 +128,7 @@ pub(super) fn render_entries(
         view.entry_offset,
         view.hidden_turns,
         None,
+        None,
         prepared.ctx,
         &mut caches,
     );
@@ -200,6 +201,7 @@ pub(super) fn render_rewind_transcript(
         0,
         0,
         Some(state.selected_turn),
+        Some(&state.per_turn_file_counts),
         prepared.ctx,
         &mut caches,
     );
@@ -269,7 +271,7 @@ pub(super) fn render_preview_entries(
         show_expand_hint: false,
     };
     let mut caches = Vec::new();
-    build_transcript_lines(entries, 0, 0, None, ctx, &mut caches).lines
+    build_transcript_lines(entries, 0, 0, None, None, ctx, &mut caches).lines
 }
 
 fn prepare_transcript_frame<'a>(
@@ -382,6 +384,7 @@ fn build_transcript_lines(
     entry_offset: usize,
     hidden_turns: usize,
     highlight_user_turn: Option<usize>,
+    rewind_file_counts: Option<&[usize]>,
     ctx: TranscriptCtx<'_>,
     markdown_caches: &mut Vec<MarkdownCache>,
 ) -> BuiltTranscript {
@@ -433,6 +436,17 @@ fn build_transcript_lines(
         }
 
         if is_turn {
+            if let Some(file_count) = rewind_file_counts
+                .and_then(|counts| counts.get(user_turn_idx).copied())
+                .filter(|&count| count > 0)
+                && let Some(header_line) = lines.get_mut(entry_start)
+            {
+                let file_word = crate::pluralize(file_count, "file", "files");
+                header_line.spans.push(Span::styled(
+                    format!(" [{file_count} {file_word}]"),
+                    ctx.render.theme.chrome.muted,
+                ));
+            }
             let raw_range = entry_start..lines.len();
             if is_selected {
                 selected_range = Some(raw_range.clone());
