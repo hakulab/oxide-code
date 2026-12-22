@@ -584,13 +584,23 @@ fn render_fields_block(
         return;
     }
 
-    let max_key_w = fields.iter().map(|f| f.key.width()).max().unwrap_or(0);
+    let sanitized: Vec<(String, String)> = fields
+        .iter()
+        .map(|f| {
+            (
+                sanitize_single_line_text(&f.key).unwrap_or_default(),
+                sanitize_single_line_text(&f.value).unwrap_or_default(),
+            )
+        })
+        .collect();
+
+    let max_key_w = sanitized.iter().map(|(k, _)| k.width()).max().unwrap_or(0);
     let key_col_w = max_key_w
         .min(MAX_FIELD_KEY_COLS)
         .min(gutter_ctx.body_width.saturating_sub(4).max(1));
 
-    for field in fields {
-        let formatted_key = format_aligned_key(&field.key, key_col_w, gutter_ctx.ascii);
+    for (key, value) in sanitized {
+        let formatted_key = format_aligned_key(&key, key_col_w, gutter_ctx.ascii);
         let key_prefix = Span::styled(format!("{formatted_key}: "), gutter_ctx.theme.chrome.muted);
         let prefix_w = key_prefix.width();
         if gutter_ctx.body_width > prefix_w {
@@ -599,18 +609,15 @@ fn render_fields_block(
                 .initial_indent(vec![gutter_ctx.gutter.clone(), key_prefix])
                 .subsequent_indent(vec![gutter_ctx.gutter.clone(), cont_prefix]);
             out.extend(wrap_line(
-                &Line::from(Span::styled(
-                    field.value.as_str(),
-                    gutter_ctx.theme.tool.body,
-                )),
+                &Line::from(Span::styled(value.as_str(), gutter_ctx.theme.tool.body)),
                 &options,
             ));
         } else {
             push_gutter_line(
                 out,
                 Line::from(vec![
-                    Span::styled(format!("{}: ", field.key), gutter_ctx.theme.chrome.muted),
-                    Span::styled(field.value.clone(), gutter_ctx.theme.tool.body),
+                    Span::styled(format!("{key}: "), gutter_ctx.theme.chrome.muted),
+                    Span::styled(value, gutter_ctx.theme.tool.body),
                 ]),
                 gutter_ctx,
             );

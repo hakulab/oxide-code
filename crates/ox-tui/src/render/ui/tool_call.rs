@@ -6,8 +6,7 @@ use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use ox_protocol::display::{
-    DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, ToolDisplay, sanitize_single_line,
-    truncate_display_text,
+    DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, ToolDisplay, truncate_display_text,
 };
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -300,7 +299,7 @@ fn resolve_badge(call: ToolCallView<'_>, theme: &Theme) -> Option<HeaderBadge<'s
     let explicit_preview = call
         .display
         .and_then(|d| d.preview.as_deref())
-        .and_then(sanitize_single_line)
+        .and_then(sanitize_single_line_text)
         .filter(|text| {
             let tautology = if is_error { "error" } else { "ok" };
             !text.eq_ignore_ascii_case(tautology)
@@ -402,8 +401,8 @@ fn resolve_target_and_args(
     if let Some(explicit) = call
         .display
         .and_then(|d| d.summary.as_deref())
-        .and_then(sanitize_single_line)
-        .or_else(|| call.summary.and_then(sanitize_single_line))
+        .and_then(sanitize_single_line_text)
+        .or_else(|| call.summary.and_then(sanitize_single_line_text))
     {
         return (Some(explicit), None);
     }
@@ -469,27 +468,15 @@ fn summarize_args(
                         let (target, truncated) = fit_single_line(Some(bounded), max_width, ascii);
                         (target, truncated || s.contains('\n') || s.contains('\r'))
                     } else {
-                        let (clean_key, key_exceeded) =
-                            match sanitize_single_line_bounded(k, max_width) {
-                                Some((clean, exceeded)) => (Some(clean), exceeded),
-                                None => (None, false),
-                            };
-                        let key_str = clean_key.as_deref().unwrap_or("");
-                        let full = format_pair(key_str, "", true);
-                        let (target, truncated) = if !key_exceeded && full.width() <= max_width {
+                        let (key_str, key_lossy) = sanitize_arg_key(k, max_width);
+                        let full = format_pair(&key_str, "", true);
+                        let (target, truncated) = if full.width() <= max_width {
                             (Some(full), false)
                         } else {
-                            let empty_val = CompactValue {
-                                text: String::new(),
-                                quoted: true,
-                                exact: s.is_empty(),
-                            };
-                            (
-                                truncate_pair(key_str, &empty_val, max_width, true, ascii),
-                                true,
-                            )
+                            let fallback = (max_width > 0 && !key_str.is_empty())
+                                .then(|| truncate_to_width(&key_str, max_width, ascii));
+                            (fallback, true)
                         };
-                        let key_lossy = key_exceeded || clean_key.as_deref() != Some(k);
                         (target, truncated || key_lossy || !s.is_empty())
                     };
                 let overflow = force_overflow.then(|| {
@@ -531,6 +518,16 @@ fn fit_single_line(
     (Some(truncate_to_width(&text, max_width, ascii)), true)
 }
 
+fn sanitize_arg_key(key: &str, max_width: usize) -> (String, bool) {
+    match sanitize_single_line_bounded(key, max_width) {
+        Some((clean, exceeded)) => {
+            let lossy = exceeded || clean != key;
+            (clean, lossy)
+        }
+        None => (String::new(), !key.is_empty()),
+    }
+}
+
 fn summarize_object_pairs(
     map: &serde_json::Map<String, Value>,
     raw_value: &Value,
@@ -557,13 +554,8 @@ fn summarize_object_pairs(
 
     for (idx, (key, value, (tier, _))) in entries.into_iter().enumerate() {
         let compact = format_compact_value(value, max_width);
-        let (clean_key, key_exceeded) = match sanitize_single_line_bounded(key, max_width) {
-            Some((clean, exceeded)) => (Some(clean), exceeded),
-            None => (None, false),
-        };
-        let key_str = clean_key.as_deref().unwrap_or("");
-        let key_lossy = key_exceeded || clean_key.as_deref() != Some(key);
-        let full_pair = format_pair(key_str, &compact.text, compact.quoted);
+        let (key_str, key_lossy) = sanitize_arg_key(key, max_width);
+        let full_pair = format_pair(&key_str, &compact.text, compact.quoted);
         let pair_w = full_pair.width();
         let sep_w = usize::from(!parts.is_empty());
         let remaining_after = total - (idx + 1);
@@ -585,7 +577,7 @@ fn summarize_object_pairs(
         let is_identifier = matches!(tier, EntryTier::Identifier(_));
         if is_first || is_identifier {
             let available = max_width.saturating_sub(used_width + sep_w + suffix_w);
-            if let Some(truncated) = truncate_pair(key_str, &compact, available, is_first, ascii) {
+            if let Some(truncated) = truncate_pair(&key_str, &compact, available, is_first, ascii) {
                 used_width += sep_w + truncated.width();
                 parts.push(truncated);
             }
@@ -677,7 +669,7 @@ fn format_compact_value(value: &Value, max_width: usize) -> CompactValue {
             },
             Some((text, exceeded)) => {
                 let quoted = text.chars().any(char::is_whitespace);
-                let exact = !exceeded && !s.chars().any(char::is_control);
+                let exact = !exceeded && text == *s;
                 CompactValue {
                     text,
                     quoted,
