@@ -428,7 +428,11 @@ fn normalize_description_folds_single_wraps_and_preserves_structure() {
         "properties": {
             "description": {
                 "description": "Field\ndescription.",
-                "default": { "description": "keep\nliteral" },
+                "default": { "description": "Keep\nliteral." },
+                "type": "string"
+            },
+            "default": {
+                "description": "Default\nvalue.",
                 "type": "string"
             }
         }
@@ -441,7 +445,11 @@ fn normalize_description_folds_single_wraps_and_preserves_structure() {
     );
     assert_eq!(
         schema["properties"]["description"]["default"]["description"],
-        json!("keep\nliteral")
+        json!("Keep\nliteral.")
+    );
+    assert_eq!(
+        schema["properties"]["default"]["description"],
+        json!("Default value.")
     );
 }
 
@@ -544,7 +552,19 @@ fn normalize_schema_descriptions(node: &mut Value) {
                 if matches!(key.as_str(), "default" | "const" | "enum" | "examples") {
                     continue;
                 }
-                if key == "description"
+                if matches!(
+                    key.as_str(),
+                    "properties"
+                        | "patternProperties"
+                        | "$defs"
+                        | "definitions"
+                        | "dependentSchemas"
+                ) && let Value::Object(entries) = value
+                {
+                    for subschema in entries.values_mut() {
+                        normalize_schema_descriptions(subschema);
+                    }
+                } else if key == "description"
                     && let Value::String(text) = value
                 {
                     *text = normalize_description(text);
@@ -606,19 +626,12 @@ fn normalize_description(text: &str) -> String {
             continue;
         }
 
-        if pending_blank {
-            out.push_str("\n\n");
-            pending_blank = false;
-            out.push_str(line.trim_start());
-        } else if prev_was_prose {
+        if prev_was_prose {
             out.push(' ');
-            out.push_str(line.trim_start());
         } else {
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(line.trim_start());
+            push_line_break(&mut out, &mut pending_blank);
         }
+        out.push_str(line.trim_start());
         prev_was_prose = true;
     }
 
