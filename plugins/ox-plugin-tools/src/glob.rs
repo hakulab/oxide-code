@@ -85,6 +85,9 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
             "path is not a directory: {display_root}"
         )));
     }
+    _ = tokio::fs::read_dir(&search_root)
+        .await
+        .map_err(|err| ToolError::path_io(display_root, err))?;
 
     let limit = args.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT);
     let include_hidden = args.include_hidden.unwrap_or(true);
@@ -219,7 +222,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::test_support::{format_snapshot_matrix, format_tool_output};
+    use crate::test_support::{assert_path_io_error, format_snapshot_matrix, format_tool_output};
 
     #[tokio::test]
     async fn glob_respects_gitignore_vcs_and_hidden_settings() {
@@ -350,19 +353,26 @@ mod tests {
             .await
             .expect_err("missing path must fail");
 
-        assert!(
-            matches!(
-                &err,
-                ToolError::PathIo { path, source }
-                    if path == "missing/dir" && source.kind() == io::ErrorKind::NotFound
-            ),
-            "unexpected error: {err:?}"
-        );
-        let rendered = err.to_string();
-        assert!(
-            rendered.starts_with("I/O error: missing/dir: "),
-            "rendered={rendered:?}"
-        );
+        assert_path_io_error(&err, "missing/dir", io::ErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn glob_missing_cwd_returns_dot_path_io_error() {
+        let dir = tempdir().expect("tempdir");
+        let missing_cwd = dir.path().join("absent");
+        let ctx = ToolContext::new(&missing_cwd);
+
+        let cases = [
+            ("omitted_path", json!({ "pattern": "*.rs" })),
+            ("dot_path", json!({ "pattern": "*.rs", "path": "." })),
+            ("dot_slash_path", json!({ "pattern": "*.rs", "path": "./" })),
+        ];
+
+        for (label, args) in cases {
+            let err = execute(&ctx, args).await.expect_err(label);
+
+            assert_path_io_error(&err, ".", io::ErrorKind::NotFound);
+        }
     }
 
     #[tokio::test]

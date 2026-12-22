@@ -156,7 +156,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
 
     let timeout_secs = args.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS);
     let mut cmd = build_shell_command(&args.command, &ctx.cwd, ctx.session_id.as_deref());
-    let mut child = ProcessGroupChild::spawn(&mut cmd)?;
+    let mut child = ProcessGroupChild::spawn(&mut cmd).map_err(ToolError::Io)?;
 
     let stdout = child.take_stdout().expect("stdout piped");
     let stderr = child.take_stderr().expect("stderr piped");
@@ -179,9 +179,9 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
             readers_guard.disarm();
             Ok::<_, std::io::Error>(status)
         } => {
-            let status = res?;
-            let stdout_capture = stdout_task.take_result()?;
-            let stderr_capture = stderr_task.take_result()?;
+            let status = res.map_err(ToolError::Io)?;
+            let stdout_capture = stdout_task.take_result().map_err(ToolError::Io)?;
+            let stderr_capture = stderr_task.take_result().map_err(ToolError::Io)?;
             return Ok(build_tool_output(
                 &args.command,
                 stdout_capture,

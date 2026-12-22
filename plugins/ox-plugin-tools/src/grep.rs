@@ -147,6 +147,11 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
             "path is not a regular file or directory: {display_root}"
         )));
     }
+    if is_dir {
+        _ = tokio::fs::read_dir(&search_root)
+            .await
+            .map_err(|err| ToolError::path_io(display_root, err))?;
+    }
 
     let params = SearchParams {
         root: search_root,
@@ -242,8 +247,9 @@ fn run_search(params: &SearchParams) -> Result<SearchState, ToolError> {
             return Ok(state);
         }
 
+        let error_path = params.base_prefix.as_deref().unwrap_or(&display_path);
         _ = search_file(&params.root, &display_path, params, &mut state)
-            .map_err(|err| ToolError::path_io(display_path, err))?;
+            .map_err(|err| ToolError::path_io(error_path, err))?;
         return Ok(state);
     }
 

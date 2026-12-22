@@ -1241,6 +1241,49 @@ fn collapsed_error_excerpt_prefers_error_block_and_suppresses_badge_duplicates()
 }
 
 #[test]
+fn collapsed_summary_only_error_display_overrides_header_and_renders_excerpt() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 80,
+            theme: &theme,
+            expanded: false,
+        },
+        glyphs: &glyphs,
+        running_glyph: "*",
+        inner_width: 80,
+        ascii: false,
+        now: Instant::now(),
+    };
+    let status = ToolCallStatus::Error("I/O error: missing/dir: No such file or directory".into());
+    let display = ToolDisplay::default().with_summary("needle in missing/dir");
+    let mut out = Vec::new();
+
+    render_tool_call(
+        &mut out,
+        ToolCallView {
+            name: "grep",
+            arguments: r#"{"pattern":"needle","path":"missing/dir"}"#,
+            summary: Some("needle"),
+            status: &status,
+            display: Some(&display),
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+
+    assert_eq!(out.len(), 2);
+    assert_eq!(line_text(&out[0]), "▸  ✗ grep needle in missing/dir");
+    assert_eq!(
+        line_text(&out[1]),
+        "   └ I/O error: missing/dir: No such file or directory"
+    );
+    assert_eq!(out[1].spans[1].style, theme.tool.error);
+}
+
+#[test]
 fn badge_suppresses_tautological_previews_and_counts_ok_lines() {
     let theme = Theme::default();
     let glyphs = TuiGlyphsConfig::default();
@@ -1713,229 +1756,4 @@ fn diff_markdown_and_ansi_sanitization_cover_meta_lines_truncation_and_escapes()
     assert!(texts.iter().any(|l| l.contains("@@ invalid")));
     assert!(texts.iter().any(|l| l.contains("4 more lines")));
     assert!(texts.iter().any(|l| l.contains("Empty")));
-}
-
-#[test]
-fn failed_grep_summary_and_error_include_target_path_unless_display_summary_is_explicit() {
-    let theme = Theme::default();
-    let glyphs = TuiGlyphsConfig::default();
-    let ctx = ToolCallCtx {
-        render: RenderCtx {
-            width: 140,
-            theme: &theme,
-            expanded: false,
-        },
-        glyphs: &glyphs,
-        running_glyph: "*",
-        inner_width: 140,
-        ascii: false,
-        now: Instant::now(),
-    };
-
-    let grep_err = ToolCallStatus::Error(
-        "I/O error: missing/dir: No such file or directory (os error 2)".into(),
-    );
-    let mut grep_out = Vec::new();
-    render_tool_call(
-        &mut grep_out,
-        ToolCallView {
-            name: "grep",
-            arguments: r#"{"pattern":"needle","path":"missing/dir"}"#,
-            summary: Some("needle"),
-            status: &grep_err,
-            display: None,
-            started_at: None,
-            duration: None,
-        },
-        ctx,
-    );
-    assert_eq!(line_text(&grep_out[0]), "▸  ✗ grep needle in missing/dir");
-    assert_eq!(
-        line_text(&grep_out[1]),
-        "   └ I/O error: missing/dir: No such file or directory (os error 2)"
-    );
-
-    let explicit_display = ToolDisplay::default().with_summary("custom display summary");
-    let mut explicit_out = Vec::new();
-    render_tool_call(
-        &mut explicit_out,
-        ToolCallView {
-            name: "grep",
-            arguments: r#"{"pattern":"needle","path":"missing/dir"}"#,
-            summary: Some("needle"),
-            status: &grep_err,
-            display: Some(&explicit_display),
-            started_at: None,
-            duration: None,
-        },
-        ctx,
-    );
-    assert_eq!(
-        line_text(&explicit_out[0]),
-        "▸  ✗ grep custom display summary"
-    );
-}
-
-#[test]
-fn fallback_summary_enriches_with_path_when_applicable() {
-    let theme = Theme::default();
-    let glyphs = TuiGlyphsConfig::default();
-    let ctx = ToolCallCtx {
-        render: RenderCtx {
-            width: 140,
-            theme: &theme,
-            expanded: false,
-        },
-        glyphs: &glyphs,
-        running_glyph: "*",
-        inner_width: 140,
-        ascii: false,
-        now: Instant::now(),
-    };
-
-    let err_status = ToolCallStatus::Error("I/O error: boom".into());
-    let cases = [
-        (
-            "failed glob with path",
-            "glob",
-            r#"{"pattern":"*.rs","path":"crates/ox-tui"}"#,
-            Some("*.rs"),
-            "▸  ✗ glob *.rs in crates/ox-tui",
-        ),
-        (
-            "grep with dot path",
-            "grep",
-            r#"{"pattern":"needle","path":"."}"#,
-            Some("needle"),
-            "▸  ✗ grep needle",
-        ),
-        (
-            "grep with dot-slash path",
-            "grep",
-            r#"{"pattern":"needle","path":"./"}"#,
-            Some("needle"),
-            "▸  ✗ grep needle",
-        ),
-        (
-            "grep with whitespace path",
-            "grep",
-            r#"{"pattern":"needle","path":"   "}"#,
-            Some("needle"),
-            "▸  ✗ grep needle",
-        ),
-        (
-            "grep without path",
-            "grep",
-            r#"{"pattern":"needle"}"#,
-            Some("needle"),
-            "▸  ✗ grep needle",
-        ),
-        (
-            "grep where pattern equals path",
-            "grep",
-            r#"{"pattern":"src/lib.rs","path":"src/lib.rs"}"#,
-            Some("src/lib.rs"),
-            "▸  ✗ grep src/lib.rs in src/lib.rs",
-        ),
-        (
-            "custom path-scoped tool",
-            "search_symbols",
-            r#"{"query":"ToolError","path":"plugins/ox-plugin-tools"}"#,
-            Some("ToolError"),
-            "▸  ✗ search_symbols ToolError in plugins/ox-plugin-tools",
-        ),
-    ];
-
-    for (label, name, arguments, summary, expected_header) in cases {
-        let mut out = Vec::new();
-        render_tool_call(
-            &mut out,
-            ToolCallView {
-                name,
-                arguments,
-                summary,
-                status: &err_status,
-                display: None,
-                started_at: None,
-                duration: None,
-            },
-            ctx,
-        );
-        assert_eq!(line_text(&out[0]), expected_header, "case `{label}`");
-    }
-}
-
-#[test]
-fn fallback_summary_does_not_duplicate_matching_path_for_file_tools() {
-    let theme = Theme::default();
-    let glyphs = TuiGlyphsConfig::default();
-    let ctx = ToolCallCtx {
-        render: RenderCtx {
-            width: 140,
-            theme: &theme,
-            expanded: false,
-        },
-        glyphs: &glyphs,
-        running_glyph: "*",
-        inner_width: 140,
-        ascii: false,
-        now: Instant::now(),
-    };
-
-    let long_path = format!("src/{}/file.rs", "segment/".repeat(20));
-    let long_args = format!(r#"{{"path":"{long_path}"}}"#);
-    let sanitized_long_path =
-        ox_protocol::display::sanitize_single_line(&long_path).expect("sanitized long path");
-    let expected_long_read = format!("▸  ✗ read {sanitized_long_path}");
-    let expected_long_edit = format!("▸  ✗ edit {sanitized_long_path}");
-    let err_status = ToolCallStatus::Error("I/O error: boom".into());
-
-    let cases = [
-        (
-            "failed read with matching short path",
-            "read",
-            r#"{"path":"src/lib.rs"}"#,
-            Some("src/lib.rs"),
-            "▸  ✗ read src/lib.rs",
-        ),
-        (
-            "failed edit with matching short path",
-            "edit",
-            r#"{"path":"src/lib.rs"}"#,
-            Some("src/lib.rs"),
-            "▸  ✗ edit src/lib.rs",
-        ),
-        (
-            "failed read with matching >120-char path",
-            "read",
-            long_args.as_str(),
-            Some(long_path.as_str()),
-            expected_long_read.as_str(),
-        ),
-        (
-            "failed edit with matching >120-char path",
-            "edit",
-            long_args.as_str(),
-            Some(long_path.as_str()),
-            expected_long_edit.as_str(),
-        ),
-    ];
-
-    for (label, name, arguments, summary, expected_header) in cases {
-        let mut out = Vec::new();
-        render_tool_call(
-            &mut out,
-            ToolCallView {
-                name,
-                arguments,
-                summary,
-                status: &err_status,
-                display: None,
-                started_at: None,
-                duration: None,
-            },
-            ctx,
-        );
-        assert_eq!(line_text(&out[0]), expected_header, "case `{label}`");
-    }
 }

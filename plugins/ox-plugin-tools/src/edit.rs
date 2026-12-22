@@ -234,6 +234,7 @@ fn match_edit_op(
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io;
 
     use indoc::indoc;
     use serde_json::json;
@@ -242,7 +243,8 @@ mod tests {
     use super::*;
     use crate::read;
     use crate::test_support::{
-        cleanup_staged_snapshots, format_snapshot_matrix, format_tool_error, format_tool_output,
+        assert_path_io_error, cleanup_staged_snapshots, format_snapshot_matrix, format_tool_error,
+        format_tool_output,
     };
 
     #[tokio::test]
@@ -452,19 +454,30 @@ mod tests {
         .await
         .expect_err("missing path must fail");
 
-        assert!(
-            matches!(
-                &err,
-                ToolError::PathIo { path, source }
-                    if path == "missing/file.rs" && source.kind() == std::io::ErrorKind::NotFound
-            ),
-            "unexpected error: {err:?}"
-        );
-        let rendered = err.to_string();
-        assert!(
-            rendered.starts_with("I/O error: missing/file.rs: "),
-            "rendered={rendered:?}"
-        );
+        assert_path_io_error(&err, "missing/file.rs", io::ErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn edit_non_utf8_tracked_file_returns_path_io_error() {
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join("invalid.txt");
+        fs::write(&file, [0xff_u8, 0xfe, b'\n']).expect("write invalid utf8");
+        let ctx = ToolContext::new(dir.path());
+        ctx.file_tracker
+            .record_read(ctx.session_id.as_deref(), &file)
+            .expect("record read");
+
+        let err = execute(
+            &ctx,
+            json!({
+                "path": "invalid.txt",
+                "edits": [{ "old_text": "a", "new_text": "b" }]
+            }),
+        )
+        .await
+        .expect_err("non-utf8 file must fail");
+
+        assert_path_io_error(&err, "invalid.txt", io::ErrorKind::InvalidData);
     }
 
     #[tokio::test]

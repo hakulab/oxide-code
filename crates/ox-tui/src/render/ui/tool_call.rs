@@ -301,40 +301,11 @@ fn resolve_target_and_args(call: ToolCallView<'_>) -> (Option<String>, Option<Di
         .display
         .and_then(|d| d.summary.as_deref())
         .and_then(sanitize_single_line)
+        .or_else(|| call.summary.and_then(sanitize_single_line))
     {
         return (Some(explicit), None);
     }
-    if let Some(summary) = call.summary.and_then(sanitize_single_line) {
-        return (
-            Some(enrich_summary_with_path(call.name, summary, call.arguments)),
-            None,
-        );
-    }
     summarize_args(call.arguments)
-}
-
-fn enrich_summary_with_path(tool_name: &str, summary: String, arguments: &str) -> String {
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(arguments) else {
-        return summary;
-    };
-    let Some(raw_path) = map.get("path").and_then(Value::as_str) else {
-        return summary;
-    };
-    let trimmed = raw_path.trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == "./" {
-        return summary;
-    }
-    let Some(sanitized_path) = sanitize_single_line(raw_path) else {
-        return summary;
-    };
-    if sanitized_path == summary && !matches!(tool_name, "grep" | "glob") {
-        return summary;
-    }
-    let suffix = format!(" in {sanitized_path}");
-    if summary.ends_with(&suffix) {
-        return summary;
-    }
-    sanitize_single_line(&format!("{summary}{suffix}")).unwrap_or(summary)
 }
 
 fn synthesize_output_block(text: &str, is_error: bool) -> DisplayBlock {

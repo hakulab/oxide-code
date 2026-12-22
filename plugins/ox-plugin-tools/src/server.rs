@@ -17,8 +17,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    BackgroundTaskStore, FileTracker, ToolContext, ToolError, ToolOutput, bash, edit, glob, grep,
-    read, tasks, write,
+    BackgroundTaskStore, FileTracker, ToolContext, ToolDisplay, ToolError, ToolOutput, bash, edit,
+    format_search_summary, glob, grep, read, tasks, write,
 };
 
 const PLUGIN_NAME: &str = "ox-plugin-tools";
@@ -157,6 +157,7 @@ fn dispatch_tool_call(
             notifications: Some(notifications),
             cancel: cancel.clone(),
         };
+        let error_display = error_display_for_call(&tool_name, &tool_args);
         let result = dispatch_tool(&tool_name, &ctx, tool_args).await;
 
         if cancel.is_cancelled() {
@@ -171,7 +172,13 @@ fn dispatch_tool_call(
         } else {
             match result {
                 Ok(output) => Response::ok_serialize(id, &output),
-                Err(err) => Response::ok_serialize(id, &ToolOutput::error(err.to_string())),
+                Err(err) => {
+                    let mut output = ToolOutput::error(err.to_string());
+                    if let Some(display) = error_display {
+                        output = output.with_display(display);
+                    }
+                    Response::ok_serialize(id, &output)
+                }
             }
         }
     }))
@@ -202,6 +209,16 @@ fn is_known_tool(name: &str) -> bool {
         name,
         "read" | "write" | "edit" | "glob" | "grep" | "bash" | "bash_output" | "bash_stop"
     )
+}
+
+fn error_display_for_call(name: &str, args: &Value) -> Option<ToolDisplay> {
+    if !matches!(name, "glob" | "grep") {
+        return None;
+    }
+    let pattern = args.get("pattern").and_then(Value::as_str)?;
+    let path = args.get("path").and_then(Value::as_str);
+    let summary = format_search_summary(pattern, path)?;
+    Some(ToolDisplay::default().with_summary(summary))
 }
 
 async fn dispatch_tool(

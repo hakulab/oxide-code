@@ -54,15 +54,9 @@ impl FileTracker {
 
     /// Records the current stamp after this session reads or writes `path`.
     #[cfg(test)]
-    pub(crate) fn record_read(
-        &self,
-        session_id: Option<&str>,
-        path: &Path,
-    ) -> Result<(), ToolError> {
-        let display = path.display().to_string();
-        let canonical =
-            std::fs::canonicalize(path).map_err(|err| ToolError::path_io(&display, err))?;
-        let stamp = read_stamp(&canonical, &display)?;
+    pub(crate) fn record_read(&self, session_id: Option<&str>, path: &Path) -> io::Result<()> {
+        let canonical = std::fs::canonicalize(path)?;
+        let stamp = read_stamp(&canonical)?;
         self.insert_stamp(session_id, canonical, stamp);
         Ok(())
     }
@@ -90,8 +84,7 @@ impl FileTracker {
             Ok(target) => target,
             Err(err) if err.kind() == io::ErrorKind::NotFound && path.is_symlink() => {
                 return Err(ToolError::PreconditionFailed(format!(
-                    "cannot modify dangling symlink '{}'",
-                    path.display()
+                    "cannot modify dangling symlink '{display_path}'"
                 )));
             }
             Err(err) => return Err(ToolError::path_io(display_path, err)),
@@ -102,16 +95,15 @@ impl FileTracker {
 
         let Some(expected) = recorded else {
             return Err(ToolError::PreconditionFailed(format!(
-                "file '{}' must be read before editing",
-                path.display()
+                "file '{display_path}' must be read before editing"
             )));
         };
 
-        let current = read_stamp(&canonical, display_path)?;
+        let current =
+            read_stamp(&canonical).map_err(|err| ToolError::path_io(display_path, err))?;
         if current != expected {
             return Err(ToolError::PreconditionFailed(format!(
-                "file '{}' has been modified since it was last read. Read it again before editing",
-                path.display()
+                "file '{display_path}' has been modified since it was last read. Read it again before editing"
             )));
         }
 
@@ -119,9 +111,9 @@ impl FileTracker {
     }
 }
 
-fn read_stamp(path: &Path, display_path: &str) -> Result<FileStamp, ToolError> {
-    let meta = std::fs::metadata(path).map_err(|err| ToolError::path_io(display_path, err))?;
-    FileStamp::from_metadata(&meta).map_err(|err| ToolError::path_io(display_path, err))
+fn read_stamp(path: &Path) -> io::Result<FileStamp> {
+    let meta = std::fs::metadata(path)?;
+    FileStamp::from_metadata(&meta)
 }
 
 #[cfg(test)]
@@ -148,7 +140,14 @@ mod tests {
         let err = tracker
             .check_unchanged(None, &file, "sample.txt")
             .expect_err("detect drift");
-        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("modified")));
+        assert!(
+            matches!(
+                &err,
+                ToolError::PreconditionFailed(msg)
+                    if msg == "file 'sample.txt' has been modified since it was last read. Read it again before editing"
+            ),
+            "unexpected error: {err:?}"
+        );
     }
 
     #[test]
@@ -158,21 +157,28 @@ mod tests {
         fs::write(&file, "hello").expect("write original");
 
         let tracker = FileTracker::new();
-        let before = read_stamp(&file, "sample.txt").expect("read initial stamp");
+        let before = read_stamp(&file).expect("read initial stamp");
         tracker.record_read(None, &file).expect("record read");
 
         let replacement = dir.path().join("replacement.txt");
         fs::write(&replacement, "world").expect("write replacement");
         fs::rename(&replacement, &file).expect("atomic rename");
 
-        let after = read_stamp(&file, "sample.txt").expect("read new stamp");
+        let after = read_stamp(&file).expect("read new stamp");
         assert_eq!(before.len, after.len);
         assert_ne!(before.ino, after.ino);
 
         let err = tracker
             .check_unchanged(None, &file, "sample.txt")
             .expect_err("inode change must fail precondition");
-        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("modified")));
+        assert!(
+            matches!(
+                &err,
+                ToolError::PreconditionFailed(msg)
+                    if msg == "file 'sample.txt' has been modified since it was last read. Read it again before editing"
+            ),
+            "unexpected error: {err:?}"
+        );
     }
 
     #[test]
@@ -185,6 +191,13 @@ mod tests {
         let err = tracker
             .check_unchanged(None, &file, "sample.txt")
             .expect_err("requires read");
-        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("must be read")));
+        assert!(
+            matches!(
+                &err,
+                ToolError::PreconditionFailed(msg)
+                    if msg == "file 'sample.txt' must be read before editing"
+            ),
+            "unexpected error: {err:?}"
+        );
     }
 }

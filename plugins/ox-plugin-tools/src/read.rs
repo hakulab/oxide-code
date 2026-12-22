@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 use std::io::{self, Cursor};
+use std::path::PathBuf;
 
 use ox_protocol::plugin::ToolDefinition;
 use serde::Deserialize;
@@ -73,27 +74,26 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
 
     // Open non-blocking and capture the metadata stamp before reading the body so concurrent
     // writes trigger drift, but only populate FileTracker once reading succeeds.
-    let open_path = resolved.clone();
-    let display_path = args.path.clone();
-    let (std_file, canonical, stamp) = tokio::task::spawn_blocking(move || {
-        let Some(file) = ox_sys::fs::open_regular_nonblocking(&open_path)
-            .map_err(|err| ToolError::path_io(&display_path, err))?
-        else {
-            return Err(ToolError::PreconditionFailed(format!(
-                "'{display_path}' is not a regular file"
-            )));
-        };
-        let canonical = std::fs::canonicalize(&open_path)
-            .map_err(|err| ToolError::path_io(&display_path, err))?;
-        let metadata = file
-            .metadata()
-            .map_err(|err| ToolError::path_io(&display_path, err))?;
-        let stamp = FileStamp::from_metadata(&metadata)
-            .map_err(|err| ToolError::path_io(&display_path, err))?;
-        Ok((file, canonical, stamp))
-    })
+    let Some((std_file, canonical, stamp)) = tokio::task::spawn_blocking(
+        move || -> io::Result<Option<(std::fs::File, PathBuf, FileStamp)>> {
+            let Some(file) = ox_sys::fs::open_regular_nonblocking(&resolved)? else {
+                return Ok(None);
+            };
+            let canonical = std::fs::canonicalize(&resolved)?;
+            let metadata = file.metadata()?;
+            let stamp = FileStamp::from_metadata(&metadata)?;
+            Ok(Some((file, canonical, stamp)))
+        },
+    )
     .await
-    .map_err(|err| ToolError::Io(io::Error::other(format!("open task failed: {err}"))))??;
+    .map_err(|err| ToolError::Io(io::Error::other(format!("open task failed: {err}"))))?
+    .map_err(|err| ToolError::path_io(&args.path, err))?
+    else {
+        let display_path = &args.path;
+        return Err(ToolError::PreconditionFailed(format!(
+            "'{display_path}' is not a regular file"
+        )));
+    };
 
     let mut file = tokio::fs::File::from_std(std_file);
     let prefix = sniff_binary_prefix(&mut file, &args.path).await?;
@@ -396,7 +396,9 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
-    use crate::test_support::{format_snapshot_matrix, format_tool_error, format_tool_output};
+    use crate::test_support::{
+        assert_path_io_error, format_snapshot_matrix, format_tool_error, format_tool_output,
+    };
 
     #[tokio::test]
     async fn failed_utf8_read_does_not_authorize_overwrite() {
@@ -408,7 +410,7 @@ mod tests {
         let err = execute(&ctx, json!({ "path": "invalid.txt" }))
             .await
             .expect_err("invalid utf8 must fail");
-        assert!(matches!(err, ToolError::PathIo { ref path, .. } if path == "invalid.txt"));
+        assert_path_io_error(&err, "invalid.txt", io::ErrorKind::InvalidData);
 
         let write_err =
             crate::write::execute(&ctx, json!({ "path": "invalid.txt", "content": "new" }))
@@ -583,19 +585,7 @@ mod tests {
             .await
             .expect_err("missing path must fail");
 
-        assert!(
-            matches!(
-                &err,
-                ToolError::PathIo { path, source }
-                    if path == "missing/file.rs" && source.kind() == io::ErrorKind::NotFound
-            ),
-            "unexpected error: {err:?}"
-        );
-        let rendered = err.to_string();
-        assert!(
-            rendered.starts_with("I/O error: missing/file.rs: "),
-            "rendered={rendered:?}"
-        );
+        assert_path_io_error(&err, "missing/file.rs", io::ErrorKind::NotFound);
     }
 
     #[tokio::test]

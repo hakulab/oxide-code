@@ -141,6 +141,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io;
     use std::os::unix::fs::symlink;
 
     use indoc::indoc;
@@ -149,7 +150,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::{
-        cleanup_staged_snapshots, format_snapshot_matrix, format_tool_output,
+        assert_path_io_error, cleanup_staged_snapshots, format_snapshot_matrix, format_tool_output,
     };
 
     #[tokio::test]
@@ -307,8 +308,9 @@ mod tests {
         let assert_rejected = |err: ToolError| {
             assert!(
                 matches!(
-                    err,
-                    ToolError::PreconditionFailed(ref msg) if msg.contains("dangling symlink")
+                    &err,
+                    ToolError::PreconditionFailed(msg)
+                        if msg == "cannot modify dangling symlink 'dangling.txt'"
                 ),
                 "{err:?}"
             );
@@ -395,15 +397,7 @@ mod tests {
         .await
         .expect_err("writing beneath a regular file must fail");
 
-        assert!(
-            matches!(&err, ToolError::PathIo { path, .. } if path == "blocker/child.txt"),
-            "unexpected error: {err:?}"
-        );
-        let rendered = err.to_string();
-        assert!(
-            rendered.starts_with("I/O error: blocker/child.txt: "),
-            "rendered={rendered:?}"
-        );
+        assert_path_io_error(&err, "blocker/child.txt", io::ErrorKind::NotADirectory);
     }
 
     #[tokio::test]

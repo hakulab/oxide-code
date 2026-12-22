@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 use std::fs;
+use std::io;
 use std::path::Path;
 
 use tempfile::{TempDir, tempdir};
@@ -71,12 +72,36 @@ pub(crate) fn format_tool_output(output: &ToolOutput) -> String {
     out
 }
 
+/// Asserts that `err` is [`ToolError::PathIo`] matching `expected_path` and `expected_kind`, and
+/// that its display output starts with `I/O error: <expected_path>: `.
+pub(crate) fn assert_path_io_error(
+    err: &ToolError,
+    expected_path: &str,
+    expected_kind: io::ErrorKind,
+) {
+    assert!(
+        matches!(
+            err,
+            ToolError::PathIo { path, source }
+                if path == expected_path && source.kind() == expected_kind
+        ),
+        "expected PathIo({expected_path:?}, {expected_kind:?}), got {err:?}"
+    );
+    let rendered = err.to_string();
+    let expected_prefix = format!("I/O error: {expected_path}: ");
+    assert!(
+        rendered.starts_with(&expected_prefix),
+        "expected rendered error starting with {expected_prefix:?}, got {rendered:?}"
+    );
+}
+
 /// Renders a [`ToolError`] with its structured variant name and display message.
 pub(crate) fn format_tool_error(err: &ToolError) -> String {
     let kind = match err {
         ToolError::Cancelled => "cancelled",
         ToolError::InvalidArgs(_) => "invalid_args",
-        ToolError::Io(_) | ToolError::PathIo { .. } => "io",
+        ToolError::Io(_) => "io",
+        ToolError::PathIo { .. } => "path_io",
         ToolError::PreconditionFailed(_) => "precondition_failed",
     };
     format!("error ({kind}): {err}")
