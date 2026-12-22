@@ -36,6 +36,49 @@ pub(crate) fn display_field<'a>(output: &'a ToolOutput, key: &str) -> &'a str {
     panic!("missing bash display field: {key}");
 }
 
+/// Asserts that `err` is [`ToolError::PathIo`] matching `expected_path` and `expected_kind`, and
+/// that its display output starts with `I/O error: <expected_path>: `.
+pub(crate) fn assert_path_io_error(
+    err: &ToolError,
+    expected_path: &str,
+    expected_kind: io::ErrorKind,
+) {
+    assert_path_io_error_inner(None, err, expected_path, expected_kind);
+}
+
+/// Asserts [`assert_path_io_error`] with a case label included in panic messages.
+pub(crate) fn assert_path_io_error_case(
+    label: &str,
+    err: &ToolError,
+    expected_path: &str,
+    expected_kind: io::ErrorKind,
+) {
+    assert_path_io_error_inner(Some(label), err, expected_path, expected_kind);
+}
+
+fn assert_path_io_error_inner(
+    label: Option<&str>,
+    err: &ToolError,
+    expected_path: &str,
+    expected_kind: io::ErrorKind,
+) {
+    let prefix = label.map_or_else(String::new, |label| format!("case `{label}`: "));
+    assert!(
+        matches!(
+            err,
+            ToolError::PathIo { path, source }
+                if path == expected_path && source.kind() == expected_kind
+        ),
+        "{prefix}expected PathIo({expected_path:?}, {expected_kind:?}), got {err:?}"
+    );
+    let rendered = err.to_string();
+    let expected_prefix = format!("I/O error: {expected_path}: ");
+    assert!(
+        rendered.starts_with(&expected_prefix),
+        "{prefix}expected rendered error starting with {expected_prefix:?}, got {rendered:?}"
+    );
+}
+
 /// Joins labeled snapshot cases with `=== <label> ===` headers.
 pub(crate) fn format_snapshot_matrix<'a>(
     cases: impl IntoIterator<Item = (&'a str, String)>,
@@ -70,29 +113,6 @@ pub(crate) fn format_tool_output(output: &ToolOutput) -> String {
     }
 
     out
-}
-
-/// Asserts that `err` is [`ToolError::PathIo`] matching `expected_path` and `expected_kind`, and
-/// that its display output starts with `I/O error: <expected_path>: `.
-pub(crate) fn assert_path_io_error(
-    err: &ToolError,
-    expected_path: &str,
-    expected_kind: io::ErrorKind,
-) {
-    assert!(
-        matches!(
-            err,
-            ToolError::PathIo { path, source }
-                if path == expected_path && source.kind() == expected_kind
-        ),
-        "expected PathIo({expected_path:?}, {expected_kind:?}), got {err:?}"
-    );
-    let rendered = err.to_string();
-    let expected_prefix = format!("I/O error: {expected_path}: ");
-    assert!(
-        rendered.starts_with(&expected_prefix),
-        "expected rendered error starting with {expected_prefix:?}, got {rendered:?}"
-    );
 }
 
 /// Renders a [`ToolError`] with its structured variant name and display message.

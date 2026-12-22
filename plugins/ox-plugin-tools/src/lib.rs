@@ -586,7 +586,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::test_support::{assert_path_io_error, format_tool_error};
+    use crate::test_support::{assert_path_io_error_case, format_tool_error};
 
     #[test]
     fn path_io_escapes_only_control_characters_and_formats_as_path_io() {
@@ -603,7 +603,7 @@ mod tests {
             let err =
                 ToolError::path_io(raw_path, io::Error::new(io::ErrorKind::NotFound, "missing"));
 
-            assert_path_io_error(&err, expected_path, io::ErrorKind::NotFound);
+            assert_path_io_error_case(label, &err, expected_path, io::ErrorKind::NotFound);
             let rendered = err.to_string();
             assert!(
                 !rendered.chars().any(char::is_control),
@@ -700,7 +700,7 @@ mod tests {
                 .await
                 .expect_err(label);
 
-            assert_path_io_error(&err, display_path, expected_kind);
+            assert_path_io_error_case(label, &err, display_path, expected_kind);
         }
     }
 

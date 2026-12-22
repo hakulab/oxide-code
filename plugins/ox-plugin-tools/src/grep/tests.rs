@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 
 use indoc::indoc;
 use serde_json::json;
@@ -6,7 +7,8 @@ use tempfile::tempdir;
 
 use super::*;
 use crate::test_support::{
-    assert_path_io_error, format_snapshot_matrix, format_tool_error, format_tool_output,
+    assert_path_io_error, assert_path_io_error_case, format_snapshot_matrix, format_tool_error,
+    format_tool_output,
 };
 
 #[tokio::test]
@@ -444,8 +446,24 @@ async fn grep_missing_cwd_returns_dot_path_io_error() {
     for (label, args) in cases {
         let err = execute(&ctx, args).await.expect_err(label);
 
-        assert_path_io_error(&err, ".", io::ErrorKind::NotFound);
+        assert_path_io_error_case(label, &err, ".", io::ErrorKind::NotFound);
     }
+}
+
+#[tokio::test]
+async fn grep_unreadable_directory_returns_path_io_error() {
+    let dir = tempdir().expect("tempdir");
+    let locked = dir.path().join("locked");
+    fs::create_dir(&locked).expect("create locked dir");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod 0000");
+    let ctx = ToolContext::new(dir.path());
+
+    let result = execute(&ctx, json!({ "pattern": "needle", "path": "locked" })).await;
+    // Restore permissions before tempdir cleanup.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("restore permissions");
+
+    let err = result.expect_err("unreadable directory must fail");
+    assert_path_io_error(&err, "locked", io::ErrorKind::PermissionDenied);
 }
 
 #[test]
@@ -487,7 +505,7 @@ fn grep_run_search_missing_single_file_returns_path_io_preserving_base_prefix() 
             panic!("case `{label}`: expected error");
         };
 
-        assert_path_io_error(&err, expected_path, io::ErrorKind::NotFound);
+        assert_path_io_error_case(label, &err, expected_path, io::ErrorKind::NotFound);
     }
 }
 
