@@ -355,7 +355,8 @@ impl McpClient {
 
         let startup_timeout = startup_timeout.unwrap_or_else(|| config.startup_timeout());
         let deadline = Instant::now() + startup_timeout;
-        let custom_headers = resolve_http_headers(config).await?;
+        let auth_timeout = deadline.saturating_duration_since(Instant::now());
+        let custom_headers = resolve_http_headers(config, auth_timeout, cancel).await?;
         let http_client = build_http_client(config).await?;
         let has_extra_ca_certs = !config.extra_ca_certs.is_empty();
         let sse_retry_policy = policy.sse_retry_policy();
@@ -400,7 +401,7 @@ impl McpClient {
         {
             Ok(service) => service,
             Err(RetryFailure::Cancelled) => return Err(McpError::Cancelled),
-            Err(RetryFailure::Exhausted { mut error, .. }) => {
+            Err(RetryFailure::Exhausted(mut error)) => {
                 let hint = http_diagnostic_hint(&error, server_name, has_extra_ca_certs);
                 if let McpError::Initialize { hint: slot, .. } = &mut error {
                     *slot = hint;
@@ -436,17 +437,17 @@ impl McpClient {
         self.stderr_tail.as_deref().and_then(snapshot_stderr_tail)
     }
 
-    /// Discovers tools from the server via `tools/list` and namespaces them under `server_name`.
+    /// Discovers tools from the server via `tools/list` and namespaces them under this server's
+    /// configured name.
     ///
     /// Returns an empty list if the server does not implement `tools/list` (`-32601`).
     pub(crate) async fn list_tools(
         &self,
-        server_name: &str,
         deferred: bool,
         timeout: Option<Duration>,
     ) -> Result<Vec<ToolDefinition>, McpError> {
         let tools = self
-            .collect_paginated(server_name, "tools/list", timeout, |params| async move {
+            .collect_paginated("tools/list", timeout, |params| async move {
                 let result = self.service.list_tools(params).await?;
                 Ok((result.tools, result.next_cursor))
             })
@@ -455,7 +456,7 @@ impl McpClient {
         Ok(tools
             .into_iter()
             .map(|tool| ToolDefinition {
-                name: qualify_tool_name(server_name, &tool.name),
+                name: qualify_tool_name(&self.server_name, &tool.name),
                 description: tool.description.map(Cow::into_owned).unwrap_or_default(),
                 input_schema: Value::Object((*tool.input_schema).clone()),
                 deferred,
@@ -493,7 +494,6 @@ impl McpClient {
     /// implement `prompts/list` (`-32601`).
     pub(crate) async fn list_prompts(
         &self,
-        server_name: &str,
         timeout: Option<Duration>,
     ) -> Result<Vec<PluginCommand>, McpError> {
         if !self.supports_prompts() {
@@ -501,7 +501,7 @@ impl McpClient {
         }
 
         let prompts = self
-            .collect_paginated(server_name, "prompts/list", timeout, |params| async move {
+            .collect_paginated("prompts/list", timeout, |params| async move {
                 let result = self.service.list_prompts(params).await?;
                 Ok((result.prompts, result.next_cursor))
             })
@@ -510,7 +510,7 @@ impl McpClient {
         Ok(prompts
             .into_iter()
             .map(|prompt| PluginCommand {
-                name: qualify_command_name(server_name, &prompt.name),
+                name: qualify_command_name(&self.server_name, &prompt.name),
                 description: prompt.description.unwrap_or_default(),
                 default_keybinding: None,
                 arguments: prompt
@@ -560,7 +560,6 @@ impl McpClient {
 
     async fn collect_paginated<T, Fut, Fetch>(
         &self,
-        server_name: &str,
         method: &'static str,
         timeout: Option<Duration>,
         mut fetch_page: Fetch,
@@ -601,7 +600,7 @@ impl McpClient {
 
                 if !seen_cursors.insert(next.clone()) {
                     return Err(McpError::PaginationCycle {
-                        server: server_name.to_owned(),
+                        server: self.server_name.clone(),
                         method,
                         cursor: next,
                         page: pages,
@@ -610,7 +609,7 @@ impl McpClient {
 
                 if pages >= self.max_list_pages {
                     return Err(McpError::PaginationLimitExceeded {
-                        server: server_name.to_owned(),
+                        server: self.server_name.clone(),
                         method,
                         max_pages: self.max_list_pages,
                     });
@@ -678,6 +677,8 @@ fn build_stdio_command(
 
 async fn resolve_http_headers(
     config: &HttpServerConfig,
+    auth_timeout: Duration,
+    cancel: &CancellationToken,
 ) -> Result<HashMap<HeaderName, HeaderValue>, McpError> {
     let mut custom_headers = HashMap::with_capacity(
         config.headers.len()
@@ -708,7 +709,7 @@ async fn resolve_http_headers(
                 parse_sensitive_header_value("Authorization", &format!("Bearer {token}"))?;
             entry.insert(header_value);
         } else if let Some(cmd) = &config.auth_command {
-            let token = run_auth_command(cmd, config.startup_timeout()).await?;
+            let token = run_auth_command(cmd, auth_timeout, cancel).await?;
             let header_value =
                 parse_sensitive_header_value("Authorization", &format!("Bearer {token}"))?;
             entry.insert(header_value);
@@ -793,7 +794,15 @@ async fn read_secret_file(key: &str, path: &Path) -> Result<String, McpError> {
     Ok(trimmed.to_owned())
 }
 
-async fn run_auth_command(command: &[String], timeout: Duration) -> Result<String, McpError> {
+async fn run_auth_command(
+    command: &[String],
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<String, McpError> {
+    if cancel.is_cancelled() {
+        return Err(McpError::Cancelled);
+    }
+
     let Some((program, args)) = command.split_first() else {
         return Err(McpError::AuthCommand {
             reason: "command must not be empty".to_owned(),
@@ -813,19 +822,20 @@ async fn run_auth_command(command: &[String], timeout: Duration) -> Result<Strin
         })?;
 
     let output = match child
-        .wait_with_output(None, Some(timeout), None)
+        .wait_with_output(None, Some(timeout), Some(cancel))
         .await
         .map_err(|err| McpError::AuthCommand {
             reason: format!("failed to wait for `{program}`: {err}"),
         })? {
         ProcessOutput::Completed(output) => output,
-        ProcessOutput::TimedOut | ProcessOutput::Cancelled => {
+        ProcessOutput::TimedOut => {
             return Err(McpError::Timeout {
                 method: "auth_command".to_owned(),
                 timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
                 stderr_tail: None,
             });
         }
+        ProcessOutput::Cancelled => return Err(McpError::Cancelled),
     };
 
     if !output.status.success() {
@@ -1008,6 +1018,7 @@ fn convert_get_prompt_result(result: GetPromptResult) -> PluginCommandOutput {
         description: result.description,
         mode: PluginCommandOutputMode::Prompt,
         view: None,
+        manifest: None,
     }
 }
 

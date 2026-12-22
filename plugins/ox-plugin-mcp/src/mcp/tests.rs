@@ -55,19 +55,16 @@ async fn http_client_completes_handshake_list_and_call() {
         ..test_http_config(server.uri())
     });
 
-    let client = McpClient::connect("http-test", &config, None, &CancellationToken::new())
+    let client = McpClient::connect("remote", &config, None, &CancellationToken::new())
         .await
         .expect("connect http");
-    let tools = client
-        .list_tools("remote", true, None)
-        .await
-        .expect("list tools");
+    let tools = client.list_tools(true, None).await.expect("list tools");
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].name, "remote__ping");
     assert!(tools[0].deferred);
 
     let eager_tools = client
-        .list_tools("remote", false, None)
+        .list_tools(false, None)
         .await
         .expect("list eager tools");
     assert_eq!(eager_tools.len(), 1);
@@ -98,13 +95,10 @@ async fn list_tools_maps_mcp_read_only_hint_and_defaults_fail_closed() {
         .await;
 
     let config = McpServerConfig::Http(test_http_config(server.uri()));
-    let client = McpClient::connect("http-test", &config, None, &CancellationToken::new())
+    let client = McpClient::connect("svc", &config, None, &CancellationToken::new())
         .await
         .expect("connect http");
-    let tools = client
-        .list_tools("svc", false, None)
-        .await
-        .expect("list tools");
+    let tools = client.list_tools(false, None).await.expect("list tools");
 
     let by_name: BTreeMap<&str, bool> = tools
         .iter()
@@ -319,7 +313,8 @@ async fn resolve_http_headers_applies_precedence_and_marks_sensitive() {
         auth_command: Some(auth_cmd.clone()),
         ..test_http_config("https://mcp.example.com/rpc")
     };
-    let cmd_headers = resolve_http_headers(&cmd_cfg)
+    let cancel = CancellationToken::new();
+    let cmd_headers = resolve_http_headers(&cmd_cfg, cmd_cfg.startup_timeout(), &cancel)
         .await
         .expect("resolve auth_command headers");
     let auth_val = cmd_headers
@@ -338,7 +333,7 @@ async fn resolve_http_headers_applies_precedence_and_marks_sensitive() {
         auth_command: Some(vec!["false".to_owned()]),
         ..test_http_config("https://mcp.example.com/rpc")
     };
-    let bearer_headers = resolve_http_headers(&bearer_cfg)
+    let bearer_headers = resolve_http_headers(&bearer_cfg, bearer_cfg.startup_timeout(), &cancel)
         .await
         .expect("bearer_token_file suppresses auth_command");
     assert_eq!(
@@ -366,9 +361,10 @@ async fn resolve_http_headers_applies_precedence_and_marks_sensitive() {
         auth_command: Some(auth_cmd),
         ..test_http_config("https://mcp.example.com/rpc")
     };
-    let precedence_headers = resolve_http_headers(&precedence_cfg)
-        .await
-        .expect("resolve with precedence");
+    let precedence_headers =
+        resolve_http_headers(&precedence_cfg, precedence_cfg.startup_timeout(), &cancel)
+            .await
+            .expect("resolve with precedence");
     assert_eq!(
         precedence_headers
             .get(&HeaderName::from_static("x-api-key"))
@@ -397,8 +393,9 @@ async fn resolve_http_headers_reports_secret_file_and_auth_command_errors() {
         bearer_token_file: Some(PathBuf::from("/nonexistent/ox-plugin-mcp-secret")),
         ..test_http_config("https://mcp.example.com/rpc")
     };
+    let cancel = CancellationToken::new();
     assert!(matches!(
-        resolve_http_headers(&missing_cfg).await,
+        resolve_http_headers(&missing_cfg, missing_cfg.startup_timeout(), &cancel).await,
         Err(McpError::SecretFile { ref key, .. }) if key == "bearer_token_file"
     ));
 
@@ -407,7 +404,7 @@ async fn resolve_http_headers_reports_secret_file_and_auth_command_errors() {
         ..test_http_config("https://mcp.example.com/rpc")
     };
     assert!(matches!(
-        resolve_http_headers(&blank_cfg).await,
+        resolve_http_headers(&blank_cfg, blank_cfg.startup_timeout(), &cancel).await,
         Err(McpError::SecretFile { ref key, .. }) if key == "X-Api-Key"
     ));
 
@@ -420,7 +417,7 @@ async fn resolve_http_headers_reports_secret_file_and_auth_command_errors() {
         ]),
         ..test_http_config("https://mcp.example.com/rpc")
     };
-    let err = resolve_http_headers(&failing_cmd_cfg)
+    let err = resolve_http_headers(&failing_cmd_cfg, failing_cmd_cfg.startup_timeout(), &cancel)
         .await
         .expect_err("non-zero auth_command should fail");
     let rendered = format!("{err} / {err:?}");
@@ -444,7 +441,7 @@ async fn resolve_http_headers_reports_secret_file_and_auth_command_errors() {
         ..test_http_config("https://mcp.example.com/rpc")
     };
     assert!(matches!(
-        resolve_http_headers(&empty_cmd_cfg).await,
+        resolve_http_headers(&empty_cmd_cfg, empty_cmd_cfg.startup_timeout(), &cancel).await,
         Err(McpError::AuthCommand { .. })
     ));
 
@@ -454,8 +451,19 @@ async fn resolve_http_headers_reports_secret_file_and_auth_command_errors() {
         ..test_http_config("https://mcp.example.com/rpc")
     };
     assert!(matches!(
-        resolve_http_headers(&timeout_cmd_cfg).await,
+        resolve_http_headers(&timeout_cmd_cfg, timeout_cmd_cfg.startup_timeout(), &cancel).await,
         Err(McpError::Timeout { ref method, .. }) if method == "auth_command"
+    ));
+
+    let cancelled = CancellationToken::new();
+    let cancel_trigger = cancelled.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        cancel_trigger.cancel();
+    });
+    assert!(matches!(
+        resolve_http_headers(&timeout_cmd_cfg, Duration::from_secs(5), &cancelled).await,
+        Err(McpError::Cancelled)
     ));
 }
 
@@ -853,17 +861,11 @@ async fn pagination_collects_multiple_pages_of_tools_and_prompts() {
         .await
         .expect("connect paged server");
 
-    let tools = client
-        .list_tools("paged", false, None)
-        .await
-        .expect("list tools");
+    let tools = client.list_tools(false, None).await.expect("list tools");
     let tool_names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(tool_names, vec!["paged__t1", "paged__t2", "paged__t3"]);
 
-    let prompts = client
-        .list_prompts("paged", None)
-        .await
-        .expect("list prompts");
+    let prompts = client.list_prompts(None).await.expect("list prompts");
     let prompt_names: Vec<&str> = prompts.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(prompt_names, vec!["paged:p1", "paged:p2"]);
     client.shutdown().await;
@@ -907,7 +909,7 @@ async fn pagination_enforces_page_cap() {
         .await
         .expect("connect cap server");
     let cap_err = cap_client
-        .list_tools("cap", false, None)
+        .list_tools(false, None)
         .await
         .expect_err("exceeding max_list_pages must fail");
     assert!(matches!(
@@ -952,7 +954,7 @@ async fn pagination_rejects_self_and_two_step_cursor_cycles() {
         .await
         .expect("connect self_loop");
     let self_err = self_client
-        .list_tools("self_loop", false, None)
+        .list_tools(false, None)
         .await
         .expect_err("self-loop cursor must fail");
     assert!(matches!(
@@ -1002,7 +1004,7 @@ async fn pagination_rejects_self_and_two_step_cursor_cycles() {
         .await
         .expect("connect two_step");
     let two_err = two_client
-        .list_tools("two_step", false, None)
+        .list_tools(false, None)
         .await
         .expect_err("2-step cursor cycle must fail");
     assert!(matches!(

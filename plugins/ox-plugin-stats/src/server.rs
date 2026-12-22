@@ -205,6 +205,7 @@ async fn handle_command_invoke<L: ReportLauncher>(
                 description: Some(description),
                 mode: PluginCommandOutputMode::Markdown,
                 view,
+                manifest: None,
             })
         }
 
@@ -252,6 +253,7 @@ async fn handle_command_invoke<L: ReportLauncher>(
                 description: Some(format!("HTML analytics report ({range_label})")),
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
+                manifest: None,
             })
         }
     }

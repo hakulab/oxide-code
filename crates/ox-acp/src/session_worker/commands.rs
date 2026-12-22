@@ -401,18 +401,24 @@ impl SessionWorker {
             IdleFutureOutcome::Interrupted { should_exit } => return should_exit,
         };
         match result {
-            Ok(output) => match output.mode {
-                PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
-                    self.finish_command_reply(queued.id, &output.content).await
-                        == WriteStatus::Closed
+            Ok(output) => {
+                if output.manifest.is_some() && self.refresh_commands().await == WriteStatus::Closed
+                {
+                    return true;
                 }
+                match output.mode {
+                    PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
+                        self.finish_command_reply(queued.id, &output.content).await
+                            == WriteStatus::Closed
+                    }
 
-                PluginCommandOutputMode::Prompt => {
-                    replace_leading_text(&mut queued.user_message, output.content);
-                    self.prompt_queue.push_back(QueuedWork::Prompt(queued));
-                    self.writer.is_closed()
+                    PluginCommandOutputMode::Prompt => {
+                        replace_leading_text(&mut queued.user_message, output.content);
+                        self.prompt_queue.push_back(QueuedWork::Prompt(queued));
+                        self.writer.is_closed()
+                    }
                 }
-            },
+            }
 
             Err(err) => {
                 let msg = format!("Plugin command `/{plugin_name}:{command_name}` failed: {err}");

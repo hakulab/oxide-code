@@ -451,6 +451,7 @@ async fn spawn_plugin_command_invokes_plugin_and_forwards_outcome() {
         description: None,
         mode: PluginCommandOutputMode::Markdown,
         view: None,
+        manifest: None,
     };
     let client = mock_command_plugin("ox-demo", "ping", expected.clone()).await;
     let mut app = App::new("test-model").with_plugins(vec![client]);
@@ -507,6 +508,7 @@ async fn spawn_plugin_view_resize_refresh_forwards_generation_and_ignores_missin
                 { "id": "overview", "label": "Overview", "filterable": true, "lines": ["row 1"] },
             ],
         })),
+        manifest: None,
     };
     let client = mock_command_plugin("ox-stats", "stats", expected).await;
     let mut app = App::new(TEST_MODEL).with_plugins(vec![client]);
@@ -552,6 +554,7 @@ fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() 
                 description: None,
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
+                manifest: None,
             }),
             Some(TranscriptEntry::Markdown("## Custom Stats".into())),
             None,
@@ -563,6 +566,7 @@ fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() 
                 description: None,
                 mode: PluginCommandOutputMode::System,
                 view: None,
+                manifest: None,
             }),
             Some(TranscriptEntry::System("done".into())),
             None,
@@ -640,6 +644,7 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
                 description: None,
                 mode: PluginCommandOutputMode::Prompt,
                 view: None,
+                manifest: None,
             }),
         },
         &mut active_turn,
@@ -664,6 +669,7 @@ fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_p
             description: None,
             mode: PluginCommandOutputMode::Prompt,
             view: None,
+            manifest: None,
         }),
     };
 
@@ -761,6 +767,7 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
                 description: None,
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
+                manifest: None,
             }),
         },
         &mut active_turn,
@@ -792,6 +799,7 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
                 description: None,
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
+                manifest: None,
             }),
         },
         &mut active_turn,
@@ -828,6 +836,7 @@ fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
                 description: None,
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
+                manifest: None,
             }),
         },
         &mut active_turn,
@@ -881,6 +890,7 @@ fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
                 description: None,
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
+                manifest: None,
             }),
         };
 
@@ -1039,6 +1049,7 @@ async fn apply_plugin_reload_outcome_handles_empty_success_partial_failure_and_b
             description: None,
             mode: PluginCommandOutputMode::System,
             view: None,
+            manifest: None,
         },
     )
     .await;

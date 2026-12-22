@@ -782,6 +782,7 @@ async fn plugin_prompt_command_cancels_active_idle_compaction() {
                 description: None,
                 mode: PluginCommandOutputMode::Prompt,
                 view: None,
+                manifest: None,
             }),
         })),
         &mut app,

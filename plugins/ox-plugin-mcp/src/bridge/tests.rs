@@ -1574,6 +1574,175 @@ async fn mcp_reconnect_command_reconnects_all_or_single_server_and_validates_nam
         "expected zeta ready in `{single_content}`"
     );
     assert_eq!(single_result["mode"], json!("markdown"));
+    let refreshed_manifest: PluginManifest =
+        serde_json::from_value(single_result["manifest"].clone()).expect("refreshed manifest");
+    assert!(
+        refreshed_manifest
+            .tools
+            .iter()
+            .any(|tool| tool.name == "zeta__recover"),
+        "refreshed manifest should expose recovered server tools"
+    );
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_merges_inline_max_list_pages_and_rejects_zero() {
+    let bridge = TestBridge::new(McpConfig::default());
+    let (bad_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            1,
+            "initialize",
+            json!({
+                "protocol_version": 1,
+                "config": { "max_list_pages": 0 }
+            }),
+        ))
+        .await;
+    let bad_err = bad_resp.expect("resp").error.expect("zero should fail");
+    assert_eq!(bad_err.code, ox_jsonrpc::INVALID_PARAMS);
+    assert!(bad_err.message.contains("max_list_pages"));
+
+    let server = MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("json body");
+            let method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match method {
+                "initialize" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": { "tools": {} },
+                        "serverInfo": { "name": "paged", "version": "1.0.0" }
+                    }
+                })),
+                "notifications/initialized" => wiremock::ResponseTemplate::new(202),
+                "tools/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [{ "name": "t1", "inputSchema": { "type": "object" } }],
+                        "nextCursor": "next-page"
+                    }
+                })),
+                _ => wiremock::ResponseTemplate::new(400),
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let (init_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            2,
+            "initialize",
+            json!({
+                "protocol_version": 1,
+                "config": {
+                    "max_list_pages": 1,
+                    "servers": {
+                        "paged": { "url": server.uri() }
+                    }
+                }
+            }),
+        ))
+        .await;
+    let manifest: PluginManifest =
+        serde_json::from_value(init_resp.expect("resp").result.expect("manifest"))
+            .expect("manifest");
+    assert_eq!(bridge.lock().await.config.max_list_pages, Some(1));
+    assert_eq!(manifest.services[0].state, PluginServiceState::Failed);
+    let err = manifest.services[0].error.as_deref().unwrap_or_default();
+    assert!(
+        err.contains("exceeded pagination limit"),
+        "expected inherited max_list_pages=1 error, got `{err}`"
+    );
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn command_list_recovers_after_transient_503_on_http_server() {
+    let server = MockServer::start().await;
+    let init_calls = Arc::new(AtomicUsize::new(0));
+    let prompt_list_calls = Arc::new(AtomicUsize::new(0));
+
+    let init_hook = Arc::clone(&init_calls);
+    let list_hook = Arc::clone(&prompt_list_calls);
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(move |req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("json body");
+            let method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match method {
+                "initialize" => {
+                    init_hook.fetch_add(1, Ordering::SeqCst);
+                    wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": { "prompts": {} },
+                            "serverInfo": { "name": "flaky-prompts", "version": "1.0.0" }
+                        }
+                    }))
+                }
+                "notifications/initialized" => wiremock::ResponseTemplate::new(202),
+                "tools/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "tools": [] }
+                })),
+                "prompts/list" => {
+                    let count = list_hook.fetch_add(1, Ordering::SeqCst);
+                    if count == 1 {
+                        wiremock::ResponseTemplate::new(503)
+                    } else {
+                        wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "prompts": [{ "name": "review", "description": "Review PR" }]
+                            }
+                        }))
+                    }
+                }
+                _ => wiremock::ResponseTemplate::new(400),
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("gh".to_owned(), http_server_config(server.uri()));
+    let bridge = TestBridge::new(McpConfig {
+        defer_tools: false,
+        servers,
+        ..McpConfig::default()
+    });
+
+    _ = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    assert_eq!(init_calls.load(Ordering::SeqCst), 1);
+
+    let (list_resp, _) = bridge
+        .handle_request(RpcRequest::new(2, "command/list", json!({})))
+        .await;
+    let commands = list_resp.expect("list").result.expect("result")["commands"]
+        .as_array()
+        .expect("commands array")
+        .clone();
+    let names: Vec<&str> = commands
+        .iter()
+        .filter_map(|cmd| cmd["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["mcp", "gh:review"]);
+    assert_eq!(init_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(prompt_list_calls.load(Ordering::SeqCst), 3);
 
     bridge.shutdown().await;
 }

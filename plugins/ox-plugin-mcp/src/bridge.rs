@@ -265,7 +265,7 @@ impl McpBridge {
         };
 
         if client.is_http() && client.is_closed() {
-            match Box::pin(Self::reconnect_server(bridge, server_name, logs)).await {
+            match Self::reconnect_server(bridge, server_name, Some(&client), logs).await {
                 Ok(_) => {
                     let guard = bridge.lock().await;
                     match guard.resolve_client(server_name) {
@@ -284,7 +284,7 @@ impl McpBridge {
                     logs.push(warn_host_log(format!(
                         "MCP HTTP server `{server_name}` failed transiently during tool/call, reconnecting without replaying the call: {err}"
                     )));
-                    _ = Box::pin(Self::reconnect_server(bridge, server_name, logs)).await;
+                    _ = Self::reconnect_server(bridge, server_name, Some(&client), logs).await;
                 } else if client.is_closed() {
                     let stderr_suffix = format_stderr_suffix(client.stderr_tail().as_deref());
                     logs.push(warn_host_log(format!(
@@ -312,7 +312,7 @@ impl McpBridge {
         };
 
         let results = join_all(snapshot.into_iter().map(|(name, client)| async move {
-            let outcome = client.list_prompts(&name, None).await;
+            let outcome = client.list_prompts(None).await;
             (name, client, outcome)
         }))
         .await;
@@ -336,7 +336,7 @@ impl McpBridge {
                         if client.is_http()
                             && (client.is_closed() || is_transient_mcp_error(&err)) =>
                     {
-                        reconnect_candidates.push((name, err));
+                        reconnect_candidates.push((name, client, err));
                     }
 
                     Err(err) => {
@@ -358,13 +358,14 @@ impl McpBridge {
             }
         }
 
-        for (name, err) in reconnect_candidates {
+        for (name, client, err) in reconnect_candidates {
             tracing::debug!(
                 server = %name,
                 error = %err,
                 "attempting mid-session HTTP reconnect after transient prompts/list failure"
             );
-            if let Err(reconnect_err) = Box::pin(Self::reconnect_server(bridge, &name, logs)).await
+            if let Err(reconnect_err) =
+                Self::reconnect_server(bridge, &name, Some(&client), logs).await
             {
                 logs.push(warn_host_log(format!(
                     "failed to reconnect MCP server `{name}` during command/list: {}",
@@ -452,7 +453,7 @@ impl McpBridge {
         }
 
         if client.is_http() && client.is_closed() {
-            _ = Box::pin(Self::reconnect_server(bridge, server_name, logs)).await?;
+            _ = Self::reconnect_server(bridge, server_name, Some(&client), logs).await?;
             let guard = bridge.lock().await;
             client = guard.resolve_client(server_name)?;
         }
@@ -465,7 +466,7 @@ impl McpBridge {
                 logs.push(warn_host_log(format!(
                     "MCP HTTP server `{server_name}` failed transiently during command/invoke, reconnecting and retrying once: {err}"
                 )));
-                match Box::pin(Self::reconnect_server(bridge, server_name, logs)).await {
+                match Self::reconnect_server(bridge, server_name, Some(&client), logs).await {
                     Ok((status, _)) if status.state == PluginServiceState::Ready => {
                         let fresh_client = {
                             let guard = bridge.lock().await;
@@ -502,27 +503,27 @@ impl McpBridge {
         let tokens: Vec<&str> = raw_args.split_whitespace().collect();
         match tokens.as_slice() {
             ["reconnect"] => {
-                let server_names: Vec<String> = {
+                let lifecycle = Arc::clone(&bridge.lock().await.lifecycle);
+                let _lifecycle_guard = lifecycle.lock().await;
+                {
                     let guard = bridge.lock().await;
-                    guard.config.servers.keys().cloned().collect()
-                };
-                if server_names.is_empty() {
-                    return Ok(PluginCommandOutput {
-                        content: "No MCP servers are configured.".to_owned(),
-                        description: Some("Reconnect MCP servers".to_owned()),
-                        mode: PluginCommandOutputMode::Markdown,
-                        view: None,
-                    });
+                    if guard.shutting_down {
+                        return Err(RpcError::invalid_request("bridge is shutting down"));
+                    }
+                    if guard.config.servers.is_empty() {
+                        return Ok(PluginCommandOutput {
+                            content: "No MCP servers are configured.".to_owned(),
+                            description: Some("Reconnect MCP servers".to_owned()),
+                            mode: PluginCommandOutputMode::Markdown,
+                            view: None,
+                            manifest: None,
+                        });
+                    }
                 }
 
-                let mut statuses = Vec::with_capacity(server_names.len());
-                for name in &server_names {
-                    let (status, _) = Box::pin(Self::reconnect_server(bridge, name, logs)).await?;
-                    statuses.push(status);
-                }
-
+                let manifest = Box::pin(Self::initialize_locked_lifecycle(bridge, logs)).await;
                 let mut content = String::from("Reconnected MCP servers:\n");
-                for status in &statuses {
+                for status in &manifest.services {
                     _ = writeln!(content, "- {}", format_service_status_bullet(status));
                 }
 
@@ -531,6 +532,7 @@ impl McpBridge {
                     description: Some("Reconnect MCP servers".to_owned()),
                     mode: PluginCommandOutputMode::Markdown,
                     view: None,
+                    manifest: Some(manifest),
                 })
             }
 
@@ -550,13 +552,14 @@ impl McpBridge {
                     )));
                 }
 
-                let (status, _) = Box::pin(Self::reconnect_server(bridge, server, logs)).await?;
+                let (status, manifest) = Self::reconnect_server(bridge, server, None, logs).await?;
                 let content = format_single_reconnect_summary(&status);
                 Ok(PluginCommandOutput {
                     content,
                     description: Some(format!("Reconnect MCP server `{server}`")),
                     mode: PluginCommandOutputMode::Markdown,
                     view: None,
+                    manifest: Some(manifest),
                 })
             }
 
@@ -585,7 +588,7 @@ impl McpBridge {
             Err(err) => return RpcResponse::err(id, err),
         };
 
-        match Box::pin(Self::reconnect_server(bridge, &params.name, logs)).await {
+        match Self::reconnect_server(bridge, &params.name, None, logs).await {
             Ok((service, manifest)) => {
                 let result = ServiceRestartResult {
                     service,
@@ -600,6 +603,7 @@ impl McpBridge {
     async fn reconnect_server(
         bridge: &Mutex<Self>,
         name: &str,
+        expected: Option<&Arc<McpClient>>,
         logs: &mut Vec<HostLogParams>,
     ) -> Result<(PluginServiceStatus, PluginManifest), RpcError> {
         let lifecycle = Arc::clone(&bridge.lock().await.lifecycle);
@@ -617,7 +621,7 @@ impl McpBridge {
             )));
         }
         if !already_initialized {
-            let manifest = Self::initialize_locked_lifecycle(bridge, logs).await;
+            let manifest = Box::pin(Self::initialize_locked_lifecycle(bridge, logs)).await;
             let service = manifest
                 .services
                 .iter()
@@ -634,6 +638,26 @@ impl McpBridge {
 
         let (server_config, deferred, old_client, shutdown_token) = {
             let mut guard = bridge.lock().await;
+            if let Some(expected_client) = expected
+                && guard
+                    .clients
+                    .get(name)
+                    .is_some_and(|current| !Arc::ptr_eq(current, expected_client))
+            {
+                let manifest = guard.build_manifest();
+                let service = manifest
+                    .services
+                    .iter()
+                    .find(|s| s.name == name)
+                    .cloned()
+                    .unwrap_or_else(|| PluginServiceStatus {
+                        name: name.to_owned(),
+                        state: PluginServiceState::Ready,
+                        summary: None,
+                        error: None,
+                    });
+                return Ok((service, manifest));
+            }
             let Some(raw_server_config) = guard.config.servers.get(name) else {
                 return Err(RpcError::invalid_params(format!(
                     "unknown MCP server `{name}`"
@@ -655,7 +679,13 @@ impl McpBridge {
             old_client.shutdown_shared().await;
         }
 
-        let outcome = initialize_server(name, &server_config, deferred, &shutdown_token).await;
+        let outcome = Box::pin(initialize_server(
+            name,
+            &server_config,
+            deferred,
+            &shutdown_token,
+        ))
+        .await;
 
         let mut guard = bridge.lock().await;
         if guard.shutting_down {
@@ -1145,7 +1175,7 @@ async fn initialize_server(
         .map_err(|err| err.to_string())?;
 
     let tools_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
-    let tools = match client.list_tools(name, deferred, Some(tools_timeout)).await {
+    let tools = match client.list_tools(deferred, Some(tools_timeout)).await {
         Ok(tools) => tools,
 
         Err(err) => {
@@ -1156,7 +1186,7 @@ async fn initialize_server(
     };
 
     let prompts_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
-    let commands = match client.list_prompts(name, Some(prompts_timeout)).await {
+    let commands = match client.list_prompts(Some(prompts_timeout)).await {
         Ok(commands) => commands,
 
         Err(err) => {

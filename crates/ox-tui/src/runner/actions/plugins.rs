@@ -152,6 +152,11 @@ pub(in crate::runner) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<
 
     match outcome.result {
         Ok(output) => {
+            if let Some(manifest) = &output.manifest {
+                host.apply_service_restart(&outcome.plugin, Some(manifest.prompt_sections.clone()));
+                app.refresh_plugin_after_service_restart(&outcome.plugin, "");
+                host.sync_context_metadata(app);
+            }
             if let Some(view) = outcome.parsed_view
                 && !view.tabs.is_empty()
             {

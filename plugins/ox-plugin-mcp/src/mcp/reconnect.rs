@@ -40,7 +40,7 @@ const TLS_ERROR_MARKERS: [&str; 15] = [
     "untrusted",
 ];
 
-const PROXY_ERROR_MARKERS: [&str; 4] = ["proxy", "tunnel", "socks", "407"];
+const PROXY_ERROR_MARKERS: [&str; 3] = ["proxy", "tunnel", "socks"];
 
 /// Bounded exponential-backoff policy for remote MCP HTTP reconnection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,16 +110,7 @@ pub(super) enum RetryFailure<E> {
     Cancelled,
     /// Retries stopped because the error was non-retryable, attempts ran out, or the deadline
     /// could not accommodate another backoff sleep.
-    Exhausted {
-        /// Last error observed from `attempt`.
-        error: E,
-        /// Total attempts executed (at least 1).
-        #[cfg_attr(not(test), expect(dead_code, reason = "inspected by unit tests"))]
-        attempts: usize,
-        /// Whether the final error was classified as transient.
-        #[cfg_attr(not(test), expect(dead_code, reason = "inspected by unit tests"))]
-        was_transient: bool,
-    },
+    Exhausted(E),
 }
 
 /// Executes `attempt` with bounded exponential backoff, cancellation, and an optional deadline.
@@ -152,32 +143,18 @@ where
             Ok(value) => return Ok(value),
 
             Err(error) => match classify(&error) {
-                RetryDecision::FailFast => {
-                    return Err(RetryFailure::Exhausted {
-                        error,
-                        attempts: attempt_idx + 1,
-                        was_transient: false,
-                    });
-                }
+                RetryDecision::FailFast => return Err(RetryFailure::Exhausted(error)),
 
                 RetryDecision::Retry { retry_after_secs } => {
                     if attempt_idx + 1 >= max_attempts {
-                        return Err(RetryFailure::Exhausted {
-                            error,
-                            attempts: attempt_idx + 1,
-                            was_transient: true,
-                        });
+                        return Err(RetryFailure::Exhausted(error));
                     }
 
                     let delay = policy.delay_for_retry(attempt_idx, retry_after_secs);
                     if let Some(limit) = deadline {
                         let remaining = limit.saturating_duration_since(Instant::now());
                         if remaining.is_zero() || delay >= remaining {
-                            return Err(RetryFailure::Exhausted {
-                                error,
-                                attempts: attempt_idx + 1,
-                                was_transient: true,
-                            });
+                            return Err(RetryFailure::Exhausted(error));
                         }
                     }
 
@@ -226,7 +203,9 @@ pub(super) fn http_diagnostic_hint(
     server_name: &str,
     has_extra_ca_certs: bool,
 ) -> Option<String> {
-    if contains_tls_error_in_mcp(err) {
+    let facts = inspect_mcp_error(err);
+
+    if facts.is_tls {
         return Some(if has_extra_ca_certs {
             "TLS verification failed. Verify that `extra_ca_certs` includes the server CA chain and matches the server hostname.".to_owned()
         } else {
@@ -234,13 +213,13 @@ pub(super) fn http_diagnostic_hint(
         });
     }
 
-    if contains_proxy_error_in_mcp(err) {
+    if facts.is_proxy {
         return Some(
             "HTTP proxy connection failed. Check `HTTP_PROXY` and `HTTPS_PROXY`, or set `no_proxy = true` for direct internal access.".to_owned(),
         );
     }
 
-    match extract_http_status_in_mcp(err) {
+    match facts.http_status {
         Some(401 | 403) => {
             return Some(
                 "Authentication failed. Check `headers`, `header_files`, `bearer_token_file`, or `auth_command` for this server.".to_owned(),
@@ -261,6 +240,118 @@ pub(super) fn http_diagnostic_hint(
     }
 
     None
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct HttpErrorFacts {
+    is_tls: bool,
+    is_proxy: bool,
+    http_status: Option<u16>,
+}
+
+fn inspect_mcp_error(err: &McpError) -> HttpErrorFacts {
+    match err {
+        McpError::Http(reqwest_err) => inspect_reqwest_error(reqwest_err),
+        McpError::Initialize { source, .. } => inspect_client_initialize_error(source),
+        McpError::Service { source, .. } => match source.as_ref() {
+            ServiceError::TransportSend(error) => inspect_dyn_error(error.error.as_ref()),
+            _ => HttpErrorFacts::default(),
+        },
+        _ => HttpErrorFacts::default(),
+    }
+}
+
+fn inspect_client_initialize_error(err: &ClientInitializeError) -> HttpErrorFacts {
+    match err {
+        ClientInitializeError::TransportError { error, .. } => {
+            inspect_dyn_error(error.error.as_ref())
+        }
+        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
+            inspect_client_initialize_error(fallback)
+        }
+        _ => HttpErrorFacts::default(),
+    }
+}
+
+fn inspect_dyn_error(err: &(dyn StdError + 'static)) -> HttpErrorFacts {
+    let mut facts = HttpErrorFacts::default();
+    let mut current: Option<&(dyn StdError + 'static)> = Some(err);
+    while let Some(node) = current {
+        if let Some(http_err) = node.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
+            return inspect_streamable_http_error(http_err);
+        }
+        if let Some(worker_err) =
+            node.downcast_ref::<WorkerQuitReason<StreamableHttpError<reqwest::Error>>>()
+        {
+            return match worker_err {
+                WorkerQuitReason::Fatal { error, .. } => inspect_streamable_http_error(error),
+                _ => HttpErrorFacts::default(),
+            };
+        }
+        if let Some(status_err) = node.downcast_ref::<HttpStatusError>() {
+            facts.http_status = Some(status_err.status);
+            facts.is_proxy |= status_err.status == 407;
+            return facts;
+        }
+        if let Some(reqwest_err) = node.downcast_ref::<reqwest::Error>() {
+            return inspect_reqwest_error(reqwest_err);
+        }
+        let message = node.to_string();
+        facts.is_tls |= is_tls_message(&message);
+        facts.is_proxy |= is_proxy_message(&message);
+        current = node.source();
+    }
+    facts
+}
+
+fn inspect_streamable_http_error(err: &StreamableHttpError<reqwest::Error>) -> HttpErrorFacts {
+    match err {
+        StreamableHttpError::AuthRequired(_) => HttpErrorFacts {
+            http_status: Some(401),
+            ..HttpErrorFacts::default()
+        },
+        StreamableHttpError::InsufficientScope(_) => HttpErrorFacts {
+            http_status: Some(403),
+            ..HttpErrorFacts::default()
+        },
+        StreamableHttpError::HttpStatus(status_err) => HttpErrorFacts {
+            is_tls: false,
+            is_proxy: status_err.status == 407,
+            http_status: Some(status_err.status),
+        },
+        StreamableHttpError::Client(reqwest_err) => inspect_reqwest_error(reqwest_err),
+        StreamableHttpError::Io(io_err) => inspect_source_chain(Some(io_err)),
+        StreamableHttpError::UnexpectedServerResponse(msg) => {
+            let status = parse_leading_http_status(msg);
+            HttpErrorFacts {
+                is_tls: false,
+                is_proxy: status == Some(407),
+                http_status: status,
+            }
+        }
+        _ => HttpErrorFacts::default(),
+    }
+}
+
+fn inspect_reqwest_error(err: &reqwest::Error) -> HttpErrorFacts {
+    // Walk only `err.source()` rather than `err.to_string()` so substrings inside the request URL
+    // (such as `tls`, `proxy`, or port numbers) cannot trigger false-positive classification.
+    let status = err.status().map(|code| code.as_u16());
+    let mut facts = inspect_source_chain(err.source());
+    facts.http_status = facts.http_status.or(status);
+    facts.is_proxy |= status == Some(407);
+    facts
+}
+
+fn inspect_source_chain(mut current: Option<&(dyn StdError + 'static)>) -> HttpErrorFacts {
+    let mut facts = HttpErrorFacts::default();
+    while let Some(node) = current {
+        let message = node.to_string();
+        facts.is_tls |= is_tls_message(&message);
+        facts.is_proxy |= is_proxy_message(&message);
+        current = node.source();
+    }
+    facts
 }
 
 fn classify_client_initialize_error(err: &ClientInitializeError) -> RetryDecision {
@@ -349,7 +440,7 @@ fn classify_http_status_error(err: &HttpStatusError) -> RetryDecision {
 fn classify_reqwest_error(err: &reqwest::Error) -> RetryDecision {
     // Check TLS failures before `is_connect()` because reqwest reports TLS handshake errors as
     // connect errors.
-    if is_tls_error(err) {
+    if inspect_reqwest_error(err).is_tls {
         return RetryDecision::FailFast;
     }
     if let Some(status) = err.status() {
@@ -406,17 +497,6 @@ fn parse_retry_after_secs(raw: Option<&str>) -> Option<u64> {
     raw.and_then(|value| value.trim().parse::<u64>().ok())
 }
 
-fn is_tls_error(err: &(dyn StdError + 'static)) -> bool {
-    let mut current: Option<&(dyn StdError + 'static)> = Some(err);
-    while let Some(node) = current {
-        if is_tls_message(&node.to_string()) {
-            return true;
-        }
-        current = node.source();
-    }
-    false
-}
-
 fn is_tls_message(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     TLS_ERROR_MARKERS
@@ -424,187 +504,11 @@ fn is_tls_message(message: &str) -> bool {
         .any(|marker| lower.contains(marker))
 }
 
-fn is_proxy_error(err: &(dyn StdError + 'static)) -> bool {
-    let mut current: Option<&(dyn StdError + 'static)> = Some(err);
-    while let Some(node) = current {
-        let lower = node.to_string().to_ascii_lowercase();
-        if PROXY_ERROR_MARKERS
-            .iter()
-            .any(|marker| lower.contains(marker))
-        {
-            return true;
-        }
-        current = node.source();
-    }
-    false
-}
-
-fn contains_tls_error_in_mcp(err: &McpError) -> bool {
-    match err {
-        McpError::Http(reqwest_err) => is_tls_error(reqwest_err),
-        McpError::Initialize { source, .. } => contains_tls_in_init(source),
-        McpError::Service { source, .. } => match source.as_ref() {
-            ServiceError::TransportSend(error) => contains_tls_in_dyn(error.error.as_ref()),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-fn contains_tls_in_init(err: &ClientInitializeError) -> bool {
-    match err {
-        ClientInitializeError::TransportError { error, .. } => {
-            contains_tls_in_dyn(error.error.as_ref())
-        }
-        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
-            contains_tls_in_init(fallback)
-        }
-        _ => false,
-    }
-}
-
-fn contains_tls_in_dyn(err: &(dyn StdError + 'static)) -> bool {
-    let mut current: Option<&(dyn StdError + 'static)> = Some(err);
-    while let Some(node) = current {
-        if let Some(http_err) = node.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
-            return match http_err {
-                StreamableHttpError::Client(reqwest_err) => is_tls_error(reqwest_err),
-                StreamableHttpError::Io(io_err) => is_tls_error(io_err),
-                _ => false,
-            };
-        }
-        if let Some(worker_err) =
-            node.downcast_ref::<WorkerQuitReason<StreamableHttpError<reqwest::Error>>>()
-        {
-            return match worker_err {
-                WorkerQuitReason::Fatal { error, .. } => contains_tls_in_dyn(error),
-                _ => false,
-            };
-        }
-        if let Some(reqwest_err) = node.downcast_ref::<reqwest::Error>() {
-            return is_tls_error(reqwest_err);
-        }
-        if is_tls_message(&node.to_string()) {
-            return true;
-        }
-        current = node.source();
-    }
-    false
-}
-
-fn contains_proxy_error_in_mcp(err: &McpError) -> bool {
-    match err {
-        McpError::Http(reqwest_err) => is_proxy_error(reqwest_err),
-        McpError::Initialize { source, .. } => contains_proxy_in_init(source),
-        McpError::Service { source, .. } => match source.as_ref() {
-            ServiceError::TransportSend(error) => contains_proxy_in_dyn(error.error.as_ref()),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-fn contains_proxy_in_init(err: &ClientInitializeError) -> bool {
-    match err {
-        ClientInitializeError::TransportError { error, .. } => {
-            contains_proxy_in_dyn(error.error.as_ref())
-        }
-        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
-            contains_proxy_in_init(fallback)
-        }
-        _ => false,
-    }
-}
-
-fn contains_proxy_in_dyn(err: &(dyn StdError + 'static)) -> bool {
-    let mut current: Option<&(dyn StdError + 'static)> = Some(err);
-    while let Some(node) = current {
-        if let Some(http_err) = node.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
-            return match http_err {
-                StreamableHttpError::Client(reqwest_err) => is_proxy_error(reqwest_err),
-                StreamableHttpError::Io(io_err) => is_proxy_error(io_err),
-                _ => false,
-            };
-        }
-        if let Some(worker_err) =
-            node.downcast_ref::<WorkerQuitReason<StreamableHttpError<reqwest::Error>>>()
-        {
-            return match worker_err {
-                WorkerQuitReason::Fatal { error, .. } => contains_proxy_in_dyn(error),
-                _ => false,
-            };
-        }
-        if let Some(reqwest_err) = node.downcast_ref::<reqwest::Error>() {
-            return is_proxy_error(reqwest_err);
-        }
-        if is_proxy_error(node) {
-            return true;
-        }
-        current = node.source();
-    }
-    false
-}
-
-fn extract_http_status_in_mcp(err: &McpError) -> Option<u16> {
-    match err {
-        McpError::Http(reqwest_err) => reqwest_err.status().map(|status| status.as_u16()),
-        McpError::Initialize { source, .. } => extract_http_status_in_init(source),
-        McpError::Service { source, .. } => match source.as_ref() {
-            ServiceError::TransportSend(error) => extract_http_status_in_dyn(error.error.as_ref()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn extract_http_status_in_init(err: &ClientInitializeError) -> Option<u16> {
-    match err {
-        ClientInitializeError::TransportError { error, .. } => {
-            extract_http_status_in_dyn(error.error.as_ref())
-        }
-        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
-            extract_http_status_in_init(fallback)
-        }
-        _ => None,
-    }
-}
-
-fn extract_http_status_in_dyn(err: &(dyn StdError + 'static)) -> Option<u16> {
-    let mut current: Option<&(dyn StdError + 'static)> = Some(err);
-    while let Some(node) = current {
-        if let Some(http_err) = node.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
-            return extract_http_status_in_streamable(http_err);
-        }
-        if let Some(worker_err) =
-            node.downcast_ref::<WorkerQuitReason<StreamableHttpError<reqwest::Error>>>()
-        {
-            return match worker_err {
-                WorkerQuitReason::Fatal { error, .. } => extract_http_status_in_streamable(error),
-                _ => None,
-            };
-        }
-        if let Some(status_err) = node.downcast_ref::<HttpStatusError>() {
-            return Some(status_err.status);
-        }
-        if let Some(reqwest_err) = node.downcast_ref::<reqwest::Error>() {
-            return reqwest_err.status().map(|status| status.as_u16());
-        }
-        current = node.source();
-    }
-    None
-}
-
-fn extract_http_status_in_streamable(err: &StreamableHttpError<reqwest::Error>) -> Option<u16> {
-    match err {
-        StreamableHttpError::AuthRequired(_) => Some(401),
-        StreamableHttpError::InsufficientScope(_) => Some(403),
-        StreamableHttpError::HttpStatus(status_err) => Some(status_err.status),
-        StreamableHttpError::Client(reqwest_err) => {
-            reqwest_err.status().map(|status| status.as_u16())
-        }
-        StreamableHttpError::UnexpectedServerResponse(msg) => parse_leading_http_status(msg),
-        _ => None,
-    }
+fn is_proxy_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    PROXY_ERROR_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
 }
 
 fn parse_leading_http_status(message: &str) -> Option<u16> {
@@ -623,6 +527,7 @@ mod tests {
     use rmcp::model::{ErrorCode, ErrorData};
     use rmcp::transport::DynamicTransportError;
     use rmcp::transport::streamable_http_client::{AuthRequiredError, InsufficientScopeError};
+    use tokio::net::TcpListener;
 
     use super::*;
 
@@ -728,14 +633,7 @@ mod tests {
         )
         .await;
 
-        assert!(matches!(
-            outcome,
-            Err(RetryFailure::Exhausted {
-                error: "transient",
-                attempts: 1,
-                was_transient: true,
-            })
-        ));
+        assert!(matches!(outcome, Err(RetryFailure::Exhausted("transient"))));
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
         assert_eq!(started.elapsed(), Duration::ZERO);
     }
@@ -894,6 +792,41 @@ mod tests {
                 "expected fail-fast classification for `{err}`"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn reqwest_url_substrings_do_not_trigger_false_tls_or_proxy_classification() {
+        // Bind and immediately drop a local listener so a request to a URL containing `tls`,
+        // `proxy`, and `407` fails with connection refused.
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral port");
+        let port = listener.local_addr().expect("local addr").port();
+        drop(listener);
+
+        let url = format!("http://127.0.0.1:{port}/tls-proxy-407/mcp");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build client");
+        let reqwest_err = client
+            .post(&url)
+            .send()
+            .await
+            .expect_err("closed port should fail");
+
+        let mcp_err = init_transport_error(StreamableHttpError::Client(reqwest_err));
+        assert!(
+            is_transient_mcp_error(&mcp_err),
+            "connection refused to URL containing tls/proxy/407 must remain transient"
+        );
+        let hint = http_diagnostic_hint(&mcp_err, "edge", false).expect("transient hint");
+        assert!(
+            hint.contains("/mcp reconnect edge"),
+            "expected reconnect hint instead of TLS/proxy hint: {hint}"
+        );
+        assert!(!hint.contains("extra_ca_certs"));
+        assert!(!hint.contains("no_proxy"));
     }
 
     #[test]
