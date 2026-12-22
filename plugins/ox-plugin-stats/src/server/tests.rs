@@ -309,6 +309,7 @@ async fn serve_initialize_returns_manifest_and_command_list() {
     assert_eq!(manifest.hooks[1].event, HookEvent::PostToolUse);
     assert_eq!(manifest.hints.len(), 1);
     assert_eq!(manifest.hints[0].id, "stats_command");
+    assert!(manifest.hints[0].text.chars().count() <= 120);
 
     let list_resp = client.rpc(2, "command/list", json!({})).await;
     let list_val = list_resp.result.expect("command/list should succeed");
@@ -652,7 +653,8 @@ async fn serve_report_command_writes_html_and_honors_open_flag() {
         no_open_out.description.as_deref(),
         Some("HTML analytics report (Last 7 Days)")
     );
-    assert!(no_open_out.content.contains("\x1b]8;;file://"));
+    assert!(no_open_out.content.contains("file://"));
+    assert!(!no_open_out.content.contains('\x1b'));
     assert_eq!(launcher.opened_paths(), Vec::<PathBuf>::new());
 
     let open_resp = client
@@ -705,7 +707,8 @@ async fn serve_report_command_treats_launcher_failure_as_non_fatal() {
         serde_json::from_value(resp.result.expect("report --open should remain non-fatal"))
             .expect("output should deserialize");
     assert!(out.view.is_none());
-    assert!(out.content.contains("\x1b]8;;file://"));
+    assert!(out.content.contains("file://"));
+    assert!(!out.content.contains('\x1b'));
     assert!(
         out.content
             .contains("Warning: failed to open report automatically")

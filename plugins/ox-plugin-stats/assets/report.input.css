@@ -15,6 +15,7 @@
   --border-subtle: #ccd0da;
   --border-strong: #7c7f93;
   --accent: #1857d6;
+  --on-accent: #ffffff;
   --accent-soft: #e3ecfd;
   --focus-ring: #1857d6;
 
@@ -53,6 +54,7 @@
     --border-subtle: #313244;
     --border-strong: #7f849c;
     --accent: #89b4fa;
+    --on-accent: #11111b;
     --accent-soft: #24314a;
     --focus-ring: #89b4fa;
 
@@ -81,7 +83,7 @@
   }
 }
 
-@theme {
+@theme inline {
   --color-page: var(--surface-page);
   --color-card: var(--surface-card);
   --color-subtle: var(--surface-subtle);
@@ -90,16 +92,13 @@
   --color-line: var(--border-subtle);
   --color-line-strong: var(--border-strong);
   --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
   --color-accent-soft: var(--accent-soft);
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 @layer base {
-  html {
-    font-size: 16px;
-  }
-
   :focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
@@ -108,11 +107,11 @@
 
 @layer components {
   .report-body {
-    @apply m-0 bg-page font-sans text-[14px] leading-normal text-ink antialiased;
+    @apply m-0 bg-page font-sans text-sm leading-normal text-ink antialiased;
   }
 
   .skip-link {
-    @apply fixed -top-16 left-4 z-50 rounded-md bg-accent px-4 py-3 font-semibold text-white no-underline focus:top-4;
+    @apply sr-only z-50 rounded-md bg-accent px-4 py-3 font-semibold text-on-accent no-underline focus:not-sr-only focus:fixed focus:top-4 focus:left-4;
   }
 
   .report-main {
@@ -135,7 +134,7 @@
   }
 
   .report-meta {
-    @apply flex flex-wrap items-center gap-3 text-[13px] text-muted;
+    @apply flex flex-wrap items-center gap-3 text-[0.8125rem] text-muted;
   }
 
   .range-badge {
@@ -163,7 +162,7 @@
   }
 
   .kpi-label {
-    @apply text-[11px] font-semibold uppercase tracking-wider text-muted;
+    @apply text-[0.6875rem] font-semibold uppercase tracking-wider text-muted;
   }
 
   .kpi-value {
@@ -201,7 +200,11 @@
   }
 
   .highlight-head {
-    @apply flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider;
+    @apply flex items-center gap-2 text-[0.6875rem] font-semibold uppercase tracking-wider;
+  }
+
+  .highlight-glyph {
+    @apply inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-current text-[0.625rem] font-bold leading-none;
   }
 
   .highlight-title {
@@ -217,7 +220,7 @@
   }
 
   .heatmap-stats {
-    @apply flex flex-wrap gap-x-6 gap-y-2 text-[13px] tabular-nums text-muted;
+    @apply flex flex-wrap gap-x-6 gap-y-2 text-[0.8125rem] tabular-nums text-muted;
   }
 
   .heatmap-legend {
@@ -229,47 +232,58 @@
   }
 
   .heatmap-scroll {
-    @apply overflow-x-auto pb-2;
+    @apply overflow-x-auto px-1.5 pt-1.5 pb-2;
   }
 
   .heatmap-grid {
     display: grid;
-    grid-template-rows: repeat(7, 16px);
+    grid-template-rows: repeat(7, 24px);
     grid-auto-flow: column;
-    grid-auto-columns: 16px;
-    gap: 4px;
+    grid-auto-columns: 24px;
+    gap: 0;
     width: max-content;
   }
 
   .heat-cell {
-    @apply h-4 w-4 cursor-pointer rounded-[3px] border border-transparent p-0 transition-transform duration-150;
+    @apply h-6 w-6 cursor-pointer rounded-[7px] border-4 border-transparent p-0 transition-transform duration-150;
     background: var(--heat-0);
+    background-clip: padding-box;
   }
 
   .heat-cell[data-level='1'] {
     background: var(--heat-1);
+    background-clip: padding-box;
   }
 
   .heat-cell[data-level='2'] {
     background: var(--heat-2);
+    background-clip: padding-box;
   }
 
   .heat-cell[data-level='3'] {
     background: var(--heat-3);
+    background-clip: padding-box;
   }
 
   .heat-cell[data-level='4'] {
     background: var(--heat-4);
+    background-clip: padding-box;
   }
 
   .heat-cell:hover,
   .heat-cell[aria-pressed='true'] {
-    border-color: var(--ink-primary);
-    transform: scale(1.12);
+    outline: 1.5px solid var(--ink-primary);
+    outline-offset: -3px;
+    transform: scale(1.08);
+  }
+
+  .heat-cell:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 0;
   }
 
   .heatmap-detail {
-    @apply mt-4 min-h-8 rounded-md bg-subtle px-3 py-2 text-[13px] tabular-nums text-ink;
+    @apply mt-4 min-h-8 rounded-md bg-subtle px-3 py-2 text-[0.8125rem] tabular-nums text-ink;
   }
 
   .charts-grid {
@@ -301,7 +315,7 @@
   }
 
   .chart-empty {
-    @apply rounded-md bg-subtle px-4 py-6 text-center text-[13px] text-muted;
+    @apply rounded-md bg-subtle px-4 py-6 text-center text-[0.8125rem] text-muted;
   }
 
   .data-disclosure {
@@ -312,16 +326,16 @@
     @apply inline-flex min-h-6 cursor-pointer items-center py-1 font-semibold text-accent;
   }
 
+  .table-hint {
+    @apply mb-2 max-w-[90ch] text-xs text-muted text-pretty;
+  }
+
   .table-scroll {
     @apply overflow-x-auto rounded-lg border border-line bg-card;
   }
 
   .data-table {
-    @apply w-full border-collapse text-[13px] tabular-nums;
-  }
-
-  .data-table caption {
-    @apply border-b border-line bg-subtle px-4 py-2 text-left text-xs text-muted;
+    @apply w-full border-collapse text-[0.8125rem] tabular-nums;
   }
 
   .data-table th,
@@ -338,10 +352,15 @@
     @apply bg-subtle font-semibold text-ink;
   }
 
+  .data-table tbody th {
+    @apply font-normal text-ink;
+  }
+
   .data-table tbody tr:hover {
     @apply bg-subtle;
   }
 
+  .data-table tfoot th,
   .data-table tfoot td {
     @apply border-t-2 border-b-0 border-line-strong bg-subtle font-semibold text-ink;
   }
@@ -379,9 +398,38 @@
 }
 
 @media print {
-  .report-body {
-    background: #ffffff;
-    color: #000000;
+  :root {
+    color-scheme: light;
+    --surface-page: #ffffff;
+    --surface-card: #ffffff;
+    --surface-subtle: #f2f4f8;
+    --ink-primary: #111827;
+    --ink-secondary: #374151;
+    --border-subtle: #d1d5db;
+    --border-strong: #6b7280;
+    --accent: #1857d6;
+    --on-accent: #ffffff;
+    --accent-soft: #e3ecfd;
+    --info-bg: #e8f0fe;
+    --info-border: #1857d6;
+    --info-text: #1546ad;
+    --warn-bg: #fdf3dc;
+    --warn-border: #b06500;
+    --warn-text: #7a4400;
+    --danger-bg: #fde8ec;
+    --danger-border: #c20d35;
+    --danger-text: #9e0a2a;
+    --heat-0: #e6e9ef;
+    --heat-1: #b8d0fa;
+    --heat-2: #6d9ef6;
+    --heat-3: #2b6de0;
+    --heat-4: #1646a8;
+    --series-input: #1e66f5;
+    --series-output: #179299;
+    --series-cache-read: #8839ef;
+    --series-cache-write: #c25900;
+    --series-cost: #1e66f5;
+    --series-cache-pct: #179299;
   }
 
   .skip-link {

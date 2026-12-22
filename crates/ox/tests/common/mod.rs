@@ -18,7 +18,8 @@ pub fn ox_bin() -> &'static str {
 }
 
 /// Environment overrides cleared when isolating an `ox` child process.
-pub const ISOLATED_ENV_REMOVALS: &[&str] = &["OX_STATS_DB", "OX_STATUSLINE_SOCK"];
+pub const ISOLATED_ENV_REMOVALS: &[&str] =
+    &["OX_STATS_DB", "OX_STATS_REPORT_DIR", "OX_STATUSLINE_SOCK"];
 
 /// Builds an `ox` command isolated to `HOME` and XDG subdirectories under `root`.
 pub fn isolated_ox_cmd(root: &Path) -> Command {

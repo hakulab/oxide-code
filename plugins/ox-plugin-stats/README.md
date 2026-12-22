@@ -23,7 +23,7 @@ nix shell nixpkgs#tailwindcss_4 -c tailwindcss -i plugins/ox-plugin-stats/assets
 
 Run `/stats [24h|7d|30d|all] [--plain]` in the TUI to view usage for the last 24 hours, 7 days, 30 days (default), or all time. Range shortcuts (`day`, `today`, `1d`, `week`, `month`) are also accepted. Pass `--plain` to omit the interactive ANSI view and render only the Markdown summary table.
 
-Run `/stats report [24h|7d|30d|all] [--open]` to generate a self-contained, offline HTML analytics report and print an OSC 8 clickable `file://` link. Pass `--open` to open the generated file in the default browser (`open` on macOS, `xdg-open` elsewhere). Launcher failures are reported as a non-fatal warning after the link.
+Run `/stats report [24h|7d|30d|all] [--open]` to generate a self-contained, offline HTML analytics report and return a clickable `file://` URI. Pass `--open` to open the generated file in the default browser (`open` on macOS, `xdg-open` elsewhere). Launcher failures are reported as a non-fatal warning after the link.
 
 Inside the fullscreen view:
 

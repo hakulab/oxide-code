@@ -164,16 +164,18 @@
     const list = el('div', { class: 'highlights-grid' });
 
     const badgeMap = {
-      info: { icon: '[INFO]', label: 'Info', cls: 'highlight-info' },
-      warn: { icon: '[WARN]', label: 'Warning', cls: 'highlight-warn' },
-      danger: { icon: '[ALERT]', label: 'Alert', cls: 'highlight-danger' },
+      info: { icon: 'i', label: 'Info', cls: 'highlight-info' },
+      warn: { icon: '!', label: 'Warning', cls: 'highlight-warn' },
+      danger: { icon: 'x', label: 'Alert', cls: 'highlight-danger' },
     };
 
     for (const item of highlights) {
       const meta = badgeMap[item.severity] || badgeMap.info;
       const card = el('article', { class: 'highlight-card ' + meta.cls });
       const head = el('div', { class: 'highlight-head' });
-      head.appendChild(el('span', { 'aria-hidden': 'true' }, meta.icon));
+      head.appendChild(
+        el('span', { 'class': 'highlight-glyph', 'aria-hidden': 'true' }, meta.icon),
+      );
       head.appendChild(el('span', null, meta.label + ' - ' + item.category));
       card.appendChild(head);
       card.appendChild(el('div', { class: 'highlight-title' }, item.title));
@@ -326,6 +328,13 @@
     card.appendChild(detail);
     sec.appendChild(card);
     root.appendChild(sec);
+
+    scroll.scrollLeft = scroll.scrollWidth;
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        scroll.scrollLeft = scroll.scrollWidth;
+      });
+    }
   }
 
   function buildDataDisclosure(captionText, headers, rows) {
@@ -333,7 +342,7 @@
     details.appendChild(el('summary', null, 'View data table'));
     const wrap = el('div', { class: 'table-scroll mt-2', tabindex: '0' });
     const table = el('table', { class: 'data-table' });
-    table.appendChild(el('caption', null, captionText));
+    table.appendChild(el('caption', { class: 'sr-only' }, captionText));
 
     const thead = el('thead');
     const headRow = el('tr');
@@ -368,7 +377,7 @@
       return card;
     }
 
-    const peak = trends.reduce((a, b) => (b.total_tokens > a.total_tokens ? b : a), trends[0]);
+    const peak = trends.reduce((a, b) => (b.total_tokens >= a.total_tokens ? b : a), trends[0]);
     card.appendChild(
       el(
         'p',
@@ -435,7 +444,6 @@
       ),
     );
 
-    // High data-ink: baseline and min/max axis labels only (no cluttered gridlines).
     svg.appendChild(
       svgEl('line', {
         x1: padL,
@@ -473,7 +481,7 @@
     );
 
     const slotW = plotW / trends.length;
-    const barW = Math.max(4, Math.min(26, slotW * 0.72));
+    const barW = Math.min(slotW, Math.max(1, Math.min(26, slotW * 0.72)));
 
     for (let i = 0; i < trends.length; i++) {
       const d = trends[i];
@@ -562,10 +570,10 @@
     );
 
     const W = 380;
-    const H = 176;
-    const padL = 52;
+    const H = 184;
+    const padL = 56;
     const padR = 16;
-    const padT = 18;
+    const padT = 24;
     const padB = 26;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
@@ -651,13 +659,19 @@
       svg.appendChild(dot);
 
       if (i === 0 || i === coords.length - 1 || i === Math.floor(coords.length / 2)) {
+        const anchor =
+          coords.length > 1 && i === 0
+            ? 'start'
+            : coords.length > 1 && i === coords.length - 1
+              ? 'end'
+              : 'middle';
         svg.appendChild(
           svgEl(
             'text',
             {
               'x': c.x.toFixed(1),
               'y': H - 8,
-              'text-anchor': 'middle',
+              'text-anchor': anchor,
               'font-size': '10',
               'fill': 'var(--ink-secondary)',
             },
@@ -667,20 +681,41 @@
       }
     }
 
-    // Direct end-point label for quick reading.
+    // Direct end-point pill positioned cleanly off the polyline.
     const lastCoord = coords[coords.length - 1];
+    const labelText = config.formatValue(lastCoord.value);
+    const pillW = Math.max(36, labelText.length * 6.5 + 10);
+    const pillH = 16;
+    const placeBelow = lastCoord.y < padT + 20;
+    const pillY = placeBelow
+      ? Math.min(padT + plotH - pillH - 2, lastCoord.y + 8)
+      : Math.max(2, lastCoord.y - pillH - 6);
+    const pillX = Math.max(padL, Math.min(W - padR - pillW, lastCoord.x - pillW + 4));
+
+    svg.appendChild(
+      svgEl('rect', {
+        'x': pillX.toFixed(1),
+        'y': pillY.toFixed(1),
+        'width': pillW.toFixed(1),
+        'height': pillH,
+        'rx': '3',
+        'fill': 'var(--surface-card)',
+        'stroke': 'var(--border-subtle)',
+        'stroke-width': '1',
+      }),
+    );
     svg.appendChild(
       svgEl(
         'text',
         {
-          'x': Math.min(W - padR, lastCoord.x).toFixed(1),
-          'y': Math.max(12, lastCoord.y - 8).toFixed(1),
-          'text-anchor': 'end',
+          'x': (pillX + pillW / 2).toFixed(1),
+          'y': (pillY + 11.5).toFixed(1),
+          'text-anchor': 'middle',
           'font-size': '10',
           'font-weight': '600',
           'fill': 'var(--ink-primary)',
         },
-        config.formatValue(lastCoord.value),
+        labelText,
       ),
     );
 
@@ -718,7 +753,7 @@
           date: d.date,
           value: d.cost_micros === null ? null : d.cost_micros / 1_000_000,
         })),
-        formatAxis: (v) => '$' + v.toFixed(2),
+        formatAxis: (v) => (v === 0 ? '$0' : v < 0.01 ? '$' + v.toFixed(4) : '$' + v.toFixed(2)),
         formatValue: (v) => '$' + v.toFixed(4),
       }),
     );
@@ -761,6 +796,8 @@
       return;
     }
 
+    sec.appendChild(el('p', { class: 'table-hint' }, config.caption));
+
     let sortKey = config.defaultSortKey;
     let sortDir = config.defaultSortDir || 'desc';
 
@@ -771,7 +808,7 @@
       'aria-labelledby': config.id + '-heading',
     });
     const table = el('table', { class: 'data-table' });
-    table.appendChild(el('caption', null, config.caption));
+    table.appendChild(el('caption', { class: 'sr-only' }, config.title + '. ' + config.caption));
     const thead = el('thead');
     const headRow = el('tr');
     const tbody = el('tbody');
@@ -801,17 +838,15 @@
       }
       for (const row of sorted) {
         const tr = el('tr');
-        for (const col of config.columns) {
+        for (let i = 0; i < config.columns.length; i++) {
+          const col = config.columns[i];
           const classes = [];
           if (col.num) classes.push('num');
           if (col.mono) classes.push('font-mono');
-          tr.appendChild(
-            el(
-              'td',
-              { class: classes.length ? classes.join(' ') : null },
-              col.format(row[col.key], row),
-            ),
-          );
+          const cellTag = i === 0 ? 'th' : 'td';
+          const attrs = { class: classes.length ? classes.join(' ') : null };
+          if (i === 0) attrs.scope = 'row';
+          tr.appendChild(el(cellTag, attrs, col.format(row[col.key], row)));
         }
         tbody.appendChild(tr);
       }
@@ -853,9 +888,10 @@
     if (config.footerCells) {
       const footRow = el('tr');
       for (let i = 0; i < config.columns.length; i++) {
-        footRow.appendChild(
-          el('td', { class: config.columns[i].num ? 'num' : null }, config.footerCells[i]),
-        );
+        const cellTag = i === 0 ? 'th' : 'td';
+        const attrs = { class: config.columns[i].num ? 'num' : null };
+        if (i === 0) attrs.scope = 'row';
+        footRow.appendChild(el(cellTag, attrs, config.footerCells[i]));
       }
       tfoot.appendChild(footRow);
       table.appendChild(tfoot);

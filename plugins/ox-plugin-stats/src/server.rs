@@ -21,7 +21,7 @@ use crate::db::{
     StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis, query_stats_report, resolve_db_path,
 };
 use crate::html::{render_html_report, report_filename, resolve_report_dir, write_html_report};
-use crate::open::{OsReportLauncher, ReportLauncher, file_uri_from_path, format_osc8_link};
+use crate::open::{OsReportLauncher, ReportLauncher, file_uri_from_path};
 use crate::report::format_usage_markdown;
 use crate::view::{RenderContext, build_stats_view};
 
@@ -131,7 +131,7 @@ fn plugin_manifest() -> PluginManifest {
         ],
         hints: vec![PluginHint {
             id: "stats_command".to_owned(),
-            text: "Run /stats [24h|7d|30d|all] [--plain] or /stats report [24h|7d|30d|all] [--open] to inspect usage, models, tools, and session context."
+            text: "Run /stats [24h|7d|30d|all] [--plain] or /stats report [range] [--open] for usage, models, tools, and HTML reports."
                 .to_owned(),
             priority: 0,
         }],
@@ -229,10 +229,9 @@ async fn handle_command_invoke<L: ReportLauncher>(
             })?;
 
             let file_uri = file_uri_from_path(&abs_path);
-            let osc8_link = format_osc8_link(&file_uri);
             let range_label = range.label();
             let mut content =
-                format!("HTML analytics report ({range_label}) written to:\n\n{osc8_link}\n");
+                format!("HTML analytics report ({range_label}) written to:\n\n{file_uri}\n");
 
             if open {
                 match launcher.open(&abs_path).await {

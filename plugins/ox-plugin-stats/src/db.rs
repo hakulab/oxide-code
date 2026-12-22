@@ -429,6 +429,16 @@ pub struct DailyTrendPoint {
     pub avg_duration_ms: Option<f64>,
 }
 
+impl DailyTrendPoint {
+    /// Returns total tokens across input, output, cache read, and cache write buckets.
+    pub fn total_tokens(&self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.cache_read_tokens)
+            .saturating_add(self.cache_write_tokens)
+    }
+}
+
 /// Aggregated historical execution statistics for a single tool.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolUsageSummary {

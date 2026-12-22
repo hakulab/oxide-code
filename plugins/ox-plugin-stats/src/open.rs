@@ -1,4 +1,4 @@
-//! Browser launcher and terminal hyperlink formatting for generated HTML reports.
+//! Browser launcher and `file://` URI formatting for generated HTML reports.
 
 use std::fmt::Write as _;
 use std::future::Future;
@@ -52,11 +52,6 @@ pub(crate) fn file_uri_from_path(abs_path: &Path) -> String {
     uri
 }
 
-/// Wraps a `file://` URI in an OSC 8 terminal hyperlink sequence.
-pub(crate) fn format_osc8_link(file_uri: &str) -> String {
-    format!("\x1b]8;;{file_uri}\x1b\\{file_uri}\x1b]8;;\x1b\\")
-}
-
 #[cfg(target_os = "macos")]
 fn platform_open_program() -> &'static str {
     "open"
@@ -100,7 +95,7 @@ fn is_uri_path_unreserved(byte: u8) -> bool {
 mod tests {
     use std::path::Path;
 
-    use super::{file_uri_from_path, format_osc8_link, launch_with_program};
+    use super::{file_uri_from_path, launch_with_program};
 
     #[test]
     fn file_uri_from_path_encodes_reserved_and_utf8_bytes() {
@@ -126,16 +121,6 @@ mod tests {
                 "input={input}"
             );
         }
-    }
-
-    #[test]
-    fn format_osc8_link_wraps_uri_with_st_terminator() {
-        let uri = "file:///tmp/report.html";
-        let link = format_osc8_link(uri);
-        assert_eq!(
-            link,
-            "\x1b]8;;file:///tmp/report.html\x1b\\file:///tmp/report.html\x1b]8;;\x1b\\"
-        );
     }
 
     #[tokio::test]

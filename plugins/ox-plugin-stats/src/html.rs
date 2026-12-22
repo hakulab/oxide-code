@@ -69,8 +69,8 @@ pub fn render_html_report(range: StatsRange, report: &StatsReport, now_ms: i64) 
     REPORT_HTML_TEMPLATE
         .replace("{{TITLE}}", &escaped_title)
         .replace("{{STYLES}}", REPORT_CSS)
-        .replace("{{DATA_JSON}}", &safe_json)
         .replace("{{SCRIPT}}", REPORT_JS)
+        .replace("{{DATA_JSON}}", &safe_json)
 }
 
 #[derive(Debug, Serialize)]
@@ -259,11 +259,7 @@ fn build_daily_trend_rows(report: &StatsReport) -> Vec<DailyTrendPayload> {
             cache_read_tokens: point.cache_read_tokens,
             cache_write_tokens: point.cache_write_tokens,
             reasoning_tokens: point.reasoning_tokens,
-            total_tokens: point
-                .input_tokens
-                .saturating_add(point.output_tokens)
-                .saturating_add(point.cache_read_tokens)
-                .saturating_add(point.cache_write_tokens),
+            total_tokens: point.total_tokens(),
             cost_micros: point.cost_micros,
             cache_hit_pct: point.cache_hit_pct,
             avg_duration_ms: point.avg_duration_ms,
@@ -599,7 +595,7 @@ mod tests {
 
     #[test]
     fn render_html_report_escapes_script_injection_and_line_separators() {
-        let hostile_model = "</script><script>alert(1)</script><!--\u{2028}\u{2029}&";
+        let hostile_model = "</script><script>alert(1)</script><!--{{SCRIPT}}\u{2028}\u{2029}&";
         let mut report = sample_report();
         report.usage.by_model[0].model = hostile_model.to_owned();
         report.tools[0].tool_name = hostile_model.to_owned();
