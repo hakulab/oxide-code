@@ -54,6 +54,11 @@ enum ChordDispatch {
     Unmatched,
 }
 
+enum DismissOutcome {
+    Consumed(Option<AppAction>),
+    ContinueChord,
+}
+
 impl App {
     /// Folds long composer pastes into placeholder chips, flattens newlines in `TaskPreview`
     /// drafts, and ignores pastes in overlays, other fullscreen modes, `TaskStrip`, and `DiffPane`.
@@ -698,22 +703,17 @@ impl App {
                 chords,
             } => {
                 _ = self.clear_pending_quit_at(now);
-                if self.is_manual_compacting() {
-                    self.interrupt_active_turn();
-                    return ChordDispatch::Handled(Some(AppAction::InterruptTurn));
+                match self.handle_dismiss_overlay() {
+                    DismissOutcome::Consumed(action) => ChordDispatch::Handled(action),
+                    DismissOutcome::ContinueChord => {
+                        self.pending_chord = Some(PendingChord {
+                            chords,
+                            started_at: now,
+                            fallback: None,
+                        });
+                        ChordDispatch::Handled(None)
+                    }
                 }
-                if self.cancel_pending_submit() || self.cancel_pending_compact() {
-                    return ChordDispatch::Handled(None);
-                }
-                if !self.is_busy() && self.active_hint().is_some() {
-                    self.dismiss_active_hint();
-                }
-                self.pending_chord = Some(PendingChord {
-                    chords,
-                    started_at: now,
-                    fallback: None,
-                });
-                ChordDispatch::Handled(None)
             }
             ChordStep::ExactAndPrefix { command, chords } => {
                 _ = self.clear_pending_quit_at(now);
@@ -794,26 +794,16 @@ impl App {
                 self.should_quit = true;
                 Some(AppAction::Quit)
             }
-            CommandId::DismissOverlay => {
-                if self.is_manual_compacting() {
-                    self.interrupt_active_turn();
-                    return Some(AppAction::InterruptTurn);
-                }
-                if !self.cancel_pending_submit()
-                    && !self.cancel_pending_compact()
-                    && !self.is_busy()
-                    && self.active_hint().is_some()
-                {
-                    self.dismiss_active_hint();
-                }
-                None
-            }
+            CommandId::DismissOverlay => match self.handle_dismiss_overlay() {
+                DismissOutcome::Consumed(action) => action,
+                DismissOutcome::ContinueChord => None,
+            },
             CommandId::ToggleExpand
             | CommandId::ScrollUp
             | CommandId::ScrollDown
             | CommandId::PageUp
             | CommandId::PageDown => {
-                self.execute_transcript_viewport_command(command);
+                _ = self.execute_transcript_viewport_command(command);
                 None
             }
             CommandId::ClearScreen => {
@@ -851,6 +841,18 @@ impl App {
                 None
             }
         }
+    }
+
+    fn handle_dismiss_overlay(&mut self) -> DismissOutcome {
+        if self.is_manual_compacting() {
+            self.interrupt_active_turn();
+            return DismissOutcome::Consumed(Some(AppAction::InterruptTurn));
+        }
+        if self.cancel_pending_submit() || self.cancel_pending_compact() {
+            return DismissOutcome::Consumed(None);
+        }
+        _ = self.dismiss_active_hint();
+        DismissOutcome::ContinueChord
     }
 
     fn handle_delete_or_eof_key(&mut self, now: Instant) -> Option<AppAction> {
