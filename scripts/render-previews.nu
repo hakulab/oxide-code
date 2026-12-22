@@ -1,30 +1,10 @@
 #!/usr/bin/env nu
 
-# ==================================================================================================
-# Regenerate deterministic Maple Mono NF lossless static and animated WebP previews and SHA-256
-# manifests for `ox-tui`.
-# ==================================================================================================
+# Regenerate deterministic Maple Mono NF lossless static and animated WebP previews for `ox-tui`.
+
+use ./lib/nix-tools.nu [make-ox-tmpdir nix-out-path resolve-nix-path]
 
 const SCRIPT_DIR = path self "."
-
-def resolve-render-path [repo_root: path]: nothing -> list<string> {
-  let required = ["resvg" "cwebp" "img2webp"]
-  let missing = ($required | where { (which $in | is-empty) })
-
-  if ($missing | is-empty) {
-    $env.PATH
-  } else {
-    let tool_bins = (
-      ^nix build "nixpkgs#resvg" "nixpkgs#libwebp"
-        --inputs-from $repo_root
-        --no-link
-        --print-out-paths
-      | lines
-      | each { $in | path join "bin" }
-    )
-    $tool_bins | append $env.PATH
-  }
-}
 
 def render-svg [
   svg: path
@@ -210,9 +190,7 @@ def main [
   let repo_root = ($SCRIPT_DIR | path dirname)
   cd $repo_root
 
-  let ox_tmp = ($env.TMPDIR? | default --empty "/tmp" | path join "ox")
-  mkdir $ox_tmp
-  let tmp_root = (mktemp --directory --tmpdir-path $ox_tmp "previews.XXXXXX")
+  let tmp_root = (make-ox-tmpdir "previews")
 
   try {
     let static_svg_dir = ($tmp_root | path join "previews/svg")
@@ -229,16 +207,17 @@ def main [
       ^cargo run -p ox-tui-previews ...$export_args
     }
 
-    let maple_out = (
-      ^nix build "nixpkgs#maple-mono.NF"
-        --inputs-from $repo_root
-        --no-link
-        --print-out-paths
-      | str trim
-    )
+    let maple_out = (nix-out-path $repo_root "nixpkgs#maple-mono.NF")
     let font_dir = ($maple_out | path join "share/fonts/truetype")
 
-    let render_path = (resolve-render-path $repo_root)
+    let render_path = (
+      resolve-nix-path $repo_root [
+        [cmd pkg];
+        ["resvg" "nixpkgs#resvg"]
+        ["cwebp" "nixpkgs#libwebp"]
+        ["img2webp" "nixpkgs#libwebp"]
+      ]
+    )
     with-env {PATH: $render_path} {
       render-with-tools {
         static_svg_dir: $static_svg_dir

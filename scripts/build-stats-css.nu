@@ -1,45 +1,13 @@
 #!/usr/bin/env nu
 
-# ==================================================================================================
 # Compile and format the checked-in Tailwind CSS v4 stylesheet for `ox-plugin-stats`.
-# ==================================================================================================
+
+use ./lib/nix-tools.nu [make-ox-tmpdir resolve-nix-path]
 
 const SCRIPT_DIR = path self "."
 const INPUT_CSS = "plugins/ox-plugin-stats/assets/report.input.css"
 const OUTPUT_CSS = "plugins/ox-plugin-stats/assets/report.css"
 const PRETTIER_CONFIG = ".prettierrc.json"
-
-def resolve-tool-path [repo_root: path]: nothing -> list<string> {
-  let tools = [
-    {
-      bin: "tailwindcss"
-      pkg: "nixpkgs#tailwindcss_4"
-    }
-    {
-      bin: "prettier"
-      pkg: "nixpkgs#prettier"
-    }
-  ]
-  let missing_pkgs = (
-    $tools
-    | where { (which $in.bin | is-empty) }
-    | get pkg
-  )
-
-  if ($missing_pkgs | is-empty) {
-    $env.PATH
-  } else {
-    let tool_bins = (
-      ^nix build ...$missing_pkgs
-        --inputs-from $repo_root
-        --no-link
-        --print-out-paths
-      | lines
-      | each { $in | path join "bin" }
-    )
-    $tool_bins | append $env.PATH
-  }
-}
 
 def compile-css [output: path]: nothing -> nothing {
   (
@@ -62,12 +30,16 @@ def main [
   let repo_root = ($SCRIPT_DIR | path dirname)
   cd $repo_root
 
-  let tool_path = (resolve-tool-path $repo_root)
+  let tool_path = (
+    resolve-nix-path $repo_root [
+      [cmd pkg];
+      ["tailwindcss" "nixpkgs#tailwindcss_4"]
+      ["prettier" "nixpkgs#prettier"]
+    ]
+  )
 
   if $check {
-    let ox_tmp = ($env.TMPDIR? | default --empty "/tmp" | path join "ox")
-    mkdir $ox_tmp
-    let tmp_root = (mktemp --directory --tmpdir-path $ox_tmp "stats-css.XXXXXX")
+    let tmp_root = (make-ox-tmpdir "stats-css")
 
     try {
       let tmp_css = ($tmp_root | path join "report.css")

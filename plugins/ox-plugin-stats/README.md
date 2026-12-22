@@ -22,6 +22,7 @@ The compiled Tailwind CSS v4 stylesheet (`assets/report.css`) is checked in so R
 ```bash
 ./scripts/build-stats-css.nu
 ./scripts/build-stats-css.nu --check
+./scripts/render-stats-previews.nu
 ```
 
 ## Usage

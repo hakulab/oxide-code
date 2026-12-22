@@ -1,9 +1,6 @@
 #!/usr/bin/env nu
 
-# ==================================================================================================
-# Measure ox binary size, startup latency, memory footprint, and optional Criterion hot-path
-# benchmarks, printing structured JSON to stdout.
-# ==================================================================================================
+# Measure ox binary size, startup latency, memory footprint, and optional Criterion benchmarks.
 
 use std-rfc/str
 
