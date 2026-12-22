@@ -61,9 +61,9 @@ fn chat_tui_real_pty_smoke() {
 
     pty.send(b"/context\r");
     pty.wait_for("Context Breakdown", WAIT_TIMEOUT);
-    pty.wait_for("Free space", WAIT_TIMEOUT);
-    let after_total = pty.wait_for("Total", WAIT_TIMEOUT);
-    let after_context = pty.wait_for_frame_since(after_total, WAIT_TIMEOUT);
+    pty.wait_for("Total used", WAIT_TIMEOUT);
+    let after_free = pty.wait_for("Free space", WAIT_TIMEOUT);
+    let after_context = pty.wait_for_frame_since(after_free, WAIT_TIMEOUT);
 
     pty.send(b"\x1b");
     // `SHOW_CURSOR` is emitted only when `Overlay::Info` closes and focus
