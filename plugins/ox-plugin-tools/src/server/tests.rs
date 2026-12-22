@@ -7,10 +7,12 @@ use ox_core::plugin::{NoopHostCallback, PluginClient, PluginError, ToolCallOptio
 use ox_core::test_support::{
     GrandchildMode, assert_process_exits, grandchild_command, wait_for_pid_file,
 };
+use ox_core::tools::ToolOutput;
 use ox_jsonrpc::{
     INVALID_PARAMS, METHOD_NOT_FOUND, Notification, PARSE_ERROR, Request, Response, read_line,
     write_message,
 };
+use ox_protocol::display::ToolDisplay;
 use ox_protocol::plugin::{
     METHOD_TASK_CANCEL, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
     TaskCancelResult, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
@@ -311,6 +313,144 @@ async fn concurrent_read_completes_during_slow_bash_and_cancel_reaps_sigterm_tra
 
     client.shutdown().await.expect("shutdown");
     server_task.await.expect("join").expect("server ok");
+}
+
+#[tokio::test]
+async fn failed_search_calls_attach_summary_only_display() {
+    let (client, server_task) = connect_client().await;
+    let dir = tempdir().expect("tempdir");
+    let options = ToolCallOptions::default().with_cwd(dir.path());
+
+    let cases = [
+        (
+            "grep_pattern_and_path",
+            "grep",
+            json!({ "pattern": "needle", "path": "missing/dir" }),
+            "I/O error: missing/dir: ",
+            Some("needle in missing/dir"),
+        ),
+        (
+            "glob_pattern_and_path",
+            "glob",
+            json!({ "pattern": "*.rs", "path": "missing/dir" }),
+            "I/O error: missing/dir: ",
+            Some("*.rs in missing/dir"),
+        ),
+        (
+            "grep_pattern_equals_path",
+            "grep",
+            json!({ "pattern": "missing/file.rs", "path": "missing/file.rs" }),
+            "I/O error: missing/file.rs: ",
+            Some("missing/file.rs in missing/file.rs"),
+        ),
+        (
+            "grep_pattern_ends_with_in_path",
+            "grep",
+            json!({ "pattern": "foo in missing/dir", "path": "missing/dir" }),
+            "I/O error: missing/dir: ",
+            Some("foo in missing/dir in missing/dir"),
+        ),
+        (
+            "grep_dot_path",
+            "grep",
+            json!({ "pattern": "[unclosed", "path": "." }),
+            "invalid arguments: ",
+            Some("[unclosed"),
+        ),
+        (
+            "grep_dot_slash_path",
+            "grep",
+            json!({ "pattern": "[unclosed", "path": "./" }),
+            "invalid arguments: ",
+            Some("[unclosed"),
+        ),
+        (
+            "grep_omitted_path",
+            "grep",
+            json!({ "pattern": "[unclosed" }),
+            "invalid arguments: ",
+            Some("[unclosed"),
+        ),
+        (
+            "grep_blank_path",
+            "grep",
+            json!({ "pattern": "needle", "path": "   " }),
+            "invalid arguments: ",
+            Some("needle"),
+        ),
+        (
+            "grep_padded_dot_path",
+            "grep",
+            json!({ "pattern": "needle", "path": " . " }),
+            "I/O error:  . : ",
+            Some("needle in ."),
+        ),
+        (
+            "grep_blank_pattern",
+            "grep",
+            json!({ "pattern": "   ", "path": "missing/dir" }),
+            "I/O error: missing/dir: ",
+            None,
+        ),
+        (
+            "read_missing_file",
+            "read",
+            json!({ "path": "missing/file.rs" }),
+            "I/O error: missing/file.rs: ",
+            None,
+        ),
+    ];
+
+    for (label, tool_name, args, expected_content_prefix, expected_summary) in cases {
+        let result = client
+            .call_tool(tool_name, args, options)
+            .await
+            .unwrap_or_else(|err| panic!("case `{label}`: tool/call failed: {err:?}"));
+
+        assert_error_tool_result(label, result, expected_content_prefix, expected_summary);
+    }
+
+    client.shutdown().await.expect("shutdown");
+    server_task.await.expect("join").expect("server ok");
+}
+
+fn assert_error_tool_result(
+    label: &str,
+    result: ToolOutput,
+    expected_content_prefix: &str,
+    expected_summary: Option<&str>,
+) {
+    assert!(result.is_error, "case `{label}`: expected error result");
+    let content = &result.content;
+    assert!(
+        content.starts_with(expected_content_prefix),
+        "case `{label}`: expected content starting with {expected_content_prefix:?}, got {content:?}"
+    );
+
+    if let Some(expected) = expected_summary {
+        let raw_display = result
+            .display
+            .unwrap_or_else(|| panic!("case `{label}`: expected display payload"));
+        let display: ToolDisplay = serde_json::from_value(raw_display)
+            .unwrap_or_else(|err| panic!("case `{label}`: parse ToolDisplay: {err}"));
+        assert_eq!(display.summary.as_deref(), Some(expected), "case `{label}`");
+        let preview = &display.preview;
+        assert!(
+            preview.is_none(),
+            "case `{label}`: expected no preview, got {preview:?}"
+        );
+        let blocks = &display.blocks;
+        assert!(
+            blocks.is_empty(),
+            "case `{label}`: expected no blocks, got {blocks:?}"
+        );
+    } else {
+        let display = &result.display;
+        assert!(
+            display.is_none(),
+            "case `{label}`: expected no display, got {display:?}"
+        );
+    }
 }
 
 #[tokio::test]

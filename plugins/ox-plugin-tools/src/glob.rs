@@ -76,13 +76,18 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     let (search_root, base_prefix) = resolve_optional_path(ctx, args.path.as_deref())?;
     let matcher = compile_glob_pattern(&args.pattern, "pattern")?;
 
-    let meta = tokio::fs::metadata(&search_root).await?;
+    let display_root = base_prefix.as_deref().unwrap_or(".");
+    let meta = tokio::fs::metadata(&search_root)
+        .await
+        .map_err(|err| ToolError::path_io(display_root, err))?;
     if !meta.is_dir() {
-        let display_root = base_prefix.as_deref().unwrap_or(".");
         return Err(ToolError::InvalidArgs(format!(
             "path is not a directory: {display_root}"
         )));
     }
+    _ = tokio::fs::read_dir(&search_root)
+        .await
+        .map_err(|err| ToolError::path_io(display_root, err))?;
 
     let limit = args.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT);
     let include_hidden = args.include_hidden.unwrap_or(true);
@@ -211,13 +216,16 @@ fn build_glob_output(pattern: &str, path: Option<&str>, result: &GlobResult) -> 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
 
     use indoc::indoc;
     use serde_json::json;
     use tempfile::tempdir;
 
     use super::*;
-    use crate::test_support::{format_snapshot_matrix, format_tool_output};
+    use crate::test_support::{
+        assert_path_io_error, assert_path_io_error_case, format_snapshot_matrix, format_tool_output,
+    };
 
     #[tokio::test]
     async fn glob_respects_gitignore_vcs_and_hidden_settings() {
@@ -337,6 +345,54 @@ mod tests {
             let err = execute(&ctx, args).await.expect_err(label);
             assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
         }
+    }
+
+    #[tokio::test]
+    async fn glob_missing_path_returns_path_io_error() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+
+        let err = execute(&ctx, json!({ "pattern": "*.rs", "path": "missing/dir" }))
+            .await
+            .expect_err("missing path must fail");
+
+        assert_path_io_error(&err, "missing/dir", io::ErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn glob_missing_cwd_returns_dot_path_io_error() {
+        let dir = tempdir().expect("tempdir");
+        let missing_cwd = dir.path().join("absent");
+        let ctx = ToolContext::new(&missing_cwd);
+
+        let cases = [
+            ("omitted_path", json!({ "pattern": "*.rs" })),
+            ("dot_path", json!({ "pattern": "*.rs", "path": "." })),
+            ("dot_slash_path", json!({ "pattern": "*.rs", "path": "./" })),
+        ];
+
+        for (label, args) in cases {
+            let err = execute(&ctx, args).await.expect_err(label);
+
+            assert_path_io_error_case(label, &err, ".", io::ErrorKind::NotFound);
+        }
+    }
+
+    #[tokio::test]
+    async fn glob_unreadable_directory_returns_path_io_error() {
+        let dir = tempdir().expect("tempdir");
+        let locked = dir.path().join("locked");
+        fs::create_dir(&locked).expect("create locked dir");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod 0000");
+        let ctx = ToolContext::new(dir.path());
+
+        let result = execute(&ctx, json!({ "pattern": "*.rs", "path": "locked" })).await;
+        // Restore permissions before tempdir cleanup.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))
+            .expect("restore permissions");
+
+        let err = result.expect_err("unreadable directory must fail");
+        assert_path_io_error(&err, "locked", io::ErrorKind::PermissionDenied);
     }
 
     #[tokio::test]

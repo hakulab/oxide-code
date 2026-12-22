@@ -1241,6 +1241,49 @@ fn collapsed_error_excerpt_prefers_error_block_and_suppresses_badge_duplicates()
 }
 
 #[test]
+fn collapsed_summary_only_error_display_overrides_header_and_renders_excerpt() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 80,
+            theme: &theme,
+            expanded: false,
+        },
+        glyphs: &glyphs,
+        running_glyph: "*",
+        inner_width: 80,
+        ascii: false,
+        now: Instant::now(),
+    };
+    let status = ToolCallStatus::Error("I/O error: missing/dir: No such file or directory".into());
+    let display = ToolDisplay::default().with_summary("needle in missing/dir");
+    let mut out = Vec::new();
+
+    render_tool_call(
+        &mut out,
+        ToolCallView {
+            name: "grep",
+            arguments: r#"{"pattern":"needle","path":"missing/dir"}"#,
+            summary: Some("needle"),
+            status: &status,
+            display: Some(&display),
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+
+    assert_eq!(out.len(), 2);
+    assert_eq!(line_text(&out[0]), "▸  ✗ grep needle in missing/dir");
+    assert_eq!(
+        line_text(&out[1]),
+        "   └ I/O error: missing/dir: No such file or directory"
+    );
+    assert_eq!(out[1].spans[1].style, theme.tool.error);
+}
+
+#[test]
 fn badge_suppresses_tautological_previews_and_counts_ok_lines() {
     let theme = Theme::default();
     let glyphs = TuiGlyphsConfig::default();

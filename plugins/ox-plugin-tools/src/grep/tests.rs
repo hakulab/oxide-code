@@ -1,11 +1,15 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 
 use indoc::indoc;
 use serde_json::json;
 use tempfile::tempdir;
 
 use super::*;
-use crate::test_support::{format_snapshot_matrix, format_tool_error, format_tool_output};
+use crate::test_support::{
+    assert_path_io_error, assert_path_io_error_case, format_snapshot_matrix, format_tool_error,
+    format_tool_output,
+};
 
 #[tokio::test]
 async fn grep_supports_regex_literal_case_insensitive_and_glob_filter() {
@@ -409,6 +413,99 @@ async fn grep_rejects_invalid_args() {
     for (label, args) in cases {
         let err = execute(&ctx, args).await.expect_err(label);
         assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
+    }
+}
+
+#[tokio::test]
+async fn grep_missing_path_returns_path_io_error() {
+    let dir = tempdir().expect("tempdir");
+    let ctx = ToolContext::new(dir.path());
+
+    let err = execute(&ctx, json!({ "pattern": "needle", "path": "missing/dir" }))
+        .await
+        .expect_err("missing path must fail");
+
+    assert_path_io_error(&err, "missing/dir", io::ErrorKind::NotFound);
+}
+
+#[tokio::test]
+async fn grep_missing_cwd_returns_dot_path_io_error() {
+    let dir = tempdir().expect("tempdir");
+    let missing_cwd = dir.path().join("absent");
+    let ctx = ToolContext::new(&missing_cwd);
+
+    let cases = [
+        ("omitted_path", json!({ "pattern": "needle" })),
+        ("dot_path", json!({ "pattern": "needle", "path": "." })),
+        (
+            "dot_slash_path",
+            json!({ "pattern": "needle", "path": "./" }),
+        ),
+    ];
+
+    for (label, args) in cases {
+        let err = execute(&ctx, args).await.expect_err(label);
+
+        assert_path_io_error_case(label, &err, ".", io::ErrorKind::NotFound);
+    }
+}
+
+#[tokio::test]
+async fn grep_unreadable_directory_returns_path_io_error() {
+    let dir = tempdir().expect("tempdir");
+    let locked = dir.path().join("locked");
+    fs::create_dir(&locked).expect("create locked dir");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod 0000");
+    let ctx = ToolContext::new(dir.path());
+
+    let result = execute(&ctx, json!({ "pattern": "needle", "path": "locked" })).await;
+    // Restore permissions before tempdir cleanup.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("restore permissions");
+
+    let err = result.expect_err("unreadable directory must fail");
+    assert_path_io_error(&err, "locked", io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn grep_run_search_missing_single_file_returns_path_io_preserving_base_prefix() {
+    let dir = tempdir().expect("tempdir");
+    let regex = Regex::new("needle").expect("compile regex");
+
+    let cases = [
+        (
+            "literal_backslash_prefix",
+            r"sub\missing.txt",
+            Some(r"sub\missing.txt"),
+            r"sub\missing.txt",
+        ),
+        (
+            "relative_prefix",
+            "sub/missing.txt",
+            Some("sub/missing.txt"),
+            "sub/missing.txt",
+        ),
+        ("fallback_file_name", "missing.txt", None, "missing.txt"),
+    ];
+
+    for (label, rel_root, base_prefix, expected_path) in cases {
+        let params = SearchParams {
+            root: dir.path().join(rel_root),
+            base_prefix: base_prefix.map(str::to_owned),
+            is_dir: false,
+            regex: regex.clone(),
+            glob_filter: None,
+            context: 0,
+            limit: DEFAULT_LIMIT,
+            files_only: false,
+            include_hidden: true,
+            cancel: CancellationToken::new(),
+        };
+
+        let Err(err) = run_search(&params) else {
+            panic!("case `{label}`: expected error");
+        };
+
+        assert_path_io_error_case(label, &err, expected_path, io::ErrorKind::NotFound);
     }
 }
 

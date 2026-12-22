@@ -61,13 +61,15 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     let existed = match tokio::fs::symlink_metadata(&resolved).await {
         Ok(_) => true,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(ToolError::path_io(&args.path, err)),
     };
     let (target, prior_file, staged) = if existed {
-        let canonical = ctx
-            .file_tracker
-            .check_unchanged(ctx.session_id.as_deref(), &resolved)?;
-        let meta = tokio::fs::metadata(&canonical).await?;
+        let canonical =
+            ctx.file_tracker
+                .check_unchanged(ctx.session_id.as_deref(), &resolved, &args.path)?;
+        let meta = tokio::fs::metadata(&canonical)
+            .await
+            .map_err(|err| ToolError::path_io(&args.path, err))?;
         let pre_mode = meta.permissions().mode() & 0o7777;
         let pre_size = meta.len();
         let (prior, staged) = if pre_size > MAX_SNAPSHOT_BYTES {
@@ -76,7 +78,9 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
                 StagedPreEdit::oversized(pre_size, pre_mode),
             )
         } else {
-            let raw_bytes = tokio::fs::read(&canonical).await?;
+            let raw_bytes = tokio::fs::read(&canonical)
+                .await
+                .map_err(|err| ToolError::path_io(&args.path, err))?;
             let staged = StagedPreEdit::from_existing_bytes(&raw_bytes, pre_mode)?;
             let prior = match String::from_utf8(raw_bytes) {
                 Ok(text) => PriorFile::Utf8(text),
@@ -88,7 +92,9 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     } else {
         // Creating parents before the last `..` could add directories outside the approved target.
         if let Some(prefix) = resolved.ancestors().find(|prefix| prefix.ends_with(".."))
-            && !tokio::fs::try_exists(prefix).await?
+            && !tokio::fs::try_exists(prefix)
+                .await
+                .map_err(|err| ToolError::path_io(&args.path, err))?
         {
             return Err(ToolError::PreconditionFailed(format!(
                 "cannot create missing directories traversed by '..' in '{}'",
@@ -122,7 +128,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     }
 
     let (canonical, post_sha256) =
-        commit_tracked_write(ctx, &mutation, target, args.content).await?;
+        commit_tracked_write(ctx, &mutation, target, &args.path, args.content).await?;
     let snapshot = staged.into_snapshot(canonical, post_sha256)?;
 
     Ok(
@@ -135,6 +141,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io;
     use std::os::unix::fs::symlink;
 
     use indoc::indoc;
@@ -143,7 +150,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::{
-        cleanup_staged_snapshots, format_snapshot_matrix, format_tool_output,
+        assert_path_io_error, cleanup_staged_snapshots, format_snapshot_matrix, format_tool_output,
     };
 
     #[tokio::test]
@@ -301,8 +308,9 @@ mod tests {
         let assert_rejected = |err: ToolError| {
             assert!(
                 matches!(
-                    err,
-                    ToolError::PreconditionFailed(ref msg) if msg.contains("dangling symlink")
+                    &err,
+                    ToolError::PreconditionFailed(msg)
+                        if msg == "cannot modify dangling symlink 'dangling.txt'"
                 ),
                 "{err:?}"
             );
@@ -374,6 +382,22 @@ mod tests {
             let err = execute(&ctx, args).await.expect_err(label);
             assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
         }
+    }
+
+    #[tokio::test]
+    async fn write_io_error_returns_path_io_error() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("blocker"), "not a directory").expect("write blocker");
+        let ctx = ToolContext::new(dir.path());
+
+        let err = execute(
+            &ctx,
+            json!({ "path": "blocker/child.txt", "content": "hello" }),
+        )
+        .await
+        .expect_err("writing beneath a regular file must fail");
+
+        assert_path_io_error(&err, "blocker/child.txt", io::ErrorKind::NotADirectory);
     }
 
     #[tokio::test]

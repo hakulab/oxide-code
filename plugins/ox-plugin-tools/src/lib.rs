@@ -77,11 +77,35 @@ pub(crate) enum ToolError {
 
     /// Underlying filesystem or process I/O error.
     #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(#[source] io::Error),
+
+    /// Underlying filesystem I/O error associated with a target path.
+    #[error("I/O error: {path}: {source}")]
+    PathIo { path: String, source: io::Error },
 
     /// A tool precondition failed (for example, read-before-edit or ambiguous match).
     #[error("{0}")]
     PreconditionFailed(String),
+}
+
+impl ToolError {
+    /// Constructs [`ToolError::PathIo`], escaping any control characters in `path`.
+    pub(crate) fn path_io(path: &str, source: io::Error) -> Self {
+        let path = if path.chars().any(char::is_control) {
+            let mut escaped = String::with_capacity(path.len());
+            for ch in path.chars() {
+                if ch.is_control() {
+                    escaped.extend(ch.escape_default());
+                } else {
+                    escaped.push(ch);
+                }
+            }
+            escaped
+        } else {
+            path.to_owned()
+        };
+        Self::PathIo { path, source }
+    }
 }
 
 /// Output produced by a tool invocation.
@@ -292,9 +316,13 @@ pub(crate) fn build_file_walker(root: &Path, include_hidden: bool) -> ignore::Wa
 
 /// Formats a single-line display summary for search tools (`pattern` or `pattern in path`).
 pub(crate) fn format_search_summary(pattern: &str, path: Option<&str>) -> Option<String> {
-    match path {
+    let pattern = sanitize_single_line(pattern)?;
+    let dir = path
+        .filter(|raw| *raw != "." && *raw != "./")
+        .and_then(sanitize_single_line);
+    match dir {
         Some(dir) => sanitize_single_line(&format!("{pattern} in {dir}")),
-        None => sanitize_single_line(pattern),
+        None => Some(pattern),
     }
 }
 
@@ -346,11 +374,15 @@ impl StagedPreEdit {
             return Ok(Self::oversized(pre_size_bytes, pre_mode));
         }
 
-        let mut temp = tempfile::Builder::new().prefix("ox-snap-").tempfile()?;
+        let mut temp = tempfile::Builder::new()
+            .prefix("ox-snap-")
+            .tempfile()
+            .map_err(ToolError::Io)?;
         temp.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        temp.write_all(bytes)?;
-        temp.flush()?;
+            .set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(ToolError::Io)?;
+        temp.write_all(bytes).map_err(ToolError::Io)?;
+        temp.flush().map_err(ToolError::Io)?;
         let temp_path = temp.into_temp_path();
 
         Ok(Self::Captured {
@@ -425,36 +457,52 @@ pub(crate) async fn commit_tracked_write(
     ctx: &ToolContext,
     _mutation: &AsyncMutexGuard<'_, ()>,
     target: WriteTarget,
+    display_path: &str,
     content: String,
 ) -> Result<(PathBuf, String), ToolError> {
+    enum WriteOutcome {
+        Written(PathBuf, FileStamp, String),
+        AlreadyExists,
+    }
     if ctx.cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
     }
 
-    let (canonical, stamp, post_sha256) = tokio::task::spawn_blocking(move || {
+    let outcome = tokio::task::spawn_blocking(move || -> io::Result<WriteOutcome> {
         let post_sha256 = sha256_hex(content.as_bytes());
         let (file, canonical) = match target {
             WriteTarget::New(path) => match ox_sys::fs::atomic_create(&path, content) {
-                Ok(file) => (file, path.canonicalize()?),
+                Ok(file) => {
+                    let canonical = path.canonicalize()?;
+                    (file, canonical)
+                }
                 Err(err)
                     if err.kind() == io::ErrorKind::AlreadyExists
                         && path.symlink_metadata().is_ok() =>
                 {
-                    return Err(ToolError::PreconditionFailed(format!(
-                        "file '{}' already exists. Read it before modifying it",
-                        path.display()
-                    )));
+                    return Ok(WriteOutcome::AlreadyExists);
                 }
-                Err(err) => return Err(err.into()),
+                Err(err) => return Err(err),
             },
-            WriteTarget::Existing(path) => (ox_sys::fs::atomic_write(&path, content)?, path),
+            WriteTarget::Existing(path) => {
+                let file = ox_sys::fs::atomic_write(&path, content)?;
+                (file, path)
+            }
         };
         // Another process may already have replaced the file at this path.
-        let stamp = FileStamp::from_metadata(&file.metadata()?)?;
-        Ok((canonical, stamp, post_sha256))
+        let metadata = file.metadata()?;
+        let stamp = FileStamp::from_metadata(&metadata)?;
+        Ok(WriteOutcome::Written(canonical, stamp, post_sha256))
     })
     .await
-    .map_err(|err| ToolError::Io(io::Error::other(err)))??;
+    .map_err(|err| ToolError::Io(io::Error::other(err)))?
+    .map_err(|err| ToolError::path_io(display_path, err))?;
+
+    let WriteOutcome::Written(canonical, stamp, post_sha256) = outcome else {
+        return Err(ToolError::PreconditionFailed(format!(
+            "file '{display_path}' already exists. Read it before modifying it"
+        )));
+    };
     ctx.file_tracker
         .insert_stamp(ctx.session_id.as_deref(), canonical.clone(), stamp);
     Ok((canonical, post_sha256))
@@ -527,5 +575,161 @@ impl BoundedLogWriter {
             return false;
         };
         writer.flush().await.is_ok() && writer.shutdown().await.is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    use super::*;
+    use crate::test_support::{assert_path_io_error_case, format_tool_error};
+
+    #[test]
+    fn path_io_escapes_only_control_characters_and_formats_as_path_io() {
+        let cases = [
+            ("normal_path", "src/lib.rs", "src/lib.rs"),
+            (
+                "control_chars_keep_quotes_and_backslashes",
+                "dir/\"a\"'b'\\c\nd\re\tf\x1bg",
+                r#"dir/"a"'b'\c\nd\re\tf\u{1b}g"#,
+            ),
+        ];
+
+        for (label, raw_path, expected_path) in cases {
+            let err =
+                ToolError::path_io(raw_path, io::Error::new(io::ErrorKind::NotFound, "missing"));
+
+            assert_path_io_error_case(label, &err, expected_path, io::ErrorKind::NotFound);
+            let rendered = err.to_string();
+            assert!(
+                !rendered.chars().any(char::is_control),
+                "case `{label}`: rendered contains control chars: {rendered:?}"
+            );
+            assert_eq!(
+                rendered,
+                format!("I/O error: {expected_path}: missing"),
+                "case `{label}`"
+            );
+            assert_eq!(
+                format_tool_error(&err),
+                format!("error (path_io): I/O error: {expected_path}: missing"),
+                "case `{label}`"
+            );
+        }
+    }
+
+    #[test]
+    fn tool_error_io_variants_expose_error_source() {
+        let io_err = ToolError::Io(io::Error::new(io::ErrorKind::BrokenPipe, "broken"));
+        let path_err = ToolError::path_io(
+            "src/lib.rs",
+            io::Error::new(io::ErrorKind::NotFound, "missing"),
+        );
+
+        assert_eq!(
+            io_err.source().map(ToString::to_string).as_deref(),
+            Some("broken")
+        );
+        assert_eq!(
+            path_err.source().map(ToString::to_string).as_deref(),
+            Some("missing")
+        );
+    }
+
+    #[test]
+    fn format_search_summary_handles_patterns_and_paths() {
+        let cases = [
+            (
+                "pattern_and_path",
+                "needle",
+                Some("src"),
+                Some("needle in src"),
+            ),
+            ("blank_pattern_with_path", "   ", Some("src"), None),
+            ("dot_path", "needle", Some("."), Some("needle")),
+            ("dot_slash_path", "needle", Some("./"), Some("needle")),
+            ("blank_path", "needle", Some("   "), Some("needle")),
+            (
+                "padded_dot_path",
+                "needle",
+                Some(" . "),
+                Some("needle in ."),
+            ),
+        ];
+
+        for (label, pattern, path, expected) in cases {
+            assert_eq!(
+                format_search_summary(pattern, path).as_deref(),
+                expected,
+                "case `{label}`"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn commit_tracked_write_returns_path_io_for_invalid_targets() {
+        let dir = tempdir().expect("tempdir");
+        let blocker = dir.path().join("blocker");
+        fs::write(&blocker, "not a directory").expect("write blocker");
+        let occupied = dir.path().join("occupied");
+        fs::create_dir(&occupied).expect("create occupied dir");
+        let ctx = ToolContext::new(dir.path());
+        let mutation = ctx.file_tracker.lock_mutations().await;
+
+        let cases = [
+            (
+                "new_beneath_regular_file",
+                WriteTarget::New(blocker.join("nested/child.txt")),
+                "blocker/nested/child.txt",
+                io::ErrorKind::NotADirectory,
+            ),
+            (
+                "existing_directory",
+                WriteTarget::Existing(occupied),
+                "occupied",
+                io::ErrorKind::IsADirectory,
+            ),
+        ];
+
+        for (label, target, display_path, expected_kind) in cases {
+            let err = commit_tracked_write(&ctx, &mutation, target, display_path, "hello".into())
+                .await
+                .expect_err(label);
+
+            assert_path_io_error_case(label, &err, display_path, expected_kind);
+        }
+    }
+
+    #[tokio::test]
+    async fn commit_tracked_write_new_rejects_existing_file_without_clobbering() {
+        let dir = tempdir().expect("tempdir");
+        let existing = dir.path().join("existing.txt");
+        fs::write(&existing, "original").expect("write existing");
+        let ctx = ToolContext::new(dir.path());
+        let mutation = ctx.file_tracker.lock_mutations().await;
+
+        let err = commit_tracked_write(
+            &ctx,
+            &mutation,
+            WriteTarget::New(existing.clone()),
+            "existing.txt",
+            "replacement".into(),
+        )
+        .await
+        .expect_err("existing file must not be clobbered");
+
+        assert!(
+            matches!(
+                &err,
+                ToolError::PreconditionFailed(msg)
+                    if msg == "file 'existing.txt' already exists. Read it before modifying it"
+            ),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(fs::read_to_string(&existing).expect("read"), "original");
     }
 }

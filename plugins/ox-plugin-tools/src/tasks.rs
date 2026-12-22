@@ -142,7 +142,7 @@ impl BackgroundTaskStore {
             return Err(ToolError::Cancelled);
         }
         let mut cmd = build_shell_command(req.command, req.cwd, req.session_id.as_deref());
-        let child = ProcessGroupChild::spawn(&mut cmd)?;
+        let child = ProcessGroupChild::spawn(&mut cmd).map_err(ToolError::Io)?;
 
         let (std_file, output_path) = tmp_log.keep().map_err(|err| ToolError::Io(err.error))?;
         let log_file = tokio::fs::File::from_std(std_file);
@@ -423,7 +423,8 @@ async fn create_task_log_file(task_id: &str) -> Result<tempfile::NamedTempFile, 
             .tempfile()
     })
     .await
-    .map_err(|err| ToolError::Io(std::io::Error::other(err)))??;
+    .map_err(|err| ToolError::Io(std::io::Error::other(err)))?
+    .map_err(ToolError::Io)?;
 
     Ok(tmp)
 }

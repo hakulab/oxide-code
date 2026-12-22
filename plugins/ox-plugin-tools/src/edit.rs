@@ -90,11 +90,13 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     validate_edits(&args.edits)?;
 
     let mutation = ctx.file_tracker.lock_mutations().await;
-    let write_path = ctx
-        .file_tracker
-        .check_unchanged(ctx.session_id.as_deref(), &resolved)?;
+    let write_path =
+        ctx.file_tracker
+            .check_unchanged(ctx.session_id.as_deref(), &resolved, &args.path)?;
 
-    let raw_content = tokio::fs::read_to_string(&write_path).await?;
+    let raw_content = tokio::fs::read_to_string(&write_path)
+        .await
+        .map_err(|err| ToolError::path_io(&args.path, err))?;
     let (has_bom, body) = match raw_content.strip_prefix('\u{FEFF}') {
         Some(rest) => (true, rest),
         None => (false, raw_content.as_str()),
@@ -136,11 +138,22 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
 
     let display = build_diff_display(&args.path, Some(&raw_content), &updated);
 
-    let pre_mode = tokio::fs::metadata(&write_path).await?.permissions().mode() & 0o7777;
+    let pre_mode = tokio::fs::metadata(&write_path)
+        .await
+        .map_err(|err| ToolError::path_io(&args.path, err))?
+        .permissions()
+        .mode()
+        & 0o7777;
     let staged = StagedPreEdit::from_existing_bytes(raw_content.as_bytes(), pre_mode)?;
 
-    let (canonical, post_sha256) =
-        commit_tracked_write(ctx, &mutation, WriteTarget::Existing(write_path), updated).await?;
+    let (canonical, post_sha256) = commit_tracked_write(
+        ctx,
+        &mutation,
+        WriteTarget::Existing(write_path),
+        &args.path,
+        updated,
+    )
+    .await?;
     let snapshot = staged.into_snapshot(canonical, post_sha256)?;
 
     Ok(ToolOutput::ok(summary)
@@ -221,6 +234,7 @@ fn match_edit_op(
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io;
 
     use indoc::indoc;
     use serde_json::json;
@@ -229,7 +243,8 @@ mod tests {
     use super::*;
     use crate::read;
     use crate::test_support::{
-        cleanup_staged_snapshots, format_snapshot_matrix, format_tool_error, format_tool_output,
+        assert_path_io_error, cleanup_staged_snapshots, format_snapshot_matrix, format_tool_error,
+        format_tool_output,
     };
 
     #[tokio::test]
@@ -422,6 +437,47 @@ mod tests {
             let err = execute(&ctx, args).await.expect_err(label);
             assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
         }
+    }
+
+    #[tokio::test]
+    async fn edit_missing_path_returns_path_io_error() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+
+        let err = execute(
+            &ctx,
+            json!({
+                "path": "missing/file.rs",
+                "edits": [{ "old_text": "a", "new_text": "b" }]
+            }),
+        )
+        .await
+        .expect_err("missing path must fail");
+
+        assert_path_io_error(&err, "missing/file.rs", io::ErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn edit_non_utf8_tracked_file_returns_path_io_error() {
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join("invalid.txt");
+        fs::write(&file, [0xff_u8, 0xfe, b'\n']).expect("write invalid utf8");
+        let ctx = ToolContext::new(dir.path());
+        ctx.file_tracker
+            .record_read(ctx.session_id.as_deref(), &file)
+            .expect("record read");
+
+        let err = execute(
+            &ctx,
+            json!({
+                "path": "invalid.txt",
+                "edits": [{ "old_text": "a", "new_text": "b" }]
+            }),
+        )
+        .await
+        .expect_err("non-utf8 file must fail");
+
+        assert_path_io_error(&err, "invalid.txt", io::ErrorKind::InvalidData);
     }
 
     #[tokio::test]
