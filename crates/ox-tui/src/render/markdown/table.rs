@@ -3,9 +3,8 @@
 use pulldown_cmark::Alignment;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthStr as _;
 
-use crate::render::wrapping::truncate_spans_with_ellipsis;
+use crate::render::wrapping::{spans_width, truncate_spans_with_ellipsis};
 use crate::style::theme::Theme;
 
 pub(super) struct ParsedTable {
@@ -89,11 +88,11 @@ fn compute_column_widths(table: &ParsedTable, max_width: Option<u16>) -> Vec<usi
 
     let mut widths = vec![1usize; cols];
     for (col, cell) in table.header.iter().enumerate() {
-        widths[col] = widths[col].max(spans_display_width(cell));
+        widths[col] = widths[col].max(spans_width(cell));
     }
     for row in &table.rows {
         for (col, cell) in row.iter().enumerate() {
-            widths[col] = widths[col].max(spans_display_width(cell));
+            widths[col] = widths[col].max(spans_width(cell));
         }
     }
 
@@ -175,7 +174,7 @@ fn format_table_cell(
 ) -> Vec<Span<'static>> {
     let ellipsis = if ascii { "." } else { "…" };
     let fitted = truncate_spans_with_ellipsis(cell.to_vec(), target_width, ellipsis, base);
-    let fitted_width = spans_display_width(&fitted);
+    let fitted_width = spans_width(&fitted);
     let pad = target_width.saturating_sub(fitted_width);
     let (left_pad, right_pad) = match alignment {
         Alignment::None | Alignment::Left => (0, pad),
@@ -192,8 +191,4 @@ fn format_table_cell(
         out.push(Span::styled(" ".repeat(right_pad), base));
     }
     out
-}
-
-fn spans_display_width(spans: &[Span<'_>]) -> usize {
-    spans.iter().map(|span| span.content.as_ref().width()).sum()
 }

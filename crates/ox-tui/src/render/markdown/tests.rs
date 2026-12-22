@@ -1328,12 +1328,12 @@ fn render_inline_markdown_styles_inline_syntax_strips_markers_and_coalesces_span
     );
 
     let escaped = render_inline_markdown("\x1b[31m**clean**\x1b[0m a & b", thinking_base, &theme);
-    let escaped_text: String = escaped.iter().map(|s| s.content.as_ref()).collect();
-    assert_eq!(escaped_text, "clean a & b");
     assert_eq!(
-        escaped.len(),
-        2,
-        "adjacent plain text events (`a `, `&`, ` b`) should coalesce into one span"
+        escaped,
+        vec![
+            Span::styled("clean", thinking_base.add_modifier(Modifier::BOLD)),
+            Span::styled(" a & b", thinking_base),
+        ],
     );
 }
 
