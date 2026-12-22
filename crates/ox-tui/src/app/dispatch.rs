@@ -1240,11 +1240,7 @@ impl App {
 
             CommandEffect::DiffPane(cmd) => self.apply_diff_pane_command(cmd),
 
-            CommandEffect::MouseCapture(cmd) => Some(AppAction::SetMouseCapture(match cmd {
-                MouseCaptureCmd::Toggle => !self.mouse_capture(),
-                MouseCaptureCmd::Enable => true,
-                MouseCaptureCmd::Disable => false,
-            })),
+            CommandEffect::MouseCapture(cmd) => Some(self.apply_mouse_capture_command(cmd)),
 
             CommandEffect::OpenDoctor => Some(self.open_doctor_overlay()),
 
@@ -1293,6 +1289,14 @@ impl App {
                 args,
             }),
         }
+    }
+
+    fn apply_mouse_capture_command(&self, cmd: MouseCaptureCmd) -> AppAction {
+        AppAction::SetMouseCapture(match cmd {
+            MouseCaptureCmd::Toggle => !self.mouse_capture(),
+            MouseCaptureCmd::Enable => true,
+            MouseCaptureCmd::Disable => false,
+        })
     }
 
     fn guard_idle(&mut self, busy_message: &str, action: AppAction) -> Option<AppAction> {
