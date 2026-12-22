@@ -21,6 +21,51 @@ fn line_width(line: &Line<'_>) -> usize {
     line_text(line).width()
 }
 
+fn default_call<'a>(
+    name: &'a str,
+    arguments: &'a str,
+    status: &'a ToolCallStatus,
+) -> ToolCallView<'a> {
+    ToolCallView {
+        name,
+        arguments,
+        summary: None,
+        status,
+        display: None,
+        started_at: None,
+        duration: None,
+    }
+}
+
+fn render_lines_at(
+    call: ToolCallView<'_>,
+    width: u16,
+    expanded: bool,
+    ascii: bool,
+    now: Instant,
+) -> Vec<String> {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let mut out = Vec::new();
+    render_tool_call(
+        &mut out,
+        call,
+        ToolCallCtx {
+            render: RenderCtx {
+                width,
+                theme: &theme,
+                expanded,
+            },
+            glyphs: &glyphs,
+            running_glyph: if ascii { "*" } else { "⠋" },
+            inner_width: width,
+            ascii,
+            now,
+        },
+    );
+    out.iter().map(line_text).collect()
+}
+
 #[test]
 fn header_width_never_exceeds_inner_width_across_0_to_80_including_cjk_and_emoji() {
     let theme = Theme::default();
@@ -247,6 +292,669 @@ fn summarize_args_handles_single_key_multi_key_and_raw_arguments() {
             truncated: false,
             omitted_lines: None,
         })
+    );
+}
+
+#[test]
+fn summarize_args_github_get_file_contents_prioritizes_identifiers_and_expands_overflow() {
+    let args =
+        r#"{"fields":["a","b"],"owner":"acme","path":".github/ISSUE_TEMPLATE","repo":"demo-repo"}"#;
+    let status = ToolCallStatus::Ok(String::new());
+    let call = default_call("GitHub__get_file_contents", args, &status);
+
+    let wide_lines = render_lines_at(call, 140, false, false, Instant::now());
+    assert_eq!(
+        wide_lines,
+        vec![
+            "▸  ✓ GitHub__get_file_contents owner=acme repo=demo-repo path=.github/ISSUE_TEMPLATE fields=[2]",
+        ]
+    );
+
+    let narrow_lines = render_lines_at(call, 80, false, false, Instant::now());
+    assert_eq!(
+        narrow_lines,
+        vec!["▸  ✓ GitHub__get_file_contents owner=acme repo=demo-repo path=.github/ISSUE_… +1"]
+    );
+    let narrow_w = narrow_lines[0].width();
+    assert!(
+        narrow_w <= 80,
+        "narrow header overflowed 80 cols: {narrow_w}"
+    );
+
+    let expanded_lines = render_lines_at(call, 80, true, false, Instant::now());
+    assert_eq!(
+        expanded_lines[0],
+        "▾  ✓ GitHub__get_file_contents owner=acme repo=demo-repo path=.github/ISSUE_… +1"
+    );
+    assert_eq!(expanded_lines[1], "   │ args  json");
+    assert!(
+        expanded_lines
+            .iter()
+            .any(|line| line.contains(r#""owner": "acme""#)),
+        "expected owner in expanded args block: {expanded_lines:?}"
+    );
+    assert!(
+        expanded_lines
+            .iter()
+            .any(|line| line.contains(r#""repo": "demo-repo""#)),
+        "expected repo in expanded args block: {expanded_lines:?}"
+    );
+    assert!(
+        expanded_lines
+            .iter()
+            .any(|line| line.contains(r#""path": ".github/ISSUE_TEMPLATE""#)),
+        "expected full path in expanded args block: {expanded_lines:?}"
+    );
+    assert!(
+        expanded_lines
+            .iter()
+            .any(|line| line.contains(r#""fields": ["#)),
+        "expected fields array in expanded args block: {expanded_lines:?}"
+    );
+}
+
+#[test]
+fn summarize_args_identifier_priority_supports_aliases_and_demotes_empty_or_container_values() {
+    let (alias_target, alias_overflow) = summarize_args(
+        r#"{"alpha":"first","prNumber":99,"pr_number":7,"pullNumber":42,"issueNumber":1804,"filePath":"src/main.rs"}"#,
+        160,
+        false,
+    );
+    assert_eq!(
+        alias_target.as_deref(),
+        Some(
+            "filePath=src/main.rs issueNumber=1804 pullNumber=42 prNumber=99 pr_number=7 alpha=first"
+        )
+    );
+    assert!(alias_overflow.is_none());
+
+    let (demoted_target, demoted_overflow) = summarize_args(
+        r#"{"owner":"","repo":"   ","path":["a","b"],"url":{"host":"x"},"alpha":"ok","count":3,"flag":true}"#,
+        160,
+        false,
+    );
+    assert_eq!(
+        demoted_target.as_deref(),
+        Some(r#"alpha=ok count=3 flag=true owner="" repo="" path=[2] url={1}"#)
+    );
+    assert!(matches!(demoted_overflow, Some(DisplayBlock::Code { .. })));
+}
+
+#[test]
+fn summarize_args_truncates_quoted_values_cleanly_across_widths_and_vs16() {
+    let sweep_cases = [
+        (
+            r#"{"query":"search term with multiple words","limit":10}"#,
+            true,
+        ),
+        (
+            r#"{"owner":"acme","title":"long summary text with spaces","extra":1}"#,
+            true,
+        ),
+        (
+            r#"{"owner":"acme","title":"日本語 タイトル 🚀 テスト 文字列","extra":1}"#,
+            false,
+        ),
+        (
+            r#"{"owner":"acme","title":"⚠️ alert status check","limit":5}"#,
+            false,
+        ),
+        (r#"{"path":"⚠️alert","n":1}"#, false),
+        (
+            r#"{"query":"🚀 deploy cluster 日本語 確認","limit":5}"#,
+            false,
+        ),
+    ];
+
+    for ascii in [false, true] {
+        for &(args, input_is_ascii) in &sweep_cases {
+            for width in 0..=160 {
+                let (target, _) = summarize_args(args, width, ascii);
+                if let Some(text) = target {
+                    let text_w = text.width();
+                    assert!(
+                        text_w <= width,
+                        "width overflow for width={width} ascii={ascii}: got {text_w} ({text:?})"
+                    );
+                    assert_eq!(
+                        text.matches('"').count() % 2,
+                        0,
+                        "unclosed quote for width={width} ascii={ascii}: {text:?}"
+                    );
+                    if ascii && input_is_ascii {
+                        assert!(
+                            text.is_ascii(),
+                            "non-ASCII output in ASCII mode for width={width}: {text:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let quoted_ascii = r#"{"query":"long text with many words","limit":10}"#;
+    let (full_quoted, full_overflow) = summarize_args(quoted_ascii, 60, false);
+    assert_eq!(
+        full_quoted.as_deref(),
+        Some(r#"query="long text with many words" limit=10"#)
+    );
+    assert!(full_overflow.is_none());
+
+    let (unicode_quoted, _) = summarize_args(quoted_ascii, 24, false);
+    assert_eq!(
+        unicode_quoted.as_deref(),
+        Some(r#"query="long text wi…" +1"#)
+    );
+
+    let (ascii_quoted, _) = summarize_args(quoted_ascii, 24, true);
+    assert_eq!(ascii_quoted.as_deref(), Some(r#"query="long text ..." +1"#));
+}
+
+#[test]
+fn summarize_args_truncates_cjk_values_at_odd_and_even_width_boundaries() {
+    let cjk_unquoted = r#"{"path":"日本語テスト","n":1}"#;
+    let (cjk_unquoted_full, cjk_unquoted_overflow) = summarize_args(cjk_unquoted, 30, false);
+    assert_eq!(cjk_unquoted_full.as_deref(), Some("path=日本語テスト n=1"));
+    assert!(cjk_unquoted_overflow.is_none());
+
+    for (width, ascii, expected) in [
+        (10, false, "path=… +1"),
+        (11, false, "path=日… +1"),
+        (12, false, "path=日… +1"),
+        (13, false, "path=日本… +1"),
+        (12, true, "path=... +1"),
+        (13, true, "path=日... +1"),
+        (14, true, "path=日... +1"),
+        (15, true, "path=日本... +1"),
+    ] {
+        let (actual, overflow) = summarize_args(cjk_unquoted, width, ascii);
+        assert_eq!(
+            actual.as_deref(),
+            Some(expected),
+            "unquoted CJK boundary width={width} ascii={ascii}"
+        );
+        assert!(matches!(overflow, Some(DisplayBlock::Code { .. })));
+    }
+
+    let cjk_quoted = r#"{"query":"日本語 テスト","n":1}"#;
+    let (cjk_quoted_full, cjk_quoted_overflow) = summarize_args(cjk_quoted, 30, false);
+    assert_eq!(
+        cjk_quoted_full.as_deref(),
+        Some(r#"query="日本語 テスト" n=1"#)
+    );
+    assert!(cjk_quoted_overflow.is_none());
+
+    for (width, ascii, expected) in [
+        (13, false, r#"query="…" +1"#),
+        (14, false, r#"query="日…" +1"#),
+        (15, false, r#"query="日…" +1"#),
+        (16, false, r#"query="日本…" +1"#),
+        (15, true, r#"query="..." +1"#),
+        (16, true, r#"query="日..." +1"#),
+        (17, true, r#"query="日..." +1"#),
+        (18, true, r#"query="日本..." +1"#),
+    ] {
+        let (actual, overflow) = summarize_args(cjk_quoted, width, ascii);
+        assert_eq!(
+            actual.as_deref(),
+            Some(expected),
+            "quoted CJK boundary width={width} ascii={ascii}"
+        );
+        assert!(matches!(overflow, Some(DisplayBlock::Code { .. })));
+    }
+}
+
+#[test]
+fn summarize_args_overflow_tiers_zero_width_and_lossy_values_fall_back_cleanly() {
+    let scalar_args = r#"{"alpha":"abcdefghij","beta":"1"}"#;
+    let (scalar_full, scalar_full_overflow) = summarize_args(scalar_args, 40, false);
+    assert_eq!(scalar_full.as_deref(), Some("alpha=abcdefghij beta=1"));
+    assert!(scalar_full_overflow.is_none());
+
+    for (width, expected) in [
+        (14, "alpha=abcd… +1"),
+        (10, "alpha=… +1"),
+        (9, "alpha +1"),
+        (7, "alp… +1"),
+        (3, "+2"),
+    ] {
+        let (actual, overflow) = summarize_args(scalar_args, width, false);
+        assert_eq!(
+            actual.as_deref(),
+            Some(expected),
+            "first scalar overflow width={width}"
+        );
+        assert!(matches!(overflow, Some(DisplayBlock::Code { .. })));
+    }
+
+    let low_signal_args = r#"{"alpha":"","beta":false}"#;
+    let (low_full, low_full_overflow) = summarize_args(low_signal_args, 30, false);
+    assert_eq!(low_full.as_deref(), Some(r#"alpha="" beta=false"#));
+    assert!(low_full_overflow.is_none());
+
+    for (width, expected) in [(10, "alpha +1"), (7, "alp… +1")] {
+        let (actual, overflow) = summarize_args(low_signal_args, width, false);
+        assert_eq!(
+            actual.as_deref(),
+            Some(expected),
+            "first low-signal overflow width={width}"
+        );
+        assert_eq!(
+            actual
+                .as_deref()
+                .map_or(0, |text| text.matches('"').count() % 2),
+            0,
+            "unclosed quote for width={width}: {actual:?}"
+        );
+        assert!(matches!(overflow, Some(DisplayBlock::Code { .. })));
+    }
+
+    let (zero_target, zero_overflow) = summarize_args(r#"{"owner":"acme","n":1}"#, 0, false);
+    assert_eq!(zero_target, None);
+    assert!(matches!(
+        zero_overflow,
+        Some(DisplayBlock::Code {
+            lang: Some(ref lang),
+            title: Some(ref title),
+            ref content,
+            ..
+        }) if lang == "json" && title == "args" && content.contains(r#""owner": "acme""#)
+    ));
+
+    for (label, args) in [
+        ("tab in multi-key scalar", r#"{"path":"a\tb","n":1}"#),
+        ("newline in multi-key scalar", r#"{"path":"a\nb","n":1}"#),
+    ] {
+        let (target, overflow) = summarize_args(args, 80, false);
+        assert_eq!(target.as_deref(), Some(r#"path="a b" n=1"#), "{label}");
+        assert!(
+            matches!(
+                overflow,
+                Some(DisplayBlock::Code {
+                    lang: Some(ref lang),
+                    title: Some(ref title),
+                    ..
+                }) if lang == "json" && title == "args"
+            ),
+            "{label}: expected json args overflow block, got {overflow:?}"
+        );
+    }
+}
+
+#[test]
+fn summarize_args_secondary_identifiers_respect_ellipsis_and_cjk_boundaries() {
+    let secondary_ascii = r#"{"owner":"acme","path":"src/main.rs","z":1}"#;
+    let (sec_ascii_full, sec_ascii_overflow) = summarize_args(secondary_ascii, 60, false);
+    assert_eq!(
+        sec_ascii_full.as_deref(),
+        Some("owner=acme path=src/main.rs z=1")
+    );
+    assert!(sec_ascii_overflow.is_none());
+
+    for (label, width, ascii, expected) in [
+        ("unicode drop at val_budget=1", 20, false, "owner=acme +2"),
+        (
+            "unicode keep at val_budget=2",
+            21,
+            false,
+            "owner=acme path=s… +1",
+        ),
+        ("ascii drop at val_budget=3", 22, true, "owner=acme +2"),
+        (
+            "ascii keep at val_budget=4",
+            23,
+            true,
+            "owner=acme path=s... +1",
+        ),
+    ] {
+        let (actual, overflow) = summarize_args(secondary_ascii, width, ascii);
+        assert_eq!(actual.as_deref(), Some(expected), "{label}");
+        assert!(matches!(overflow, Some(DisplayBlock::Code { .. })));
+    }
+
+    let secondary_cjk = r#"{"owner":"acme","title":"日本語 テスト","z":1}"#;
+    let (sec_cjk_full, sec_cjk_overflow) = summarize_args(secondary_cjk, 60, false);
+    assert_eq!(
+        sec_cjk_full.as_deref(),
+        Some(r#"owner=acme title="日本語 テスト" z=1"#)
+    );
+    assert!(sec_cjk_overflow.is_none());
+
+    for (label, width, ascii, expected) in [
+        (
+            "unicode drops zero-content CJK title at val_budget=2",
+            24,
+            false,
+            "owner=acme +2",
+        ),
+        (
+            "unicode keeps CJK title at val_budget=3",
+            25,
+            false,
+            r#"owner=acme title="日…" +1"#,
+        ),
+        (
+            "ascii drops zero-content CJK title at val_budget=4",
+            26,
+            true,
+            "owner=acme +2",
+        ),
+        (
+            "ascii keeps CJK title at val_budget=5",
+            27,
+            true,
+            r#"owner=acme title="日..." +1"#,
+        ),
+    ] {
+        let (actual, overflow) = summarize_args(secondary_cjk, width, ascii);
+        assert_eq!(actual.as_deref(), Some(expected), "{label}");
+        assert!(matches!(overflow, Some(DisplayBlock::Code { .. })));
+    }
+}
+
+#[test]
+fn summarize_args_handles_single_key_long_whitespace_and_empty_strings() {
+    let repeat = "a".repeat(130);
+    let long_value = format!("src/{repeat}/mod.rs");
+    assert!(long_value.len() > 120);
+    let long_args = format!(r#"{{"path":"{long_value}"}}"#);
+
+    let (wide_target, wide_overflow) = summarize_args(&long_args, 160, false);
+    assert_eq!(wide_target.as_deref(), Some(long_value.as_str()));
+    assert!(wide_overflow.is_none());
+
+    let (narrow_target, narrow_overflow) = summarize_args(&long_args, 40, false);
+    let expected_prefix = "a".repeat(35);
+    assert_eq!(
+        narrow_target.as_deref(),
+        Some(format!("src/{expected_prefix}…").as_str())
+    );
+    assert_eq!(
+        narrow_overflow,
+        Some(DisplayBlock::Text {
+            title: Some("path".into()),
+            content: long_value.clone(),
+            is_error: false,
+            truncated: false,
+            omitted_lines: None,
+        })
+    );
+
+    let (zero_target, zero_overflow) = summarize_args(&long_args, 0, false);
+    assert_eq!(zero_target, None);
+    assert_eq!(
+        zero_overflow,
+        Some(DisplayBlock::Text {
+            title: Some("path".into()),
+            content: long_value,
+            is_error: false,
+            truncated: false,
+            omitted_lines: None,
+        })
+    );
+
+    let ws_args = r#"{"owner":"   "}"#;
+    let (ws_wide_target, ws_wide_overflow) = summarize_args(ws_args, 80, false);
+    assert_eq!(ws_wide_target.as_deref(), Some(r#"owner="""#));
+    assert_eq!(
+        ws_wide_overflow,
+        Some(DisplayBlock::Text {
+            title: Some("owner".into()),
+            content: "   ".into(),
+            is_error: false,
+            truncated: false,
+            omitted_lines: None,
+        })
+    );
+
+    let (ws_narrow_target, ws_narrow_overflow) = summarize_args(ws_args, 4, false);
+    assert_eq!(ws_narrow_target.as_deref(), Some("own…"));
+    assert_eq!(
+        ws_narrow_overflow,
+        Some(DisplayBlock::Text {
+            title: Some("owner".into()),
+            content: "   ".into(),
+            is_error: false,
+            truncated: false,
+            omitted_lines: None,
+        })
+    );
+
+    let empty_args = r#"{"owner":""}"#;
+    let (empty_wide_target, empty_wide_overflow) = summarize_args(empty_args, 80, false);
+    assert_eq!(empty_wide_target.as_deref(), Some(r#"owner="""#));
+    assert!(empty_wide_overflow.is_none());
+
+    let expected_empty_narrow = [
+        (7, Some("owner")),
+        (5, Some("owner")),
+        (4, Some("own…")),
+        (1, Some("…")),
+        (0, None),
+    ];
+    for width in 0..=7 {
+        let (target, overflow) = summarize_args(empty_args, width, false);
+        assert_eq!(
+            overflow,
+            Some(DisplayBlock::Text {
+                title: Some("owner".into()),
+                content: String::new(),
+                is_error: false,
+                truncated: false,
+                omitted_lines: None,
+            }),
+            "empty single-key string at width={width} must emit overflow"
+        );
+        if let Some(ref text) = target {
+            let text_w = text.width();
+            assert!(
+                text_w <= width,
+                "width overflow at width={width}: got {text_w} ({text:?})"
+            );
+            assert_eq!(
+                text.matches('"').count() % 2,
+                0,
+                "unclosed quote at width={width}: {text:?}"
+            );
+        }
+        if let Some(&(_, expected)) = expected_empty_narrow.iter().find(|&&(w, _)| w == width) {
+            assert_eq!(target.as_deref(), expected, "width={width}");
+        }
+    }
+}
+
+#[test]
+fn summarize_args_sanitizes_ansi_and_control_keys() {
+    let ansi_multi = concat!(r#"{"\u001b[31m"#, r#"key\tname\u001b[0m":"val","n":1}"#);
+    let (ansi_target, ansi_overflow) = summarize_args(ansi_multi, 80, false);
+    assert_eq!(ansi_target.as_deref(), Some("key name=val n=1"));
+    assert!(matches!(
+        ansi_overflow,
+        Some(DisplayBlock::Code {
+            lang: Some(ref lang),
+            title: Some(ref title),
+            ..
+        }) if lang == "json" && title == "args"
+    ));
+
+    let ctrl_multi = r#"{"\u001b[31m\t":"longvalue","z":1}"#;
+    let (ctrl_wide_target, ctrl_wide_overflow) = summarize_args(ctrl_multi, 80, false);
+    assert_eq!(ctrl_wide_target.as_deref(), Some("=longvalue z=1"));
+    assert!(matches!(
+        ctrl_wide_overflow,
+        Some(DisplayBlock::Code { .. })
+    ));
+
+    let (ctrl_narrow_target, ctrl_narrow_overflow) = summarize_args(ctrl_multi, 4, false);
+    assert_eq!(ctrl_narrow_target.as_deref(), Some("+2"));
+    assert!(matches!(
+        ctrl_narrow_overflow,
+        Some(DisplayBlock::Code { .. })
+    ));
+
+    let ctrl_empty_multi = r#"{"\u001b[31m\t":"","z":false}"#;
+    let (ctrl_empty_narrow, ctrl_empty_overflow) = summarize_args(ctrl_empty_multi, 5, false);
+    assert_eq!(ctrl_empty_narrow.as_deref(), Some("+2"));
+    assert!(matches!(
+        ctrl_empty_overflow,
+        Some(DisplayBlock::Code { .. })
+    ));
+
+    let ansi_single = concat!(r#"{"\u001b[31m"#, r#"key\tname\u001b[0m":"line1\nline2"}"#);
+    let (ansi_single_target, ansi_single_overflow) = summarize_args(ansi_single, 80, false);
+    assert_eq!(ansi_single_target.as_deref(), Some("line1 line2"));
+    assert_eq!(
+        ansi_single_overflow,
+        Some(DisplayBlock::Text {
+            title: Some("key name".into()),
+            content: "line1\nline2".into(),
+            is_error: false,
+            truncated: false,
+            omitted_lines: None,
+        })
+    );
+
+    let ctrl_single = r#"{"\u001b[31m\t":"line1\nline2"}"#;
+    let (ctrl_single_target, ctrl_single_overflow) = summarize_args(ctrl_single, 80, false);
+    assert_eq!(ctrl_single_target.as_deref(), Some("line1 line2"));
+    assert_eq!(
+        ctrl_single_overflow,
+        Some(DisplayBlock::Text {
+            title: Some("args".into()),
+            content: "line1\nline2".into(),
+            is_error: false,
+            truncated: false,
+            omitted_lines: None,
+        })
+    );
+}
+
+#[test]
+fn render_tool_call_summarizes_args_with_text_and_diff_badges_at_constrained_widths() {
+    let now = Instant::now();
+
+    let search_args = r#"{"owner":"acme","query":"hello world search","limit":10}"#;
+    let ok_status = ToolCallStatus::Ok(String::new());
+    let text_badge_display = ToolDisplay::default().with_preview("3 matches");
+    let text_badge_call = ToolCallView {
+        display: Some(&text_badge_display),
+        duration: Some(Duration::from_millis(1400)),
+        ..default_call("search", search_args, &ok_status)
+    };
+
+    let wide_text_badge = render_lines_at(text_badge_call, 100, false, false, now);
+    assert_eq!(
+        wide_text_badge,
+        vec![r#"▸  ✓ search owner=acme query="hello world search" limit=10  3 matches  1.4s"#]
+    );
+
+    let narrow_text_badge = render_lines_at(text_badge_call, 60, false, false, now);
+    assert_eq!(
+        narrow_text_badge,
+        vec![r#"▸  ✓ search owner=acme query="hello wo…" +1  3 matches  1.4s"#]
+    );
+    assert_eq!(narrow_text_badge[0].matches('"').count() % 2, 0);
+
+    let expanded_text_badge = render_lines_at(text_badge_call, 60, true, false, now);
+    assert_eq!(
+        expanded_text_badge[0],
+        r#"▾  ✓ search owner=acme query="hello wo…" +1  3 matches  1.4s"#
+    );
+    assert_eq!(expanded_text_badge[1], "   │ args  json");
+    assert!(
+        expanded_text_badge
+            .iter()
+            .any(|line| line.contains(r#""query": "hello world search""#)),
+        "expected expanded args json block: {expanded_text_badge:?}"
+    );
+
+    let patch_args = r#"{"path":"src/lib.rs","title":"update parser logic","extra":true}"#;
+    let diff_display = ToolDisplay::default().with_block(DisplayBlock::Diff {
+        path: Some("src/lib.rs".into()),
+        lang: None,
+        start_line: None,
+        additions: Some(4),
+        deletions: Some(2),
+        old_text: None,
+        new_text: None,
+        content: "-old\n+new".into(),
+        truncated: false,
+        omitted_lines: None,
+    });
+    let diff_call = ToolCallView {
+        display: Some(&diff_display),
+        duration: Some(Duration::from_millis(2500)),
+        ..default_call("patch", patch_args, &ok_status)
+    };
+
+    let wide_diff = render_lines_at(diff_call, 100, false, false, now);
+    assert_eq!(
+        wide_diff,
+        vec![r#"▸  ✓ patch path=src/lib.rs title="update parser logic" extra=true  +4 -2  2.5s"#]
+    );
+
+    let narrow_diff = render_lines_at(diff_call, 60, false, false, now);
+    assert_eq!(
+        narrow_diff,
+        vec![r#"▸  ✓ patch path=src/lib.rs title="update p…" +1  +4 -2  2.5s"#]
+    );
+    assert_eq!(narrow_diff[0].matches('"').count() % 2, 0);
+
+    let expanded_diff = render_lines_at(diff_call, 60, true, false, now);
+    assert_eq!(
+        expanded_diff[0],
+        r#"▾  ✓ patch path=src/lib.rs title="update p…" +1  +4 -2  2.5s"#
+    );
+    assert_eq!(expanded_diff[1], "   │ args  json");
+    assert!(
+        expanded_diff
+            .iter()
+            .any(|line| line.contains(r#""title": "update parser logic""#)),
+        "expected expanded args json block: {expanded_diff:?}"
+    );
+    assert!(
+        expanded_diff
+            .iter()
+            .any(|line| line == "   │ src/lib.rs +4 -2"),
+        "expected diff block after args block: {expanded_diff:?}"
+    );
+}
+
+#[test]
+fn render_tool_call_summarizes_running_args_with_elapsed_duration_at_constrained_widths() {
+    let search_args = r#"{"owner":"acme","query":"hello world search","limit":10}"#;
+    let running_status = ToolCallStatus::Running;
+    let started_at = Instant::now();
+    let running_now = started_at + Duration::from_millis(3200);
+    let running_call = ToolCallView {
+        started_at: Some(started_at),
+        ..default_call("search", search_args, &running_status)
+    };
+
+    let wide_running = render_lines_at(running_call, 100, false, false, running_now);
+    assert_eq!(
+        wide_running,
+        vec![r#"▸  ⠋ search owner=acme query="hello world search" limit=10  3.2s"#]
+    );
+
+    let narrow_running = render_lines_at(running_call, 49, false, false, running_now);
+    assert_eq!(
+        narrow_running,
+        vec![r#"▸  ⠋ search owner=acme query="hello wo…" +1  3.2s"#]
+    );
+    assert_eq!(narrow_running[0].matches('"').count() % 2, 0);
+
+    let expanded_running = render_lines_at(running_call, 49, true, false, running_now);
+    assert_eq!(
+        expanded_running[0],
+        r#"▾  ⠋ search owner=acme query="hello wo…" +1  3.2s"#
+    );
+    assert_eq!(expanded_running[1], "   │ args  json");
+    assert!(
+        expanded_running
+            .iter()
+            .any(|line| line.contains(r#""query": "hello world search""#)),
+        "expected expanded args json block: {expanded_running:?}"
     );
 }
 
@@ -1311,6 +2019,34 @@ fn collapsed_summary_only_error_display_overrides_header_and_renders_excerpt() {
 }
 
 #[test]
+fn collapsed_error_excerpt_uses_full_viewport_width_without_120_char_ceiling() {
+    let filler = "x".repeat(125);
+    let long_err = format!("upstream request failed: {filler} [tail-marker]");
+    assert!(long_err.len() > 150);
+    let status = ToolCallStatus::Error(long_err.clone());
+    let call = ToolCallView {
+        summary: Some("https://example.com"),
+        ..default_call("fetch", "", &status)
+    };
+
+    let wide_lines = render_lines_at(call, 180, false, false, Instant::now());
+    assert_eq!(wide_lines.len(), 2);
+    assert_eq!(wide_lines[1], format!("   └ {long_err}"));
+    assert!(wide_lines[1].width() <= 180);
+
+    for (ascii, suffix) in [(false, "…"), (true, "...")] {
+        let narrow_lines = render_lines_at(call, 80, false, ascii, Instant::now());
+        assert_eq!(narrow_lines.len(), 2);
+        let narrow_excerpt = &narrow_lines[1];
+        assert_eq!(narrow_excerpt.width(), 80);
+        assert!(
+            narrow_excerpt.ends_with(suffix),
+            "expected truncation suffix {suffix:?} in {narrow_excerpt:?}"
+        );
+    }
+}
+
+#[test]
 fn badge_suppresses_tautological_previews_and_counts_ok_lines() {
     let theme = Theme::default();
     let glyphs = TuiGlyphsConfig::default();
@@ -1786,254 +2522,77 @@ fn diff_markdown_and_ansi_sanitization_cover_meta_lines_truncation_and_escapes()
 }
 
 #[test]
-fn github_get_file_contents_prioritizes_identifiers_and_uses_available_width() {
-    let theme = Theme::default();
-    let glyphs = TuiGlyphsConfig::default();
-    let args = r#"{"fields":["a","b"],"owner":"hakulab","path":".github/ISSUE_TEMPLATE","repo":"agent-memory"}"#;
+fn expanded_block_headers_sanitize_ansi_and_control_characters() {
+    let display = ToolDisplay {
+        summary: Some("inspect".into()),
+        preview: None,
+        blocks: vec![
+            DisplayBlock::Text {
+                title: Some(concat!("\x1b[31m", "text\t\x07title\x1b[0m").into()),
+                content: "text body".into(),
+                is_error: false,
+                truncated: false,
+                omitted_lines: None,
+            },
+            DisplayBlock::Code {
+                lang: Some("\x1b[32mrs\t\x1b[0m".into()),
+                title: Some("\x1b]0;osc\x07code\ntitle".into()),
+                start_line: None,
+                content: "let x = 1;".into(),
+                truncated: false,
+                omitted_lines: None,
+            },
+            DisplayBlock::Markdown {
+                title: Some("\x1b[33mmd\r\ntitle\x1b[0m".into()),
+                content: "hello".into(),
+                truncated: false,
+                omitted_lines: None,
+            },
+            DisplayBlock::Fields {
+                title: Some("\x1b_apc\x1b\\fields\ttitle".into()),
+                fields: vec![DisplayField {
+                    key: "k".into(),
+                    value: "v".into(),
+                }],
+            },
+            DisplayBlock::Diff {
+                path: Some(concat!("\x1b[31m", "src/\tlib.rs\x1b[0m").into()),
+                lang: None,
+                start_line: None,
+                additions: Some(1),
+                deletions: Some(0),
+                old_text: None,
+                new_text: None,
+                content: "-old\n+new".into(),
+                truncated: false,
+                omitted_lines: None,
+            },
+        ],
+    };
     let status = ToolCallStatus::Ok(String::new());
+    let call = ToolCallView {
+        display: Some(&display),
+        ..default_call("inspect", "", &status)
+    };
 
-    let mut narrow_out = Vec::new();
-    render_tool_call(
-        &mut narrow_out,
-        ToolCallView {
-            name: "GitHub__get_file_contents",
-            arguments: args,
-            summary: None,
-            status: &status,
-            display: None,
-            started_at: None,
-            duration: None,
-        },
-        ToolCallCtx {
-            render: RenderCtx {
-                width: 80,
-                theme: &theme,
-                expanded: false,
-            },
-            glyphs: &glyphs,
-            running_glyph: "⠋",
-            inner_width: 80,
-            ascii: false,
-            now: Instant::now(),
-        },
-    );
-    let narrow_header = line_text(&narrow_out[0]);
-    assert!(
-        narrow_header.width() <= 80,
-        "narrow header overflowed 80 cols: {narrow_header:?}"
-    );
-    assert!(
-        narrow_header.contains("owner=hakulab repo=agent-memory path="),
-        "expected prioritized owner/repo/path at 80 cols: {narrow_header:?}"
-    );
-    assert!(
-        narrow_header.ends_with(" +1"),
-        "expected +1 overflow suffix at 80 cols: {narrow_header:?}"
-    );
-    assert!(
-        !narrow_header.contains("fields="),
-        "container key should be omitted at 80 cols: {narrow_header:?}"
-    );
-
-    let mut wide_out = Vec::new();
-    render_tool_call(
-        &mut wide_out,
-        ToolCallView {
-            name: "GitHub__get_file_contents",
-            arguments: args,
-            summary: None,
-            status: &status,
-            display: None,
-            started_at: None,
-            duration: None,
-        },
-        ToolCallCtx {
-            render: RenderCtx {
-                width: 140,
-                theme: &theme,
-                expanded: false,
-            },
-            glyphs: &glyphs,
-            running_glyph: "⠋",
-            inner_width: 140,
-            ascii: false,
-            now: Instant::now(),
-        },
-    );
-    let wide_header = line_text(&wide_out[0]);
-    assert!(
-        wide_header.width() <= 140,
-        "wide header overflowed 140 cols: {wide_header:?}"
-    );
-    assert!(
-        wide_header
-            .ends_with("owner=hakulab repo=agent-memory path=.github/ISSUE_TEMPLATE fields=[2]"),
-        "expected all 4 pairs in priority order at 140 cols: {wide_header:?}"
-    );
-}
-
-#[test]
-fn identifier_key_priority_supports_camelcase_aliases_and_demotes_empty_or_container_values() {
-    let (camel_target, camel_overflow) = summarize_args(
-        r#"{"alpha":"first","pullNumber":42,"issueNumber":1804,"filePath":"src/main.rs"}"#,
-        120,
-        false,
-    );
-    assert_eq!(
-        camel_target.as_deref(),
-        Some("filePath=src/main.rs issueNumber=1804 pullNumber=42 alpha=first")
-    );
-    assert!(camel_overflow.is_none());
-
-    let (demoted_target, demoted_overflow) = summarize_args(
-        r#"{"owner":"","repo":"   ","path":["a","b"],"url":{"host":"x"},"alpha":"ok","count":3,"flag":true}"#,
-        160,
-        false,
-    );
-    assert_eq!(
-        demoted_target.as_deref(),
-        Some(r#"alpha=ok count=3 flag=true owner="" repo="" path=[2] url={1}"#)
-    );
-    assert!(matches!(demoted_overflow, Some(DisplayBlock::Code { .. })));
-}
-
-#[test]
-fn quoted_value_truncation_closes_quotes_cleanly_across_widths_and_unicode() {
-    let cases = [
-        (
-            r#"{"query":"search term with multiple words","limit":10}"#,
-            true,
-        ),
-        (
-            r#"{"owner":"hakulab","title":"long summary text with spaces","extra":1}"#,
-            true,
-        ),
-        (
-            r#"{"owner":"hakulab","title":"日本語 タイトル 🚀 テスト 文字列","extra":1}"#,
-            false,
-        ),
-        (
-            r#"{"query":"🚀 deploy cluster 日本語 確認","limit":5}"#,
-            false,
-        ),
-    ];
-
-    for ascii in [false, true] {
-        for &(args, input_is_ascii) in &cases {
-            for width in 0..=160 {
-                let (target, _) = summarize_args(args, width, ascii);
-                if let Some(text) = target {
-                    assert!(
-                        text.width() <= width,
-                        "width overflow for width={width} ascii={ascii}: {text:?}"
-                    );
-                    assert_eq!(
-                        text.matches('"').count() % 2,
-                        0,
-                        "unclosed quote for width={width} ascii={ascii}: {text:?}"
-                    );
-                    if ascii && input_is_ascii {
-                        assert!(
-                            text.is_ascii(),
-                            "non-ASCII output in ASCII mode for width={width}: {text:?}"
-                        );
-                    }
-                }
-            }
-        }
+    let lines = render_lines_at(call, 80, true, false, Instant::now());
+    for line in &lines {
+        assert!(
+            !line.contains('\x1b') && line.chars().all(|ch| !ch.is_control()),
+            "raw escape or control character leaked into line: {line:?}"
+        );
     }
 
-    let (unicode_truncated, _) = summarize_args(
-        r#"{"query":"long text with many words","limit":10}"#,
-        24,
-        false,
-    );
-    assert_eq!(
-        unicode_truncated.as_deref(),
-        Some(r#"query="long text wi…" +1"#)
-    );
-
-    let (ascii_truncated, _) = summarize_args(
-        r#"{"query":"long text with many words","limit":10}"#,
-        24,
-        true,
-    );
-    assert_eq!(
-        ascii_truncated.as_deref(),
-        Some(r#"query="long text ..." +1"#)
-    );
-}
-
-#[test]
-fn collapsed_error_excerpt_uses_full_viewport_width_without_120_char_ceiling() {
-    let theme = Theme::default();
-    let glyphs = TuiGlyphsConfig::default();
-    let long_err = format!("upstream request failed: {} [tail-marker]", "x".repeat(125));
-    assert!(long_err.len() > 150);
-    let status = ToolCallStatus::Error(long_err.clone());
-
-    let mut wide_out = Vec::new();
-    render_tool_call(
-        &mut wide_out,
-        ToolCallView {
-            name: "fetch",
-            arguments: "",
-            summary: Some("https://example.com"),
-            status: &status,
-            display: None,
-            started_at: None,
-            duration: None,
-        },
-        ToolCallCtx {
-            render: RenderCtx {
-                width: 180,
-                theme: &theme,
-                expanded: false,
-            },
-            glyphs: &glyphs,
-            running_glyph: "⠋",
-            inner_width: 180,
-            ascii: false,
-            now: Instant::now(),
-        },
-    );
-    assert_eq!(wide_out.len(), 2);
-    let wide_excerpt = line_text(&wide_out[1]);
-    assert_eq!(wide_excerpt, format!("   └ {long_err}"));
-    assert!(wide_excerpt.width() <= 180);
-
-    for (ascii, suffix) in [(false, "…"), (true, "...")] {
-        let mut narrow_out = Vec::new();
-        render_tool_call(
-            &mut narrow_out,
-            ToolCallView {
-                name: "fetch",
-                arguments: "",
-                summary: Some("https://example.com"),
-                status: &status,
-                display: None,
-                started_at: None,
-                duration: None,
-            },
-            ToolCallCtx {
-                render: RenderCtx {
-                    width: 80,
-                    theme: &theme,
-                    expanded: false,
-                },
-                glyphs: &glyphs,
-                running_glyph: "*",
-                inner_width: 80,
-                ascii,
-                now: Instant::now(),
-            },
-        );
-        assert_eq!(narrow_out.len(), 2);
-        let narrow_excerpt = line_text(&narrow_out[1]);
-        assert_eq!(narrow_excerpt.width(), 80);
+    for expected_header in [
+        "   │ text title",
+        "   │ code title  rs",
+        "   │ md title",
+        "   │ fields title",
+        "   │ src/ lib.rs +1 -0",
+    ] {
         assert!(
-            narrow_excerpt.ends_with(suffix),
-            "expected truncation suffix {suffix:?} in {narrow_excerpt:?}"
+            lines.iter().any(|line| line == expected_header),
+            "expected sanitized header {expected_header:?} in {lines:?}"
         );
     }
 }

@@ -79,37 +79,12 @@ pub const PLUGIN_HINT_MAX_CHARS: usize = 120;
 /// Caps plugin hint priority so built-in high-priority hints stay ahead.
 pub const PLUGIN_HINT_MAX_PRIORITY: i32 = 20;
 
-#[must_use]
-pub(crate) fn sanitize_single_line_text(raw: &str) -> Option<String> {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    let mut pending_space = false;
-
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            crate::skip_ansi_escape(&mut chars);
-            continue;
-        }
-
-        if ch.is_whitespace() {
-            pending_space = !out.is_empty();
-        } else if !ch.is_control() {
-            if pending_space {
-                out.push(' ');
-                pending_space = false;
-            }
-            out.push(ch);
-        }
-    }
-
-    (!out.is_empty()).then_some(out)
-}
-
 /// Strips ANSI escape sequences and control characters, collapses whitespace, and caps length to
 /// `PLUGIN_HINT_MAX_CHARS`. Returns `None` if no printable text remains.
 #[must_use]
 pub fn sanitize_plugin_hint_text(raw: &str) -> Option<String> {
-    sanitize_single_line_text(raw).map(|text| text.chars().take(PLUGIN_HINT_MAX_CHARS).collect())
+    crate::sanitize_single_line_text(raw)
+        .map(|text| text.chars().take(PLUGIN_HINT_MAX_CHARS).collect())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

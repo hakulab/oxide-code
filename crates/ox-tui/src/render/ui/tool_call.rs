@@ -16,9 +16,14 @@ use unicode_width::UnicodeWidthStr as _;
 
 use self::blocks::{is_block_empty, render_display_blocks};
 use crate::app::ToolCallStatus;
-use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_owned_line};
+use crate::render::wrapping::{
+    WrapOptions, ellipsis_for_width, truncate_to_width, wrap_owned_line,
+};
 use crate::style::config::TuiGlyphsConfig;
 use crate::style::theme::{RenderCtx, Theme, fg_only};
+use crate::{has_visible_text, sanitize_single_line_bounded, sanitize_single_line_text};
+
+pub(super) use crate::sanitize_body_line;
 
 const FOLD_MARKER_GAP: &str = "  ";
 const MIN_TARGET_COLS: usize = 4;
@@ -89,17 +94,16 @@ impl HeaderBadge<'_> {
     fn width(&self) -> usize {
         match self {
             Self::Diff(stats) => stats.width(),
-            Self::Text(text, _) => crate::sanitize_body_line(text).width(),
+            Self::Text(text, _) => sanitize_body_line(text).width(),
         }
     }
 
     fn push_spans(&self, spans: &mut Vec<Span<'static>>, theme: &Theme) {
         match self {
             Self::Diff(stats) => stats.push_spans(spans, theme),
-            Self::Text(text, style) => spans.push(Span::styled(
-                crate::sanitize_body_line(text).into_owned(),
-                *style,
-            )),
+            Self::Text(text, style) => {
+                spans.push(Span::styled(sanitize_body_line(text).into_owned(), *style));
+            }
         }
     }
 }
@@ -143,7 +147,8 @@ impl<'a> GutterCtx<'a> {
     ) -> Self {
         let rail = if ascii { '|' } else { '│' };
         let icon_col = marker.width() + FOLD_MARKER_GAP.width();
-        let gutter_str = format!("{}{rail} ", " ".repeat(icon_col));
+        let pad = " ".repeat(icon_col);
+        let gutter_str = format!("{pad}{rail} ");
         let gutter_width = gutter_str.width();
         let width = usize::from(inner_width);
         let style = style_override.unwrap_or_else(|| rail_style(is_error, theme));
@@ -154,6 +159,14 @@ impl<'a> GutterCtx<'a> {
             body_width: width.saturating_sub(gutter_width),
             ascii,
         }
+    }
+}
+
+const fn rail_style(is_error: bool, theme: &Theme) -> Style {
+    if is_error {
+        theme.tool.error
+    } else {
+        theme.chrome.border
     }
 }
 
@@ -211,31 +224,6 @@ pub(super) fn render_tool_call(
     );
 }
 
-const fn rail_style(is_error: bool, theme: &Theme) -> Style {
-    if is_error {
-        theme.tool.error
-    } else {
-        theme.chrome.border
-    }
-}
-
-pub(super) use crate::sanitize_body_line;
-
-fn format_duration(duration: Duration) -> Option<String> {
-    let secs = duration.as_secs();
-    if secs < 1 {
-        return None;
-    }
-    if secs < 60 {
-        let tenths = duration.subsec_millis() / 100;
-        return Some(format!("{secs}.{tenths}s"));
-    }
-    if secs < 3600 {
-        return Some(format!("{}m {}s", secs / 60, secs % 60));
-    }
-    Some(format!("{}h {}m", secs / 3600, (secs % 3600) / 60))
-}
-
 fn normalize_tool_call<'a>(
     call: ToolCallView<'a>,
     marker: &str,
@@ -244,15 +232,8 @@ fn normalize_tool_call<'a>(
 ) -> NormalizedToolCall<'a> {
     let badge = resolve_badge(call, ctx.render.theme);
     let duration = effective_duration(call, ctx.now);
-    let target_budget = compute_target_budget(
-        usize::from(ctx.inner_width),
-        marker,
-        icon,
-        call.name,
-        badge.as_ref(),
-        duration.as_deref(),
-    );
-    let (target, args_overflow) = resolve_target_and_args(call, target_budget, ctx.ascii);
+    let (target, args_overflow) =
+        resolve_target_and_args(call, marker, icon, badge.as_ref(), duration.as_deref(), ctx);
 
     let explicit_blocks: Vec<Cow<'a, DisplayBlock>> = call
         .display
@@ -293,7 +274,12 @@ fn normalize_tool_call<'a>(
     }
 
     let output_blocks = &blocks[usize::from(has_args_overflow)..];
-    let collapsed_error = extract_collapsed_error(call.status, output_blocks, badge.as_ref());
+    let collapsed_error = extract_collapsed_error(
+        call.status,
+        output_blocks,
+        badge.as_ref(),
+        usize::from(ctx.inner_width),
+    );
 
     NormalizedToolCall {
         target,
@@ -302,35 +288,6 @@ fn normalize_tool_call<'a>(
         collapsed_error,
         blocks,
     }
-}
-
-fn resolve_target_and_args(
-    call: ToolCallView<'_>,
-    max_width: usize,
-    ascii: bool,
-) -> (Option<String>, Option<DisplayBlock>) {
-    if let Some(explicit) = call
-        .display
-        .and_then(|d| d.summary.as_deref())
-        .and_then(sanitize_single_line)
-        .or_else(|| call.summary.and_then(sanitize_single_line))
-    {
-        return (Some(explicit), None);
-    }
-    summarize_args(call.arguments, max_width, ascii)
-}
-
-fn synthesize_output_block(text: &str, is_error: bool) -> DisplayBlock {
-    if !is_error && text.len() <= MAX_DISPLAY_BYTES {
-        let trimmed = text.trim();
-        if (trimmed.starts_with('{') || trimmed.starts_with('['))
-            && let Ok(value) = serde_json::from_str::<Value>(trimmed)
-        {
-            return clamped_json_code_block(None, &value);
-        }
-    }
-
-    clamped_text_block(None, text, is_error)
 }
 
 fn resolve_badge(call: ToolCallView<'_>, theme: &Theme) -> Option<HeaderBadge<'static>> {
@@ -415,113 +372,51 @@ fn effective_duration(call: ToolCallView<'_>, now: Instant) -> Option<String> {
     }
 }
 
-fn extract_collapsed_error(
-    status: &ToolCallStatus,
-    blocks: &[Cow<'_, DisplayBlock>],
-    badge: Option<&HeaderBadge<'_>>,
-) -> Option<String> {
-    let ToolCallStatus::Error(err) = status else {
-        return None;
-    };
-
-    let excerpt = blocks
-        .iter()
-        .find_map(|block| match block.as_ref() {
-            DisplayBlock::Text {
-                content,
-                is_error: true,
-                ..
-            } => first_non_empty_sanitized_line(content),
-            _ => None,
-        })
-        .or_else(|| {
-            blocks.iter().find_map(|block| match block.as_ref() {
-                DisplayBlock::Text { content, .. }
-                | DisplayBlock::Code { content, .. }
-                | DisplayBlock::Markdown { content, .. } => first_non_empty_sanitized_line(content),
-                DisplayBlock::Diff { .. } | DisplayBlock::Fields { .. } => None,
-            })
-        })
-        .or_else(|| first_non_empty_sanitized_line(err))?;
-
-    if let Some(HeaderBadge::Text(label, _)) = badge
-        && excerpt.eq_ignore_ascii_case(label)
-    {
+fn format_duration(duration: Duration) -> Option<String> {
+    let secs = duration.as_secs();
+    if secs < 1 {
         return None;
     }
-
-    Some(excerpt)
+    if secs < 60 {
+        let tenths = duration.subsec_millis() / 100;
+        return Some(format!("{secs}.{tenths}s"));
+    }
+    if secs < 3600 {
+        let mins = secs / 60;
+        let rem_secs = secs % 60;
+        return Some(format!("{mins}m {rem_secs}s"));
+    }
+    let hours = secs / 3600;
+    let mins = (secs % 3600) / 60;
+    Some(format!("{hours}h {mins}m"))
 }
 
-fn render_collapsed_error_line(
-    out: &mut Vec<Line<'static>>,
-    excerpt: &str,
+fn resolve_target_and_args(
+    call: ToolCallView<'_>,
     marker: &str,
-    width: usize,
-    theme: &Theme,
-    ascii: bool,
-) {
-    let icon_col = marker.width() + FOLD_MARKER_GAP.width();
-    let branch = if ascii { "`- " } else { "└ " };
-    let prefix_w = icon_col + branch.width();
-    if width <= prefix_w {
-        return;
-    }
-
-    let fitted = truncate_to_width(excerpt, width - prefix_w, ascii);
-    out.push(Line::from(vec![
-        Span::raw(" ".repeat(icon_col)),
-        Span::styled(format!("{branch}{fitted}"), theme.tool.error),
-    ]));
-}
-
-fn first_non_empty_sanitized_line(text: &str) -> Option<String> {
-    text.lines().find_map(normalize_single_line)
-}
-
-fn normalize_single_line(input: &str) -> Option<String> {
-    let stripped = crate::strip_ansi_and_controls_multiline(input);
-    let mut normalized = String::with_capacity(stripped.len());
-    let mut pending_space = false;
-
-    for ch in stripped.chars() {
-        if ch.is_whitespace() {
-            if !normalized.is_empty() {
-                pending_space = true;
-            }
-            continue;
-        }
-        if pending_space {
-            normalized.push(' ');
-            pending_space = false;
-        }
-        normalized.push(ch);
-    }
-
-    (!normalized.is_empty()).then_some(normalized)
-}
-
-fn reserve_header_extras(
-    mut remaining: usize,
+    icon: &str,
     badge: Option<&HeaderBadge<'_>>,
     duration: Option<&str>,
-    min_target_cost: usize,
-) -> (usize, bool, bool) {
-    let dur_cost = duration.map_or(0, |d| 2 + d.width());
-    let badge_w = badge.map_or(0, HeaderBadge::width);
-    let badge_cost = if badge_w > 0 { 2 + badge_w } else { 0 };
-
-    let include_badge_intact = badge_cost > 0 && remaining >= badge_cost + min_target_cost;
-    if include_badge_intact {
-        remaining -= badge_cost;
+    ctx: ToolCallCtx<'_>,
+) -> (Option<String>, Option<DisplayBlock>) {
+    if let Some(explicit) = call
+        .display
+        .and_then(|d| d.summary.as_deref())
+        .and_then(sanitize_single_line)
+        .or_else(|| call.summary.and_then(sanitize_single_line))
+    {
+        return (Some(explicit), None);
     }
 
-    let include_duration = dur_cost > 0 && remaining >= dur_cost + min_target_cost;
-    if include_duration {
-        remaining -= dur_cost;
-    }
-
-    (remaining, include_badge_intact, include_duration)
+    let target_budget = compute_target_budget(
+        usize::from(ctx.inner_width),
+        marker,
+        icon,
+        call.name,
+        badge,
+        duration,
+    );
+    summarize_args(call.arguments, target_budget, ctx.ascii)
 }
 
 fn compute_target_budget(
@@ -532,24 +427,438 @@ fn compute_target_budget(
     badge: Option<&HeaderBadge<'_>>,
     duration: Option<&str>,
 ) -> usize {
-    if width == 0 {
-        return 0;
-    }
-
-    let marker_w = marker.width() + 2;
-    if marker_w >= width {
-        return 0;
-    }
-
-    let after_marker = width - marker_w;
-    let title_w = icon.width() + 1 + crate::sanitize_body_line(name).width();
-    if title_w >= after_marker {
+    let clean_name = sanitize_body_line(name);
+    let prefix_w = header_prefix_width(marker, icon, &clean_name);
+    if prefix_w >= width {
         return 0;
     }
 
     let (remaining, _, _) =
-        reserve_header_extras(after_marker - title_w, badge, duration, 1 + MIN_TARGET_COLS);
+        reserve_header_extras(width - prefix_w, badge, duration, 1 + MIN_TARGET_COLS);
     remaining.saturating_sub(1)
+}
+
+fn summarize_args(
+    arguments: &str,
+    max_width: usize,
+    ascii: bool,
+) -> (Option<String>, Option<DisplayBlock>) {
+    let trimmed = arguments.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        return (None, None);
+    }
+
+    let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+        let (target, truncated) = fit_single_line(
+            sanitize_single_line_bounded(trimmed, max_width),
+            max_width,
+            ascii,
+        );
+        let overflow = (truncated || trimmed.contains('\n') || trimmed.contains('\r'))
+            .then(|| clamped_text_block(Some("args".to_owned()), trimmed, false));
+        return (target, overflow);
+    };
+
+    match &value {
+        Value::Object(map) if map.is_empty() => (None, None),
+        Value::Object(map) if map.len() == 1 => {
+            let (k, v) = map.iter().next().expect("single-key map has one entry");
+            if let Value::String(s) = v {
+                let (target, force_overflow) =
+                    if let Some(bounded) = sanitize_single_line_bounded(s, max_width) {
+                        let (target, truncated) = fit_single_line(Some(bounded), max_width, ascii);
+                        (target, truncated || s.contains('\n') || s.contains('\r'))
+                    } else {
+                        let (clean_key, key_exceeded) =
+                            match sanitize_single_line_bounded(k, max_width) {
+                                Some((clean, exceeded)) => (Some(clean), exceeded),
+                                None => (None, false),
+                            };
+                        let key_str = clean_key.as_deref().unwrap_or("");
+                        let full = format_pair(key_str, "", true);
+                        let (target, truncated) = if !key_exceeded && full.width() <= max_width {
+                            (Some(full), false)
+                        } else {
+                            let empty_val = CompactValue {
+                                text: String::new(),
+                                quoted: true,
+                                exact: s.is_empty(),
+                            };
+                            (
+                                truncate_pair(key_str, &empty_val, max_width, true, ascii),
+                                true,
+                            )
+                        };
+                        let key_lossy = key_exceeded || clean_key.as_deref() != Some(k);
+                        (target, truncated || key_lossy || !s.is_empty())
+                    };
+                let overflow = force_overflow.then(|| {
+                    let title = sanitize_single_line_text(k).unwrap_or_else(|| "args".to_owned());
+                    clamped_text_block(Some(title), s, false)
+                });
+                return (target, overflow);
+            }
+            summarize_object_pairs(map, &value, max_width, ascii)
+        }
+        Value::Object(map) => summarize_object_pairs(map, &value, max_width, ascii),
+        _ => {
+            let (target, truncated) = fit_single_line(
+                sanitize_single_line_bounded(trimmed, max_width),
+                max_width,
+                ascii,
+            );
+            let overflow =
+                truncated.then(|| clamped_json_code_block(Some("args".to_owned()), &value));
+            (target, overflow)
+        }
+    }
+}
+
+fn fit_single_line(
+    bounded: Option<(String, bool)>,
+    max_width: usize,
+    ascii: bool,
+) -> (Option<String>, bool) {
+    let Some((text, exceeded)) = bounded else {
+        return (None, false);
+    };
+    if max_width == 0 {
+        return (None, true);
+    }
+    if !exceeded && text.width() <= max_width {
+        return (Some(text), false);
+    }
+    (Some(truncate_to_width(&text, max_width, ascii)), true)
+}
+
+fn summarize_object_pairs(
+    map: &serde_json::Map<String, Value>,
+    raw_value: &Value,
+    max_width: usize,
+    ascii: bool,
+) -> (Option<String>, Option<DisplayBlock>) {
+    if max_width == 0 {
+        return (
+            None,
+            Some(clamped_json_code_block(Some("args".to_owned()), raw_value)),
+        );
+    }
+
+    let mut entries: Vec<(&str, &Value, (EntryTier, &str))> = map
+        .iter()
+        .map(|(k, v)| (k.as_str(), v, entry_sort_key(k, v)))
+        .collect();
+    entries.sort_by(|a, b| a.2.cmp(&b.2));
+
+    let total = entries.len();
+    let mut parts = Vec::with_capacity(total + 1);
+    let mut used_width = 0usize;
+    let mut lossy = false;
+
+    for (idx, (key, value, (tier, _))) in entries.into_iter().enumerate() {
+        let compact = format_compact_value(value, max_width);
+        let (clean_key, key_exceeded) = match sanitize_single_line_bounded(key, max_width) {
+            Some((clean, exceeded)) => (Some(clean), exceeded),
+            None => (None, false),
+        };
+        let key_str = clean_key.as_deref().unwrap_or("");
+        let key_lossy = key_exceeded || clean_key.as_deref() != Some(key);
+        let full_pair = format_pair(key_str, &compact.text, compact.quoted);
+        let pair_w = full_pair.width();
+        let sep_w = usize::from(!parts.is_empty());
+        let remaining_after = total - (idx + 1);
+        let suffix_w = if remaining_after > 0 {
+            2 + digit_width(remaining_after)
+        } else {
+            0
+        };
+
+        if used_width + sep_w + pair_w + suffix_w <= max_width {
+            parts.push(full_pair);
+            used_width += sep_w + pair_w;
+            lossy |= key_lossy || !compact.exact;
+            continue;
+        }
+
+        lossy = true;
+        let is_first = idx == 0;
+        let is_identifier = matches!(tier, EntryTier::Identifier(_));
+        if is_first || is_identifier {
+            let available = max_width.saturating_sub(used_width + sep_w + suffix_w);
+            if let Some(truncated) = truncate_pair(key_str, &compact, available, is_first, ascii) {
+                used_width += sep_w + truncated.width();
+                parts.push(truncated);
+            }
+        }
+        break;
+    }
+
+    let omitted = total - parts.len();
+    if omitted > 0 {
+        lossy = true;
+        let suffix = format!("+{omitted}");
+        let sep_w = usize::from(!parts.is_empty());
+        if used_width + sep_w + suffix.width() <= max_width {
+            parts.push(suffix);
+        }
+    }
+
+    let target = (!parts.is_empty()).then(|| parts.join(" "));
+    let overflow = lossy.then(|| clamped_json_code_block(Some("args".to_owned()), raw_value));
+    (target, overflow)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum EntryTier {
+    Identifier(usize),
+    Scalar,
+    LowSignal,
+    Container,
+}
+
+fn entry_sort_key<'a>(key: &'a str, value: &Value) -> (EntryTier, &'a str) {
+    let tier = match value {
+        Value::Number(_) => {
+            identifier_key_rank(key).map_or(EntryTier::Scalar, EntryTier::Identifier)
+        }
+        Value::String(s) if has_visible_text(s) => {
+            identifier_key_rank(key).map_or(EntryTier::Scalar, EntryTier::Identifier)
+        }
+        Value::Bool(_) | Value::Null | Value::String(_) => EntryTier::LowSignal,
+        Value::Array(_) | Value::Object(_) => EntryTier::Container,
+    };
+    (tier, key)
+}
+
+const IDENTIFIER_KEYS: &[&[&str]] = &[
+    &["owner"],
+    &["repo"],
+    &["repository"],
+    &["project"],
+    &["path"],
+    &["file_path", "filePath"],
+    &["file"],
+    &["url"],
+    &["uri"],
+    &["query"],
+    &["pattern"],
+    &["command"],
+    &["cmd"],
+    &["issue_number", "issueNumber"],
+    &["pull_number", "pullNumber"],
+    &["pr_number", "prNumber"],
+    &["id"],
+    &["name"],
+    &["title"],
+    &["target"],
+    &["branch"],
+    &["ref"],
+];
+
+fn identifier_key_rank(key: &str) -> Option<usize> {
+    IDENTIFIER_KEYS
+        .iter()
+        .position(|aliases| aliases.iter().any(|alias| key.eq_ignore_ascii_case(alias)))
+}
+
+struct CompactValue {
+    text: String,
+    quoted: bool,
+    exact: bool,
+}
+
+fn format_compact_value(value: &Value, max_width: usize) -> CompactValue {
+    match value {
+        Value::String(s) => match sanitize_single_line_bounded(s, max_width) {
+            None => CompactValue {
+                text: String::new(),
+                quoted: true,
+                exact: s.is_empty(),
+            },
+            Some((text, exceeded)) => {
+                let quoted = text.chars().any(char::is_whitespace);
+                let exact = !exceeded && !s.chars().any(char::is_control);
+                CompactValue {
+                    text,
+                    quoted,
+                    exact,
+                }
+            }
+        },
+        Value::Number(n) => CompactValue {
+            text: n.to_string(),
+            quoted: false,
+            exact: true,
+        },
+        Value::Bool(b) => CompactValue {
+            text: b.to_string(),
+            quoted: false,
+            exact: true,
+        },
+        Value::Null => CompactValue {
+            text: "null".to_owned(),
+            quoted: false,
+            exact: true,
+        },
+        Value::Array(items) if items.is_empty() => CompactValue {
+            text: "[]".to_owned(),
+            quoted: false,
+            exact: true,
+        },
+        Value::Array(items) => {
+            let len = items.len();
+            CompactValue {
+                text: format!("[{len}]"),
+                quoted: false,
+                exact: false,
+            }
+        }
+        Value::Object(map) if map.is_empty() => CompactValue {
+            text: "{}".to_owned(),
+            quoted: false,
+            exact: true,
+        },
+        Value::Object(map) => {
+            let len = map.len();
+            CompactValue {
+                text: format!("{{{len}}}"),
+                quoted: false,
+                exact: false,
+            }
+        }
+    }
+}
+
+fn format_pair(key: &str, value: &str, quoted: bool) -> String {
+    if quoted {
+        format!(r#"{key}="{value}""#)
+    } else {
+        format!("{key}={value}")
+    }
+}
+
+fn truncate_pair(
+    key: &str,
+    val: &CompactValue,
+    budget: usize,
+    is_first: bool,
+    ascii: bool,
+) -> Option<String> {
+    if budget == 0 {
+        return None;
+    }
+
+    let fallback = || (is_first && !key.is_empty()).then(|| truncate_to_width(key, budget, ascii));
+    if val.text.is_empty() {
+        return fallback();
+    }
+
+    let prefix_w = key.width() + 1;
+    let quote_w = if val.quoted { 2 } else { 0 };
+    let min_ellipsis_w = ellipsis_for_width(usize::MAX, ascii).width();
+    let min_val_w = if is_first { 1 } else { min_ellipsis_w + 1 };
+    let overhead = prefix_w + quote_w;
+
+    if budget >= overhead + min_val_w {
+        let val_budget = budget - overhead;
+        let truncated = truncate_to_width(&val.text, val_budget, ascii);
+        if is_first || truncated != ellipsis_for_width(val_budget, ascii) {
+            return Some(format_pair(key, &truncated, val.quoted));
+        }
+    }
+
+    fallback()
+}
+
+fn synthesize_output_block(text: &str, is_error: bool) -> DisplayBlock {
+    if !is_error && text.len() <= MAX_DISPLAY_BYTES {
+        let trimmed = text.trim();
+        if (trimmed.starts_with('{') || trimmed.starts_with('['))
+            && let Ok(value) = serde_json::from_str::<Value>(trimmed)
+        {
+            return clamped_json_code_block(None, &value);
+        }
+    }
+
+    clamped_text_block(None, text, is_error)
+}
+
+fn clamped_json_code_block(title: Option<String>, value: &Value) -> DisplayBlock {
+    let pretty = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
+    let (clamped, truncated, omitted_lines) =
+        truncate_display_text(&pretty, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+    DisplayBlock::Code {
+        lang: Some("json".to_owned()),
+        title,
+        start_line: None,
+        content: clamped,
+        truncated,
+        omitted_lines,
+    }
+}
+
+fn clamped_text_block(title: Option<String>, content: &str, is_error: bool) -> DisplayBlock {
+    let (clamped, truncated, omitted_lines) =
+        truncate_display_text(content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+    DisplayBlock::Text {
+        title,
+        content: clamped,
+        is_error,
+        truncated,
+        omitted_lines,
+    }
+}
+
+fn extract_collapsed_error(
+    status: &ToolCallStatus,
+    blocks: &[Cow<'_, DisplayBlock>],
+    badge: Option<&HeaderBadge<'_>>,
+    max_width: usize,
+) -> Option<String> {
+    let ToolCallStatus::Error(err) = status else {
+        return None;
+    };
+
+    let badge_w = match badge {
+        Some(HeaderBadge::Text(label, _)) => label.width(),
+        Some(HeaderBadge::Diff(_)) | None => 0,
+    };
+    let line_budget = max_width.max(badge_w);
+
+    let excerpt = blocks
+        .iter()
+        .find_map(|block| match block.as_ref() {
+            DisplayBlock::Text {
+                content,
+                is_error: true,
+                ..
+            } => first_non_empty_sanitized_line(content, line_budget),
+            _ => None,
+        })
+        .or_else(|| {
+            blocks.iter().find_map(|block| match block.as_ref() {
+                DisplayBlock::Text { content, .. }
+                | DisplayBlock::Code { content, .. }
+                | DisplayBlock::Markdown { content, .. } => {
+                    first_non_empty_sanitized_line(content, line_budget)
+                }
+                DisplayBlock::Diff { .. } | DisplayBlock::Fields { .. } => None,
+            })
+        })
+        .or_else(|| first_non_empty_sanitized_line(err, line_budget))?;
+
+    if let Some(HeaderBadge::Text(label, _)) = badge
+        && excerpt.eq_ignore_ascii_case(label)
+    {
+        return None;
+    }
+
+    Some(excerpt)
+}
+
+fn first_non_empty_sanitized_line(text: &str, max_width: usize) -> Option<String> {
+    text.lines()
+        .find_map(|line| sanitize_single_line_bounded(line, max_width).map(|(clean, _)| clean))
 }
 
 pub(super) fn build_header_line(
@@ -562,24 +871,25 @@ pub(super) fn build_header_line(
         return Line::default();
     }
 
-    let marker_str = fold_marker_prefix(parts.marker);
+    let marker = parts.marker;
+    let marker_str = fold_marker_prefix(marker);
     let marker_w = marker_str.width();
     if marker_w >= width {
         return Line::from(Span::styled(
-            truncate_to_width(parts.marker, width, ascii),
+            truncate_to_width(marker, width, ascii),
             parts.marker_style,
         ));
     }
 
     let after_marker = width - marker_w;
-    let icon_prefix = format!("{} ", parts.icon);
+    let icon = parts.icon;
+    let icon_prefix = format!("{icon} ");
     let icon_prefix_w = icon_prefix.width();
-    let name = crate::sanitize_body_line(parts.name);
-    let name_w = name.width();
-    let title_w = icon_prefix_w + name_w;
+    let name = sanitize_body_line(parts.name);
+    let prefix_w = header_prefix_width(marker, icon, &name);
     let name_style = parts.header_style.add_modifier(Modifier::BOLD);
 
-    if title_w >= after_marker {
+    if prefix_w >= width {
         if icon_prefix_w < after_marker {
             return Line::from(vec![
                 Span::styled(marker_str, parts.marker_style),
@@ -606,12 +916,12 @@ pub(super) fn build_header_line(
         Span::styled(name.into_owned(), name_style),
     ];
 
-    let target = parts.target.map(crate::sanitize_body_line);
+    let target = parts.target.map(sanitize_body_line);
     let min_target_cost = target
         .as_deref()
         .map_or(0, |t| 1 + t.width().min(MIN_TARGET_COLS));
     let (remaining, include_badge_intact, include_duration) = reserve_header_extras(
-        after_marker - title_w,
+        width - prefix_w,
         parts.badge.as_ref(),
         parts.duration,
         min_target_cost,
@@ -649,323 +959,53 @@ pub(super) fn fold_marker_prefix(marker: &str) -> String {
     format!("{marker}{FOLD_MARKER_GAP}")
 }
 
-fn summarize_args(
-    arguments: &str,
-    max_width: usize,
+fn header_prefix_width(marker: &str, icon: &str, clean_name: &str) -> usize {
+    marker.width() + FOLD_MARKER_GAP.width() + icon.width() + 1 + clean_name.width()
+}
+
+fn reserve_header_extras(
+    mut remaining: usize,
+    badge: Option<&HeaderBadge<'_>>,
+    duration: Option<&str>,
+    min_target_cost: usize,
+) -> (usize, bool, bool) {
+    let dur_cost = duration.map_or(0, |d| 2 + d.width());
+    let badge_w = badge.map_or(0, HeaderBadge::width);
+    let badge_cost = if badge_w > 0 { 2 + badge_w } else { 0 };
+
+    let include_badge_intact = badge_cost > 0 && remaining >= badge_cost + min_target_cost;
+    if include_badge_intact {
+        remaining -= badge_cost;
+    }
+
+    let include_duration = dur_cost > 0 && remaining >= dur_cost + min_target_cost;
+    if include_duration {
+        remaining -= dur_cost;
+    }
+
+    (remaining, include_badge_intact, include_duration)
+}
+
+fn render_collapsed_error_line(
+    out: &mut Vec<Line<'static>>,
+    excerpt: &str,
+    marker: &str,
+    width: usize,
+    theme: &Theme,
     ascii: bool,
-) -> (Option<String>, Option<DisplayBlock>) {
-    let trimmed = arguments.trim();
-    if trimmed.is_empty() || trimmed == "{}" {
-        return (None, None);
+) {
+    let icon_col = marker.width() + FOLD_MARKER_GAP.width();
+    let branch = if ascii { "`- " } else { "└ " };
+    let prefix_w = icon_col + branch.width();
+    if width <= prefix_w {
+        return;
     }
 
-    let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-        let normalized = normalize_single_line(trimmed);
-        let multiline = trimmed.contains('\n') || trimmed.contains('\r');
-        let (target, truncated) = fit_single_line(normalized, max_width, ascii);
-        let overflow = (truncated || multiline)
-            .then(|| clamped_text_block(Some("args".to_owned()), trimmed, false));
-        return (target, overflow);
-    };
-
-    match &value {
-        Value::Object(map) if map.is_empty() => (None, None),
-        Value::Object(map) if map.len() == 1 => {
-            let (k, v) = map.iter().next().expect("single-key map has one entry");
-            if let Value::String(s) = v {
-                let normalized = normalize_single_line(s);
-                let multiline = s.contains('\n') || s.contains('\r');
-                if let Some(text) = normalized {
-                    let (target, truncated) = fit_single_line(Some(text), max_width, ascii);
-                    let overflow = (truncated || multiline)
-                        .then(|| clamped_text_block(Some(k.to_owned()), s, false));
-                    return (target, overflow);
-                }
-                let fallback = normalize_single_line(&format!("{k}=\"\""));
-                let (target, truncated) = fit_single_line(fallback, max_width, ascii);
-                let overflow = (truncated || multiline || !s.is_empty())
-                    .then(|| clamped_text_block(Some(k.to_owned()), s, false));
-                return (target, overflow);
-            }
-            summarize_object_pairs(map, &value, max_width, ascii)
-        }
-        Value::Object(map) => summarize_object_pairs(map, &value, max_width, ascii),
-        _ => {
-            let normalized = normalize_single_line(trimmed);
-            let (target, truncated) = fit_single_line(normalized, max_width, ascii);
-            let overflow =
-                truncated.then(|| clamped_json_code_block(Some("args".to_owned()), &value));
-            (target, overflow)
-        }
-    }
-}
-
-fn fit_single_line(text: Option<String>, max_width: usize, ascii: bool) -> (Option<String>, bool) {
-    let Some(text) = text else {
-        return (None, false);
-    };
-    if text.width() <= max_width {
-        return (Some(text), false);
-    }
-    if max_width == 0 {
-        return (None, true);
-    }
-    (Some(truncate_to_width(&text, max_width, ascii)), true)
-}
-
-fn summarize_object_pairs(
-    map: &serde_json::Map<String, Value>,
-    raw_value: &Value,
-    max_width: usize,
-    ascii: bool,
-) -> (Option<String>, Option<DisplayBlock>) {
-    if max_width == 0 {
-        return (
-            None,
-            Some(clamped_json_code_block(Some("args".to_owned()), raw_value)),
-        );
-    }
-
-    let mut entries: Vec<(&str, &Value, (u8, usize, &str))> = map
-        .iter()
-        .map(|(k, v)| (k.as_str(), v, entry_sort_key(k, v)))
-        .collect();
-    entries.sort_by(|a, b| a.2.cmp(&b.2));
-
-    let total = entries.len();
-    let mut parts = Vec::with_capacity(total + 1);
-    let mut used_width = 0usize;
-    let mut lossy = false;
-    let mut shown = 0usize;
-
-    for (idx, (key, value, (tier, _, _))) in entries.into_iter().enumerate() {
-        let compact = format_compact_value(value);
-        let clean_key = normalize_single_line(key);
-        let key_str = clean_key.as_deref().unwrap_or(key);
-        let full_pair = format!("{key_str}={}", compact.formatted);
-        let pair_w = full_pair.width();
-        let sep_w = usize::from(!parts.is_empty());
-        let remaining_after = total - (idx + 1);
-        let suffix_w = if remaining_after > 0 {
-            2 + digit_width(remaining_after)
-        } else {
-            0
-        };
-
-        if used_width + sep_w + pair_w + suffix_w <= max_width {
-            parts.push(full_pair);
-            used_width += sep_w + pair_w;
-            lossy |= !compact.exact;
-            shown += 1;
-            continue;
-        }
-
-        lossy = true;
-        let is_first = idx == 0;
-        let is_tier0 = tier == 0;
-        if is_first || is_tier0 {
-            let available = max_width.saturating_sub(used_width + sep_w + suffix_w);
-            if let Some(truncated) = truncate_pair(key_str, &compact, available, is_first, ascii) {
-                used_width += sep_w + truncated.width();
-                parts.push(truncated);
-                shown += 1;
-            }
-        }
-        break;
-    }
-
-    let omitted = total - shown;
-    if omitted > 0 {
-        lossy = true;
-        let suffix = format!("+{omitted}");
-        let sep_w = usize::from(!parts.is_empty());
-        if used_width + sep_w + suffix.width() <= max_width {
-            parts.push(suffix);
-        }
-    }
-
-    let target = (!parts.is_empty()).then(|| parts.join(" "));
-    let overflow = lossy.then(|| clamped_json_code_block(Some("args".to_owned()), raw_value));
-    (target, overflow)
-}
-
-fn entry_sort_key<'a>(key: &'a str, value: &Value) -> (u8, usize, &'a str) {
-    let is_non_empty_scalar = match value {
-        Value::Number(_) => true,
-        Value::String(s) => normalize_single_line(s).is_some(),
-        Value::Bool(_) | Value::Null | Value::Array(_) | Value::Object(_) => false,
-    };
-    if is_non_empty_scalar {
-        if let Some(rank) = identifier_key_rank(key) {
-            return (0, rank, key);
-        }
-        return (1, usize::MAX, key);
-    }
-    let tier = match value {
-        Value::Array(_) | Value::Object(_) => 3,
-        Value::Bool(_) | Value::Null | Value::String(_) | Value::Number(_) => 2,
-    };
-    (tier, usize::MAX, key)
-}
-
-fn identifier_key_rank(key: &str) -> Option<usize> {
-    match key.to_ascii_lowercase().as_str() {
-        "owner" => Some(0),
-        "repo" => Some(1),
-        "repository" => Some(2),
-        "project" => Some(3),
-        "path" => Some(4),
-        "file_path" | "filepath" => Some(5),
-        "file" => Some(6),
-        "url" => Some(7),
-        "uri" => Some(8),
-        "query" => Some(9),
-        "pattern" => Some(10),
-        "command" => Some(11),
-        "cmd" => Some(12),
-        "issue_number" | "issuenumber" => Some(13),
-        "pull_number" | "pullnumber" => Some(14),
-        "pr_number" => Some(15),
-        "id" => Some(16),
-        "name" => Some(17),
-        "title" => Some(18),
-        "target" => Some(19),
-        "branch" => Some(20),
-        "ref" => Some(21),
-        _ => None,
-    }
-}
-
-struct CompactValue {
-    formatted: String,
-    quoted: bool,
-    exact: bool,
-}
-
-fn format_compact_value(value: &Value) -> CompactValue {
-    match value {
-        Value::String(s) => {
-            let clean = normalize_single_line(s);
-            let exact = !s.chars().any(char::is_control) && (clean.is_some() || s.is_empty());
-            match clean {
-                None => CompactValue {
-                    formatted: "\"\"".to_owned(),
-                    quoted: false,
-                    exact: s.is_empty(),
-                },
-                Some(text) if text.chars().any(char::is_whitespace) => CompactValue {
-                    formatted: format!("\"{text}\""),
-                    quoted: true,
-                    exact,
-                },
-                Some(text) => CompactValue {
-                    formatted: text,
-                    quoted: false,
-                    exact,
-                },
-            }
-        }
-        Value::Number(n) => CompactValue {
-            formatted: n.to_string(),
-            quoted: false,
-            exact: true,
-        },
-        Value::Bool(b) => CompactValue {
-            formatted: b.to_string(),
-            quoted: false,
-            exact: true,
-        },
-        Value::Null => CompactValue {
-            formatted: "null".to_owned(),
-            quoted: false,
-            exact: true,
-        },
-        Value::Array(items) if items.is_empty() => CompactValue {
-            formatted: "[]".to_owned(),
-            quoted: false,
-            exact: true,
-        },
-        Value::Array(items) => CompactValue {
-            formatted: format!("[{}]", items.len()),
-            quoted: false,
-            exact: false,
-        },
-        Value::Object(map) if map.is_empty() => CompactValue {
-            formatted: "{}".to_owned(),
-            quoted: false,
-            exact: true,
-        },
-        Value::Object(map) => CompactValue {
-            formatted: format!("{{{}}}", map.len()),
-            quoted: false,
-            exact: false,
-        },
-    }
-}
-
-fn truncate_pair(
-    key: &str,
-    val: &CompactValue,
-    budget: usize,
-    is_first: bool,
-    ascii: bool,
-) -> Option<String> {
-    if budget == 0 {
-        return None;
-    }
-
-    let prefix = format!("{key}=");
-    let prefix_w = prefix.width();
-    let min_ellipsis_w = if ascii { 3 } else { 1 };
-
-    if val.quoted {
-        let min_inner = if is_first { 1 } else { min_ellipsis_w };
-        if budget >= prefix_w + 2 + min_inner {
-            let inner = &val.formatted[1..val.formatted.len() - 1];
-            let inner_budget = budget - prefix_w - 2;
-            let truncated = truncate_to_width(inner, inner_budget, ascii);
-            return Some(format!("{prefix}\"{truncated}\""));
-        }
-        return is_first.then(|| truncate_to_width(key, budget, ascii));
-    }
-
-    if val.formatted == "\"\"" {
-        return is_first.then(|| truncate_to_width(key, budget, ascii));
-    }
-
-    let min_val = if is_first { 1 } else { min_ellipsis_w };
-    if budget >= prefix_w + min_val {
-        let truncated = truncate_to_width(&val.formatted, budget - prefix_w, ascii);
-        return Some(format!("{prefix}{truncated}"));
-    }
-
-    is_first.then(|| truncate_to_width(key, budget, ascii))
-}
-
-fn clamped_text_block(title: Option<String>, content: &str, is_error: bool) -> DisplayBlock {
-    let (clamped, truncated, omitted_lines) =
-        truncate_display_text(content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
-    DisplayBlock::Text {
-        title,
-        content: clamped,
-        is_error,
-        truncated,
-        omitted_lines,
-    }
-}
-
-fn clamped_json_code_block(title: Option<String>, value: &Value) -> DisplayBlock {
-    let pretty = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
-    let (clamped, truncated, omitted_lines) =
-        truncate_display_text(&pretty, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
-    DisplayBlock::Code {
-        lang: Some("json".to_owned()),
-        title,
-        start_line: None,
-        content: clamped,
-        truncated,
-        omitted_lines,
-    }
+    let fitted = truncate_to_width(excerpt, width - prefix_w, ascii);
+    out.push(Line::from(vec![
+        Span::raw(" ".repeat(icon_col)),
+        Span::styled(format!("{branch}{fitted}"), theme.tool.error),
+    ]));
 }
 
 pub(super) fn push_gutter_line(
