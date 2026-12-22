@@ -16,6 +16,7 @@ pub use self::cache::{MarkdownCache, render_markdown_incremental};
 use self::links::push_autolinked_spans;
 use self::table::{ParsedTable, render_table};
 use crate::render::highlight::HighlightState;
+use crate::render::wrapping::spans_width;
 use crate::style::theme::{Theme, fg_only};
 
 const THEMATIC_BREAK_RULE: &str = "────────────────────";
@@ -662,11 +663,7 @@ impl<'a> MarkdownRenderer<'a> {
             && let Some(total_width) = self.width
         {
             let first_prefix_w = self.first_prefix.map_or(0, |(prefix, _)| prefix.width());
-            let left_w = first_prefix_w
-                + header_spans
-                    .iter()
-                    .map(|span| span.content.width())
-                    .sum::<usize>();
+            let left_w = first_prefix_w + spans_width(&header_spans);
             let label_w = label.width();
             let total_w = usize::from(total_width);
             if label_w > 0 && left_w + CODE_COPY_MIN_GAP + label_w <= total_w {
