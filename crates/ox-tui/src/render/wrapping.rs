@@ -475,7 +475,7 @@ fn recover_ranges(
     ranges
 }
 
-fn spans_width(spans: &[Span<'_>]) -> usize {
+pub(crate) fn spans_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|s| s.content.as_ref().width()).sum()
 }
 

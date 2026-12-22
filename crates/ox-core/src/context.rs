@@ -844,22 +844,18 @@ mod tests {
 
     #[test]
     fn unknown_context_window_with_zero_usage_renders_placeholders() {
-        let expected = indoc! {"
-            **Model**: `test-model` (test-provider)
-            **Context**: 0 tokens (window unknown)
-            **Auto-compact**: disabled
-
-            | Category | Tokens | Share |
-            | --- | ---: | ---: |
-            | System prompt & AGENTS.md | 0 | -- |
-            | Skills | 0 | -- |
-            | Tool schemas & MCP index | 0 | -- |
-            | Compaction summary | 0 | -- |
-            | Conversation turns | 0 | -- |
-            | **Total used** | **0** | **--** |
-
-            **Free space**: -- (window unknown)
-        "};
+        let expected = expected_breakdown_markdown(
+            "0 tokens (window unknown)",
+            indoc! {"
+                | System prompt & AGENTS.md | 0 | -- |
+                | Skills | 0 | -- |
+                | Tool schemas & MCP index | 0 | -- |
+                | Compaction summary | 0 | -- |
+                | Conversation turns | 0 | -- |
+                | **Total used** | **0** | **--** |
+            "},
+            "-- (window unknown)",
+        );
 
         for window in [None, Some(0)] {
             let snapshot = SessionContextSnapshot {
@@ -884,47 +880,36 @@ mod tests {
                     user_tokens: 100_000,
                     ..base_snapshot()
                 },
+                "125.0K / 100.0K (125.0%)",
+                "0 (0.0%)",
                 indoc! {"
-                    **Model**: `test-model` (test-provider)
-                    **Context**: 125.0K / 100.0K (125.0%)
-                    **Auto-compact**: disabled
-
-                    | Category | Tokens | Share |
-                    | --- | ---: | ---: |
                     | System prompt & AGENTS.md | 25.0K | 25.0% |
                     | Skills | 0 | 0.0% |
                     | Tool schemas & MCP index | 0 | 0.0% |
                     | Compaction summary | 0 | 0.0% |
                     | Conversation turns | 100.0K | 100.0% |
                     | **Total used** | **125.0K** | **125.0%** |
-
-                    **Free space**: 0 (0.0%)
                 "},
             ),
             (
                 "zero usage with known window",
                 base_snapshot(),
+                "0 / 100.0K (0.0%)",
+                "100.0K (100.0%)",
                 indoc! {"
-                    **Model**: `test-model` (test-provider)
-                    **Context**: 0 / 100.0K (0.0%)
-                    **Auto-compact**: disabled
-
-                    | Category | Tokens | Share |
-                    | --- | ---: | ---: |
                     | System prompt & AGENTS.md | 0 | 0.0% |
                     | Skills | 0 | 0.0% |
                     | Tool schemas & MCP index | 0 | 0.0% |
                     | Compaction summary | 0 | 0.0% |
                     | Conversation turns | 0 | 0.0% |
                     | **Total used** | **0** | **0.0%** |
-
-                    **Free space**: 100.0K (100.0%)
                 "},
             ),
         ];
 
-        for (label, snapshot, expected) in cases {
+        for (label, snapshot, context_line, free_space, rows) in cases {
             let out = format_context_breakdown_markdown(&snapshot);
+            let expected = expected_breakdown_markdown(context_line, rows, free_space);
 
             assert_eq!(out, expected, "case `{label}`");
         }
@@ -1032,7 +1017,7 @@ mod tests {
     fn expected_breakdown_markdown(context_line: &str, rows: &str, free_space: &str) -> String {
         let rows = rows.trim_end_matches('\n');
         formatdoc! {"
-            **Model**: `test-model` (test-provider)
+            **Model**: `{TEST_MODEL}` ({TEST_PROVIDER})
             **Context**: {context_line}
             **Auto-compact**: disabled
 

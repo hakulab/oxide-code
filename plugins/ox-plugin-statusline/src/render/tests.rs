@@ -414,20 +414,11 @@ fn context_hit_region_aligns_after_double_width_cjk_model_name() {
         (StatusLineStyle::Powerline, 11, 10, " Ctx: 21% "),
     ] {
         let cfg = StatusLineConfig::default().with_style(style);
-        let out = render_statusline_output(&cfg, &input, &BTreeMap::new());
-        assert_eq!(out.lines.len(), 1, "{style:?}");
-        let plain = strip_ansi(&out.lines[0]);
-        assert_eq!(out.regions.len(), 1, "{style:?}");
-        let region = &out.regions[0];
-        assert_eq!(region.row, 0, "{style:?}");
+        let (line, region) =
+            assert_context_region(&format!("{style:?}"), &cfg, &input, expected_slice);
+        let plain = strip_ansi(&line);
         assert_eq!(region.col, expected_col, "{style:?}: plain={plain:?}");
         assert_eq!(region.width, expected_width, "{style:?}: plain={plain:?}");
-        assert_eq!(region.height, 1, "{style:?}");
-        assert_eq!(
-            slice_display_cols(&plain, region.col, region.width),
-            expected_slice,
-            "{style:?}: plain={plain:?} region={region:?}"
-        );
     }
 }
 
@@ -452,15 +443,14 @@ fn raw_inputs_preserve_single_line_and_hit_region_alignment() {
             vec![StatusSegment::expanded()],
         )
         .with_style(style);
-        let out = render_statusline_output(&cfg, &input, &BTreeMap::new());
-        assert_eq!(out.lines.len(), 1, "{style:?}");
-        let line = &out.lines[0];
+        let (line, region) =
+            assert_context_region(&format!("{style:?}"), &cfg, &input, expected_slice);
         assert!(
             !line.contains('\n') && !line.contains('\r') && !line.contains('\t'),
             "{style:?}: raw control byte in {line:?}"
         );
 
-        let plain = strip_ansi(line);
+        let plain = strip_ansi(&line);
         assert_eq!(plain.width(), usize::from(input.width), "{style:?}");
         assert!(
             plain.contains("Test Model") && plain.contains("run cmd"),
@@ -473,17 +463,8 @@ fn raw_inputs_preserve_single_line_and_hit_region_alignment() {
             );
         }
 
-        assert_eq!(out.regions.len(), 1, "{style:?}");
-        let region = &out.regions[0];
-        assert_eq!(region.row, 0, "{style:?}");
         assert_eq!(region.col, expected_col, "{style:?}: plain={plain:?}");
         assert_eq!(region.width, expected_width, "{style:?}: plain={plain:?}");
-        assert_eq!(region.height, 1, "{style:?}");
-        assert_eq!(
-            slice_display_cols(&plain, region.col, region.width),
-            expected_slice,
-            "{style:?}: plain={plain:?} region={region:?}"
-        );
     }
 }
 
@@ -492,15 +473,16 @@ fn assert_context_region(
     cfg: &StatusLineConfig,
     input: &StatusLineInput,
     expected_slice: &str,
-) {
+) -> (String, SurfaceHitRegion) {
     let expected_action = HitRegionAction::SlashCommand {
         command: "/context".to_owned(),
     };
     let out = render_statusline_output(cfg, input, &BTreeMap::new());
     assert_eq!(out.lines.len(), 1, "{label}");
-    let plain = strip_ansi(&out.lines[0]);
+    let line = out.lines.into_iter().next().expect("single statusline");
+    let plain = strip_ansi(&line);
     assert_eq!(out.regions.len(), 1, "{label}");
-    let region = &out.regions[0];
+    let region = out.regions.into_iter().next().expect("single hit region");
     assert_eq!(region.row, 0, "{label}");
     assert_eq!(region.height, 1, "{label}");
     assert_eq!(region.action, expected_action, "{label}");
@@ -509,6 +491,7 @@ fn assert_context_region(
         expected_slice,
         "{label}: plain={plain:?} region={region:?}"
     );
+    (line, region)
 }
 
 fn slice_display_cols(text: &str, col: u16, width: u16) -> String {
