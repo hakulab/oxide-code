@@ -18,7 +18,7 @@ use super::super::{
     AppAction, AppStatus, FullscreenMode, QUIT_CONFIRM_WINDOW, ToolCallStatus, TranscriptEntry,
 };
 use super::{alt, ctrl, key, shift, super_key, test_app, test_app_with_sessions, type_text};
-use crate::input::keymap::{CommandId, KeyChord};
+use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::style::config::resolve_tui_config;
 
@@ -875,71 +875,35 @@ fn page_scroll_step_adapts_to_viewport_height() {
 
 #[test]
 fn esc_closes_overlay_and_trigger_before_dismissing_active_hint() {
-    let mut app = test_app();
-    app.hint_engine_mut()
-        .push_dynamic("test.priority", "Esc precedence tip", 100);
-    app.evaluate_hints();
-    assert!(app.active_hint().is_some());
+    for busy in [false, true] {
+        let mut app = test_app();
+        app.hint_engine_mut()
+            .push_dynamic("test.priority", "Esc precedence tip", 100);
+        app.evaluate_hints();
+        if busy {
+            app.submit_user_message("working".into(), Vec::new());
+        }
+        assert_eq!(app.is_busy(), busy, "busy={busy}");
+        assert!(app.active_hint().is_some(), "busy={busy}");
 
-    app.open_palette();
-    assert!(app.overlay().is_some());
-    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
-    assert!(app.overlay().is_none());
-    assert!(app.active_hint().is_some());
+        app.open_palette();
+        assert!(app.overlay().is_some(), "busy={busy}");
+        assert_eq!(app.handle_key(key(KeyCode::Esc)), None, "busy={busy}");
+        assert!(app.overlay().is_none(), "busy={busy}");
+        assert!(app.active_hint().is_some(), "busy={busy}");
+        assert_eq!(app.is_busy(), busy, "busy={busy}");
 
-    type_text(&mut app, "/he");
-    assert!(app.active_trigger().is_some());
-    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
-    assert!(app.active_trigger().is_none());
-    assert!(app.active_hint().is_some());
+        type_text(&mut app, "/he");
+        assert!(app.active_trigger().is_some(), "busy={busy}");
+        assert_eq!(app.handle_key(key(KeyCode::Esc)), None, "busy={busy}");
+        assert!(app.active_trigger().is_none(), "busy={busy}");
+        assert!(app.active_hint().is_some(), "busy={busy}");
+        assert_eq!(app.is_busy(), busy, "busy={busy}");
 
-    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
-    assert!(app.active_hint().is_none());
-}
-
-#[test]
-fn esc_dismisses_active_hint_while_busy() {
-    let mut app = test_app();
-    app.hint_engine_mut()
-        .push_dynamic("test.busy", "Busy tip", 100);
-    app.evaluate_hints();
-    app.submit_user_message("working".into(), Vec::new());
-    assert!(app.is_busy());
-    assert!(app.active_hint().is_some());
-
-    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
-
-    assert!(app.active_hint().is_none());
-    assert!(app.is_busy());
-}
-
-#[test]
-fn esc_closes_overlay_and_trigger_before_dismissing_active_hint_while_busy() {
-    let mut app = test_app();
-    app.hint_engine_mut()
-        .push_dynamic("test.busy_priority", "Busy Esc precedence tip", 100);
-    app.evaluate_hints();
-    app.submit_user_message("working".into(), Vec::new());
-    assert!(app.is_busy());
-    assert!(app.active_hint().is_some());
-
-    app.open_palette();
-    assert!(app.overlay().is_some());
-    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
-    assert!(app.overlay().is_none());
-    assert!(app.active_hint().is_some());
-    assert!(app.is_busy());
-
-    type_text(&mut app, "/he");
-    assert!(app.active_trigger().is_some());
-    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
-    assert!(app.active_trigger().is_none());
-    assert!(app.active_hint().is_some());
-    assert!(app.is_busy());
-
-    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
-    assert!(app.active_hint().is_none());
-    assert!(app.is_busy());
+        assert_eq!(app.handle_key(key(KeyCode::Esc)), None, "busy={busy}");
+        assert!(app.active_hint().is_none(), "busy={busy}");
+        assert_eq!(app.is_busy(), busy, "busy={busy}");
+    }
 }
 
 #[test]
@@ -950,6 +914,10 @@ fn esc_exact_dismiss_overlay_binding_dismisses_active_hint_while_busy() {
     let cfg = crate::input::keymap::parse_keybindings_table(custom_toml)
         .expect("custom keybindings should parse");
     let keymap = crate::input::keymap::Keymap::from_config(&cfg).expect("custom keymap");
+    assert_eq!(
+        keymap.resolve_sequence(&[KeyChord::plain(KeyCode::Esc)]),
+        KeyMatch::Exact(CommandId::DismissOverlay)
+    );
     let mut app = test_app().with_keymap(keymap);
     app.hint_engine_mut()
         .push_dynamic("test.busy_exact", "Exact binding busy tip", 100);
@@ -960,6 +928,28 @@ fn esc_exact_dismiss_overlay_binding_dismisses_active_hint_while_busy() {
 
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
 
+    assert!(app.active_hint().is_none());
+    assert!(app.is_busy());
+}
+
+#[test]
+fn esc_cancels_queued_compact_before_dismissing_active_hint_while_busy() {
+    let mut app = test_app();
+    app.hint_engine_mut()
+        .push_dynamic("test.queued_compact", "Queued compact tip", 100);
+    app.evaluate_hints();
+    app.submit_user_message("working".into(), Vec::new());
+    app.set_input("/compact".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(app.pending_compact().is_some());
+    assert!(app.active_hint().is_some());
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.pending_compact().is_none());
+    assert!(app.active_hint().is_some());
+    assert!(app.is_busy());
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.active_hint().is_none());
     assert!(app.is_busy());
 }

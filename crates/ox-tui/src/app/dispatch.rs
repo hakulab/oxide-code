@@ -803,7 +803,7 @@ impl App {
             | CommandId::ScrollDown
             | CommandId::PageUp
             | CommandId::PageDown => {
-                self.execute_transcript_viewport_command(command);
+                _ = self.execute_transcript_viewport_command(command);
                 None
             }
             CommandId::ClearScreen => {
@@ -851,9 +851,7 @@ impl App {
         if self.cancel_pending_submit() || self.cancel_pending_compact() {
             return DismissOutcome::Consumed(None);
         }
-        if self.active_hint().is_some() {
-            self.dismiss_active_hint();
-        }
+        _ = self.dismiss_active_hint();
         DismissOutcome::ContinueChord
     }
 
