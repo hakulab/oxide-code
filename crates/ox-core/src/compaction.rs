@@ -11,6 +11,7 @@ use thiserror::Error;
 use crate::budget::{allocate_fair_budgets, truncate_chars_with_marker};
 use crate::config::CompactionConfig;
 use crate::escape_xml_attr;
+use crate::mailbox::PEER_MESSAGE_PREFIX;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 use crate::plugin::{CompactionRpcParams, PluginError, PluginManager};
 use crate::session::{SessionError, is_user_turn};
@@ -315,7 +316,7 @@ pub(crate) fn extract_active_skills_block_excluding(
     format_active_skills_block_with_budget(&names, skills, MAX_PRESERVED_SKILLS_CHARS)
 }
 
-/// Collects skill names already injected into the active post-compaction history.
+/// Collects skill names already loaded in the active conversation history.
 ///
 /// Skips a leading `<compaction-summary>` message so skills listed in `<active-skills>` can be
 /// re-injected after compaction.
@@ -384,7 +385,9 @@ fn collect_active_skill_names(prefix: &[Message], prior_summary: Option<&str>) -
                     collect_skill_tag_names(content, &mut names);
                 }
 
-                ContentBlock::Text { text } if msg.role == Role::User => {
+                ContentBlock::Text { text }
+                    if msg.role == Role::User && !text.starts_with(PEER_MESSAGE_PREFIX) =>
+                {
                     collect_skill_tag_names(text, &mut names);
                 }
 
@@ -1072,42 +1075,19 @@ fn parse_seq_range(raw: &str) -> Option<(i64, i64)> {
 }
 
 fn collect_skill_tag_names(text: &str, out: &mut BTreeSet<String>) {
-    let marker = r#"<skill name=""#;
-    let close_tag = "</skill>";
-    let mut search_from = 0;
-
-    while let Some(offset) = text[search_from..].find(marker) {
-        let pos = search_from + offset;
-        let name_start = pos + marker.len();
-        search_from = name_start;
-
-        if pos > 0 && text.as_bytes()[pos - 1] != b'\n' {
-            continue;
-        }
-
-        let after_name_start = &text[name_start..];
-        let Some(quote_offset) = after_name_start.find('"') else {
-            break;
-        };
-        let name = &after_name_start[..quote_offset];
-        let after_quote = &after_name_start[quote_offset + 1..];
-
-        let Some(after_open) = after_quote.strip_prefix('>') else {
-            continue;
-        };
-        if !after_open.is_empty() && !after_open.starts_with('\n') {
-            continue;
-        }
-
-        let Some(close_offset) = after_open.find(close_tag) else {
-            continue;
-        };
-        if !name.is_empty() && !name.contains('\n') {
+    let mut open_tags = Vec::new();
+    for line in text.lines() {
+        if let Some(name) = line
+            .strip_prefix(r#"<skill name=""#)
+            .and_then(|s| s.strip_suffix(r#"">"#))
+            .filter(|n| !n.is_empty() && !n.contains('"'))
+        {
+            open_tags.push(name);
+        } else if line == "</skill>"
+            && let Some(name) = open_tags.pop()
+        {
             out.insert(unescape_xml_attr(name));
         }
-
-        let after_open_start = name_start + quote_offset + 2;
-        search_from = after_open_start + close_offset + close_tag.len();
     }
 }
 

@@ -8,10 +8,8 @@ use std::time::Duration;
 use ox_sys::sync::lock_unpoisoned;
 use tokio_util::sync::CancellationToken;
 
-use super::tools::{inject_pinned_skills, preloaded_skills};
 use super::{
-    Agent, AgentConfig, AgentEvent, AgentRuntime, LoopState, SystemPromptRefresher,
-    append_system_context, is_cancelled,
+    Agent, AgentConfig, AgentEvent, AgentRuntime, LoopState, SystemPromptRefresher, is_cancelled,
 };
 use crate::compaction::{
     CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger,
@@ -341,30 +339,14 @@ impl LoopState {
             }
         }
         self.messages = next_messages;
-        self.loaded_skills = preloaded_skills(&self.ctx.runtime.skills);
         self.active_deferred_tools = prune_deferred_tools(
             &self.active_deferred_tools,
             &self.ctx.runtime.tools,
             MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS,
         );
-        if refresh_system_prompt(self.ctx.runtime.system_refresher.as_ref(), &mut self.config) {
-            inject_pinned_skills(
-                &self.ctx.runtime.skills,
-                &self.config.pinned_skills,
-                &mut self.config.system,
-                &mut self.loaded_skills,
-            );
-            if let Some(session_ctx) = self.session_start_context.as_deref() {
-                append_system_context(&mut self.config.system, session_ctx);
-            }
-        } else {
-            for raw_name in &self.config.pinned_skills {
-                let name = raw_name.trim();
-                if !name.is_empty() && self.ctx.runtime.skills.get(name).is_some() {
-                    self.loaded_skills.insert(name.to_owned());
-                }
-            }
-        }
+        let refreshed =
+            refresh_system_prompt(self.ctx.runtime.system_refresher.as_ref(), &mut self.config);
+        self.sync_system_and_loaded_skills(refreshed);
         {
             let mut state = lock_unpoisoned(&self.ctx.runtime.auto_compaction_state);
             state.last_context_fill = 0;

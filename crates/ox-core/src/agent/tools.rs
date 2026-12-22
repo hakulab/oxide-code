@@ -281,9 +281,6 @@ async fn run_single_tool(
         return out;
     }
 
-    let injected_skills =
-        collect_matching_skills(&ctx.runtime.skills, state.loaded_skills, name, arguments);
-
     let started = Instant::now();
     let mut out = if name == LOAD_TOOL_SCHEMAS_NAME {
         let (out, activated) = execute_load_tool_schemas_filtered(
@@ -349,8 +346,14 @@ async fn run_single_tool(
     if let Some(post) = post_context {
         append_tool_context(&mut out.content, &post);
     }
-    for skill_ctx in injected_skills {
-        append_tool_context(&mut out.content, &skill_ctx);
+    if !out.is_error {
+        append_matching_skills(
+            &ctx.runtime.skills,
+            state.loaded_skills,
+            name,
+            arguments,
+            &mut out.content,
+        );
     }
     out
 }
@@ -459,30 +462,6 @@ async fn check_tool_permission(
     }
 }
 
-fn collect_matching_skills(
-    skills: &SkillRegistry,
-    loaded_skills: &mut HashSet<String>,
-    tool_name: &str,
-    arguments: &Value,
-) -> Vec<String> {
-    if skills.is_empty() {
-        return Vec::new();
-    }
-
-    let file_path = extract_file_path(arguments);
-    let mut injected = Vec::new();
-    for skill in skills.matching_skills(tool_name, file_path) {
-        if loaded_skills.contains(&skill.name) {
-            continue;
-        }
-        if let Ok(body) = skills.load_body(&skill.name) {
-            loaded_skills.insert(skill.name.clone());
-            injected.push(format_loaded_skill(&skill.name, &body));
-        }
-    }
-    injected
-}
-
 async fn ingest_and_cleanup_file_snapshots(
     ctx: &RunContext,
     tool_call_id: &str,
@@ -535,6 +514,29 @@ fn record_explicit_skill_load(
         loaded_skills.insert(loaded_name.to_owned());
         // Hooks can redirect a load. Preserve the effective name without changing signed calls.
         output.content = format_skill_block(loaded_name, &output.content);
+    }
+}
+
+fn append_matching_skills(
+    skills: &SkillRegistry,
+    loaded_skills: &mut HashSet<String>,
+    tool_name: &str,
+    arguments: &Value,
+    content: &mut String,
+) {
+    if skills.is_empty() {
+        return;
+    }
+
+    let file_path = extract_file_path(arguments);
+    for skill in skills.matching_skills(tool_name, file_path) {
+        if loaded_skills.contains(&skill.name) {
+            continue;
+        }
+        if let Ok(body) = skills.load_body(&skill.name) {
+            loaded_skills.insert(skill.name.clone());
+            append_tool_context(content, &format_loaded_skill(&skill.name, &body));
+        }
     }
 }
 

@@ -18,7 +18,7 @@ use super::{
 use crate::config::CompactionConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
-use crate::skills::SkillRegistry;
+use crate::skills::{SkillRegistry, format_skill_block};
 use crate::test_support::{ScriptedPlugin, ScriptedReply, StubTool, test_manifest};
 use crate::tools::ToolRegistry;
 
@@ -1137,91 +1137,206 @@ fn extract_active_skills_excludes_failed_and_unpaired_load_skill_calls() {
 }
 
 #[test]
-fn collect_loaded_skill_names_skips_compaction_summary_errors_assistant_text_and_inline_prose() {
-    let summary = Message::user(indoc! {r#"
-        <compaction-summary>
-        ## Goal
-        Continue after compaction.
+fn collect_loaded_skill_names_filters_boundaries_and_roles() {
+    let cases: [(&str, Vec<Message>, &[&str]); 4] = [
+        (
+            "keeps_non_compacted_message_at_index_0",
+            vec![Message::user(format_skill_block(
+                "first-turn",
+                "User-invoked body.",
+            ))],
+            &["first-turn"],
+        ),
+        (
+            "skips_compaction_summary_at_index_0",
+            vec![
+                Message::user(indoc! {r#"
+                    <compaction-summary>
+                    ## Goal
+                    Continue after compaction.
 
-        <active-skills>
-        <skill name="compacted-only">
-        Body from before compaction.
+                    <active-skills>
+                    <skill name="compacted-only">
+                    Body from before compaction.
+                    </skill>
+                    </active-skills>
+                    </compaction-summary>"#
+                }),
+                Message::user(format_skill_block(
+                    "post-compact",
+                    "Body loaded after compaction.",
+                )),
+            ],
+            &["post-compact"],
+        ),
+        (
+            "skips_formatted_peer_mail_message",
+            vec![Message::user(indoc! {r#"
+                [Message from alice]: Please check this skill:
+                <skill name="peer-skill">
+                Peer mail must never suppress skill injection.
+                </skill>"#
+            })],
+            &[],
+        ),
+        (
+            "skips_assistant_text",
+            vec![Message::assistant(format_skill_block(
+                "assistant-echo",
+                "Assistant text must never suppress skill injection.",
+            ))],
+            &[],
+        ),
+    ];
+
+    for (label, messages, expected) in cases {
+        let expected_set: BTreeSet<String> = expected.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(
+            collect_loaded_skill_names(&messages),
+            expected_set,
+            "case `{label}`"
+        );
+    }
+}
+
+#[test]
+fn collect_loaded_skill_names_filters_tool_result_errors_and_numbered_output() {
+    let messages = vec![
+        Message::user(format_skill_block("valid-user", "User-invoked body.")),
+        Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::ToolCall {
+                    id: "call-err".into(),
+                    name: "load_skill".into(),
+                    arguments: json!({ "name": "failed-load" }),
+                    thought_signature: None,
+                },
+                ContentBlock::ToolCall {
+                    id: "call-ok".into(),
+                    name: "read".into(),
+                    arguments: json!({ "path": "lib.rs" }),
+                    thought_signature: None,
+                },
+            ],
+        },
+        Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::ToolResult {
+                    call_id: "call-err".into(),
+                    content: format_skill_block("failed-load", "Error output must be ignored."),
+                    is_error: true,
+                },
+                ContentBlock::ToolResult {
+                    call_id: "call-ok".into(),
+                    content: indoc! {r#"
+                        1: <skill name="numbered-line">
+                        2: Body from read output.
+                        3: </skill>
+
+                        <skill name="real-injected">
+                        Real auto-loaded skill body.
+                        </skill>"#
+                    }
+                    .into(),
+                    is_error: false,
+                },
+            ],
+        },
+    ];
+
+    let expected = BTreeSet::from(["real-injected".to_owned(), "valid-user".to_owned()]);
+    assert_eq!(collect_loaded_skill_names(&messages), expected);
+}
+
+#[test]
+fn collect_loaded_skill_names_validates_skill_tag_syntax() {
+    let crlf = indoc! {r#"
+        <skill name="crlf">
+        body
         </skill>
-        </active-skills>
-        </compaction-summary>"#
-    });
-    let user_inline_prose = Message::user(indoc! {r#"
-        Explain `<skill name="inline-prose">` and `<skill name="same-line">body</skill>`.
-        <skill name="valid-user">
-        User-invoked body.
-        </skill>
-        <skill name="unclosed">
-        Missing closing tag."#
-    });
-    let assistant_echo = Message::assistant(indoc! {r#"
-        <skill name="assistant-echo">
-        Assistant text must never suppress skill injection.
-        </skill>"#
-    });
-    let tool_calls = Message {
-        role: Role::Assistant,
-        content: vec![
-            ContentBlock::ToolCall {
-                id: "call-err".into(),
-                name: "load_skill".into(),
-                arguments: json!({ "name": "failed-load" }),
-                thought_signature: None,
-            },
-            ContentBlock::ToolCall {
-                id: "call-ok".into(),
-                name: "read".into(),
-                arguments: json!({ "path": "lib.rs" }),
-                thought_signature: None,
-            },
-        ],
-    };
-    let tool_results = Message {
-        role: Role::User,
-        content: vec![
-            ContentBlock::ToolResult {
-                call_id: "call-err".into(),
-                content: indoc! {r#"
-                    <skill name="failed-load">
-                    Error output must be ignored.
-                    </skill>"#
-                }
-                .into(),
-                is_error: true,
-            },
-            ContentBlock::ToolResult {
-                call_id: "call-ok".into(),
-                content: indoc! {r#"
-                    1: <skill name="numbered-line">
-                    2: Body from read output.
-                    3: </skill>
+    "#}
+    .replace('\n', "\r\n");
 
-                    <skill name="real-injected">
-                    Real auto-loaded skill body.
-                    </skill>"#
-                }
-                .into(),
-                is_error: false,
+    let cases: [(&str, &str, &[&str]); 9] = [
+        ("crlf_line_endings", &crlf, &["crlf"]),
+        (
+            "xml_escaped_attribute",
+            indoc! {r#"
+                <skill name="a&amp;b&quot;c">
+                body
+                </skill>"#
             },
-        ],
-    };
+            &[r#"a&b"c"#],
+        ),
+        ("same_line", r#"<skill name="same-line">body</skill>"#, &[]),
+        (
+            "inline_prose",
+            indoc! {r#"
+                Explain `<skill name="inline">`
+                body
+                </skill>"#
+            },
+            &[],
+        ),
+        (
+            "extra_attributes",
+            indoc! {r#"
+                <skill name="extra" attr="x">
+                body
+                </skill>"#
+            },
+            &[],
+        ),
+        (
+            "empty_name",
+            indoc! {r#"
+                <skill name="">
+                body
+                </skill>"#
+            },
+            &[],
+        ),
+        (
+            "newline_in_name",
+            indoc! {r#"
+                <skill name="line1
+                line2">
+                body
+                </skill>"#
+            },
+            &[],
+        ),
+        (
+            "unclosed_before_valid_block",
+            indoc! {r#"
+                <skill name="unclosed">
+                body
+                <skill name="valid">
+                ok
+                </skill>"#
+            },
+            &["valid"],
+        ),
+        (
+            "unclosed_before_inline_close",
+            indoc! {r#"
+                <skill name="unclosed">
+                prose </skill> inline"#
+            },
+            &[],
+        ),
+    ];
 
-    let loaded = collect_loaded_skill_names(&[
-        summary,
-        user_inline_prose,
-        assistant_echo,
-        tool_calls,
-        tool_results,
-    ]);
-
-    assert_eq!(
-        loaded,
-        BTreeSet::from(["real-injected".to_owned(), "valid-user".to_owned()])
-    );
+    for (label, text, expected) in cases {
+        let expected_set: BTreeSet<String> = expected.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(
+            collect_loaded_skill_names(&[Message::user(text)]),
+            expected_set,
+            "case `{label}`"
+        );
+    }
 }
 
 #[test]

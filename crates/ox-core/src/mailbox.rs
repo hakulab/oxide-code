@@ -30,6 +30,9 @@ pub const SESSION_PEER_PREFIX: &str = "session:";
 /// Peer identifier used by the root agent within a process mailbox.
 pub const ROOT_PEER_ID: &str = "root";
 
+/// Leading prefix of formatted peer messages delivered as user turns or steering.
+pub(crate) const PEER_MESSAGE_PREFIX: &str = "[Message from ";
+
 /// Message exchanged between two registered peers in an [`AgentMailbox`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerMessage {
@@ -54,9 +57,12 @@ impl PeerMessage {
     pub fn format_for_agent(&self) -> String {
         if let Some(meta) = &self.sender_meta {
             let details = format_peer_details(meta.repo_name(), &meta.cwd, meta.pid, None);
-            format!("[Message from {} ({details})]: {}", self.from, self.body)
+            format!(
+                "{PEER_MESSAGE_PREFIX}{} ({details})]: {}",
+                self.from, self.body
+            )
         } else {
-            format!("[Message from {}]: {}", self.from, self.body)
+            format!("{PEER_MESSAGE_PREFIX}{}]: {}", self.from, self.body)
         }
     }
 

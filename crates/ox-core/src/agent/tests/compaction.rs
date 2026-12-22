@@ -9,8 +9,8 @@ use tokio::sync::Notify;
 
 use super::super::compaction::AutoCompactionGuard;
 use super::super::{
-    AgentConfig, AgentEvent, CancellationToken, RunOptions, SteeringMode, SteeringSender,
-    steering_channel,
+    AgentConfig, AgentEvent, CancellationToken, RunOptions, SessionMode, SteeringMode,
+    SteeringSender, steering_channel,
 };
 use super::{compactor_plugin, high_usage_write_turn, stub_file_tools_registry};
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
@@ -980,6 +980,8 @@ async fn auto_compact_without_system_refresher_does_not_duplicate_pinned_skills_
             ---
             name: pinned-skill
             description: Pinned skill for compaction regression test
+            on-tools:
+              - write
             ---
             PINNED_SKILL_BODY_MARKER
         "},
@@ -989,6 +991,7 @@ async fn auto_compact_without_system_refresher_does_not_duplicate_pinned_skills_
 
     let wire = Arc::new(ScriptedWire::from_turns([
         high_usage_write_turn("startup.txt"),
+        low_usage_write_turn("after-compact.txt"),
         text_turn("Finished."),
     ]));
     let hooks = HookRunner::new(vec![command_hook(
@@ -1000,6 +1003,7 @@ async fn auto_compact_without_system_refresher_does_not_duplicate_pinned_skills_
     let mut cfg = auto_compact_config(true, 80);
     cfg.system = Some("STATIC_BASE_SYSTEM".into());
     cfg.pinned_skills = vec!["pinned-skill".into()];
+    cfg.session_mode = SessionMode::Yolo;
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
@@ -1028,8 +1032,26 @@ async fn auto_compact_without_system_refresher_does_not_duplicate_pinned_skills_
             .any(|ev| matches!(ev, AgentEvent::Compacted { .. }))
     );
 
+    let tool_results: Vec<(&str, bool)> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolResult {
+                content, is_error, ..
+            } => Some((content.as_str(), *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_results.len(), 2);
+    assert!(!tool_results[0].1);
+    assert!(!tool_results[1].1);
+    assert!(tool_results[1].0.contains("Wrote after-compact.txt"));
+    assert!(
+        !tool_results[1].0.contains("PINNED_SKILL_BODY_MARKER"),
+        "pinned skill must stay marked loaded after compaction without a system refresher"
+    );
+
     let requests = wire.recorded_requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     let turn2_sys = requests[1].system.as_deref().expect("turn 2 system");
     assert!(turn2_sys.contains("STATIC_BASE_SYSTEM"));
     assert_eq!(
