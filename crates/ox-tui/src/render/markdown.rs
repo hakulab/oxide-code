@@ -164,6 +164,96 @@ pub(crate) fn render_markdown_with_anchors(
     renderer.finish()
 }
 
+/// Renders a single line of inline Markdown into styled spans, stripping block and inline
+/// syntax markers while inheriting `base_style` for plain text.
+#[must_use]
+pub(crate) fn render_inline_markdown(
+    line: &str,
+    base_style: Style,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let clean = crate::sanitize_body_line(line);
+    let mut spans = Vec::new();
+    let mut style_stack = vec![base_style];
+
+    for event in Parser::new_ext(&clean, parser_options()) {
+        match event {
+            Event::Start(tag) => {
+                let current = *style_stack.last().unwrap_or(&base_style);
+                match tag {
+                    Tag::Strong | Tag::Heading { .. } => {
+                        style_stack.push(current.add_modifier(Modifier::BOLD));
+                    }
+                    Tag::Emphasis => {
+                        style_stack.push(current.add_modifier(Modifier::ITALIC));
+                    }
+                    Tag::Strikethrough => {
+                        style_stack.push(current.add_modifier(Modifier::CROSSED_OUT));
+                    }
+                    Tag::Link { .. } => {
+                        style_stack.push(current.patch(fg_only(theme.markdown.link)));
+                    }
+                    _ => {}
+                }
+            }
+
+            Event::End(
+                TagEnd::Strong
+                | TagEnd::Heading(_)
+                | TagEnd::Emphasis
+                | TagEnd::Strikethrough
+                | TagEnd::Link,
+            ) => {
+                _ = style_stack.pop();
+            }
+
+            Event::Code(code) => {
+                let style = base_style
+                    .remove_modifier(Modifier::ITALIC)
+                    .patch(fg_only(theme.markdown.inline_code));
+                push_coalesced_span(&mut spans, &code, style);
+            }
+
+            Event::Text(text) => {
+                let style = *style_stack.last().unwrap_or(&base_style);
+                push_coalesced_span(&mut spans, &text, style);
+            }
+
+            Event::SoftBreak | Event::HardBreak
+                if spans
+                    .last()
+                    .is_some_and(|span| !span.content.ends_with(' ')) =>
+            {
+                let style = *style_stack.last().unwrap_or(&base_style);
+                push_coalesced_span(&mut spans, " ", style);
+            }
+
+            _ => {}
+        }
+    }
+
+    spans
+}
+
+fn fg_only(style: Style) -> Style {
+    style
+        .fg
+        .map_or_else(Style::default, |fg| Style::default().fg(fg))
+}
+
+fn push_coalesced_span(spans: &mut Vec<Span<'static>>, text: &str, style: Style) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = spans.last_mut()
+        && last.style == style
+    {
+        last.content.to_mut().push_str(text);
+    } else {
+        spans.push(Span::styled(text.to_owned(), style));
+    }
+}
+
 /// Replaces the copy affordance on a single rendered fenced code block header with
 /// `copied_label`, preserving right-alignment without invalidating [`MarkdownCache`].
 pub(crate) fn apply_copied_feedback(

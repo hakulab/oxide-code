@@ -5,7 +5,7 @@ use ratatui::text::Line;
 use super::cache::complete_blocks_len;
 use super::{
     CodeBlockCopyAnchor, CodeBlockSnippet, MarkdownCache, MarkdownOptions, THEMATIC_BREAK_RULE,
-    extract_code_blocks, render_markdown, render_markdown_incremental,
+    extract_code_blocks, render_inline_markdown, render_markdown, render_markdown_incremental,
     render_markdown_incremental_with_anchors, render_markdown_with_anchors,
 };
 use crate::style::theme::Theme;
@@ -1235,6 +1235,92 @@ fn render_markdown_multi_paragraph_and_nested_lists_use_exact_cumulative_indent(
               Task second paragraph."
     };
     assert_eq!(rendered_text(&lines), expected);
+}
+
+#[test]
+fn render_inline_markdown_styles_inline_syntax_strips_markers_and_coalesces_spans() {
+    let theme = Theme::default();
+    let plain_base = theme.message.assistant_body;
+
+    let spans = render_inline_markdown(
+        "Check **bold**, *italic*, ~~struck~~, `code`, and [docs](https://example.com).",
+        plain_base,
+        &theme,
+    );
+    let plain: String = spans.iter().map(|s| s.content.as_ref()).collect();
+    assert_eq!(plain, "Check bold, italic, struck, code, and docs.");
+
+    let bold = spans
+        .iter()
+        .find(|s| s.content == "bold")
+        .expect("bold span");
+    assert_eq!(bold.style, plain_base.add_modifier(Modifier::BOLD));
+
+    let italic = spans
+        .iter()
+        .find(|s| s.content == "italic")
+        .expect("italic span");
+    assert_eq!(italic.style, plain_base.add_modifier(Modifier::ITALIC));
+
+    let struck = spans
+        .iter()
+        .find(|s| s.content == "struck")
+        .expect("strikethrough span");
+    assert_eq!(struck.style, plain_base.add_modifier(Modifier::CROSSED_OUT));
+
+    let code = spans
+        .iter()
+        .find(|s| s.content == "code")
+        .expect("inline code span");
+    assert_eq!(code.style.fg, theme.markdown.inline_code.fg);
+
+    let link = spans
+        .iter()
+        .find(|s| s.content == "docs")
+        .expect("link span");
+    assert_eq!(link.style.fg, theme.markdown.link.fg);
+
+    let thinking_base = theme.message.thinking_body;
+    let thinking_spans = render_inline_markdown("run `cargo test` *now*", thinking_base, &theme);
+    let thinking_code = thinking_spans
+        .iter()
+        .find(|s| s.content == "cargo test")
+        .expect("thinking inline code span");
+    assert_eq!(thinking_code.style.fg, theme.markdown.inline_code.fg);
+    assert!(
+        !thinking_code.style.add_modifier.contains(Modifier::ITALIC),
+        "inline code should clear italic inherited from thinking_body"
+    );
+    let trailing = thinking_spans.last().expect("trailing span");
+    assert_eq!(
+        trailing.content, " now",
+        "italic span matching thinking_body style should coalesce with surrounding plain text"
+    );
+
+    let heading = render_inline_markdown("## Plan heading", thinking_base, &theme);
+    assert_eq!(heading.len(), 1);
+    assert_eq!(heading[0].content, "Plan heading");
+    assert_eq!(heading[0].style, thinking_base.add_modifier(Modifier::BOLD));
+
+    let escaped = render_inline_markdown("\x1b[31m**clean**\x1b[0m a & b", thinking_base, &theme);
+    let escaped_text: String = escaped.iter().map(|s| s.content.as_ref()).collect();
+    assert_eq!(escaped_text, "clean a & b");
+    assert_eq!(
+        escaped.len(),
+        2,
+        "adjacent plain text events (`a `, `&`, ` b`) should coalesce into one span"
+    );
+
+    assert_eq!(
+        render_inline_markdown("---", thinking_base, &theme),
+        Vec::new()
+    );
+    let blank_bold = render_inline_markdown("** **", thinking_base, &theme);
+    assert!(
+        blank_bold
+            .iter()
+            .all(|s| s.content.chars().all(char::is_whitespace))
+    );
 }
 
 fn rendered_text(lines: &[Line<'_>]) -> String {

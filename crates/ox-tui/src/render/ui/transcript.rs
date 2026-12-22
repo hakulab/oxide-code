@@ -17,9 +17,11 @@ use crate::app::{App, CodeBlockId, CodeBlockSurface, RewindState, ScrollState, T
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{
     CodeBlockCopyAnchor, MarkdownCache, MarkdownOptions, RenderedMarkdown, apply_copied_feedback,
-    render_markdown_incremental_with_anchors,
+    render_inline_markdown, render_markdown_incremental_with_anchors,
 };
-use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_owned_line};
+use crate::render::wrapping::{
+    WrapOptions, ellipsis_for_width, truncate_styled_spans, wrap_line, wrap_owned_line,
+};
 use crate::style::config::{Density, MessagePrefix, TuiConfig};
 use crate::style::theme::RenderCtx;
 
@@ -605,17 +607,15 @@ fn render_thinking_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: Transcri
         return;
     }
 
-    let collapsed = if ctx.render.expanded {
-        None
-    } else {
-        collapsed_thinking_preview(trimmed, &ctx.config.glyphs.tool_collapsed, ctx.ascii)
-    };
-    let rendered = collapsed.as_deref().unwrap_or(trimmed);
+    if !ctx.render.expanded && trimmed.contains('\n') {
+        render_collapsed_thinking_entry(out, trimmed, ctx);
+        return;
+    }
 
     let theme = ctx.render.theme;
     push_prefixed_text(
         out,
-        rendered,
+        trimmed,
         &ctx.config.chrome.prefixes.thinking,
         theme.message.thinking_prefix,
         theme.message.thinking_body,
@@ -623,37 +623,59 @@ fn render_thinking_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: Transcri
     );
 }
 
-fn collapsed_thinking_preview(
+fn render_collapsed_thinking_entry(
+    out: &mut Vec<Line<'static>>,
     trimmed: &str,
-    collapsed_marker: &str,
-    ascii: bool,
-) -> Option<String> {
-    let mut lines = trimmed.split('\n');
-    let first_raw = lines.next()?;
-    let extra_lines = lines.count();
-    if extra_lines == 0 {
-        return None;
+    ctx: TranscriptCtx<'_>,
+) {
+    let theme = ctx.render.theme;
+    let body_style = theme.message.thinking_body;
+    let extra_lines = trimmed.split('\n').count().saturating_sub(1);
+
+    let mut preview_spans = trimmed
+        .split('\n')
+        .find_map(|raw_line| {
+            let clean = crate::sanitize_body_line(raw_line);
+            let candidate = clean.trim();
+            if candidate.is_empty() {
+                return None;
+            }
+            let rendered = render_inline_markdown(candidate, body_style, theme);
+            let has_text = rendered
+                .iter()
+                .any(|span| span.content.chars().any(|ch| !ch.is_whitespace()));
+            has_text.then_some(rendered)
+        })
+        .unwrap_or_else(|| vec![Span::styled("...", body_style)]);
+
+    let preview_width: usize = preview_spans.iter().map(Span::width).sum();
+    if preview_width > THINKING_PREVIEW_MAX_COLS {
+        let ellipsis = ellipsis_for_width(THINKING_PREVIEW_MAX_COLS, ctx.ascii);
+        let visible_limit = THINKING_PREVIEW_MAX_COLS.saturating_sub(ellipsis.width());
+        preview_spans = truncate_styled_spans(preview_spans, visible_limit, ellipsis, body_style);
     }
 
-    let first_clean = crate::sanitize_body_line(first_raw);
-    let first = first_clean.trim();
-    let preview = if first.is_empty() {
-        trimmed
-            .lines()
-            .map(crate::sanitize_body_line)
-            .find_map(|line| {
-                let candidate = line.trim();
-                (!candidate.is_empty())
-                    .then(|| truncate_to_width(candidate, THINKING_PREVIEW_MAX_COLS, ascii))
-            })
-            .unwrap_or_else(|| "...".to_owned())
-    } else {
-        truncate_to_width(first, THINKING_PREVIEW_MAX_COLS, ascii)
-    };
     let noun = crate::pluralize(extra_lines, "line", "lines");
-    Some(format!(
-        "{collapsed_marker} {preview} (+{extra_lines} {noun})"
-    ))
+    preview_spans.push(Span::styled(
+        format!(" (+{extra_lines} {noun})"),
+        body_style,
+    ));
+
+    let marker = ctx.config.glyphs.tool_collapsed.as_str();
+    let marker_span = Span::styled(format!("{marker}  "), theme.chrome.muted);
+    let width = usize::from(ctx.inner_width);
+    if width > marker.width() + 4 {
+        let options = WrapOptions::new(width)
+            .initial_indent(vec![marker_span])
+            .subsequent_indent(vec![Span::raw(" ".repeat(marker.width() + 2))]);
+        out.extend(wrap_owned_line(Line::from(preview_spans), &options));
+    } else {
+        preview_spans.insert(0, marker_span);
+        out.extend(wrap_owned_line(
+            Line::from(preview_spans),
+            &WrapOptions::new(width),
+        ));
+    }
 }
 
 fn render_entry_markdown(

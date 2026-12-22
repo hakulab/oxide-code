@@ -5,6 +5,7 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::message::Message;
 use ox_core::subagent::TeammateState;
+use ratatui::style::Modifier;
 
 use super::{
     ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
@@ -432,17 +433,17 @@ fn render_collapsed_thinking_truncates_utf8_preview_and_skips_leading_blank_line
         (
             "exact_60",
             format!("{sixty}\nsecond"),
-            format!("▎ ▸ {sixty} (+1 line)"),
+            format!("▸  {sixty} (+1 line)"),
         ),
         (
             "over_60",
             format!("{sixty}é\nsecond"),
-            format!("▎ ▸ {fifty_nine}… (+1 line)"),
+            format!("▸  {fifty_nine}… (+1 line)"),
         ),
         (
             "leading_blank",
             "\nfirst real line\nsecond".to_owned(),
-            "▎ ▸ first real line (+2 lines)".to_owned(),
+            "▸  first real line (+2 lines)".to_owned(),
         ),
     ];
 
@@ -456,10 +457,161 @@ fn render_collapsed_thinking_truncates_utf8_preview_and_skips_leading_blank_line
         assert!(!screen.contains("second"), "{name}:\n{screen}");
         let thinking_row = screen
             .lines()
-            .find(|row| row.contains("▎ ▸"))
+            .find(|row| row.starts_with("▸  "))
             .unwrap_or_else(|| panic!("{name}: missing collapsed thinking row:\n{screen}"));
         assert_eq!(thinking_row, expected_row, "{name}");
     }
+}
+
+#[test]
+fn render_collapsed_thinking_aligns_gutter_with_collapsed_tool_calls() {
+    for (name, marker) in [("default", "▸"), ("custom_ascii_brackets", "[+]")] {
+        let mut cfg = TuiConfig::default();
+        cfg.glyphs.tool_collapsed = marker.to_owned();
+        let mut app = test_app().with_tui_config(cfg);
+        let theme = app.theme().clone();
+        app.submit_user_message("check".into(), Vec::new());
+        app.apply_agent_event(AgentEvent::ThinkingDelta("step one\nstep two".into()));
+        app.apply_agent_event(AgentEvent::ToolCallStart {
+            id: "c1".into(),
+            name: "read".into(),
+            arguments: serde_json::json!({"path": "Cargo.toml"}),
+            summary: None,
+        });
+        app.apply_agent_event(AgentEvent::ToolResult {
+            call_id: "c1".into(),
+            name: "read".into(),
+            content: "ok".into(),
+            is_error: false,
+            display: None,
+        });
+        app.set_turn_started_at(None);
+
+        let screen = render_snapshot(&app, 80, 16);
+        let expected_prefix = format!("{marker}  ");
+        let thinking_row = screen
+            .lines()
+            .find(|line| line.contains("step one (+1 line)"))
+            .unwrap_or_else(|| panic!("{name}: missing collapsed thinking row:\n{screen}"));
+        let tool_row = screen
+            .lines()
+            .find(|line| line.contains("read") && line.contains("Cargo.toml"))
+            .unwrap_or_else(|| panic!("{name}: missing collapsed tool row:\n{screen}"));
+
+        assert!(
+            thinking_row.starts_with(&expected_prefix),
+            "{name}: collapsed thinking should start at col 0 with `{expected_prefix}`, got `{thinking_row}`"
+        );
+        assert!(
+            tool_row.starts_with(&expected_prefix),
+            "{name}: collapsed tool should start at col 0 with `{expected_prefix}`, got `{tool_row}`"
+        );
+
+        let buf = render_buffer(&app, 80, 16);
+        let thinking_y = (0..16)
+            .find(|&y| {
+                let row: String = (0..80).map(|x| buf[(x, y)].symbol()).collect();
+                row.contains("step one (+1 line)")
+            })
+            .expect("thinking row y");
+        assert_eq!(buf[(0, thinking_y)].style().fg, theme.chrome.muted.fg);
+    }
+}
+
+#[test]
+fn render_collapsed_thinking_renders_inline_markdown_and_skips_syntax_only_lines() {
+    let long_bold = format!("**{}**", "a".repeat(70));
+    let expected_long_bold = format!("▸  {}… (+1 line)", "a".repeat(59));
+    let cases = [
+        (
+            "bold_code_italic_link",
+            "**Inspect** `Cargo.toml` and *verify* [docs](https://example.com)\nline two"
+                .to_owned(),
+            "▸  Inspect Cargo.toml and verify docs (+1 line)".to_owned(),
+        ),
+        (
+            "heading",
+            "# Investigate layout\ndetails".to_owned(),
+            "▸  Investigate layout (+1 line)".to_owned(),
+        ),
+        (
+            "long_bold_no_leaked_markers",
+            format!("{long_bold}\nsecond"),
+            expected_long_bold,
+        ),
+        (
+            "syntax_only_rule_first_line",
+            "---\nreal thought".to_owned(),
+            "▸  real thought (+1 line)".to_owned(),
+        ),
+        (
+            "syntax_only_bold_spaces",
+            "** **\nactual plan\nmore".to_owned(),
+            "▸  actual plan (+2 lines)".to_owned(),
+        ),
+        (
+            "all_syntax_only_fallback",
+            "---\n***".to_owned(),
+            "▸  ... (+1 line)".to_owned(),
+        ),
+    ];
+
+    for (name, thinking, expected_row) in cases {
+        let mut app = test_app();
+        app.submit_user_message("hi".into(), Vec::new());
+        app.set_turn_started_at(None);
+        app.apply_agent_event(AgentEvent::ThinkingDelta(thinking));
+
+        let screen = render_snapshot(&app, 100, 12);
+        let thinking_row = screen
+            .lines()
+            .find(|row| row.starts_with("▸  "))
+            .unwrap_or_else(|| panic!("{name}: missing collapsed thinking row:\n{screen}"));
+        assert_eq!(thinking_row, expected_row, "{name}");
+        assert!(!thinking_row.contains("**"), "{name}: leaked `**` markers");
+    }
+
+    let mut app = test_app();
+    let theme = app.theme().clone();
+    app.submit_user_message("hi".into(), Vec::new());
+    app.set_turn_started_at(None);
+    app.apply_agent_event(AgentEvent::ThinkingDelta(
+        "**Bold** `code` [link](https://example.com)\nsecond".into(),
+    ));
+
+    let buf = render_buffer(&app, 80, 12);
+    let y = (0..12)
+        .find(|&row| buf[(0, row)].symbol() == "▸")
+        .expect("collapsed thinking row");
+    assert!(
+        buf[(3, y)].style().add_modifier.contains(Modifier::BOLD),
+        "expected BOLD on `B` of Bold"
+    );
+    assert_eq!(buf[(8, y)].symbol(), "c");
+    assert_eq!(buf[(8, y)].style().fg, theme.markdown.inline_code.fg);
+    assert!(
+        !buf[(8, y)].style().add_modifier.contains(Modifier::ITALIC),
+        "inline code in thinking summary should not be italic"
+    );
+    assert_eq!(buf[(13, y)].symbol(), "l");
+    assert_eq!(buf[(13, y)].style().fg, theme.markdown.link.fg);
+
+    let mut wrap_app = test_app();
+    wrap_app.submit_user_message("hi".into(), Vec::new());
+    wrap_app.set_turn_started_at(None);
+    wrap_app.apply_agent_event(AgentEvent::ThinkingDelta(
+        "alpha beta gamma delta epsilon\nsecond".into(),
+    ));
+    let wrapped = render_snapshot(&wrap_app, 24, 14);
+    let lines: Vec<&str> = wrapped.lines().collect();
+    let start_idx = lines
+        .iter()
+        .position(|row| row.starts_with("▸  "))
+        .unwrap_or_else(|| panic!("missing wrapped collapsed thinking row:\n{wrapped}"));
+    assert!(
+        lines[start_idx + 1].starts_with("   "),
+        "wrapped continuation should indent 3 spaces to align under preview text:\n{wrapped}"
+    );
 }
 
 #[test]
