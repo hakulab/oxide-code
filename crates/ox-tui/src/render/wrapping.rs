@@ -580,6 +580,73 @@ mod tests {
     }
 
     #[test]
+    fn truncate_to_width_handles_vs16_zwj_emoji_and_combining_marks() {
+        let inputs = ["⚠️ alert", "a⚠️b", "👨‍👩‍👧‍👦 family", "e\u{0301}clair"];
+
+        for input in inputs {
+            let input_w = input.width();
+            for ascii in [false, true] {
+                for max_width in 0..=12 {
+                    let actual = truncate_to_width(input, max_width, ascii);
+                    let actual_w = actual.width();
+                    assert!(
+                        actual_w <= max_width,
+                        "width overflow for input={input:?} max_width={max_width} ascii={ascii}: got {actual_w} ({actual:?})"
+                    );
+                    if input_w <= max_width {
+                        assert_eq!(
+                            actual, input,
+                            "expected full fit for input={input:?} max_width={max_width} ascii={ascii}"
+                        );
+                    }
+                }
+            }
+        }
+
+        let exact_cases = [
+            ("⚠️ alert", 8, false, "⚠️ alert"),
+            ("⚠️ alert", 8, true, "⚠️ alert"),
+            ("⚠️ alert", 4, false, "⚠️ …"),
+            ("⚠️ alert", 3, false, "⚠️…"),
+            ("⚠️ alert", 2, false, "…"),
+            ("⚠️ alert", 1, false, "…"),
+            ("⚠️ alert", 0, false, ""),
+            ("⚠️ alert", 6, true, "⚠️ ..."),
+            ("⚠️ alert", 5, true, "⚠️..."),
+            ("⚠️ alert", 4, true, "..."),
+            ("⚠️ alert", 3, true, "..."),
+            ("⚠️ alert", 2, true, ".."),
+            ("⚠️ alert", 1, true, "."),
+            ("a⚠️b", 4, false, "a⚠️b"),
+            ("a⚠️b", 3, false, "a…"),
+            ("a⚠️b", 2, false, "a…"),
+            ("a⚠️b", 1, false, "…"),
+            ("a⚠️b", 3, true, "..."),
+            ("👨‍👩‍👧‍👦 family", 9, false, "👨‍👩‍👧‍👦 family"),
+            ("👨‍👩‍👧‍👦 family", 4, false, "👨‍👩‍👧‍👦 …"),
+            ("👨‍👩‍👧‍👦 family", 3, false, "👨‍👩‍👧‍👦…"),
+            ("👨‍👩‍👧‍👦 family", 2, false, "…"),
+            ("👨‍👩‍👧‍👦 family", 5, true, "👨‍👩‍👧‍👦..."),
+            ("👨‍👩‍👧‍👦 family", 4, true, "..."),
+            ("e\u{0301}clair", 6, false, "e\u{0301}clair"),
+            ("e\u{0301}clair", 3, false, "e\u{0301}c…"),
+            ("e\u{0301}clair", 2, false, "e\u{0301}…"),
+            ("e\u{0301}clair", 1, false, "…"),
+            ("e\u{0301}clair", 5, true, "e\u{0301}c..."),
+            ("e\u{0301}clair", 4, true, "e\u{0301}..."),
+            ("e\u{0301}clair", 3, true, "..."),
+        ];
+
+        for (input, max_width, ascii, expected) in exact_cases {
+            let actual = truncate_to_width(input, max_width, ascii);
+            assert_eq!(
+                actual, expected,
+                "input={input:?} max_width={max_width} ascii={ascii}"
+            );
+        }
+    }
+
+    #[test]
     fn truncate_spans_to_width_preserves_styles_and_handles_ellipsis_and_cjk() {
         let bold = Style::default().add_modifier(Modifier::BOLD);
         let accent = Style::default().fg(Color::Cyan);
@@ -722,73 +789,6 @@ mod tests {
         for (label, spans, max_width, ascii, expected) in exact_cases {
             let actual = truncate_spans_to_width(spans, max_width, ascii, ellipsis_style);
             assert_eq!(actual, expected, "{label}");
-        }
-    }
-
-    #[test]
-    fn truncate_to_width_handles_vs16_zwj_emoji_and_combining_marks() {
-        let inputs = ["⚠️ alert", "a⚠️b", "👨‍👩‍👧‍👦 family", "e\u{0301}clair"];
-
-        for input in inputs {
-            let input_w = input.width();
-            for ascii in [false, true] {
-                for max_width in 0..=12 {
-                    let actual = truncate_to_width(input, max_width, ascii);
-                    let actual_w = actual.width();
-                    assert!(
-                        actual_w <= max_width,
-                        "width overflow for input={input:?} max_width={max_width} ascii={ascii}: got {actual_w} ({actual:?})"
-                    );
-                    if input_w <= max_width {
-                        assert_eq!(
-                            actual, input,
-                            "expected full fit for input={input:?} max_width={max_width} ascii={ascii}"
-                        );
-                    }
-                }
-            }
-        }
-
-        let exact_cases = [
-            ("⚠️ alert", 8, false, "⚠️ alert"),
-            ("⚠️ alert", 8, true, "⚠️ alert"),
-            ("⚠️ alert", 4, false, "⚠️ …"),
-            ("⚠️ alert", 3, false, "⚠️…"),
-            ("⚠️ alert", 2, false, "…"),
-            ("⚠️ alert", 1, false, "…"),
-            ("⚠️ alert", 0, false, ""),
-            ("⚠️ alert", 6, true, "⚠️ ..."),
-            ("⚠️ alert", 5, true, "⚠️..."),
-            ("⚠️ alert", 4, true, "..."),
-            ("⚠️ alert", 3, true, "..."),
-            ("⚠️ alert", 2, true, ".."),
-            ("⚠️ alert", 1, true, "."),
-            ("a⚠️b", 4, false, "a⚠️b"),
-            ("a⚠️b", 3, false, "a…"),
-            ("a⚠️b", 2, false, "a…"),
-            ("a⚠️b", 1, false, "…"),
-            ("a⚠️b", 3, true, "..."),
-            ("👨‍👩‍👧‍👦 family", 9, false, "👨‍👩‍👧‍👦 family"),
-            ("👨‍👩‍👧‍👦 family", 4, false, "👨‍👩‍👧‍👦 …"),
-            ("👨‍👩‍👧‍👦 family", 3, false, "👨‍👩‍👧‍👦…"),
-            ("👨‍👩‍👧‍👦 family", 2, false, "…"),
-            ("👨‍👩‍👧‍👦 family", 5, true, "👨‍👩‍👧‍👦..."),
-            ("👨‍👩‍👧‍👦 family", 4, true, "..."),
-            ("e\u{0301}clair", 6, false, "e\u{0301}clair"),
-            ("e\u{0301}clair", 3, false, "e\u{0301}c…"),
-            ("e\u{0301}clair", 2, false, "e\u{0301}…"),
-            ("e\u{0301}clair", 1, false, "…"),
-            ("e\u{0301}clair", 5, true, "e\u{0301}c..."),
-            ("e\u{0301}clair", 4, true, "e\u{0301}..."),
-            ("e\u{0301}clair", 3, true, "..."),
-        ];
-
-        for (input, max_width, ascii, expected) in exact_cases {
-            let actual = truncate_to_width(input, max_width, ascii);
-            assert_eq!(
-                actual, expected,
-                "input={input:?} max_width={max_width} ascii={ascii}"
-            );
         }
     }
 
