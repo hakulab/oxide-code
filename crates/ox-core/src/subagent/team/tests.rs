@@ -16,8 +16,8 @@ use crate::message::ContentBlock;
 use crate::permissions::SessionMode;
 use crate::session::SessionStore;
 use crate::test_support::{
-    ScriptedTurn, ScriptedWire, TEST_MODEL, error_turn, mock_hook_command, text_turn_with_usage,
-    tool_call_turn,
+    RoutingWire, ScriptedTurn, ScriptedWire, TEST_MODEL, error_turn, find_tool_result,
+    mock_hook_command, text_turn_with_usage, tool_call_turn,
 };
 use crate::tools::ToolRegistry;
 
@@ -626,16 +626,7 @@ async fn persistent_teammate_spawned_in_plan_mode_regains_mutating_tools_after_e
             .any(|spec| spec.name == "write_file"),
         "write_file must be hidden while in Plan mode"
     );
-    let plan_tool_error = requests_in_plan[1]
-        .messages
-        .iter()
-        .flat_map(|msg| msg.content.iter())
-        .find_map(|block| match block {
-            crate::message::ContentBlock::ToolResult {
-                call_id, is_error, ..
-            } if call_id == "w1" => Some(*is_error),
-            _ => None,
-        });
+    let plan_tool_error = find_tool_result(&requests_in_plan[1], "w1").map(|(_, err)| err);
     assert_eq!(
         plan_tool_error,
         Some(true),
@@ -662,16 +653,7 @@ async fn persistent_teammate_spawned_in_plan_mode_regains_mutating_tools_after_e
             .any(|spec| spec.name == "write_file"),
         "write_file must be exposed after exiting Plan mode"
     );
-    let post_plan_error = requests_after[3]
-        .messages
-        .iter()
-        .flat_map(|msg| msg.content.iter())
-        .find_map(|block| match block {
-            crate::message::ContentBlock::ToolResult {
-                call_id, is_error, ..
-            } if call_id == "w2" => Some(*is_error),
-            _ => None,
-        });
+    let post_plan_error = find_tool_result(&requests_after[3], "w2").map(|(_, err)| err);
     assert_eq!(
         post_plan_error,
         Some(false),
@@ -697,7 +679,6 @@ fn spawn_teammate(
     Ok(())
 }
 
-/// Deterministic multi-peer wire that routes scripted turns by [`Request::system`] peer key.
 struct AllowAllPermissions;
 
 #[async_trait]
@@ -707,51 +688,6 @@ impl crate::agent::PermissionHandler for AllowAllPermissions {
         _request: &crate::permissions::PermissionRequest<'_>,
     ) -> crate::hooks::PermissionDecision {
         crate::hooks::PermissionDecision::Allow
-    }
-}
-
-struct RoutingWire {
-    queues: Mutex<BTreeMap<String, VecDeque<ScriptedTurn>>>,
-    recorded: Mutex<BTreeMap<String, Vec<Request>>>,
-}
-
-impl RoutingWire {
-    fn new(queues: BTreeMap<String, Vec<ScriptedTurn>>) -> Self {
-        let queues = queues
-            .into_iter()
-            .map(|(k, v)| (k, VecDeque::from(v)))
-            .collect();
-        Self {
-            queues: Mutex::new(queues),
-            recorded: Mutex::new(BTreeMap::new()),
-        }
-    }
-
-    fn recorded_for(&self, key: &str) -> Vec<Request> {
-        lock_unpoisoned(&self.recorded)
-            .get(key)
-            .cloned()
-            .unwrap_or_default()
-    }
-}
-
-#[async_trait]
-impl Wire for RoutingWire {
-    async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
-        let key = req
-            .system
-            .clone()
-            .expect("RoutingWire expects system prompt to identify peer");
-        lock_unpoisoned(&self.recorded)
-            .entry(key.clone())
-            .or_default()
-            .push(req);
-
-        let turn = lock_unpoisoned(&self.queues)
-            .get_mut(&key)
-            .and_then(VecDeque::pop_front)
-            .unwrap_or_else(|| panic!("no scripted turn remaining for peer `{key}`"));
-        turn.map(|events| Box::pin(stream::iter(events)) as EventStream)
     }
 }
 

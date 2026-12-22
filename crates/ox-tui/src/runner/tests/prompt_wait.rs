@@ -1,16 +1,25 @@
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use crossterm::event::{Event, KeyCode};
+use crossterm::event::{Event, KeyCode, KeyEvent};
 use futures_util::stream;
-use ox_core::agent::RunOptions;
+use ox_core::agent::{PermissionHandler, RunOptions};
+use ox_core::client::Wire;
 use ox_core::hooks::{
     HookConfig, HookErrorPolicy, HookEvent, HookInput, HookRunner, PromptWaitKind,
 };
 use ox_core::message::ToolSpec;
-use ox_core::test_support::{AgentTestBuilder, text_turn, tool_call_turn};
+use ox_core::subagent::{
+    AgentSpawner, SpawnSpec, TeamEvent, TeamHandle, TeamSpawnOptions, TeammateSnapshot,
+    TeammateState,
+};
+use ox_core::test_support::{
+    AgentTestBuilder, RoutingWire, StubTool, TEST_MODEL, find_tool_result, text_turn,
+    tool_call_turn,
+};
 use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -18,9 +27,11 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::super::{run_loop, spawn_prompt_wait_hooks};
-use super::{QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, TestHost};
-use crate::app::{ToolCallStatus, TranscriptEntry};
-use crate::permissions::permission_channel;
+use super::{
+    QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost, wait_for_frame,
+};
+use crate::app::{App, ToolCallStatus, TranscriptEntry};
+use crate::permissions::{PermissionRequestReceiver, TuiPermissionHandler, permission_channel};
 use crate::test_support::{ctrl, key, test_app};
 
 struct EchoTool(&'static str);
@@ -498,9 +509,7 @@ async fn unmatched_tool_runs_without_prompt_when_matcher_scoped_permission_hook_
         ],
     )]);
     let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(
-        ox_core::test_support::StubTool::new("echo_tool").read_only(),
-    ));
+    tools.register(Arc::new(StubTool::new("echo_tool").read_only()));
     let agent = AgentTestBuilder::new(".")
         .turns([
             tool_call_turn("c1", "echo_tool", json!({ "msg": "unmatched" })),
@@ -618,9 +627,7 @@ async fn queued_permission_requests_fire_prompt_wait_once_each() {
             ox_core::agent::PermissionRequest::new("bash", &args).with_reason(Some("first reason"));
         ox_core::agent::PermissionHandler::check(h1.as_ref(), &req).await
     });
-    while permission_rx.is_empty() {
-        tokio::task::yield_now().await;
-    }
+    wait_for_queued_permissions(&permission_rx, 1, "queued-prompt-wait").await;
 
     let check2 = tokio::spawn(async move {
         let args = json!({ "path": "second.txt" });
@@ -628,9 +635,7 @@ async fn queued_permission_requests_fire_prompt_wait_once_each() {
             .with_reason(Some("second reason"));
         ox_core::agent::PermissionHandler::check(handler.as_ref(), &req).await
     });
-    while permission_rx.len() < 2 {
-        tokio::task::yield_now().await;
-    }
+    wait_for_queued_permissions(&permission_rx, 2, "queued-prompt-wait").await;
 
     let mut app = test_app().with_permission_receiver(permission_rx);
 
@@ -692,4 +697,479 @@ async fn queued_permission_requests_fire_prompt_wait_once_each() {
     assert_eq!(fired[0].tool_name.as_deref(), Some("bash"));
     assert_eq!(fired[1].wait_kind, Some(PromptWaitKind::PermissionConfirm));
     assert_eq!(fired[1].tool_name.as_deref(), Some("write"));
+}
+
+#[tokio::test]
+async fn denying_queued_subagent_permission_never_stalls_sibling_prompts_or_execution() {
+    for case in [
+        DenyCase {
+            label: "deny-once",
+            key: key('n'),
+            caches_session_denial: false,
+        },
+        DenyCase {
+            label: "deny-session",
+            key: key('d'),
+            caches_session_denial: true,
+        },
+        DenyCase {
+            label: "dismiss-esc",
+            key: key(KeyCode::Esc),
+            caches_session_denial: false,
+        },
+        DenyCase {
+            label: "dismiss-ctrl-c",
+            key: ctrl('c'),
+            caches_session_denial: false,
+        },
+    ] {
+        assert_denying_queued_subagent_permission(case).await;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DenyCase {
+    label: &'static str,
+    key: KeyEvent,
+    caches_session_denial: bool,
+}
+
+async fn assert_denying_queued_subagent_permission(case: DenyCase) {
+    let case_label = case.label;
+    let fixture = SiblingPermissionFixture::new();
+    let SiblingPermissionFixture {
+        permission_handler,
+        permission_rx,
+        wire,
+        team,
+        mut team_rx,
+        runs,
+    } = fixture;
+
+    spawn_worker(&team, "denied-worker", case_label);
+    wait_for_queued_permissions(&permission_rx, 1, case_label).await;
+
+    spawn_worker(&team, "denied-worker-2", case_label);
+    wait_for_queued_permissions(&permission_rx, 2, case_label).await;
+
+    spawn_worker(&team, "allowed-worker", case_label);
+    wait_for_queued_permissions(&permission_rx, 3, case_label).await;
+
+    spawn_worker(&team, "readonly-worker", case_label);
+
+    let mut app = test_app()
+        .with_cwd("/workspace")
+        .with_session_id("session-subagent-perm")
+        .with_permission_cache(permission_handler.session_cache())
+        .with_permission_receiver(permission_rx);
+
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let mut terminal =
+        Terminal::new(SnapshotBackend::new(100, 20, frames_tx)).expect("create test terminal");
+
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let mut events = Box::pin(stream::poll_fn(move |cx| event_rx.poll_recv(cx)));
+    let mut signals = stream::pending();
+
+    let recorded = Arc::new(Mutex::new(Vec::<HookInput>::new()));
+    let recorded_cb = Arc::clone(&recorded);
+    let host = TestHost {
+        on_prompt_wait: Box::new(move |input| {
+            recorded_cb.lock().expect("lock recorded").push(input);
+        }),
+        ..TestHost::default()
+    };
+
+    let driver = tokio::spawn(async move {
+        wait_for_workers_completed(&mut team_rx, &["readonly-worker"], case.label).await;
+
+        wait_for_permission_prompt_frame(&mut frames_rx, "tool_denied", "denied-1", case.label)
+            .await;
+        event_tx
+            .send(Ok(Event::Key(case.key)))
+            .expect("send deny key");
+
+        if !case.caches_session_denial {
+            wait_for_permission_prompt_frame(&mut frames_rx, "tool_denied", "denied-2", case.label)
+                .await;
+            event_tx
+                .send(Ok(Event::Key(case.key)))
+                .expect("send second deny key");
+        }
+
+        wait_for_permission_prompt_frame(&mut frames_rx, "tool_allowed", "allowed", case.label)
+            .await;
+        event_tx
+            .send(Ok(Event::Key(key('y'))))
+            .expect("send allow key");
+
+        wait_for_workers_completed(
+            &mut team_rx,
+            &["denied-worker", "denied-worker-2", "allowed-worker"],
+            case.label,
+        )
+        .await;
+        drop(event_tx);
+    });
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("{case_label}: run_loop timed out"))
+    .unwrap_or_else(|err| panic!("{case_label}: run_loop failed: {err:#}"));
+    driver.await.expect("driver task");
+
+    let snapshots = team.shutdown_all().await;
+    assert_sibling_permission_outcomes(&app, &wire, &recorded, &runs, &snapshots, case);
+}
+
+struct SiblingToolRuns {
+    denied: Arc<StubTool>,
+    allowed: Arc<StubTool>,
+    readonly: Arc<StubTool>,
+}
+
+struct SiblingPermissionFixture {
+    permission_handler: Arc<TuiPermissionHandler>,
+    permission_rx: PermissionRequestReceiver,
+    wire: Arc<RoutingWire>,
+    team: TeamHandle,
+    team_rx: mpsc::UnboundedReceiver<TeamEvent>,
+    runs: SiblingToolRuns,
+}
+
+impl SiblingPermissionFixture {
+    fn new() -> Self {
+        let (permission_handler, permission_rx) = permission_channel();
+        let runs = SiblingToolRuns {
+            denied: Arc::new(StubTool::new("tool_denied").with_output("denied ran")),
+            allowed: Arc::new(StubTool::new("tool_allowed").with_output("allowed ok")),
+            readonly: Arc::new(
+                StubTool::new("tool_readonly")
+                    .with_output("readonly ok")
+                    .read_only(),
+            ),
+        };
+
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::clone(&runs.denied) as Arc<dyn Tool>);
+        tools.register(Arc::clone(&runs.allowed) as Arc<dyn Tool>);
+        tools.register(Arc::clone(&runs.readonly) as Arc<dyn Tool>);
+
+        let wire = Arc::new(RoutingWire::new(BTreeMap::from([
+            (
+                "denied-worker".to_owned(),
+                vec![
+                    tool_call_turn(
+                        "call-denied-1",
+                        "tool_denied",
+                        json!({ "target": "denied-1" }),
+                    ),
+                    text_turn("denied worker 1 done"),
+                ],
+            ),
+            (
+                "denied-worker-2".to_owned(),
+                vec![
+                    tool_call_turn(
+                        "call-denied-2",
+                        "tool_denied",
+                        json!({ "target": "denied-2" }),
+                    ),
+                    text_turn("denied worker 2 done"),
+                ],
+            ),
+            (
+                "allowed-worker".to_owned(),
+                vec![
+                    tool_call_turn(
+                        "call-allowed",
+                        "tool_allowed",
+                        json!({ "target": "allowed" }),
+                    ),
+                    text_turn("allowed worker done"),
+                ],
+            ),
+            (
+                "readonly-worker".to_owned(),
+                vec![
+                    tool_call_turn(
+                        "call-readonly",
+                        "tool_readonly",
+                        json!({ "target": "readonly" }),
+                    ),
+                    text_turn("readonly worker done"),
+                ],
+            ),
+        ])));
+
+        let spawner = AgentSpawner::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(tools),
+            TEST_MODEL,
+        )
+        .with_permission_handler(Arc::clone(&permission_handler) as Arc<dyn PermissionHandler>);
+        let (team_tx, team_rx) = mpsc::unbounded_channel();
+        let team = TeamHandle::new(spawner).with_event_sender(team_tx);
+
+        Self {
+            permission_handler,
+            permission_rx,
+            wire,
+            team,
+            team_rx,
+            runs,
+        }
+    }
+}
+
+fn spawn_worker(team: &TeamHandle, name: &str, case_label: &str) {
+    let spec = SpawnSpec {
+        system_prompt: Some(name.to_owned()),
+        ..SpawnSpec::new(format!("run {name}"), "/workspace")
+    };
+    _ = team
+        .spawn_agent(
+            TeamSpawnOptions {
+                name: Some(name.to_owned()),
+                ..TeamSpawnOptions::default()
+            },
+            spec,
+        )
+        .unwrap_or_else(|err| panic!("{case_label}: failed to spawn `{name}`: {err}"));
+}
+
+async fn wait_for_queued_permissions(
+    permission_rx: &PermissionRequestReceiver,
+    expected: usize,
+    case_label: &str,
+) {
+    tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, async {
+        while permission_rx.len() < expected {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        let got = permission_rx.len();
+        panic!(
+            "{case_label}: timed out waiting for {expected} queued permission requests (got {got})"
+        );
+    });
+    assert_eq!(
+        permission_rx.len(),
+        expected,
+        "{case_label}: expected exactly {expected} queued permission requests"
+    );
+}
+
+async fn wait_for_workers_completed(
+    team_rx: &mut mpsc::UnboundedReceiver<TeamEvent>,
+    expected_workers: &[&str],
+    case_label: &str,
+) {
+    let mut completed = HashSet::new();
+    let wait = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, async {
+        while completed.len() < expected_workers.len() {
+            let event = team_rx.recv().await.unwrap_or_else(|| {
+                panic!(
+                    "{case_label}: team event channel closed before all workers completed (completed={completed:?})"
+                )
+            });
+            if let TeamEvent::StateChanged { name, state, .. } = event {
+                match state {
+                    TeammateState::Completed => {
+                        if expected_workers.contains(&name.as_str()) {
+                            _ = completed.insert(name);
+                        }
+                    }
+                    TeammateState::Failed(err) => {
+                        panic!("{case_label}: worker `{name}` failed unexpectedly: {err}");
+                    }
+                    TeammateState::Cancelled => {
+                        panic!("{case_label}: worker `{name}` was cancelled unexpectedly");
+                    }
+                    TeammateState::Running | TeammateState::Waiting => {}
+                }
+            }
+        }
+    })
+    .await;
+    assert!(
+        wait.is_ok(),
+        "{case_label}: timed out waiting for workers {expected_workers:?} to complete (completed={completed:?})"
+    );
+}
+
+async fn wait_for_permission_prompt_frame(
+    frames_rx: &mut mpsc::UnboundedReceiver<String>,
+    tool_name: &str,
+    target: &str,
+    case_label: &str,
+) {
+    let context = format!("{case_label}: permission prompt for `{tool_name}` ({target})");
+    _ = wait_for_frame(
+        frames_rx,
+        |frame| {
+            frame.contains("Permission Required")
+                && frame.contains(tool_name)
+                && frame.contains(target)
+        },
+        &context,
+    )
+    .await;
+}
+
+fn assert_sibling_permission_outcomes(
+    app: &App,
+    wire: &RoutingWire,
+    recorded: &Mutex<Vec<HookInput>>,
+    runs: &SiblingToolRuns,
+    snapshots: &[TeammateSnapshot],
+    case: DenyCase,
+) {
+    let case_label = case.label;
+    assert_eq!(
+        runs.denied.call_count(),
+        0,
+        "{case_label}: denied tool must not execute"
+    );
+    assert_eq!(
+        runs.allowed.call_count(),
+        1,
+        "{case_label}: allowed sibling tool must execute once"
+    );
+    assert_eq!(
+        runs.readonly.call_count(),
+        1,
+        "{case_label}: read-only sibling tool must execute once"
+    );
+    assert!(
+        app.active_permission_prompt().is_none(),
+        "{case_label}: expected no active permission prompt after sibling resolution"
+    );
+
+    let fired = recorded.lock().expect("lock recorded");
+    assert_sibling_prompt_wait_hooks(&fired, case);
+
+    assert_worker_tool_result(
+        wire,
+        "denied-worker",
+        "call-denied-1",
+        true,
+        "Permission denied",
+        case_label,
+    );
+    assert_worker_tool_result(
+        wire,
+        "denied-worker-2",
+        "call-denied-2",
+        true,
+        "Permission denied",
+        case_label,
+    );
+    assert_worker_tool_result(
+        wire,
+        "allowed-worker",
+        "call-allowed",
+        false,
+        "allowed ok",
+        case_label,
+    );
+    assert_worker_tool_result(
+        wire,
+        "readonly-worker",
+        "call-readonly",
+        false,
+        "readonly ok",
+        case_label,
+    );
+
+    for worker in [
+        "denied-worker",
+        "denied-worker-2",
+        "allowed-worker",
+        "readonly-worker",
+    ] {
+        let state = snapshots
+            .iter()
+            .find(|snap| snap.name == worker)
+            .map(|snap| &snap.state);
+        assert_eq!(
+            state,
+            Some(&TeammateState::Completed),
+            "{case_label}: worker `{worker}` final snapshot state"
+        );
+    }
+}
+
+fn assert_sibling_prompt_wait_hooks(fired: &[HookInput], case: DenyCase) {
+    let case_label = case.label;
+    let expected_tools: &[&str] = if case.caches_session_denial {
+        &["tool_denied", "tool_allowed"]
+    } else {
+        &["tool_denied", "tool_denied", "tool_allowed"]
+    };
+    let expected_len = expected_tools.len();
+    assert_eq!(
+        fired.len(),
+        expected_len,
+        "{case_label}: expected {expected_len} PermissionConfirm PromptWait hooks: {fired:?}"
+    );
+    for (idx, expected_tool) in expected_tools.iter().copied().enumerate() {
+        assert_eq!(
+            fired[idx].event,
+            HookEvent::PromptWait,
+            "{case_label}: hook[{idx}] event"
+        );
+        assert_eq!(
+            fired[idx].wait_kind,
+            Some(PromptWaitKind::PermissionConfirm),
+            "{case_label}: hook[{idx}] wait_kind"
+        );
+        assert_eq!(
+            fired[idx].tool_name.as_deref(),
+            Some(expected_tool),
+            "{case_label}: hook[{idx}] tool_name"
+        );
+    }
+}
+
+fn assert_worker_tool_result(
+    wire: &RoutingWire,
+    worker: &str,
+    expected_call_id: &str,
+    expected_is_error: bool,
+    expected_content: &str,
+    case_label: &str,
+) {
+    let requests = wire.recorded_for(worker);
+    assert_eq!(
+        requests.len(),
+        2,
+        "{case_label}: worker `{worker}` should complete two wire turns (tool call + final turn)"
+    );
+    let messages = &requests[1].messages;
+    let (content, is_error) = find_tool_result(&requests[1], expected_call_id).unwrap_or_else(|| {
+        panic!(
+            "{case_label}: worker `{worker}` missing ToolResult for `{expected_call_id}` in {messages:?}"
+        )
+    });
+    assert_eq!(
+        is_error, expected_is_error,
+        "{case_label}: worker `{worker}` ToolResult is_error mismatch (content={content:?})"
+    );
+    if expected_is_error {
+        assert!(
+            content.contains(expected_content),
+            "{case_label}: worker `{worker}` expected error containing {expected_content:?}, got {content:?}"
+        );
+    } else {
+        assert_eq!(
+            content, expected_content,
+            "{case_label}: worker `{worker}` ToolResult content mismatch"
+        );
+    }
 }
