@@ -431,12 +431,11 @@ mod tests {
         );
         let contains_pair = |flag: &str, path: &Path| {
             argv.windows(2)
-                .any(|w| w[0] == OsString::from(flag) && w[1] == path.as_os_str())
+                .any(|w| w[0] == flag && w[1] == path.as_os_str())
         };
         let triple_pos = |flag: &str, src: &Path, dst: &Path| {
-            argv.windows(3).position(|w| {
-                w[0] == OsString::from(flag) && w[1] == src.as_os_str() && w[2] == dst.as_os_str()
-            })
+            argv.windows(3)
+                .position(|w| w[0] == flag && w[1] == src.as_os_str() && w[2] == dst.as_os_str())
         };
 
         let workdir_pos = triple_pos("--bind", &workdir, &workdir).expect("workdir bind");
@@ -466,6 +465,6 @@ mod tests {
     #[test]
     fn build_network_seccomp_filter_compiles_bpf_program() {
         let bpf = build_network_seccomp_filter().expect("compile seccomp BPF filter");
-        assert!(!bpf.is_empty());
+        assert_ne!(bpf, [] as [seccompiler::sock_filter; 0]);
     }
 }
