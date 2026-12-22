@@ -35,6 +35,7 @@ use self::plugins::{
 };
 pub(crate) use self::plugins::{
     SubagentWiring, build_attachment_resolver, build_tool_registry, collect_plugin_prompt_sections,
+    collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,
     fold_configured_plugins, merge_inline_plugin_tables, resolve_effective_plugins,
     resolve_official_plugin_binary, shutdown_plugins,
 };
@@ -111,6 +112,7 @@ pub(crate) struct AcpSessionPluginRefresherInputs {
     pub(crate) session_store: Option<Arc<std::sync::Mutex<ox_core::session::SessionStore>>>,
     pub(crate) host_callback: Arc<WorkspaceHostCallback>,
     pub(crate) clients: Vec<Arc<PluginClient>>,
+    pub(crate) cached_sections: std::collections::HashMap<String, Vec<PromptSection>>,
     pub(crate) explicit_system: Option<String>,
 }
 
@@ -149,6 +151,10 @@ impl AcpSessionPluginRefresher {
             .clients
             .iter()
             .find(|client| client.manifest().name == plugin_name)
+            && !client
+                .negotiated_protocol()
+                .capabilities
+                .dynamic_prompt_sections
         {
             self.cached_sections.insert(
                 plugin_name.to_owned(),
@@ -656,13 +662,6 @@ impl WorkspaceRuntime {
         &self,
         inputs: AcpSessionPluginRefresherInputs,
     ) -> AcpSessionPluginRefresher {
-        let mut cached_sections = std::collections::HashMap::new();
-        for client in &inputs.clients {
-            cached_sections.insert(
-                client.manifest().name.clone(),
-                client.manifest().prompt_sections.clone(),
-            );
-        }
         AcpSessionPluginRefresher {
             session_id: inputs.session_id,
             workdir: inputs.workdir,
@@ -675,7 +674,7 @@ impl WorkspaceRuntime {
             session_store: inputs.session_store,
             host_callback: inputs.host_callback,
             clients: inputs.clients,
-            cached_sections,
+            cached_sections: inputs.cached_sections,
             extension_hooks: self.runtime.extensions.hooks.clone(),
             instruction_files: self.runtime.extensions.instruction_files.clone(),
             prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),

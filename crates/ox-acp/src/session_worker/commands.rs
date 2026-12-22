@@ -403,15 +403,13 @@ impl SessionWorker {
         };
         match result {
             Ok(output) => {
-                if let Some(manifest) = &output.manifest {
+                if output.manifest.is_some() {
                     let prompt_params = PromptSectionsParams {
                         cwd: Some(self.session.agent().workdir().to_path_buf()),
                         trusted,
                     };
                     let refreshed_sections =
-                        fetch_refreshed_prompt_sections(&client, plugin_name, &prompt_params)
-                            .await
-                            .or_else(|| Some(manifest.prompt_sections.clone()));
+                        fetch_refreshed_prompt_sections(&client, plugin_name, &prompt_params).await;
                     if self
                         .apply_plugin_manifest_refresh(plugin_name, refreshed_sections)
                         .await
@@ -489,11 +487,10 @@ impl SessionWorker {
             };
             match result {
                 Ok(output) => {
-                    if let Some(manifest) = &output.manifest {
+                    if output.manifest.is_some() {
                         let refreshed_prompt_sections =
                             fetch_refreshed_prompt_sections(&client, &plugin_name, &prompt_params)
-                                .await
-                                .or_else(|| Some(manifest.prompt_sections.clone()));
+                                .await;
                         if let Some(tx) = cmd_tx.upgrade() {
                             _ = tx.send(SessionCommand::RefreshPluginManifest {
                                 plugin_name: plugin_name.clone(),

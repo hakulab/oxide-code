@@ -96,14 +96,7 @@ fn spawn_plugin_command_inner(
             .await;
         let refreshed_prompt_sections = match &result {
             Ok(output) if output.manifest.is_some() => {
-                fetch_refreshed_prompt_sections(&client, &plugin, &prompt_params)
-                    .await
-                    .or_else(|| {
-                        output
-                            .manifest
-                            .as_ref()
-                            .map(|manifest| manifest.prompt_sections.clone())
-                    })
+                fetch_refreshed_prompt_sections(&client, &plugin, &prompt_params).await
             }
             _ => None,
         };

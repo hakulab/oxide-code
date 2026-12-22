@@ -25,7 +25,8 @@ use crate::workspace::{
     AcpSessionPluginRefresher, AcpSessionPluginRefresherInputs, BuildAgentInputs, PluginChannels,
     ResolveWorkspaceOptions, SessionContextUpdate, SubagentWiring, WorkspacePlugins,
     WorkspaceRuntime, build_attachment_resolver, build_tool_registry,
-    collect_plugin_prompt_sections, discover_skills, resolve_workspace_trust, shutdown_plugins,
+    collect_plugin_prompt_sections_by_plugin, discover_skills, flatten_plugin_prompt_sections,
+    resolve_workspace_trust, shutdown_plugins,
 };
 
 pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
@@ -130,8 +131,14 @@ impl AcpSessionFactory {
         agent_cfg.max_output_tokens = default_target.max_output_tokens;
         agent_cfg.reasoning_effort = reasoning_effort;
         agent_cfg.session_mode = default_mode;
+        let prompt_sections_by_plugin = collect_plugin_prompt_sections_by_plugin(
+            &self.plugins.clients,
+            &workdir,
+            trust_decision,
+        )
+        .await;
         let prompt_sections =
-            collect_plugin_prompt_sections(&self.plugins.clients, &workdir, trust_decision).await;
+            flatten_plugin_prompt_sections(&self.plugins.clients, &prompt_sections_by_plugin);
         let permission_handler = req.permission_handler;
         let (tools, session_context) = self.build_session_tools(
             &workdir,
@@ -168,6 +175,7 @@ impl AcpSessionFactory {
                     session_store: self.session_store.clone(),
                     host_callback: Arc::clone(&self.plugins.host_callback),
                     clients: self.plugins.clients.clone(),
+                    cached_sections: prompt_sections_by_plugin,
                     explicit_system: self.explicit_system.clone(),
                 });
         Ok(self.wrap_acp_session(

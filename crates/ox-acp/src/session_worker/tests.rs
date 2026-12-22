@@ -1674,6 +1674,7 @@ async fn connect_manifest_refresh_plugin() -> (
     ox_core::plugin::PluginManifest,
 ) {
     let mut initial = ox_core::plugin::PluginManifest::new("mcp", "0.2.0");
+    initial.capabilities.dynamic_prompt_sections = true;
     initial.commands.push(ox_core::plugin::PluginCommand {
         name: "mcp".into(),
         description: "Manage MCP servers".into(),
@@ -1688,12 +1689,11 @@ async fn connect_manifest_refresh_plugin() -> (
         default_keybinding: None,
         arguments: Vec::new(),
     });
-    refreshed
-        .prompt_sections
-        .push(ox_core::prompt::PromptSection {
-            name: "mcp_tools".into(),
-            content: "## MCP Tools".into(),
-        });
+    let dynamic_section = ox_core::prompt::PromptSection {
+        name: "mcp_tools".into(),
+        content: "## MCP Tools".into(),
+    };
+    refreshed.prompt_sections.push(dynamic_section.clone());
 
     let manifest_for_reply = refreshed.clone();
     let client = ox_core::test_support::ScriptedPlugin::new(initial.clone())
@@ -1702,6 +1702,11 @@ async fn connect_manifest_refresh_plugin() -> (
                 "content": "Reconnected MCP servers.",
                 "mode": "markdown",
                 "manifest": manifest_for_reply.clone(),
+            }))
+        })
+        .on_request("prompt/sections", move |_params| {
+            ox_core::test_support::ScriptedReply::Result(json!({
+                "sections": [dynamic_section.clone()],
             }))
         })
         .connect()
