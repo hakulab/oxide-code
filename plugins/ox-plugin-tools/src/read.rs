@@ -88,7 +88,8 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
         let metadata = file
             .metadata()
             .map_err(|err| ToolError::path_io(&display_path, err))?;
-        let stamp = FileStamp::from_metadata(&metadata)?;
+        let stamp = FileStamp::from_metadata(&metadata)
+            .map_err(|err| ToolError::path_io(&display_path, err))?;
         Ok((file, canonical, stamp))
     })
     .await

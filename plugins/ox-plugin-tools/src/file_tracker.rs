@@ -1,6 +1,7 @@
 //! File modification tracking for read-before-edit and external drift detection.
 
 use std::collections::HashMap;
+use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -22,7 +23,7 @@ pub(crate) struct FileStamp {
 
 impl FileStamp {
     /// Captures a [`FileStamp`] from already-fetched file metadata.
-    pub(crate) fn from_metadata(meta: &std::fs::Metadata) -> Result<Self, ToolError> {
+    pub(crate) fn from_metadata(meta: &std::fs::Metadata) -> io::Result<Self> {
         Ok(Self {
             dev: meta.dev(),
             ino: meta.ino(),
@@ -58,8 +59,10 @@ impl FileTracker {
         session_id: Option<&str>,
         path: &Path,
     ) -> Result<(), ToolError> {
-        let canonical = std::fs::canonicalize(path)?;
-        let stamp = read_stamp(&canonical)?;
+        let display = path.display().to_string();
+        let canonical =
+            std::fs::canonicalize(path).map_err(|err| ToolError::path_io(&display, err))?;
+        let stamp = read_stamp(&canonical, &display)?;
         self.insert_stamp(session_id, canonical, stamp);
         Ok(())
     }
@@ -81,16 +84,17 @@ impl FileTracker {
         &self,
         session_id: Option<&str>,
         path: &Path,
+        display_path: &str,
     ) -> Result<PathBuf, ToolError> {
         let canonical = match std::fs::canonicalize(path) {
             Ok(target) => target,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound && path.is_symlink() => {
+            Err(err) if err.kind() == io::ErrorKind::NotFound && path.is_symlink() => {
                 return Err(ToolError::PreconditionFailed(format!(
                     "cannot modify dangling symlink '{}'",
                     path.display()
                 )));
             }
-            Err(err) => return Err(err.into()),
+            Err(err) => return Err(ToolError::path_io(display_path, err)),
         };
         let key = (session_id.map(str::to_owned), canonical);
         let recorded = lock_unpoisoned(&self.stamps).get(&key).copied();
@@ -103,7 +107,7 @@ impl FileTracker {
             )));
         };
 
-        let current = read_stamp(&canonical)?;
+        let current = read_stamp(&canonical, display_path)?;
         if current != expected {
             return Err(ToolError::PreconditionFailed(format!(
                 "file '{}' has been modified since it was last read. Read it again before editing",
@@ -115,9 +119,9 @@ impl FileTracker {
     }
 }
 
-fn read_stamp(path: &Path) -> Result<FileStamp, ToolError> {
-    let meta = std::fs::metadata(path)?;
-    FileStamp::from_metadata(&meta)
+fn read_stamp(path: &Path, display_path: &str) -> Result<FileStamp, ToolError> {
+    let meta = std::fs::metadata(path).map_err(|err| ToolError::path_io(display_path, err))?;
+    FileStamp::from_metadata(&meta).map_err(|err| ToolError::path_io(display_path, err))
 }
 
 #[cfg(test)]
@@ -136,11 +140,13 @@ mod tests {
 
         let tracker = FileTracker::new();
         tracker.record_read(None, &file).expect("record read");
-        tracker.check_unchanged(None, &file).expect("unchanged");
+        tracker
+            .check_unchanged(None, &file, "sample.txt")
+            .expect("unchanged");
 
         fs::write(&file, "hello world!").expect("external write");
         let err = tracker
-            .check_unchanged(None, &file)
+            .check_unchanged(None, &file, "sample.txt")
             .expect_err("detect drift");
         assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("modified")));
     }
@@ -152,19 +158,19 @@ mod tests {
         fs::write(&file, "hello").expect("write original");
 
         let tracker = FileTracker::new();
-        let before = read_stamp(&file).expect("read initial stamp");
+        let before = read_stamp(&file, "sample.txt").expect("read initial stamp");
         tracker.record_read(None, &file).expect("record read");
 
         let replacement = dir.path().join("replacement.txt");
         fs::write(&replacement, "world").expect("write replacement");
         fs::rename(&replacement, &file).expect("atomic rename");
 
-        let after = read_stamp(&file).expect("read new stamp");
+        let after = read_stamp(&file, "sample.txt").expect("read new stamp");
         assert_eq!(before.len, after.len);
         assert_ne!(before.ino, after.ino);
 
         let err = tracker
-            .check_unchanged(None, &file)
+            .check_unchanged(None, &file, "sample.txt")
             .expect_err("inode change must fail precondition");
         assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("modified")));
     }
@@ -177,7 +183,7 @@ mod tests {
 
         let tracker = FileTracker::new();
         let err = tracker
-            .check_unchanged(None, &file)
+            .check_unchanged(None, &file, "sample.txt")
             .expect_err("requires read");
         assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("must be read")));
     }

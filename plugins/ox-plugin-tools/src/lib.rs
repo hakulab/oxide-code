@@ -442,17 +442,24 @@ pub(crate) async fn commit_tracked_write(
     ctx: &ToolContext,
     _mutation: &AsyncMutexGuard<'_, ()>,
     target: WriteTarget,
+    display_path: &str,
     content: String,
 ) -> Result<(PathBuf, String), ToolError> {
     if ctx.cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
     }
 
+    let display_path = display_path.to_owned();
     let (canonical, stamp, post_sha256) = tokio::task::spawn_blocking(move || {
         let post_sha256 = sha256_hex(content.as_bytes());
         let (file, canonical) = match target {
             WriteTarget::New(path) => match ox_sys::fs::atomic_create(&path, content) {
-                Ok(file) => (file, path.canonicalize()?),
+                Ok(file) => {
+                    let canonical = path
+                        .canonicalize()
+                        .map_err(|err| ToolError::path_io(&display_path, err))?;
+                    (file, canonical)
+                }
                 Err(err)
                     if err.kind() == io::ErrorKind::AlreadyExists
                         && path.symlink_metadata().is_ok() =>
@@ -462,12 +469,20 @@ pub(crate) async fn commit_tracked_write(
                         path.display()
                     )));
                 }
-                Err(err) => return Err(err.into()),
+                Err(err) => return Err(ToolError::path_io(&display_path, err)),
             },
-            WriteTarget::Existing(path) => (ox_sys::fs::atomic_write(&path, content)?, path),
+            WriteTarget::Existing(path) => {
+                let file = ox_sys::fs::atomic_write(&path, content)
+                    .map_err(|err| ToolError::path_io(&display_path, err))?;
+                (file, path)
+            }
         };
         // Another process may already have replaced the file at this path.
-        let stamp = FileStamp::from_metadata(&file.metadata()?)?;
+        let metadata = file
+            .metadata()
+            .map_err(|err| ToolError::path_io(&display_path, err))?;
+        let stamp = FileStamp::from_metadata(&metadata)
+            .map_err(|err| ToolError::path_io(&display_path, err))?;
         Ok((canonical, stamp, post_sha256))
     })
     .await
