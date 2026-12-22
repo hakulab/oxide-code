@@ -33,6 +33,7 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 
+use super::super::actions::MOUSE_CAPTURE_NOTICE_KEY;
 use super::super::{
     EditorOutcome, FRAME_INTERVAL, RedrawState, SignalEvent, StatuslineRefresher,
     SyncOutputBackend, draw_synchronized, handle_notice_expiry, notice_expiry_deadline,
@@ -43,11 +44,16 @@ use super::{
     delegate_test_backend_methods, run_loop_with_noop_handlers, run_test_loop,
     wait_for_frame_containing,
 };
-use crate::app::{App, AppStatus, PERMISSION_GUARD_WINDOW, TaskState, TranscriptEntry};
-use crate::notices::{Notice, NoticeAction, NoticeSeverity};
+use crate::app::{
+    App, AppStatus, FullscreenMode, PERMISSION_GUARD_WINDOW, TaskState, TranscriptEntry,
+};
+use crate::input::keymap::{CommandId, KeyChord};
+use crate::notices::{
+    DEFAULT_TOAST_DURATION, Notice, NoticeAction, NoticeLifetime, NoticeSeverity,
+};
 use crate::render::statusline::StatusLineConfig;
 use crate::test_support::{
-    buffer_text, ctrl, enqueue_bash_permission, find_rendered_text, key, spawn_subagent_event,
+    alt, buffer_text, ctrl, enqueue_bash_permission, find_rendered_text, key, spawn_subagent_event,
     test_app,
 };
 
@@ -953,7 +959,7 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
     assert!(app.open_task_preview(0));
 
     let mut raw_events = vec![Ok(Event::Key(key('m')))];
-    push_command_events(&mut raw_events, "focus on tests");
+    raw_events.extend(line_events("focus on tests"));
 
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
     let mut events = Box::pin(stream::iter(raw_events));
@@ -975,7 +981,7 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
 
     mailbox.unregister("worker-1");
     let mut err_events = vec![Ok(Event::Key(key('m')))];
-    push_command_events(&mut err_events, "after exit");
+    err_events.extend(line_events("after exit"));
     let mut events = Box::pin(stream::iter(err_events));
     run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
         .await
@@ -1009,7 +1015,7 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
     ));
     assert!(no_mailbox_app.open_task_preview(0));
     let mut unavail_events = vec![Ok(Event::Key(key('m')))];
-    push_command_events(&mut unavail_events, "ping");
+    unavail_events.extend(line_events("ping"));
     let mut events = Box::pin(stream::iter(unavail_events));
     run_loop_with_noop_handlers(&mut terminal, &mut no_mailbox_app, &mut events)
         .await
@@ -1025,11 +1031,8 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
 #[tokio::test]
 async fn run_loop_handles_compact_action_and_reports_outcome() {
     let mut app = test_app();
-    let mut raw_events = Vec::new();
-    push_command_events(&mut raw_events, "/compact");
-
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
-    let mut events = Box::pin(stream::iter(raw_events));
+    let mut events = Box::pin(stream::iter(line_events("/compact")));
     run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
         .await
         .expect("run_loop should handle /compact");
@@ -1037,13 +1040,6 @@ async fn run_loop_handles_compact_action_and_reports_outcome() {
     assert!(app.entries().iter().any(|entry| {
         matches!(entry, TranscriptEntry::System(msg) if msg.contains("Nothing to compact"))
     }));
-}
-
-fn push_command_events(out: &mut Vec<io::Result<Event>>, text: &str) {
-    for ch in text.chars() {
-        out.push(Ok(Event::Key(key(ch))));
-    }
-    out.push(Ok(Event::Key(key(KeyCode::Enter))));
 }
 
 #[tokio::test]
@@ -1055,12 +1051,8 @@ async fn run_loop_dispatches_write_file_and_copy_actions() {
         Message::assistant("reply text"),
     ]);
 
-    let mut raw_events = Vec::new();
-    push_command_events(
-        &mut raw_events,
-        &format!("/export {}", export_path.display()),
-    );
-    push_command_events(&mut raw_events, "/copy");
+    let mut raw_events = line_events(&format!("/export {}", export_path.display()));
+    raw_events.extend(line_events("/copy"));
     raw_events.push(Ok(Event::Key(ctrl('c'))));
     raw_events.push(Ok(Event::Key(ctrl('c'))));
 
@@ -2666,7 +2658,7 @@ async fn run_loop_manual_compact_queues_prompt_and_ignores_duplicate_compact() {
         send_line(&events_tx, "/compact");
         _ = wait_for_frame_containing(&mut frames_rx, "Compacting context...").await;
 
-        // Duplicate /compact during manual compaction must warn instead of queueing pending_compact.
+        // Duplicate /compact during manual compaction warns instead of queueing pending_compact.
         send_line(&events_tx, "/compact again");
         _ = wait_for_frame_containing(&mut frames_rx, "Compaction is already in progress.").await;
 
@@ -2791,6 +2783,204 @@ async fn run_loop_drops_rejected_prompt_before_next_accepted_prompt() {
     );
 }
 
+#[tokio::test]
+async fn run_loop_handles_set_mouse_capture_success() {
+    let mut app = test_app();
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+    let mut recorded = Vec::new();
+    let mut signals = stream::pending();
+
+    let steps = [
+        ("/mouse on", true, "Mouse capture: on (session only)"),
+        (
+            "/mouse off",
+            false,
+            "Mouse capture: off, native text selection enabled (session only)",
+        ),
+        (
+            "/mouse off",
+            false,
+            "Mouse capture: off, native text selection enabled (session only)",
+        ),
+        ("/mouse on", true, "Mouse capture: on (session only)"),
+    ];
+
+    for (idx, (cmd, expected_enabled, expected_message)) in steps.into_iter().enumerate() {
+        let label = format!("step {idx} ({cmd})");
+        let mut step_events = Box::pin(stream::iter(line_events(cmd)));
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut step_events,
+            &mut signals,
+            TestHost {
+                on_set_mouse_capture: Box::new(|_, enabled| {
+                    recorded.push(enabled);
+                    Ok(())
+                }),
+                ..TestHost::default()
+            },
+        )
+        .await
+        .unwrap_or_else(|err| panic!("{label}: run_loop failed: {err}"));
+
+        assert_eq!(app.mouse_capture(), expected_enabled, "{label}");
+        assert_mouse_capture_notice(&app, NoticeSeverity::Info, expected_message, &label);
+    }
+
+    assert_eq!(recorded, vec![true, false, false, true]);
+}
+
+#[tokio::test]
+async fn run_loop_handles_set_mouse_capture_error() {
+    let cases = [
+        (
+            true,
+            "/mouse on",
+            "Failed to enable mouse capture (still on): tty write failed",
+        ),
+        (
+            false,
+            "/mouse on",
+            "Failed to enable mouse capture (still off): tty write failed",
+        ),
+        (
+            true,
+            "/mouse off",
+            "Failed to disable mouse capture (still on, hold Shift to select): tty write failed",
+        ),
+        (
+            false,
+            "/mouse off",
+            "Failed to disable mouse capture (still off): tty write failed",
+        ),
+    ];
+
+    for (initial_mouse_capture, cmd, expected_message) in cases {
+        let label = format!("initial={initial_mouse_capture}, cmd={cmd}");
+        let mut app = test_app().with_mouse_capture(initial_mouse_capture);
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+        let mut signals = stream::pending();
+
+        let mut err_input = line_events(cmd);
+        err_input.push(Ok(Event::Key(key('z'))));
+        let mut err_events = Box::pin(stream::iter(err_input));
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut err_events,
+            &mut signals,
+            TestHost {
+                on_set_mouse_capture: Box::new(|_, _| bail!("tty write failed")),
+                ..TestHost::default()
+            },
+        )
+        .await
+        .unwrap_or_else(|err| panic!("{label}: run_loop should survive failure: {err}"));
+
+        assert_eq!(
+            app.mouse_capture(),
+            initial_mouse_capture,
+            "{label}: failed terminal toggle must leave app mouse_capture unchanged"
+        );
+        assert_eq!(
+            app.input(),
+            "z",
+            "{label}: event loop should continue after mouse capture failure"
+        );
+        assert_mouse_capture_notice(&app, NoticeSeverity::Error, expected_message, &label);
+    }
+}
+
+#[tokio::test]
+async fn run_loop_reports_mouse_capture_notices_in_fullscreen() {
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+    let mut signals = stream::pending();
+    let mut app =
+        test_app().with_messages(vec![Message::user("first"), Message::assistant("reply")]);
+    app.keymap_mut()
+        .bind(KeyChord::alt('x'), CommandId::ToggleMouseCapture);
+    app.upsert_notice(
+        Notice::new(
+            MOUSE_CAPTURE_NOTICE_KEY,
+            NoticeSeverity::Info,
+            "Mouse capture: on (session only)",
+        )
+        .queued(),
+    );
+    assert!(app.notices().get(MOUSE_CAPTURE_NOTICE_KEY).is_some());
+
+    app.set_input("/rewind".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))));
+
+    let mut ok_events = Box::pin(stream::iter(vec![Ok(Event::Key(alt('x')))]));
+    run_loop(
+        &mut terminal,
+        &mut app,
+        &mut ok_events,
+        &mut signals,
+        TestHost::default(),
+    )
+    .await
+    .expect("run_loop should toggle mouse capture in fullscreen");
+
+    assert!(!app.mouse_capture());
+    assert_eq!(
+        app.notices().get(MOUSE_CAPTURE_NOTICE_KEY),
+        None,
+        "fullscreen mouse capture toggle should clear stale normal-mode notice"
+    );
+    let fs_notice = app
+        .fullscreen_notice()
+        .expect("fullscreen info notice should be set");
+    assert_eq!(fs_notice.severity, NoticeSeverity::Info);
+    assert_eq!(
+        fs_notice.message,
+        "Mouse capture: off, native text selection enabled (session only)"
+    );
+
+    let mut err_events = Box::pin(stream::iter(vec![Ok(Event::Key(alt('x')))]));
+    run_loop(
+        &mut terminal,
+        &mut app,
+        &mut err_events,
+        &mut signals,
+        TestHost {
+            on_set_mouse_capture: Box::new(|_, _| bail!("broken pipe")),
+            ..TestHost::default()
+        },
+    )
+    .await
+    .expect("run_loop should report fullscreen error notice");
+
+    assert!(!app.mouse_capture());
+    let fs_err_notice = app
+        .fullscreen_notice()
+        .expect("fullscreen error notice should be set");
+    assert_eq!(fs_err_notice.severity, NoticeSeverity::Error);
+    assert_eq!(
+        fs_err_notice.message,
+        "Failed to enable mouse capture (still off): broken pipe"
+    );
+}
+
+fn line_events(text: &str) -> Vec<io::Result<Event>> {
+    text.chars()
+        .map(|ch| Ok(Event::Key(key(ch))))
+        .chain(std::iter::once(Ok(Event::Key(key(KeyCode::Enter)))))
+        .collect()
+}
+
+fn send_line(events_tx: &mpsc::UnboundedSender<io::Result<Event>>, text: &str) {
+    for ch in text.chars() {
+        events_tx.send(Ok(Event::Key(key(ch)))).expect("send char");
+    }
+    events_tx
+        .send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("send enter");
+}
+
 async fn prompt_block_hook_runner(
     blocked_prompt: &'static str,
     reason: &'static str,
@@ -2820,11 +3010,23 @@ async fn prompt_block_hook_runner(
     HookRunner::new(Vec::new()).with_plugins(vec![plugin])
 }
 
-fn send_line(events_tx: &mpsc::UnboundedSender<io::Result<Event>>, text: &str) {
-    for ch in text.chars() {
-        events_tx.send(Ok(Event::Key(key(ch)))).expect("send char");
-    }
-    events_tx
-        .send(Ok(Event::Key(key(KeyCode::Enter))))
-        .expect("send enter");
+fn assert_mouse_capture_notice(
+    app: &App,
+    severity: NoticeSeverity,
+    expected_message: &str,
+    context: &str,
+) {
+    let notice = app
+        .notices()
+        .get(MOUSE_CAPTURE_NOTICE_KEY)
+        .unwrap_or_else(|| panic!("{context}: mouse capture notice should be present"));
+    assert_eq!(notice.severity, severity, "{context}");
+    assert_eq!(
+        notice.lifetime,
+        NoticeLifetime::Queued {
+            duration: DEFAULT_TOAST_DURATION,
+        },
+        "{context}"
+    );
+    assert_eq!(notice.message, expected_message, "{context}");
 }

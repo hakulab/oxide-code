@@ -9,6 +9,7 @@ use ratatui::text::Span;
 use ratatui::widgets::Borders;
 use unicode_width::UnicodeWidthStr as _;
 
+use super::chrome::{build_notice_bar_parts, render_notice_bar};
 use super::diff_pane::{DiffPaneRenderCtx, render_diff_pane};
 use super::primitives::{WIDE_SPLIT_MIN_WIDTH, bordered_block};
 use super::render_main_layout;
@@ -221,18 +222,50 @@ fn render_narrow_fullscreen(
     frame_area: Rect,
     hits: &mut HitMap,
 ) {
+    let ascii = ctx.config.glyphs.is_ascii();
+    let notice_parts = build_notice_bar_parts(ctx.app, ctx.render, ctx.config, ascii);
     let sl_h = if ctx.config.layout.slots.contains(&LayoutSlot::Statusline) {
         statusline_height(ctx.app)
     } else {
         0
     };
-    if sl_h > 0 && frame_area.height > sl_h {
-        let [side_area, sl_area] =
-            Layout::vertical([Constraint::Min(1), Constraint::Length(sl_h)]).areas(frame_area);
-        render_pane_content(ctx, frame, side_area, hits);
-        render_statusline_with_hits(ctx.app, frame, sl_area, hits);
+    let used_sl_h = if sl_h > 0 && frame_area.height > sl_h {
+        sl_h
     } else {
-        render_pane_content(ctx, frame, frame_area, hits);
+        0
+    };
+    let notice = notice_parts
+        .as_ref()
+        .filter(|_| frame_area.height > used_sl_h.saturating_add(1));
+
+    match (notice, used_sl_h > 0) {
+        (Some(notice), true) => {
+            let [side_area, notice_area, sl_area] = Layout::vertical([
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(used_sl_h),
+            ])
+            .areas(frame_area);
+            render_pane_content(ctx, frame, side_area, hits);
+            render_notice_bar(notice, ctx.render, ascii, frame, notice_area, hits);
+            render_statusline_with_hits(ctx.app, frame, sl_area, hits);
+        }
+        (Some(notice), false) => {
+            let [side_area, notice_area] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(frame_area);
+            render_pane_content(ctx, frame, side_area, hits);
+            render_notice_bar(notice, ctx.render, ascii, frame, notice_area, hits);
+        }
+        (None, true) => {
+            let [side_area, sl_area] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(used_sl_h)])
+                    .areas(frame_area);
+            render_pane_content(ctx, frame, side_area, hits);
+            render_statusline_with_hits(ctx.app, frame, sl_area, hits);
+        }
+        (None, false) => {
+            render_pane_content(ctx, frame, frame_area, hits);
+        }
     }
 }
 

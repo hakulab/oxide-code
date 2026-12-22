@@ -15,14 +15,15 @@ use crate::render::hit_map::{
 const DOUBLE_CLICK_THRESHOLD: Duration = Duration::from_millis(400);
 
 impl App {
-    /// Ignores events with `Shift` held so terminals can perform native text selection.
+    /// Ignores events while mouse capture is disabled or `Shift` is held so terminals can perform
+    /// native text selection.
     pub fn handle_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
         let now = self.task_clock_now();
         self.handle_mouse_at(mouse, now)
     }
 
     pub fn handle_mouse_at(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
-        if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+        if !self.mouse_capture() || mouse.modifiers.contains(KeyModifiers::SHIFT) {
             return None;
         }
         if !matches!(
@@ -33,6 +34,7 @@ impl App {
         ) {
             return None;
         }
+        self.pending_chord = None;
         let cleared_pending_quit = self.clear_pending_quit_at(now);
         if matches!(
             mouse.kind,

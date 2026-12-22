@@ -76,7 +76,7 @@ impl App {
         );
     }
 
-    /// Live-previews the currently highlighted `/theme` picker row when selection or filtering moves.
+    /// Live-previews the highlighted `/theme` picker row when selection or filtering moves.
     pub(super) fn sync_theme_preview(&mut self) {
         let next_entry = {
             let Some(active) = self.overlay.as_mut() else {
@@ -134,7 +134,8 @@ impl App {
         }
     }
 
-    pub(super) fn restore_theme(&mut self, previous: ThemeRestore) {
+    pub(super) fn restore_theme(&mut self, mut previous: ThemeRestore) {
+        previous.tui_config.input.mouse.capture = self.tui_config.input.mouse.capture;
         self.theme = previous.theme;
         self.active_theme_name = previous.theme_name;
         self.hint_engine.set_config(previous.tui_config.hints);

@@ -1052,6 +1052,13 @@ impl App {
         self.tui_config.input.mouse.capture
     }
 
+    pub fn set_mouse_capture(&mut self, enabled: bool) {
+        self.tui_config.input.mouse.capture = enabled;
+        if !enabled {
+            self.last_click = None;
+        }
+    }
+
     pub const fn status(&self) -> &AppStatus {
         self.activity.status()
     }

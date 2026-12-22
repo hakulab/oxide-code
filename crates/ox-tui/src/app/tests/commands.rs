@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use indoc::indoc;
 use ox_core::agent::{
     AgentEvent, AgentStopReason, SteeringMessage, SteeringMode, steering_channel,
@@ -18,12 +19,14 @@ use ox_core::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVI
 use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME};
 use tempfile::TempDir;
 
-use super::super::{App, AppAction, TranscriptEntry};
+use super::super::{App, AppAction, FullscreenMode, TranscriptEntry};
 use super::{alt, ctrl, key, test_app, type_text};
 use crate::ModePolicySummary;
+use crate::input::keymap::{CommandId, KeyChord, KeySequence};
 use crate::input::overlay::Overlay;
 use crate::notices::{NoticeLifetime, NoticeSeverity};
 use crate::permissions::PendingPermissionRequest;
+use crate::render::hit_map::{HitMap, HitTarget};
 use crate::style::config::TuiConfig;
 use crate::test_support::{mock_plugin, plugin_cmd, write_test_skill};
 
@@ -757,111 +760,6 @@ async fn enter_in_slash_popup_prefers_exact_builtin_alias_and_exact_plugin_suffi
     assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(AppAction::Quit));
 }
 
-fn test_model_resolver() -> Arc<ConfigModelResolver> {
-    let catalog = ModelCatalog::from_toml(indoc! {r#"
-        [[models]]
-        id = "test-model"
-        name = "Test Model"
-        provider_wire = "openai"
-        context_window = 128000
-        max_output_tokens = 16384
-        supports_reasoning = true
-        supported_efforts = ["low", "medium", "high"]
-
-        [[models]]
-        id = "test-model-alt"
-        name = "Test Model Alt"
-        provider_wire = "anthropic"
-        context_window = 200000
-        max_output_tokens = 32768
-        supports_reasoning = false
-    "#})
-    .expect("parse test catalog");
-
-    let mut providers = BTreeMap::new();
-    providers.insert(
-        "openai".to_owned(),
-        ProviderConfig {
-            wire: ProviderWire::OpenAi,
-            base_url: Some("http://127.0.0.1:9".to_owned()),
-            api_key: Some("test-key".to_owned()),
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
-        },
-    );
-    providers.insert(
-        "anthropic".to_owned(),
-        ProviderConfig {
-            wire: ProviderWire::Anthropic,
-            base_url: Some("http://127.0.0.1:9".to_owned()),
-            api_key: Some("test-key".to_owned()),
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
-        },
-    );
-
-    let mut models = BTreeMap::new();
-    models.insert(
-        "fast".to_owned(),
-        ModelConfig {
-            provider: "openai".to_owned(),
-            model: TEST_MODEL.to_owned(),
-            extends: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            pricing: None,
-        },
-    );
-    models.insert(
-        "plain".to_owned(),
-        ModelConfig {
-            provider: "anthropic".to_owned(),
-            model: TEST_MODEL_ALT.to_owned(),
-            extends: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            pricing: None,
-        },
-    );
-
-    let parent_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-    let default_target = ResolvedModelTarget {
-        wire: Arc::clone(&parent_wire),
-        model: TEST_MODEL.to_owned(),
-        provider: Some("openai".to_owned()),
-        pricing: None,
-        display_name: Some("Test Model".to_owned()),
-        context_window: Some(128_000),
-        max_output_tokens: Some(16_384),
-        reasoning_effort: None,
-        catalog_model: None,
-    };
-
-    Arc::new(ConfigModelResolver::new(
-        parent_wire,
-        Some("openai".to_owned()),
-        default_target,
-        providers,
-        models,
-        BTreeMap::new(),
-        catalog,
-    ))
-}
-
 #[test]
 fn model_command_and_alt_m_open_select_overlay_filter_and_emit_switch_action() {
     let mut app = test_app()
@@ -1275,4 +1173,462 @@ fn mode_picker_snapshots_candidates_and_avoids_transcript_double_notice() {
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(app.session_mode(), SessionMode::Plan);
+}
+
+#[test]
+fn mouse_command_emits_action_without_mutating_state_and_resyncs_idempotently() {
+    let mut app = test_app();
+    assert!(app.mouse_capture());
+
+    for (cmd, expected) in [
+        ("/mouse", Some(AppAction::SetMouseCapture(false))),
+        ("/mouse toggle", Some(AppAction::SetMouseCapture(false))),
+        ("/mouse on", Some(AppAction::SetMouseCapture(true))),
+        ("/mouse off", Some(AppAction::SetMouseCapture(false))),
+    ] {
+        app.set_input(cmd.into());
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), expected, "{cmd}");
+        assert!(
+            app.mouse_capture(),
+            "{cmd} must not mutate mouse_capture before runner confirmation"
+        );
+    }
+
+    app.set_mouse_capture(false);
+    assert!(!app.mouse_capture());
+
+    for (cmd, expected) in [
+        ("/mouse", Some(AppAction::SetMouseCapture(true))),
+        ("/mouse toggle", Some(AppAction::SetMouseCapture(true))),
+        ("/mouse off", Some(AppAction::SetMouseCapture(false))),
+        ("/mouse on", Some(AppAction::SetMouseCapture(true))),
+    ] {
+        app.set_input(cmd.into());
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), expected, "{cmd}");
+        assert!(
+            !app.mouse_capture(),
+            "{cmd} must not mutate mouse_capture before runner confirmation"
+        );
+    }
+
+    app.set_input("/mouse bogus".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("usage: /mouse [on | off | toggle]")
+    ));
+
+    app.set_mouse_capture(true);
+    app.submit_user_message("working".into(), Vec::new());
+    assert!(app.is_busy());
+    app.set_input("/mouse off".into());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SetMouseCapture(false))
+    );
+}
+
+#[test]
+fn toggle_mouse_capture_works_globally_via_keybinding_and_via_palette() {
+    let mut app = test_app().with_messages(vec![Message::user("hi"), Message::assistant("hello")]);
+    app.keymap_mut()
+        .bind(KeyChord::alt('x'), CommandId::ToggleMouseCapture);
+    app.keymap_mut().bind(
+        "Ctrl+X m"
+            .parse::<KeySequence>()
+            .expect("parse multi-chord sequence"),
+        CommandId::ToggleMouseCapture,
+    );
+
+    let t0 = Instant::now();
+    assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
+    assert!(app.quit_confirm_hint().is_some());
+    assert_eq!(
+        app.handle_key_at(alt('x'), t0 + Duration::from_millis(50)),
+        Some(AppAction::SetMouseCapture(false))
+    );
+    assert_eq!(app.quit_confirm_hint(), None);
+    assert!(app.mouse_capture());
+
+    assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
+    assert_eq!(
+        app.handle_key_at(alt('x'), t0 + Duration::from_millis(25)),
+        Some(AppAction::SetMouseCapture(false))
+    );
+    assert_eq!(
+        app.handle_key_at(key('m'), t0 + Duration::from_millis(50)),
+        None,
+        "global toggle keybinding must clear any pending chord prefix"
+    );
+    assert_eq!(app.input(), "m");
+    app.set_input(String::new());
+
+    assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
+    assert_eq!(
+        app.handle_key_at(key('m'), t0 + Duration::from_millis(50)),
+        Some(AppAction::SetMouseCapture(false))
+    );
+
+    app.open_palette();
+    assert!(app.overlay().is_some());
+    assert_eq!(
+        app.handle_key(alt('x')),
+        Some(AppAction::SetMouseCapture(false))
+    );
+    assert!(
+        app.overlay().is_some(),
+        "global toggle keybinding should not dismiss an open overlay"
+    );
+
+    type_text(&mut app, "toggle-mouse-capture");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SetMouseCapture(false))
+    );
+    assert!(app.overlay().is_none());
+
+    app.set_mouse_capture(false);
+    app.open_palette();
+    type_text(&mut app, "toggle-mouse-capture");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SetMouseCapture(true))
+    );
+
+    app.set_input("/rewind".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))));
+    assert_eq!(
+        app.handle_key(alt('x')),
+        Some(AppAction::SetMouseCapture(true))
+    );
+    assert!(
+        matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))),
+        "global toggle keybinding should not close fullscreen mode"
+    );
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    app.set_mouse_capture(true);
+    app.submit_user_message("busy turn".into(), Vec::new());
+    assert!(app.is_busy());
+    assert_eq!(
+        app.handle_key(alt('x')),
+        Some(AppAction::SetMouseCapture(false))
+    );
+}
+
+#[test]
+fn toggle_mouse_capture_preserves_multi_chord_sequences_when_bound_to_second_chord() {
+    let mut app = test_app();
+    app.keymap_mut()
+        .bind(KeyChord::ctrl('e'), CommandId::ToggleMouseCapture);
+    app.keymap_mut()
+        .bind(KeyChord::ctrl('d'), CommandId::ToggleMouseCapture);
+    app.keymap_mut()
+        .bind(KeyChord::alt('x'), CommandId::ToggleMouseCapture);
+    let t0 = Instant::now();
+
+    assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
+    assert_eq!(
+        app.handle_key_at(ctrl('e'), t0 + Duration::from_millis(50)),
+        Some(AppAction::OpenEditor)
+    );
+    assert!(app.mouse_capture());
+
+    assert!(!app.is_diff_pane_open());
+    assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
+    assert!(matches!(
+        app.handle_key_at(ctrl('d'), t0 + Duration::from_millis(50)),
+        Some(AppAction::RefreshDiff { .. })
+    ));
+    assert!(app.is_diff_pane_open());
+    assert!(app.mouse_capture());
+
+    assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
+    assert_eq!(
+        app.handle_key_at(ctrl('d'), t0 + Duration::from_millis(50)),
+        None
+    );
+    assert!(!app.is_diff_pane_open());
+    assert!(app.mouse_capture());
+
+    assert_eq!(
+        app.handle_key_at(ctrl('e'), t0),
+        Some(AppAction::SetMouseCapture(false))
+    );
+    assert_eq!(
+        app.handle_key_at(ctrl('d'), t0),
+        Some(AppAction::SetMouseCapture(false))
+    );
+
+    assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
+    assert_eq!(
+        app.handle_key_at(alt('x'), t0 + Duration::from_millis(50)),
+        Some(AppAction::SetMouseCapture(false))
+    );
+    assert_eq!(
+        app.handle_key_at(ctrl('e'), t0 + Duration::from_millis(75)),
+        Some(AppAction::SetMouseCapture(false)),
+        "unbound second chord should clear pending prefix after toggling mouse capture"
+    );
+}
+
+#[test]
+fn toggle_mouse_capture_ignores_stale_pending_chord_when_focus_leaves_chord_surface() {
+    let mut app = test_app();
+    app.keymap_mut()
+        .bind(KeyChord::ctrl('e'), CommandId::ToggleMouseCapture);
+    let t0 = Instant::now();
+
+    assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
+    app.open_palette();
+    assert!(app.overlay().is_some());
+
+    assert_eq!(
+        app.handle_key_at(ctrl('e'), t0 + Duration::from_millis(50)),
+        Some(AppAction::SetMouseCapture(false)),
+        "stale pending chord must not block global ToggleMouseCapture once focus moves to an overlay"
+    );
+    assert!(
+        app.overlay().is_some(),
+        "global ToggleMouseCapture should leave the overlay open"
+    );
+
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Esc), t0 + Duration::from_millis(60)),
+        None
+    );
+    assert!(app.overlay().is_none());
+
+    assert_eq!(
+        app.handle_key_at(ctrl('x'), t0 + Duration::from_millis(100)),
+        None
+    );
+    _ = app.handle_mouse_at(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        },
+        t0 + Duration::from_millis(120),
+    );
+    assert_eq!(
+        app.handle_key_at(ctrl('e'), t0 + Duration::from_millis(140)),
+        Some(AppAction::SetMouseCapture(false)),
+        "mouse interaction must clear a pending chord prefix before ToggleMouseCapture"
+    );
+}
+
+#[test]
+fn set_mouse_capture_false_clears_last_click_and_ignores_mouse_events() {
+    let mut app =
+        test_app().with_messages(vec![Message::user("first"), Message::assistant("reply")]);
+    app.set_input("/rewind".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))));
+
+    let mut hit_map = HitMap::default();
+    hit_map.push(
+        ratatui::layout::Rect::new(0, 0, 20, 1),
+        HitTarget::RewindTurn(0),
+    );
+    app.set_hit_map(hit_map);
+
+    let t0 = Instant::now();
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 2,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    };
+
+    assert_eq!(app.handle_mouse_at(click, t0), None);
+
+    app.set_mouse_capture(false);
+    assert_eq!(
+        app.handle_mouse_at(click, t0 + Duration::from_millis(50)),
+        None
+    );
+
+    app.set_mouse_capture(true);
+    assert_eq!(
+        app.handle_mouse_at(click, t0 + Duration::from_millis(100)),
+        None,
+        "disabling mouse capture must clear last_click so re-enabling does not trigger a stale double-click"
+    );
+    assert_eq!(
+        app.handle_mouse_at(click, t0 + Duration::from_millis(150)),
+        Some(AppAction::Rewind {
+            turn_index: 0,
+            prefill: true,
+        })
+    );
+
+    app.set_hit_map(HitMap::default());
+    app.set_mouse_capture(true);
+    let shift_scroll = MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::SHIFT,
+    };
+    assert_eq!(app.handle_mouse_at(shift_scroll, t0), None);
+    assert_eq!(app.scroll(), 0);
+
+    let plain_scroll = MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert_eq!(app.handle_mouse_at(plain_scroll, t0), None);
+    assert_eq!(app.scroll(), 3);
+}
+
+#[test]
+fn theme_preview_cancel_and_commit_preserve_runtime_mouse_capture() {
+    let mut app = test_app().with_tui_layers(None, toml::Table::new());
+    let original_theme = app.active_theme_name().to_owned();
+    assert!(app.mouse_capture());
+
+    app.set_input("/theme".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(app.overlay().is_some());
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+
+    app.set_mouse_capture(false);
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.active_theme_name(), original_theme);
+    assert!(!app.mouse_capture());
+
+    app.set_input("/theme".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert!(
+        !app.mouse_capture(),
+        "live theme preview must preserve runtime mouse_capture = false"
+    );
+
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(app.overlay().is_none());
+    assert_ne!(app.active_theme_name(), original_theme);
+    assert!(
+        !app.mouse_capture(),
+        "committing a /theme switch must preserve runtime mouse_capture = false"
+    );
+
+    app.set_input("/theme".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+
+    app.set_mouse_capture(true);
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.mouse_capture());
+}
+
+fn test_model_resolver() -> Arc<ConfigModelResolver> {
+    let catalog = ModelCatalog::from_toml(indoc! {r#"
+        [[models]]
+        id = "test-model"
+        name = "Test Model"
+        provider_wire = "openai"
+        context_window = 128000
+        max_output_tokens = 16384
+        supports_reasoning = true
+        supported_efforts = ["low", "medium", "high"]
+
+        [[models]]
+        id = "test-model-alt"
+        name = "Test Model Alt"
+        provider_wire = "anthropic"
+        context_window = 200000
+        max_output_tokens = 32768
+        supports_reasoning = false
+    "#})
+    .expect("parse test catalog");
+
+    let mut providers = BTreeMap::new();
+    providers.insert(
+        "openai".to_owned(),
+        ProviderConfig {
+            wire: ProviderWire::OpenAi,
+            base_url: Some("http://127.0.0.1:9".to_owned()),
+            api_key: Some("test-key".to_owned()),
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
+        },
+    );
+    providers.insert(
+        "anthropic".to_owned(),
+        ProviderConfig {
+            wire: ProviderWire::Anthropic,
+            base_url: Some("http://127.0.0.1:9".to_owned()),
+            api_key: Some("test-key".to_owned()),
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
+        },
+    );
+
+    let mut models = BTreeMap::new();
+    models.insert(
+        "fast".to_owned(),
+        ModelConfig {
+            provider: "openai".to_owned(),
+            model: TEST_MODEL.to_owned(),
+            extends: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+        },
+    );
+    models.insert(
+        "plain".to_owned(),
+        ModelConfig {
+            provider: "anthropic".to_owned(),
+            model: TEST_MODEL_ALT.to_owned(),
+            extends: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+        },
+    );
+
+    let parent_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&parent_wire),
+        model: TEST_MODEL.to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: Some("Test Model".to_owned()),
+        context_window: Some(128_000),
+        max_output_tokens: Some(16_384),
+        reasoning_effort: None,
+        catalog_model: None,
+    };
+
+    Arc::new(ConfigModelResolver::new(
+        parent_wire,
+        Some("openai".to_owned()),
+        default_target,
+        providers,
+        models,
+        BTreeMap::new(),
+        catalog,
+    ))
 }

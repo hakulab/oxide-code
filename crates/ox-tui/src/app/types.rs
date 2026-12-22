@@ -296,6 +296,7 @@ pub enum AppAction {
     SwitchModel(String),
     SetReasoningEffort(ReasoningEffort),
     SetSessionMode(SessionMode),
+    SetMouseCapture(bool),
     InterruptTurn,
     Suspend,
     Quit,

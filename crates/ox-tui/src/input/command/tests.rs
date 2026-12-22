@@ -7,7 +7,8 @@ use ox_core::test_support::TEST_MODEL;
 use tempfile::TempDir;
 
 use super::{
-    CommandContext, CommandEffect, CommandRegistry, CommandSource, PluginCmd, SideChatCmd,
+    CommandContext, CommandEffect, CommandRegistry, CommandSource, MouseCaptureCmd, PluginCmd,
+    SideChatCmd,
 };
 use crate::app::TranscriptEntry;
 use crate::input::keymap::{CommandId, KeyChord, Keymap};
@@ -116,6 +117,61 @@ fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
 }
 
 #[test]
+fn mouse_command_parses_toggle_on_off_case_insensitively_and_rejects_invalid_args() {
+    let registry = CommandRegistry::with_builtins();
+    let cases = [
+        (
+            "/mouse",
+            Some(CommandEffect::MouseCapture(MouseCaptureCmd::Toggle)),
+        ),
+        (
+            "/mouse toggle",
+            Some(CommandEffect::MouseCapture(MouseCaptureCmd::Toggle)),
+        ),
+        (
+            "/mouse   ToGgLe  ",
+            Some(CommandEffect::MouseCapture(MouseCaptureCmd::Toggle)),
+        ),
+        (
+            "/mouse on",
+            Some(CommandEffect::MouseCapture(MouseCaptureCmd::Enable)),
+        ),
+        (
+            "/mouse ON",
+            Some(CommandEffect::MouseCapture(MouseCaptureCmd::Enable)),
+        ),
+        (
+            "/mouse off",
+            Some(CommandEffect::MouseCapture(MouseCaptureCmd::Disable)),
+        ),
+        (
+            "/mouse Off",
+            Some(CommandEffect::MouseCapture(MouseCaptureCmd::Disable)),
+        ),
+        (
+            "/mouse bogus",
+            Some(CommandEffect::SystemMessage(
+                "invalid arguments for /mouse: bogus (usage: /mouse [on | off | toggle])".into(),
+            )),
+        ),
+        (
+            "/mouse on extra",
+            Some(CommandEffect::SystemMessage(
+                "invalid arguments for /mouse: on extra (usage: /mouse [on | off | toggle])".into(),
+            )),
+        ),
+    ];
+
+    for (input, expected) in cases {
+        assert_eq!(
+            registry.dispatch_stateless(input),
+            expected,
+            "input: {input}"
+        );
+    }
+}
+
+#[test]
 fn model_and_effort_commands_dispatch_optional_arguments_and_errors() {
     let registry = CommandRegistry::with_builtins();
     let cases = [
@@ -169,6 +225,12 @@ fn format_help_markdown_reflects_active_keymap_and_unbound_actions() {
     assert!(help.contains("| `/fork [turn]` |"));
     assert!(help.contains("| `/rewind [--no-prefill]` |"));
     assert!(help.contains(r"| `/diff [close \| refresh]` |"));
+    assert!(help.contains(
+        r"| `/mouse [on \| off \| toggle]` | Toggle or set terminal mouse capture for this session |"
+    ));
+    assert!(help.contains(
+        "| `toggle-mouse-capture` | *(unbound)* | Toggle terminal mouse capture for native text selection |"
+    ));
 
     let theme = crate::style::theme::Theme::default();
     let rendered = crate::render::markdown::render_markdown(
@@ -188,6 +250,10 @@ fn format_help_markdown_reflects_active_keymap_and_unbound_actions() {
     assert!(
         rendered_text.contains("/diff [close | refresh]"),
         "escaped pipe in /help usage should render cleanly inside table cell:\n{rendered_text}"
+    );
+    assert!(
+        rendered_text.contains("/mouse [on | off | toggle]"),
+        "escaped pipes in /mouse /help usage should render cleanly inside table cell:\n{rendered_text}"
     );
 }
 

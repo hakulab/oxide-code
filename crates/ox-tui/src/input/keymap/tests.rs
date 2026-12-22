@@ -125,6 +125,28 @@ fn command_id_all_roundtrips_names_and_descriptions() {
 }
 
 #[test]
+fn toggle_mouse_capture_is_unbound_by_default_and_bindable_via_config() {
+    let default_keymap = Keymap::default();
+    assert_eq!(
+        default_keymap.sequences_for(CommandId::ToggleMouseCapture),
+        []
+    );
+
+    let mut config = KeybindingsConfig::new();
+    config.insert(
+        "toggle-mouse-capture".into(),
+        KeyBindingValue::Single("Alt+Shift+M".into()),
+    );
+
+    let keymap = Keymap::from_config(&config).expect("valid mouse capture override");
+
+    assert_eq!(
+        keymap.chords_for(CommandId::ToggleMouseCapture),
+        vec![KeyChord::alt('m').with_shift()]
+    );
+}
+
+#[test]
 fn from_config_overrides_unbinds_and_validates() {
     let mut config = KeybindingsConfig::new();
     config.insert("quit".into(), KeyBindingValue::Single("Ctrl+Q".into()));

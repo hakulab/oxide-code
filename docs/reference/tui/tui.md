@@ -73,10 +73,10 @@ diff_pane = false
 
 #### `[tui.input.mouse]`
 
-| Field          | Type      | Default | Description                                                                  |
-| -------------- | --------- | ------- | ---------------------------------------------------------------------------- |
-| `capture`      | `boolean` | `true`  | Enable terminal mouse capture for scrolling and clicking across TUI surfaces |
-| `scroll_lines` | `integer` | `3`     | Number of transcript lines scrolled per mouse wheel tick (clamped to `≥ 1`)  |
+| Field          | Type      | Default | Description                                                                                                               |
+| -------------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `capture`      | `boolean` | `true`  | Enable terminal mouse capture at startup for scrolling and clicking across TUI surfaces (toggle per session via `/mouse`) |
+| `scroll_lines` | `integer` | `3`     | Number of transcript lines scrolled per mouse wheel tick (clamped to `≥ 1`)                                               |
 
 #### `[tui.input.paste]`
 
@@ -201,7 +201,7 @@ profile = "fast"
 
 ## Mouse Interaction
 
-While mouse capture is enabled (see [`[tui.input.mouse]`][tui-input-mouse]), mouse scrolling and clicking work across the transcript, inline overlays, completion popups, and fullscreen modes. See [Mouse][keybindings-mouse] for the full interaction table and native terminal text-selection bypass.
+[`[tui.input.mouse]`][tui-input-mouse] sets whether terminal mouse capture starts enabled. While capture is enabled, mouse scrolling and clicking work across the transcript, inline overlays, completion popups, and fullscreen modes. At runtime, run `/mouse` (see [Commands]) or bind `toggle-mouse-capture` (see [Keybindings]) to toggle capture for the current session without modifying `config.toml`. See [Mouse][keybindings-mouse] for the full interaction table, session toggle details, and `Shift` / `Option` native text-selection bypass.
 
 ## Notices and Startup
 

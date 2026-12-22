@@ -34,7 +34,9 @@ use super::actions::{
     persist_agent_turn_messages, rewind_agent_session, set_agent_reasoning_effort,
     switch_agent_model, switch_agent_session,
 };
-use super::terminal::{resume_terminal, suspend_and_edit, suspend_and_resume};
+use super::terminal::{
+    resume_terminal, set_terminal_mouse_capture, suspend_and_edit, suspend_and_resume,
+};
 use crate::app::App;
 use crate::doctor::DoctorRunner;
 
@@ -307,6 +309,10 @@ pub(super) trait RunnerHost<B: Backend> {
 
     fn set_session_mode(&mut self, _mode: SessionMode) {}
 
+    fn set_mouse_capture(&mut self, _terminal: &mut Terminal<B>, _enabled: bool) -> Result<()> {
+        Ok(())
+    }
+
     fn on_auto_compacted(&mut self, _app: &mut App) {}
 
     fn on_suspend(&mut self, terminal: &mut Terminal<B>) -> Result<()>;
@@ -322,7 +328,6 @@ pub(super) struct AgentHost {
     pub(super) plugin_reloader: Option<Arc<dyn PluginReloader>>,
     pub(super) doctor_runner: Option<Arc<dyn DoctorRunner>>,
     pub(super) cwd: PathBuf,
-    pub(super) mouse_capture: bool,
     pub(super) keyboard_enhancement: bool,
 }
 
@@ -410,12 +415,7 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
         initial: &str,
     ) -> Result<EditorOutcome> {
-        suspend_and_edit(
-            terminal,
-            initial,
-            self.mouse_capture,
-            self.keyboard_enhancement,
-        )
+        suspend_and_edit(terminal, initial, self.keyboard_enhancement)
     }
 
     fn fork_session(
@@ -565,17 +565,25 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         self.agent.set_session_mode(mode);
     }
 
+    fn set_mouse_capture(
+        &mut self,
+        terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+        enabled: bool,
+    ) -> Result<()> {
+        set_terminal_mouse_capture(terminal, enabled).map_err(Into::into)
+    }
+
     fn on_auto_compacted(&mut self, app: &mut App) {
         self.agent.refresh_system_prompt();
         sync_agent_context_metadata(&self.agent, app);
     }
 
     fn on_suspend(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
-        suspend_and_resume(terminal, self.mouse_capture, self.keyboard_enhancement)
+        suspend_and_resume(terminal, self.keyboard_enhancement)
     }
 
     fn on_resume(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
-        resume_terminal(terminal, self.mouse_capture, self.keyboard_enhancement)
+        resume_terminal(terminal, self.keyboard_enhancement)
     }
 
     fn on_prompt_wait(&mut self, input: HookInput) {

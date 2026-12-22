@@ -18,7 +18,9 @@ use super::{
     QuitConfirmKey, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::clipboard::is_remote_session;
-use crate::input::command::{CommandContext, CommandEffect, DiffPaneCmd, PluginCmd, SideChatCmd};
+use crate::input::command::{
+    CommandContext, CommandEffect, DiffPaneCmd, MouseCaptureCmd, PluginCmd, SideChatCmd,
+};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
 use crate::input::paste::{
@@ -215,6 +217,11 @@ impl App {
                 _ = self.clear_pending_quit_at(now);
                 return Some(AppAction::Suspend);
             }
+            Some(CommandId::ToggleMouseCapture) if !self.continues_pending_chord(&key) => {
+                self.pending_chord = None;
+                _ = self.clear_pending_quit_at(now);
+                return Some(AppAction::SetMouseCapture(!self.mouse_capture()));
+            }
             _ => {}
         }
 
@@ -359,14 +366,45 @@ impl App {
         None
     }
 
+    fn continues_pending_chord(&self, key: &KeyEvent) -> bool {
+        let consumes_chords = matches!(
+            self.focus_target(),
+            FocusTarget::Normal(NormalFocus::DiffPane)
+        ) || (self.focus_target()
+            == FocusTarget::Normal(NormalFocus::Composer)
+            && self.composer.active_trigger.is_none());
+        if !consumes_chords {
+            return false;
+        }
+        let Some(pending) = &self.pending_chord else {
+            return false;
+        };
+        let mut candidate = Vec::with_capacity(pending.chords.len() + 1);
+        candidate.extend_from_slice(&pending.chords);
+        candidate.push(KeyChord::from(key));
+        self.keymap.resolve_sequence(&candidate) != KeyMatch::None
+    }
+
     fn handle_fullscreen_key(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
-        self.clear_fullscreen_notice();
+        if !self.has_fullscreen_inline_prompt() {
+            self.clear_fullscreen_notice();
+        }
         match self.fullscreen {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_key(key),
             Some(FullscreenMode::Resume(_)) => self.handle_resume_key(key, now),
             Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_key(key),
             Some(FullscreenMode::TaskPreview(_)) => self.handle_task_preview_key(key, now),
             None => None,
+        }
+    }
+
+    const fn has_fullscreen_inline_prompt(&self) -> bool {
+        match &self.fullscreen {
+            Some(FullscreenMode::Resume(state)) => {
+                state.confirm_delete.is_some() || state.renaming.is_some()
+            }
+            Some(FullscreenMode::TaskPreview(state)) => state.message_draft.is_some(),
+            Some(FullscreenMode::Rewind(_) | FullscreenMode::PluginView(_)) | None => false,
         }
     }
 
@@ -862,6 +900,9 @@ impl App {
             }
             CommandId::ToggleSideChat => self.toggle_side_chat(),
             CommandId::ToggleDiffPane => self.toggle_diff_pane(),
+            CommandId::ToggleMouseCapture => {
+                Some(AppAction::SetMouseCapture(!self.mouse_capture()))
+            }
             CommandId::SelectModel => {
                 self.open_model_picker();
                 None
@@ -1190,6 +1231,12 @@ impl App {
             CommandEffect::SideChat(cmd) => self.apply_side_chat_command(cmd),
 
             CommandEffect::DiffPane(cmd) => self.apply_diff_pane_command(cmd),
+
+            CommandEffect::MouseCapture(cmd) => Some(AppAction::SetMouseCapture(match cmd {
+                MouseCaptureCmd::Toggle => !self.mouse_capture(),
+                MouseCaptureCmd::Enable => true,
+                MouseCaptureCmd::Disable => false,
+            })),
 
             CommandEffect::OpenDoctor => Some(self.open_doctor_overlay()),
 

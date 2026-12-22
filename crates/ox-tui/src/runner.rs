@@ -112,8 +112,7 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
         app.set_session_store(Arc::clone(store));
     }
     sync_agent_context_metadata(&agent, &mut app);
-    let mouse_capture = app.mouse_capture();
-    let mut guard = TerminalGuard::enter(mouse_capture)?;
+    let mut guard = TerminalGuard::enter(app.mouse_capture())?;
     let keyboard_enhancement = guard.keyboard_enhancement();
     let mut events = EventStream::new();
     let mut signals = unix_signal_stream()?;
@@ -126,7 +125,6 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
         plugin_reloader,
         doctor_runner,
         cwd: prompt_wait_cwd(&app),
-        mouse_capture,
         keyboard_enhancement,
     };
     let result = run_loop(

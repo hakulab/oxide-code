@@ -141,6 +141,8 @@ type BoxedApplyServiceRestart<'a> =
 type BoxedTerminalHook<'a, B> = Box<dyn FnMut(&mut Terminal<B>) -> anyhow::Result<()> + 'a>;
 type BoxedPromptWait<'a> = Box<dyn FnMut(HookInput) + 'a>;
 type BoxedSetSessionMode<'a> = Box<dyn FnMut(ox_core::permissions::SessionMode) + 'a>;
+type BoxedSetMouseCapture<'a, B> =
+    Box<dyn FnMut(&mut Terminal<B>, bool) -> anyhow::Result<()> + 'a>;
 
 struct TestHost<'a, B: Backend> {
     start_turn: BoxedStartTurn<'a>,
@@ -165,6 +167,7 @@ struct TestHost<'a, B: Backend> {
     on_resume: BoxedTerminalHook<'a, B>,
     on_prompt_wait: BoxedPromptWait<'a>,
     on_set_session_mode: BoxedSetSessionMode<'a>,
+    on_set_mouse_capture: BoxedSetMouseCapture<'a, B>,
 }
 
 impl<B: Backend> Default for TestHost<'_, B> {
@@ -198,6 +201,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
             on_resume: Box::new(|_| Ok(())),
             on_prompt_wait: Box::new(|_| {}),
             on_set_session_mode: Box::new(|_| {}),
+            on_set_mouse_capture: Box::new(|_, _| Ok(())),
         }
     }
 }
@@ -361,6 +365,14 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
 
     fn set_session_mode(&mut self, mode: ox_core::permissions::SessionMode) {
         (self.on_set_session_mode)(mode);
+    }
+
+    fn set_mouse_capture(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        enabled: bool,
+    ) -> anyhow::Result<()> {
+        (self.on_set_mouse_capture)(terminal, enabled)
     }
 }
 

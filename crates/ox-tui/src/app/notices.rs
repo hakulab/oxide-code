@@ -4,10 +4,12 @@ use std::time::{Duration, Instant};
 
 use super::App;
 use super::types::{
-    CODE_BLOCK_COPIED_TTL, CodeBlockId, CodeBlockSurface, CopiedCodeBlock, FullscreenNotice,
-    PendingQuit, QUIT_CONFIRM_WINDOW, QuitConfirmKey,
+    CODE_BLOCK_COPIED_TTL, CodeBlockId, CodeBlockSurface, CopiedCodeBlock, FullscreenMode,
+    FullscreenNotice, PendingQuit, QUIT_CONFIRM_WINDOW, QuitConfirmKey,
 };
-use crate::notices::{Notice, NoticeAction, NoticeCenter, NoticeSeverity};
+use crate::notices::{
+    DEFAULT_TOAST_DURATION, Notice, NoticeAction, NoticeCenter, NoticeLifetime, NoticeSeverity,
+};
 
 const QUIT_PENDING_NOTICE_KEY: &str = "quit.pending";
 
@@ -80,6 +82,23 @@ impl App {
         self.upsert_notice(Notice::new(key, severity, message).queued());
     }
 
+    pub(crate) fn notify_active_surface(&mut self, notice: Notice) {
+        if self.fullscreen.is_some() {
+            let now = self.task_clock_now();
+            let duration = match notice.lifetime {
+                NoticeLifetime::Queued { duration } => duration,
+                NoticeLifetime::Transient { expires_at } => {
+                    expires_at.saturating_duration_since(now)
+                }
+                NoticeLifetime::Persistent => DEFAULT_TOAST_DURATION,
+            };
+            _ = self.notices.remove_at(&notice.key, now);
+            self.set_fullscreen_notice_at(notice.severity, notice.message, duration, now);
+        } else {
+            self.upsert_notice(notice);
+        }
+    }
+
     pub(crate) fn upsert_notice(&mut self, notice: Notice) {
         let now = self.task_clock_now();
         self.notices.upsert_at(notice, now);
@@ -131,8 +150,13 @@ impl App {
         duration: Duration,
         now: Instant,
     ) {
-        if self.fullscreen.is_none() {
+        let Some(mode) = self.fullscreen.as_mut() else {
             return;
+        };
+        match mode {
+            FullscreenMode::Resume(state) => state.notice = None,
+            FullscreenMode::TaskPreview(state) => state.notice = None,
+            FullscreenMode::Rewind(_) | FullscreenMode::PluginView(_) => {}
         }
         self.fullscreen_notice = Some(FullscreenNotice {
             severity,
@@ -230,5 +254,283 @@ impl App {
                 _ = self.notices.dismiss_primary_at(now);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use crossterm::event::{KeyCode, KeyEvent};
+    use ox_core::message::Message;
+    use ox_core::subagent::TeammateState;
+    use ox_core::test_support::SessionSeed;
+
+    use crate::app::{App, ExpandState, FullscreenMode, ScrollState, TaskId, TaskPreviewState};
+    use crate::notices::{DEFAULT_TOAST_DURATION, Notice, NoticeSeverity};
+    use crate::test_support::{
+        ctrl, key, spawn_subagent_event, test_app, test_app_with_sessions, type_text,
+    };
+
+    #[test]
+    fn notify_active_surface_routes_between_notice_center_and_fullscreen() {
+        let mut app = test_app();
+
+        app.set_fullscreen_notice(
+            NoticeSeverity::Info,
+            "ignored outside fullscreen",
+            Duration::from_secs(5),
+        );
+        assert!(
+            app.fullscreen_notice().is_none(),
+            "set_fullscreen_notice must be a no-op outside fullscreen mode"
+        );
+
+        app.notify_active_surface(
+            Notice::new(
+                "tui.mouse_capture",
+                NoticeSeverity::Info,
+                "Mouse capture: on",
+            )
+            .queued(),
+        );
+        app.notify_active_surface(
+            Notice::new("other.notice", NoticeSeverity::Warn, "Unrelated notice").queued(),
+        );
+
+        let bar_notice = app
+            .notices()
+            .get("tui.mouse_capture")
+            .expect("normal-mode notice should route to NoticeCenter");
+        assert_eq!(bar_notice.severity, NoticeSeverity::Info);
+        assert_eq!(bar_notice.message, "Mouse capture: on");
+        assert!(app.notices().get("other.notice").is_some());
+        assert!(app.fullscreen_notice().is_none());
+
+        app.set_fullscreen(FullscreenMode::TaskPreview(TaskPreviewState {
+            task_id: TaskId::Subagent("agent-1".into()),
+            scroll: ScrollState::default(),
+            expand: ExpandState::default(),
+            message_draft: None,
+            message_cursor: 0,
+            notice: None,
+        }));
+
+        app.notify_active_surface(
+            Notice::new(
+                "tui.mouse_capture",
+                NoticeSeverity::Error,
+                "Mouse capture: failed",
+            )
+            .queued(),
+        );
+
+        assert!(
+            app.notices().get("tui.mouse_capture").is_none(),
+            "fullscreen notify_active_surface must remove stale normal-mode notice for the same key"
+        );
+        assert!(
+            app.notices().get("other.notice").is_some(),
+            "fullscreen notify_active_surface must keep unrelated normal-mode notices"
+        );
+        let fs_notice = app
+            .fullscreen_notice()
+            .expect("fullscreen notify_active_surface should set fullscreen notice");
+        assert_eq!(fs_notice.severity, NoticeSeverity::Error);
+        assert_eq!(fs_notice.message, "Mouse capture: failed");
+    }
+
+    #[test]
+    fn notify_active_surface_maps_transient_and_persistent_lifetimes_in_fullscreen() {
+        let mut rewind_app = test_app().with_messages(vec![Message::user("hello")]);
+        type_text(&mut rewind_app, "/rewind");
+        assert_eq!(rewind_app.handle_key(key(KeyCode::Enter)), None);
+        assert!(matches!(
+            rewind_app.fullscreen(),
+            Some(FullscreenMode::Rewind(_))
+        ));
+
+        let now = rewind_app.task_clock_now();
+        let transient_expiry = now + Duration::from_secs(12);
+        rewind_app.notify_active_surface(
+            Notice::new(
+                "tui.transient",
+                NoticeSeverity::Warn,
+                "Transient fullscreen",
+            )
+            .transient_until(transient_expiry),
+        );
+        let transient = rewind_app
+            .fullscreen_notice()
+            .expect("transient notice should route to fullscreen notice");
+        assert_eq!(transient.severity, NoticeSeverity::Warn);
+        assert_eq!(transient.message, "Transient fullscreen");
+        assert!(
+            transient.expires_at >= transient_expiry
+                && transient.expires_at <= transient_expiry + Duration::from_secs(1),
+            "transient fullscreen notice should preserve remaining TTL"
+        );
+
+        let before_persistent = rewind_app.task_clock_now();
+        rewind_app.notify_active_surface(Notice::new(
+            "tui.persistent",
+            NoticeSeverity::Info,
+            "Persistent fullscreen",
+        ));
+        let persistent = rewind_app
+            .fullscreen_notice()
+            .expect("persistent notice should route to fullscreen notice");
+        assert_eq!(persistent.message, "Persistent fullscreen");
+        assert!(
+            persistent.expires_at >= before_persistent + DEFAULT_TOAST_DURATION
+                && persistent.expires_at
+                    <= before_persistent + DEFAULT_TOAST_DURATION + Duration::from_secs(1),
+            "persistent notice routed to fullscreen should use DEFAULT_TOAST_DURATION"
+        );
+    }
+
+    #[test]
+    fn set_fullscreen_notice_clears_inline_resume_and_task_preview_notices() {
+        let (mut resume_app, _store) =
+            test_app_with_sessions([SessionSeed::new("s-1").working_dir("/repo/ox")]);
+        resume_app = resume_app.with_cwd("/repo/ox").with_session_id("s-1");
+        type_text(&mut resume_app, "/resume");
+        assert_eq!(resume_app.handle_key(key(KeyCode::Enter)), None);
+        if let Some(FullscreenMode::Resume(state)) = resume_app.fullscreen_mut() {
+            state.notice = Some("stale inline resume notice".into());
+        } else {
+            panic!("expected FullscreenMode::Resume");
+        }
+
+        resume_app.set_fullscreen_notice(
+            NoticeSeverity::Info,
+            "Mouse capture: off",
+            Duration::from_secs(5),
+        );
+
+        match resume_app.fullscreen() {
+            Some(FullscreenMode::Resume(state)) => assert_eq!(state.notice, None),
+            other => panic!("expected FullscreenMode::Resume, got {other:?}"),
+        }
+        assert_eq!(
+            resume_app.fullscreen_notice().map(|n| n.message.as_str()),
+            Some("Mouse capture: off")
+        );
+
+        let mut task_app = test_app();
+        task_app.set_fullscreen(FullscreenMode::TaskPreview(TaskPreviewState {
+            task_id: TaskId::Subagent("agent-1".into()),
+            scroll: ScrollState::default(),
+            expand: ExpandState::default(),
+            message_draft: None,
+            message_cursor: 0,
+            notice: Some("stale inline task notice".into()),
+        }));
+
+        task_app.set_fullscreen_notice(
+            NoticeSeverity::Error,
+            "Failed to disable mouse capture",
+            Duration::from_secs(5),
+        );
+
+        match task_app.fullscreen() {
+            Some(FullscreenMode::TaskPreview(state)) => assert_eq!(state.notice, None),
+            other => panic!("expected FullscreenMode::TaskPreview, got {other:?}"),
+        }
+        assert_eq!(
+            task_app.fullscreen_notice().map(|n| n.message.as_str()),
+            Some("Failed to disable mouse capture")
+        );
+    }
+
+    #[test]
+    fn fullscreen_inline_prompts_preserve_fullscreen_notice_until_next_key() {
+        let (mut resume_app, _store) =
+            test_app_with_sessions([SessionSeed::new("s-1").working_dir("/repo/ox")]);
+        resume_app = resume_app.with_cwd("/repo/ox");
+        type_text(&mut resume_app, "/resume");
+        assert_eq!(resume_app.handle_key(key(KeyCode::Enter)), None);
+
+        assert_inline_prompt_preserves_notice(
+            &mut resume_app,
+            "resume rename",
+            [ctrl('r'), key('x'), key(KeyCode::Esc)],
+            |app| matches!(app.fullscreen(), Some(FullscreenMode::Resume(s)) if s.renaming.is_some()),
+        );
+        assert_inline_prompt_preserves_notice(
+            &mut resume_app,
+            "resume delete",
+            [ctrl('d'), key('x'), key('n')],
+            |app| {
+                matches!(
+                    app.fullscreen(),
+                    Some(FullscreenMode::Resume(s)) if s.confirm_delete.is_some()
+                )
+            },
+        );
+
+        let mut task_app = test_app();
+        task_app.apply_team_event(spawn_subagent_event(
+            "worker-1",
+            "check diff",
+            TeammateState::Running,
+        ));
+        assert!(task_app.open_task_preview(0));
+
+        assert_inline_prompt_preserves_notice(
+            &mut task_app,
+            "task preview draft",
+            [key('m'), key('h'), key(KeyCode::Esc)],
+            |app| {
+                matches!(
+                    app.fullscreen(),
+                    Some(FullscreenMode::TaskPreview(s)) if s.message_draft.is_some()
+                )
+            },
+        );
+    }
+
+    fn assert_inline_prompt_preserves_notice(
+        app: &mut App,
+        label: &str,
+        [open_key, edit_key, close_key]: [KeyEvent; 3],
+        is_prompt_open: impl Fn(&App) -> bool,
+    ) {
+        assert_eq!(app.handle_key(open_key), None, "{label}: open prompt");
+        assert!(is_prompt_open(app), "{label}: inline prompt should open");
+
+        let message = format!("{label} notice");
+        app.notify_active_surface(
+            Notice::new("tui.mouse_capture", NoticeSeverity::Info, message.clone()).queued(),
+        );
+
+        assert_eq!(app.handle_key(edit_key), None, "{label}: edit key");
+        assert_eq!(
+            app.fullscreen_notice().map(|n| n.message.as_str()),
+            Some(message.as_str()),
+            "{label}: typing into inline prompt must preserve fullscreen notice"
+        );
+
+        assert_eq!(app.handle_key(close_key), None, "{label}: close key");
+        assert!(
+            !is_prompt_open(app),
+            "{label}: inline prompt should be closed"
+        );
+        assert_eq!(
+            app.fullscreen_notice().map(|n| n.message.as_str()),
+            Some(message.as_str()),
+            "{label}: closing inline prompt must preserve fullscreen notice"
+        );
+
+        assert_eq!(
+            app.handle_key(key(KeyCode::Down)),
+            None,
+            "{label}: next key"
+        );
+        assert_eq!(
+            app.fullscreen_notice(),
+            None,
+            "{label}: next key after inline prompt closes must clear fullscreen notice"
+        );
     }
 }
