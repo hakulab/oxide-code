@@ -3,11 +3,13 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::stream;
+use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt as _, BufReader, DuplexStream, ReadHalf, WriteHalf};
 
@@ -19,7 +21,7 @@ use crate::config::ProviderConfig;
 use crate::config::ProviderWire;
 #[cfg(test)]
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent};
-use crate::message::{Message, ToolSpec};
+use crate::message::{ContentBlock, Message, ToolSpec};
 use crate::plugin::{
     HostCallback, NoopHostCallback, PluginClient, PluginConfig, PluginError, PluginManifest,
     RpcError,
@@ -41,7 +43,7 @@ pub const TEST_PROVIDER: &str = "test-provider";
 const DUPLEX_BUF_SIZE: usize = 64 * 1024;
 const DEFAULT_SCRIPTED_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Scripted outcome for a single [`Wire::stream`] turn in [`ScriptedWire`].
+/// Scripted outcome for a single [`Wire::stream`] turn in [`ScriptedWire`] or [`RoutingWire`].
 pub type ScriptedTurn = Result<Vec<Result<ResponseEvent, ClientError>>, ClientError>;
 
 /// Deterministic in-memory [`Wire`] that replays scripted turns and records requests.
@@ -87,6 +89,70 @@ impl Wire for ScriptedWire {
             .expect("scripted wire ran out of turns");
         turn.map(|events| Box::pin(stream::iter(events)) as EventStream)
     }
+}
+
+/// Deterministic in-memory [`Wire`] that routes scripted turns and records requests by
+/// [`Request::system`].
+pub struct RoutingWire {
+    queues: Mutex<BTreeMap<String, VecDeque<ScriptedTurn>>>,
+    recorded: Mutex<BTreeMap<String, Vec<Request>>>,
+}
+
+impl RoutingWire {
+    /// Creates a wire that pops scripted turns from the queue matching each [`Request::system`].
+    pub fn new(queues: BTreeMap<String, Vec<ScriptedTurn>>) -> Self {
+        let queues = queues
+            .into_iter()
+            .map(|(key, turns)| (key, VecDeque::from(turns)))
+            .collect();
+        Self {
+            queues: Mutex::new(queues),
+            recorded: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Returns a snapshot of every [`Request`] recorded for `key`.
+    pub fn recorded_for(&self, key: &str) -> Vec<Request> {
+        lock_unpoisoned(&self.recorded)
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+#[async_trait]
+impl Wire for RoutingWire {
+    async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
+        let key = req
+            .system
+            .clone()
+            .expect("RoutingWire expects system prompt to identify peer");
+        lock_unpoisoned(&self.recorded)
+            .entry(key.clone())
+            .or_default()
+            .push(req);
+
+        let turn = lock_unpoisoned(&self.queues)
+            .get_mut(&key)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or_else(|| panic!("no scripted turn remaining for peer `{key}`"));
+        turn.map(|events| Box::pin(stream::iter(events)) as EventStream)
+    }
+}
+
+/// Returns the `(content, is_error)` pair of the first [`ContentBlock::ToolResult`] in `req`
+/// matching `target_id`.
+pub fn find_tool_result<'a>(req: &'a Request, target_id: &str) -> Option<(&'a str, bool)> {
+    req.messages.iter().find_map(|msg| {
+        msg.content.iter().find_map(|block| match block {
+            ContentBlock::ToolResult {
+                call_id,
+                content,
+                is_error,
+            } if call_id == target_id => Some((content.as_str(), *is_error)),
+            _ => None,
+        })
+    })
 }
 
 /// Builds a [`ScriptedTurn`] that emits a single text delta followed by `EndTurn`.
@@ -754,22 +820,26 @@ pub fn test_catalog_model(
     }
 }
 
-/// Minimal [`Tool`] stub returning `ToolOutput::ok("ok")` for tests.
+/// Minimal [`Tool`] stub returning configurable output and counting executions for tests.
 pub struct StubTool {
     name: String,
     description: String,
+    output: String,
     deferred: bool,
     read_only: bool,
+    calls: AtomicUsize,
 }
 
 impl StubTool {
-    /// Creates an eager stub tool named `name`.
+    /// Creates an eager stub tool named `name` that returns `"ok"`.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             description: "stub tool".into(),
+            output: "ok".to_owned(),
             deferred: false,
             read_only: false,
+            calls: AtomicUsize::new(0),
         }
     }
 
@@ -777,6 +847,13 @@ impl StubTool {
     #[must_use]
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();
+        self
+    }
+
+    /// Overrides the text returned by [`Tool::execute`].
+    #[must_use]
+    pub fn with_output(mut self, output: impl Into<String>) -> Self {
+        self.output = output.into();
         self
     }
 
@@ -792,6 +869,11 @@ impl StubTool {
     pub fn read_only(mut self) -> Self {
         self.read_only = true;
         self
+    }
+
+    /// Returns the number of times [`Tool::execute`] has been called on this stub.
+    pub fn call_count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
     }
 }
 
@@ -809,7 +891,8 @@ impl Tool for StubTool {
     }
 
     async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        Ok(ToolOutput::ok("ok"))
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(ToolOutput::ok(self.output.clone()))
     }
 }
 

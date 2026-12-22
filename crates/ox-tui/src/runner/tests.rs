@@ -527,6 +527,33 @@ impl Backend for SnapshotBackend {
 
 impl super::SyncOutputBackend for SnapshotBackend {}
 
+async fn wait_for_frame<P>(
+    frames_rx: &mut mpsc::UnboundedReceiver<String>,
+    mut predicate: P,
+    context: &str,
+) -> String
+where
+    P: FnMut(&str) -> bool,
+{
+    tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, async {
+        while let Some(frame) = frames_rx.recv().await {
+            if predicate(&frame) {
+                return frame;
+            }
+        }
+        panic!("frame channel closed before rendering {context}");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for rendered frame: {context}"))
+}
+
+async fn wait_for_frame_containing(
+    frames_rx: &mut mpsc::UnboundedReceiver<String>,
+    needle: &str,
+) -> String {
+    wait_for_frame(frames_rx, |frame| frame.contains(needle), needle).await
+}
+
 struct CountingDoctorRunner {
     runs: AtomicUsize,
 }

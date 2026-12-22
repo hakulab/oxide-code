@@ -34,7 +34,9 @@ use super::super::{
     ServiceRestartTaskOutcome, SinglePluginPayload, SinglePluginReloadOutcome,
     SinglePluginTaskOutcome, run_loop,
 };
-use super::{RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost};
+use super::{
+    RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost, wait_for_frame, wait_for_frame_containing,
+};
 use crate::app::{App, PluginLoadKind};
 use crate::test_support::{ctrl, key};
 
@@ -58,8 +60,7 @@ async fn startup_renders_loading_spinner_immediately_and_applies_plugins_on_read
             .expect("prepare should start")
             .expect("prepare started signal");
 
-        let loading_frame =
-            wait_for_frame(&mut frames_rx, |frame| frame.contains("Loading plugins...")).await;
+        let loading_frame = wait_for_frame_containing(&mut frames_rx, "Loading plugins...").await;
         assert!(loading_frame.contains("Loading plugins..."));
 
         gate_tx
@@ -70,9 +71,11 @@ async fn startup_renders_loading_spinner_immediately_and_applies_plugins_on_read
             }))
             .expect("release prepare gate");
 
-        let ready_frame = wait_for_frame(&mut frames_rx, |frame| {
-            !frame.contains("Loading plugins...")
-        })
+        let ready_frame = wait_for_frame(
+            &mut frames_rx,
+            |frame| !frame.contains("Loading plugins..."),
+            "plugins loaded",
+        )
         .await;
         assert!(!ready_frame.contains("Loading plugins..."));
 
@@ -129,15 +132,13 @@ async fn submit_while_loading_queues_pending_submit_and_auto_dispatches_on_ready
             .await
             .expect("prepare should start")
             .expect("prepare started signal");
-        _ = wait_for_frame(&mut frames_rx, |frame| frame.contains("Loading plugins...")).await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Loading plugins...").await;
 
         send_text(&event_tx, "hello plugins");
         _ = event_tx.send(Ok(Event::Key(key(KeyCode::Enter))));
 
-        let queued_frame = wait_for_frame(&mut frames_rx, |frame| {
-            frame.contains("Loading plugins (message queued)...")
-        })
-        .await;
+        let queued_frame =
+            wait_for_frame_containing(&mut frames_rx, "Loading plugins (message queued)...").await;
         assert!(queued_frame.contains("Loading plugins (message queued)..."));
         assert!(
             started_turns.lock().expect("lock turns").is_empty(),
@@ -158,9 +159,11 @@ async fn submit_while_loading_queues_pending_submit_and_auto_dispatches_on_ready
             .expect("turn payload");
         assert_eq!(dispatched, vec!["hello plugins"]);
 
-        _ = wait_for_frame(&mut frames_rx, |frame| {
-            !frame.contains("Loading plugins") && frame.contains("done")
-        })
+        _ = wait_for_frame(
+            &mut frames_rx,
+            |frame| !frame.contains("Loading plugins") && frame.contains("done"),
+            "post-load done response",
+        )
         .await;
         send_quit(&event_tx);
     };
@@ -230,21 +233,22 @@ async fn esc_cancels_queued_pending_submit_and_restores_input_without_dispatchin
             .await
             .expect("prepare should start")
             .expect("prepare started signal");
-        _ = wait_for_frame(&mut frames_rx, |frame| frame.contains("Loading plugins...")).await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Loading plugins...").await;
 
         send_text(&event_tx, "cancel me");
         _ = event_tx.send(Ok(Event::Key(key(KeyCode::Enter))));
-        _ = wait_for_frame(&mut frames_rx, |frame| {
-            frame.contains("Loading plugins (message queued)...")
-        })
-        .await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Loading plugins (message queued)...").await;
 
         _ = event_tx.send(Ok(Event::Key(key(KeyCode::Esc))));
-        let cancelled_frame = wait_for_frame(&mut frames_rx, |frame| {
-            frame.contains("Loading plugins...")
-                && !frame.contains("message queued")
-                && frame.contains("cancel me")
-        })
+        let cancelled_frame = wait_for_frame(
+            &mut frames_rx,
+            |frame| {
+                frame.contains("Loading plugins...")
+                    && !frame.contains("message queued")
+                    && frame.contains("cancel me")
+            },
+            "restored input after Esc",
+        )
         .await;
         assert!(cancelled_frame.contains("cancel me"));
 
@@ -255,9 +259,11 @@ async fn esc_cancels_queued_pending_submit_and_restores_input_without_dispatchin
                 guard_rules: None,
             }))
             .expect("release prepare gate");
-        _ = wait_for_frame(&mut frames_rx, |frame| {
-            !frame.contains("Loading plugins...")
-        })
+        _ = wait_for_frame(
+            &mut frames_rx,
+            |frame| !frame.contains("Loading plugins..."),
+            "plugins loaded after cancel",
+        )
         .await;
 
         _ = event_tx.send(Ok(Event::Key(ctrl('c'))));
@@ -313,7 +319,7 @@ async fn plugin_reload_runs_non_blockingly_rejects_concurrent_reload_and_swaps_p
     let reloader_for_apply = Arc::clone(&reloader);
 
     let driver = async {
-        _ = wait_for_frame(&mut frames_rx, |_| true).await;
+        _ = wait_for_frame(&mut frames_rx, |_| true, "initial frame").await;
 
         send_text(&event_tx, "/plugin reload");
         _ = event_tx.send(Ok(Event::Key(key(KeyCode::Enter))));
@@ -322,25 +328,22 @@ async fn plugin_reload_runs_non_blockingly_rejects_concurrent_reload_and_swaps_p
             .await
             .expect("reload prepare should start")
             .expect("reload prepare started signal");
-        _ = wait_for_frame(&mut frames_rx, |frame| {
-            frame.contains("Reloading plugins...")
-        })
-        .await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Reloading plugins...").await;
 
         send_text(&event_tx, "still responsive");
-        let responsive_frame = wait_for_frame(&mut frames_rx, |frame| {
-            frame.contains("still responsive") && frame.contains("Reloading plugins...")
-        })
+        let responsive_frame = wait_for_frame(
+            &mut frames_rx,
+            |frame| frame.contains("still responsive") && frame.contains("Reloading plugins..."),
+            "responsive input while reloading plugins",
+        )
         .await;
         assert!(responsive_frame.contains("still responsive"));
 
         _ = event_tx.send(Ok(Event::Key(ctrl('c'))));
         send_text(&event_tx, "/plugin reload");
         _ = event_tx.send(Ok(Event::Key(key(KeyCode::Enter))));
-        _ = wait_for_frame(&mut frames_rx, |frame| {
-            frame.contains("Plugin reload is already in progress.")
-        })
-        .await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Plugin reload is already in progress.")
+            .await;
         assert!(
             started_rx.try_recv().is_err(),
             "concurrent /plugin reload must not spawn a second prepare()"
@@ -354,9 +357,11 @@ async fn plugin_reload_runs_non_blockingly_rejects_concurrent_reload_and_swaps_p
             }))
             .expect("release reload gate");
 
-        _ = wait_for_frame(&mut frames_rx, |frame| {
-            !frame.contains("Reloading plugins...") && frame.contains("Reloaded 1 plugin.")
-        })
+        _ = wait_for_frame(
+            &mut frames_rx,
+            |frame| !frame.contains("Reloading plugins...") && frame.contains("Reloaded 1 plugin."),
+            "Reloaded 1 plugin.",
+        )
         .await;
         send_quit(&event_tx);
     };
@@ -403,14 +408,11 @@ async fn prepare_error_clears_loading_notice_surfaces_error_and_dispatches_queue
             .await
             .expect("prepare should start")
             .expect("prepare started signal");
-        _ = wait_for_frame(&mut frames_rx, |frame| frame.contains("Loading plugins...")).await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Loading plugins...").await;
 
         send_text(&event_tx, "proceed anyway");
         _ = event_tx.send(Ok(Event::Key(key(KeyCode::Enter))));
-        _ = wait_for_frame(&mut frames_rx, |frame| {
-            frame.contains("Loading plugins (message queued)...")
-        })
-        .await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Loading plugins (message queued)...").await;
 
         gate_tx
             .send(Err(anyhow!("plugin discovery failed")))
@@ -422,11 +424,15 @@ async fn prepare_error_clears_loading_notice_surfaces_error_and_dispatches_queue
             .expect("turn payload");
         assert_eq!(dispatched, vec!["proceed anyway"]);
 
-        _ = wait_for_frame(&mut frames_rx, |frame| {
-            !frame.contains("Loading plugins")
-                && frame.contains("failed to load plugins: plugin discovery failed")
-                && frame.contains("reply")
-        })
+        _ = wait_for_frame(
+            &mut frames_rx,
+            |frame| {
+                !frame.contains("Loading plugins")
+                    && frame.contains("failed to load plugins: plugin discovery failed")
+                    && frame.contains("reply")
+            },
+            "plugin load failure and reply",
+        )
         .await;
         send_quit(&event_tx);
     };
@@ -485,7 +491,7 @@ async fn startup_partial_failure_marks_failed_plugin_unavailable_and_reports_det
             .await
             .expect("prepare should start")
             .expect("prepare started signal");
-        _ = wait_for_frame(&mut frames_rx, |frame| frame.contains("Loading plugins...")).await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Loading plugins...").await;
 
         gate_tx
             .send(Ok(PluginReloadOutcome {
@@ -495,11 +501,15 @@ async fn startup_partial_failure_marks_failed_plugin_unavailable_and_reports_det
             }))
             .expect("release prepare gate with partial failure");
 
-        _ = wait_for_frame(&mut frames_rx, |frame| {
-            !frame.contains("Loading plugins...")
-                && frame.contains("1 plugin unavailable")
-                && frame.contains("Failed to load 1 plugin (broken: spawn failed)")
-        })
+        _ = wait_for_frame(
+            &mut frames_rx,
+            |frame| {
+                !frame.contains("Loading plugins...")
+                    && frame.contains("1 plugin unavailable")
+                    && frame.contains("Failed to load 1 plugin (broken: spawn failed)")
+            },
+            "partial plugin failure notice",
+        )
         .await;
         send_quit(&event_tx);
     };
@@ -571,36 +581,7 @@ async fn service_restart_rpc_updates_inspector_in_place_and_falls_back_when_unsu
     let mut app = App::new(TEST_MODEL).with_plugins(vec![mcp_client, legacy_client]);
     app.open_plugin_status_overlay();
 
-    let send_key_event = |tx: &mpsc::UnboundedSender<io::Result<Event>>, code: KeyCode| {
-        _ = tx.send(Ok(Event::Key(key(code))));
-    };
-
-    let driver = async {
-        _ = wait_for_frame(&mut frames_rx, |frame| {
-            frame.contains("Plugins") && frame.contains("github") && frame.contains("auth expired")
-        })
-        .await;
-
-        send_key_event(&event_tx, KeyCode::Down);
-        send_key_event(&event_tx, KeyCode::Char('r'));
-        _ = wait_for_frame(&mut frames_rx, |frame| {
-            frame.contains("github") && frame.contains("3 tools")
-        })
-        .await;
-
-        send_key_event(&event_tx, KeyCode::Down);
-        send_key_event(&event_tx, KeyCode::Down);
-        send_key_event(&event_tx, KeyCode::Char('r'));
-        let final_frame = wait_for_frame(&mut frames_rx, |frame| {
-            frame.contains("Plugins") && frame.contains("svc") && frame.contains("reconnected")
-        })
-        .await;
-        assert!(final_frame.contains("Plugins"));
-
-        send_key_event(&event_tx, KeyCode::Char('q'));
-        _ = wait_for_frame(&mut frames_rx, |frame| !frame.contains("R reload all")).await;
-        send_quit(&event_tx);
-    };
+    let driver = drive_service_restart_inspector(&event_tx, &mut frames_rx);
 
     let mut agent = AgentTestBuilder::new(dir.path()).build();
     let host = TestHost {
@@ -1034,25 +1015,6 @@ async fn mock_named_plugin(name: &str) -> Arc<PluginClient> {
     )
 }
 
-async fn wait_for_frame<P>(
-    frames_rx: &mut mpsc::UnboundedReceiver<String>,
-    mut predicate: P,
-) -> String
-where
-    P: FnMut(&str) -> bool,
-{
-    tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, async {
-        while let Some(frame) = frames_rx.recv().await {
-            if predicate(&frame) {
-                return frame;
-            }
-        }
-        panic!("frame channel closed before predicate matched");
-    })
-    .await
-    .expect("timed out waiting for matching rendered frame")
-}
-
 fn send_text(tx: &mpsc::UnboundedSender<io::Result<Event>>, text: &str) {
     for ch in text.chars() {
         _ = tx.send(Ok(Event::Key(key(ch))));
@@ -1157,6 +1119,53 @@ async fn connect_service_plugin(
             .await
             .expect("connect scripted plugin"),
     )
+}
+
+async fn drive_service_restart_inspector(
+    event_tx: &mpsc::UnboundedSender<io::Result<Event>>,
+    frames_rx: &mut mpsc::UnboundedReceiver<String>,
+) {
+    let send_key_event = |code: KeyCode| {
+        _ = event_tx.send(Ok(Event::Key(key(code))));
+    };
+
+    _ = wait_for_frame(
+        frames_rx,
+        |frame| {
+            frame.contains("Plugins") && frame.contains("github") && frame.contains("auth expired")
+        },
+        "initial plugin inspector with auth expired",
+    )
+    .await;
+
+    send_key_event(KeyCode::Down);
+    send_key_event(KeyCode::Char('r'));
+    _ = wait_for_frame(
+        frames_rx,
+        |frame| frame.contains("github") && frame.contains("3 tools"),
+        "github service restarted with 3 tools",
+    )
+    .await;
+
+    send_key_event(KeyCode::Down);
+    send_key_event(KeyCode::Down);
+    send_key_event(KeyCode::Char('r'));
+    let final_frame = wait_for_frame(
+        frames_rx,
+        |frame| frame.contains("Plugins") && frame.contains("svc") && frame.contains("reconnected"),
+        "legacy service reconnected",
+    )
+    .await;
+    assert!(final_frame.contains("Plugins"));
+
+    send_key_event(KeyCode::Char('q'));
+    _ = wait_for_frame(
+        frames_rx,
+        |frame| !frame.contains("R reload all"),
+        "plugin inspector closed",
+    )
+    .await;
+    send_quit(event_tx);
 }
 
 fn service_manifest(

@@ -41,6 +41,7 @@ use super::super::{
 use super::{
     QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost,
     delegate_test_backend_methods, run_loop_with_noop_handlers, run_test_loop,
+    wait_for_frame_containing,
 };
 use crate::app::{AppStatus, TaskState, TranscriptEntry};
 use crate::notices::{Notice, NoticeAction, NoticeSeverity};
@@ -1291,13 +1292,14 @@ async fn run_loop_plays_queued_toasts_sequentially_and_clears_when_finished() {
             "expected first toast with (+2) in:\n{first}"
         );
 
-        wait_for_frame(
+        _ = wait_for_frame_containing(
             &mut frames_rx,
             "Second queued notice · click to dismiss (+1)",
         )
         .await;
 
-        wait_for_frame(&mut frames_rx, "Third queued notice · click to dismiss").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Third queued notice · click to dismiss")
+            .await;
 
         loop {
             let frame = frames_rx.recv().await.expect("frame after queue drains");
@@ -1350,7 +1352,7 @@ async fn run_loop_redraws_when_code_block_copied_feedback_expires_without_input(
             "initial frame should render copied feedback:\n{first}"
         );
 
-        wait_for_frame(&mut frames_rx, "⧉ copy").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "⧉ copy").await;
         drop(tx);
     };
 
@@ -1821,7 +1823,7 @@ async fn run_loop_prunes_injected_peer_mail_on_error_and_interrupt_without_repla
             .expect("send error prompt");
         tx.send(Ok(Event::Key(key(KeyCode::Enter))))
             .expect("submit error prompt");
-        wait_for_frame(&mut frames_rx, "turn boom").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "turn boom").await;
         assert_eq!(
             driver_mailbox.drain_inbox(ROOT_PEER_ID),
             Vec::new(),
@@ -1832,10 +1834,10 @@ async fn run_loop_prunes_injected_peer_mail_on_error_and_interrupt_without_repla
             .expect("send interrupt prompt");
         tx.send(Ok(Event::Key(key(KeyCode::Enter))))
             .expect("submit interrupt prompt");
-        wait_for_frame(&mut frames_rx, "mid-turn interrupt").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "mid-turn interrupt").await;
 
         tx.send(Ok(Event::Key(ctrl('c')))).expect("send ctrl+c");
-        wait_for_frame(&mut frames_rx, "Interrupted.").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Interrupted.").await;
 
         drop(tx);
     };
@@ -1979,7 +1981,8 @@ async fn run_loop_renders_plugin_lifecycle_restart_and_unavailable_events() {
                 max_attempts: 3,
             })
             .expect("send restarting");
-        wait_for_frame(&mut frames_rx, "Restarting plugin tools (attempt 1/3)...").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Restarting plugin tools (attempt 1/3)...")
+            .await;
 
         lifecycle_tx
             .send(PluginLifecycleEvent::Unavailable {
@@ -1987,7 +1990,7 @@ async fn run_loop_renders_plugin_lifecycle_restart_and_unavailable_events() {
                 reason: "crash loop".into(),
             })
             .expect("send unavailable");
-        wait_for_frame(&mut frames_rx, "1 plugin unavailable").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "1 plugin unavailable").await;
 
         drop(events_tx);
     });
@@ -2049,7 +2052,7 @@ async fn run_loop_streams_team_events_and_cancels_subagent_on_k() {
 
     let driver = tokio::spawn(async move {
         let waiting = format!("worker-1 ({TEST_MODEL}) 0s (waiting)");
-        wait_for_frame(&mut frames_rx, &waiting).await;
+        _ = wait_for_frame_containing(&mut frames_rx, &waiting).await;
 
         events_tx
             .send(Ok(Event::Key(key(KeyCode::Down))))
@@ -2057,7 +2060,7 @@ async fn run_loop_streams_team_events_and_cancels_subagent_on_k() {
         events_tx.send(Ok(Event::Key(key('k')))).expect("send k");
 
         let cancelled = format!("worker-1 ({TEST_MODEL}) 0s (cancelled)");
-        wait_for_frame(&mut frames_rx, &cancelled).await;
+        _ = wait_for_frame_containing(&mut frames_rx, &cancelled).await;
         drop(events_tx);
     });
 
@@ -2136,8 +2139,8 @@ async fn run_loop_streams_plugin_task_events_and_cancels_plugin_task_on_k() {
             })
             .expect("send task output");
 
-        wait_for_frame(&mut frames_rx, "cargo test").await;
-        wait_for_frame(&mut frames_rx, "running 10 tests").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "cargo test").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "running 10 tests").await;
 
         events_tx
             .send(Ok(Event::Key(key(KeyCode::Down))))
@@ -2159,7 +2162,7 @@ async fn run_loop_streams_plugin_task_events_and_cancels_plugin_task_on_k() {
             })
             .expect("send task finished");
 
-        wait_for_frame(&mut frames_rx, "(cancelled)").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "(cancelled)").await;
         drop(events_tx);
     });
 
@@ -2195,7 +2198,7 @@ async fn run_loop_auto_opens_diff_pane_only_on_wide_terminal_when_configured() {
     let mut events = Box::pin(stream::poll_fn(move |cx| events_rx.poll_recv(cx)));
 
     let driver = tokio::spawn(async move {
-        wait_for_frame(&mut frames_rx, "Working tree clean").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Working tree clean").await;
         drop(events_tx);
     });
 
@@ -2260,13 +2263,13 @@ async fn run_loop_refreshes_diff_pane_asynchronously_after_write_edit_and_bash_t
     let mut events = Box::pin(stream::poll_fn(move |cx| events_rx.poll_recv(cx)));
 
     let driver = tokio::spawn(async move {
-        wait_for_frame(&mut frames_rx, "Working tree clean").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Working tree clean").await;
         events_tx.send(Ok(Event::Key(key('g')))).expect("send g");
         events_tx
             .send(Ok(Event::Key(key(KeyCode::Enter))))
             .expect("send enter");
 
-        wait_for_frame(&mut frames_rx, "+after_edit").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "+after_edit").await;
         drop(events_tx);
     });
 
@@ -2361,7 +2364,7 @@ async fn run_loop_dispatches_queued_compact_when_turn_finishes() {
         events_tx
             .send(Ok(Event::Key(key(KeyCode::Enter))))
             .expect("send enter");
-        wait_for_frame(&mut frames_rx, "Thinking").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Thinking").await;
 
         for ch in "/compact keep tests".chars() {
             events_tx
@@ -2371,7 +2374,7 @@ async fn run_loop_dispatches_queued_compact_when_turn_finishes() {
         events_tx
             .send(Ok(Event::Key(key(KeyCode::Enter))))
             .expect("send compact enter");
-        wait_for_frame(&mut frames_rx, "Queued /compact").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Queued /compact").await;
 
         agent_tx
             .send(AgentEvent::TextDelta("done".into()))
@@ -2384,7 +2387,7 @@ async fn run_loop_dispatches_queued_compact_when_turn_finishes() {
             })
             .expect("send done");
 
-        wait_for_frame(&mut frames_rx, "Compacted context").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Compacted context").await;
         drop(events_tx);
     });
 
@@ -2459,7 +2462,7 @@ async fn run_loop_manual_compact_stays_responsive_and_cancels_on_ctrl_c_and_esc(
                 .expect("send compact enter");
 
             started.notified().await;
-            wait_for_frame(&mut frames_rx, "Compacting context...").await;
+            _ = wait_for_frame_containing(&mut frames_rx, "Compacting context...").await;
 
             // Event loop must remain responsive to resize while compacting.
             events_tx
@@ -2469,7 +2472,7 @@ async fn run_loop_manual_compact_stays_responsive_and_cancels_on_ctrl_c_and_esc(
                 .send(Ok(Event::Key(cancel_key)))
                 .expect("send cancel key");
 
-            wait_for_frame(&mut frames_rx, "Interrupted.").await;
+            _ = wait_for_frame_containing(&mut frames_rx, "Interrupted.").await;
             drop(events_tx);
         });
 
@@ -2566,17 +2569,17 @@ async fn run_loop_manual_compact_queues_prompt_and_ignores_duplicate_compact() {
 
     let driver = tokio::spawn(async move {
         send_line(&events_tx, "/compact");
-        wait_for_frame(&mut frames_rx, "Compacting context...").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Compacting context...").await;
 
         // Duplicate /compact during manual compaction must warn instead of queueing pending_compact.
         send_line(&events_tx, "/compact again");
-        wait_for_frame(&mut frames_rx, "Compaction is already in progress.").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Compaction is already in progress.").await;
 
         // Submitting a prompt during manual compaction must queue it until compaction finishes.
         send_line(&events_tx, "after compact");
 
         _ = release_tx.send(());
-        wait_for_frame(&mut frames_rx, "follow-up reply").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "follow-up reply").await;
         drop(events_tx);
     });
 
@@ -2648,10 +2651,10 @@ async fn run_loop_drops_rejected_prompt_before_next_accepted_prompt() {
 
     let driver = tokio::spawn(async move {
         send_line(&events_tx, "blocked prompt");
-        wait_for_frame(&mut frames_rx, "Blocked by hook: policy violation").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "Blocked by hook: policy violation").await;
 
         send_line(&events_tx, "allowed prompt");
-        wait_for_frame(&mut frames_rx, "accepted reply").await;
+        _ = wait_for_frame_containing(&mut frames_rx, "accepted reply").await;
         drop(events_tx);
     });
 
@@ -2729,16 +2732,4 @@ fn send_line(events_tx: &mpsc::UnboundedSender<io::Result<Event>>, text: &str) {
     events_tx
         .send(Ok(Event::Key(key(KeyCode::Enter))))
         .expect("send enter");
-}
-
-async fn wait_for_frame(frames_rx: &mut mpsc::UnboundedReceiver<String>, needle: &str) {
-    loop {
-        let frame = frames_rx
-            .recv()
-            .await
-            .unwrap_or_else(|| panic!("runner exited before rendering `{needle}`"));
-        if frame.contains(needle) {
-            break;
-        }
-    }
 }

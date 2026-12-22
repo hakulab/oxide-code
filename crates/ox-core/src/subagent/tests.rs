@@ -2,11 +2,13 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use indoc::indoc;
 use serde_json::{Value, json};
 use tempfile::tempdir;
+use tokio::sync::Barrier;
 
 use super::*;
 use crate::agent::{AgentStopReason, ROOT_AGENT_ID, steering_channel};
@@ -20,11 +22,11 @@ use crate::permissions::SessionMode;
 use crate::plugin::{PluginManager, PluginManifest, ToolDefinition, register_plugin_tools};
 use crate::skills::SkillRegistry;
 use crate::test_support::{
-    ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, StubTool, TEST_MODEL, TEST_MODEL_ALT,
-    error_turn, events_turn, hook_response, mock_hook_command, test_manifest, test_provider_config,
-    text_turn, text_turn_with_usage, tool_call_turn,
+    RoutingWire, ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, StubTool, TEST_MODEL,
+    TEST_MODEL_ALT, error_turn, events_turn, find_tool_result, hook_response, mock_hook_command,
+    test_manifest, test_provider_config, text_turn, text_turn_with_usage, tool_call_turn,
 };
-use crate::tools::{EXIT_PLAN_MODE_TOOL_NAME, Tool, ToolError, ToolOutput};
+use crate::tools::{EXIT_PLAN_MODE_TOOL_NAME, Tool, ToolError};
 
 #[tokio::test]
 async fn spawn_fresh_oneshot_collects_text_and_usage() {
@@ -1376,10 +1378,10 @@ async fn subagent_spawner_inherits_permission_handler_and_gates_tool_calls() {
         on_error: HookErrorPolicy::default(),
     }]);
 
-    let deny_tool_calls = Arc::new(AtomicUsize::new(0));
+    let deny_probe = Arc::new(StubTool::new("probe").with_output("probe-ok"));
     let deny_handler_calls = Arc::new(AtomicUsize::new(0));
     let mut deny_tools = ToolRegistry::new();
-    deny_tools.register(Arc::new(CountingProbeTool(Arc::clone(&deny_tool_calls))));
+    deny_tools.register(Arc::clone(&deny_probe) as Arc<dyn Tool>);
     let deny_wire = Arc::new(ScriptedWire::from_turns([
         tool_call_turn("sub_deny", "probe", json!({ "k": 1 })),
         text_turn_with_usage("denied", 1, 1),
@@ -1403,12 +1405,12 @@ async fn subagent_spawner_inherits_permission_handler_and_gates_tool_calls() {
         .expect("subagent deny run");
     assert_eq!(deny_res.text, "denied");
     assert_eq!(deny_handler_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(deny_tool_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(deny_probe.call_count(), 0);
 
-    let allow_tool_calls = Arc::new(AtomicUsize::new(0));
+    let allow_probe = Arc::new(StubTool::new("probe").with_output("probe-ok"));
     let allow_handler_calls = Arc::new(AtomicUsize::new(0));
     let mut allow_tools = ToolRegistry::new();
-    allow_tools.register(Arc::new(CountingProbeTool(Arc::clone(&allow_tool_calls))));
+    allow_tools.register(Arc::clone(&allow_probe) as Arc<dyn Tool>);
     let allow_wire = Arc::new(ScriptedWire::from_turns([
         tool_call_turn("sub_allow", "probe", json!({ "k": 2 })),
         text_turn_with_usage("allowed", 1, 1),
@@ -1426,7 +1428,203 @@ async fn subagent_spawner_inherits_permission_handler_and_gates_tool_calls() {
         .expect("subagent allow run");
     assert_eq!(allow_res.text, "allowed");
     assert_eq!(allow_handler_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(allow_tool_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(allow_probe.call_count(), 1);
+}
+
+#[tokio::test]
+async fn denied_invoke_subagent_in_batch_allows_sibling() {
+    let dir = tempdir().expect("create tempdir");
+    let probe = Arc::new(StubTool::new("probe").with_output("probe-ok"));
+    let mut child_tools = ToolRegistry::new();
+    child_tools.register(Arc::clone(&probe) as Arc<dyn Tool>);
+    let child_wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("child_probe", "probe", json!({})),
+        text_turn_with_usage("sibling succeeded", 2, 1),
+    ]));
+    let routing_handler: Arc<dyn PermissionHandler> = Arc::new(RoutingPermissionHandler);
+    let child_spawner = AgentSpawner::new(
+        Arc::clone(&child_wire) as Arc<dyn Wire>,
+        Arc::new(child_tools),
+        TEST_MODEL,
+    )
+    .with_permission_handler(Arc::clone(&routing_handler));
+
+    let mut root_tools = ToolRegistry::new();
+    root_tools.register(Arc::new(InvokeSubagentTool::new(child_spawner)));
+    let root_wire = Arc::new(ScriptedWire::from_turns([
+        events_turn([
+            ResponseEvent::ToolCall {
+                id: "c_deny".to_owned(),
+                name: INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
+                arguments: json!({ "prompt": "deny-me" }),
+                thought_signature: None,
+            },
+            ResponseEvent::ToolCall {
+                id: "c_allow".to_owned(),
+                name: INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
+                arguments: json!({ "prompt": "allow-me" }),
+                thought_signature: None,
+            },
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]),
+        text_turn_with_usage("batch complete", 4, 2),
+    ]));
+    let root_agent = Agent::new(
+        Arc::clone(&root_wire) as Arc<dyn Wire>,
+        Arc::new(root_tools),
+        ToolContext::new(dir.path()),
+        AgentConfig::new(TEST_MODEL),
+    )
+    .with_permission_handler(routing_handler);
+
+    let mut tool_results = BTreeMap::new();
+    let mut final_text = String::new();
+    let mut done_reason = None;
+    let mut stream = root_agent.run(vec![Message::user("run batch")], RunOptions::default());
+    while let Some(event) = stream.next().await {
+        match event {
+            AgentEvent::TextDelta(delta) => final_text.push_str(&delta),
+            AgentEvent::ToolResult {
+                call_id,
+                content,
+                is_error,
+                ..
+            } => {
+                tool_results.insert(call_id, (content, is_error));
+            }
+            AgentEvent::Done { reason, .. } => done_reason = Some(reason),
+            AgentEvent::Error(err) => panic!("root agent failed: {err}"),
+            _ => {}
+        }
+    }
+
+    assert_eq!(
+        done_reason,
+        Some(AgentStopReason::Completed(StopReason::EndTurn))
+    );
+    assert_eq!(final_text, "batch complete");
+
+    let (deny_content, deny_is_error) = tool_results.get("c_deny").expect("c_deny result event");
+    assert!(*deny_is_error);
+    assert!(
+        deny_content.contains("Permission denied"),
+        "unexpected c_deny output: {deny_content}"
+    );
+    let (allow_content, allow_is_error) =
+        tool_results.get("c_allow").expect("c_allow result event");
+    assert!(!*allow_is_error);
+    assert!(
+        allow_content.contains("sibling succeeded"),
+        "unexpected c_allow output: {allow_content}"
+    );
+
+    let root_requests = root_wire.recorded_requests();
+    assert_eq!(root_requests.len(), 2);
+    let (wire_deny_content, wire_deny_error) =
+        find_tool_result(&root_requests[1], "c_deny").expect("c_deny wire tool result");
+    assert!(wire_deny_error);
+    assert!(wire_deny_content.contains("Permission denied"));
+    let (wire_allow_content, wire_allow_error) =
+        find_tool_result(&root_requests[1], "c_allow").expect("c_allow wire tool result");
+    assert!(!wire_allow_error);
+    assert!(wire_allow_content.contains("sibling succeeded"));
+
+    assert_eq!(child_wire.recorded_requests().len(), 2);
+    assert_eq!(probe.call_count(), 1);
+}
+
+#[tokio::test]
+async fn concurrent_team_siblings_survive_single_permission_denial() {
+    let dir = tempdir().expect("create tempdir");
+    let tool_deny = Arc::new(StubTool::new("tool_deny").with_output("tool_deny-ok"));
+    let tool_allow = Arc::new(StubTool::new("tool_allow").with_output("tool_allow-ok"));
+    let mut team_tools = ToolRegistry::new();
+    team_tools.register(Arc::clone(&tool_deny) as Arc<dyn Tool>);
+    team_tools.register(Arc::clone(&tool_allow) as Arc<dyn Tool>);
+
+    let team_wire = Arc::new(RoutingWire::new(BTreeMap::from([
+        (
+            "denied-sibling".to_owned(),
+            vec![
+                tool_call_turn("deny_call", "tool_deny", json!({})),
+                text_turn_with_usage("denied sibling done", 2, 1),
+            ],
+        ),
+        (
+            "allowed-sibling".to_owned(),
+            vec![
+                tool_call_turn("allow_call", "tool_allow", json!({})),
+                text_turn_with_usage("allowed sibling done", 2, 1),
+            ],
+        ),
+    ])));
+    let barrier_handler: Arc<dyn PermissionHandler> = Arc::new(BarrierPermissionHandler {
+        barrier: Barrier::new(2),
+    });
+    let team_spawner = AgentSpawner::new(
+        Arc::clone(&team_wire) as Arc<dyn Wire>,
+        Arc::new(team_tools),
+        TEST_MODEL,
+    )
+    .with_permission_handler(barrier_handler);
+    let team = TeamHandle::new(team_spawner);
+
+    let mut denied_spec = SpawnSpec::new("run denied tool", dir.path());
+    denied_spec.system_prompt = Some("denied-sibling".to_owned());
+    _ = team
+        .spawn_agent(
+            TeamSpawnOptions {
+                name: Some("denied-sibling".to_owned()),
+                ..TeamSpawnOptions::default()
+            },
+            denied_spec,
+        )
+        .expect("spawn denied-sibling");
+
+    let mut allowed_spec = SpawnSpec::new("run allowed tool", dir.path());
+    allowed_spec.system_prompt = Some("allowed-sibling".to_owned());
+    _ = team
+        .spawn_agent(
+            TeamSpawnOptions {
+                name: Some("allowed-sibling".to_owned()),
+                ..TeamSpawnOptions::default()
+            },
+            allowed_spec,
+        )
+        .expect("spawn allowed-sibling");
+
+    let denied_snap = team::tests::wait_for_snapshot(&team, "denied-sibling", |s| {
+        !matches!(s.state, TeammateState::Running | TeammateState::Waiting)
+    })
+    .await;
+    let allowed_snap = team::tests::wait_for_snapshot(&team, "allowed-sibling", |s| {
+        !matches!(s.state, TeammateState::Running | TeammateState::Waiting)
+    })
+    .await;
+
+    assert_eq!(denied_snap.state, TeammateState::Completed);
+    assert_eq!(allowed_snap.state, TeammateState::Completed);
+    assert_eq!(tool_deny.call_count(), 0);
+    assert_eq!(tool_allow.call_count(), 1);
+
+    let denied_requests = team_wire.recorded_for("denied-sibling");
+    assert_eq!(denied_requests.len(), 2);
+    let (denied_wire_content, denied_wire_error) =
+        find_tool_result(&denied_requests[1], "deny_call").expect("denied-sibling wire result");
+    assert!(denied_wire_error);
+    assert!(
+        denied_wire_content.contains("Permission denied"),
+        "unexpected denied-sibling output: {denied_wire_content}"
+    );
+
+    let allowed_requests = team_wire.recorded_for("allowed-sibling");
+    assert_eq!(allowed_requests.len(), 2);
+    let (allowed_wire_content, allowed_wire_error) =
+        find_tool_result(&allowed_requests[1], "allow_call").expect("allowed-sibling wire result");
+    assert!(!allowed_wire_error);
+    assert_eq!(allowed_wire_content, "tool_allow-ok");
+
+    _ = team.shutdown_all().await;
 }
 
 #[tokio::test]
@@ -1675,14 +1873,7 @@ async fn nested_background_subagent_enforces_max_depth() {
 
     let requests = wire.recorded_requests();
     assert_eq!(requests.len(), 2);
-    let nested_tool_result = requests[1]
-        .messages
-        .iter()
-        .flat_map(|m| m.content.iter())
-        .find_map(|block| match block {
-            ContentBlock::ToolResult { content, .. } => Some(content.as_str()),
-            _ => None,
-        })
+    let (nested_tool_result, _) = find_tool_result(&requests[1], "call_nested_bg")
         .expect("nested tool result should be recorded");
     assert!(
         nested_tool_result.contains("depth limit reached"),
@@ -2171,27 +2362,6 @@ async fn run_agent_to_completion(agent: &Agent, prompt: &str) {
     }
 }
 
-struct CountingProbeTool(Arc<AtomicUsize>);
-
-#[async_trait]
-impl Tool for CountingProbeTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "probe".into(),
-            description: "counting probe".into(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            read_only: false,
-            display_arg: None,
-        }
-    }
-
-    async fn execute(&self, _ctx: &ToolContext, _input: Value) -> Result<ToolOutput, ToolError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(ToolOutput::ok("probe-ok"))
-    }
-}
-
 struct CountingSubagentPermissionHandler {
     decision: PermissionDecision,
     calls: Arc<AtomicUsize>,
@@ -2202,6 +2372,43 @@ impl PermissionHandler for CountingSubagentPermissionHandler {
     async fn check(&self, _request: &crate::agent::PermissionRequest<'_>) -> PermissionDecision {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.decision
+    }
+}
+
+struct RoutingPermissionHandler;
+
+#[async_trait]
+impl PermissionHandler for RoutingPermissionHandler {
+    async fn check(&self, request: &crate::agent::PermissionRequest<'_>) -> PermissionDecision {
+        match request.tool_name {
+            INVOKE_SUBAGENT_TOOL_NAME => {
+                match request.arguments.get("prompt").and_then(Value::as_str) {
+                    Some("deny-me") => PermissionDecision::Deny,
+                    Some("allow-me") => PermissionDecision::Allow,
+                    other => panic!("unexpected invoke_subagent prompt: {other:?}"),
+                }
+            }
+            "probe" => PermissionDecision::Allow,
+            other => panic!("unexpected tool in RoutingPermissionHandler: {other}"),
+        }
+    }
+}
+
+struct BarrierPermissionHandler {
+    barrier: Barrier,
+}
+
+#[async_trait]
+impl PermissionHandler for BarrierPermissionHandler {
+    async fn check(&self, request: &crate::agent::PermissionRequest<'_>) -> PermissionDecision {
+        _ = tokio::time::timeout(Duration::from_secs(4), self.barrier.wait())
+            .await
+            .expect("both concurrent siblings should reach permission gate");
+        match request.tool_name {
+            "tool_deny" => PermissionDecision::Deny,
+            "tool_allow" => PermissionDecision::Allow,
+            other => panic!("unexpected tool in BarrierPermissionHandler: {other}"),
+        }
     }
 }
 
