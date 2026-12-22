@@ -90,7 +90,7 @@ Response:
 
 `display` carries structured presentation metadata for UI hosts without altering the model-facing `content` string. See [Plugin UI][plugin-ui-tooldisplay] for the `display` block schema and clamping rules.
 
-`file_changes` is an optional array of `FileChangeSnapshot` entries returned by mutating tools (`edit`, `write`). When `staged_pre_path` is set, the host validates that it is a non-symlink regular file directly inside the system temporary directory with the `ox-snap-` prefix, ingests up to 10 MiB into content-addressed session storage, and unlinks the temporary file.
+`file_changes` is an optional array of `FileChangeSnapshot` entries returned by mutating tools such as `edit` and `write`. When `staged_pre_path` is set, the host validates that it is a non-symlink regular file directly inside the system temporary directory with the `ox-snap-` prefix, ingests up to 10 MiB into content-addressed session storage, and unlinks the temporary file.
 
 ## `command/list`
 

@@ -93,13 +93,17 @@ Mutating `edit` and `write` calls record pre-edit bytes (up to 10 MiB) into `blo
 
 A message counts as a user turn only when its `role` is `"user"` and its `content` contains at least one non-tool-result block. In the TUI, `/rewind` and `/fork <turn>` count from the first user turn after the latest compaction boundary. The summary itself has no turn number.
 
-- Rewinding runs in a single atomic SQLite transaction that bumps `sessions.updated_at`, validates the session and target, deletes later message rows, prunes any superseded compaction records, and deletes superseded `file_snapshots` rows. Rewind targets can address:
+- **Atomic SQLite transaction**: Rewinding runs in a single atomic SQLite transaction that bumps `sessions.updated_at`, validates the session and target, deletes later message rows, prunes any superseded compaction records, and deletes superseded `file_snapshots` rows. Rewind targets can address:
 
   - **A message row ID**: Keeps the specified message and deletes later rows.
   - **After a zero-based user turn**: Keeps the indexed user turn and deletes later rows.
   - **Before a zero-based user turn**: Deletes the indexed user turn and all later rows.
 
-- `ox` rewinds the SQLite database before reloading active conversation history, so a storage error leaves in-memory history unchanged. When restoring files during `/rewind`, `ox` coalesces multiple edits per path (earliest snapshot for restore target, latest `post_sha256` for external drift detection), applies atomic restores or deletions before rewinding SQLite, and surfaces any `bash` commands in the rewound range that are not undone automatically. In ephemeral sessions with no attached database, user-turn rewinds truncate in-memory history directly.
+- **Storage-first rewind**: `ox` rewinds the SQLite database before reloading active conversation history, so a storage error leaves in-memory history unchanged.
+
+- **File restoration**: When restoring files during `/rewind`, `ox` coalesces multiple edits per path using the earliest snapshot as the restore target and the latest `post_sha256` for external drift detection. Atomic restores and deletions run before the SQLite rewind, and any `bash` commands in the rewound range are surfaced as not undone automatically.
+
+- **Ephemeral sessions**: When no session database is attached, user-turn rewinds truncate in-memory history directly.
 
 ## Forking Sessions
 
