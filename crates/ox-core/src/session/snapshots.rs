@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use ox_protocol::plugin::FileChangeSnapshot;
 use rusqlite::{OptionalExtension as _, Transaction, TransactionBehavior, params};
 use sha2::{Digest as _, Sha256};
@@ -21,8 +21,7 @@ pub const MAX_SNAPSHOT_BYTES: u64 = 10 * 1024 * 1024;
 
 const PRE_SNAPSHOT_MEDIA_TYPE: &str = "application/octet-stream";
 const STAGED_SNAPSHOT_PREFIX: &str = "ox-snap-";
-const SNAPSHOT_SELECT_COLUMNS: &str = "id, session_id, turn_seq, tool_call_id, path, existed, \
-     pre_blob_sha256, pre_size_bytes, pre_mode, oversized, post_sha256, created_at";
+const SNAPSHOT_SELECT_COLUMNS: &str = "id, session_id, turn_seq, tool_call_id, path, existed, pre_blob_sha256, pre_size_bytes, pre_mode, oversized, post_sha256, created_at";
 
 /// Persisted pre-edit snapshot record stored in `file_snapshots`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -370,10 +369,12 @@ impl SessionStore {
         &self,
         session_id: &str,
     ) -> Result<Vec<FileSnapshotRecord>, SessionError> {
-        let sql = format!(
-            "SELECT {SNAPSHOT_SELECT_COLUMNS} FROM file_snapshots \
-             WHERE session_id = ?1 ORDER BY turn_seq ASC NULLS LAST, id ASC"
-        );
+        let sql = formatdoc! {"
+            SELECT {SNAPSHOT_SELECT_COLUMNS}
+            FROM file_snapshots
+            WHERE session_id = ?1
+            ORDER BY turn_seq ASC NULLS LAST, id ASC
+        "};
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![session_id], map_snapshot_row)?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -466,10 +467,12 @@ impl SessionStore {
         &self,
         session_id: &str,
     ) -> Result<FileRestorePlan, SessionError> {
-        let sql = format!(
-            "SELECT {SNAPSHOT_SELECT_COLUMNS} FROM file_snapshots \
-             WHERE session_id = ?1 AND turn_seq IS NULL ORDER BY id ASC"
-        );
+        let sql = formatdoc! {"
+            SELECT {SNAPSHOT_SELECT_COLUMNS}
+            FROM file_snapshots
+            WHERE session_id = ?1 AND turn_seq IS NULL
+            ORDER BY id ASC
+        "};
         let mut stmt = self.conn.prepare(&sql)?;
         let snapshots = stmt
             .query_map(params![session_id], map_snapshot_row)?
@@ -660,11 +663,12 @@ fn load_snapshots_in_range(
     delete_target: bool,
 ) -> Result<Vec<FileSnapshotRecord>, SessionError> {
     let cmp = if delete_target { ">=" } else { ">" };
-    let sql = format!(
-        "SELECT {SNAPSHOT_SELECT_COLUMNS} FROM file_snapshots \
-         WHERE session_id = ?1 AND (turn_seq {cmp} ?2 OR turn_seq IS NULL) \
-         ORDER BY turn_seq ASC NULLS LAST, id ASC"
-    );
+    let sql = formatdoc! {"
+        SELECT {SNAPSHOT_SELECT_COLUMNS}
+        FROM file_snapshots
+        WHERE session_id = ?1 AND (turn_seq {cmp} ?2 OR turn_seq IS NULL)
+        ORDER BY turn_seq ASC NULLS LAST, id ASC
+    "};
 
     let mut stmt = tx.prepare(&sql)?;
     let rows = stmt.query_map(params![session_id, target_seq], map_snapshot_row)?;
@@ -679,11 +683,12 @@ fn load_bash_commands_in_range(
     delete_target: bool,
 ) -> Result<Vec<String>, SessionError> {
     let cmp = if delete_target { ">=" } else { ">" };
-    let sql = format!(
-        "SELECT content FROM messages \
-         WHERE session_id = ?1 AND role = 'assistant' AND seq {cmp} ?2 \
-         ORDER BY seq ASC"
-    );
+    let sql = formatdoc! {"
+        SELECT content
+        FROM messages
+        WHERE session_id = ?1 AND role = 'assistant' AND seq {cmp} ?2
+        ORDER BY seq ASC
+    "};
 
     let mut stmt = tx.prepare(&sql)?;
     let rows = stmt.query_map(params![session_id, target_seq], |row| {
