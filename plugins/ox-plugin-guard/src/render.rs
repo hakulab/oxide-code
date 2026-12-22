@@ -72,8 +72,10 @@ const SUPPORTED_FIELDS: &[&str] = &[
 /// Renders `template` by replacing `{{field}}` placeholders with values from `hook_input`.
 ///
 /// Recognized `HookInput` fields expand in a single pass so substituted values containing `{{...}}`
-/// are never re-expanded. Missing recognized fields render as empty strings, while unrecognized
-/// placeholders remain verbatim.
+/// are never re-expanded. JSON object and array values escape `<` / `>` as `\u003c` / `\u003e`,
+/// and string values neutralize `<tool_call>` / `</tool_call>` tags to prevent prompt tag
+/// breakouts. Missing recognized fields render as empty strings, while unrecognized placeholders
+/// remain verbatim.
 pub fn render_template(template: &str, hook_input: &Value) -> String {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;

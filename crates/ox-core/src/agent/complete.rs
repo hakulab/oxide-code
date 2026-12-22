@@ -248,39 +248,62 @@ mod tests {
 
     #[tokio::test]
     async fn complete_detached_preserves_stop_reason_variants_and_omitted_done() {
-        let wire = Arc::new(ScriptedWire::new(vec![
-            Ok(vec![
-                Ok(ResponseEvent::TextDelta("finished".into())),
-                Ok(ResponseEvent::Done(StopReason::EndTurn)),
-            ]),
-            Ok(vec![
-                Ok(ResponseEvent::TextDelta("cut off".into())),
-                Ok(ResponseEvent::Done(StopReason::MaxTokens)),
-            ]),
-            Ok(vec![
-                Ok(ResponseEvent::TextDelta("tool call".into())),
-                Ok(ResponseEvent::Done(StopReason::ToolUse)),
-            ]),
-            Ok(vec![
-                Ok(ResponseEvent::TextDelta("stopped".into())),
-                Ok(ResponseEvent::Done(StopReason::StopSequence)),
-            ]),
-            Ok(vec![
-                Ok(ResponseEvent::TextDelta("filtered".into())),
-                Ok(ResponseEvent::Done(StopReason::Other(
-                    "content_filter".into(),
-                ))),
-            ]),
-            Ok(vec![
-                Ok(ResponseEvent::TextDelta("empty other".into())),
-                Ok(ResponseEvent::Done(StopReason::Other(String::new()))),
-            ]),
-            Ok(vec![
-                Ok(ResponseEvent::TextDelta("blank other".into())),
-                Ok(ResponseEvent::Done(StopReason::Other("   ".into()))),
-            ]),
-            Ok(vec![Ok(ResponseEvent::TextDelta("no done event".into()))]),
-        ]));
+        let cases = [
+            (
+                "end_turn",
+                "finished",
+                Some(StopReason::EndTurn),
+                Some("end_turn"),
+            ),
+            (
+                "max_tokens",
+                "cut off",
+                Some(StopReason::MaxTokens),
+                Some("max_tokens"),
+            ),
+            (
+                "tool_use",
+                "tool call",
+                Some(StopReason::ToolUse),
+                Some("tool_use"),
+            ),
+            (
+                "stop_sequence",
+                "stopped",
+                Some(StopReason::StopSequence),
+                Some("stop_sequence"),
+            ),
+            (
+                "other",
+                "filtered",
+                Some(StopReason::Other("content_filter".into())),
+                Some("content_filter"),
+            ),
+            (
+                "empty other",
+                "empty other",
+                Some(StopReason::Other(String::new())),
+                None,
+            ),
+            (
+                "whitespace other",
+                "blank other",
+                Some(StopReason::Other("   ".into())),
+                None,
+            ),
+            ("omitted done", "no done event", None, None),
+        ];
+        let responses = cases
+            .iter()
+            .map(|(_, text, stop_reason, _)| {
+                let mut events = vec![Ok(ResponseEvent::TextDelta((*text).into()))];
+                if let Some(reason) = stop_reason {
+                    events.push(Ok(ResponseEvent::Done(reason.clone())));
+                }
+                Ok(events)
+            })
+            .collect();
+        let wire = Arc::new(ScriptedWire::new(responses));
         let agent = test_agent(Arc::clone(&wire));
         let params = HostCompleteParams {
             prompt: "Classify".into(),
@@ -292,16 +315,7 @@ mod tests {
             session_id: None,
         };
 
-        for (label, expected_content, expected_reason) in [
-            ("end_turn", "finished", Some("end_turn")),
-            ("max_tokens", "cut off", Some("max_tokens")),
-            ("tool_use", "tool call", Some("tool_use")),
-            ("stop_sequence", "stopped", Some("stop_sequence")),
-            ("other", "filtered", Some("content_filter")),
-            ("empty other", "empty other", None),
-            ("whitespace other", "blank other", None),
-            ("omitted done", "no done event", None),
-        ] {
+        for (label, expected_content, _, expected_reason) in cases {
             let res = agent
                 .complete_detached(&params, None, CancellationToken::new())
                 .await

@@ -12,7 +12,7 @@ const REDACT_PREFIX_BYTES: usize = 4_096;
 const DIAGNOSTIC_PREVIEW_CHARS: usize = 160;
 const STOP_REASON_MAX_CHARS: usize = 64;
 
-// PEM private key blocks, including truncated blocks extending to end of input.
+// Matches PEM private key blocks, including truncated blocks extending to end of input.
 static PEM_PRIVATE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)",
@@ -20,7 +20,7 @@ static PEM_PRIVATE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid PEM private key regex")
 });
 
-// Authorization headers (quoted, unquoted, or JSON-escaped) and Bearer/Basic credentials.
+// Matches Authorization headers (quoted, unquoted, or JSON-escaped) and Bearer / Basic credentials.
 static AUTH_CREDENTIAL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?i)(\bauthorization\\?["']?\s*[:=]\s*)(?:\\"(?:[^"\\]|\\[^"])*(?:\\"|"|$)|"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\r\n}\]]+)|(?i)(\bbearer\s+)[^\s"'\\,;}\]]+|(?i)(\bbasic\s+)[A-Za-z0-9+/=_-]{12,}"#,
@@ -28,13 +28,13 @@ static AUTH_CREDENTIAL_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid auth credential regex")
 });
 
-// Embedded credentials in URLs (`scheme://user:pass@host`).
+// Matches embedded credentials in URLs (`scheme://user:pass@host`).
 static URL_CREDENTIAL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@")
         .expect("valid URL credential regex")
 });
 
-// Known API key prefixes and JWTs, including truncated tails.
+// Matches known API key prefixes and JWTs, including truncated tails.
 static KNOWN_SECRET_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         // cspell:disable-next-line
@@ -43,7 +43,7 @@ static KNOWN_SECRET_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid known secret prefix regex")
 });
 
-// Key-value secret assignments, including JSON-escaped and truncated quoted values.
+// Matches key-value secret assignments, including JSON-escaped and truncated quoted values.
 static KV_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?i)((?:\\?["'])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|credential|x-api-key|(?:[A-Za-z0-9_-]*[_-])?token)\b(?:\\?["'])?\s*[:=]\s*)(?:\\"(?:[^"\\]|\\[^"])*(?:\\"|"|$)|"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;}\]]+)"#,
@@ -133,8 +133,8 @@ fn strip_ansi_escapes(input: &str) -> String {
                 }
             }
             // Translate 8-bit C1 controls (`U+0080..=U+009F`) to their 7-bit ECMA-48 `ESC`
-            // equivalents so `anstyle_parse`'s UTF-8 parser strips C1 CSI/OSC/DCS/SOS/PM/APC
-            // sequences (it otherwise prints them as two-byte UTF-8 characters).
+            // equivalents so `anstyle_parse`'s UTF-8 parser strips C1 control sequences
+            // (it otherwise prints them as two-byte UTF-8 characters).
             code @ 0x80..=0x9f => {
                 if let Ok(byte) = u8::try_from(code - 0x40) {
                     parser.advance(&mut collector, b'\x1b');
