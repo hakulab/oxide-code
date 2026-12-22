@@ -19,7 +19,7 @@ mod theme_picker;
 mod types;
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::mem;
 use std::path::PathBuf;
@@ -52,8 +52,10 @@ pub use self::side_chat::SideChatState;
 use self::state::{
     ActivityState, ComposerState, SessionMeta, StatuslineState, TranscriptState, UsageState,
 };
-pub use self::state::{ExpandState, ScrollState, TopScrollState};
+pub use self::state::{ExpandOverrides, ExpandState, ScrollState, TopScrollState};
 use self::tasks::BackgroundTaskStripState;
+#[cfg(test)]
+pub(crate) use self::tasks::MAX_TASK_PREVIEW_ENTRIES;
 pub use self::tasks::{BackgroundTaskRecord, TaskKind, format_elapsed_compact};
 use self::theme_picker::TuiOverrideLayers;
 use self::types::{
@@ -936,7 +938,7 @@ impl App {
         self.transcript.expand.toggle_entry(entry_idx);
     }
 
-    pub(crate) const fn expand_overrides(&self) -> &HashSet<usize> {
+    pub(crate) const fn expand_overrides(&self) -> &ExpandOverrides {
         self.transcript.expand.overrides()
     }
 

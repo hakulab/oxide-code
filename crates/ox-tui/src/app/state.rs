@@ -254,11 +254,60 @@ impl SessionMeta {
     }
 }
 
+/// Per-entry expand overrides keyed by absolute transcript entry index.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExpandOverrides {
+    entries: HashSet<usize>,
+}
+
+impl ExpandOverrides {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[must_use]
+    pub fn is_expanded(&self, default_expanded: bool, entry_idx: usize) -> bool {
+        default_expanded ^ self.entries.contains(&entry_idx)
+    }
+
+    pub fn toggle(&mut self, entry_idx: usize) {
+        if !self.entries.remove(&entry_idx) {
+            _ = self.entries.insert(entry_idx);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub fn truncate(&mut self, len: usize) {
+        self.entries.retain(|&idx| idx < len);
+    }
+
+    pub fn remove_at(&mut self, pos: usize) {
+        self.entries = self
+            .entries
+            .drain()
+            .filter_map(|idx| match idx.cmp(&pos) {
+                Ordering::Less => Some(idx),
+                Ordering::Equal => None,
+                Ordering::Greater => Some(idx - 1),
+            })
+            .collect();
+    }
+}
+
 /// Default expand state with per-entry overrides keyed by absolute transcript entry index.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExpandState {
     default_expanded: bool,
-    overrides: HashSet<usize>,
+    overrides: ExpandOverrides,
 }
 
 impl ExpandState {
@@ -266,7 +315,7 @@ impl ExpandState {
     pub fn new(default_expanded: bool) -> Self {
         Self {
             default_expanded,
-            overrides: HashSet::new(),
+            overrides: ExpandOverrides::new(),
         }
     }
 
@@ -276,7 +325,7 @@ impl ExpandState {
     }
 
     #[must_use]
-    pub const fn overrides(&self) -> &HashSet<usize> {
+    pub const fn overrides(&self) -> &ExpandOverrides {
         &self.overrides
     }
 
@@ -292,13 +341,11 @@ impl ExpandState {
 
     #[must_use]
     pub fn is_expanded(&self, entry_idx: usize) -> bool {
-        self.default_expanded ^ self.overrides.contains(&entry_idx)
+        self.overrides.is_expanded(self.default_expanded, entry_idx)
     }
 
     pub fn toggle_entry(&mut self, entry_idx: usize) {
-        if !self.overrides.remove(&entry_idx) {
-            _ = self.overrides.insert(entry_idx);
-        }
+        self.overrides.toggle(entry_idx);
     }
 
     pub fn clear_overrides(&mut self) {
@@ -306,23 +353,12 @@ impl ExpandState {
     }
 
     pub fn truncate(&mut self, len: usize) {
-        self.overrides.retain(|&idx| idx < len);
+        self.overrides.truncate(len);
     }
 
     pub fn remove_at(&mut self, pos: usize) {
-        remove_override_at(&mut self.overrides, pos);
+        self.overrides.remove_at(pos);
     }
-}
-
-pub(super) fn remove_override_at(overrides: &mut HashSet<usize>, pos: usize) {
-    *overrides = overrides
-        .drain()
-        .filter_map(|idx| match idx.cmp(&pos) {
-            Ordering::Less => Some(idx),
-            Ordering::Equal => None,
-            Ordering::Greater => Some(idx - 1),
-        })
-        .collect();
 }
 
 #[derive(Debug)]
@@ -972,6 +1008,25 @@ mod tests {
     use super::{ExpandState, TopScrollState};
 
     #[test]
+    fn top_scroll_reset_clears_stale_viewport_and_max_scroll() {
+        let scroll = TopScrollState::default();
+        _ = scroll.record_viewport(24, 120);
+        scroll.scroll_by(40, false);
+        assert_eq!(scroll.offset(), 40);
+        assert_eq!(scroll.max_scroll(), 120);
+        assert_eq!(scroll.viewport_height(), 24);
+
+        let clamped = scroll.clamp(15);
+        assert_eq!(clamped, 15);
+        assert_eq!(scroll.max_scroll(), 15);
+
+        scroll.reset();
+        assert_eq!(scroll.offset(), 0);
+        assert_eq!(scroll.max_scroll(), 0);
+        assert_eq!(scroll.viewport_height(), 0);
+    }
+
+    #[test]
     fn expand_state_toggles_per_entry_clears_on_global_and_maintains_index_invariants() {
         let mut expand = ExpandState::default();
         assert!(!expand.default_expanded());
@@ -1012,24 +1067,5 @@ mod tests {
         assert!(!expand.default_expanded());
         assert!(!expand.is_expanded(0));
         assert!(!expand.is_expanded(1));
-    }
-
-    #[test]
-    fn top_scroll_reset_clears_stale_viewport_and_max_scroll() {
-        let scroll = TopScrollState::default();
-        _ = scroll.record_viewport(24, 120);
-        scroll.scroll_by(40, false);
-        assert_eq!(scroll.offset(), 40);
-        assert_eq!(scroll.max_scroll(), 120);
-        assert_eq!(scroll.viewport_height(), 24);
-
-        let clamped = scroll.clamp(15);
-        assert_eq!(clamped, 15);
-        assert_eq!(scroll.max_scroll(), 15);
-
-        scroll.reset();
-        assert_eq!(scroll.offset(), 0);
-        assert_eq!(scroll.max_scroll(), 0);
-        assert_eq!(scroll.viewport_height(), 0);
     }
 }

@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::ops::Range;
 use std::time::Instant;
 
@@ -14,7 +13,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
-use crate::app::{App, CodeBlockId, CodeBlockSurface, RewindState, ScrollState, TranscriptEntry};
+use crate::app::{
+    App, CodeBlockId, CodeBlockSurface, ExpandOverrides, RewindState, ScrollState, TranscriptEntry,
+};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{
     CodeBlockCopyAnchor, MarkdownCache, MarkdownOptions, RenderedMarkdown, apply_copied_feedback,
@@ -30,7 +31,7 @@ const THINKING_PREVIEW_MAX_COLS: usize = 60;
 #[derive(Clone, Copy)]
 struct TranscriptCtx<'a> {
     render: RenderCtx<'a>,
-    expand_overrides: Option<&'a HashSet<usize>>,
+    expand_overrides: Option<&'a ExpandOverrides>,
     config: &'a TuiConfig,
     running_glyph: &'a str,
     inner_width: u16,
@@ -45,10 +46,10 @@ struct TranscriptCtx<'a> {
 
 impl TranscriptCtx<'_> {
     fn is_entry_expanded(&self, entry_idx: usize) -> bool {
-        let overridden = self
-            .expand_overrides
-            .is_some_and(|overrides| overrides.contains(&entry_idx));
-        self.render.expanded ^ overridden
+        self.expand_overrides
+            .map_or(self.render.expanded, |overrides| {
+                overrides.is_expanded(self.render.expanded, entry_idx)
+            })
     }
 }
 
@@ -91,7 +92,7 @@ pub(super) struct EntriesView<'a> {
     pub(super) entry_offset: usize,
     pub(super) hidden_turns: usize,
     pub(super) scroll: &'a ScrollState,
-    pub(super) expand_overrides: Option<&'a HashSet<usize>>,
+    pub(super) expand_overrides: Option<&'a ExpandOverrides>,
     pub(super) markdown_caches: &'a RefCell<Vec<MarkdownCache>>,
     pub(super) spinner_tick: usize,
     pub(super) surface: CodeBlockSurface,

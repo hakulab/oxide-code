@@ -223,7 +223,7 @@ fn render_body(
     render_entries(
         EntriesView {
             entries: &record.entries,
-            entry_offset: 0,
+            entry_offset: record.evicted_entries(),
             hidden_turns: 0,
             scroll: &view.state.scroll,
             expand_overrides: Some(view.state.expand.overrides()),

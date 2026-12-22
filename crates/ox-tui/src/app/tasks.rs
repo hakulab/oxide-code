@@ -60,6 +60,7 @@ pub struct BackgroundTaskRecord {
     /// Freezes elapsed duration once the task reaches a terminal state.
     pub finished_at: Option<Instant>,
     pub entries: Vec<TranscriptEntry>,
+    evicted_entries: usize,
     preview_bytes: usize,
     finished_seq: Option<u64>,
 }
@@ -83,6 +84,7 @@ impl BackgroundTaskRecord {
             started_at: now,
             finished_at,
             entries: Vec::new(),
+            evicted_entries: 0,
             preview_bytes: 0,
             finished_seq: None,
         }
@@ -117,6 +119,7 @@ impl BackgroundTaskRecord {
             started_at: now,
             finished_at: None,
             entries: Vec::new(),
+            evicted_entries: 0,
             preview_bytes: 0,
             finished_seq: None,
         }
@@ -151,6 +154,11 @@ impl BackgroundTaskRecord {
         self.finished_at
             .unwrap_or(now)
             .saturating_duration_since(self.started_at)
+    }
+
+    #[must_use]
+    pub const fn evicted_entries(&self) -> usize {
+        self.evicted_entries
     }
 
     #[must_use]
@@ -334,11 +342,13 @@ impl BackgroundTaskRecord {
         if self.entries.len() > MAX_TASK_PREVIEW_ENTRIES {
             let excess = self.entries.len() - MAX_TASK_PREVIEW_ENTRIES;
             self.entries.drain(..excess);
+            self.evicted_entries = self.evicted_entries.saturating_add(excess);
         }
 
         let mut total_bytes: usize = self.entries.iter().map(transcript_entry_bytes).sum();
         while self.entries.len() > 1 && total_bytes > MAX_TASK_PREVIEW_BYTES {
             let removed = self.entries.remove(0);
+            self.evicted_entries = self.evicted_entries.saturating_add(1);
             total_bytes = total_bytes.saturating_sub(transcript_entry_bytes(&removed));
         }
 
