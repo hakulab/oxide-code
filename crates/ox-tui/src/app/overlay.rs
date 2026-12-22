@@ -177,15 +177,8 @@ impl App {
 
     #[must_use]
     pub(crate) fn is_permission_guard_active(&self, now: Instant) -> bool {
-        matches!(
-            self.overlay,
-            Some(ActiveOverlay {
-                kind: OverlayKind::PermissionConfirm {
-                    guard_until: Some(until),
-                },
-                ..
-            }) if now < until
-        )
+        self.permission_guard_expiry()
+            .is_some_and(|until| now < until)
     }
 
     #[must_use]

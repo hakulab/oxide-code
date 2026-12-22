@@ -1,4 +1,4 @@
-//! Quit confirmation, notice center, and copied-code-block TTL helpers for [`App`].
+//! Notice center and transient timer helpers for [`App`].
 
 use std::time::{Duration, Instant};
 

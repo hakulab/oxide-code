@@ -13,7 +13,7 @@ use ox_core::agent::{
     AgentConfig, AgentEvent, AgentStopReason, RunOptions, SteeringMode, steering_channel,
 };
 use ox_core::client::{StopReason, Wire};
-use ox_core::hooks::{HookErrorPolicy, HookEvent, HookInput, HookRunner};
+use ox_core::hooks::{HookErrorPolicy, HookEvent, HookInput, HookRunner, PermissionDecision};
 use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::plugin::{
@@ -31,7 +31,7 @@ use ratatui::backend::{Backend, CrosstermBackend, TestBackend};
 use ratatui::layout::Rect;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::super::{
     EditorOutcome, FRAME_INTERVAL, RedrawState, SignalEvent, StatuslineRefresher,
@@ -43,12 +43,12 @@ use super::{
     delegate_test_backend_methods, run_loop_with_noop_handlers, run_test_loop,
     wait_for_frame_containing,
 };
-use crate::app::{AppStatus, PERMISSION_GUARD_WINDOW, TaskState, TranscriptEntry};
+use crate::app::{App, AppStatus, PERMISSION_GUARD_WINDOW, TaskState, TranscriptEntry};
 use crate::notices::{Notice, NoticeAction, NoticeSeverity};
-use crate::permissions::PendingPermissionRequest;
 use crate::render::statusline::StatusLineConfig;
 use crate::test_support::{
-    buffer_text, ctrl, find_rendered_text, key, spawn_subagent_event, test_app,
+    buffer_text, ctrl, enqueue_bash_permission, find_rendered_text, key, spawn_subagent_event,
+    test_app,
 };
 
 #[tokio::test]
@@ -1643,50 +1643,8 @@ async fn prepare_and_render_expires_stale_quit_confirm_and_redraws() {
 }
 
 #[test]
-fn permission_guard_expire_transitions_once_at_deadline() {
-    let t0 = Instant::now();
-    let mut app = test_app();
-    app.set_task_clock_override(Some(t0));
-    _ = app.handle_key_at(key('t'), t0);
-
-    let t_open = t0 + Duration::from_millis(100);
-    app.set_task_clock_override(Some(t_open));
-    let (tx, _rx) = tokio::sync::oneshot::channel();
-    app.enqueue_permission_request(PendingPermissionRequest::new(
-        "bash",
-        json!({ "command": "cargo test" }),
-        None,
-        tx,
-    ));
-    let expected_expiry = t_open + PERMISSION_GUARD_WINDOW;
-
-    let before_expiry = t_open + Duration::from_millis(100);
-    assert!(!app.expire_permission_guard(before_expiry));
-    assert_eq!(app.permission_guard_expiry(), Some(expected_expiry));
-
-    assert!(app.expire_permission_guard(expected_expiry));
-    assert_eq!(app.permission_guard_expiry(), None);
-
-    assert!(!app.expire_permission_guard(expected_expiry + Duration::from_millis(10)));
-    assert_eq!(app.permission_guard_expiry(), None);
-}
-
-#[test]
 fn permission_guard_notice_expiry_deadline_and_handler() {
-    let t0 = Instant::now();
-    let mut app = test_app();
-    app.set_task_clock_override(Some(t0));
-    _ = app.handle_key_at(key('t'), t0);
-
-    let t_open = t0 + Duration::from_millis(100);
-    app.set_task_clock_override(Some(t_open));
-    let (tx, _rx) = tokio::sync::oneshot::channel();
-    app.enqueue_permission_request(PendingPermissionRequest::new(
-        "bash",
-        json!({ "command": "cargo test" }),
-        None,
-        tx,
-    ));
+    let (mut app, t_open, _rx) = guarded_permission_app();
     let expected_expiry = t_open + PERMISSION_GUARD_WINDOW;
 
     let notice_deadline = notice_expiry_deadline(&app);
@@ -1711,20 +1669,7 @@ fn permission_guard_notice_expiry_deadline_and_handler() {
 
 #[tokio::test]
 async fn prepare_and_render_expires_elapsed_permission_guard_and_redraws() {
-    let t0 = Instant::now();
-    let mut app = test_app();
-    app.set_task_clock_override(Some(t0));
-    _ = app.handle_key_at(key('t'), t0);
-
-    let t_open = t0 + Duration::from_millis(100);
-    app.set_task_clock_override(Some(t_open));
-    let (tx, _rx) = tokio::sync::oneshot::channel();
-    app.enqueue_permission_request(PendingPermissionRequest::new(
-        "bash",
-        json!({ "command": "cargo test" }),
-        None,
-        tx,
-    ));
+    let (mut app, t_open, _rx) = guarded_permission_app();
 
     let mut terminal = Terminal::new(TestBackend::new(90, 16)).expect("create test terminal");
     let mut refresher = StatuslineRefresher::new();
@@ -1777,6 +1722,18 @@ async fn prepare_and_render_expires_elapsed_permission_guard_and_redraws() {
         !unlocked_screen.contains("keys guarded"),
         "expected keys guarded hint to clear after expiry:\n{unlocked_screen}"
     );
+}
+
+fn guarded_permission_app() -> (App, Instant, oneshot::Receiver<PermissionDecision>) {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(t0));
+    _ = app.handle_key_at(key('t'), t0);
+
+    let t_open = t0 + Duration::from_millis(100);
+    app.set_task_clock_override(Some(t_open));
+    let rx = enqueue_bash_permission(&mut app, "cargo test");
+    (app, t_open, rx)
 }
 
 #[test]

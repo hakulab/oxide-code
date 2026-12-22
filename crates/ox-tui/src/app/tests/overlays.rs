@@ -27,11 +27,13 @@ use crate::input::inspector::InspectorStatus;
 use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
 use crate::notices::NoticeSeverity;
-use crate::permissions::{PendingPermissionRequest, permission_channel};
+use crate::permissions::permission_channel;
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::style::config::{InputBorderStyle, TuiConfig};
 use crate::style::theme::Theme;
-use crate::test_support::{buffer_text, spawn_subagent_event};
+use crate::test_support::{
+    buffer_text, enqueue_bash_permission, enqueue_permission, spawn_subagent_event,
+};
 
 #[test]
 fn handle_key_routes_slash_commands_and_overlays() {
@@ -539,8 +541,7 @@ fn permission_typing_guard_applies_to_exit_plan_mode_while_allowing_ctrl_c_and_m
         app.set_task_clock_override(Some(t0));
         _ = app.handle_key_at(key('x'), t0);
         app.set_task_clock_override(Some(t_open));
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
-        app.enqueue_permission_request(PendingPermissionRequest::new(tool_name, args, None, tx));
+        let mut rx = enqueue_permission(&mut app, tool_name, args);
 
         if tool_name == EXIT_PLAN_MODE_TOOL_NAME {
             assert!(
@@ -1261,18 +1262,27 @@ fn permission_typing_guard_protects_side_chat_typing_and_clears_on_side_submit()
     assert_eq!(rx2.try_recv().ok(), Some(PermissionDecision::Allow));
 }
 
-fn enqueue_bash_permission(
-    app: &mut App,
-    command: &str,
-) -> tokio::sync::oneshot::Receiver<PermissionDecision> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.enqueue_permission_request(PendingPermissionRequest::new(
-        "bash",
-        json!({ "command": command }),
-        None,
-        tx,
-    ));
-    rx
+#[test]
+fn permission_guard_expire_transitions_once_at_deadline() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(t0));
+    _ = app.handle_key_at(key('t'), t0);
+
+    let t_open = t0 + Duration::from_millis(100);
+    app.set_task_clock_override(Some(t_open));
+    let _rx = enqueue_bash_permission(&mut app, "cargo test");
+    let expected_expiry = t_open + PERMISSION_GUARD_WINDOW;
+
+    let before_expiry = t_open + Duration::from_millis(100);
+    assert!(!app.expire_permission_guard(before_expiry));
+    assert_eq!(app.permission_guard_expiry(), Some(expected_expiry));
+
+    assert!(app.expire_permission_guard(expected_expiry));
+    assert_eq!(app.permission_guard_expiry(), None);
+
+    assert!(!app.expire_permission_guard(expected_expiry + Duration::from_millis(10)));
+    assert_eq!(app.permission_guard_expiry(), None);
 }
 
 #[test]
