@@ -176,7 +176,7 @@ impl App {
     }
 
     #[must_use]
-    pub fn is_permission_guard_active(&self, now: Instant) -> bool {
+    pub(crate) fn is_permission_guard_active(&self, now: Instant) -> bool {
         matches!(
             self.overlay,
             Some(ActiveOverlay {
@@ -189,7 +189,7 @@ impl App {
     }
 
     #[must_use]
-    pub const fn permission_guard_expiry(&self) -> Option<Instant> {
+    pub(crate) const fn permission_guard_expiry(&self) -> Option<Instant> {
         match self.overlay {
             Some(ActiveOverlay {
                 kind: OverlayKind::PermissionConfirm { guard_until },
@@ -199,7 +199,7 @@ impl App {
         }
     }
 
-    pub fn expire_permission_guard(&mut self, now: Instant) -> bool {
+    pub(crate) fn expire_permission_guard(&mut self, now: Instant) -> bool {
         let Some(ActiveOverlay {
             kind: OverlayKind::PermissionConfirm { guard_until },
             ..
@@ -212,6 +212,24 @@ impl App {
             return true;
         }
         false
+    }
+
+    pub(super) fn extend_permission_guard(&mut self, now: Instant) {
+        let Some(ActiveOverlay {
+            kind: OverlayKind::PermissionConfirm { guard_until },
+            ..
+        }) = self.overlay.as_mut()
+        else {
+            return;
+        };
+        let Some(until) = *guard_until else {
+            return;
+        };
+        if now >= until {
+            *guard_until = None;
+        } else {
+            *guard_until = Some(now + PERMISSION_GUARD_WINDOW);
+        }
     }
 
     pub(super) fn consume_guarded_permission_key(&mut self, key: KeyEvent, now: Instant) -> bool {
@@ -229,14 +247,7 @@ impl App {
             *guard_until = None;
             return false;
         }
-        let allow_session = matches!(
-            overlay,
-            Overlay::Permission {
-                allow_session: true,
-                ..
-            }
-        );
-        if is_continued_typing_key(key, allow_session) {
+        if is_continued_typing_key(key, overlay) {
             *guard_until = Some(now + PERMISSION_GUARD_WINDOW);
         }
         true
@@ -324,7 +335,8 @@ impl App {
         if self.active_permission.is_some() || self.overlay.is_some() {
             self.queued_permissions.push_back(request);
         } else {
-            self.activate_permission_request(request);
+            let now = self.task_clock_now();
+            self.activate_permission_request_at(request, now);
         }
     }
 
@@ -390,11 +402,6 @@ impl App {
         }
     }
 
-    fn activate_permission_request(&mut self, request: PendingPermissionRequest) {
-        let now = self.task_clock_now();
-        self.activate_permission_request_at(request, now);
-    }
-
     fn activate_permission_request_at(&mut self, request: PendingPermissionRequest, now: Instant) {
         let id = self.next_permission_id;
         self.next_permission_id = self.next_permission_id.wrapping_add(1);
@@ -458,18 +465,6 @@ impl App {
     }
 }
 
-fn is_continued_typing_key(key: KeyEvent, allow_session: bool) -> bool {
-    if let Some(ch) = plain_char(key) {
-        let is_decision_char = matches!(ch, 'y' | 'Y' | 'n' | 'N')
-            || (allow_session && matches!(ch, 'a' | 'A' | 'd' | 'D'));
-        return !is_decision_char;
-    }
-    matches!(
-        (key.code, key.modifiers),
-        (KeyCode::Backspace | KeyCode::Delete, KeyModifiers::NONE)
-    )
-}
-
 fn format_mode_policy_details(policy: &ModePolicySummary) -> Vec<String> {
     let hooks_line = if policy.hooks.is_empty() {
         "Active hooks: (none)".to_owned()
@@ -486,6 +481,22 @@ fn format_mode_policy_details(policy: &ModePolicySummary) -> Vec<String> {
         )
     };
     vec![hooks_line, guard_line]
+}
+
+fn is_continued_typing_key(key: KeyEvent, overlay: &Overlay) -> bool {
+    if let Some(ch) = plain_char(key) {
+        return !overlay.is_decision_char(ch);
+    }
+    matches!(
+        (key.code, key.modifiers),
+        (
+            KeyCode::Backspace | KeyCode::Delete,
+            KeyModifiers::NONE | KeyModifiers::SHIFT
+        ) | (
+            KeyCode::Backspace,
+            KeyModifiers::ALT | KeyModifiers::CONTROL
+        ) | (KeyCode::Char('w' | 'u' | 'k' | 'j'), KeyModifiers::CONTROL)
+    )
 }
 
 fn format_exit_plan_mode_prompt(request: &PendingPermissionRequest) -> String {

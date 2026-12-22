@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::session::{
@@ -68,6 +69,12 @@ pub(super) enum ResumeOutcome {
     Continue,
     Close,
     Action(AppAction),
+}
+
+enum ResumeTyping {
+    None,
+    Typed,
+    Submitted,
 }
 
 impl ResumeState {
@@ -359,20 +366,21 @@ impl ResumeState {
         cwd: Option<&str>,
         active_session_id: Option<&str>,
         store: Option<&Arc<Mutex<SessionStore>>>,
-    ) -> ResumeOutcome {
+    ) -> (ResumeOutcome, ResumeTyping) {
         if self.renaming.is_some() {
-            self.handle_rename_key(key, cwd, store);
-            return ResumeOutcome::Continue;
+            let typing = self.handle_rename_key(key, cwd, store);
+            return (ResumeOutcome::Continue, typing);
         }
 
         if self.confirm_delete.is_some() {
             self.handle_delete_key(key, cwd, store);
-            return ResumeOutcome::Continue;
+            return (ResumeOutcome::Continue, ResumeTyping::None);
         }
 
         self.notice = None;
 
-        match (key.code, key.modifiers) {
+        let mut typing = ResumeTyping::None;
+        let outcome = match (key.code, key.modifiers) {
             (KeyCode::Up, KeyModifiers::NONE) => {
                 self.move_selection(-1, cwd, store);
                 ResumeOutcome::Continue
@@ -455,10 +463,12 @@ impl ResumeState {
                 if handle_text_cursor_key(&mut self.query, &mut self.query_cursor, key) {
                     self.selected = 0;
                     self.refresh_preview(cwd, store);
+                    typing = ResumeTyping::Typed;
                 }
                 ResumeOutcome::Continue
             }
-        }
+        };
+        (outcome, typing)
     }
 
     fn handle_rename_key(
@@ -466,37 +476,43 @@ impl ResumeState {
         key: KeyEvent,
         cwd: Option<&str>,
         store: Option<&Arc<Mutex<SessionStore>>>,
-    ) {
+    ) -> ResumeTyping {
         match (key.code, key.modifiers) {
             (KeyCode::Esc, KeyModifiers::NONE) => {
                 self.renaming = None;
                 self.rename_cursor = 0;
+                ResumeTyping::None
             }
 
             (KeyCode::Enter, KeyModifiers::NONE) => {
                 let Some((id, draft)) = self.renaming.take() else {
-                    return;
+                    return ResumeTyping::None;
                 };
                 self.rename_cursor = 0;
                 let title = draft.trim().to_owned();
                 if title.is_empty() {
-                    return;
+                    return ResumeTyping::None;
                 }
                 if let Some(store) = store
                     && let Err(err) = with_session_store(store, |s| s.update_title(&id, &title))
                 {
                     self.notice = Some(format!("Rename failed: {err}"));
-                    return;
+                    return ResumeTyping::None;
                 }
                 if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
                     session.title = title;
                 }
                 self.refresh_preview(cwd, store);
+                ResumeTyping::Submitted
             }
 
             _ => {
-                if let Some((_, draft)) = self.renaming.as_mut() {
-                    _ = handle_text_cursor_key(draft, &mut self.rename_cursor, key);
+                if let Some((_, draft)) = self.renaming.as_mut()
+                    && handle_text_cursor_key(draft, &mut self.rename_cursor, key)
+                {
+                    ResumeTyping::Typed
+                } else {
+                    ResumeTyping::None
                 }
             }
         }
@@ -1150,16 +1166,21 @@ impl App {
         }
     }
 
-    pub(super) fn handle_resume_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+    pub(super) fn handle_resume_key(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
         let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
             return None;
         };
-        let outcome = state.handle_key(
+        let (outcome, typing) = state.handle_key(
             key,
             self.session.cwd.as_deref(),
             self.session.session_id.as_deref(),
             self.session.session_store.as_ref(),
         );
+        match typing {
+            ResumeTyping::Typed => self.activity.record_typing(now),
+            ResumeTyping::Submitted => self.activity.clear_typing(),
+            ResumeTyping::None => {}
+        }
         self.apply_resume_outcome(outcome)
     }
 

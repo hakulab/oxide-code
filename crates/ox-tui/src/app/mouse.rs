@@ -499,7 +499,7 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.last_click = None;
                 if let Some(HitTarget::CompletionRow(idx)) = hit {
-                    self.accept_trigger_candidate(idx);
+                    self.accept_trigger_candidate(idx, now);
                     return None;
                 }
                 if !inside_popup {

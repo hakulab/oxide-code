@@ -196,6 +196,28 @@ impl App {
         }
     }
 
+    #[must_use]
+    pub(crate) fn next_transient_expiry(&self, now: Instant) -> Option<Instant> {
+        [
+            self.next_notice_expiry(),
+            self.quit_confirm_remaining(now)
+                .map(|remaining| now + remaining),
+            self.copied_code_block_expiry(),
+            self.permission_guard_expiry(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    pub(crate) fn expire_transients(&mut self, now: Instant) -> bool {
+        let expired_quit = self.expire_pending_quit(now);
+        let expired_notices = self.prune_expired_notices(now);
+        let expired_copied = self.expire_copied_code_block(now);
+        let expired_permission_guard = self.expire_permission_guard(now);
+        expired_quit || expired_notices || expired_copied || expired_permission_guard
+    }
+
     pub(super) fn handle_notice_bar_click(&mut self, now: Instant) {
         let Some(action) = self.notices.primary().map(|notice| notice.action) else {
             return;

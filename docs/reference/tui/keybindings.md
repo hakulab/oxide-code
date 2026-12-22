@@ -125,7 +125,7 @@ Inline overlays and trigger completion popups handle their own navigation keys w
 | `Enter`                             | Confirm the highlighted choice                                            |
 | `Esc`                               | Dismiss the confirmation (defaults to No or Deny)                         |
 
-When a permission prompt opens while you are actively typing in the composer or side chat, keyboard decision keys are briefly guarded (`keys guarded` in the title) until typing pauses for 500ms. `Ctrl+C` and mouse clicks on buttons remain immediate.
+When a permission prompt opens while you are actively typing in the composer, side chat, or fullscreen text inputs, overlay keys are briefly guarded (`keys guarded` in the title) until typing pauses for 500ms. `Ctrl+C` and mouse interactions remain immediate.
 
 ### Text Input
 

@@ -61,11 +61,7 @@ pub(super) fn render_confirm_overlay(
 ) {
     let prompt = ButtonPromptView {
         title: view.title,
-        hint: if view.guarded {
-            "keys guarded"
-        } else {
-            "y/n, Esc cancel"
-        },
+        hint: "y/n, Esc cancel",
         message: view.message,
         arguments: None,
         session_rule: None,
@@ -99,9 +95,7 @@ pub(super) fn render_permission_overlay(
 ) {
     let prompt = ButtonPromptView {
         title: view.title,
-        hint: if view.guarded {
-            "keys guarded"
-        } else if view.allow_session {
+        hint: if view.allow_session {
             "y/a/n/d, Esc cancel"
         } else {
             "y/n, Esc cancel"
@@ -137,8 +131,13 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
     area: Rect,
     hits: &mut HitMap,
 ) {
+    let hint = if view.guarded {
+        "keys guarded"
+    } else {
+        view.hint
+    };
     let border_budget = usize::from(area.width.saturating_sub(2));
-    let block_title = format_overlay_title(view.title, view.hint, border_budget, ascii);
+    let block_title = format_overlay_title(view.title, hint, border_budget, ascii);
     let mut block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
     let inner = block.inner(area);
 

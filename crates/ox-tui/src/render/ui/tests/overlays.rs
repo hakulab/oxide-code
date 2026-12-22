@@ -8,7 +8,7 @@ use ox_core::agent::{Agent, AgentConfig, AgentEvent, RunOptions};
 use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use ox_core::message::Message;
 use ox_core::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, text_turn, tool_call_turn};
-use ox_core::tools::{ToolContext, ToolRegistry};
+use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, ToolContext, ToolRegistry};
 use ratatui::layout::Position;
 use serde_json::json;
 use tempfile::TempDir;
@@ -19,9 +19,10 @@ use super::{
     row_text, test_app, type_text,
 };
 use crate::app::{App, PERMISSION_GUARD_WINDOW};
-use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget};
+use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget, PermissionChoice};
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::permissions::{PendingPermissionRequest, permission_channel};
+use crate::render::hit_map::HitTarget;
 use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 
 #[test]
@@ -953,6 +954,11 @@ fn permission_overlay_renders_keys_guarded_hint_and_restores_hotkeys_after_expir
         app.theme().chrome.muted.fg,
         "guarded permission buttons should be dimmed with chrome.muted"
     );
+    assert_eq!(
+        app.hit_map().borrow().hit_test(allow_x, allow_y),
+        Some(HitTarget::PermissionButton(PermissionChoice::AllowOnce)),
+        "guarded permission button mouse hit target must stay registered"
+    );
 
     let t_unlock = t_open + PERMISSION_GUARD_WINDOW;
     app.set_task_clock_override(Some(t_unlock));
@@ -968,5 +974,84 @@ fn permission_overlay_renders_keys_guarded_hint_and_restores_hotkeys_after_expir
         unlocked_buf[(allow_x, allow_y)].style().fg,
         app.theme().overlay.selected.fg,
         "unlocked selected permission button should restore overlay.selected style"
+    );
+}
+
+#[test]
+fn exit_plan_mode_overlay_renders_keys_guarded_hint_and_restores_hotkeys_after_expiry() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(t0));
+    _ = app.handle_key_at(key('t'), t0);
+
+    let t_open = t0 + Duration::from_millis(100);
+    app.set_task_clock_override(Some(t_open));
+    let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        EXIT_PLAN_MODE_TOOL_NAME,
+        json!({ "summary": "Ready to implement" }),
+        None,
+        reply_tx,
+    ));
+
+    let guarded_buf = render_buffer(&app, 90, 16);
+    let guarded_screen = render_to_string(&app, 90, 16);
+
+    assert!(
+        guarded_screen.contains("Exit Plan Mode (keys guarded)"),
+        "expected guarded Exit Plan Mode title hint:\n{guarded_screen}"
+    );
+    let button_y = (0..guarded_buf.area.height)
+        .find(|&y| row_text(&guarded_buf, y).contains("[y] Exit Plan"))
+        .expect("Exit Plan Mode button row");
+    let button_row = row_text(&guarded_buf, button_y);
+    let confirm_x =
+        u16::try_from(button_row[..button_row.find("[y] Exit Plan").expect("confirm btn")].width())
+            .expect("confirm x fits u16");
+    let cancel_x = u16::try_from(
+        button_row[..button_row.find("[n] Stay in Plan").expect("cancel btn")].width(),
+    )
+    .expect("cancel x fits u16");
+    assert_eq!(
+        guarded_buf[(confirm_x, button_y)].style().fg,
+        app.theme().chrome.muted.fg,
+        "guarded confirm button should be dimmed with chrome.muted"
+    );
+    assert_eq!(
+        guarded_buf[(cancel_x, button_y)].style().fg,
+        app.theme().chrome.muted.fg,
+        "guarded cancel button should be dimmed with chrome.muted"
+    );
+    assert_eq!(
+        app.hit_map().borrow().hit_test(confirm_x, button_y),
+        Some(HitTarget::ConfirmButton(true)),
+        "guarded Exit Plan Mode confirm button hit target must stay registered"
+    );
+    assert_eq!(
+        app.hit_map().borrow().hit_test(cancel_x, button_y),
+        Some(HitTarget::ConfirmButton(false)),
+        "guarded Exit Plan Mode cancel button hit target must stay registered"
+    );
+
+    let t_unlock = t_open + PERMISSION_GUARD_WINDOW;
+    app.set_task_clock_override(Some(t_unlock));
+    assert!(app.expire_permission_guard(t_unlock));
+
+    let unlocked_buf = render_buffer(&app, 90, 16);
+    let unlocked_screen = render_to_string(&app, 90, 16);
+
+    assert!(
+        unlocked_screen.contains("Exit Plan Mode (y/n, Esc cancel)"),
+        "expected normal Exit Plan Mode hotkey hint after guard expiry:\n{unlocked_screen}"
+    );
+    assert_eq!(
+        unlocked_buf[(cancel_x, button_y)].style().fg,
+        app.theme().overlay.selected.fg,
+        "unlocked selected Exit Plan Mode button should restore overlay.selected style"
+    );
+    assert_eq!(
+        unlocked_buf[(confirm_x, button_y)].style().fg,
+        app.theme().overlay.item.fg,
+        "unlocked unselected Exit Plan Mode button should restore overlay.item style"
     );
 }

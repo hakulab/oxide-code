@@ -61,14 +61,26 @@ enum DismissOutcome {
 
 impl App {
     /// Folds long composer pastes into placeholder chips, flattens newlines in `TaskPreview`
-    /// drafts, and ignores pastes in overlays, other fullscreen modes, `TaskStrip`, and `DiffPane`.
+    /// drafts, extends an active permission guard on non-empty overlay pastes while ignoring the
+    /// text, and ignores pastes in other fullscreen modes, `TaskStrip`, and `DiffPane`.
     pub fn handle_paste(&mut self, text: String) {
-        self.handle_paste_with_remote(text, is_remote_session());
+        let now = self.task_clock_now();
+        self.handle_paste_at(text, now);
     }
 
+    pub fn handle_paste_at(&mut self, text: String, now: Instant) {
+        self.handle_paste_with_remote_at(text, is_remote_session(), now);
+    }
+
+    #[cfg(test)]
     pub(crate) fn handle_paste_with_remote(&mut self, text: String, is_remote: bool) {
+        let now = self.task_clock_now();
+        self.handle_paste_with_remote_at(text, is_remote, now);
+    }
+
+    fn handle_paste_with_remote_at(&mut self, text: String, is_remote: bool, now: Instant) {
         self.pending_chord = None;
-        self.clear_pending_quit();
+        _ = self.clear_pending_quit_at(now);
         match self.focus_target() {
             FocusTarget::Fullscreen => {
                 if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut()
@@ -79,13 +91,21 @@ impl App {
                     let cursor = draft.floor_char_boundary(state.message_cursor.min(draft.len()));
                     draft.insert_str(cursor, &flattened);
                     state.message_cursor = cursor + flattened.len();
+                    if !flattened.is_empty() {
+                        self.activity.record_typing(now);
+                    }
                 }
                 return;
             }
-            FocusTarget::Overlay
-            | FocusTarget::Normal(NormalFocus::TaskStrip | NormalFocus::DiffPane) => return,
+            FocusTarget::Overlay => {
+                if !text.is_empty() {
+                    self.extend_permission_guard(now);
+                }
+                return;
+            }
+            FocusTarget::Normal(NormalFocus::TaskStrip | NormalFocus::DiffPane) => return,
             FocusTarget::Normal(NormalFocus::SideChat) => {
-                self.handle_side_chat_paste(text);
+                self.handle_side_chat_paste(text, now);
                 return;
             }
             FocusTarget::Normal(NormalFocus::Composer) => {}
@@ -124,6 +144,9 @@ impl App {
             PasteResult::Inline(s) | PasteResult::Folded(s) => s,
         };
         self.composer.input.insert_str(&inserted);
+        if !inserted.is_empty() {
+            self.activity.record_typing(now);
+        }
         self.composer.reset_history_browsing();
         self.refresh_trigger();
         self.evaluate_hints();
@@ -202,7 +225,7 @@ impl App {
             FocusTarget::Fullscreen => {
                 self.pending_chord = None;
                 _ = self.clear_pending_quit_at(now);
-                return self.handle_fullscreen_key(key);
+                return self.handle_fullscreen_key(key, now);
             }
             FocusTarget::Overlay => {
                 self.pending_chord = None;
@@ -229,7 +252,7 @@ impl App {
         if self.composer.active_trigger.is_some() {
             self.pending_chord = None;
             _ = self.clear_pending_quit_at(now);
-            if self.handle_trigger_key(key) {
+            if self.handle_trigger_key(key, now) {
                 return None;
             }
         }
@@ -339,13 +362,13 @@ impl App {
         None
     }
 
-    fn handle_fullscreen_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+    fn handle_fullscreen_key(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
         self.clear_fullscreen_notice();
         match self.fullscreen {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_key(key),
-            Some(FullscreenMode::Resume(_)) => self.handle_resume_key(key),
+            Some(FullscreenMode::Resume(_)) => self.handle_resume_key(key, now),
             Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_key(key),
-            Some(FullscreenMode::TaskPreview(_)) => self.handle_task_preview_key(key),
+            Some(FullscreenMode::TaskPreview(_)) => self.handle_task_preview_key(key, now),
             None => None,
         }
     }
@@ -595,7 +618,7 @@ impl App {
         }
     }
 
-    fn handle_trigger_key(&mut self, key: KeyEvent) -> bool {
+    fn handle_trigger_key(&mut self, key: KeyEvent, now: Instant) -> bool {
         let Some(trigger) = self.composer.active_trigger.as_mut() else {
             return false;
         };
@@ -614,7 +637,7 @@ impl App {
             }
             (KeyCode::Tab, KeyModifiers::NONE) => {
                 let selected = trigger.selected;
-                self.accept_trigger_candidate(selected);
+                self.accept_trigger_candidate(selected, now);
                 true
             }
             (KeyCode::Enter, KeyModifiers::NONE) => {
@@ -625,7 +648,7 @@ impl App {
                         .trim()
                         .is_empty();
                 if is_line_start_command {
-                    self.replace_trigger_candidate(selected, false);
+                    self.replace_trigger_candidate(selected, false, now);
                     return false;
                 }
                 let current_token = self
@@ -640,18 +663,23 @@ impl App {
                     self.composer.clear_trigger();
                     return false;
                 }
-                self.accept_trigger_candidate(selected);
+                self.accept_trigger_candidate(selected, now);
                 true
             }
             _ => false,
         }
     }
 
-    pub(super) fn accept_trigger_candidate(&mut self, candidate_idx: usize) {
-        self.replace_trigger_candidate(candidate_idx, true);
+    pub(super) fn accept_trigger_candidate(&mut self, candidate_idx: usize, now: Instant) {
+        self.replace_trigger_candidate(candidate_idx, true, now);
     }
 
-    fn replace_trigger_candidate(&mut self, candidate_idx: usize, trailing_space: bool) {
+    fn replace_trigger_candidate(
+        &mut self,
+        candidate_idx: usize,
+        trailing_space: bool,
+        now: Instant,
+    ) {
         let Some(trigger) = self.composer.active_trigger.as_ref() else {
             return;
         };
@@ -672,6 +700,7 @@ impl App {
                 .input
                 .replace_range(trigger.start_byte, trigger.end_byte, &replacement);
             self.composer.reset_history_browsing();
+            self.activity.record_typing(now);
         }
     }
 
@@ -800,7 +829,7 @@ impl App {
         if let Some(ch) = plain_char(key) {
             self.composer.input.insert_char(ch);
             self.composer.reset_history_browsing();
-            self.record_typing(now);
+            self.activity.record_typing(now);
             self.refresh_trigger();
         }
     }
@@ -830,14 +859,8 @@ impl App {
                 self.clear_screen(None);
                 Some(AppAction::ClearScreen)
             }
-            CommandId::Submit => {
-                self.clear_typing();
-                self.handle_submit()
-            }
-            CommandId::SteerInterrupt => {
-                self.clear_typing();
-                self.handle_steer_interrupt()
-            }
+            CommandId::Submit => self.handle_submit(),
+            CommandId::SteerInterrupt => self.handle_steer_interrupt(),
             CommandId::OpenPalette => {
                 self.open_palette();
                 None
@@ -886,7 +909,7 @@ impl App {
             _ = self.clear_pending_quit_at(now);
             self.composer.delete_at_cursor();
             self.composer.reset_history_browsing();
-            self.record_typing(now);
+            self.activity.record_typing(now);
             return None;
         }
 
@@ -943,6 +966,7 @@ impl App {
         if raw_cmd.is_empty() {
             return None;
         }
+        self.activity.clear_typing();
         let text = self.composer.take_expanded_input();
         self.composer.record_history(&text);
         let trimmed_expanded = text.trim_start();
@@ -956,6 +980,7 @@ impl App {
     }
 
     fn handle_command_submit(&mut self, command_prefix: char) -> Option<AppAction> {
+        self.activity.clear_typing();
         let text = self.composer.take_expanded_input();
         self.composer.record_history(&text);
         self.dispatch_command(&text, command_prefix)
@@ -991,6 +1016,7 @@ impl App {
     }
 
     fn take_composer_submission(&mut self) -> (String, Vec<ContentBlock>) {
+        self.activity.clear_typing();
         let text = self.composer.take_expanded_input();
         if !text.trim().is_empty() {
             self.composer.record_history(&text);
@@ -1024,12 +1050,12 @@ impl App {
             CommandId::Backspace => {
                 self.composer.backspace_at_cursor();
                 self.composer.reset_history_browsing();
-                self.record_typing(now);
+                self.activity.record_typing(now);
             }
             CommandId::Delete => {
                 self.composer.delete_at_cursor();
                 self.composer.reset_history_browsing();
-                self.record_typing(now);
+                self.activity.record_typing(now);
             }
             CommandId::HistoryPrev => {
                 if self.composer.is_empty() && self.recall_pending_steering() {
@@ -1048,7 +1074,7 @@ impl App {
             other => {
                 if apply_text_input_command(&mut self.composer.input, other) {
                     self.composer.reset_history_browsing();
-                    self.record_typing(now);
+                    self.activity.record_typing(now);
                 }
             }
         }

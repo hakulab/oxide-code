@@ -1121,14 +1121,6 @@ impl App {
         self.activity.record_activity(now);
     }
 
-    pub(super) const fn record_typing(&mut self, now: Instant) {
-        self.activity.record_typing(now);
-    }
-
-    pub(super) const fn clear_typing(&mut self) {
-        self.activity.clear_typing();
-    }
-
     pub(crate) fn idle_compaction_deadline(
         &self,
         timeout: Duration,

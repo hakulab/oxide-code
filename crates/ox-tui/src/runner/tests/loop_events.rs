@@ -2,7 +2,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail};
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -35,16 +35,17 @@ use tokio::sync::mpsc;
 
 use super::super::{
     EditorOutcome, FRAME_INTERVAL, RedrawState, SignalEvent, StatuslineRefresher,
-    SyncOutputBackend, draw_synchronized, poll_unix_signals, prepare_and_render, run_loop,
-    unix_signal_stream,
+    SyncOutputBackend, draw_synchronized, handle_notice_expiry, notice_expiry_deadline,
+    poll_unix_signals, prepare_and_render, run_loop, unix_signal_stream,
 };
 use super::{
     QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost,
     delegate_test_backend_methods, run_loop_with_noop_handlers, run_test_loop,
     wait_for_frame_containing,
 };
-use crate::app::{AppStatus, TaskState, TranscriptEntry};
+use crate::app::{AppStatus, PERMISSION_GUARD_WINDOW, TaskState, TranscriptEntry};
 use crate::notices::{Notice, NoticeAction, NoticeSeverity};
+use crate::permissions::PendingPermissionRequest;
 use crate::render::statusline::StatusLineConfig;
 use crate::test_support::{
     buffer_text, ctrl, find_rendered_text, key, spawn_subagent_event, test_app,
@@ -1639,6 +1640,143 @@ async fn prepare_and_render_expires_stale_quit_confirm_and_redraws() {
     assert_eq!(app.quit_confirm_hint(), None);
     assert!(!redraw.needs_redraw);
     assert!(redraw.last_draw.is_some());
+}
+
+#[test]
+fn permission_guard_expire_transitions_once_at_deadline() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(t0));
+    _ = app.handle_key_at(key('t'), t0);
+
+    let t_open = t0 + Duration::from_millis(100);
+    app.set_task_clock_override(Some(t_open));
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "cargo test" }),
+        None,
+        tx,
+    ));
+    let expected_expiry = t_open + PERMISSION_GUARD_WINDOW;
+
+    let before_expiry = t_open + Duration::from_millis(100);
+    assert!(!app.expire_permission_guard(before_expiry));
+    assert_eq!(app.permission_guard_expiry(), Some(expected_expiry));
+
+    assert!(app.expire_permission_guard(expected_expiry));
+    assert_eq!(app.permission_guard_expiry(), None);
+
+    assert!(!app.expire_permission_guard(expected_expiry + Duration::from_millis(10)));
+    assert_eq!(app.permission_guard_expiry(), None);
+}
+
+#[test]
+fn permission_guard_notice_expiry_deadline_and_handler() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(t0));
+    _ = app.handle_key_at(key('t'), t0);
+
+    let t_open = t0 + Duration::from_millis(100);
+    app.set_task_clock_override(Some(t_open));
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "cargo test" }),
+        None,
+        tx,
+    ));
+    let expected_expiry = t_open + PERMISSION_GUARD_WINDOW;
+
+    let notice_deadline = notice_expiry_deadline(&app);
+    assert_eq!(
+        notice_deadline.map(|(_, expires_at)| expires_at),
+        Some(expected_expiry)
+    );
+
+    let mut redraw = RedrawState {
+        needs_redraw: false,
+        redraw_pending: false,
+        last_draw: None,
+    };
+
+    handle_notice_expiry(&mut app, notice_deadline, &mut redraw);
+
+    assert!(redraw.needs_redraw);
+    assert_eq!(app.permission_guard_expiry(), None);
+    assert!(!app.is_permission_guard_active(t_open));
+    assert!(notice_expiry_deadline(&app).is_none());
+}
+
+#[tokio::test]
+async fn prepare_and_render_expires_elapsed_permission_guard_and_redraws() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(t0));
+    _ = app.handle_key_at(key('t'), t0);
+
+    let t_open = t0 + Duration::from_millis(100);
+    app.set_task_clock_override(Some(t_open));
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({ "command": "cargo test" }),
+        None,
+        tx,
+    ));
+
+    let mut terminal = Terminal::new(TestBackend::new(90, 16)).expect("create test terminal");
+    let mut refresher = StatuslineRefresher::new();
+    let mut spinner_tick = None;
+    let mut redraw = RedrawState {
+        needs_redraw: true,
+        redraw_pending: false,
+        last_draw: None,
+    };
+
+    prepare_and_render(
+        &mut terminal,
+        &mut app,
+        &mut refresher,
+        90,
+        &mut spinner_tick,
+        &mut redraw,
+    )
+    .expect("initial guarded prepare_and_render should succeed");
+    let guarded_screen = buffer_text(terminal.backend().buffer());
+    assert!(
+        guarded_screen.contains("Permission Required (keys guarded)"),
+        "expected guarded permission title before expiry:\n{guarded_screen}"
+    );
+
+    let t_unlock = t_open + PERMISSION_GUARD_WINDOW;
+    app.set_task_clock_override(Some(t_unlock));
+    redraw.needs_redraw = false;
+    redraw.last_draw = None;
+
+    prepare_and_render(
+        &mut terminal,
+        &mut app,
+        &mut refresher,
+        90,
+        &mut spinner_tick,
+        &mut redraw,
+    )
+    .expect("prepare_and_render after expiry should succeed");
+
+    assert_eq!(app.permission_guard_expiry(), None);
+    assert!(!redraw.needs_redraw);
+    assert!(redraw.last_draw.is_some());
+    let unlocked_screen = buffer_text(terminal.backend().buffer());
+    assert!(
+        unlocked_screen.contains("Permission Required (y/a/n/d, Esc cancel)"),
+        "expected unlocked permission hotkeys after expiry:\n{unlocked_screen}"
+    );
+    assert!(
+        !unlocked_screen.contains("keys guarded"),
+        "expected keys guarded hint to clear after expiry:\n{unlocked_screen}"
+    );
 }
 
 #[test]

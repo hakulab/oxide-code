@@ -837,7 +837,11 @@ impl App {
         }
     }
 
-    pub(super) fn handle_task_preview_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+    pub(super) fn handle_task_preview_key(
+        &mut self,
+        key: KeyEvent,
+        now: Instant,
+    ) -> Option<AppAction> {
         if self.tasks.records().is_empty() {
             self.close_task_preview();
             return None;
@@ -848,7 +852,7 @@ impl App {
             Some(FullscreenMode::TaskPreview(ref state)) if state.message_draft.is_some()
         );
         if composing {
-            return self.handle_task_preview_message_key(key);
+            return self.handle_task_preview_message_key(key, now);
         }
 
         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
@@ -951,7 +955,11 @@ impl App {
         }
     }
 
-    fn handle_task_preview_message_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+    fn handle_task_preview_message_key(
+        &mut self,
+        key: KeyEvent,
+        now: Instant,
+    ) -> Option<AppAction> {
         let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() else {
             return None;
         };
@@ -971,14 +979,17 @@ impl App {
                 let TaskId::Subagent(to) = &state.task_id else {
                     return None;
                 };
+                self.activity.clear_typing();
                 Some(AppAction::SendSubagentMessage {
                     to: to.clone(),
                     body,
                 })
             }
             _ => {
-                if let Some(draft) = state.message_draft.as_mut() {
-                    _ = handle_text_cursor_key(draft, &mut state.message_cursor, key);
+                if let Some(draft) = state.message_draft.as_mut()
+                    && handle_text_cursor_key(draft, &mut state.message_cursor, key)
+                {
+                    self.activity.record_typing(now);
                 }
                 None
             }
@@ -1210,14 +1221,15 @@ mod tests {
             state.scroll.set_viewport_height(10);
         }
 
-        _ = app.handle_task_preview_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+        let now = app.task_clock_now();
+        _ = app.handle_task_preview_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE), now);
         let after_up = match app.fullscreen() {
             Some(FullscreenMode::TaskPreview(state)) => state.scroll.offset(),
             other => panic!("expected TaskPreview, got {other:?}"),
         };
         assert!(after_up > 0, "PageUp should scroll upward from bottom");
 
-        _ = app.handle_task_preview_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        _ = app.handle_task_preview_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), now);
         let after_down = match app.fullscreen() {
             Some(FullscreenMode::TaskPreview(state)) => state.scroll.offset(),
             other => panic!("expected TaskPreview, got {other:?}"),

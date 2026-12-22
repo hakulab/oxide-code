@@ -146,6 +146,17 @@ impl PermissionChoice {
             Self::AllowSession | Self::DenySession => PermissionDecisionScope::Session,
         }
     }
+
+    #[must_use]
+    pub const fn from_hotkey(ch: char, allow_session: bool) -> Option<Self> {
+        match ch {
+            'y' | 'Y' => Some(Self::AllowOnce),
+            'a' | 'A' if allow_session => Some(Self::AllowSession),
+            'n' | 'N' => Some(Self::DenyOnce),
+            'd' | 'D' if allow_session => Some(Self::DenySession),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -401,6 +412,17 @@ impl Overlay {
         }
     }
 
+    #[must_use]
+    pub const fn is_decision_char(&self, ch: char) -> bool {
+        match self {
+            Self::Confirm { .. } => confirm_from_hotkey(ch).is_some(),
+            Self::Permission { allow_session, .. } => {
+                PermissionChoice::from_hotkey(ch, *allow_session).is_some()
+            }
+            _ => false,
+        }
+    }
+
     pub const fn confirm_choice(&mut self, confirmed: bool) -> Option<OverlayOutcome> {
         let Self::Confirm { selected, .. } = self else {
             return None;
@@ -610,18 +632,22 @@ fn handle_confirm_key(
             None
         }
 
-        (KeyCode::Char('y' | 'Y'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-            *selected = true;
-            Some(OverlayOutcome::Confirmed(true))
-        }
-
-        (KeyCode::Char('n' | 'N'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-            *selected = false;
-            Some(OverlayOutcome::Confirmed(false))
+        (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+            let confirmed = confirm_from_hotkey(ch)?;
+            *selected = confirmed;
+            Some(OverlayOutcome::Confirmed(confirmed))
         }
 
         (KeyCode::Enter, _) => Some(OverlayOutcome::Confirmed(*selected)),
 
+        _ => None,
+    }
+}
+
+const fn confirm_from_hotkey(ch: char) -> Option<bool> {
+    match ch {
+        'y' | 'Y' => Some(true),
+        'n' | 'N' => Some(false),
         _ => None,
     }
 }
@@ -654,24 +680,10 @@ fn handle_permission_key(
             None
         }
 
-        (KeyCode::Char('y' | 'Y'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-            *selected = PermissionChoice::AllowOnce;
-            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce))
-        }
-
-        (KeyCode::Char('a' | 'A'), KeyModifiers::NONE | KeyModifiers::SHIFT) if allow_session => {
-            *selected = PermissionChoice::AllowSession;
-            Some(OverlayOutcome::Permission(PermissionChoice::AllowSession))
-        }
-
-        (KeyCode::Char('n' | 'N'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-            *selected = PermissionChoice::DenyOnce;
-            Some(OverlayOutcome::Permission(PermissionChoice::DenyOnce))
-        }
-
-        (KeyCode::Char('d' | 'D'), KeyModifiers::NONE | KeyModifiers::SHIFT) if allow_session => {
-            *selected = PermissionChoice::DenySession;
-            Some(OverlayOutcome::Permission(PermissionChoice::DenySession))
+        (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+            let choice = PermissionChoice::from_hotkey(ch, allow_session)?;
+            *selected = choice;
+            Some(OverlayOutcome::Permission(choice))
         }
 
         (KeyCode::Enter, _) => Some(OverlayOutcome::Permission(*selected)),

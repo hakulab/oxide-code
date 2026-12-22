@@ -269,7 +269,7 @@ impl App {
             && let Some(side) = self.side_chat.as_mut()
         {
             side.input.insert_char(ch);
-            self.record_typing(now);
+            self.activity.record_typing(now);
         }
         None
     }
@@ -343,7 +343,6 @@ impl App {
     }
 
     fn submit_side_chat_input(&mut self) -> Option<AppAction> {
-        self.clear_typing();
         let side = self.side_chat.as_mut()?;
         if side.streaming {
             return None;
@@ -353,6 +352,7 @@ impl App {
         if prompt.is_empty() {
             return None;
         }
+        self.activity.clear_typing();
         side.entries.push(TranscriptEntry::User(prompt.clone()));
         side.streaming = true;
         side.scroll.reset();
@@ -389,7 +389,7 @@ impl App {
             other => apply_text_input_command(&mut side.input, other),
         };
         if mutated {
-            self.record_typing(now);
+            self.activity.record_typing(now);
         }
     }
 
@@ -409,10 +409,13 @@ impl App {
         }
     }
 
-    pub(super) fn handle_side_chat_paste(&mut self, text: String) {
+    pub(super) fn handle_side_chat_paste(&mut self, text: String, now: Instant) {
         if let Some(side) = self.side_chat.as_mut() {
             let normalized = normalize_pasted_text(text);
-            side.input.insert_str(&normalized);
+            if !normalized.is_empty() {
+                side.input.insert_str(&normalized);
+                self.activity.record_typing(now);
+            }
         }
     }
 }
