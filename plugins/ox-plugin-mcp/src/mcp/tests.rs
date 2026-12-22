@@ -3,11 +3,15 @@ use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use indoc::indoc;
 use serde_json::json;
 use tempfile::NamedTempFile;
 use tokio::io::AsyncWriteExt as _;
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -51,7 +55,7 @@ async fn http_client_completes_handshake_list_and_call() {
         ..test_http_config(server.uri())
     });
 
-    let client = McpClient::connect("http-test", &config, None)
+    let client = McpClient::connect("http-test", &config, None, &CancellationToken::new())
         .await
         .expect("connect http");
     let tools = client
@@ -94,7 +98,7 @@ async fn list_tools_maps_mcp_read_only_hint_and_defaults_fail_closed() {
         .await;
 
     let config = McpServerConfig::Http(test_http_config(server.uri()));
-    let client = McpClient::connect("http-test", &config, None)
+    let client = McpClient::connect("http-test", &config, None, &CancellationToken::new())
         .await
         .expect("connect http");
     let tools = client
@@ -141,7 +145,7 @@ async fn http_client_sends_resolved_bearer_and_header_files_with_no_proxy() {
         ..test_http_config(server.uri())
     });
 
-    let client = McpClient::connect("http-test", &config, None)
+    let client = McpClient::connect("http-test", &config, None, &CancellationToken::new())
         .await
         .expect("connect http");
     let result = client
@@ -189,7 +193,7 @@ async fn http_client_follows_same_origin_307_and_308_and_stops_on_302_and_cross_
             no_proxy: true,
             ..test_http_config(format!("{}/start-{status}", same_origin.uri()))
         });
-        let client = McpClient::connect("http-test", &config, None)
+        let client = McpClient::connect("http-test", &config, None, &CancellationToken::new())
             .await
             .unwrap_or_else(|err| panic!("same-origin {status} should succeed: {err:?}"));
         let reply = client
@@ -205,7 +209,8 @@ async fn http_client_follows_same_origin_307_and_308_and_stops_on_302_and_cross_
         no_proxy: true,
         ..test_http_config(format!("{}/start-302", same_origin.uri()))
     });
-    let stopped_302 = McpClient::connect("http-test", &config_302, None).await;
+    let stopped_302 =
+        McpClient::connect("http-test", &config_302, None, &CancellationToken::new()).await;
     assert!(matches!(stopped_302, Err(McpError::Initialize { .. })));
 
     let origin = MockServer::start().await;
@@ -222,7 +227,8 @@ async fn http_client_follows_same_origin_307_and_308_and_stops_on_302_and_cross_
         ..test_http_config(origin.uri())
     });
 
-    let result = McpClient::connect("http-test", &config_cross, None).await;
+    let result =
+        McpClient::connect("http-test", &config_cross, None, &CancellationToken::new()).await;
 
     assert!(matches!(result, Err(McpError::Initialize { .. })));
     assert!(target.received_requests().await.unwrap().is_empty());
@@ -238,7 +244,7 @@ async fn http_client_rejects_invalid_headers() {
         ..test_http_config("http://127.0.0.1:1")
     });
 
-    let err = McpClient::connect("http-test", &config, None)
+    let err = McpClient::connect("http-test", &config, None, &CancellationToken::new())
         .await
         .err()
         .expect("invalid header should fail");
@@ -521,7 +527,7 @@ async fn stdio_client_ignores_notifications_and_blank_lines() {
         "noisy".into(),
     ])));
 
-    let client = McpClient::connect("noisy", &noisy_cfg, None)
+    let client = McpClient::connect("noisy", &noisy_cfg, None, &CancellationToken::new())
         .await
         .expect("noisy server handshake should succeed");
     client.shutdown().await;
@@ -531,7 +537,7 @@ async fn stdio_client_ignores_notifications_and_blank_lines() {
 async fn stdio_client_fails_on_premature_eof() {
     let eof_cfg = McpServerConfig::Stdio(test_stdio_config(CommandSpec::List(vec!["true".into()])));
 
-    let err = McpClient::connect("eof", &eof_cfg, None)
+    let err = McpClient::connect("eof", &eof_cfg, None, &CancellationToken::new())
         .await
         .err()
         .expect("eof should fail");
@@ -545,7 +551,7 @@ async fn stdio_client_times_out_on_stalled_server() {
         ..test_stdio_config(CommandSpec::List(vec!["sleep".into(), "5".into()]))
     });
 
-    let err = McpClient::connect("timeout", &timeout_cfg, None)
+    let err = McpClient::connect("timeout", &timeout_cfg, None, &CancellationToken::new())
         .await
         .err()
         .expect("stalled server should time out");
@@ -768,6 +774,419 @@ fn build_mcp_display_truncates_over_max_display_lines() {
     }
 }
 
+#[tokio::test]
+async fn pagination_collects_multiple_pages_of_tools_and_prompts() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("json body");
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            let cursor = body["params"]["cursor"].as_str();
+
+            match rpc_method {
+                "initialize" => ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": { "tools": {}, "prompts": {} },
+                        "serverInfo": { "name": "paged", "version": "1.0.0" }
+                    }
+                })),
+                "notifications/initialized" => ResponseTemplate::new(202),
+                "tools/list" => match cursor {
+                    None => ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{ "name": "t1", "description": "Tool 1", "inputSchema": { "type": "object" } }],
+                            "nextCursor": "p2"
+                        }
+                    })),
+                    Some("p2") => ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{ "name": "t2", "description": "Tool 2", "inputSchema": { "type": "object" } }],
+                            "nextCursor": "p3"
+                        }
+                    })),
+                    Some("p3") => ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{ "name": "t3", "description": "Tool 3", "inputSchema": { "type": "object" } }]
+                        }
+                    })),
+                    _ => ResponseTemplate::new(400),
+                },
+                "prompts/list" => match cursor {
+                    None => ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "prompts": [{ "name": "p1", "description": "Prompt 1" }],
+                            "nextCursor": "c2"
+                        }
+                    })),
+                    Some("c2") => ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "prompts": [{ "name": "p2", "description": "Prompt 2" }]
+                        }
+                    })),
+                    _ => ResponseTemplate::new(400),
+                },
+                _ => ResponseTemplate::new(400),
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let cfg = McpServerConfig::Http(HttpServerConfig {
+        max_list_pages: Some(3),
+        ..test_http_config(server.uri())
+    });
+    let client = McpClient::connect("paged", &cfg, None, &CancellationToken::new())
+        .await
+        .expect("connect paged server");
+
+    let tools = client
+        .list_tools("paged", false, None)
+        .await
+        .expect("list tools");
+    let tool_names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(tool_names, vec!["paged__t1", "paged__t2", "paged__t3"]);
+
+    let prompts = client
+        .list_prompts("paged", None)
+        .await
+        .expect("list prompts");
+    let prompt_names: Vec<&str> = prompts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(prompt_names, vec!["paged:p1", "paged:p2"]);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn pagination_enforces_page_cap() {
+    let cap_server = MockServer::start().await;
+    let page_counter = Arc::new(AtomicUsize::new(0));
+    let counter_hook = Arc::clone(&page_counter);
+    Mock::given(method("POST"))
+        .respond_with(move |req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("json body");
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match rpc_method {
+                "initialize" => init_ok_response(&id),
+                "notifications/initialized" => ResponseTemplate::new(202),
+                "tools/list" => {
+                    let page = counter_hook.fetch_add(1, Ordering::SeqCst) + 1;
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{ "name": format!("t{page}"), "inputSchema": { "type": "object" } }],
+                            "nextCursor": format!("cursor-{page}")
+                        }
+                    }))
+                }
+                _ => ResponseTemplate::new(400),
+            }
+        })
+        .mount(&cap_server)
+        .await;
+
+    let cap_cfg = McpServerConfig::Http(HttpServerConfig {
+        max_list_pages: Some(2),
+        ..test_http_config(cap_server.uri())
+    });
+    let cap_client = McpClient::connect("cap", &cap_cfg, None, &CancellationToken::new())
+        .await
+        .expect("connect cap server");
+    let cap_err = cap_client
+        .list_tools("cap", false, None)
+        .await
+        .expect_err("exceeding max_list_pages must fail");
+    assert!(matches!(
+        cap_err,
+        McpError::PaginationLimitExceeded {
+            ref server,
+            method: "tools/list",
+            max_pages: 2,
+        } if server == "cap"
+    ));
+    assert_eq!(page_counter.load(Ordering::SeqCst), 2);
+    cap_client.shutdown().await;
+}
+
+#[tokio::test]
+async fn pagination_rejects_self_and_two_step_cursor_cycles() {
+    let self_loop = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("json body");
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match rpc_method {
+                "initialize" => init_ok_response(&id),
+                "notifications/initialized" => ResponseTemplate::new(202),
+                "tools/list" => ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [{ "name": "loop", "inputSchema": { "type": "object" } }],
+                        "nextCursor": "same-cursor"
+                    }
+                })),
+                _ => ResponseTemplate::new(400),
+            }
+        })
+        .mount(&self_loop)
+        .await;
+
+    let self_cfg = McpServerConfig::Http(test_http_config(self_loop.uri()));
+    let self_client = McpClient::connect("self_loop", &self_cfg, None, &CancellationToken::new())
+        .await
+        .expect("connect self_loop");
+    let self_err = self_client
+        .list_tools("self_loop", false, None)
+        .await
+        .expect_err("self-loop cursor must fail");
+    assert!(matches!(
+        self_err,
+        McpError::PaginationCycle {
+            ref server,
+            method: "tools/list",
+            ref cursor,
+            page: 2,
+        } if server == "self_loop" && cursor == "same-cursor"
+    ));
+    self_client.shutdown().await;
+
+    let two_step = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("json body");
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            let cursor = body["params"]["cursor"].as_str();
+            match rpc_method {
+                "initialize" => init_ok_response(&id),
+                "notifications/initialized" => ResponseTemplate::new(202),
+                "tools/list" => {
+                    let next = match cursor {
+                        None | Some("c2") => "c1",
+                        Some("c1") => "c2",
+                        _ => "other",
+                    };
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [],
+                            "nextCursor": next
+                        }
+                    }))
+                }
+                _ => ResponseTemplate::new(400),
+            }
+        })
+        .mount(&two_step)
+        .await;
+
+    let two_cfg = McpServerConfig::Http(test_http_config(two_step.uri()));
+    let two_client = McpClient::connect("two_step", &two_cfg, None, &CancellationToken::new())
+        .await
+        .expect("connect two_step");
+    let two_err = two_client
+        .list_tools("two_step", false, None)
+        .await
+        .expect_err("2-step cursor cycle must fail");
+    assert!(matches!(
+        two_err,
+        McpError::PaginationCycle {
+            ref server,
+            method: "tools/list",
+            ref cursor,
+            page: 3,
+        } if server == "two_step" && cursor == "c1"
+    ));
+    two_client.shutdown().await;
+}
+
+#[tokio::test]
+async fn http_connect_retries_transient_503_and_429_and_recovers() {
+    for (label, status, retry_after) in [("503", 503u16, None), ("429", 429u16, Some("0"))] {
+        let server = MockServer::start().await;
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_hook = Arc::clone(&attempts);
+        Mock::given(method("POST"))
+            .respond_with(move |req: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&req.body).expect("json body");
+                let rpc_method = body["method"].as_str().unwrap_or("");
+                let id = body.get("id").cloned().unwrap_or(Value::Null);
+                match rpc_method {
+                    "initialize" => {
+                        let attempt = attempts_hook.fetch_add(1, Ordering::SeqCst);
+                        if attempt < 2 {
+                            let mut resp = ResponseTemplate::new(status);
+                            if let Some(secs) = retry_after {
+                                resp = resp.insert_header("retry-after", secs);
+                            }
+                            resp
+                        } else {
+                            init_ok_response(&id)
+                        }
+                    }
+                    "notifications/initialized" => ResponseTemplate::new(202),
+                    _ => ResponseTemplate::new(400),
+                }
+            })
+            .mount(&server)
+            .await;
+
+        let cfg = test_http_config(server.uri());
+        let policy = ReconnectPolicy {
+            max_attempts: 3,
+            initial_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(20),
+        };
+        let client = McpClient::connect_http_with_policy(
+            label,
+            &cfg,
+            Some(Duration::from_secs(5)),
+            policy,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_or_else(|err| panic!("case `{label}` should recover: {err}"));
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 3, "case `{label}`");
+        client.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn http_connect_fails_fast_on_non_retryable_statuses_with_actionable_hints() {
+    let cases = [
+        (400u16, None, "url"),
+        (401, Some("Bearer realm=\"mcp\""), "bearer_token_file"),
+        (403, Some("Bearer scope=\"tools\""), "auth_command"),
+        (404, None, "url"),
+    ];
+
+    for (status, www_auth, expected_hint) in cases {
+        let server = MockServer::start().await;
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_hook = Arc::clone(&attempts);
+        Mock::given(method("POST"))
+            .respond_with(move |_req: &wiremock::Request| {
+                attempts_hook.fetch_add(1, Ordering::SeqCst);
+                let mut resp = ResponseTemplate::new(status);
+                if let Some(challenge) = www_auth {
+                    resp = resp.insert_header("www-authenticate", challenge);
+                }
+                resp
+            })
+            .mount(&server)
+            .await;
+
+        let cfg = test_http_config(server.uri());
+        let policy = ReconnectPolicy {
+            max_attempts: 3,
+            initial_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(20),
+        };
+        let err = McpClient::connect_http_with_policy(
+            "corp",
+            &cfg,
+            Some(Duration::from_secs(5)),
+            policy,
+            &CancellationToken::new(),
+        )
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("HTTP {status} should fail"));
+
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            1,
+            "HTTP {status} must fail fast on attempt 1"
+        );
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains(expected_hint),
+            "HTTP {status} error should contain `{expected_hint}`: {rendered}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn http_connect_fails_fast_on_tls_error_with_extra_ca_certs_hint() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind local listener");
+    let addr = listener.local_addr().expect("listener addr");
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let accepts_hook = Arc::clone(&accepts);
+
+    let accept_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            accepts_hook.fetch_add(1, Ordering::SeqCst);
+            // Write plain HTTP bytes to a TLS client to trigger an immediate rustls handshake failure.
+            _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+            drop(stream);
+        }
+    });
+
+    let cfg = HttpServerConfig {
+        no_proxy: true,
+        ..test_http_config(format!("https://{addr}/mcp"))
+    };
+    let policy = ReconnectPolicy {
+        max_attempts: 3,
+        initial_backoff: Duration::from_millis(5),
+        max_backoff: Duration::from_millis(20),
+    };
+    let err = McpClient::connect_http_with_policy(
+        "tls-srv",
+        &cfg,
+        Some(Duration::from_secs(5)),
+        policy,
+        &CancellationToken::new(),
+    )
+    .await
+    .err()
+    .expect("TLS handshake against plain TCP should fail");
+
+    accept_task.abort();
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        1,
+        "TLS failure must fail fast without retrying"
+    );
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("extra_ca_certs"),
+        "TLS error should mention `extra_ca_certs`: {rendered}"
+    );
+}
+
+fn init_ok_response(id: &Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "mock", "version": "1.0.0" }
+        }
+    }))
+}
+
 fn test_http_config(url: impl Into<String>) -> HttpServerConfig {
     HttpServerConfig {
         url: url.into(),
@@ -779,6 +1198,7 @@ fn test_http_config(url: impl Into<String>) -> HttpServerConfig {
         no_proxy: false,
         timeout_ms: Some(5_000),
         startup_timeout_ms: None,
+        max_list_pages: None,
         defer_tools: None,
     }
 }
@@ -792,6 +1212,7 @@ fn test_stdio_config(command: CommandSpec) -> StdioServerConfig {
         clear_proxy: false,
         timeout_ms: Some(5_000),
         startup_timeout_ms: None,
+        max_list_pages: None,
         defer_tools: None,
     }
 }

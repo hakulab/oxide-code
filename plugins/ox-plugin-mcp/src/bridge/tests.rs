@@ -67,6 +67,7 @@ async fn initialize_defers_tools_and_builds_prompt_section_for_deferred_servers(
             no_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: None,
+            max_list_pages: None,
             defer_tools,
         })
     };
@@ -131,6 +132,7 @@ async fn initialize_omits_prompt_section_when_all_servers_are_eager() {
             no_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: None,
+            max_list_pages: None,
             defer_tools: None,
         }),
     );
@@ -187,6 +189,7 @@ async fn initialize_merges_inline_params_config_servers() {
             no_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: None,
+            max_list_pages: None,
             defer_tools: None,
         }),
     );
@@ -324,6 +327,7 @@ async fn initialize_isolates_failed_server_and_serves_healthy_server_tools() {
             clear_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: None,
+            max_list_pages: None,
             defer_tools: None,
         }),
     );
@@ -337,6 +341,7 @@ async fn initialize_isolates_failed_server_and_serves_healthy_server_tools() {
             clear_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: None,
+            max_list_pages: None,
             defer_tools: None,
         }),
     );
@@ -419,6 +424,7 @@ async fn initialize_connects_in_parallel_and_bounds_stalled_server_by_startup_ti
                 clear_proxy: false,
                 timeout_ms: Some(30_000),
                 startup_timeout_ms: Some(250),
+                max_list_pages: None,
                 defer_tools: None,
             }),
         );
@@ -433,6 +439,7 @@ async fn initialize_connects_in_parallel_and_bounds_stalled_server_by_startup_ti
             clear_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: None,
+            max_list_pages: None,
             defer_tools: None,
         }),
     );
@@ -512,6 +519,7 @@ async fn shutdown_closes_unresponsive_servers_concurrently_within_bounded_timeou
                 no_proxy: false,
                 timeout_ms: Some(400),
                 startup_timeout_ms: Some(2_000),
+                max_list_pages: None,
                 defer_tools: None,
             }),
         );
@@ -618,6 +626,7 @@ async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
             clear_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: None,
+            max_list_pages: None,
             defer_tools: None,
         }),
     );
@@ -645,12 +654,14 @@ async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
         .map(|l| serde_json::from_str(l).expect("json line"))
         .collect();
     assert_eq!(lines.len(), 6);
+    assert_eq!(lines[0]["result"]["commands"][0]["name"], json!("mcp"));
     assert_eq!(
-        lines[0]["result"]["commands"][0]["name"],
+        lines[0]["result"]["commands"][1]["name"],
         json!("gh:review")
     );
+    assert_eq!(lines[1]["result"]["commands"][0]["name"], json!("mcp"));
     assert_eq!(
-        lines[1]["result"]["commands"][0]["name"],
+        lines[1]["result"]["commands"][1]["name"],
         json!("gh:review")
     );
     assert_eq!(lines[2]["error"]["code"], json!(ox_jsonrpc::INVALID_PARAMS));
@@ -1100,8 +1111,9 @@ async fn refresh_commands_retains_prior_commands_when_server_list_prompts_fails(
     let init_manifest: PluginManifest =
         serde_json::from_value(init_resp.expect("init").result.expect("manifest"))
             .expect("manifest");
-    assert_eq!(init_manifest.commands.len(), 1);
-    assert_eq!(init_manifest.commands[0].name, "gh:review");
+    assert_eq!(init_manifest.commands.len(), 2);
+    assert_eq!(init_manifest.commands[0].name, "mcp");
+    assert_eq!(init_manifest.commands[1].name, "gh:review");
 
     server.reset().await;
     let (list_resp, _) = bridge
@@ -1111,8 +1123,9 @@ async fn refresh_commands_retains_prior_commands_when_server_list_prompts_fails(
         .as_array()
         .expect("commands array")
         .clone();
-    assert_eq!(commands.len(), 1);
-    assert_eq!(commands[0]["name"], json!("gh:review"));
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0]["name"], json!("mcp"));
+    assert_eq!(commands[1]["name"], json!("gh:review"));
 
     bridge.shutdown().await;
 }
@@ -1210,8 +1223,9 @@ async fn initialize_supports_prompts_only_and_minimal_capability_servers() {
             .expect("manifest");
     assert_eq!(manifest.tools.len(), 1);
     assert_eq!(manifest.tools[0].name, "minimal__echo");
-    assert_eq!(manifest.commands.len(), 1);
-    assert_eq!(manifest.commands[0].name, "docs:summarize");
+    assert_eq!(manifest.commands.len(), 2);
+    assert_eq!(manifest.commands[0].name, "mcp");
+    assert_eq!(manifest.commands[1].name, "docs:summarize");
     assert_eq!(manifest.services.len(), 2);
     assert!(
         manifest
@@ -1318,6 +1332,7 @@ async fn serve_isolates_stdio_server_stderr_and_emits_host_log_warn_on_startup_f
             clear_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: Some(2_000),
+            max_list_pages: None,
             defer_tools: None,
         }),
     );
@@ -1385,6 +1400,7 @@ async fn serve_with_socket_omits_host_log_notifications_on_socket_stream() {
             clear_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: Some(2_000),
+            max_list_pages: None,
             defer_tools: None,
         }),
     );
@@ -1448,6 +1464,270 @@ async fn serve_with_socket_omits_host_log_notifications_on_socket_stream() {
         .expect("serve_with_ready succeeds");
 }
 
+#[tokio::test]
+async fn mcp_reconnect_command_handles_empty_config_and_invalid_usage() {
+    let empty_bridge = TestBridge::new(McpConfig::default());
+    let (empty_resp, _) = empty_bridge
+        .handle_request(RpcRequest::new(
+            1,
+            "command/invoke",
+            json!({ "name": "mcp", "args": "reconnect" }),
+        ))
+        .await;
+    let empty_result = empty_resp.expect("response").result.expect("result");
+    assert_eq!(
+        empty_result["content"],
+        json!("No MCP servers are configured.")
+    );
+    assert_eq!(empty_result["mode"], json!("markdown"));
+
+    for (id, args) in [(2, ""), (3, "status"), (4, "reconnect a b")] {
+        let (resp, _) = empty_bridge
+            .handle_request(RpcRequest::new(
+                id,
+                "command/invoke",
+                json!({ "name": "mcp", "args": args }),
+            ))
+            .await;
+        let err = resp.expect("response").error.expect("invalid usage error");
+        assert_eq!(err.code, ox_jsonrpc::INVALID_PARAMS);
+        assert!(
+            err.message.contains("usage: /mcp reconnect [server]"),
+            "unexpected error for `{args}`: {}",
+            err.message
+        );
+    }
+    empty_bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_reconnect_command_reconnects_all_or_single_server_and_validates_name() {
+    let ok_server = MockServer::start().await;
+    MockMcpServerBuilder::new()
+        .path("/alpha")
+        .tool("ping", "Alpha ping")
+        .mount(&ok_server)
+        .await;
+    let down_server = MockServer::start().await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "zeta".to_owned(),
+        http_server_config(format!("{}/zeta", down_server.uri())),
+    );
+    servers.insert(
+        "alpha".to_owned(),
+        http_server_config(format!("{}/alpha", ok_server.uri())),
+    );
+    let bridge = TestBridge::new(McpConfig {
+        defer_tools: false,
+        servers,
+        ..McpConfig::default()
+    });
+
+    let (all_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            10,
+            "command/invoke",
+            json!({ "name": "mcp", "args": "reconnect" }),
+        ))
+        .await;
+    let all_content = all_resp.expect("response").result.expect("result")["content"]
+        .as_str()
+        .expect("content str")
+        .to_owned();
+    let alpha_pos = all_content.find("`alpha`: ready").expect("alpha ready");
+    let zeta_pos = all_content.find("`zeta`: failed").expect("zeta failed");
+    assert!(
+        alpha_pos < zeta_pos,
+        "servers should be listed alphabetically: {all_content}"
+    );
+
+    let (unknown_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            11,
+            "command/invoke",
+            json!({ "name": "mcp", "args": "reconnect ghost" }),
+        ))
+        .await;
+    let unknown_err = unknown_resp.expect("response").error.expect("unknown err");
+    assert_eq!(unknown_err.code, ox_jsonrpc::INVALID_PARAMS);
+    assert!(unknown_err.message.contains("alpha"));
+    assert!(unknown_err.message.contains("zeta"));
+
+    MockMcpServerBuilder::new()
+        .path("/zeta")
+        .tool("recover", "Zeta recovered")
+        .mount(&down_server)
+        .await;
+    let (single_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            12,
+            "command/invoke",
+            json!({ "name": "mcp", "args": "reconnect zeta" }),
+        ))
+        .await;
+    let single_result = single_resp.expect("response").result.expect("result");
+    let single_content = single_result["content"].as_str().expect("content");
+    assert!(
+        single_content.contains("`zeta`: ready"),
+        "expected zeta ready in `{single_content}`"
+    );
+    assert_eq!(single_result["mode"], json!("markdown"));
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn http_mid_session_drop_recovers_for_subsequent_tool_calls_and_retries_prompt_once() {
+    let server = MockServer::start().await;
+    let (init_calls, tool_calls, prompt_calls) = mount_flaky_mid_session_server(&server).await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("remote".to_owned(), http_server_config(server.uri()));
+    let bridge = TestBridge::new(McpConfig {
+        defer_tools: false,
+        servers,
+        ..McpConfig::default()
+    });
+
+    _ = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    assert_eq!(init_calls.load(Ordering::SeqCst), 1);
+
+    let (first_call, _) = bridge
+        .handle_request(RpcRequest::new(
+            2,
+            "tool/call",
+            json!({ "name": "remote__ping", "arguments": {} }),
+        ))
+        .await;
+    assert!(
+        first_call.expect("resp").error.is_some(),
+        "transient tool/call failure must not replay the tool call"
+    );
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(init_calls.load(Ordering::SeqCst), 2);
+
+    let (second_call, _) = bridge
+        .handle_request(RpcRequest::new(
+            3,
+            "tool/call",
+            json!({ "name": "remote__ping", "arguments": {} }),
+        ))
+        .await;
+    assert_eq!(
+        second_call.expect("resp").result.expect("result")["content"],
+        json!("pong-after-reconnect")
+    );
+
+    let (prompt_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            4,
+            "command/invoke",
+            json!({ "name": "remote:hello", "args": "" }),
+        ))
+        .await;
+    assert_eq!(
+        prompt_resp.expect("resp").result.expect("result")["content"],
+        json!("hello after reconnect")
+    );
+    assert_eq!(prompt_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(init_calls.load(Ordering::SeqCst), 3);
+
+    bridge.shutdown().await;
+}
+
+async fn mount_flaky_mid_session_server(
+    server: &MockServer,
+) -> (Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let init_calls = Arc::new(AtomicUsize::new(0));
+    let tool_calls = Arc::new(AtomicUsize::new(0));
+    let prompt_calls = Arc::new(AtomicUsize::new(0));
+
+    let init_hook = Arc::clone(&init_calls);
+    let tool_hook = Arc::clone(&tool_calls);
+    let prompt_hook = Arc::clone(&prompt_calls);
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(move |req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("json body");
+            let method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match method {
+                "initialize" => {
+                    init_hook.fetch_add(1, Ordering::SeqCst);
+                    wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": { "tools": {}, "prompts": {} },
+                            "serverInfo": { "name": "flaky-http", "version": "1.0.0" }
+                        }
+                    }))
+                }
+                "notifications/initialized" => wiremock::ResponseTemplate::new(202),
+                "tools/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [{
+                            "name": "ping",
+                            "description": "Ping",
+                            "inputSchema": { "type": "object" }
+                        }]
+                    }
+                })),
+                "prompts/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "prompts": [{ "name": "hello", "description": "Say hello" }]
+                    }
+                })),
+                "tools/call" => {
+                    let count = tool_hook.fetch_add(1, Ordering::SeqCst);
+                    if count == 0 {
+                        wiremock::ResponseTemplate::new(503)
+                    } else {
+                        wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": "pong-after-reconnect" }],
+                                "isError": false
+                            }
+                        }))
+                    }
+                }
+                "prompts/get" => {
+                    let count = prompt_hook.fetch_add(1, Ordering::SeqCst);
+                    if count == 0 {
+                        wiremock::ResponseTemplate::new(503)
+                    } else {
+                        wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "description": "Say hello",
+                                "messages": [{
+                                    "role": "user",
+                                    "content": { "type": "text", "text": "hello after reconnect" }
+                                }]
+                            }
+                        }))
+                    }
+                }
+                _ => wiremock::ResponseTemplate::new(400),
+            }
+        })
+        .mount(server)
+        .await;
+
+    (init_calls, tool_calls, prompt_calls)
+}
+
 fn http_server_config(url: String) -> McpServerConfig {
     McpServerConfig::Http(HttpServerConfig {
         url,
@@ -1459,6 +1739,7 @@ fn http_server_config(url: String) -> McpServerConfig {
         no_proxy: false,
         timeout_ms: Some(5_000),
         startup_timeout_ms: Some(2_000),
+        max_list_pages: None,
         defer_tools: None,
     })
 }
