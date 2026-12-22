@@ -898,6 +898,91 @@ fn esc_closes_overlay_and_trigger_before_dismissing_active_hint() {
 }
 
 #[test]
+fn esc_dismisses_active_hint_while_busy() {
+    let mut app = test_app();
+    app.hint_engine_mut()
+        .push_dynamic("test.busy", "Busy tip", 100);
+    app.evaluate_hints();
+    app.submit_user_message("working".into(), Vec::new());
+    assert!(app.is_busy());
+    assert!(app.active_hint().is_some());
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+
+    assert!(app.active_hint().is_none());
+    assert!(app.is_busy());
+}
+
+#[test]
+fn esc_closes_overlay_and_trigger_before_dismissing_active_hint_while_busy() {
+    let mut app = test_app();
+    app.hint_engine_mut()
+        .push_dynamic("test.busy_priority", "Busy Esc precedence tip", 100);
+    app.evaluate_hints();
+    app.submit_user_message("working".into(), Vec::new());
+    assert!(app.is_busy());
+    assert!(app.active_hint().is_some());
+
+    app.open_palette();
+    assert!(app.overlay().is_some());
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.overlay().is_none());
+    assert!(app.active_hint().is_some());
+    assert!(app.is_busy());
+
+    type_text(&mut app, "/he");
+    assert!(app.active_trigger().is_some());
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.active_trigger().is_none());
+    assert!(app.active_hint().is_some());
+    assert!(app.is_busy());
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.active_hint().is_none());
+    assert!(app.is_busy());
+}
+
+#[test]
+fn esc_exact_dismiss_overlay_binding_dismisses_active_hint_while_busy() {
+    let custom_toml = toml::toml! {
+        "open-rewind" = "ctrl+r"
+    };
+    let cfg = crate::input::keymap::parse_keybindings_table(custom_toml)
+        .expect("custom keybindings should parse");
+    let keymap = crate::input::keymap::Keymap::from_config(&cfg).expect("custom keymap");
+    let mut app = test_app().with_keymap(keymap);
+    app.hint_engine_mut()
+        .push_dynamic("test.busy_exact", "Exact binding busy tip", 100);
+    app.evaluate_hints();
+    app.submit_user_message("working".into(), Vec::new());
+    assert!(app.is_busy());
+    assert!(app.active_hint().is_some());
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+
+    assert!(app.active_hint().is_none());
+    assert!(app.is_busy());
+}
+
+#[test]
+fn esc_during_manual_compaction_interrupts_before_dismissing_active_hint() {
+    let mut app = test_app();
+    app.hint_engine_mut()
+        .push_dynamic("test.manual_compact", "Manual compact tip", 100);
+    app.evaluate_hints();
+    app.begin_manual_compaction();
+    assert!(app.is_manual_compacting());
+    assert!(app.active_hint().is_some());
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Esc)),
+        Some(AppAction::InterruptTurn)
+    );
+
+    assert!(app.active_hint().is_some());
+}
+
+#[test]
 fn disabled_hints_suppress_active_hint_on_done_and_paste() {
     let mut cfg = crate::style::config::TuiConfig::default();
     cfg.hints.enabled = false;

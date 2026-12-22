@@ -705,7 +705,7 @@ impl App {
                 if self.cancel_pending_submit() || self.cancel_pending_compact() {
                     return ChordDispatch::Handled(None);
                 }
-                if !self.is_busy() && self.active_hint().is_some() {
+                if self.active_hint().is_some() {
                     self.dismiss_active_hint();
                 }
                 self.pending_chord = Some(PendingChord {
@@ -801,7 +801,6 @@ impl App {
                 }
                 if !self.cancel_pending_submit()
                     && !self.cancel_pending_compact()
-                    && !self.is_busy()
                     && self.active_hint().is_some()
                 {
                     self.dismiss_active_hint();
