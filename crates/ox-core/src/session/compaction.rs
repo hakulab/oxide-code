@@ -2,7 +2,7 @@
 
 use indoc::indoc;
 use ox_protocol::display::sanitize_single_line_checked;
-use rusqlite::{OptionalExtension as _, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 use super::{
     CompactionRecord, SessionEpoch, SessionError, SessionStore, StoredMessage, decode_message_rows,
@@ -24,16 +24,39 @@ impl SessionStore {
         summary: &str,
         trigger: &str,
     ) -> Result<CompactionRecord, SessionError> {
+        self.record_compaction_with_skills(session_id, up_to_seq, summary, trigger, &[])
+    }
+
+    /// Records a non-destructive compaction summary and its preserved `active_skills` covering
+    /// messages up to and including `up_to_seq`, bumping the session's `updated_at` timestamp.
+    pub fn record_compaction_with_skills(
+        &self,
+        session_id: &str,
+        up_to_seq: i64,
+        summary: &str,
+        trigger: &str,
+        active_skills: &[String],
+    ) -> Result<CompactionRecord, SessionError> {
         let now = now_millis();
+        let active_skills_json = serde_json::to_string(active_skills)?;
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         touch_session(&tx, session_id, now)?;
 
         tx.execute(
             indoc! {"
-                INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
-                VALUES (?1, ?2, ?3, ?4, ?5)
+                INSERT INTO compactions (
+                    session_id, up_to_seq, summary, trigger, active_skills, created_at
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
             "},
-            params![session_id, up_to_seq, summary, trigger, now],
+            params![
+                session_id,
+                up_to_seq,
+                summary,
+                trigger,
+                active_skills_json,
+                now
+            ],
         )?;
         let id = tx.last_insert_rowid();
         tx.commit()?;
@@ -44,6 +67,7 @@ impl SessionStore {
             up_to_seq,
             summary: summary.to_owned(),
             trigger: trigger.to_owned(),
+            active_skills: active_skills.to_vec(),
             created_at: now,
         })
     }
@@ -53,20 +77,7 @@ impl SessionStore {
         &self,
         session_id: &str,
     ) -> Result<Option<CompactionRecord>, SessionError> {
-        self.conn
-            .query_row(
-                indoc! {"
-                    SELECT id, session_id, up_to_seq, summary, trigger, created_at
-                    FROM compactions
-                    WHERE session_id = ?1
-                    ORDER BY up_to_seq DESC, id DESC
-                    LIMIT 1
-                "},
-                params![session_id],
-                row_to_compaction,
-            )
-            .optional()
-            .map_err(SessionError::from)
+        latest_compaction_conn(&self.conn, session_id)
     }
 
     /// Lists chronological conversation epochs for `session_id` from `compactions` and `messages`.
@@ -81,14 +92,16 @@ impl SessionStore {
         }
 
         let mut stmt = self.conn.prepare(indoc! {"
-            SELECT id, session_id, up_to_seq, summary, trigger, created_at
+            SELECT id, session_id, up_to_seq, summary, trigger, active_skills, created_at
             FROM compactions
             WHERE session_id = ?1
             ORDER BY up_to_seq ASC, id ASC
         "})?;
-        let raw_compactions: Vec<CompactionRecord> = stmt
-            .query_map(params![session_id], row_to_compaction)?
-            .collect::<Result<Vec<_>, _>>()?;
+        let raw_rows = stmt.query_map(params![session_id], read_compaction_row)?;
+        let mut raw_compactions = Vec::new();
+        for row in raw_rows {
+            raw_compactions.push(decode_compaction_row(row?)?);
+        }
 
         let mut compactions: Vec<CompactionRecord> = Vec::new();
         for record in raw_compactions {
@@ -154,26 +167,67 @@ impl SessionStore {
         end_seq: i64,
     ) -> Result<Vec<Message>, SessionError> {
         let mut stmt = self.conn.prepare(indoc! {"
-            SELECT role, content
+            SELECT role, content, loaded_skills
             FROM messages
             WHERE session_id = ?1 AND seq >= ?2 AND seq <= ?3
             ORDER BY seq ASC
         "})?;
         let rows = stmt.query_map(params![session_id, start_seq, end_seq], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?;
         decode_message_rows(rows)
     }
 }
 
-fn row_to_compaction(row: &rusqlite::Row<'_>) -> rusqlite::Result<CompactionRecord> {
+pub(super) fn latest_compaction_conn(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Option<CompactionRecord>, SessionError> {
+    let raw = conn
+        .query_row(
+            indoc! {"
+                SELECT id, session_id, up_to_seq, summary, trigger, active_skills, created_at
+                FROM compactions
+                WHERE session_id = ?1
+                ORDER BY up_to_seq DESC, id DESC
+                LIMIT 1
+            "},
+            params![session_id],
+            read_compaction_row,
+        )
+        .optional()?;
+    raw.map(decode_compaction_row).transpose()
+}
+
+type RawCompactionRow = (i64, String, i64, String, String, String, i64);
+
+fn read_compaction_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawCompactionRow> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+    ))
+}
+
+fn decode_compaction_row(row: RawCompactionRow) -> Result<CompactionRecord, SessionError> {
+    let (id, session_id, up_to_seq, summary, trigger, active_skills_raw, created_at) = row;
+    let active_skills: Vec<String> = serde_json::from_str(&active_skills_raw)?;
     Ok(CompactionRecord {
-        id: row.get(0)?,
-        session_id: row.get(1)?,
-        up_to_seq: row.get(2)?,
-        summary: row.get(3)?,
-        trigger: row.get(4)?,
-        created_at: row.get(5)?,
+        id,
+        session_id,
+        up_to_seq,
+        summary,
+        trigger,
+        active_skills,
+        created_at,
     })
 }
 

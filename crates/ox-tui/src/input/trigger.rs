@@ -170,16 +170,22 @@ impl TriggerRouter {
     }
 
     /// Prepends `<skill>` blocks for unique `user_invocable` `<skill><name>` tokens in order of
-    /// first appearance, leaving unknown tokens and shell-prefixed inputs untouched.
+    /// first appearance, returning the expanded prompt alongside the loaded skill names. Leaves
+    /// unknown tokens and shell-prefixed inputs untouched.
     #[must_use]
-    pub(crate) fn expand_inline_skills(&self, text: &str, skills: &SkillRegistry) -> String {
+    pub(crate) fn expand_inline_skills(
+        &self,
+        text: &str,
+        skills: &SkillRegistry,
+    ) -> (String, Vec<String>) {
         if text.trim_start().starts_with(self.config.shell) {
-            return text.to_owned();
+            return (text.to_owned(), Vec::new());
         }
 
         let trigger = self.config.skill;
         let mut seen: HashSet<&str> = HashSet::new();
         let mut blocks = Vec::new();
+        let mut loaded_skills = Vec::new();
 
         for (idx, ch) in text.char_indices() {
             if ch != trigger || !is_inline_trigger_start(text, idx, trigger) {
@@ -210,15 +216,16 @@ impl TriggerRouter {
             let Ok(body) = skills.load_body(name) else {
                 continue;
             };
+            loaded_skills.push(name.to_owned());
             blocks.push(ox_core::skills::format_skill_block(name, body.trim()));
         }
 
         if blocks.is_empty() {
-            return text.to_owned();
+            return (text.to_owned(), Vec::new());
         }
 
         let joined = blocks.join("\n\n");
-        format!("{joined}\n\n{text}")
+        (format!("{joined}\n\n{text}"), loaded_skills)
     }
 
     #[cfg(test)]
@@ -902,14 +909,17 @@ mod tests {
         let skills = sample_skills(temp.path());
         let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
 
-        let untouched = router.expand_inline_skills("echo $HOME and $PATH", &skills);
+        let (untouched, untouched_skills) =
+            router.expand_inline_skills("echo $HOME and $PATH", &skills);
         assert_eq!(untouched, "echo $HOME and $PATH");
+        assert_eq!(untouched_skills, Vec::<String>::new());
 
-        let expanded =
+        let (expanded, loaded_skills) =
             router.expand_inline_skills("please $review this and $review $HOME", &skills);
         assert_eq!(expanded.matches(r#"<skill name="review">"#).count(), 1);
         assert!(expanded.contains("Inspect all modified files carefully."));
         assert!(expanded.ends_with("please $review this and $review $HOME"));
+        assert_eq!(loaded_skills, vec!["review"]);
     }
 
     #[test]
@@ -938,11 +948,13 @@ mod tests {
         let skills = SkillRegistry::discover(&[temp.path().to_path_buf()]);
         let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
 
-        let cjk = router.expand_inline_skills("用$review检查一下", &skills);
+        let (cjk, cjk_skills) = router.expand_inline_skills("用$review检查一下", &skills);
         assert_eq!(cjk.matches(r#"<skill name="review">"#).count(), 1);
         assert!(cjk.ends_with("用$review检查一下"));
+        assert_eq!(cjk_skills, vec!["review"]);
 
-        let multi = router.expand_inline_skills("用$review，再用$help！再来$review。", &skills);
+        let (multi, multi_skills) =
+            router.expand_inline_skills("用$review，再用$help！再来$review。", &skills);
         let review_pos = multi
             .find(r#"<skill name="review">"#)
             .expect("review block");
@@ -953,6 +965,7 @@ mod tests {
         );
         assert_eq!(multi.matches(r#"<skill name="review">"#).count(), 1);
         assert_eq!(multi.matches(r#"<skill name="help">"#).count(), 1);
+        assert_eq!(multi_skills, vec!["review", "help"]);
 
         for (input, expected_name) in [
             ("($review)", "review"),
@@ -973,13 +986,14 @@ mod tests {
             ("run $ox.review now", "ox.review"),
             ("run $ox.review.", "ox.review"),
         ] {
-            let expanded = router.expand_inline_skills(input, &skills);
+            let (expanded, loaded_skills) = router.expand_inline_skills(input, &skills);
             let marker = format!(r#"<skill name="{expected_name}">"#);
             assert_eq!(
                 expanded.matches(&marker).count(),
                 1,
                 "`{input}` should expand `{expected_name}` once"
             );
+            assert_eq!(loaded_skills, vec![expected_name]);
         }
 
         let colon_cfg = TuiTriggerConfig {
@@ -988,12 +1002,13 @@ mod tests {
         };
         let colon_router = TriggerRouter::from_config(&colon_cfg);
         for input in [":review", "用:review"] {
-            let expanded = colon_router.expand_inline_skills(input, &skills);
+            let (expanded, loaded_skills) = colon_router.expand_inline_skills(input, &skills);
             assert_eq!(
                 expanded.matches(r#"<skill name="review">"#).count(),
                 1,
                 "`{input}` should expand with custom colon trigger"
             );
+            assert_eq!(loaded_skills, vec!["review"]);
         }
     }
 
@@ -1010,7 +1025,7 @@ mod tests {
 
         assert_eq!(
             colon_router.expand_inline_skills("::review", &skills),
-            "::review"
+            ("::review".to_owned(), Vec::new())
         );
 
         for input in [
@@ -1039,7 +1054,7 @@ mod tests {
         ] {
             assert_eq!(
                 router.expand_inline_skills(input, &skills),
-                input,
+                (input.to_owned(), Vec::new()),
                 "`{input}` must stay untouched"
             );
         }

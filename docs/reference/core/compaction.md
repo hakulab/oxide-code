@@ -87,10 +87,11 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 
 - **Active on-demand skills (`<active-skills>`)**: Rebuilt by the host and wrapped directly inside `<compaction-summary>`:
 
-  1. Collects skill names from successful `load_skill` calls, `<skill name="...">` tags in messages and successful tool results, and any prior `<active-skills>` block. It reloads the skills from disk, skipping `always` and pinned skills already in the system prompt.
+  1. Collects host-tracked skill names recorded on compacted messages and any prior compaction summary, then reloads the skills from disk, skipping `always` and pinned skills already in the system prompt.
   2. Allocates the preserved-skills character budget across reloaded bodies using fair water-filling allocation.
   3. Keeps small skills intact, truncates oversized skills with `\n[truncated]`, and records skills below the minimum preserved-skill floor as `load_skill("<name>")` pointers.
-  4. Resets the loaded-skills tracking set after compaction so `on-files` and `on-tools` skills re-fire when matching activity recurs.
+
+  After compaction, matcher deduplication is rebuilt from `always` skills, pinned skills, and host-tracked skills recorded on kept post-compaction turns (skipping the leading `<compaction-summary>`). Compacted-away `on-files` and `on-tools` skills re-fire when matching activity recurs, while skills recorded on kept recent turns stay deduplicated.
 
 - **Recent subagent outputs (`<subagent-outputs>`)**: Rebuilt by the host and wrapped directly inside `<compaction-summary>`:
 

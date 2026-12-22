@@ -2473,16 +2473,16 @@ fn vision_and_text_only_spawner(
 }
 
 fn forked_image_history() -> Vec<Message> {
-    vec![Message {
-        role: crate::message::Role::User,
-        content: vec![crate::message::ContentBlock::Attachment {
+    vec![Message::new(
+        crate::message::Role::User,
+        vec![crate::message::ContentBlock::Attachment {
             media_type: "image/png".to_owned(),
             filename: Some("diagram.png".to_owned()),
             source: crate::message::AttachmentSource::Base64 {
                 data: "iVBORw0KGgo=".to_owned(),
             },
         }],
-    }]
+    )]
 }
 
 fn test_model_cfg(

@@ -84,6 +84,9 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
 
     if version < 2 {
         tx.execute_batch(indoc! {"
+            ALTER TABLE messages ADD COLUMN loaded_skills TEXT NOT NULL DEFAULT '[]';
+            ALTER TABLE compactions ADD COLUMN active_skills TEXT NOT NULL DEFAULT '[]';
+
             CREATE TABLE IF NOT EXISTS file_snapshots (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -169,9 +172,11 @@ pub(super) fn encode_sha256_hex(digest: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use indoc::formatdoc;
     use rusqlite::Connection;
 
     use super::{CURRENT_SCHEMA_VERSION, SessionError, migrate};
+    use crate::test_support::TEST_MODEL;
 
     #[test]
     fn initializes_fresh_database_idempotently() {
@@ -202,6 +207,81 @@ mod tests {
             )
             .expect("check archived index");
         assert_eq!(archived_index_exists, 1);
+    }
+
+    #[test]
+    fn migrates_v1_database_with_empty_skill_column_defaults() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory connection");
+        conn.execute_batch(&formatdoc! {r#"
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                model TEXT NOT NULL,
+                working_dir TEXT NOT NULL,
+                parent_session_id TEXT,
+                forked_from_seq INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                archived_at INTEGER
+            );
+            CREATE TABLE messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                UNIQUE (session_id, seq)
+            );
+            CREATE TABLE blobs (
+                sha256 TEXT PRIMARY KEY,
+                media_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE compactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                up_to_seq INTEGER NOT NULL,
+                summary TEXT NOT NULL,
+                trigger TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
+            VALUES ('s1', 'Legacy', '{TEST_MODEL}', '/tmp', 1, 1);
+            INSERT INTO messages (session_id, seq, role, content, created_at)
+            VALUES ('s1', 0, 'user', '[{{"type":"text","text":"hi"}}]', 1);
+            INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
+            VALUES ('s1', 0, '<compaction-summary>old</compaction-summary>', 'manual', 1);
+            PRAGMA user_version = 1;
+        "#})
+            .expect("seed v1 schema");
+
+        migrate(&mut conn).expect("migrate v1 to v2");
+
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("read user_version");
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+
+        let loaded_skills: String = conn
+            .query_row(
+                "SELECT loaded_skills FROM messages WHERE session_id = 's1' AND seq = 0",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read migrated messages.loaded_skills");
+        assert_eq!(loaded_skills, "[]");
+
+        let active_skills: String = conn
+            .query_row(
+                "SELECT active_skills FROM compactions WHERE session_id = 's1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read migrated compactions.active_skills");
+        assert_eq!(active_skills, "[]");
     }
 
     #[test]

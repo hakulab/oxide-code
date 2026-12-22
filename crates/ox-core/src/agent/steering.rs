@@ -7,7 +7,7 @@ use ox_sys::sync::lock_unpoisoned;
 use tokio_util::sync::CancellationToken;
 
 use super::hooks::{UserPromptHookOutcome, run_user_prompt_submit_hook};
-use super::{AgentEvent, RunContext};
+use super::{AgentEvent, LoopState};
 use crate::message::{ContentBlock, Message};
 
 /// Delivery mode for a mid-stream steering message.
@@ -39,6 +39,8 @@ pub struct SteeringMessage {
     pub attachments: Vec<ContentBlock>,
     /// Source of this steering message.
     pub origin: SteeringOrigin,
+    /// Host-tracked skill names expanded into this steering message.
+    pub loaded_skills: Vec<String>,
 }
 
 impl SteeringMessage {
@@ -49,6 +51,7 @@ impl SteeringMessage {
             text: text.into(),
             attachments: Vec::new(),
             origin: SteeringOrigin::User,
+            loaded_skills: Vec::new(),
         }
     }
 
@@ -59,6 +62,7 @@ impl SteeringMessage {
             text: text.into(),
             attachments,
             origin: SteeringOrigin::User,
+            loaded_skills: Vec::new(),
         }
     }
 
@@ -69,7 +73,15 @@ impl SteeringMessage {
             text: text.into(),
             attachments: Vec::new(),
             origin: SteeringOrigin::PeerMail,
+            loaded_skills: Vec::new(),
         }
+    }
+
+    /// Attaches host-tracked skill names expanded into this steering message.
+    #[must_use]
+    pub fn with_loaded_skills(mut self, loaded_skills: Vec<String>) -> Self {
+        self.loaded_skills = loaded_skills;
+        self
     }
 
     /// Returns `true` when the message contains neither non-whitespace text nor attachments.
@@ -80,6 +92,7 @@ impl SteeringMessage {
     /// Converts this steering payload into a wire-neutral user [`Message`].
     pub fn to_message(&self) -> Message {
         Message::user_with_attachments(self.text.clone(), self.attachments.clone())
+            .with_loaded_skills(self.loaded_skills.clone())
     }
 }
 
@@ -227,73 +240,73 @@ pub fn steering_channel() -> (SteeringSender, SteeringReceiver) {
     )
 }
 
-pub(super) async fn inject_steering(
-    ctx: &RunContext,
-    steering: &mut Option<SteeringReceiver>,
-    external_cancel: Option<&CancellationToken>,
-    messages: &mut Vec<Message>,
-    persisted_prefix_len: &mut usize,
-) -> Result<usize, ()> {
-    let Some(receiver) = steering.as_mut() else {
-        return Ok(0);
-    };
+impl LoopState {
+    pub(super) async fn inject_steering(&mut self) -> Result<usize, ()> {
+        let Some(receiver) = self.steering.as_mut() else {
+            return Ok(0);
+        };
 
-    let queued = receiver.drain_and_reset();
-    let mut injected = 0;
-    for (steering_msg, mode) in queued {
-        let origin = steering_msg.origin;
-        let mut message = steering_msg.to_message();
-        if origin == SteeringOrigin::User {
-            let outcome = tokio::select! {
-                biased;
-                () = crate::cancelled_or_pending(external_cancel) => return Err(()),
-                outcome = run_user_prompt_submit_hook(ctx, &mut message) => outcome,
-            };
-            if ctx.tx.is_closed() {
-                return Err(());
-            }
-            if let UserPromptHookOutcome::Block { reason } = outcome {
-                if ctx
-                    .tx
-                    .send(AgentEvent::SteeringRejected { reason })
-                    .is_err()
-                {
+        let queued = receiver.drain_and_reset();
+        let mut injected = 0;
+        for (steering_msg, mode) in queued {
+            let origin = steering_msg.origin;
+            let mut message = steering_msg.to_message();
+            if origin == SteeringOrigin::User {
+                let outcome = tokio::select! {
+                    biased;
+                    () = crate::cancelled_or_pending(self.external_cancel.as_ref()) => return Err(()),
+                    outcome = run_user_prompt_submit_hook(&self.ctx, &mut message) => outcome,
+                };
+                if self.ctx.tx.is_closed() {
                     return Err(());
                 }
-                continue;
+                if let UserPromptHookOutcome::Block { reason } = outcome {
+                    if self
+                        .ctx
+                        .tx
+                        .send(AgentEvent::SteeringRejected { reason })
+                        .is_err()
+                    {
+                        return Err(());
+                    }
+                    continue;
+                }
             }
-        }
-        if ctx.runtime.persist_steering_messages
-            && let Some((store, session_id)) = &ctx.runtime.session
-        {
-            let guard = lock_unpoisoned(store);
-            for pending in messages.iter().skip(*persisted_prefix_len) {
-                if let Err(err) = guard.append_message(session_id, pending) {
-                    _ = ctx.tx.send(AgentEvent::Error(err.to_string()));
+            if self.ctx.runtime.persist_steering_messages
+                && let Some((store, session_id)) = &self.ctx.runtime.session
+            {
+                let guard = lock_unpoisoned(store);
+                for pending in self.messages.iter().skip(self.persisted_prefix_len) {
+                    if let Err(err) = guard.append_message(session_id, pending) {
+                        _ = self.ctx.tx.send(AgentEvent::Error(err.to_string()));
+                        return Err(());
+                    }
+                    self.persisted_prefix_len += 1;
+                }
+                if let Err(err) = guard.append_message(session_id, &message) {
+                    _ = self.ctx.tx.send(AgentEvent::Error(err.to_string()));
                     return Err(());
                 }
-                *persisted_prefix_len += 1;
+                self.persisted_prefix_len += 1;
             }
-            if let Err(err) = guard.append_message(session_id, &message) {
-                _ = ctx.tx.send(AgentEvent::Error(err.to_string()));
+            self.messages.push(message.clone());
+            self.loaded_skills
+                .extend(message.loaded_skills.iter().cloned());
+            injected += 1;
+            if self
+                .ctx
+                .tx
+                .send(AgentEvent::SteeringInjected {
+                    message,
+                    mode,
+                    origin,
+                })
+                .is_err()
+            {
                 return Err(());
             }
-            *persisted_prefix_len += 1;
         }
-        messages.push(message.clone());
-        injected += 1;
-        if ctx
-            .tx
-            .send(AgentEvent::SteeringInjected {
-                message,
-                mode,
-                origin,
-            })
-            .is_err()
-        {
-            return Err(());
-        }
+
+        Ok(injected)
     }
-
-    Ok(injected)
 }

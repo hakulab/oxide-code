@@ -25,7 +25,17 @@ impl App {
         text: String,
         attachments: Vec<ContentBlock>,
     ) -> Vec<Message> {
-        let msg = Message::user_with_attachments(text, attachments);
+        self.submit_user_message_with_skills(text, attachments, Vec::new())
+    }
+
+    pub fn submit_user_message_with_skills(
+        &mut self,
+        text: String,
+        attachments: Vec<ContentBlock>,
+        loaded_skills: Vec<String>,
+    ) -> Vec<Message> {
+        let msg =
+            Message::user_with_attachments(text, attachments).with_loaded_skills(loaded_skills);
         self.push_user_message(msg);
         self.activity.start_turn();
         self.transcript.messages.clone()

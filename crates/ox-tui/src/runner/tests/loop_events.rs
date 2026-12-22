@@ -2439,6 +2439,7 @@ async fn run_loop_dispatches_queued_compact_when_turn_finishes() {
                         after_messages: 1,
                         compacted_prefix_len: before,
                         trigger: ox_core::compaction::CompactionTrigger::Manual,
+                        active_skills: Vec::new(),
                     },
                 }))
             }))
@@ -2629,6 +2630,7 @@ async fn run_loop_manual_compact_queues_prompt_and_ignores_duplicate_compact() {
                         after_messages: 1,
                         compacted_prefix_len: before,
                         trigger: ox_core::compaction::CompactionTrigger::Manual,
+                        active_skills: Vec::new(),
                     },
                 }))
             }))

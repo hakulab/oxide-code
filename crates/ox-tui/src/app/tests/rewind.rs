@@ -746,15 +746,15 @@ fn rewind_picker_shows_file_badges_and_footer_count_when_snapshots_exist() {
         .expect("record snapshots");
     let msgs = vec![
         Message::user("first turn"),
-        Message {
-            role: Role::Assistant,
-            content: vec![ContentBlock::ToolCall {
+        Message::new(
+            Role::Assistant,
+            vec![ContentBlock::ToolCall {
                 id: "call-1".into(),
                 name: "write".into(),
                 arguments: json!({}),
                 thought_signature: None,
             }],
-        },
+        ),
         Message::user("second turn"),
         Message::assistant("reply 2"),
     ];

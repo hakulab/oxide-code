@@ -121,9 +121,9 @@ pub struct Skill {
     pub activation: SkillActivation,
     /// Whether the skill can be invoked directly by the user as a `/<name>` slash command.
     pub user_invocable: bool,
-    /// File path glob patterns that trigger automatic loading before matching tool calls.
+    /// File path glob patterns that trigger automatic loading after successful matching tool calls.
     pub on_files: Vec<String>,
-    /// Tool name glob patterns that trigger automatic loading before matching tool calls.
+    /// Tool name glob patterns that trigger automatic loading after successful matching tool calls.
     pub on_tools: Vec<String>,
 }
 

@@ -584,16 +584,16 @@ fn text_only_model() -> CatalogModel {
 }
 
 fn pdf_user_message() -> Message {
-    Message {
-        role: Role::User,
-        content: vec![ContentBlock::Attachment {
+    Message::new(
+        Role::User,
+        vec![ContentBlock::Attachment {
             media_type: "application/pdf".into(),
             filename: Some("report.pdf".into()),
             source: AttachmentSource::Base64 {
                 data: "aGVsbG8=".into(),
             },
         }],
-    }
+    )
 }
 
 struct DeferredEchoTool {
@@ -735,16 +735,16 @@ async fn apply_model_target_refreshes_clears_and_restores_attachment_resolver() 
         .build()
         .with_attachment_resolver(resolver);
 
-    let image_msg = Message {
-        role: Role::User,
-        content: vec![ContentBlock::Attachment {
+    let image_msg = Message::new(
+        Role::User,
+        vec![ContentBlock::Attachment {
             media_type: "image/png".to_owned(),
             filename: Some("shot.png".to_owned()),
             source: AttachmentSource::Base64 {
                 data: "iVBORw0KGgo=".to_owned(),
             },
         }],
-    };
+    );
 
     let blocked: Vec<AgentEvent> = agent
         .run(vec![image_msg.clone()], RunOptions::default())
@@ -855,16 +855,16 @@ async fn apply_model_target_enforces_error_attachment_policy_without_catalog_mod
         "policy = error must keep an attachment resolver after switching to an uncataloged model"
     );
 
-    let image_msg = Message {
-        role: Role::User,
-        content: vec![ContentBlock::Attachment {
+    let image_msg = Message::new(
+        Role::User,
+        vec![ContentBlock::Attachment {
             media_type: "image/png".to_owned(),
             filename: Some("shot.png".to_owned()),
             source: AttachmentSource::Base64 {
                 data: "iVBORw0KGgo=".to_owned(),
             },
         }],
-    };
+    );
     let events: Vec<AgentEvent> = agent
         .run(vec![image_msg], RunOptions::default())
         .collect()

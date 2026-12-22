@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use tokio_util::sync::CancellationToken;
 
-use super::{AgentConfig, AgentEvent, AgentRuntime, RunContext, append_system_context};
+use super::{AgentEvent, AgentRuntime, RunContext};
 use crate::cancelled_or_pending;
 use crate::hooks::{HookEvent, HookInput, HookOutcome, HookUsage};
 use crate::message::{ContentBlock, Message, Role};
@@ -31,7 +31,6 @@ pub(super) struct SessionStartOutcome {
 
 pub(super) async fn run_session_start_hooks(
     ctx: &RunContext,
-    config: &mut AgentConfig,
     messages: &mut [Message],
     external_cancel: Option<&CancellationToken>,
 ) -> SessionStartOutcome {
@@ -59,7 +58,6 @@ pub(super) async fn run_session_start_hooks(
             ..
         } = outcome
         {
-            append_system_context(&mut config.system, &msg);
             session_start_context = Some(msg);
         }
     }

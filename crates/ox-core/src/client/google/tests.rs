@@ -397,40 +397,40 @@ fn two_tool_turn_request(prompt: &str, id1: &str, id2: &str) -> Request {
         system: None,
         messages: vec![
             Message::user(prompt),
-            Message {
-                role: Role::Assistant,
-                content: vec![ContentBlock::ToolCall {
+            Message::new(
+                Role::Assistant,
+                vec![ContentBlock::ToolCall {
                     id: id1.into(),
                     name: "read".into(),
                     arguments: json!({"path": "a.txt"}),
                     thought_signature: None,
                 }],
-            },
-            Message {
-                role: Role::User,
-                content: vec![ContentBlock::ToolResult {
+            ),
+            Message::new(
+                Role::User,
+                vec![ContentBlock::ToolResult {
                     call_id: id1.into(),
                     content: "contents".into(),
                     is_error: false,
                 }],
-            },
-            Message {
-                role: Role::Assistant,
-                content: vec![ContentBlock::ToolCall {
+            ),
+            Message::new(
+                Role::Assistant,
+                vec![ContentBlock::ToolCall {
                     id: id2.into(),
                     name: "bash".into(),
                     arguments: json!({"command": "ls"}),
                     thought_signature: None,
                 }],
-            },
-            Message {
-                role: Role::User,
-                content: vec![ContentBlock::ToolResult {
+            ),
+            Message::new(
+                Role::User,
+                vec![ContentBlock::ToolResult {
                     call_id: id2.into(),
                     content: "a.txt".into(),
                     is_error: false,
                 }],
-            },
+            ),
         ],
         tools: Vec::new(),
         max_output_tokens: None,
@@ -560,9 +560,9 @@ fn tool_result_resolves_originating_tool_name() {
         system: None,
         messages: vec![
             Message::user("Read Cargo.toml"),
-            Message {
-                role: Role::Assistant,
-                content: vec![
+            Message::new(
+                Role::Assistant,
+                vec![
                     ContentBlock::RedactedReasoning {
                         data: "ignored-by-google".into(),
                     },
@@ -573,15 +573,15 @@ fn tool_result_resolves_originating_tool_name() {
                         thought_signature: Some("sig-replay-99".into()),
                     },
                 ],
-            },
-            Message {
-                role: Role::User,
-                content: vec![ContentBlock::ToolResult {
+            ),
+            Message::new(
+                Role::User,
+                vec![ContentBlock::ToolResult {
                     call_id: "call_99".into(),
                     content: "[workspace]".into(),
                     is_error: false,
                 }],
-            },
+            ),
         ],
         tools: Vec::new(),
         max_output_tokens: None,
@@ -645,9 +645,9 @@ fn serializes_reasoning_block_with_thought_flag_and_signature() {
     let req = Request {
         model: TEST_MODEL.into(),
         system: None,
-        messages: vec![Message {
-            role: Role::Assistant,
-            content: vec![
+        messages: vec![Message::new(
+            Role::Assistant,
+            vec![
                 ContentBlock::Reasoning {
                     text: "step by step".into(),
                     signature: Some("sig-reason".into()),
@@ -657,7 +657,7 @@ fn serializes_reasoning_block_with_thought_flag_and_signature() {
                     signature: None,
                 },
             ],
-        }],
+        )],
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
@@ -730,9 +730,9 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
     let req = Request {
         model: "gemini-4-carbon".into(),
         system: None,
-        messages: vec![Message {
-            role: Role::User,
-            content: vec![
+        messages: vec![Message::new(
+            Role::User,
+            vec![
                 ContentBlock::Attachment {
                     media_type: "Image/PNG".into(),
                     filename: None,
@@ -762,7 +762,7 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
                     },
                 },
             ],
-        }],
+        )],
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
@@ -802,14 +802,14 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
     ];
     for (media_type, source) in invalid_cases {
         let invalid_req = Request {
-            messages: vec![Message {
-                role: Role::User,
-                content: vec![ContentBlock::Attachment {
+            messages: vec![Message::new(
+                Role::User,
+                vec![ContentBlock::Attachment {
                     media_type: media_type.into(),
                     filename: None,
                     source,
                 }],
-            }],
+            )],
             ..req.clone()
         };
         let err = GeminiRequest::from_request(&invalid_req).expect_err(media_type);

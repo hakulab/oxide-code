@@ -2,6 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use futures_util::stream;
+use indoc::indoc;
 use ox_core::agent::{
     AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, PermissionHandler as _,
     PermissionRequest, SteeringMessage, SteeringMode, steering_channel,
@@ -312,9 +313,9 @@ fn reload_session_messages_preserves_user_message_for_ephemeral_and_store_errors
         guard
             .create_session("s-corrupt", "Corrupt", TEST_MODEL, "/tmp")
             .expect("create session");
-        let dangling = Message {
-            role: ox_core::message::Role::User,
-            content: vec![ox_core::message::ContentBlock::Attachment {
+        let dangling = Message::new(
+            ox_core::message::Role::User,
+            vec![ox_core::message::ContentBlock::Attachment {
                 media_type: "text/plain".to_owned(),
                 filename: None,
                 source: ox_core::message::AttachmentSource::BlobRef {
@@ -322,7 +323,7 @@ fn reload_session_messages_preserves_user_message_for_ephemeral_and_store_errors
                     size_bytes: 1,
                 },
             }],
-        };
+        );
         guard
             .append_message("s-corrupt", &dangling)
             .expect("append dangling attachment message");
@@ -2170,4 +2171,51 @@ async fn steering_rejected_emits_notice_or_thought_chunk_fallback() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn acp_skill_slash_command_populates_user_message_loaded_skills() {
+    let dir = TempDir::new().expect("tempdir");
+    let skill_dir = dir.path().join("skills").join("review");
+    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        indoc! {"
+            ---
+            name: review
+            description: Review code
+            user-invocable: true
+            ---
+            Check edge cases.
+        "},
+    )
+    .expect("write SKILL.md");
+    let skills = Arc::new(ox_core::skills::SkillRegistry::discover(&[dir
+        .path()
+        .join("skills")]));
+
+    let (mut worker, _cmd_tx, _out_rx, _, _) =
+        make_worker(dir.path(), "s-acp-skill", Vec::new(), None, false);
+    let agent = AgentTestBuilder::new(dir.path())
+        .build()
+        .with_skills(skills);
+    worker.session = AcpSession::new(agent);
+    let (catalog, _) = crate::commands::build_session_commands(&worker.session).await;
+    worker.command_catalog = catalog;
+
+    let queued = QueuedPrompt {
+        id: Some(json!(1)),
+        user_message: Message::user("/review src/lib.rs"),
+    };
+    assert!(!worker.handle_prompt_submission_idle(queued).await);
+
+    let Some(super::QueuedWork::Prompt(expanded)) = worker.prompt_queue.pop_front() else {
+        panic!("expected queued skill prompt");
+    };
+    assert_eq!(expanded.user_message.loaded_skills, vec!["review"]);
+    assert!(
+        crate::commands::leading_prompt_text(&expanded.user_message)
+            .expect("expanded prompt text")
+            .contains("Check edge cases.")
+    );
 }

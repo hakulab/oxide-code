@@ -471,15 +471,15 @@ async fn converter_override_selects_configured_plugin() {
     };
     let resolver = AttachmentResolver::new(cfg, model).with_plugins(plugins);
 
-    let msg = Message {
-        role: Role::User,
-        content: vec![
+    let msg = Message::new(
+        Role::User,
+        vec![
             ContentBlock::Text {
                 text: "summarize".into(),
             },
             base64_attachment("application/pdf", "aGVsbG8="),
         ],
-    };
+    );
     let messages = resolver.resolve_messages(&[msg]).await.unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!(

@@ -8,10 +8,8 @@ use std::time::Duration;
 use ox_sys::sync::lock_unpoisoned;
 use tokio_util::sync::CancellationToken;
 
-use super::tools::{inject_pinned_skills, preloaded_skills};
 use super::{
-    Agent, AgentConfig, AgentEvent, AgentRuntime, LoopState, SystemPromptRefresher,
-    append_system_context, is_cancelled,
+    Agent, AgentConfig, AgentEvent, AgentRuntime, LoopState, SystemPromptRefresher, is_cancelled,
 };
 use crate::compaction::{
     CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger,
@@ -341,30 +339,14 @@ impl LoopState {
             }
         }
         self.messages = next_messages;
-        self.loaded_skills = preloaded_skills(&self.ctx.runtime.skills);
         self.active_deferred_tools = prune_deferred_tools(
             &self.active_deferred_tools,
             &self.ctx.runtime.tools,
             MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS,
         );
-        if refresh_system_prompt(self.ctx.runtime.system_refresher.as_ref(), &mut self.config) {
-            inject_pinned_skills(
-                &self.ctx.runtime.skills,
-                &self.config.pinned_skills,
-                &mut self.config.system,
-                &mut self.loaded_skills,
-            );
-            if let Some(session_ctx) = self.session_start_context.as_deref() {
-                append_system_context(&mut self.config.system, session_ctx);
-            }
-        } else {
-            for raw_name in &self.config.pinned_skills {
-                let name = raw_name.trim();
-                if !name.is_empty() && self.ctx.runtime.skills.get(name).is_some() {
-                    self.loaded_skills.insert(name.to_owned());
-                }
-            }
-        }
+        let refreshed =
+            refresh_system_prompt(self.ctx.runtime.system_refresher.as_ref(), &mut self.config);
+        self.sync_system_and_loaded_skills(refreshed);
         {
             let mut state = lock_unpoisoned(&self.ctx.runtime.auto_compaction_state);
             state.last_context_fill = 0;
@@ -437,7 +419,7 @@ async fn run_compaction(
         stored = lock_unpoisoned(store).latest_compaction(id)?;
         stored
             .as_ref()
-            .filter(|record| messages.first() == Some(&Message::user(&record.summary)))
+            .filter(|record| messages.first() == Some(&record.to_summary_message()))
             .map(|record| extract_prior_summary(messages).unwrap_or(&record.summary))
     } else {
         extract_prior_summary(messages)
@@ -526,10 +508,16 @@ fn persist_compaction(
 
     let start_seq = stored.first().map_or(0, |m| m.seq);
     let summary = attach_archive_pointer(&outcome.summary, session_id, start_seq, up_to_seq);
-    _ = guard.record_compaction(session_id, up_to_seq, &summary, outcome.trigger.as_str())?;
+    _ = guard.record_compaction_with_skills(
+        session_id,
+        up_to_seq,
+        &summary,
+        outcome.trigger.as_str(),
+        &outcome.active_skills,
+    )?;
     outcome.summary.clone_from(&summary);
     if let Some(first) = next_messages.first_mut() {
-        *first = Message::user(summary);
+        *first = Message::user(summary).with_loaded_skills(outcome.active_skills.clone());
     }
     Ok(())
 }

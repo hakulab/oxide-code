@@ -58,7 +58,8 @@ fn handle_key_edits_input_and_submits() {
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Submit {
             text: "é\n2".into(),
-            attachments: Vec::new()
+            attachments: Vec::new(),
+            loaded_skills: Vec::new(),
         })
     );
     assert_eq!(app.input(), "");
@@ -200,7 +201,8 @@ fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
             app.handle_key(key(KeyCode::Enter)),
             Some(AppAction::Submit {
                 text: prompt.into(),
-                attachments: Vec::new()
+                attachments: Vec::new(),
+                loaded_skills: Vec::new(),
             })
         );
     }
@@ -238,6 +240,7 @@ fn up_and_down_navigate_multiline_input_before_history_boundaries() {
             Some(AppAction::Submit {
                 text: prompt.into(),
                 attachments: Vec::new(),
+                loaded_skills: Vec::new(),
             })
         );
     }
@@ -299,7 +302,8 @@ fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
             app.handle_key(key(KeyCode::Enter)),
             Some(AppAction::Submit {
                 text: prompt.into(),
-                attachments: Vec::new()
+                attachments: Vec::new(),
+                loaded_skills: Vec::new(),
             })
         );
     }
@@ -606,6 +610,7 @@ fn bracketed_paste_inline_folded_atomic_backspace_expand_and_clear() {
         Some(AppAction::Submit {
             text: format!("see: {expected_expanded}"),
             attachments: Vec::new(),
+            loaded_skills: Vec::new(),
         })
     );
     assert_eq!(app.input(), "");
@@ -640,6 +645,7 @@ fn folded_paste_survives_clear_and_undo_on_submit() {
         Some(AppAction::Submit {
             text: format!("prefix {long_paste}"),
             attachments: Vec::new(),
+            loaded_skills: Vec::new(),
         })
     );
     assert_eq!(app.input(), "");
@@ -665,6 +671,7 @@ fn killed_folded_paste_survives_submit_and_expands_on_yank() {
         Some(AppAction::Submit {
             text: "other message".into(),
             attachments: Vec::new(),
+            loaded_skills: Vec::new(),
         })
     );
 
@@ -675,6 +682,7 @@ fn killed_folded_paste_survives_submit_and_expands_on_yank() {
         Some(AppAction::Submit {
             text: long_paste,
             attachments: Vec::new(),
+            loaded_skills: Vec::new(),
         })
     );
 }
@@ -711,11 +719,17 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
     );
 
     let action = app.handle_key(key(KeyCode::Enter));
-    let Some(AppAction::Submit { text, attachments }) = action else {
+    let Some(AppAction::Submit {
+        text,
+        attachments,
+        loaded_skills,
+    }) = action
+    else {
         panic!("expected attachment-only Submit action");
     };
     assert_eq!(text, "");
     assert_eq!(attachments.len(), 1);
+    assert_eq!(loaded_skills, Vec::<String>::new());
     assert_eq!(app.pending_attachments(), []);
 
     let messages = app.submit_user_message(text, attachments);

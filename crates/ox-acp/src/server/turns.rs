@@ -99,10 +99,7 @@ where
 
         let cmd = SessionCommand::Prompt(QueuedPrompt {
             id: id.clone(),
-            user_message: Message {
-                role: Role::User,
-                content,
-            },
+            user_message: Message::new(Role::User, content),
         });
         self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_params)
             .await

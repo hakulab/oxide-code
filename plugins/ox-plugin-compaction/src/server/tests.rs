@@ -225,9 +225,9 @@ fn initial_compaction_case() -> CompactionServeCase {
             ..sample_compaction_params(
                 vec![
                     Message::user("Implement stats plugin"),
-                    Message {
-                        role: Role::Assistant,
-                        content: vec![
+                    Message::new(
+                        Role::Assistant,
+                        vec![
                             ContentBlock::Text {
                                 text: "Created ox-plugin-stats.".to_owned(),
                             },
@@ -240,7 +240,7 @@ fn initial_compaction_case() -> CompactionServeCase {
                                 thought_signature: None,
                             },
                         ],
-                    },
+                    ),
                 ],
                 "manual",
             )

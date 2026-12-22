@@ -168,9 +168,9 @@ fn sample_conversation(turns: usize) -> Vec<Message> {
         messages.push(Message::user(format!(
             "Inspect crate module {idx}, update the parser helper, and verify unit tests."
         )));
-        messages.push(Message {
-            role: Role::Assistant,
-            content: vec![
+        messages.push(Message::new(
+            Role::Assistant,
+            vec![
                 ContentBlock::Text {
                     text: format!(
                         "Reading `crates/ox-core/src/mod_{idx}.rs` and editing the handler."
@@ -193,10 +193,10 @@ fn sample_conversation(turns: usize) -> Vec<Message> {
                     thought_signature: None,
                 },
             ],
-        });
-        messages.push(Message {
-            role: Role::User,
-            content: vec![
+        ));
+        messages.push(Message::new(
+            Role::User,
+            vec![
                 ContentBlock::ToolResult {
                     call_id: format!("call_read_{idx}"),
                     content: "pub fn old() {}\n".repeat(40),
@@ -208,7 +208,7 @@ fn sample_conversation(turns: usize) -> Vec<Message> {
                     is_error: false,
                 },
             ],
-        });
+        ));
     }
     messages
 }

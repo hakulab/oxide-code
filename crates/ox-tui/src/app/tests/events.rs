@@ -876,7 +876,7 @@ fn finish_plugin_load_preserves_pending_submit_during_manual_compaction() {
     let mut app = test_app();
     app.begin_plugin_load(crate::app::PluginLoadKind::Startup);
     app.begin_manual_compaction();
-    app.queue_pending_submit("after both".into(), Vec::new());
+    app.queue_pending_submit("after both".into(), Vec::new(), Vec::new());
 
     assert!(
         app.finish_plugin_load().is_none(),

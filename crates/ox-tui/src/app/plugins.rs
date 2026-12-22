@@ -114,7 +114,12 @@ impl App {
             .flatten()
     }
 
-    pub(crate) fn queue_pending_submit(&mut self, text: String, attachments: Vec<ContentBlock>) {
+    pub(crate) fn queue_pending_submit(
+        &mut self,
+        text: String,
+        attachments: Vec<ContentBlock>,
+        loaded_skills: Vec<String>,
+    ) {
         if let Some(existing) = self.pending_submit.as_mut() {
             if !text.is_empty() {
                 if !existing.text.is_empty() {
@@ -123,8 +128,17 @@ impl App {
                 existing.text.push_str(&text);
             }
             existing.attachments.extend(attachments);
+            for skill in loaded_skills {
+                if !existing.loaded_skills.contains(&skill) {
+                    existing.loaded_skills.push(skill);
+                }
+            }
         } else {
-            self.pending_submit = Some(PendingSubmit { text, attachments });
+            self.pending_submit = Some(PendingSubmit {
+                text,
+                attachments,
+                loaded_skills,
+            });
         }
         self.sync_plugin_loading_notice();
     }

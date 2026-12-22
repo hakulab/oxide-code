@@ -74,6 +74,7 @@ fn apply_compact_result_replaces_messages_and_resets_context_tokens() {
         summary: summary.into(),
         trigger: CompactionTrigger::Manual,
         compacted_prefix_len: 2,
+        active_skills: Vec::new(),
     };
     apply_compact_result(&mut app, Ok((compacted_messages.clone(), outcome)), 0);
     assert_eq!(app.messages(), compacted_messages.as_slice());

@@ -243,9 +243,9 @@ mod tests {
 
     #[test]
     fn replace_leading_text_preserves_trailing_attachments() {
-        let mut message = Message {
-            role: Role::User,
-            content: vec![
+        let mut message = Message::new(
+            Role::User,
+            vec![
                 ContentBlock::Text {
                     text: "/review check this".to_owned(),
                 },
@@ -257,7 +257,7 @@ mod tests {
                     },
                 },
             ],
-        };
+        );
 
         assert_eq!(leading_prompt_text(&message), Some("/review check this"));
         replace_leading_text(&mut message, "Expanded skill prompt".to_owned());

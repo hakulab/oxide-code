@@ -238,6 +238,7 @@ impl AttachmentResolver {
         Ok(Message {
             role: message.role,
             content,
+            loaded_skills: message.loaded_skills.clone(),
         })
     }
 

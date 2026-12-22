@@ -83,18 +83,15 @@ async fn live_tool_call_roundtrip() {
         system: Some("Always use the get_weather tool when asked about weather.".to_owned()),
         messages: vec![
             Message::user("What is the weather in Tokyo?"),
-            Message {
-                role: Role::Assistant,
-                content: assistant_blocks,
-            },
-            Message {
-                role: Role::User,
-                content: vec![ContentBlock::ToolResult {
+            Message::new(Role::Assistant, assistant_blocks),
+            Message::new(
+                Role::User,
+                vec![ContentBlock::ToolResult {
                     call_id,
                     content: "Sunny, 22C".to_owned(),
                     is_error: false,
                 }],
-            },
+            ),
         ],
         tools: vec![tool],
         max_output_tokens: Some(512),
@@ -118,9 +115,9 @@ async fn live_multimodal_image_attachment() {
     let req = Request {
         model: target.model,
         system: None,
-        messages: vec![Message {
-            role: Role::User,
-            content: vec![
+        messages: vec![Message::new(
+            Role::User,
+            vec![
                 ContentBlock::Text {
                     text: "Confirm you received this image in one short sentence.".to_owned(),
                 },
@@ -132,7 +129,7 @@ async fn live_multimodal_image_attachment() {
                     },
                 },
             ],
-        }],
+        )],
         tools: Vec::new(),
         max_output_tokens: Some(256),
         reasoning_effort: None,
@@ -219,10 +216,7 @@ async fn live_usage_and_prompt_cache() {
         system: Some(system_prompt),
         messages: vec![
             Message::user("Reply with exactly: one"),
-            Message {
-                role: Role::Assistant,
-                content: vec![ContentBlock::Text { text: reply1 }],
-            },
+            Message::new(Role::Assistant, vec![ContentBlock::Text { text: reply1 }]),
             Message::user("Reply with exactly: two"),
         ],
         tools: Vec::new(),

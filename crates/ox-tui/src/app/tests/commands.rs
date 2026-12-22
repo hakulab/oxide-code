@@ -62,6 +62,7 @@ fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
             }
             .into(),
             attachments: Vec::new(),
+            loaded_skills: vec!["review".into()],
         })
     );
 
@@ -181,7 +182,8 @@ fn completion_popup_navigation_and_set_input_clear_trigger() {
         popup_app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Submit {
             text: "x".into(),
-            attachments: Vec::new()
+            attachments: Vec::new(),
+            loaded_skills: Vec::new(),
         })
     );
 }
@@ -229,6 +231,7 @@ fn file_trigger_enter_accepts_partial_token_and_submits_exact_match() {
         Some(AppAction::Submit {
             text: "inspect @src/main.rs".into(),
             attachments: Vec::new(),
+            loaded_skills: Vec::new(),
         })
     );
     assert!(app.active_trigger().is_none());
@@ -562,9 +565,9 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
         .with_auto_compact_threshold_pct(85)
         .with_messages(vec![
             Message::user("<compaction-summary>Prior summary text here.</compaction-summary>"),
-            Message {
-                role: Role::User,
-                content: vec![
+            Message::new(
+                Role::User,
+                vec![
                     ContentBlock::Text {
                         text: "0123456789ab".into(),
                     },
@@ -576,10 +579,10 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
                         },
                     },
                 ],
-            },
-            Message {
-                role: Role::Assistant,
-                content: vec![
+            ),
+            Message::new(
+                Role::Assistant,
+                vec![
                     ContentBlock::Reasoning {
                         text: "01234567".into(),
                         signature: None,
@@ -600,10 +603,10 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
                         thought_signature: None,
                     },
                 ],
-            },
-            Message {
-                role: Role::User,
-                content: vec![
+            ),
+            Message::new(
+                Role::User,
+                vec![
                     ContentBlock::ToolResult {
                         call_id: "c1".into(),
                         content: "loaded".into(),
@@ -615,7 +618,7 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
                         is_error: false,
                     },
                 ],
-            },
+            ),
         ]);
     app.set_context_metadata(500, 1_500, 12);
 
@@ -1631,4 +1634,45 @@ fn test_model_resolver() -> Arc<ConfigModelResolver> {
         BTreeMap::new(),
         catalog,
     ))
+}
+
+#[test]
+fn inline_skill_invocations_populate_submit_and_steer_loaded_skills() {
+    let temp = TempDir::new().expect("tempdir");
+    write_test_skill(
+        temp.path(),
+        "review",
+        indoc! {"
+            ---
+            name: review
+            description: Review code
+            user-invocable: true
+            ---
+            Check error handling.
+        "},
+    );
+    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
+    let mut app = test_app().with_skills(&skills);
+
+    type_text(&mut app, "please $review this");
+    let Some(AppAction::Submit {
+        text,
+        attachments,
+        loaded_skills,
+    }) = app.handle_key(key(KeyCode::Enter))
+    else {
+        panic!("expected inline skill Submit action");
+    };
+    assert_eq!(loaded_skills, vec!["review"]);
+
+    let messages = app.submit_user_message_with_skills(text, attachments, loaded_skills);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].loaded_skills, vec!["review"]);
+
+    type_text(&mut app, "also $review that");
+    let Some(AppAction::Steer { message, .. }) = app.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected inline skill Steer action while busy");
+    };
+    assert_eq!(message.loaded_skills, vec!["review"]);
+    assert_eq!(message.to_message().loaded_skills, vec!["review"]);
 }

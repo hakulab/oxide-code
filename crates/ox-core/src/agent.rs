@@ -25,13 +25,12 @@ use self::hooks::{
     TurnEndTelemetry, last_role_text, run_session_end_for_runtime, run_session_end_hook,
     run_session_start_hooks, run_stop_hook, run_turn_end_hook,
 };
-use self::steering::inject_steering;
 use self::tools::{execute_tools, inject_pinned_skills, preloaded_skills};
 use self::turn::{TurnResult, run_turn};
 use crate::attachments::AttachmentResolver;
 use crate::catalog::{CatalogModel, ModelPricing};
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
-use crate::compaction::CompactionTrigger;
+use crate::compaction::{CompactionTrigger, collect_loaded_skill_names};
 use crate::config::{AttachmentsConfig, CompactionConfig};
 use crate::hooks::{HookOutcome, HookRunner, HookUsage, PermissionDecision};
 use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
@@ -690,7 +689,6 @@ impl Agent {
         let mut config = self.config.clone();
         config.session_mode = self.session_mode();
 
-        let loaded_skills = preloaded_skills(&self.runtime.skills);
         let persisted_prefix_len = self
             .runtime
             .session
@@ -714,7 +712,7 @@ impl Agent {
                 active_deferred_tools: BTreeMap::new(),
                 turns: 0,
                 stop_block_count: 0,
-                loaded_skills,
+                loaded_skills: HashSet::new(),
                 session_start_context: None,
             }
             .run(),
@@ -791,24 +789,14 @@ impl LoopState {
             return;
         }
 
-        inject_pinned_skills(
-            &self.ctx.runtime.skills,
-            &self.config.pinned_skills,
-            &mut self.config.system,
-            &mut self.loaded_skills,
-        );
-
-        let start = run_session_start_hooks(
-            &self.ctx,
-            &mut self.config,
-            &mut self.messages,
-            self.external_cancel.as_ref(),
-        )
-        .await;
+        let start =
+            run_session_start_hooks(&self.ctx, &mut self.messages, self.external_cancel.as_ref())
+                .await;
         if !start.proceed {
             return;
         }
         self.session_start_context = start.session_start_context;
+        self.sync_system_and_loaded_skills(true);
 
         while self.has_remaining_turns() {
             match self.step_turn().await {
@@ -828,6 +816,32 @@ impl LoopState {
             turns: self.turns,
             messages: self.messages,
         });
+    }
+
+    fn sync_system_and_loaded_skills(&mut self, apply_system_additions: bool) {
+        self.loaded_skills = preloaded_skills(&self.ctx.runtime.skills);
+        if apply_system_additions {
+            inject_pinned_skills(
+                &self.ctx.runtime.skills,
+                &self.config.pinned_skills,
+                &mut self.config.system,
+                &mut self.loaded_skills,
+            );
+            if let Some(session_ctx) = self.session_start_context.as_deref() {
+                append_system_context(&mut self.config.system, session_ctx);
+            }
+        } else {
+            for raw_name in &self.config.pinned_skills {
+                let name = raw_name.trim();
+                if !name.is_empty() && self.ctx.runtime.skills.get(name).is_some() {
+                    self.loaded_skills.insert(name.to_owned());
+                }
+            }
+        }
+        // Seed after pinned injection so a skill already tracked in history still pins into the
+        // system prompt.
+        self.loaded_skills
+            .extend(collect_loaded_skill_names(&self.messages));
     }
 
     fn has_remaining_turns(&self) -> bool {
@@ -852,16 +866,7 @@ impl LoopState {
         }
 
         if is_cancelled(cancel.as_ref()) {
-            if inject_steering(
-                &self.ctx,
-                &mut self.steering,
-                self.external_cancel.as_ref(),
-                &mut self.messages,
-                &mut self.persisted_prefix_len,
-            )
-            .await
-            .is_err()
-            {
+            if self.inject_steering().await.is_err() {
                 return StepOutcome::Aborted;
             }
             cancel = self
@@ -923,10 +928,8 @@ impl LoopState {
         }
 
         if !turn.assistant_blocks.is_empty() {
-            self.messages.push(Message {
-                role: Role::Assistant,
-                content: turn.assistant_blocks,
-            });
+            self.messages
+                .push(Message::new(Role::Assistant, turn.assistant_blocks));
         }
 
         self.emit_turn_end(turn.usage, turn.duration_ms, turn.ttft_ms, false)
@@ -997,15 +1000,7 @@ impl LoopState {
 
     async fn finish_no_tools(&mut self, stop_reason: StopReason) -> StepOutcome {
         if self.has_remaining_turns() {
-            match inject_steering(
-                &self.ctx,
-                &mut self.steering,
-                self.external_cancel.as_ref(),
-                &mut self.messages,
-                &mut self.persisted_prefix_len,
-            )
-            .await
-            {
+            match self.inject_steering().await {
                 Ok(injected) if injected > 0 => return StepOutcome::Continue,
                 Ok(_) => {}
                 Err(()) => return StepOutcome::Aborted,
@@ -1046,7 +1041,7 @@ impl LoopState {
         cancel: Option<&CancellationToken>,
     ) -> StepOutcome {
         let last_assistant_message = last_role_text(&self.messages, Role::Assistant);
-        let Some(tool_results) = execute_tools(
+        let Some((tool_results, batch_loaded_skills)) = execute_tools(
             &self.ctx,
             &mut self.loaded_skills,
             &mut self.active_deferred_tools,
@@ -1064,22 +1059,10 @@ impl LoopState {
             return StepOutcome::Aborted;
         }
 
-        self.messages.push(Message {
-            role: Role::User,
-            content: tool_results,
-        });
+        self.messages
+            .push(Message::new(Role::User, tool_results).with_loaded_skills(batch_loaded_skills));
 
-        if self.has_remaining_turns()
-            && inject_steering(
-                &self.ctx,
-                &mut self.steering,
-                self.external_cancel.as_ref(),
-                &mut self.messages,
-                &mut self.persisted_prefix_len,
-            )
-            .await
-            .is_err()
-        {
+        if self.has_remaining_turns() && self.inject_steering().await.is_err() {
             return StepOutcome::Aborted;
         }
 

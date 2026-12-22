@@ -661,9 +661,9 @@ fn oversized_snapshot(path: &Path, pre_size_bytes: u64, post_bytes: &[u8]) -> Fi
 }
 
 fn assistant_with_tool_calls(calls: Vec<(&str, &str, serde_json::Value)>) -> Message {
-    Message {
-        role: Role::Assistant,
-        content: calls
+    Message::new(
+        Role::Assistant,
+        calls
             .into_iter()
             .map(|(id, name, arguments)| ContentBlock::ToolCall {
                 id: id.to_owned(),
@@ -672,16 +672,16 @@ fn assistant_with_tool_calls(calls: Vec<(&str, &str, serde_json::Value)>) -> Mes
                 thought_signature: None,
             })
             .collect(),
-    }
+    )
 }
 
 fn tool_result_message(call_id: &str, content: &str) -> Message {
-    Message {
-        role: Role::User,
-        content: vec![ContentBlock::ToolResult {
+    Message::new(
+        Role::User,
+        vec![ContentBlock::ToolResult {
             call_id: call_id.to_owned(),
             content: content.to_owned(),
             is_error: false,
         }],
-    }
+    )
 }

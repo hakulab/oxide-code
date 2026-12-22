@@ -38,14 +38,14 @@ on-tools: ['edit', 'write']
 Run `cargo clippy --all-targets -- -D warnings` before approving changes.
 ```
 
-| Field            | Type              | Default                              | Description                                                             |
-| ---------------- | ----------------- | ------------------------------------ | ----------------------------------------------------------------------- |
-| `name`           | `string`          | Required                             | Unique skill identifier                                                 |
-| `description`    | `string`          | Required                             | Short summary rendered in the system prompt index                       |
-| `activation`     | `string`          | `on-demand`                          | `on-demand` or `always` (auto-injected into the system prompt at start) |
-| `on-files`       | `list` / `string` | None                                 | File globs matched against `path` / `file_path` tool arguments          |
-| `on-tools`       | `list` / `string` | None                                 | Tool name globs matched before tool execution                           |
-| `user-invocable` | `boolean`         | `true` for `on-demand`, else `false` | Whether the TUI exposes the skill as a `/<name>` slash command          |
+| Field            | Type              | Default                              | Description                                                                        |
+| ---------------- | ----------------- | ------------------------------------ | ---------------------------------------------------------------------------------- |
+| `name`           | `string`          | Required                             | Unique skill identifier                                                            |
+| `description`    | `string`          | Required                             | Short summary rendered in the system prompt index                                  |
+| `activation`     | `string`          | `on-demand`                          | `on-demand` or `always` (auto-injected into the system prompt at start)            |
+| `on-files`       | `list` / `string` | None                                 | File globs matched against `path` / `file_path` arguments on successful tool calls |
+| `on-tools`       | `list` / `string` | None                                 | Tool name globs matched on successful tool calls                                   |
+| `user-invocable` | `boolean`         | `true` for `on-demand`, else `false` | Whether the TUI exposes the skill as a `/<name>` slash command                     |
 
 List fields accept YAML sequences or comma-separated strings. Unknown frontmatter keys are ignored. Invalid `activation` or `user-invocable` values fail parsing.
 
@@ -54,10 +54,11 @@ List fields accept YAML sequences or comma-separated strings. Unknown frontmatte
 - **Prompt index**: When on-demand skills are registered, `ox` injects a deterministic `- <name>: <description>` list into the system prompt (excluding `activation: always` skills), and omits the index when none exist.
 - **On-demand loading**: The built-in `load_skill` tool accepts `{ "name": string }` and reads the matching `SKILL.md` without its frontmatter. The agent wraps the Markdown body in a `<skill name="...">` block identifying the skill actually loaded, including when a hook redirects the call. Unknown skill names return a tool error.
 - **Session-start injection**: `ox` renders `<skill name="...">...</skill>` blocks for `activation: always` skills in name order before the on-demand index in the `skills` prompt section (so `prompts/skills.md` overrides apply uniformly), and pre-marks them loaded so matchers do not re-inject them.
-- **Matcher-driven injection**: Before each tool executes, `ox` evaluates `on-files` against the tool call's `path` / `file_path` argument and `on-tools` against the tool name. Matching skills not yet loaded are injected into the tool context and marked loaded so each skill is injected at most once per session.
+- **Matcher-driven injection**: After a tool call succeeds, `ox` evaluates `on-files` against the tool call's `path` / `file_path` argument and `on-tools` against the tool name. Unloaded matching skills are appended to the tool result and deduplicated across active uncompacted history, while compacted-away skills re-fire after compaction (see [Compaction]).
 - **User-invocable slash commands**: The interactive TUI registers each `user-invocable: true` skill as `/<name>` with its frontmatter description, skipping collisions with existing commands or aliases. Running `/<name> [args]` wraps the body in `<skill name="...">...</skill>` with any trailing arguments and submits it as a prompt.
 
 [Bundled Resource Packages]: ../core/configuration.md#bundled-resource-packages
+[Compaction]: ../core/compaction.md#deterministic-preservation
 [Package Roots]: ../core/configuration.md#package-roots
 [Project Trust]: ../core/trust.md
 [YAML 1.2]: https://yaml.org/spec/1.2.2/

@@ -119,6 +119,7 @@ unarchived
 unarchives
 unarchiving
 uncacheable
+uncompacted
 unpoisoned
 uring
 usize

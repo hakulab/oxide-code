@@ -293,9 +293,9 @@ fn replay_request() -> Request {
         system: Some("Use tools when needed.".into()),
         messages: vec![
             Message::user("Read Cargo.toml"),
-            Message {
-                role: Role::Assistant,
-                content: vec![
+            Message::new(
+                Role::Assistant,
+                vec![
                     ContentBlock::RedactedReasoning {
                         data: "enc-replay-blob".into(),
                     },
@@ -306,15 +306,15 @@ fn replay_request() -> Request {
                         thought_signature: None,
                     },
                 ],
-            },
-            Message {
-                role: Role::User,
-                content: vec![ContentBlock::ToolResult {
+            ),
+            Message::new(
+                Role::User,
+                vec![ContentBlock::ToolResult {
                     call_id: "call_99".into(),
                     content: "[workspace]".into(),
                     is_error: false,
                 }],
-            },
+            ),
         ],
         tools: vec![ToolSpec {
             name: "read_file".into(),
@@ -456,9 +456,9 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
     let req = Request {
         model: "gpt-6.3-astra".into(),
         system: None,
-        messages: vec![Message {
-            role: Role::User,
-            content: vec![
+        messages: vec![Message::new(
+            Role::User,
+            vec![
                 ContentBlock::Text {
                     text: "Inspect these".into(),
                 },
@@ -484,7 +484,7 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
                     },
                 },
             ],
-        }],
+        )],
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
@@ -528,14 +528,14 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
     ];
     for (media_type, source) in invalid_cases {
         let invalid_req = Request {
-            messages: vec![Message {
-                role: Role::User,
-                content: vec![ContentBlock::Attachment {
+            messages: vec![Message::new(
+                Role::User,
+                vec![ContentBlock::Attachment {
                     media_type: media_type.into(),
                     filename: None,
                     source,
                 }],
-            }],
+            )],
             ..req.clone()
         };
         let err = ResponsesRequest::from_request(&invalid_req).expect_err(media_type);
@@ -551,9 +551,9 @@ fn flushes_attachment_parts_around_non_message_blocks() {
     let req = Request {
         model: "gpt-6.3-astra".into(),
         system: None,
-        messages: vec![Message {
-            role: Role::Assistant,
-            content: vec![
+        messages: vec![Message::new(
+            Role::Assistant,
+            vec![
                 ContentBlock::Attachment {
                     media_type: "image/png".into(),
                     filename: None,
@@ -574,7 +574,7 @@ fn flushes_attachment_parts_around_non_message_blocks() {
                     thought_signature: None,
                 },
             ],
-        }],
+        )],
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,

@@ -161,9 +161,9 @@ mod tests {
     fn build_recap_params_formats_blocks_omits_reasoning_and_truncates_utf8() {
         let long_utf8 = "é".repeat(MAX_RECAP_BLOCK_CHARS + 25);
         let messages = vec![
-            Message {
-                role: Role::Assistant,
-                content: vec![
+            Message::new(
+                Role::Assistant,
+                vec![
                     ContentBlock::Reasoning {
                         text: "private chain of thought".into(),
                         signature: None,
@@ -172,16 +172,16 @@ mod tests {
                         data: "opaque-redacted-payload".into(),
                     },
                 ],
-            },
-            Message {
-                role: Role::User,
-                content: vec![ContentBlock::Text {
+            ),
+            Message::new(
+                Role::User,
+                vec![ContentBlock::Text {
                     text: "   \n\t  ".into(),
                 }],
-            },
-            Message {
-                role: Role::User,
-                content: vec![
+            ),
+            Message::new(
+                Role::User,
+                vec![
                     ContentBlock::Text { text: long_utf8 },
                     ContentBlock::Attachment {
                         media_type: "image/png".into(),
@@ -191,10 +191,10 @@ mod tests {
                         },
                     },
                 ],
-            },
-            Message {
-                role: Role::Assistant,
-                content: vec![
+            ),
+            Message::new(
+                Role::Assistant,
+                vec![
                     ContentBlock::Reasoning {
                         text: "hidden thought".into(),
                         signature: None,
@@ -206,10 +206,10 @@ mod tests {
                         thought_signature: None,
                     },
                 ],
-            },
-            Message {
-                role: Role::User,
-                content: vec![
+            ),
+            Message::new(
+                Role::User,
+                vec![
                     ContentBlock::ToolResult {
                         call_id: "call_1".into(),
                         content: "fn main() {}".into(),
@@ -226,7 +226,7 @@ mod tests {
                         is_error: true,
                     },
                 ],
-            },
+            ),
         ];
 
         let params = build_recap_params(&messages, Some("session-1"), &TuiRecapConfig::default());

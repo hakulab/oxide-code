@@ -334,27 +334,29 @@ fn register_skills_exposes_user_invocable_skills_skips_collisions_and_formats_pr
 
     assert_eq!(
         registry.dispatch_stateless("/review"),
-        Some(CommandEffect::SubmitPrompt(
-            indoc! {r#"
+        Some(CommandEffect::SubmitPrompt {
+            text: indoc! {r#"
                 <skill name="review">
                 Inspect all modified files carefully.
                 </skill>"#
             }
-            .into()
-        ))
+            .into(),
+            loaded_skills: vec!["review".into()],
+        })
     );
     assert_eq!(
         registry.dispatch_stateless("/review focus on error handling"),
-        Some(CommandEffect::SubmitPrompt(
-            indoc! {r#"
+        Some(CommandEffect::SubmitPrompt {
+            text: indoc! {r#"
                 <skill name="review">
                 Inspect all modified files carefully.
                 </skill>
 
                 focus on error handling"#
             }
-            .into()
-        ))
+            .into(),
+            loaded_skills: vec!["review".into()],
+        })
     );
 
     std::fs::remove_file(temp.path().join("review").join(SKILL_FILENAME))
@@ -655,7 +657,10 @@ async fn register_plugin_commands_normalizes_names_and_preserves_exact_skills() 
 
     assert!(matches!(
         registry.dispatch_stateless("/review src"),
-        Some(CommandEffect::SubmitPrompt(prompt)) if prompt.contains(r#"<skill name="review">"#)
+        Some(CommandEffect::SubmitPrompt {
+            text,
+            loaded_skills,
+        }) if text.contains(r#"<skill name="review">"#) && loaded_skills == vec!["review"]
     ));
     assert_eq!(
         registry.dispatch_stateless("/My-Plugin:review src"),
@@ -749,7 +754,10 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_keep_skills_intact() {
     assert_eq!(registry.register_plugin_commands(&[alpha]), 1);
     assert!(matches!(
         registry.dispatch_stateless("/review"),
-        Some(CommandEffect::SubmitPrompt(prompt)) if prompt.contains("Review carefully.")
+        Some(CommandEffect::SubmitPrompt {
+            text,
+            loaded_skills,
+        }) if text.contains("Review carefully.") && loaded_skills == vec!["review"]
     ));
     assert_eq!(
         registry.dispatch_stateless("/alpha:review"),
@@ -769,7 +777,10 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_keep_skills_intact() {
     );
     assert!(matches!(
         registry.dispatch_stateless("/review"),
-        Some(CommandEffect::SubmitPrompt(prompt)) if prompt.contains("Review carefully.")
+        Some(CommandEffect::SubmitPrompt {
+            text,
+            loaded_skills,
+        }) if text.contains("Review carefully.") && loaded_skills == vec!["review"]
     ));
 
     let gamma = mock_plugin("gamma", vec![plugin_cmd("stats", "Gamma stats")]).await;
