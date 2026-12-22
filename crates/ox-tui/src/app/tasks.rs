@@ -17,11 +17,11 @@ use super::{
     App, AppAction, ExpandState, FocusTarget, FullscreenMode, NormalFocus, ScrollState, TaskId,
     TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
 };
-use crate::hints::sanitize_single_line_text;
 use crate::input::keymap::CommandId;
 use crate::input::overlay::handle_text_cursor_key;
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::markdown::MarkdownCache;
+use crate::sanitize_single_line_text;
 
 const TASK_CANCEL_ERROR_NOTICE_KEY: &str = "task.cancel.error";
 const TASK_CANCEL_ERROR_TTL: Duration = Duration::from_secs(5);

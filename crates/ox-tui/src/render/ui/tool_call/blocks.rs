@@ -16,6 +16,7 @@ use crate::render::highlight::HighlightState;
 use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_owned_line};
 use crate::style::theme::Theme;
+use crate::{has_visible_text, sanitize_single_line_text};
 
 const MAX_FIELD_KEY_COLS: usize = 24;
 
@@ -174,9 +175,8 @@ pub(super) fn is_block_empty(block: &DisplayBlock, tool_target: Option<&str>) ->
         } => {
             let shows_path = path
                 .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .is_some_and(|p| Some(p) != tool_target.map(str::trim));
+                .and_then(sanitize_single_line_text)
+                .is_some_and(|p| Some(p) != tool_target.and_then(sanitize_single_line_text));
             !shows_path && content.is_empty() && !truncated
         }
         DisplayBlock::Markdown {
@@ -192,7 +192,7 @@ pub(super) fn is_block_empty(block: &DisplayBlock, tool_target: Option<&str>) ->
 }
 
 fn has_non_empty(value: Option<&str>) -> bool {
-    value.is_some_and(|s| !s.trim().is_empty())
+    value.is_some_and(has_visible_text)
 }
 
 fn render_code_block(
@@ -200,12 +200,12 @@ fn render_code_block(
     block: CodeBlock<'_>,
     gutter_ctx: &GutterCtx<'_>,
 ) {
-    let title = block.title.map(str::trim).filter(|s| !s.is_empty());
-    let lang = block.lang.map(str::trim).filter(|s| !s.is_empty());
+    let title = block.title.and_then(sanitize_single_line_text);
+    let lang = block.lang.and_then(sanitize_single_line_text);
 
     if let Some(t) = title {
-        let mut header_spans = vec![Span::styled(t.to_owned(), gutter_ctx.theme.chrome.muted)];
-        if let Some(l) = lang {
+        let mut header_spans = vec![Span::styled(t, gutter_ctx.theme.chrome.muted)];
+        if let Some(l) = lang.as_deref() {
             header_spans.push(Span::styled("  ", gutter_ctx.theme.chrome.muted));
             header_spans.push(Span::styled(
                 l.to_owned(),
@@ -215,7 +215,9 @@ fn render_code_block(
         push_gutter_line(out, Line::from(header_spans), gutter_ctx);
     }
 
-    let mut highlighter = lang.map_or_else(HighlightState::default, HighlightState::for_lang);
+    let mut highlighter = lang
+        .as_deref()
+        .map_or_else(HighlightState::default, HighlightState::for_lang);
     let raw_lines: Vec<&str> = block.content.lines().collect();
 
     if let Some(start) = block.start_line {
@@ -267,13 +269,14 @@ fn render_diff_block(
     gutter_ctx: &GutterCtx<'_>,
 ) {
     let theme = gutter_ctx.theme;
-    let clean_path = block.path.map(str::trim).filter(|s| !s.is_empty());
-    let suppress_path = clean_path.is_some() && clean_path == tool_target.map(str::trim);
+    let clean_path = block.path.and_then(sanitize_single_line_text);
+    let suppress_path =
+        clean_path.is_some() && clean_path == tool_target.and_then(sanitize_single_line_text);
 
     if let Some(p) = clean_path
         && !suppress_path
     {
-        let mut header_spans = vec![Span::styled(p.to_owned(), theme.chrome.muted)];
+        let mut header_spans = vec![Span::styled(p, theme.chrome.muted)];
         if let Some(stats) =
             (block.additions.is_some() || block.deletions.is_some()).then_some(DiffStats {
                 additions: block.additions,
@@ -539,10 +542,10 @@ fn render_markdown_block(
     omitted_lines: Option<usize>,
     gutter_ctx: &GutterCtx<'_>,
 ) {
-    if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(t) = title.and_then(sanitize_single_line_text) {
         push_gutter_line(
             out,
-            Line::from(Span::styled(t.to_owned(), gutter_ctx.theme.chrome.muted)),
+            Line::from(Span::styled(t, gutter_ctx.theme.chrome.muted)),
             gutter_ctx,
         );
     }
@@ -570,10 +573,10 @@ fn render_fields_block(
     fields: &[DisplayField],
     gutter_ctx: &GutterCtx<'_>,
 ) {
-    if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(t) = title.and_then(sanitize_single_line_text) {
         push_gutter_line(
             out,
-            Line::from(Span::styled(t.to_owned(), gutter_ctx.theme.chrome.muted)),
+            Line::from(Span::styled(t, gutter_ctx.theme.chrome.muted)),
             gutter_ctx,
         );
     }
@@ -581,13 +584,23 @@ fn render_fields_block(
         return;
     }
 
-    let max_key_w = fields.iter().map(|f| f.key.width()).max().unwrap_or(0);
+    let sanitized: Vec<(String, String)> = fields
+        .iter()
+        .map(|f| {
+            (
+                sanitize_single_line_text(&f.key).unwrap_or_default(),
+                sanitize_single_line_text(&f.value).unwrap_or_default(),
+            )
+        })
+        .collect();
+
+    let max_key_w = sanitized.iter().map(|(k, _)| k.width()).max().unwrap_or(0);
     let key_col_w = max_key_w
         .min(MAX_FIELD_KEY_COLS)
         .min(gutter_ctx.body_width.saturating_sub(4).max(1));
 
-    for field in fields {
-        let formatted_key = format_aligned_key(&field.key, key_col_w, gutter_ctx.ascii);
+    for (key, value) in sanitized {
+        let formatted_key = format_aligned_key(&key, key_col_w, gutter_ctx.ascii);
         let key_prefix = Span::styled(format!("{formatted_key}: "), gutter_ctx.theme.chrome.muted);
         let prefix_w = key_prefix.width();
         if gutter_ctx.body_width > prefix_w {
@@ -596,18 +609,15 @@ fn render_fields_block(
                 .initial_indent(vec![gutter_ctx.gutter.clone(), key_prefix])
                 .subsequent_indent(vec![gutter_ctx.gutter.clone(), cont_prefix]);
             out.extend(wrap_line(
-                &Line::from(Span::styled(
-                    field.value.as_str(),
-                    gutter_ctx.theme.tool.body,
-                )),
+                &Line::from(Span::styled(value.as_str(), gutter_ctx.theme.tool.body)),
                 &options,
             ));
         } else {
             push_gutter_line(
                 out,
                 Line::from(vec![
-                    Span::styled(format!("{}: ", field.key), gutter_ctx.theme.chrome.muted),
-                    Span::styled(field.value.clone(), gutter_ctx.theme.tool.body),
+                    Span::styled(format!("{key}: "), gutter_ctx.theme.chrome.muted),
+                    Span::styled(value, gutter_ctx.theme.tool.body),
                 ]),
                 gutter_ctx,
             );
@@ -644,12 +654,8 @@ fn render_text_block(
         gutter_ctx.theme.tool.body
     };
 
-    if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
-        push_gutter_line(
-            out,
-            Line::from(Span::styled(t.to_owned(), title_style)),
-            gutter_ctx,
-        );
+    if let Some(t) = title.and_then(sanitize_single_line_text) {
+        push_gutter_line(out, Line::from(Span::styled(t, title_style)), gutter_ctx);
     }
 
     for line in content.lines() {

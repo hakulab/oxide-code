@@ -6,7 +6,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use textwrap::wrap_algorithms::Penalties;
 use textwrap::{Options, WordSplitter, WrapAlgorithm};
-use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+use unicode_width::UnicodeWidthStr as _;
 
 use crate::render::markdown::{
     ASCII_UNORDERED_BULLET, TASK_CHECKED, TASK_UNCHECKED, UNORDERED_BULLET,
@@ -101,16 +101,7 @@ pub(crate) fn truncate_to_width(text: &str, max_width: usize, ascii: bool) -> St
         return ellipsis.to_owned();
     }
 
-    let mut out = String::new();
-    let mut used = 0usize;
-    for ch in text.chars() {
-        let ch_width = ch.width().unwrap_or(0);
-        if used + ch_width > target {
-            break;
-        }
-        out.push(ch);
-        used += ch_width;
-    }
+    let mut out = fit_grapheme_prefix(text.as_ref(), target);
     out.push_str(ellipsis);
     out
 }
@@ -155,15 +146,7 @@ pub(crate) fn truncate_spans_with_ellipsis(
             out.push(span);
             continue;
         }
-        let mut fitted = String::new();
-        for ch in span.content.chars() {
-            let ch_w = ch.width().unwrap_or(0);
-            if used + ch_w > visible_limit {
-                break;
-            }
-            fitted.push(ch);
-            used += ch_w;
-        }
+        let fitted = fit_grapheme_prefix(&span.content, visible_limit - used);
         if !fitted.is_empty() {
             out.push(Span::styled(fitted, span.style));
         }
@@ -175,7 +158,33 @@ pub(crate) fn truncate_spans_with_ellipsis(
     out
 }
 
-const fn ellipsis_for_width(max_width: usize, ascii: bool) -> &'static str {
+fn fit_grapheme_prefix(text: &str, max_width: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    let mut ascii_only = true;
+    for grapheme in Span::raw(text).styled_graphemes(Style::default()) {
+        let sym = grapheme.symbol;
+        if ascii_only && sym.is_ascii() {
+            let sym_w = sym.len();
+            if used + sym_w > max_width {
+                break;
+            }
+            out.push_str(sym);
+            used += sym_w;
+        } else {
+            ascii_only = false;
+            let prev_len = out.len();
+            out.push_str(sym);
+            if out.width() > max_width {
+                out.truncate(prev_len);
+                break;
+            }
+        }
+    }
+    out
+}
+
+pub(crate) const fn ellipsis_for_width(max_width: usize, ascii: bool) -> &'static str {
     if max_width == 0 {
         ""
     } else if ascii {
@@ -513,11 +522,12 @@ mod tests {
     use ratatui::layout::Alignment;
     use ratatui::style::{Color, Modifier, Style};
     use ratatui::text::{Line, Span};
+    use unicode_width::UnicodeWidthStr as _;
 
     use super::{
-        WrapOptions, clamp_wrapped_lines, list_hanging_indent_width, truncate_spans_to_width,
-        truncate_to_width, wrap_line, wrap_lines, wrap_markdown_lines, wrap_owned_line,
-        wrap_raw_line_ranges,
+        WrapOptions, clamp_wrapped_lines, list_hanging_indent_width, spans_width,
+        truncate_spans_to_width, truncate_to_width, wrap_line, wrap_lines, wrap_markdown_lines,
+        wrap_owned_line, wrap_raw_line_ranges,
     };
     use crate::test_support::line_text;
 
@@ -566,6 +576,73 @@ mod tests {
         for (label, input, max_width, ascii, expected) in cases {
             let actual = truncate_to_width(input, max_width, ascii);
             assert_eq!(actual, expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn truncate_to_width_handles_vs16_zwj_emoji_and_combining_marks() {
+        let inputs = ["⚠️ alert", "a⚠️b", "👨‍👩‍👧‍👦 family", "e\u{0301}clair"];
+
+        for input in inputs {
+            let input_w = input.width();
+            for ascii in [false, true] {
+                for max_width in 0..=12 {
+                    let actual = truncate_to_width(input, max_width, ascii);
+                    let actual_w = actual.width();
+                    assert!(
+                        actual_w <= max_width,
+                        "width overflow for input={input:?} max_width={max_width} ascii={ascii}: got {actual_w} ({actual:?})"
+                    );
+                    if input_w <= max_width {
+                        assert_eq!(
+                            actual, input,
+                            "expected full fit for input={input:?} max_width={max_width} ascii={ascii}"
+                        );
+                    }
+                }
+            }
+        }
+
+        let exact_cases = [
+            ("⚠️ alert", 8, false, "⚠️ alert"),
+            ("⚠️ alert", 8, true, "⚠️ alert"),
+            ("⚠️ alert", 4, false, "⚠️ …"),
+            ("⚠️ alert", 3, false, "⚠️…"),
+            ("⚠️ alert", 2, false, "…"),
+            ("⚠️ alert", 1, false, "…"),
+            ("⚠️ alert", 0, false, ""),
+            ("⚠️ alert", 6, true, "⚠️ ..."),
+            ("⚠️ alert", 5, true, "⚠️..."),
+            ("⚠️ alert", 4, true, "..."),
+            ("⚠️ alert", 3, true, "..."),
+            ("⚠️ alert", 2, true, ".."),
+            ("⚠️ alert", 1, true, "."),
+            ("a⚠️b", 4, false, "a⚠️b"),
+            ("a⚠️b", 3, false, "a…"),
+            ("a⚠️b", 2, false, "a…"),
+            ("a⚠️b", 1, false, "…"),
+            ("a⚠️b", 3, true, "..."),
+            ("👨‍👩‍👧‍👦 family", 9, false, "👨‍👩‍👧‍👦 family"),
+            ("👨‍👩‍👧‍👦 family", 4, false, "👨‍👩‍👧‍👦 …"),
+            ("👨‍👩‍👧‍👦 family", 3, false, "👨‍👩‍👧‍👦…"),
+            ("👨‍👩‍👧‍👦 family", 2, false, "…"),
+            ("👨‍👩‍👧‍👦 family", 5, true, "👨‍👩‍👧‍👦..."),
+            ("👨‍👩‍👧‍👦 family", 4, true, "..."),
+            ("e\u{0301}clair", 6, false, "e\u{0301}clair"),
+            ("e\u{0301}clair", 3, false, "e\u{0301}c…"),
+            ("e\u{0301}clair", 2, false, "e\u{0301}…"),
+            ("e\u{0301}clair", 1, false, "…"),
+            ("e\u{0301}clair", 5, true, "e\u{0301}c..."),
+            ("e\u{0301}clair", 4, true, "e\u{0301}..."),
+            ("e\u{0301}clair", 3, true, "..."),
+        ];
+
+        for (input, max_width, ascii, expected) in exact_cases {
+            let actual = truncate_to_width(input, max_width, ascii);
+            assert_eq!(
+                actual, expected,
+                "input={input:?} max_width={max_width} ascii={ascii}"
+            );
         }
     }
 
@@ -630,6 +707,86 @@ mod tests {
         ];
 
         for (label, spans, max_width, ascii, expected) in cases {
+            let actual = truncate_spans_to_width(spans, max_width, ascii, ellipsis_style);
+            assert_eq!(actual, expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn truncate_spans_to_width_handles_vs16_zwj_emoji_and_combining_marks() {
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let accent = Style::default().fg(Color::Cyan);
+        let ellipsis_style = Style::default().fg(Color::DarkGray);
+        let inputs = [
+            vec![Span::styled("⚠️", bold), Span::styled(" alert", accent)],
+            vec![Span::styled("a", bold), Span::styled("⚠️b", accent)],
+            vec![Span::styled("👨‍👩‍👧‍👦 family", bold)],
+            vec![Span::styled("e\u{0301}clair", accent)],
+        ];
+
+        for spans in &inputs {
+            let full_w = spans_width(spans);
+            for ascii in [false, true] {
+                for max_width in 0..=12 {
+                    let actual =
+                        truncate_spans_to_width(spans.clone(), max_width, ascii, ellipsis_style);
+                    let actual_w = spans_width(&actual);
+                    assert!(
+                        actual_w <= max_width,
+                        "width overflow for spans={spans:?} max_width={max_width} ascii={ascii}: got {actual_w} ({actual:?})"
+                    );
+                    if full_w <= max_width {
+                        assert_eq!(
+                            actual, *spans,
+                            "expected full fit for spans={spans:?} max_width={max_width} ascii={ascii}"
+                        );
+                    }
+                }
+            }
+        }
+
+        let exact_cases = [
+            (
+                "vs16 emoji stays whole before ellipsis",
+                vec![Span::styled("⚠️ alert", bold)],
+                3,
+                false,
+                vec![Span::styled("⚠️", bold), Span::styled("…", ellipsis_style)],
+            ),
+            (
+                "vs16 emoji drops whole rather than splitting codepoints",
+                vec![Span::styled("a", bold), Span::styled("⚠️b", accent)],
+                3,
+                false,
+                vec![Span::styled("a", bold), Span::styled("…", ellipsis_style)],
+            ),
+            (
+                "zwj emoji fits whole before ellipsis",
+                vec![Span::styled("👨‍👩‍👧‍👦 family", bold)],
+                3,
+                false,
+                vec![Span::styled("👨‍👩‍👧‍👦", bold), Span::styled("…", ellipsis_style)],
+            ),
+            (
+                "zwj emoji drops whole when only one visible column remains",
+                vec![Span::styled("👨‍👩‍👧‍👦 family", bold)],
+                2,
+                false,
+                vec![Span::styled("…", ellipsis_style)],
+            ),
+            (
+                "combining mark stays attached to base character",
+                vec![Span::styled("e\u{0301}clair", accent)],
+                2,
+                false,
+                vec![
+                    Span::styled("e\u{0301}", accent),
+                    Span::styled("…", ellipsis_style),
+                ],
+            ),
+        ];
+
+        for (label, spans, max_width, ascii, expected) in exact_cases {
             let actual = truncate_spans_to_width(spans, max_width, ascii, ellipsis_style);
             assert_eq!(actual, expected, "{label}");
         }

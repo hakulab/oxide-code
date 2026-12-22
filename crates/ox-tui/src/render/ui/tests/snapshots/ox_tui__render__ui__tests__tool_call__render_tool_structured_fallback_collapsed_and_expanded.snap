@@ -3,7 +3,7 @@ source: crates/ox-tui/src/render/ui/tests/tool_call.rs
 expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", expanded),])"
 ---
 === collapsed ===
-▸  ✓ query limit=5 query="tool display" tags=[2]  2 lines
+▸  ✓ query query="tool display" limit=5 tags=[2]  2 lines
 
 ▸  ✗ exec ["cargo","check"]
    └ exit status 101
@@ -17,7 +17,7 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
 ────────────────────────────────────────────────────────────────────────────────
 
 === expanded ===
-▾  ✓ query limit=5 query="tool display" tags=[2]  2 lines
+▾  ✓ query query="tool display" limit=5 tags=[2]  2 lines
    │ args  json
    │ {
    │   "limit": 5,
