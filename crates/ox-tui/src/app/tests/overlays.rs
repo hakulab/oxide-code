@@ -226,6 +226,101 @@ fn completion_popup_completes_and_expands_inline_skill_after_cjk_text() {
     assert!(submitted.contains(r#"<skill name="review">"#));
     assert!(submitted.contains("Check edge cases carefully."));
     assert!(submitted.ends_with("用$review 检查"));
+
+    let mut mid_app = test_app().with_skills(&skills);
+    type_text(&mut mid_app, "用$rev检查");
+    assert_eq!(mid_app.handle_key(key(KeyCode::Left)), None);
+    assert_eq!(mid_app.handle_key(key(KeyCode::Left)), None);
+    let mid_trigger = mid_app
+        .active_trigger()
+        .expect("mid-text cjk inline skill trigger");
+    assert_eq!(mid_trigger.prefix, '$');
+    assert_eq!(mid_trigger.start_byte, "用".len());
+    assert_eq!(mid_trigger.end_byte, "用$rev".len());
+    assert_eq!(mid_app.handle_key(key(KeyCode::Tab)), None);
+    assert_eq!(mid_app.input(), "用$review 检查");
+    assert_eq!(mid_app.cursor(), "用$review ".len());
+
+    let mut exact_app = test_app().with_skills(&skills);
+    type_text(&mut exact_app, "用$review");
+    let exact_trigger = exact_app
+        .active_trigger()
+        .expect("exact-match cjk inline skill trigger");
+    assert_eq!(
+        exact_trigger
+            .selected_candidate()
+            .map(|candidate| candidate.insert_text.as_str()),
+        Some("$review")
+    );
+    let Some(AppAction::Submit {
+        text: exact_submitted,
+        ..
+    }) = exact_app.handle_key(key(KeyCode::Enter))
+    else {
+        panic!("expected submit action on exact-match enter");
+    };
+    assert!(exact_submitted.contains(r#"<skill name="review">"#));
+    assert!(exact_submitted.ends_with("用$review"));
+
+    let mut direct_app = test_app().with_skills(&skills);
+    type_text(&mut direct_app, "用$review检查");
+    let Some(AppAction::Submit {
+        text: direct_submitted,
+        ..
+    }) = direct_app.handle_key(key(KeyCode::Enter))
+    else {
+        panic!("expected direct submit action");
+    };
+    assert!(direct_submitted.contains(r#"<skill name="review">"#));
+    assert!(direct_submitted.ends_with("用$review检查"));
+}
+
+#[test]
+fn completion_popup_caches_and_replaces_cjk_file_trigger() {
+    let temp = TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(temp.path().join("src")).expect("create src");
+    std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").expect("write main.rs");
+
+    let mut app = test_app().with_cwd(temp.path().display().to_string());
+    type_text(&mut app, "看@m");
+    let trigger = app.active_trigger().expect("cjk file trigger");
+    assert_eq!(trigger.prefix, '@');
+    assert_eq!(trigger.start_byte, "看".len());
+    let labels: Vec<&str> = trigger
+        .candidates
+        .iter()
+        .map(|candidate| candidate.label.as_str())
+        .collect();
+    assert_eq!(labels, vec!["src/main.rs"]);
+
+    std::fs::write(temp.path().join("src/matrix.rs"), "pub fn m() {}").expect("write matrix.rs");
+    type_text(&mut app, "a");
+    let cached = app
+        .active_trigger()
+        .expect("cached cjk file trigger after typing");
+    let cached_labels: Vec<&str> = cached
+        .candidates
+        .iter()
+        .map(|candidate| candidate.label.as_str())
+        .collect();
+    assert_eq!(cached_labels, vec!["src/main.rs"]);
+
+    type_text(&mut app, "z");
+    assert!(app.active_trigger().is_none());
+    assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
+    let restored = app
+        .active_trigger()
+        .expect("cached cjk file trigger restored after backspace");
+    let restored_labels: Vec<&str> = restored
+        .candidates
+        .iter()
+        .map(|candidate| candidate.label.as_str())
+        .collect();
+    assert_eq!(restored_labels, vec!["src/main.rs"]);
+
+    assert_eq!(app.handle_key(key(KeyCode::Tab)), None);
+    assert_eq!(app.input(), "看@src/main.rs ");
+    assert!(app.active_trigger().is_none());
 }
 
 #[tokio::test]
