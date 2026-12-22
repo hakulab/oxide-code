@@ -1,7 +1,6 @@
 anstyle
 astrojs
 BADF
-Bopomofo
 bwrap
 cachix
 Catppuccin
@@ -41,8 +40,6 @@ idna
 indoc
 insta
 isom
-Jamo
-Kangxi
 kbytes
 labelledby
 libiconv

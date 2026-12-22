@@ -152,22 +152,7 @@ fn unbound_keybinding_ignores_former_default_and_shows_no_palette_shortcut() {
 
 #[test]
 fn completion_popup_navigates_inserts_and_expands_inline_skills_on_submit() {
-    let temp = TempDir::new().expect("tempdir");
-    let skill_dir = temp.path().join("review");
-    std::fs::create_dir_all(&skill_dir).unwrap();
-    std::fs::write(
-        skill_dir.join(SKILL_FILENAME),
-        indoc! {"
-            ---
-            name: review
-            description: Review changes
-            ---
-
-            Check edge cases carefully.
-        "},
-    )
-    .unwrap();
-    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
+    let (_temp, skills) = review_skill_registry();
     let mut app = test_app().with_skills(&skills);
 
     type_text(&mut app, "please $rev");
@@ -190,22 +175,7 @@ fn completion_popup_navigates_inserts_and_expands_inline_skills_on_submit() {
 
 #[test]
 fn completion_popup_completes_and_expands_inline_skill_after_cjk_text() {
-    let temp = TempDir::new().expect("tempdir");
-    let skill_dir = temp.path().join("review");
-    std::fs::create_dir_all(&skill_dir).unwrap();
-    std::fs::write(
-        skill_dir.join(SKILL_FILENAME),
-        indoc! {"
-            ---
-            name: review
-            description: Review changes
-            ---
-
-            Check edge cases carefully.
-        "},
-    )
-    .unwrap();
-    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
+    let (_temp, skills) = review_skill_registry();
     let mut app = test_app().with_skills(&skills);
 
     type_text(&mut app, "用$rev");
@@ -1913,4 +1883,24 @@ fn context_overlay_refreshes_live_on_turn_usage() {
         body.contains("30.0K / 100.0K (30.0%)"),
         "expected live-refreshed context body, got: {body}"
     );
+}
+
+fn review_skill_registry() -> (TempDir, Arc<SkillRegistry>) {
+    let temp = TempDir::new().expect("create tempdir");
+    let skill_dir = temp.path().join("review");
+    std::fs::create_dir_all(&skill_dir).expect("create review skill dir");
+    std::fs::write(
+        skill_dir.join(SKILL_FILENAME),
+        indoc! {"
+            ---
+            name: review
+            description: Review changes
+            ---
+
+            Check edge cases carefully.
+        "},
+    )
+    .expect("write review SKILL.md");
+    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
+    (temp, skills)
 }
