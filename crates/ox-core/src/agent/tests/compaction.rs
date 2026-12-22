@@ -12,7 +12,9 @@ use super::super::{
     AgentConfig, AgentEvent, CancellationToken, RunOptions, SessionMode, SteeringMode,
     SteeringSender, steering_channel,
 };
-use super::{compactor_plugin, high_usage_write_turn, stub_file_tools_registry};
+use super::{
+    compactor_plugin, high_usage_write_turn, stub_file_tools_registry, tool_results_from_events,
+};
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{
     CompactionError, CompactionTrigger, SUMMARY_OPEN_TAG, extract_prior_summary,
@@ -1032,15 +1034,7 @@ async fn auto_compact_without_system_refresher_does_not_duplicate_pinned_skills_
             .any(|ev| matches!(ev, AgentEvent::Compacted { .. }))
     );
 
-    let tool_results: Vec<(&str, bool)> = events
-        .iter()
-        .filter_map(|event| match event {
-            AgentEvent::ToolResult {
-                content, is_error, ..
-            } => Some((content.as_str(), *is_error)),
-            _ => None,
-        })
-        .collect();
+    let tool_results = tool_results_from_events(&events);
     assert_eq!(tool_results.len(), 2);
     assert!(!tool_results[0].1);
     assert!(!tool_results[1].1);

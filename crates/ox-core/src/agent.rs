@@ -927,10 +927,8 @@ impl LoopState {
         }
 
         if !turn.assistant_blocks.is_empty() {
-            self.messages.push(Message {
-                role: Role::Assistant,
-                content: turn.assistant_blocks,
-            });
+            self.messages
+                .push(Message::new(Role::Assistant, turn.assistant_blocks));
         }
 
         self.emit_turn_end(turn.usage, turn.duration_ms, turn.ttft_ms, false)
@@ -1042,7 +1040,7 @@ impl LoopState {
         cancel: Option<&CancellationToken>,
     ) -> StepOutcome {
         let last_assistant_message = last_role_text(&self.messages, Role::Assistant);
-        let Some(tool_results) = execute_tools(
+        let Some((tool_results, batch_loaded_skills)) = execute_tools(
             &self.ctx,
             &mut self.loaded_skills,
             &mut self.active_deferred_tools,
@@ -1060,10 +1058,8 @@ impl LoopState {
             return StepOutcome::Aborted;
         }
 
-        self.messages.push(Message {
-            role: Role::User,
-            content: tool_results,
-        });
+        self.messages
+            .push(Message::new(Role::User, tool_results).with_loaded_skills(batch_loaded_skills));
 
         if self.has_remaining_turns() && self.inject_steering().await.is_err() {
             return StepOutcome::Aborted;

@@ -8,7 +8,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::hooks::{UserPromptHookOutcome, run_user_prompt_submit_hook};
 use super::{AgentEvent, LoopState};
-use crate::compaction::collect_loaded_skill_names;
 use crate::message::{ContentBlock, Message};
 
 /// Delivery mode for a mid-stream steering message.
@@ -40,6 +39,8 @@ pub struct SteeringMessage {
     pub attachments: Vec<ContentBlock>,
     /// Source of this steering message.
     pub origin: SteeringOrigin,
+    /// Host-tracked skill names expanded into this steering message.
+    pub loaded_skills: Vec<String>,
 }
 
 impl SteeringMessage {
@@ -50,6 +51,7 @@ impl SteeringMessage {
             text: text.into(),
             attachments: Vec::new(),
             origin: SteeringOrigin::User,
+            loaded_skills: Vec::new(),
         }
     }
 
@@ -60,6 +62,7 @@ impl SteeringMessage {
             text: text.into(),
             attachments,
             origin: SteeringOrigin::User,
+            loaded_skills: Vec::new(),
         }
     }
 
@@ -70,7 +73,15 @@ impl SteeringMessage {
             text: text.into(),
             attachments: Vec::new(),
             origin: SteeringOrigin::PeerMail,
+            loaded_skills: Vec::new(),
         }
+    }
+
+    /// Attaches host-tracked skill names expanded into this steering message.
+    #[must_use]
+    pub fn with_loaded_skills(mut self, loaded_skills: Vec<String>) -> Self {
+        self.loaded_skills = loaded_skills;
+        self
     }
 
     /// Returns `true` when the message contains neither non-whitespace text nor attachments.
@@ -81,6 +92,7 @@ impl SteeringMessage {
     /// Converts this steering payload into a wire-neutral user [`Message`].
     pub fn to_message(&self) -> Message {
         Message::user_with_attachments(self.text.clone(), self.attachments.clone())
+            .with_loaded_skills(self.loaded_skills.clone())
     }
 }
 
@@ -278,10 +290,8 @@ impl LoopState {
                 self.persisted_prefix_len += 1;
             }
             self.messages.push(message.clone());
-            if origin == SteeringOrigin::User {
-                self.loaded_skills
-                    .extend(collect_loaded_skill_names(std::slice::from_ref(&message)));
-            }
+            self.loaded_skills
+                .extend(message.loaded_skills.iter().cloned());
             injected += 1;
             if self
                 .ctx

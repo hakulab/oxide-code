@@ -872,12 +872,12 @@ mod tests {
             &created.id,
             &[
                 Message::user("explain rust ownership"),
-                Message {
-                    role: Role::Assistant,
-                    content: vec![ContentBlock::Text {
+                Message::new(
+                    Role::Assistant,
+                    vec![ContentBlock::Text {
                         text: "Ownership tracks values.".into(),
                     }],
-                },
+                ),
             ],
         )
         .expect("persist messages");
@@ -964,15 +964,15 @@ mod tests {
         persist_new_messages(
             &store,
             &created.id,
-            &[Message {
-                role: Role::User,
-                content: vec![
+            &[Message::new(
+                Role::User,
+                vec![
                     ContentBlock::Text {
                         text: "inspect image".into(),
                     },
                     attachment.clone(),
                 ],
-            }],
+            )],
         )
         .expect("persist message with attachment");
 
@@ -1369,9 +1369,9 @@ mod tests {
             &store,
             "session-blocks",
             &[
-                Message {
-                    role: Role::User,
-                    content: vec![
+                Message::new(
+                    Role::User,
+                    vec![
                         ContentBlock::Text {
                             text: "inspect files".into(),
                         },
@@ -1390,10 +1390,10 @@ mod tests {
                             },
                         },
                     ],
-                },
-                Message {
-                    role: Role::Assistant,
-                    content: vec![
+                ),
+                Message::new(
+                    Role::Assistant,
+                    vec![
                         ContentBlock::Reasoning {
                             text: "check the diagram first".into(),
                             signature: Some("sig-1".into()),
@@ -1408,10 +1408,10 @@ mod tests {
                             thought_signature: None,
                         },
                     ],
-                },
-                Message {
-                    role: Role::User,
-                    content: vec![
+                ),
+                Message::new(
+                    Role::User,
+                    vec![
                         ContentBlock::ToolResult {
                             call_id: "call-1".into(),
                             content: "fn main() {}".into(),
@@ -1423,7 +1423,7 @@ mod tests {
                             is_error: true,
                         },
                     ],
-                },
+                ),
             ],
         )
         .expect("persist messages");

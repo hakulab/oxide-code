@@ -161,8 +161,8 @@ impl SessionStore {
 
         tx.execute(
             indoc! {"
-                INSERT INTO messages (session_id, seq, role, content, created_at)
-                SELECT ?1, seq, role, content, created_at
+                INSERT INTO messages (session_id, seq, role, content, loaded_skills, created_at)
+                SELECT ?1, seq, role, content, loaded_skills, created_at
                 FROM messages
                 WHERE session_id = ?2 AND (?3 IS NULL OR seq <= ?3)
                 ORDER BY seq ASC
@@ -255,14 +255,14 @@ fn copy_forked_compactions(
 ) -> Result<(), SessionError> {
     let select_sql = if exclude_boundary_compaction {
         indoc! {"
-            SELECT up_to_seq, summary, trigger, created_at
+            SELECT up_to_seq, summary, trigger, active_skills, created_at
             FROM compactions
             WHERE session_id = ?1 AND up_to_seq < ?2
             ORDER BY id ASC
         "}
     } else {
         indoc! {"
-            SELECT up_to_seq, summary, trigger, created_at
+            SELECT up_to_seq, summary, trigger, active_skills, created_at
             FROM compactions
             WHERE session_id = ?1 AND up_to_seq <= ?2
             ORDER BY id ASC
@@ -275,19 +275,29 @@ fn copy_forked_compactions(
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     drop(select_stmt);
 
     let mut insert_stmt = tx.prepare(indoc! {"
-        INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
-        VALUES (?1, ?2, ?3, ?4, ?5)
+        INSERT INTO compactions (
+            session_id, up_to_seq, summary, trigger, active_skills, created_at
+        )
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6)
     "})?;
-    for (up_to_seq, summary, trigger, created_at) in rows {
+    for (up_to_seq, summary, trigger, active_skills, created_at) in rows {
         let rewritten = rewrite_archive_pointer_session(&summary, source_id, new_id);
-        insert_stmt.execute(params![new_id, up_to_seq, rewritten, trigger, created_at])?;
+        insert_stmt.execute(params![
+            new_id,
+            up_to_seq,
+            rewritten,
+            trigger,
+            active_skills,
+            created_at
+        ])?;
     }
     Ok(())
 }
@@ -330,7 +340,7 @@ pub(super) fn list_user_turn_sequences(
             continue;
         }
         let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
-        if is_user_turn(&Message { role, content }) {
+        if is_user_turn(&Message::new(role, content)) {
             sequences.push(seq);
         }
     }

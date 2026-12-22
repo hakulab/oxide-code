@@ -956,6 +956,7 @@ fn mock_compaction_outcome() -> CompactionOutcome {
         compacted_prefix_len: 2,
         summary: "<compaction-summary>\nIdle compacted.\n</compaction-summary>".into(),
         trigger: CompactionTrigger::Auto,
+        active_skills: Vec::new(),
     }
 }
 

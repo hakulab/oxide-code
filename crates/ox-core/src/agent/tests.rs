@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::PermissionHandler;
+use super::{AgentEvent, PermissionHandler};
 use crate::client::{ClientError, ResponseEvent, StopReason, Usage, Wire};
 use crate::hooks::PermissionDecision;
 use crate::message::ToolSpec;
@@ -34,6 +34,18 @@ async fn compactor_plugin(summary: &'static str) -> Arc<PluginManager> {
         .expect("connect compactor plugin"),
     );
     Arc::new(PluginManager::from_clients(vec![plugin]))
+}
+
+fn tool_results_from_events(events: &[AgentEvent]) -> Vec<(&str, bool)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolResult {
+                content, is_error, ..
+            } => Some((content.as_str(), *is_error)),
+            _ => None,
+        })
+        .collect()
 }
 
 fn high_usage_write_turn(path: &str) -> ScriptedTurn {

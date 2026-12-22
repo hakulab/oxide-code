@@ -194,7 +194,7 @@ pub(in crate::runner) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<
                             "Cannot submit plugin prompt while the agent is busy.",
                         );
                     } else if app.is_loading_plugins() {
-                        app.queue_pending_submit(output.content, Vec::new());
+                        app.queue_pending_submit(output.content, Vec::new(), Vec::new());
                     } else {
                         let messages = app.submit_user_message(output.content, Vec::new());
                         start_agent_turn(app, messages, active_turn, host);
@@ -318,7 +318,11 @@ pub(in crate::runner) fn apply_plugin_load_outcome<B, H>(
     if let Some(pending) = pending_submit
         && !app.is_busy()
     {
-        let messages = app.submit_user_message(pending.text, pending.attachments);
+        let messages = app.submit_user_message_with_skills(
+            pending.text,
+            pending.attachments,
+            pending.loaded_skills,
+        );
         start_agent_turn(app, messages, active_turn, host);
     }
 }

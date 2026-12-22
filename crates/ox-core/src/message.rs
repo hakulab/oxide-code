@@ -96,15 +96,32 @@ pub struct Message {
     pub role: Role,
     /// Ordered content blocks comprising the message.
     pub content: Vec<ContentBlock>,
+    /// Host-tracked skill names loaded into this message (never serialized onto provider wires).
+    #[serde(skip)]
+    pub loaded_skills: Vec<String>,
 }
 
 impl Message {
+    /// Creates a message with the given `role`, `content`, and no loaded skills.
+    #[must_use]
+    pub const fn new(role: Role, content: Vec<ContentBlock>) -> Self {
+        Self {
+            role,
+            content,
+            loaded_skills: Vec::new(),
+        }
+    }
+
+    /// Attaches host-tracked skill names loaded into this message.
+    #[must_use]
+    pub fn with_loaded_skills(mut self, loaded_skills: Vec<String>) -> Self {
+        self.loaded_skills = loaded_skills;
+        self
+    }
+
     /// Creates a user message containing a single text block.
     pub fn user(text: impl Into<String>) -> Self {
-        Self {
-            role: Role::User,
-            content: vec![ContentBlock::Text { text: text.into() }],
-        }
+        Self::new(Role::User, vec![ContentBlock::Text { text: text.into() }])
     }
 
     /// Creates a user message containing optional prompt text and attachment blocks.
@@ -115,18 +132,15 @@ impl Message {
             content.push(ContentBlock::Text { text });
         }
         content.extend(attachments);
-        Self {
-            role: Role::User,
-            content,
-        }
+        Self::new(Role::User, content)
     }
 
     /// Creates an assistant message containing a single text block.
     pub fn assistant(text: impl Into<String>) -> Self {
-        Self {
-            role: Role::Assistant,
-            content: vec![ContentBlock::Text { text: text.into() }],
-        }
+        Self::new(
+            Role::Assistant,
+            vec![ContentBlock::Text { text: text.into() }],
+        )
     }
 }
 
@@ -138,9 +152,9 @@ mod tests {
 
     #[test]
     fn message_round_trip_json() {
-        let msg = Message {
-            role: Role::Assistant,
-            content: vec![
+        let msg = Message::new(
+            Role::Assistant,
+            vec![
                 ContentBlock::Reasoning {
                     text: "checking inputs".into(),
                     signature: Some("sig-123".into()),
@@ -158,7 +172,7 @@ mod tests {
                     thought_signature: Some("sig-call".into()),
                 },
             ],
-        };
+        );
 
         let json = serde_json::to_string_pretty(&msg).unwrap();
         let decoded: Message = serde_json::from_str(&json).unwrap();
@@ -183,10 +197,7 @@ mod tests {
             },
         };
 
-        let msg = Message {
-            role: Role::User,
-            content: vec![base64_block, blob_ref_block],
-        };
+        let msg = Message::new(Role::User, vec![base64_block, blob_ref_block]);
 
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"attachment""#));
@@ -223,6 +234,17 @@ mod tests {
         let without_text = Message::user_with_attachments("", vec![attachment.clone()]);
         assert_eq!(without_text.role, Role::User);
         assert_eq!(without_text.content, vec![attachment]);
+    }
+
+    #[test]
+    fn loaded_skills_is_omitted_from_wire_json() {
+        let msg = Message::user("check this").with_loaded_skills(vec!["rust".into(), "sql".into()]);
+
+        let value = serde_json::to_value(&msg).unwrap();
+
+        assert!(value.get("loaded_skills").is_none());
+        let decoded: Message = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.loaded_skills, Vec::<String>::new());
     }
 
     #[test]

@@ -20,6 +20,7 @@ use indoc::{formatdoc, indoc};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use thiserror::Error;
 
+use self::compaction::latest_compaction_conn;
 use self::schema::{migrate, store_message_blobs};
 use self::snapshots::link_message_snapshots;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
@@ -271,8 +272,18 @@ pub struct CompactionRecord {
     pub summary: String,
     /// Compaction trigger (`"manual"` or `"auto"`).
     pub trigger: String,
+    /// Host-tracked on-demand skills carried forward by this compaction summary.
+    pub active_skills: Vec<String>,
     /// Creation timestamp in Unix epoch milliseconds.
     pub created_at: i64,
+}
+
+impl CompactionRecord {
+    /// Reconstructs the leading compaction summary [`Message`] with its tracked active skills.
+    #[must_use]
+    pub fn to_summary_message(&self) -> Message {
+        Message::user(&self.summary).with_loaded_skills(self.active_skills.clone())
+    }
 }
 
 /// A contiguous conversation epoch within a persisted session, bounded by compaction records.
@@ -715,6 +726,7 @@ impl SessionStore {
 
         let persisted_content = store_message_blobs(&tx, &message.content, now)?;
         let content_json = serde_json::to_string(&persisted_content)?;
+        let loaded_skills_json = serde_json::to_string(&message.loaded_skills)?;
 
         let seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE session_id = ?1",
@@ -724,10 +736,10 @@ impl SessionStore {
 
         tx.execute(
             indoc! {"
-                INSERT INTO messages (session_id, seq, role, content, created_at)
-                VALUES (?1, ?2, ?3, ?4, ?5)
+                INSERT INTO messages (session_id, seq, role, content, loaded_skills, created_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
             "},
-            params![session_id, seq, role, content_json, now],
+            params![session_id, seq, role, content_json, loaded_skills_json, now],
         )?;
         let id = tx.last_insert_rowid();
         link_message_snapshots(&tx, session_id, seq, message)?;
@@ -741,6 +753,7 @@ impl SessionStore {
             message: Message {
                 role: message.role,
                 content: persisted_content,
+                loaded_skills: message.loaded_skills.clone(),
             },
             created_at: now,
         })
@@ -809,12 +822,15 @@ impl SessionStore {
                 let role = role_to_str(message.role);
                 let persisted_content = store_message_blobs(&tx, &message.content, now)?;
                 let content_json = serde_json::to_string(&persisted_content)?;
+                let loaded_skills_json = serde_json::to_string(&message.loaded_skills)?;
                 tx.execute(
                     indoc! {"
-                        INSERT INTO messages (session_id, seq, role, content, created_at)
-                        VALUES (?1, ?2, ?3, ?4, ?5)
+                        INSERT INTO messages (
+                            session_id, seq, role, content, loaded_skills, created_at
+                        )
+                        VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                     "},
-                    params![session_id, seq, role, content_json, now],
+                    params![session_id, seq, role, content_json, loaded_skills_json, now],
                 )?;
                 link_message_snapshots(&tx, session_id, seq, message)?;
             }
@@ -867,13 +883,14 @@ impl SessionStore {
         Ok(Message {
             role: message.role,
             content,
+            loaded_skills: message.loaded_skills.clone(),
         })
     }
 
     /// Loads all messages for `session_id` ordered by `seq` ascending.
     pub fn load_messages(&self, session_id: &str) -> Result<Vec<StoredMessage>, SessionError> {
         let mut stmt = self.conn.prepare(indoc! {"
-            SELECT id, session_id, seq, role, content, created_at
+            SELECT id, session_id, seq, role, content, loaded_skills, created_at
             FROM messages
             WHERE session_id = ?1
             ORDER BY seq ASC
@@ -886,20 +903,26 @@ impl SessionStore {
                 row.get::<_, i64>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
-                row.get::<_, i64>(5)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, i64>(6)?,
             ))
         })?;
 
         let mut messages = Vec::new();
         for row in rows {
-            let (id, session_id, seq, role_raw, content_raw, created_at) = row?;
+            let (id, session_id, seq, role_raw, content_raw, loaded_skills_raw, created_at) = row?;
             let role = role_from_str(&role_raw)?;
             let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
+            let loaded_skills: Vec<String> = serde_json::from_str(&loaded_skills_raw)?;
             messages.push(StoredMessage {
                 id,
                 session_id,
                 seq,
-                message: Message { role, content },
+                message: Message {
+                    role,
+                    content,
+                    loaded_skills,
+                },
                 created_at,
             });
         }
@@ -954,14 +977,18 @@ impl SessionStore {
         let min_seq = compaction.as_ref().map(|record| record.up_to_seq);
 
         let mut stmt = self.conn.prepare(indoc! {"
-            SELECT role, content
+            SELECT role, content, loaded_skills
             FROM messages
             WHERE session_id = ?1 AND (?2 IS NULL OR seq > ?2)
             ORDER BY seq DESC
             LIMIT ?3
         "})?;
         let rows = stmt.query_map(params![session_id, min_seq, sql_limit], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?;
         let mut messages = decode_message_rows(rows)?;
 
@@ -969,7 +996,7 @@ impl SessionStore {
         if let Some(record) = compaction
             && messages.len() < limit
         {
-            messages.insert(0, Message::user(record.summary));
+            messages.insert(0, record.to_summary_message());
             return Ok((messages, true));
         }
 
@@ -1088,40 +1115,30 @@ fn load_active_history_conn(
     conn: &Connection,
     session_id: &str,
 ) -> Result<(Vec<Message>, bool), SessionError> {
-    let latest_compaction: Option<(i64, String)> = conn
-        .query_row(
-            indoc! {"
-                SELECT up_to_seq, summary
-                FROM compactions
-                WHERE session_id = ?1
-                ORDER BY up_to_seq DESC, id DESC
-                LIMIT 1
-            "},
-            params![session_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-
-    let (up_to_seq, summary) = match latest_compaction {
-        Some((seq, summary)) => (seq, Some(summary)),
-        None => (-1, None),
-    };
+    let latest_compaction = latest_compaction_conn(conn, session_id)?;
+    let up_to_seq = latest_compaction
+        .as_ref()
+        .map_or(-1, |record| record.up_to_seq);
 
     let mut stmt = conn.prepare(indoc! {"
-        SELECT role, content
+        SELECT role, content, loaded_skills
         FROM messages
         WHERE session_id = ?1 AND seq > ?2
         ORDER BY seq ASC
     "})?;
     let rows = stmt.query_map(params![session_id, up_to_seq], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
     })?;
     let tail = decode_message_rows(rows)?;
 
-    match summary {
-        Some(summary) => {
+    match latest_compaction {
+        Some(record) => {
             let mut active = Vec::with_capacity(1 + tail.len());
-            active.push(Message::user(summary));
+            active.push(record.to_summary_message());
             active.extend(tail);
             Ok((active, true))
         }
@@ -1131,6 +1148,7 @@ fn load_active_history_conn(
 
 fn messages_match(persisted: &Message, incoming: &Message) -> bool {
     persisted.role == incoming.role
+        && persisted.loaded_skills == incoming.loaded_skills
         && persisted.content.len() == incoming.content.len()
         && persisted
             .content
@@ -1185,14 +1203,19 @@ fn format_concurrent_write_error(
 }
 
 fn decode_message_rows(
-    rows: impl Iterator<Item = rusqlite::Result<(String, String)>>,
+    rows: impl Iterator<Item = rusqlite::Result<(String, String, String)>>,
 ) -> Result<Vec<Message>, SessionError> {
     let mut messages = Vec::new();
     for row in rows {
-        let (role_raw, content_raw) = row?;
+        let (role_raw, content_raw, loaded_skills_raw) = row?;
         let role = role_from_str(&role_raw)?;
         let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
-        messages.push(Message { role, content });
+        let loaded_skills: Vec<String> = serde_json::from_str(&loaded_skills_raw)?;
+        messages.push(Message {
+            role,
+            content,
+            loaded_skills,
+        });
     }
     Ok(messages)
 }

@@ -114,9 +114,9 @@ fn append_and_load_messages_preserves_order_and_blocks() {
         .expect("create session");
 
     let msg_0 = Message::user("Read Cargo.toml");
-    let msg_1 = Message {
-        role: Role::Assistant,
-        content: vec![
+    let msg_1 = Message::new(
+        Role::Assistant,
+        vec![
             ContentBlock::Reasoning {
                 text: "Inspecting manifest".into(),
                 signature: Some("sig-1".into()),
@@ -128,15 +128,15 @@ fn append_and_load_messages_preserves_order_and_blocks() {
                 thought_signature: None,
             },
         ],
-    };
-    let msg_2 = Message {
-        role: Role::User,
-        content: vec![ContentBlock::ToolResult {
+    );
+    let msg_2 = Message::new(
+        Role::User,
+        vec![ContentBlock::ToolResult {
             call_id: "call-1".into(),
             content: "[workspace]".into(),
             is_error: false,
         }],
-    };
+    );
 
     let s0 = store
         .append_message("session-1", &msg_0)
@@ -319,21 +319,18 @@ fn open_errors_when_parent_cannot_be_created() {
 fn is_user_turn_excludes_tool_result_only_and_assistant_messages() {
     assert!(is_user_turn(&Message::user("hello")));
     assert!(!is_user_turn(&Message::assistant("hi")));
-    assert!(!is_user_turn(&Message {
-        role: Role::User,
-        content: Vec::new(),
-    }));
-    assert!(!is_user_turn(&Message {
-        role: Role::User,
-        content: vec![ContentBlock::ToolResult {
+    assert!(!is_user_turn(&Message::new(Role::User, Vec::new())));
+    assert!(!is_user_turn(&Message::new(
+        Role::User,
+        vec![ContentBlock::ToolResult {
             call_id: "call-1".into(),
             content: "ok".into(),
             is_error: false,
         }],
-    }));
-    assert!(is_user_turn(&Message {
-        role: Role::User,
-        content: vec![
+    )));
+    assert!(is_user_turn(&Message::new(
+        Role::User,
+        vec![
             ContentBlock::ToolResult {
                 call_id: "call-1".into(),
                 content: "ok".into(),
@@ -343,7 +340,7 @@ fn is_user_turn_excludes_tool_result_only_and_assistant_messages() {
                 text: "follow up".into(),
             },
         ],
-    }));
+    )));
 }
 
 #[test]
@@ -422,14 +419,14 @@ fn rewind_to_user_turn_skips_tool_results_and_validates_bounds() {
     store
         .append_message(
             "session-1",
-            &Message {
-                role: Role::User,
-                content: vec![ContentBlock::ToolResult {
+            &Message::new(
+                Role::User,
+                vec![ContentBlock::ToolResult {
                     call_id: "call-1".into(),
                     content: "tool output".into(),
                     is_error: false,
                 }],
-            },
+            ),
         )
         .expect("append tool result");
     store
@@ -684,9 +681,9 @@ fn append_message_deduplicates_blobs_and_hydrates_round_trip() {
     let encoded = BASE64_STANDARD.encode(raw_bytes);
     let expected_sha = sha256_hex(raw_bytes);
 
-    let msg = Message {
-        role: Role::User,
-        content: vec![
+    let msg = Message::new(
+        Role::User,
+        vec![
             ContentBlock::Text {
                 text: "Describe this".into(),
             },
@@ -698,7 +695,7 @@ fn append_message_deduplicates_blobs_and_hydrates_round_trip() {
                 },
             },
         ],
-    };
+    );
 
     let first = store
         .append_message("session-1", &msg)
@@ -742,9 +739,9 @@ fn append_message_deduplicates_blobs_and_hydrates_round_trip() {
 #[test]
 fn hydrate_message_errors_on_missing_blob() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
-    let msg = Message {
-        role: Role::User,
-        content: vec![ContentBlock::Attachment {
+    let msg = Message::new(
+        Role::User,
+        vec![ContentBlock::Attachment {
             media_type: "application/pdf".into(),
             filename: None,
             source: AttachmentSource::BlobRef {
@@ -752,7 +749,7 @@ fn hydrate_message_errors_on_missing_blob() {
                 size_bytes: 12,
             },
         }],
-    };
+    );
 
     let err = store
         .hydrate_message(&msg)
@@ -767,16 +764,16 @@ fn append_message_rejects_invalid_base64_attachment() {
         .create_session("session-1", "Bad base64", "model-a", "/work")
         .expect("create session-1");
 
-    let msg = Message {
-        role: Role::User,
-        content: vec![ContentBlock::Attachment {
+    let msg = Message::new(
+        Role::User,
+        vec![ContentBlock::Attachment {
             media_type: "image/png".into(),
             filename: None,
             source: AttachmentSource::Base64 {
                 data: "not valid base64!!!".into(),
             },
         }],
-    };
+    );
 
     let err = store
         .append_message("session-1", &msg)
@@ -797,9 +794,9 @@ fn fork_session_copies_metadata_messages_and_shares_blobs() {
 
     let raw_bytes = b"\x89PNG\r\n\x1a\nfork-blob";
     let payload = BASE64_STANDARD.encode(raw_bytes);
-    let msg_0 = Message {
-        role: Role::User,
-        content: vec![
+    let msg_0 = Message::new(
+        Role::User,
+        vec![
             ContentBlock::Text {
                 text: "turn 0".into(),
             },
@@ -809,7 +806,7 @@ fn fork_session_copies_metadata_messages_and_shares_blobs() {
                 source: AttachmentSource::Base64 { data: payload },
             },
         ],
-    };
+    );
     let msg_1 = Message::assistant("reply 0");
     let msg_2 = Message::user("turn 1");
 
@@ -1374,16 +1371,16 @@ fn load_hydrated_active_messages_hydrates_blobs_and_errors_on_missing_blob() {
     store
         .create_session("s1", "Hydrate active", "model-a", "/work")
         .expect("create session");
-    let attachment_msg = Message {
-        role: Role::User,
-        content: vec![ContentBlock::Attachment {
+    let attachment_msg = Message::new(
+        Role::User,
+        vec![ContentBlock::Attachment {
             media_type: "image/png".into(),
             filename: Some("diagram.png".into()),
             source: AttachmentSource::Base64 {
                 data: "iVBORw0KGgo=".into(),
             },
         }],
-    };
+    );
     store
         .append_message("s1", &Message::user("before compaction"))
         .expect("append pre-compaction message");
@@ -1965,20 +1962,11 @@ fn prune_and_gc_reclaim_orphan_blobs_while_preserving_shared_blobs() {
     store
         .append_message(
             "s-old",
-            &Message {
-                role: Role::User,
-                content: vec![shared_block.clone(), unique_block],
-            },
+            &Message::new(Role::User, vec![shared_block.clone(), unique_block]),
         )
         .expect("append to s-old");
     store
-        .append_message(
-            "s-keep",
-            &Message {
-                role: Role::User,
-                content: vec![shared_block],
-            },
-        )
+        .append_message("s-keep", &Message::new(Role::User, vec![shared_block]))
         .expect("append to s-keep");
 
     store.archive_session("s-old").expect("archive s-old");
@@ -2043,16 +2031,16 @@ fn vacuum_compacts_file_store_and_truncates_wal() {
     store
         .append_message(
             "s-big",
-            &Message {
-                role: Role::User,
-                content: vec![ContentBlock::Attachment {
+            &Message::new(
+                Role::User,
+                vec![ContentBlock::Attachment {
                     media_type: "application/octet-stream".to_owned(),
                     filename: Some("big.bin".to_owned()),
                     source: AttachmentSource::Base64 {
                         data: BASE64_STANDARD.encode(&big_payload),
                     },
                 }],
-            },
+            ),
         )
         .expect("append big blob");
     store.archive_session("s-big").expect("archive big");
@@ -2087,16 +2075,16 @@ fn append_turn_messages_allows_hydrated_attachment_prefix_and_mid_run_steering()
         .expect("create session");
 
     let payload = b"hello image bytes";
-    let user_with_img = Message {
-        role: Role::User,
-        content: vec![ContentBlock::Attachment {
+    let user_with_img = Message::new(
+        Role::User,
+        vec![ContentBlock::Attachment {
             media_type: "image/png".to_owned(),
             filename: Some("shot.png".to_owned()),
             source: AttachmentSource::Base64 {
                 data: BASE64_STANDARD.encode(payload),
             },
         }],
-    };
+    );
     store
         .append_message("s-attach", &user_with_img)
         .expect("persist attachment message");
@@ -2259,26 +2247,26 @@ fn append_turn_messages_rolls_back_atomically_on_invalid_attachment() {
     let valid_bytes = b"should roll back";
     let valid_sha = sha256_hex(valid_bytes);
     let messages = vec![
-        Message {
-            role: Role::User,
-            content: vec![ContentBlock::Attachment {
+        Message::new(
+            Role::User,
+            vec![ContentBlock::Attachment {
                 media_type: "image/png".to_owned(),
                 filename: Some("ok.png".to_owned()),
                 source: AttachmentSource::Base64 {
                     data: BASE64_STANDARD.encode(valid_bytes),
                 },
             }],
-        },
-        Message {
-            role: Role::User,
-            content: vec![ContentBlock::Attachment {
+        ),
+        Message::new(
+            Role::User,
+            vec![ContentBlock::Attachment {
                 media_type: "image/png".to_owned(),
                 filename: Some("bad.png".to_owned()),
                 source: AttachmentSource::Base64 {
                     data: "%%%not-valid-base64%%%".to_owned(),
                 },
             }],
-        },
+        ),
     ];
 
     let err = store
@@ -2419,4 +2407,117 @@ fn derive_session_title_normalizes_and_truncates() {
     for (label, prompt, expected) in cases {
         assert_eq!(derive_session_title(prompt), expected, "case: {label}");
     }
+}
+
+#[test]
+fn loaded_skills_and_compaction_active_skills_round_trip_across_resume_fork_and_rewind() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s-skills", "Skills", TEST_MODEL, "/tmp")
+        .expect("create session");
+
+    let msg0 = Message::user("first").with_loaded_skills(vec!["rust".into()]);
+    let stored0 = store
+        .append_message("s-skills", &msg0)
+        .expect("append msg0");
+    assert_eq!(stored0.message.loaded_skills, vec!["rust"]);
+
+    let msg1 = Message::assistant("reply");
+    let msg2 = Message::user("second").with_loaded_skills(vec!["sql".into()]);
+    store
+        .append_turn_messages(
+            "s-skills",
+            &[msg0.clone(), msg1.clone(), msg2.clone()],
+            1,
+            false,
+        )
+        .expect("append turn messages");
+
+    // Divergent loaded_skills on an already-persisted prefix must be rejected as ConcurrentWrite.
+    let err = store
+        .append_turn_messages(
+            "s-skills",
+            &[
+                Message::user("first").with_loaded_skills(vec!["different".into()]),
+                msg1.clone(),
+                msg2.clone(),
+                Message::assistant("reply 2"),
+            ],
+            3,
+            false,
+        )
+        .expect_err("mismatched loaded_skills must conflict");
+    assert!(matches!(err, SessionError::ConcurrentWrite { .. }));
+
+    let loaded = store.load_messages("s-skills").expect("load messages");
+    assert_eq!(loaded[0].message.loaded_skills, vec!["rust"]);
+    assert_eq!(loaded[1].message.loaded_skills, Vec::<String>::new());
+    assert_eq!(loaded[2].message.loaded_skills, vec!["sql"]);
+    assert_eq!(
+        store
+            .hydrate_message(&loaded[0].message)
+            .expect("hydrate")
+            .loaded_skills,
+        vec!["rust"]
+    );
+
+    let summary_text = "<compaction-summary>Compacted</compaction-summary>";
+    let record = store
+        .record_compaction_with_skills("s-skills", 1, summary_text, "manual", &["rust".to_owned()])
+        .expect("record compaction with skills");
+    assert_eq!(record.active_skills, vec!["rust"]);
+    assert_eq!(
+        record.to_summary_message(),
+        Message::user(summary_text).with_loaded_skills(vec!["rust".into()])
+    );
+
+    let active = store
+        .load_active_messages("s-skills")
+        .expect("load active messages");
+    assert_eq!(active.len(), 2);
+    assert_eq!(active[0].loaded_skills, vec!["rust"]);
+    assert_eq!(active[1].loaded_skills, vec!["sql"]);
+
+    let (recent, has_summary) = store
+        .load_recent_messages("s-skills", 5)
+        .expect("load recent messages");
+    assert!(has_summary);
+    assert_eq!(recent[0].loaded_skills, vec!["rust"]);
+    assert_eq!(recent[1].loaded_skills, vec!["sql"]);
+
+    let epoch_msgs = store
+        .load_epoch_messages("s-skills", 0, 2)
+        .expect("load epoch messages");
+    assert_eq!(epoch_msgs[0].loaded_skills, vec!["rust"]);
+    assert_eq!(epoch_msgs[2].loaded_skills, vec!["sql"]);
+
+    let forked = store
+        .fork_session("s-skills", ForkPoint::Head)
+        .expect("fork session");
+    let forked_active = store
+        .load_active_messages(&forked.id)
+        .expect("load forked active messages");
+    assert_eq!(forked_active.len(), 2);
+    assert_eq!(forked_active[0].loaded_skills, vec!["rust"]);
+    assert_eq!(forked_active[1].loaded_skills, vec!["sql"]);
+    let forked_compaction = store
+        .latest_compaction(&forked.id)
+        .expect("load forked compaction")
+        .expect("forked compaction exists");
+    assert_eq!(forked_compaction.active_skills, vec!["rust"]);
+
+    store
+        .rewind("s-skills", RewindTarget::AfterUserTurn(0))
+        .expect("rewind to first turn");
+    assert!(
+        store
+            .latest_compaction("s-skills")
+            .expect("check compaction after rewind")
+            .is_none()
+    );
+    let rewound = store
+        .load_active_messages("s-skills")
+        .expect("load rewound messages");
+    assert_eq!(rewound.len(), 1);
+    assert_eq!(rewound[0].loaded_skills, vec!["rust"]);
 }

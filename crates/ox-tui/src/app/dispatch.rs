@@ -970,8 +970,8 @@ impl App {
         }
 
         if self.is_manual_compacting() {
-            let (text, attachments) = self.take_composer_submission();
-            self.queue_pending_submit(text, attachments);
+            let (text, attachments, loaded_skills) = self.take_composer_submission();
+            self.queue_pending_submit(text, attachments, loaded_skills);
             return None;
         }
 
@@ -1018,16 +1018,20 @@ impl App {
     }
 
     fn handle_busy_submit(&mut self) -> AppAction {
-        let (text, attachments) = self.take_composer_submission();
+        let (text, attachments, loaded_skills) = self.take_composer_submission();
         AppAction::Steer {
-            message: SteeringMessage::new(text, attachments),
+            message: SteeringMessage::new(text, attachments).with_loaded_skills(loaded_skills),
             mode: SteeringMode::Queue,
         }
     }
 
     fn handle_prompt_submit(&mut self) -> AppAction {
-        let (text, attachments) = self.take_composer_submission();
-        AppAction::Submit { text, attachments }
+        let (text, attachments, loaded_skills) = self.take_composer_submission();
+        AppAction::Submit {
+            text,
+            attachments,
+            loaded_skills,
+        }
     }
 
     fn handle_steer_interrupt(&mut self) -> Option<AppAction> {
@@ -1038,32 +1042,32 @@ impl App {
         {
             return None;
         }
-        let (text, attachments) = self.take_composer_submission();
+        let (text, attachments, loaded_skills) = self.take_composer_submission();
         Some(AppAction::Steer {
-            message: SteeringMessage::new(text, attachments),
+            message: SteeringMessage::new(text, attachments).with_loaded_skills(loaded_skills),
             mode: SteeringMode::Interrupt,
         })
     }
 
-    fn take_composer_submission(&mut self) -> (String, Vec<ContentBlock>) {
+    fn take_composer_submission(&mut self) -> (String, Vec<ContentBlock>, Vec<String>) {
         self.activity.clear_typing();
         let text = self.composer.take_expanded_input();
         if !text.trim().is_empty() {
             self.composer.record_history(&text);
         }
-        let expanded = self.expand_skills_if_present(text);
+        let (expanded, loaded_skills) = self.expand_skills_if_present(text);
         let attachments = self
             .composer
             .pending_attachments
             .drain(..)
             .map(|att| att.block)
             .collect();
-        (expanded, attachments)
+        (expanded, attachments, loaded_skills)
     }
 
-    fn expand_skills_if_present(&self, text: String) -> String {
+    fn expand_skills_if_present(&self, text: String) -> (String, Vec<String>) {
         let Some(skills) = self.session.skills.as_deref() else {
-            return text;
+            return (text, Vec::new());
         };
         let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
         router.expand_inline_skills(&text, skills)
@@ -1210,11 +1214,15 @@ impl App {
                 None
             }
 
-            CommandEffect::SubmitPrompt(prompt) => self.guard_idle(
+            CommandEffect::SubmitPrompt {
+                text,
+                loaded_skills,
+            } => self.guard_idle(
                 "Cannot submit prompt while the agent is busy.",
                 AppAction::Submit {
-                    text: prompt,
+                    text,
                     attachments: Vec::new(),
+                    loaded_skills,
                 },
             ),
 

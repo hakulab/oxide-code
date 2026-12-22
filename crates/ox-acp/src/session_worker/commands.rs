@@ -135,6 +135,9 @@ impl SessionWorker {
                                 &mut queued.user_message,
                                 format_skill_prompt(&name, &body, &args),
                             );
+                            if !queued.user_message.loaded_skills.contains(&name) {
+                                queued.user_message.loaded_skills.push(name);
+                            }
                             self.prompt_queue.push_back(QueuedWork::Prompt(queued));
                         }
                         Err(err) => {

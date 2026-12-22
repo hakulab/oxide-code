@@ -419,7 +419,7 @@ async fn run_compaction(
         stored = lock_unpoisoned(store).latest_compaction(id)?;
         stored
             .as_ref()
-            .filter(|record| messages.first() == Some(&Message::user(&record.summary)))
+            .filter(|record| messages.first() == Some(&record.to_summary_message()))
             .map(|record| extract_prior_summary(messages).unwrap_or(&record.summary))
     } else {
         extract_prior_summary(messages)
@@ -508,10 +508,16 @@ fn persist_compaction(
 
     let start_seq = stored.first().map_or(0, |m| m.seq);
     let summary = attach_archive_pointer(&outcome.summary, session_id, start_seq, up_to_seq);
-    _ = guard.record_compaction(session_id, up_to_seq, &summary, outcome.trigger.as_str())?;
+    _ = guard.record_compaction_with_skills(
+        session_id,
+        up_to_seq,
+        &summary,
+        outcome.trigger.as_str(),
+        &outcome.active_skills,
+    )?;
     outcome.summary.clone_from(&summary);
     if let Some(first) = next_messages.first_mut() {
-        *first = Message::user(summary);
+        *first = Message::user(summary).with_loaded_skills(outcome.active_skills.clone());
     }
     Ok(())
 }

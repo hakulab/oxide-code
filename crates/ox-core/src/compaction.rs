@@ -11,11 +11,10 @@ use thiserror::Error;
 use crate::budget::{allocate_fair_budgets, truncate_chars_with_marker};
 use crate::config::CompactionConfig;
 use crate::escape_xml_attr;
-use crate::mailbox::PEER_MESSAGE_PREFIX;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 use crate::plugin::{CompactionRpcParams, PluginError, PluginManager};
 use crate::session::{SessionError, is_user_turn};
-use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillActivation, SkillRegistry, format_skill_block};
+use crate::skills::{SkillActivation, SkillRegistry, format_skill_block};
 use crate::subagent::INVOKE_SUBAGENT_TOOL_NAME;
 use crate::tools::ToolRegistry;
 
@@ -115,6 +114,8 @@ pub struct CompactionOutcome {
     pub trigger: CompactionTrigger,
     /// Number of leading messages replaced by the summary.
     pub compacted_prefix_len: usize,
+    /// Host-tracked on-demand skill names carried forward in the compaction summary.
+    pub active_skills: Vec<String>,
 }
 
 /// Parsed representation of a `<compaction-summary>` message.
@@ -292,118 +293,50 @@ pub fn parse_compaction_summary(text: &str) -> Option<CompactionSummaryView> {
     })
 }
 
-/// Collects on-demand skill names active in `prefix` or `prior_summary`, loads their bodies from
+/// Collects host-tracked on-demand skill names active in `prefix`, loads their bodies from
 /// `skills` (skipping [`SkillActivation::Always`] skills), and formats an `<active-skills>` block
 /// bounded by [`MAX_PRESERVED_SKILLS_CHARS`].
-pub fn extract_active_skills_block(
-    prefix: &[Message],
-    prior_summary: Option<&str>,
-    skills: &SkillRegistry,
-) -> Option<String> {
-    extract_active_skills_block_excluding(prefix, prior_summary, skills, &[])
+pub fn extract_active_skills_block(prefix: &[Message], skills: &SkillRegistry) -> Option<String> {
+    extract_active_skills_excluding(prefix, skills, &[]).0
 }
 
-pub(crate) fn extract_active_skills_block_excluding(
+pub(crate) fn extract_active_skills_excluding(
     prefix: &[Message],
-    prior_summary: Option<&str>,
     skills: &SkillRegistry,
     pinned_skills: &[String],
-) -> Option<String> {
-    let mut names = collect_active_skill_names(prefix, prior_summary);
+) -> (Option<String>, Vec<String>) {
+    let mut names = collect_active_skill_names(prefix);
     for pinned in pinned_skills {
         names.remove(pinned.trim());
     }
     format_active_skills_block_with_budget(&names, skills, MAX_PRESERVED_SKILLS_CHARS)
 }
 
-/// Collects skill names already loaded in the active conversation history.
+/// Collects host-tracked skill names already loaded in the active conversation history.
 ///
-/// Skips a leading `<compaction-summary>` message so skills listed in `<active-skills>` can be
-/// re-injected after compaction.
+/// Skips a leading `<compaction-summary>` message so skills preserved across compaction can
+/// re-fire on matching tool calls in the post-compaction epoch.
 pub(crate) fn collect_loaded_skill_names(messages: &[Message]) -> BTreeSet<String> {
     let active_messages = if extract_prior_summary(messages).is_some() {
         &messages[1..]
     } else {
         messages
     };
-    collect_active_skill_names(active_messages, None)
+    collect_active_skill_names(active_messages)
 }
 
-fn collect_active_skill_names(prefix: &[Message], prior_summary: Option<&str>) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-
-    if let Some(prior) = prior_summary
-        && let Some(section) =
-            extract_tag_inner(prior, ACTIVE_SKILLS_OPEN_TAG, ACTIVE_SKILLS_CLOSE_TAG)
-    {
-        collect_skill_tag_names(section, &mut names);
-    }
-
-    let mut pending_load_skills: HashMap<&str, String> = HashMap::new();
-
-    for msg in prefix {
-        if msg.role == Role::Assistant
-            && msg
-                .content
-                .iter()
-                .any(|block| matches!(block, ContentBlock::ToolCall { .. }))
-        {
-            pending_load_skills.clear();
-        }
-        for block in &msg.content {
-            match block {
-                ContentBlock::ToolCall {
-                    id,
-                    name,
-                    arguments,
-                    ..
-                } if name == LOAD_SKILL_TOOL_NAME => {
-                    if let Some(skill_name) = arguments
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        pending_load_skills.insert(id.as_str(), skill_name.to_owned());
-                    }
-                }
-
-                ContentBlock::ToolResult {
-                    call_id,
-                    content,
-                    is_error,
-                } => {
-                    let pending_skill = pending_load_skills.remove(call_id.as_str());
-                    if *is_error {
-                        continue;
-                    }
-                    if let Some(skill_name) = pending_skill
-                        && !content.starts_with(r#"<skill name=""#)
-                    {
-                        names.insert(skill_name);
-                    }
-                    collect_skill_tag_names(content, &mut names);
-                }
-
-                ContentBlock::Text { text }
-                    if msg.role == Role::User && !text.starts_with(PEER_MESSAGE_PREFIX) =>
-                {
-                    collect_skill_tag_names(text, &mut names);
-                }
-
-                _ => {}
-            }
-        }
-    }
-
-    names
+fn collect_active_skill_names(messages: &[Message]) -> BTreeSet<String> {
+    messages
+        .iter()
+        .flat_map(|msg| msg.loaded_skills.iter().cloned())
+        .collect()
 }
 
 fn format_active_skills_block_with_budget(
     names: &BTreeSet<String>,
     skills: &SkillRegistry,
     max_chars: usize,
-) -> Option<String> {
+) -> (Option<String>, Vec<String>) {
     let mut loaded = Vec::new();
     for name in names {
         let Some(skill) = skills.get(name) else {
@@ -419,8 +352,10 @@ fn format_active_skills_block_with_budget(
     }
 
     if loaded.is_empty() {
-        return None;
+        return (None, Vec::new());
     }
+
+    let preserved_skills: Vec<String> = loaded.iter().map(|(name, _)| (*name).to_owned()).collect();
 
     let wrapper_overhead: usize = loaded
         .iter()
@@ -452,11 +387,14 @@ fn format_active_skills_block_with_budget(
         }
     }
 
-    Some(formatdoc! {"
-        {ACTIVE_SKILLS_OPEN_TAG}
-        {entries}
-        {ACTIVE_SKILLS_CLOSE_TAG}"
-    })
+    (
+        Some(formatdoc! {"
+            {ACTIVE_SKILLS_OPEN_TAG}
+            {entries}
+            {ACTIVE_SKILLS_CLOSE_TAG}"
+        }),
+        preserved_skills,
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -734,8 +672,8 @@ pub(crate) async fn compact_messages(
     let prefix = &messages[..cut];
     let kept = &messages[cut..];
 
-    let active_skills =
-        extract_active_skills_block_excluding(prefix, prior_summary, req.skills, req.pinned_skills);
+    let (active_skills, preserved_skills) =
+        extract_active_skills_excluding(prefix, req.skills, req.pinned_skills);
     let subagent_outputs = extract_subagent_outputs_block(prefix, prior_summary);
     let previous_summary = prior_summary
         .map(strip_envelope_blocks)
@@ -784,7 +722,7 @@ pub(crate) async fn compact_messages(
     );
 
     let mut next_messages = Vec::with_capacity(kept.len() + 1);
-    next_messages.push(Message::user(wrapped.clone()));
+    next_messages.push(Message::user(wrapped.clone()).with_loaded_skills(preserved_skills.clone()));
     next_messages.extend_from_slice(kept);
 
     let outcome = CompactionOutcome {
@@ -793,6 +731,7 @@ pub(crate) async fn compact_messages(
         summary: wrapped,
         trigger: req.trigger,
         compacted_prefix_len: cut,
+        active_skills: preserved_skills,
     };
 
     Ok((next_messages, outcome))
@@ -1071,23 +1010,6 @@ fn parse_seq_range(raw: &str) -> Option<(i64, i64)> {
         Some((start, end))
     } else {
         None
-    }
-}
-
-fn collect_skill_tag_names(text: &str, out: &mut BTreeSet<String>) {
-    let mut open_tags = Vec::new();
-    for line in text.lines() {
-        if let Some(name) = line
-            .strip_prefix(r#"<skill name=""#)
-            .and_then(|s| s.strip_suffix(r#"">"#))
-            .filter(|n| !n.is_empty() && !n.contains('"'))
-        {
-            open_tags.push(name);
-        } else if line == "</skill>"
-            && let Some(name) = open_tags.pop()
-        {
-            out.insert(unescape_xml_attr(name));
-        }
     }
 }
 

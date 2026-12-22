@@ -170,6 +170,7 @@ pub struct PendingAttachment {
 pub struct PendingSubmit {
     pub text: String,
     pub attachments: Vec<ContentBlock>,
+    pub loaded_skills: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +195,7 @@ pub enum AppAction {
     Submit {
         text: String,
         attachments: Vec<ContentBlock>,
+        loaded_skills: Vec<String>,
     },
     Steer {
         message: SteeringMessage,

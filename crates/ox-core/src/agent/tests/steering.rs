@@ -1163,9 +1163,9 @@ async fn user_steering_allowed_by_user_prompt_submit_hook_applies_injected_conte
         .collect()
         .await;
 
-    let expected_message = Message {
-        role: crate::message::Role::User,
-        content: vec![
+    let expected_message = Message::new(
+        crate::message::Role::User,
+        vec![
             ContentBlock::Text {
                 text: "Also check formatting.".into(),
             },
@@ -1173,7 +1173,7 @@ async fn user_steering_allowed_by_user_prompt_submit_hook_applies_injected_conte
                 text: "steer-hook-context".into(),
             },
         ],
-    };
+    );
     assert!(events.iter().any(|event| matches!(
         event,
         AgentEvent::SteeringInjected {

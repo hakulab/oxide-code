@@ -451,9 +451,9 @@ fn replay_request() -> Request {
         system: Some("You are helpful.".into()),
         messages: vec![
             Message::user("Read Cargo.toml"),
-            Message {
-                role: Role::Assistant,
-                content: vec![
+            Message::new(
+                Role::Assistant,
+                vec![
                     ContentBlock::Reasoning {
                         text: "Need to inspect Cargo.toml".into(),
                         signature: Some("sig-replay".into()),
@@ -468,15 +468,15 @@ fn replay_request() -> Request {
                         thought_signature: None,
                     },
                 ],
-            },
-            Message {
-                role: Role::User,
-                content: vec![ContentBlock::ToolResult {
+            ),
+            Message::new(
+                Role::User,
+                vec![ContentBlock::ToolResult {
                     call_id: "tool_use_99".into(),
                     content: "[workspace]".into(),
                     is_error: true,
                 }],
-            },
+            ),
         ],
         tools: vec![ToolSpec {
             name: "read_file".into(),
@@ -627,9 +627,9 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
     let req = Request {
         model: "claude-sonnet-5-5".into(),
         system: None,
-        messages: vec![Message {
-            role: Role::User,
-            content: vec![
+        messages: vec![Message::new(
+            Role::User,
+            vec![
                 ContentBlock::Text {
                     text: "Inspect these".into(),
                 },
@@ -648,7 +648,7 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
                     },
                 },
             ],
-        }],
+        )],
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
@@ -690,14 +690,14 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
     ];
     for (media_type, source) in invalid_cases {
         let invalid_req = Request {
-            messages: vec![Message {
-                role: Role::User,
-                content: vec![ContentBlock::Attachment {
+            messages: vec![Message::new(
+                Role::User,
+                vec![ContentBlock::Attachment {
                     media_type: media_type.into(),
                     filename: None,
                     source,
                 }],
-            }],
+            )],
             ..req.clone()
         };
         let err = AnthropicRequest::from_request(&invalid_req).expect_err(media_type);
@@ -742,16 +742,16 @@ fn skips_unsigned_reasoning_and_omits_empty_messages() {
         system: None,
         messages: vec![
             Message::user("hi"),
-            Message {
-                role: Role::Assistant,
-                content: vec![ContentBlock::Reasoning {
+            Message::new(
+                Role::Assistant,
+                vec![ContentBlock::Reasoning {
                     text: "unsigned-only thought".into(),
                     signature: None,
                 }],
-            },
-            Message {
-                role: Role::Assistant,
-                content: vec![
+            ),
+            Message::new(
+                Role::Assistant,
+                vec![
                     ContentBlock::Reasoning {
                         text: "unsigned thought".into(),
                         signature: None,
@@ -764,7 +764,7 @@ fn skips_unsigned_reasoning_and_omits_empty_messages() {
                         text: "visible reply".into(),
                     },
                 ],
-            },
+            ),
         ],
         tools: Vec::new(),
         max_output_tokens: None,

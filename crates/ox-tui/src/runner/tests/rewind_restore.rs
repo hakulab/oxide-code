@@ -164,15 +164,15 @@ fn seed_session_with_created_file_snapshot(
     std::fs::write(&created_path, b"new content").expect("write created");
     let msgs = vec![
         Message::user("create file"),
-        Message {
-            role: Role::Assistant,
-            content: vec![ContentBlock::ToolCall {
+        Message::new(
+            Role::Assistant,
+            vec![ContentBlock::ToolCall {
                 id: "call-create".into(),
                 name: "write".into(),
                 arguments: serde_json::json!({ "path": "created.txt" }),
                 thought_signature: None,
             }],
-        },
+        ),
         Message::assistant("done"),
     ];
     {

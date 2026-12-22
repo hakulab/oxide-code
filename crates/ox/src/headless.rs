@@ -223,10 +223,7 @@ fn build_user_message(prompt: String, attachments: Vec<ContentBlock>) -> Message
     let mut content = Vec::with_capacity(1 + attachments.len());
     content.push(ContentBlock::Text { text: prompt });
     content.extend(attachments);
-    Message {
-        role: Role::User,
-        content,
-    }
+    Message::new(Role::User, content)
 }
 
 async fn shutdown_headless_runtime(
@@ -1220,9 +1217,9 @@ mod tests {
 
     #[tokio::test]
     async fn render_agent_stream_reports_injected_steering_to_stderr() {
-        let injected = Message {
-            role: ox_core::message::Role::User,
-            content: vec![
+        let injected = Message::new(
+            ox_core::message::Role::User,
+            vec![
                 ContentBlock::Text {
                     text: "[Message from session:peer-1]: rebase now".into(),
                 },
@@ -1234,7 +1231,7 @@ mod tests {
                     },
                 },
             ],
-        };
+        );
         let (result, stdout, stderr) = render_events(vec![
             AgentEvent::TextDelta("partial".into()),
             AgentEvent::SteeringInjected {

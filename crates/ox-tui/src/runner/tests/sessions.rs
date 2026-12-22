@@ -777,6 +777,7 @@ fn resume_and_manual_compact_project_compaction_summary_card_identically() {
                 summary: wrapped_summary.to_owned(),
                 trigger: CompactionTrigger::Manual,
                 compacted_prefix_len: 4,
+                active_skills: Vec::new(),
             },
         )),
         0,
@@ -965,7 +966,7 @@ async fn clear_preserves_history_and_the_prompt_queued_during_plugin_loading() {
     let messages = vec![Message::user("first"), Message::assistant("reply")];
     let mut app = test_app().with_messages(messages.clone());
     app.begin_plugin_load(PluginLoadKind::Startup);
-    app.queue_pending_submit("follow up".into(), Vec::new());
+    app.queue_pending_submit("follow up".into(), Vec::new(), Vec::new());
     app.set_input("/clear".into());
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
     let mut events = stream::iter([Ok(Event::Key(key(KeyCode::Enter)))]);
@@ -1500,6 +1501,7 @@ fn compact_main_session_for_test(
         summary: summary.to_owned(),
         trigger,
         compacted_prefix_len: 4,
+        active_skills: Vec::new(),
     };
     CompactPrepared::Mock {
         original_messages: messages,
