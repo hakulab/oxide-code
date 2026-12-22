@@ -18,6 +18,7 @@ use ox_core::client::{StopReason, Usage};
 use ox_core::commands::HeadlessCommandCatalog;
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{ContentBlock, Message};
+use ox_core::prompt::PromptSection;
 use ox_core::session::{SessionLease, SessionStore, derive_session_title};
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::RpcError;
@@ -104,6 +105,10 @@ pub(crate) enum SessionCommand {
         value: String,
     },
     RefreshCommands,
+    RefreshPluginManifest {
+        plugin_name: String,
+        refreshed_prompt_sections: Option<Vec<PromptSection>>,
+    },
     CancelSession {
         id: Option<Value>,
     },
@@ -277,6 +282,15 @@ impl SessionWorker {
             } => self.handle_set_config_option(id, &config_id, &value).await == WriteStatus::Closed,
 
             SessionCommand::RefreshCommands => self.refresh_commands().await == WriteStatus::Closed,
+
+            SessionCommand::RefreshPluginManifest {
+                plugin_name,
+                refreshed_prompt_sections,
+            } => {
+                self.apply_plugin_manifest_refresh(&plugin_name, refreshed_prompt_sections)
+                    .await
+                    == WriteStatus::Closed
+            }
 
             SessionCommand::CancelSession { id } => {
                 self.in_flight_commands.cancel_all();
@@ -647,6 +661,15 @@ impl SessionWorker {
                 .then_some(WorkerControl::OutputClosed),
 
             SessionCommand::RefreshCommands => (self.refresh_commands().await
+                == WriteStatus::Closed)
+                .then_some(WorkerControl::OutputClosed),
+
+            SessionCommand::RefreshPluginManifest {
+                plugin_name,
+                refreshed_prompt_sections,
+            } => (self
+                .apply_plugin_manifest_refresh(&plugin_name, refreshed_prompt_sections)
+                .await
                 == WriteStatus::Closed)
                 .then_some(WorkerControl::OutputClosed),
 

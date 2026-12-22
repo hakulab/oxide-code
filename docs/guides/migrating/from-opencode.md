@@ -76,7 +76,7 @@ In `ox`, plugins are standalone executables speaking the [plugin protocol][Plugi
 
 - **Uniform host enforcement**: Plugin tools and hooks run under host-side `timeout_ms`, cancellation (`$/cancelRequest`), and permission gates.
 
-[^mcp-oauth]: Planned remote MCP OAuth 2.1, pagination caps, and auto-reconnect in `ox-plugin-mcp`, tracked in [#1494][Issue 1494].
+[^mcp-oauth]: Planned remote MCP OAuth 2.1 in `ox-plugin-mcp`, tracked in [#1494][Issue 1494].
 
 [^model-catalog]: Planned official model catalog and pricing sync plugin backed by `models.dev` and `/v1/models`, tracked in [#1478][Issue 1478].
 

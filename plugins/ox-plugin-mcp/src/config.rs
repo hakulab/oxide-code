@@ -14,6 +14,8 @@ use crate::protocol::{COMMAND_NAME_SEPARATOR, TOOL_NAME_SEPARATOR};
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 /// Default per-server startup timeout for connecting and discovering tools and prompts (30 seconds).
 const DEFAULT_STARTUP_TIMEOUT_MS: u64 = 30_000;
+/// Default maximum number of paginated `tools/list` or `prompts/list` pages fetched per call.
+const DEFAULT_MAX_LIST_PAGES: usize = 64;
 
 const fn default_defer_tools() -> bool {
     true
@@ -62,6 +64,8 @@ pub struct McpConfig {
     pub timeout_ms: Option<u64>,
     /// Default startup timeout in milliseconds for servers that omit `startup_timeout_ms`.
     pub startup_timeout_ms: Option<u64>,
+    /// Default maximum number of pages fetched for paginated list requests.
+    pub max_list_pages: Option<usize>,
     /// Configured MCP servers keyed by namespace name.
     #[serde(default, alias = "mcpServers")]
     pub servers: BTreeMap<String, McpServerConfig>,
@@ -73,6 +77,7 @@ impl Default for McpConfig {
             defer_tools: default_defer_tools(),
             timeout_ms: None,
             startup_timeout_ms: None,
+            max_list_pages: None,
             servers: BTreeMap::new(),
         }
     }
@@ -104,6 +109,14 @@ impl McpServerConfig {
             Self::Http(http) => http.startup_timeout(),
         }
     }
+
+    /// Returns the effective maximum page count for paginated list calls.
+    pub const fn max_list_pages(&self) -> usize {
+        match self {
+            Self::Stdio(stdio) => stdio.max_list_pages(),
+            Self::Http(http) => http.max_list_pages(),
+        }
+    }
 }
 
 /// Configuration for a stdio MCP server.
@@ -128,6 +141,8 @@ pub struct StdioServerConfig {
     pub timeout_ms: Option<u64>,
     /// Per-server startup timeout in milliseconds. Defaults to `timeout_ms`, or 30 seconds.
     pub startup_timeout_ms: Option<u64>,
+    /// Maximum number of pages fetched for paginated list requests.
+    pub max_list_pages: Option<usize>,
     /// Optional per-server override for `defer_tools`.
     pub defer_tools: Option<bool>,
 }
@@ -148,6 +163,7 @@ impl fmt::Debug for StdioServerConfig {
             .field("clear_proxy", &self.clear_proxy)
             .field("timeout_ms", &self.timeout_ms)
             .field("startup_timeout_ms", &self.startup_timeout_ms)
+            .field("max_list_pages", &self.max_list_pages)
             .field("defer_tools", &self.defer_tools)
             .finish()
     }
@@ -183,6 +199,11 @@ impl StdioServerConfig {
     pub fn startup_timeout(&self) -> Duration {
         resolve_startup_timeout(self.startup_timeout_ms, self.timeout_ms)
     }
+
+    /// Returns the effective maximum page count for paginated list calls.
+    pub const fn max_list_pages(&self) -> usize {
+        resolve_max_list_pages(self.max_list_pages)
+    }
 }
 
 /// Configuration for a Streamable HTTP MCP server.
@@ -211,6 +232,8 @@ pub struct HttpServerConfig {
     pub timeout_ms: Option<u64>,
     /// Per-server startup timeout in milliseconds. Defaults to `timeout_ms`, or 30 seconds.
     pub startup_timeout_ms: Option<u64>,
+    /// Maximum number of pages fetched for paginated list requests.
+    pub max_list_pages: Option<usize>,
     /// Optional per-server override for `defer_tools`.
     pub defer_tools: Option<bool>,
 }
@@ -244,6 +267,7 @@ impl fmt::Debug for HttpServerConfig {
             .field("no_proxy", &self.no_proxy)
             .field("timeout_ms", &self.timeout_ms)
             .field("startup_timeout_ms", &self.startup_timeout_ms)
+            .field("max_list_pages", &self.max_list_pages)
             .field("defer_tools", &self.defer_tools)
             .finish()
     }
@@ -259,6 +283,11 @@ impl HttpServerConfig {
     pub fn startup_timeout(&self) -> Duration {
         resolve_startup_timeout(self.startup_timeout_ms, self.timeout_ms)
     }
+
+    /// Returns the effective maximum page count for paginated list calls.
+    pub const fn max_list_pages(&self) -> usize {
+        resolve_max_list_pages(self.max_list_pages)
+    }
 }
 
 fn resolve_timeout(timeout_ms: Option<u64>) -> Duration {
@@ -271,6 +300,13 @@ fn resolve_startup_timeout(startup_timeout_ms: Option<u64>, timeout_ms: Option<u
             .or(timeout_ms)
             .unwrap_or(DEFAULT_STARTUP_TIMEOUT_MS),
     )
+}
+
+const fn resolve_max_list_pages(max_list_pages: Option<usize>) -> usize {
+    match max_list_pages {
+        Some(limit) => limit,
+        None => DEFAULT_MAX_LIST_PAGES,
+    }
 }
 
 impl McpConfig {
@@ -310,6 +346,7 @@ impl McpConfig {
             clear_proxy: false,
             timeout_ms: None,
             startup_timeout_ms: None,
+            max_list_pages: None,
             defer_tools: None,
         });
         validate_server(name, &server)?;
@@ -330,6 +367,7 @@ impl McpConfig {
             no_proxy: false,
             timeout_ms: None,
             startup_timeout_ms: None,
+            max_list_pages: None,
             defer_tools: None,
         });
         validate_server(name, &server)?;
@@ -342,18 +380,27 @@ impl McpConfig {
         server.defer_tools().unwrap_or(self.defer_tools)
     }
 
-    /// Returns a copy of `server` with top-level timeout defaults applied.
+    /// Returns a copy of `server` with top-level timeout and pagination defaults applied.
     pub fn resolve_server(&self, server: &McpServerConfig) -> McpServerConfig {
         let mut resolved = server.clone();
-        let (timeout_ms, startup_timeout_ms) = match &mut resolved {
-            McpServerConfig::Stdio(stdio) => (&mut stdio.timeout_ms, &mut stdio.startup_timeout_ms),
-            McpServerConfig::Http(http) => (&mut http.timeout_ms, &mut http.startup_timeout_ms),
+        let (timeout_ms, startup_timeout_ms, max_list_pages) = match &mut resolved {
+            McpServerConfig::Stdio(stdio) => (
+                &mut stdio.timeout_ms,
+                &mut stdio.startup_timeout_ms,
+                &mut stdio.max_list_pages,
+            ),
+            McpServerConfig::Http(http) => (
+                &mut http.timeout_ms,
+                &mut http.startup_timeout_ms,
+                &mut http.max_list_pages,
+            ),
         };
         *startup_timeout_ms = startup_timeout_ms
             .or(self.startup_timeout_ms)
             .or(*timeout_ms)
             .or(self.timeout_ms);
         *timeout_ms = timeout_ms.or(self.timeout_ms);
+        *max_list_pages = max_list_pages.or(self.max_list_pages);
         resolved
     }
 
@@ -367,6 +414,11 @@ impl McpConfig {
         if self.startup_timeout_ms == Some(0) {
             return Err(ConfigError::InvalidConfig(
                 "startup_timeout_ms must be >= 1".to_owned(),
+            ));
+        }
+        if self.max_list_pages == Some(0) {
+            return Err(ConfigError::InvalidConfig(
+                "max_list_pages must be >= 1".to_owned(),
             ));
         }
         for (name, server) in &self.servers {
@@ -421,6 +473,9 @@ fn validate_stdio_server(name: &str, stdio: &StdioServerConfig) -> Result<(), Co
     }
     if stdio.startup_timeout_ms == Some(0) {
         return Err(invalid_server(name, "startup_timeout_ms must be >= 1"));
+    }
+    if stdio.max_list_pages == Some(0) {
+        return Err(invalid_server(name, "max_list_pages must be >= 1"));
     }
 
     Ok(())
@@ -478,6 +533,9 @@ fn validate_http_server(name: &str, http: &HttpServerConfig) -> Result<(), Confi
     }
     if http.startup_timeout_ms == Some(0) {
         return Err(invalid_server(name, "startup_timeout_ms must be >= 1"));
+    }
+    if http.max_list_pages == Some(0) {
+        return Err(invalid_server(name, "max_list_pages must be >= 1"));
     }
 
     Ok(())

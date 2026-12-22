@@ -217,11 +217,18 @@ async fn mcp_bridge_list_commands_and_invoke_command_roundtrip() {
         .expect("spawn ox-plugin-mcp");
 
     let commands = client.list_commands().await.expect("list commands");
-    assert_eq!(commands.len(), 1);
-    assert_eq!(commands[0].name, "remote:review");
-    assert_eq!(commands[0].arguments.len(), 2);
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0].name, "mcp");
+    assert_eq!(commands[1].name, "remote:review");
+    assert_eq!(commands[1].arguments.len(), 2);
 
     let ctx = PluginCommandContext::default();
+    let reconnect_out = client
+        .invoke_command("mcp", "reconnect remote", &ctx, Some(true))
+        .await
+        .expect("invoke /mcp reconnect remote");
+    assert!(reconnect_out.content.contains("`remote`: ready"));
+    assert_eq!(reconnect_out.mode, PluginCommandOutputMode::Markdown);
     let missing_err = client
         .invoke_command("remote:review", "", &ctx, Some(true))
         .await

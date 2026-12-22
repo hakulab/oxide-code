@@ -35,6 +35,7 @@ use self::plugins::{
 };
 pub(crate) use self::plugins::{
     SubagentWiring, build_attachment_resolver, build_tool_registry, collect_plugin_prompt_sections,
+    collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,
     fold_configured_plugins, merge_inline_plugin_tables, resolve_effective_plugins,
     resolve_official_plugin_binary, shutdown_plugins,
 };
@@ -97,6 +98,142 @@ pub(crate) struct PreparedSinglePlugin {
     pub(crate) config_name: String,
     pub(crate) client: Result<Arc<PluginClient>, String>,
     pub(crate) prompt_sections: Vec<PromptSection>,
+}
+
+pub(crate) struct AcpSessionPluginRefresherInputs {
+    pub(crate) session_id: String,
+    pub(crate) workdir: PathBuf,
+    pub(crate) trust: TrustDecision,
+    pub(crate) skills: Arc<SkillRegistry>,
+    pub(crate) profiles: Arc<std::collections::BTreeMap<String, ox_core::config::AgentProfile>>,
+    pub(crate) session_mode: Arc<std::sync::RwLock<ox_core::permissions::SessionMode>>,
+    pub(crate) permission_handler: Arc<dyn PermissionHandler>,
+    pub(crate) model_resolver: Arc<dyn ModelResolver>,
+    pub(crate) session_store: Option<Arc<std::sync::Mutex<ox_core::session::SessionStore>>>,
+    pub(crate) host_callback: Arc<WorkspaceHostCallback>,
+    pub(crate) clients: Vec<Arc<PluginClient>>,
+    pub(crate) cached_sections: std::collections::HashMap<String, Vec<PromptSection>>,
+    pub(crate) explicit_system: Option<String>,
+}
+
+pub(crate) struct AcpSessionPluginRefresher {
+    session_id: String,
+    workdir: PathBuf,
+    trust: TrustDecision,
+    skills: Arc<SkillRegistry>,
+    profiles: Arc<std::collections::BTreeMap<String, ox_core::config::AgentProfile>>,
+    session_mode: Arc<std::sync::RwLock<ox_core::permissions::SessionMode>>,
+    permission_handler: Arc<dyn PermissionHandler>,
+    model_resolver: Arc<dyn ModelResolver>,
+    session_store: Option<Arc<std::sync::Mutex<ox_core::session::SessionStore>>>,
+    host_callback: Arc<WorkspaceHostCallback>,
+    clients: Vec<Arc<PluginClient>>,
+    cached_sections: std::collections::HashMap<String, Vec<PromptSection>>,
+    extension_hooks: Vec<ox_core::hooks::HookConfig>,
+    instruction_files: Vec<PathBuf>,
+    prompt_dirs: Vec<PathBuf>,
+    attachments: ox_core::config::AttachmentsConfig,
+    active_profile: Option<ox_core::config::AgentProfile>,
+    explicit_system: Option<String>,
+}
+
+impl AcpSessionPluginRefresher {
+    pub(crate) fn refresh(
+        &mut self,
+        agent: &mut Agent,
+        plugin_name: &str,
+        refreshed_prompt_sections: Option<Vec<PromptSection>>,
+    ) {
+        if let Some(sections) = refreshed_prompt_sections {
+            self.cached_sections
+                .insert(plugin_name.to_owned(), sections);
+        } else if let Some(client) = self
+            .clients
+            .iter()
+            .find(|client| client.manifest().name == plugin_name)
+            && !client
+                .negotiated_protocol()
+                .capabilities
+                .dynamic_prompt_sections
+        {
+            self.cached_sections.insert(
+                plugin_name.to_owned(),
+                client.manifest().prompt_sections.clone(),
+            );
+        }
+
+        let prompt_sections: Vec<PromptSection> = self
+            .clients
+            .iter()
+            .flat_map(|client| {
+                self.cached_sections
+                    .get(&client.manifest().name)
+                    .cloned()
+                    .unwrap_or_else(|| client.manifest().prompt_sections.clone())
+            })
+            .collect();
+
+        let hook_runner =
+            HookRunner::new(self.extension_hooks.clone()).with_plugins(self.clients.clone());
+        let live_wire = Arc::clone(agent.wire());
+        let (tools, spawner) = build_tool_registry(
+            &self.clients,
+            &self.skills,
+            self.active_profile.as_ref(),
+            SubagentWiring {
+                wire: &live_wire,
+                wire_model: &agent.config().model,
+                max_turns: agent.config().max_turns,
+                max_stop_blocks: agent.config().max_stop_blocks,
+                trusted: Some(self.trust == TrustDecision::Allowed),
+                hooks: &hook_runner,
+                model_resolver: Arc::clone(&self.model_resolver),
+                profiles: Arc::clone(&self.profiles),
+                permission_handler: Some(Arc::clone(&self.permission_handler)),
+                session_mode: Some(Arc::clone(&self.session_mode)),
+                mailbox: None,
+                session_store: self.session_store.clone(),
+                team: None,
+            },
+        );
+        self.host_callback.set_tools_for_session(
+            &self.session_id,
+            hook_runner.clone(),
+            Arc::clone(&tools),
+            spawner,
+        );
+
+        let (system, system_breakdown, system_refresher) =
+            build_system_prompt_and_refresher(SystemPromptInputs {
+                workdir: self.workdir.clone(),
+                trust: self.trust,
+                model: Some(agent.config().model.clone()),
+                instruction_files: self.instruction_files.clone(),
+                explicit_system: self.explicit_system.clone().or_else(|| {
+                    self.active_profile
+                        .as_ref()
+                        .and_then(|profile| profile.system_prompt.clone())
+                }),
+                skills: Arc::clone(&self.skills),
+                plugin_sections: prompt_sections,
+                prompt_dirs: self.prompt_dirs.clone(),
+            });
+
+        let catalog_model = agent
+            .attachment_resolver()
+            .map(|resolver| resolver.model().clone());
+        let attachment_resolver =
+            build_attachment_resolver(self.attachments.clone(), catalog_model, &self.clients);
+
+        agent.set_tools(tools);
+        agent.set_hooks(hook_runner);
+        agent.set_plugins(
+            (!self.clients.is_empty())
+                .then(|| Arc::new(PluginManager::from_clients(self.clients.clone()))),
+        );
+        agent.set_attachment_resolver(attachment_resolver);
+        agent.set_system_prompt(system, system_breakdown, Some(system_refresher));
+    }
 }
 
 pub(crate) struct PluginApplyInputs<'a> {
@@ -519,6 +656,34 @@ impl WorkspaceRuntime {
         agent.set_system_prompt(system, system_breakdown, Some(system_refresher));
     }
 
+    /// Creates a self-contained refresher that rebuilds tools, hooks, prompt sections, and
+    /// host callback registrations for a single ACP session after a plugin manifest update.
+    pub(crate) fn acp_session_plugin_refresher(
+        &self,
+        inputs: AcpSessionPluginRefresherInputs,
+    ) -> AcpSessionPluginRefresher {
+        AcpSessionPluginRefresher {
+            session_id: inputs.session_id,
+            workdir: inputs.workdir,
+            trust: inputs.trust,
+            skills: inputs.skills,
+            profiles: inputs.profiles,
+            session_mode: inputs.session_mode,
+            permission_handler: inputs.permission_handler,
+            model_resolver: inputs.model_resolver,
+            session_store: inputs.session_store,
+            host_callback: inputs.host_callback,
+            clients: inputs.clients,
+            cached_sections: inputs.cached_sections,
+            extension_hooks: self.runtime.extensions.hooks.clone(),
+            instruction_files: self.runtime.extensions.instruction_files.clone(),
+            prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),
+            attachments: self.runtime.extensions.attachments.clone(),
+            active_profile: self.runtime.active_profile.clone(),
+            explicit_system: inputs.explicit_system,
+        }
+    }
+
     pub(crate) fn build_agent(&self, inputs: BuildAgentInputs<'_>) -> Agent {
         let BuildAgentInputs {
             workdir,
@@ -647,10 +812,66 @@ fn resolve_workspace_trust_in_store(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::{Arc, RwLock};
+
+    use async_trait::async_trait;
+    use ox_core::agent::{Agent, AgentConfig, PermissionHandler, PermissionRequest};
+    use ox_core::client::ReasoningEffort;
+    use ox_core::hooks::{HookRunner, PermissionDecision};
+    use ox_core::message::ToolSpec;
+    use ox_core::permissions::SessionMode;
+    use ox_core::plugin::{
+        HOST_METHOD_INVOKE_TOOL, HostCallback as _, HostInvokeToolResult, PluginCommandContext,
+        PluginCommandOutput, PluginCommandOutputMode, PluginManifest,
+    };
+    use ox_core::prompt::PromptSection;
+    use ox_core::skills::SkillRegistry;
+    use ox_core::subagent::{AgentSpawner, ModelResolver, ResolvedModelTarget, SpawnError};
+    use ox_core::test_support::{ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL};
+    use ox_core::tools::{ToolContext, ToolRegistry};
     use ox_core::trust::{TrustDecision, TrustStore};
+    use serde_json::json;
     use tempfile::TempDir;
 
-    use super::resolve_workspace_trust_in_store;
+    use super::{
+        AcpSessionPluginRefresher, SessionContextUpdate, WorkspaceHostCallback,
+        resolve_workspace_trust_in_store,
+    };
+
+    struct AllowAllPermissions;
+
+    #[async_trait]
+    impl PermissionHandler for AllowAllPermissions {
+        async fn check(&self, _request: &PermissionRequest<'_>) -> PermissionDecision {
+            PermissionDecision::Allow
+        }
+    }
+
+    struct FixedModelResolver {
+        wire: Arc<dyn ox_core::client::Wire>,
+    }
+
+    impl ModelResolver for FixedModelResolver {
+        fn resolve(
+            &self,
+            _provider: Option<&str>,
+            _model: Option<&str>,
+            _reasoning_effort: Option<ReasoningEffort>,
+        ) -> Result<ResolvedModelTarget, SpawnError> {
+            Ok(ResolvedModelTarget {
+                wire: Arc::clone(&self.wire),
+                model: TEST_MODEL.to_owned(),
+                provider: None,
+                pricing: None,
+                display_name: None,
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: None,
+                catalog_model: None,
+            })
+        }
+    }
 
     #[test]
     fn resolve_workspace_trust_in_store_prompts_and_persists_approval() {
@@ -716,5 +937,289 @@ mod tests {
 
         let reloaded = TrustStore::load(&trust_file).expect("reload trust store");
         assert!(reloaded.is_trusted(dir.path()).expect("persisted trust"));
+    }
+
+    async fn connect_refresher_test_plugins(
+        dir: &std::path::Path,
+    ) -> (
+        Arc<ox_core::plugin::PluginClient>,
+        Arc<ox_core::plugin::PluginClient>,
+    ) {
+        let updated_dyn_manifest = PluginManifest {
+            tools: vec![ToolSpec {
+                name: "dyn_tool".to_owned(),
+                description: "Dynamically refreshed tool".to_owned(),
+                input_schema: json!({ "type": "object" }),
+                deferred: false,
+                read_only: true,
+                display_arg: None,
+            }],
+            prompt_sections: vec![PromptSection::new("dyn", "stale manifest fallback")],
+            ..PluginManifest::new("dyn", "0.1.0")
+        };
+        let dyn_manifest_for_cmd = updated_dyn_manifest.clone();
+        let dyn_client = Arc::new(
+            ScriptedPlugin::new(PluginManifest::new("dyn", "0.1.0"))
+                .on_request("initialize", |_| {
+                    let mut val = serde_json::to_value(PluginManifest::new("dyn", "0.1.0"))
+                        .expect("serialize dyn manifest");
+                    val["capabilities"] = json!({ "dynamic_prompt_sections": true });
+                    ScriptedReply::Result(val)
+                })
+                .on_request("command/invoke", move |_| {
+                    ScriptedReply::Result(
+                        serde_json::to_value(PluginCommandOutput {
+                            content: "refreshed".to_owned(),
+                            description: None,
+                            mode: PluginCommandOutputMode::Markdown,
+                            view: None,
+                            manifest: Some(dyn_manifest_for_cmd.clone()),
+                        })
+                        .expect("serialize command output"),
+                    )
+                })
+                .on_request("tool/call", |_| {
+                    ScriptedReply::Result(json!({ "content": "dyn-ok", "is_error": false }))
+                })
+                .connect()
+                .await
+                .expect("connect dyn plugin"),
+        );
+
+        let updated_static_manifest = PluginManifest {
+            prompt_sections: vec![PromptSection::new("static", "static v2 manifest section")],
+            ..PluginManifest::new("static_only", "0.1.0")
+        };
+        let static_manifest_for_cmd = updated_static_manifest.clone();
+        let static_client = Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                prompt_sections: vec![PromptSection::new("static", "static v1 manifest section")],
+                ..PluginManifest::new("static_only", "0.1.0")
+            })
+            .on_request("initialize", |_| {
+                let mut val = serde_json::to_value(PluginManifest {
+                    prompt_sections: vec![PromptSection::new(
+                        "static",
+                        "static v1 manifest section",
+                    )],
+                    ..PluginManifest::new("static_only", "0.1.0")
+                })
+                .expect("serialize static manifest");
+                val["capabilities"] = json!({ "dynamic_prompt_sections": false });
+                ScriptedReply::Result(val)
+            })
+            .on_request("command/invoke", move |_| {
+                ScriptedReply::Result(
+                    serde_json::to_value(PluginCommandOutput {
+                        content: "refreshed static".to_owned(),
+                        description: None,
+                        mode: PluginCommandOutputMode::Markdown,
+                        view: None,
+                        manifest: Some(static_manifest_for_cmd.clone()),
+                    })
+                    .expect("serialize static command output"),
+                )
+            })
+            .connect()
+            .await
+            .expect("connect static plugin"),
+        );
+
+        let cmd_ctx = PluginCommandContext {
+            cwd: Some(dir.to_path_buf()),
+            ..PluginCommandContext::default()
+        };
+        _ = dyn_client
+            .invoke_command("refresh", "", &cmd_ctx, Some(true))
+            .await
+            .expect("invoke dyn refresh");
+        _ = static_client
+            .invoke_command("refresh", "", &cmd_ctx, Some(true))
+            .await
+            .expect("invoke static refresh");
+        (dyn_client, static_client)
+    }
+
+    async fn build_acp_refresher_fixture(
+        dir: &std::path::Path,
+    ) -> (
+        Agent,
+        AcpSessionPluginRefresher,
+        Arc<WorkspaceHostCallback>,
+        Arc<dyn ox_core::client::Wire>,
+        Arc<ox_core::plugin::PluginClient>,
+        Arc<ox_core::plugin::PluginClient>,
+    ) {
+        let wire: Arc<dyn ox_core::client::Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let model_resolver: Arc<dyn ModelResolver> = Arc::new(FixedModelResolver {
+            wire: Arc::clone(&wire),
+        });
+        let permission_handler: Arc<dyn PermissionHandler> = Arc::new(AllowAllPermissions);
+        let session_mode = Arc::new(RwLock::new(SessionMode::Auto));
+        let skills = Arc::new(SkillRegistry::default());
+        let host_callback = Arc::new(WorkspaceHostCallback::new(
+            dir.to_path_buf(),
+            Arc::clone(&wire),
+            TEST_MODEL.to_owned(),
+            Some(Arc::clone(&model_resolver)),
+            None,
+        ));
+        let empty_tools = Arc::new(ToolRegistry::new());
+        let base_spawner = AgentSpawner::new(
+            Arc::clone(&wire),
+            Arc::clone(&empty_tools),
+            TEST_MODEL.to_owned(),
+        );
+        for session_id in ["s-active", "s-other"] {
+            host_callback.register_session(
+                session_id.to_owned(),
+                SessionContextUpdate {
+                    workdir: dir.to_path_buf(),
+                    trusted: Some(true),
+                    wire: Arc::clone(&wire),
+                    model: TEST_MODEL.to_owned(),
+                    model_resolver: Some(Arc::clone(&model_resolver)),
+                    tools: Arc::clone(&empty_tools),
+                    base_spawner: base_spawner.clone(),
+                    session_mode: Arc::clone(&session_mode),
+                },
+                Arc::clone(&permission_handler),
+            );
+        }
+        *host_callback
+            .session_id_handle()
+            .write()
+            .expect("lock session id") = Some("s-active".to_owned());
+
+        let (dyn_client, static_client) = connect_refresher_test_plugins(dir).await;
+        let cached_sections = HashMap::from([
+            (
+                "dyn".to_owned(),
+                vec![PromptSection::new("dyn", "cached dynamic v1")],
+            ),
+            (
+                "static_only".to_owned(),
+                vec![PromptSection::new("static", "static v1 manifest section")],
+            ),
+        ]);
+        let agent = Agent::new(
+            Arc::clone(&wire),
+            Arc::clone(&empty_tools),
+            ToolContext::new(dir.to_path_buf()),
+            AgentConfig::new(TEST_MODEL),
+        );
+        let refresher = AcpSessionPluginRefresher {
+            session_id: "s-active".to_owned(),
+            workdir: dir.to_path_buf(),
+            trust: TrustDecision::Allowed,
+            skills,
+            profiles: Arc::new(BTreeMap::new()),
+            session_mode,
+            permission_handler,
+            model_resolver,
+            session_store: None,
+            host_callback: Arc::clone(&host_callback),
+            clients: vec![Arc::clone(&dyn_client), Arc::clone(&static_client)],
+            cached_sections,
+            extension_hooks: Vec::new(),
+            instruction_files: Vec::new(),
+            prompt_dirs: Vec::new(),
+            attachments: ox_core::config::AttachmentsConfig::default(),
+            active_profile: None,
+            explicit_system: None,
+        };
+        (
+            agent,
+            refresher,
+            host_callback,
+            wire,
+            dyn_client,
+            static_client,
+        )
+    }
+
+    #[tokio::test]
+    async fn acp_session_plugin_refresher_rebuilds_tools_preserves_dynamic_sections_and_updates_session_callback()
+     {
+        let dir = TempDir::new().expect("create temp workspace");
+        let (mut agent, mut refresher, host_callback, wire, dyn_client, static_client) =
+            build_acp_refresher_fixture(dir.path()).await;
+
+        // Refreshing a non-dynamic plugin with `None` updates its manifest sections while
+        // preserving the sibling plugin's cached dynamic sections and wiring refreshed tools.
+        refresher.refresh(&mut agent, "static_only", None);
+
+        assert!(
+            agent.tools().get("dyn_tool").is_some(),
+            "refreshed plugin tool must be registered on agent"
+        );
+        let system_v1 = agent
+            .config()
+            .system
+            .clone()
+            .expect("system prompt should be assembled");
+        assert!(system_v1.contains("cached dynamic v1"));
+        assert!(system_v1.contains("static v2 manifest section"));
+        assert!(!system_v1.contains("stale manifest fallback"));
+
+        let active_invoke: HostInvokeToolResult = serde_json::from_value(
+            host_callback
+                .handle_request(
+                    HOST_METHOD_INVOKE_TOOL,
+                    json!({ "name": "dyn_tool", "arguments": {} }),
+                )
+                .await
+                .expect("active session host callback should expose refreshed tool"),
+        )
+        .expect("deserialize invoke result");
+        assert_eq!(active_invoke.content, "dyn-ok");
+
+        // Refreshing a dynamic-capable plugin with `Some(sections)` replaces its cached section,
+        // while a subsequent `None` (e.g. failed dynamic query) retains the cached dynamic section.
+        refresher.refresh(
+            &mut agent,
+            "dyn",
+            Some(vec![PromptSection::new("dyn", "cached dynamic v2")]),
+        );
+        assert!(
+            agent
+                .config()
+                .system
+                .as_deref()
+                .is_some_and(|s| s.contains("cached dynamic v2"))
+        );
+
+        refresher.refresh(&mut agent, "dyn", None);
+        let system_v2 = agent.config().system.as_deref().unwrap_or_default();
+        assert!(system_v2.contains("cached dynamic v2"));
+        assert!(!system_v2.contains("stale manifest fallback"));
+
+        // Updating tools for a non-active session must not overwrite active callback state.
+        let inactive_tools = Arc::new(ToolRegistry::new());
+        let inactive_spawner = AgentSpawner::new(
+            Arc::clone(&wire),
+            Arc::clone(&inactive_tools),
+            TEST_MODEL.to_owned(),
+        );
+        host_callback.set_tools_for_session(
+            "s-other",
+            HookRunner::new(Vec::new()),
+            inactive_tools,
+            inactive_spawner,
+        );
+        let still_active: HostInvokeToolResult = serde_json::from_value(
+            host_callback
+                .handle_request(
+                    HOST_METHOD_INVOKE_TOOL,
+                    json!({ "name": "dyn_tool", "arguments": {} }),
+                )
+                .await
+                .expect("inactive session refresh must not clobber active session tools"),
+        )
+        .expect("deserialize invoke result");
+        assert_eq!(still_active.content, "dyn-ok");
+
+        _ = dyn_client.shutdown().await;
+        _ = static_client.shutdown().await;
     }
 }

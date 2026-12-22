@@ -415,7 +415,12 @@ impl PluginClient {
         let result = self
             .request("command/invoke", params, CrashReplay::Forbid)
             .await?;
-        Ok(serde_json::from_value(result)?)
+        let output: PluginCommandOutput = serde_json::from_value(result)?;
+        if let Some(refreshed) = &output.manifest {
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.manifest = Arc::new(refreshed.clone());
+        }
+        Ok(output)
     }
 
     /// Invokes a subscribed lifecycle hook via `hook/invoke`.

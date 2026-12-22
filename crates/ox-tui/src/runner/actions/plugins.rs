@@ -2,8 +2,9 @@ use std::path::PathBuf;
 
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
-    PluginCommandOutputMode, PluginError, PromptSectionsParams, RPC_METHOD_NOT_FOUND,
+    PluginClient, PluginCommandOutputMode, PluginError, PromptSectionsParams, RPC_METHOD_NOT_FOUND,
 };
+use ox_core::prompt::PromptSection;
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
@@ -84,11 +85,21 @@ fn spawn_plugin_command_inner(
     };
     let cmd_ctx = app.plugin_command_context(Some(viewport));
     let trusted = app.workspace_trusted();
+    let prompt_params = PromptSectionsParams {
+        cwd: app.cwd().map(PathBuf::from),
+        trusted,
+    };
     let tx = tx.clone();
     tokio::spawn(async move {
         let result = client
             .invoke_command(&command, &args, &cmd_ctx, trusted)
             .await;
+        let refreshed_prompt_sections = match &result {
+            Ok(output) if output.manifest.is_some() => {
+                fetch_refreshed_prompt_sections(&client, &plugin, &prompt_params).await
+            }
+            _ => None,
+        };
         let parsed_view = match &result {
             Ok(output) => {
                 output
@@ -117,6 +128,7 @@ fn spawn_plugin_command_inner(
                 viewport,
                 resize_generation,
                 parsed_view,
+                refreshed_prompt_sections,
                 result,
             },
         )));
@@ -152,6 +164,11 @@ pub(in crate::runner) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<
 
     match outcome.result {
         Ok(output) => {
+            if output.manifest.is_some() {
+                host.apply_service_restart(&outcome.plugin, outcome.refreshed_prompt_sections);
+                app.refresh_plugin_after_service_restart(&outcome.plugin, "");
+                host.sync_context_metadata(app);
+            }
             if let Some(view) = outcome.parsed_view
                 && !view.tabs.is_empty()
             {
@@ -533,25 +550,8 @@ pub(in crate::runner) fn spawn_service_restart<B, H>(
     tokio::spawn(async move {
         let outcome = match client.restart_service(&service).await {
             Ok(_) => {
-                let refreshed_sections = if client
-                    .negotiated_protocol()
-                    .capabilities
-                    .dynamic_prompt_sections
-                {
-                    match client.prompt_sections(&prompt_params).await {
-                        Ok(sections) => Some(sections),
-                        Err(err) => {
-                            tracing::warn!(
-                                plugin = %plugin,
-                                error = %err,
-                                "failed to refresh dynamic plugin prompt sections after service restart"
-                            );
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
+                let refreshed_sections =
+                    fetch_refreshed_prompt_sections(&client, &plugin, &prompt_params).await;
                 ServiceRestartOutcome::Completed(Ok(refreshed_sections))
             }
             Err(PluginError::Rpc {
@@ -566,6 +566,31 @@ pub(in crate::runner) fn spawn_service_restart<B, H>(
             outcome,
         }));
     });
+}
+
+async fn fetch_refreshed_prompt_sections(
+    client: &PluginClient,
+    plugin: &str,
+    prompt_params: &PromptSectionsParams,
+) -> Option<Vec<PromptSection>> {
+    if !client
+        .negotiated_protocol()
+        .capabilities
+        .dynamic_prompt_sections
+    {
+        return None;
+    }
+    match client.prompt_sections(prompt_params).await {
+        Ok(sections) => Some(sections),
+        Err(err) => {
+            tracing::warn!(
+                plugin = %plugin,
+                error = %err,
+                "failed to refresh dynamic plugin prompt sections"
+            );
+            None
+        }
+    }
 }
 
 pub(in crate::runner) fn apply_service_restart_outcome<B, H>(

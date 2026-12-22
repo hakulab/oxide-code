@@ -11,7 +11,7 @@ nix build '.#ox-plugin-mcp'
 
 ## Tool and Command Namespacing
 
-The plugin exposes MCP tools as `<server>__<tool>` and prompts as slash commands named `<server>:<prompt>`. To prevent collisions, server names must be non-empty and must not end with `_` or contain `__` or `:`.
+The plugin exposes MCP tools as `<server>__<tool>` and prompts as slash commands named `<server>:<prompt>`, alongside the built-in `/mcp reconnect [server]` management command. To prevent collisions, server names must be non-empty and must not end with `_` or contain `__` or `:`.
 
 ## Deferred Tool Discovery
 
@@ -123,6 +123,7 @@ headers = { Authorization = "Bearer token" }
 | `defer_tools`        | `boolean`          | `true`  | Defer full MCP tool schemas until loaded on demand unless overridden on a server entry                                   |
 | `timeout_ms`         | `integer`          | `30000` | Default per-request timeout in milliseconds inherited by servers that omit `timeout_ms`                                  |
 | `startup_timeout_ms` | `integer`          | `30000` | Default startup timeout in milliseconds inherited by servers that omit `startup_timeout_ms` (falls back to `timeout_ms`) |
+| `max_list_pages`     | `integer`          | `64`    | Default maximum number of pages fetched for paginated `tools/list` and `prompts/list` requests                           |
 | `servers`            | `map<string, map>` | `{}`    | Map of server namespace names to stdio or Streamable HTTP server entries (alias `mcpServers`)                            |
 
 ### Stdio Server Fields
@@ -136,6 +137,7 @@ headers = { Authorization = "Bearer token" }
 | `clear_proxy`        | `boolean`              | `false`   | Strip `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and their lowercase counterparts from the child environment before `env` and `env_files`  |
 | `timeout_ms`         | `integer`              | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `30000`)                                                           |
 | `startup_timeout_ms` | `integer`              | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then per-server or top-level `timeout_ms`, otherwise `30000`) |
+| `max_list_pages`     | `integer`              | Inherited | Maximum number of pages fetched for paginated list requests (defaults to top-level `max_list_pages`, otherwise `64`)                                  |
 | `defer_tools`        | `boolean`              | Inherited | Optional per-server override for top-level `defer_tools`                                                                                              |
 
 ### Streamable HTTP Server Fields
@@ -151,6 +153,7 @@ headers = { Authorization = "Bearer token" }
 | `no_proxy`           | `boolean`             | `false`   | Disable system and environment HTTP proxies for this server                                                                                           |
 | `timeout_ms`         | `integer`             | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `30000`)                                                           |
 | `startup_timeout_ms` | `integer`             | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then per-server or top-level `timeout_ms`, otherwise `30000`) |
+| `max_list_pages`     | `integer`             | Inherited | Maximum number of pages fetched for paginated list requests (defaults to top-level `max_list_pages`, otherwise `64`)                                  |
 | `defer_tools`        | `boolean`             | Inherited | Optional per-server override for top-level `defer_tools`                                                                                              |
 
 Credential and environment precedence (highest to lowest):
@@ -172,18 +175,20 @@ Secret files and `auth_command` are resolved when connecting to the server, and 
 
 ## Protocol Behavior
 
-| Method            | Behavior                                                                                                                                                                                       |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`      | Connects to servers in parallel (`startup_timeout_ms`), discovers tools / prompts[^mcp-optional], marks deferred tools (`deferred: true`), builds `mcp_tools`, and returns the plugin manifest |
-| `tools/list`      | Returns all discovered MCP tools (initializing lazily if needed)                                                                                                                               |
-| `tool/call`       | Forwards `tools/call` to the named server, maps `isError` to `is_error`, and returns flattened `content` (falling back to `structuredContent` as JSON text when `content` has no blocks)       |
-| `prompt/sections` | Returns the `mcp_tools` prompt section (or an empty list when no deferred tools exist), initializing lazily if needed                                                                          |
-| `command/list`    | Refreshes prompts from all connected servers via `prompts/list` and returns slash commands                                                                                                     |
-| `command/invoke`  | Splits `<server>:<prompt>`, validates required arguments (returning `-32602` on missing ones), forwards `prompts/get`, and flattens message content blocks                                     |
-| `service/restart` | Validates and reconnects the named server (or completes initial startup) and returns the updated service status and refreshed plugin manifest                                                  |
-| `shutdown`        | Closes stdio MCP child processes cleanly, removes the Unix socket if `--listen` was set, and exits                                                                                             |
+| Method            | Behavior                                                                                                                                                                                        |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`      | Connects to servers in parallel (`startup_timeout_ms`), discovers tools / prompts[^mcp-optional], marks deferred tools (`deferred: true`), builds `mcp_tools`, and returns the plugin manifest  |
+| `tools/list`      | Returns all discovered MCP tools (initializing lazily if needed)                                                                                                                                |
+| `tool/call`       | Forwards `tools/call` to the named server, maps `isError` to `is_error`, and returns flattened `content` (falling back to `structuredContent` as JSON text when `content` has no blocks)        |
+| `prompt/sections` | Returns the `mcp_tools` prompt section (or an empty list when no deferred tools exist), initializing lazily if needed                                                                           |
+| `command/list`    | Refreshes prompts from all connected servers via `prompts/list` and returns `/mcp` plus discovered prompt slash commands                                                                        |
+| `command/invoke`  | Handles `/mcp reconnect [server]` or splits `<server>:<prompt>`, validates required arguments (returning `-32602` on missing ones), forwards `prompts/get`, and flattens message content blocks |
+| `service/restart` | Validates and reconnects the named server (or completes initial startup) and returns the updated service status and refreshed plugin manifest                                                   |
+| `shutdown`        | Closes stdio MCP child processes cleanly, removes the Unix socket if `--listen` was set, and exits                                                                                              |
 
 - **Error isolation**: Only invalid configuration fails `initialize`. Per-server connection, discovery, or timeout failures log a warning and mark only that server `failed` in `services`.
+- **Pagination guards**: `tools/list` and `prompts/list` follow `nextCursor` up to `max_list_pages` (default `64`) and fail immediately if a server returns a repeated cursor.
+- **Reconnection and diagnostics**: Streamable HTTP startup retries transient transport failures (`429`, `502`, `503`, `504`, timeouts, and transient socket errors) with bounded exponential backoff (up to 3 attempts, 250ms initial delay, 5s max delay, honoring numeric `Retry-After` within the startup timeout) while failing fast on TLS, auth (`401`/`403`), and endpoint (`400`/`404`) errors with actionable hints. Mid-session transient HTTP failures reconnect automatically (retrying prompt listing and retrieval once without replaying tool calls). Run `/mcp reconnect` to reconnect all configured servers or `/mcp reconnect <server>` to reconnect one server on demand.
 - **Unix socket (`--listen` / `OX_MCP_SOCK`)**: Creates missing parent directories with `0o700` permissions, removes any stale socket (failing on a live socket or non-socket file), binds with `0o600` permissions to serve concurrent clients, and unlinks on shutdown. Clients connected over the Unix socket receive `-32600` (`Invalid Request`) for `initialize` and `shutdown`.
 - **Streamable HTTP**: Sends JSON-RPC 2.0 `POST` requests with `Accept: application/json, text/event-stream`, propagates `Mcp-Session-Id` headers when returned by the server, and decodes both JSON and SSE responses. The plugin follows only HTTP 307 and 308 redirects that keep the same scheme, host, and port.
 

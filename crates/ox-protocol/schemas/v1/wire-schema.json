@@ -2188,6 +2188,156 @@
   },
   "PluginCommandOutput": {
     "$defs": {
+      "HookErrorPolicy": {
+        "description": "Policy controlling how hook execution errors are handled on blocking-capable events.\n\nHonored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`],\n[`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].",
+        "oneOf": [
+          {
+            "const": "allow",
+            "description": "Fail open and allow the operation to proceed (default).",
+            "type": "string"
+          },
+          {
+            "const": "block",
+            "description": "Fail closed and block the operation as if the hook exited with code `2`.",
+            "type": "string"
+          }
+        ]
+      },
+      "HookEvent": {
+        "description": "Lifecycle event at which a command or plugin hook executes.",
+        "oneOf": [
+          {
+            "const": "SessionStart",
+            "description": "Fired when an agent session starts.",
+            "type": "string"
+          },
+          {
+            "const": "UserPromptSubmit",
+            "description": "Fired before a user prompt is sent to the model. May block or inject context.",
+            "type": "string"
+          },
+          {
+            "const": "PreToolUse",
+            "description": "Fired before a tool call executes. May block, modify input, or inject context.",
+            "type": "string"
+          },
+          {
+            "const": "PermissionRequest",
+            "description": "Fired to decide whether a tool call is permitted. May allow, deny, or ask.",
+            "type": "string"
+          },
+          {
+            "const": "PostToolUse",
+            "description": "Fired after a tool call finishes executing.",
+            "type": "string"
+          },
+          {
+            "const": "PreCompact",
+            "description": "Fired before conversation compaction runs. May inject compaction guidance.",
+            "type": "string"
+          },
+          {
+            "const": "SubagentStop",
+            "description": "Fired when a spawned subagent finishes executing.",
+            "type": "string"
+          },
+          {
+            "const": "TurnEnd",
+            "description": "Fired after each model turn completes.",
+            "type": "string"
+          },
+          {
+            "const": "Stop",
+            "description": "Fired when the agent loop finishes.",
+            "type": "string"
+          },
+          {
+            "const": "PromptWait",
+            "description": "Fired when the interactive UI transitions to waiting for user input.",
+            "type": "string"
+          },
+          {
+            "const": "SessionEnd",
+            "description": "Fired when an agent session ends.",
+            "type": "string"
+          }
+        ]
+      },
+      "PluginCapabilities": {
+        "description": "Optional plugin-side protocol capabilities advertised in [`PluginManifest`].",
+        "properties": {
+          "background_tasks": {
+            "description": "Whether the plugin emits `task/*` notifications and handles `task/cancel` requests.",
+            "type": "boolean"
+          },
+          "cancellation": {
+            "description": "Whether the plugin honors `$/cancelRequest` notifications.",
+            "type": "boolean"
+          },
+          "dynamic_commands": {
+            "description": "Whether the plugin implements dynamic `command/list` queries.",
+            "type": "boolean"
+          },
+          "dynamic_prompt_sections": {
+            "description": "Whether the plugin implements dynamic `prompt/sections` queries.",
+            "type": "boolean"
+          },
+          "permission_classifier": {
+            "description": "Whether the plugin acts as a permission classifier (unlocking [`SessionMode::Auto`]).",
+            "type": "boolean"
+          },
+          "service_restart": {
+            "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "PluginCommand": {
+        "description": "Slash command advertised by a plugin in its [`PluginManifest`] or via `command/list`.",
+        "properties": {
+          "arguments": {
+            "description": "Optional argument declarations accepted by `command/invoke`.",
+            "items": {
+              "$ref": "#/$defs/PluginCommandArg"
+            },
+            "type": "array"
+          },
+          "default_keybinding": {
+            "description": "Optional default keybinding hint.",
+            "type": ["string", "null"]
+          },
+          "description": {
+            "description": "Short description shown in command palettes or help output.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Command name (without leading slash).",
+            "type": "string"
+          }
+        },
+        "required": ["name", "description"],
+        "type": "object"
+      },
+      "PluginCommandArg": {
+        "description": "Argument declaration for a plugin-provided slash command.",
+        "properties": {
+          "description": {
+            "description": "Optional human-readable description.",
+            "type": ["string", "null"]
+          },
+          "name": {
+            "description": "Argument name.",
+            "type": "string"
+          },
+          "required": {
+            "description": "Whether the argument must be supplied when invoking the command.",
+            "type": "boolean"
+          }
+        },
+        "required": ["name"],
+        "type": "object"
+      },
       "PluginCommandOutputMode": {
         "description": "How the host should present or handle output returned by `command/invoke`.",
         "oneOf": [
@@ -2207,6 +2357,227 @@
             "type": "string"
           }
         ]
+      },
+      "PluginHint": {
+        "description": "Contextual TUI hint advertised by a plugin in its [`PluginManifest`].",
+        "properties": {
+          "id": {
+            "description": "Stable identifier used for rate limiting and dismissal persistence.",
+            "type": "string"
+          },
+          "priority": {
+            "default": 0,
+            "description": "Optional selection priority (higher values win, defaults to `0`).",
+            "format": "int32",
+            "type": "integer"
+          },
+          "text": {
+            "description": "Single-line tip text rendered in the TUI hint bar.",
+            "type": "string"
+          }
+        },
+        "required": ["id", "text"],
+        "type": "object"
+      },
+      "PluginHookSubscription": {
+        "description": "Lifecycle hook subscription advertised by a plugin in its [`PluginManifest`].",
+        "properties": {
+          "event": {
+            "$ref": "#/$defs/HookEvent",
+            "description": "Lifecycle event that triggers this hook."
+          },
+          "matchers": {
+            "description": "Optional exact names or `globset` patterns, such as `[\"write\", \"edit\", \"github__*\"]`.\nMatches `tool_name` on tool events and `wait_kind` on [`HookEvent::PromptWait`].\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "on_error": {
+            "$ref": "#/$defs/HookErrorPolicy",
+            "default": "allow",
+            "description": "Error handling policy for blocking-capable events (defaults to [`HookErrorPolicy::Allow`])."
+          }
+        },
+        "required": ["event"],
+        "type": "object"
+      },
+      "PluginManifest": {
+        "description": "Capabilities and metadata returned by a plugin in response to `initialize`.",
+        "properties": {
+          "attachment_converters": {
+            "description": "Media types or wildcard patterns (for example `application/pdf`, `video/*`) supported by\nthis plugin's `attachment/convert` RPC.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "capabilities": {
+            "$ref": "#/$defs/PluginCapabilities",
+            "description": "Optional protocol capabilities advertised by the plugin."
+          },
+          "commands": {
+            "default": [],
+            "description": "Commands provided by the plugin.",
+            "items": {
+              "$ref": "#/$defs/PluginCommand"
+            },
+            "type": "array"
+          },
+          "compaction": {
+            "description": "Whether this plugin handles custom conversation compaction via `compaction/compact`.",
+            "type": "boolean"
+          },
+          "hints": {
+            "description": "Static contextual hints contributed by the plugin.",
+            "items": {
+              "$ref": "#/$defs/PluginHint"
+            },
+            "type": "array"
+          },
+          "hooks": {
+            "description": "Lifecycle hooks subscribed by the plugin.",
+            "items": {
+              "$ref": "#/$defs/PluginHookSubscription"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Plugin identifier.",
+            "type": "string"
+          },
+          "prompt_sections": {
+            "description": "Static system prompt sections contributed by the plugin.",
+            "items": {
+              "$ref": "#/$defs/PromptSection"
+            },
+            "type": "array"
+          },
+          "protocol_version": {
+            "description": "Protocol version explicitly selected by the plugin, if any.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "services": {
+            "description": "Status of sub-services managed by this plugin.",
+            "items": {
+              "$ref": "#/$defs/PluginServiceStatus"
+            },
+            "type": "array"
+          },
+          "supported_protocol_versions": {
+            "description": "All protocol versions supported by the plugin, when not pinning a single version.",
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "tools": {
+            "default": [],
+            "description": "Tools provided by the plugin.",
+            "items": {
+              "$ref": "#/$defs/ToolDefinition"
+            },
+            "type": "array"
+          },
+          "version": {
+            "description": "Semantic version string reported by the plugin.",
+            "type": "string"
+          }
+        },
+        "required": ["name", "version"],
+        "type": "object"
+      },
+      "PluginServiceState": {
+        "description": "Health state of a managed sub-service reported by a plugin in its [`PluginManifest`].",
+        "oneOf": [
+          {
+            "const": "ready",
+            "description": "Service initialized and is serving requests normally.",
+            "type": "string"
+          },
+          {
+            "const": "degraded",
+            "description": "Service is partially available or operating with warnings.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Service failed to initialize or is unavailable.",
+            "type": "string"
+          }
+        ]
+      },
+      "PluginServiceStatus": {
+        "description": "Status entry for a single sub-service managed by a plugin.",
+        "properties": {
+          "error": {
+            "description": "Optional failure or degradation detail.",
+            "type": ["string", "null"]
+          },
+          "name": {
+            "description": "Stable service identifier within the plugin.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/PluginServiceState",
+            "description": "Current health state of the service."
+          },
+          "summary": {
+            "description": "Optional concise summary.",
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["name", "state"],
+        "type": "object"
+      },
+      "PromptSection": {
+        "description": "A single named section within a system prompt.",
+        "properties": {
+          "content": {
+            "description": "Markdown or plain-text body rendered for this section.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Stable section identifier (for example `identity`, `tools`, `skills`, `instructions`).",
+            "type": "string"
+          }
+        },
+        "required": ["name", "content"],
+        "type": "object"
+      },
+      "ToolDefinition": {
+        "description": "Wire-neutral declaration of a tool advertised by a plugin or exposed to the model.",
+        "properties": {
+          "deferred": {
+            "description": "When `true`, the full schema is omitted from model requests until explicitly loaded.",
+            "type": "boolean"
+          },
+          "description": {
+            "description": "Natural-language description of what the tool does.",
+            "type": "string"
+          },
+          "display_arg": {
+            "description": "Optional argument key whose value summarizes a tool invocation in UI headers.",
+            "type": ["string", "null"]
+          },
+          "input_schema": {
+            "description": "JSON Schema describing the tool's input object."
+          },
+          "name": {
+            "description": "Unique tool name.",
+            "type": "string"
+          },
+          "read_only": {
+            "description": "When `true`, the tool does not modify state and stays available under `read_only` filtering.",
+            "type": "boolean"
+          }
+        },
+        "required": ["name", "description", "input_schema"],
+        "type": "object"
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2219,6 +2590,17 @@
       "description": {
         "description": "Optional short description of the rendered command output.",
         "type": ["string", "null"]
+      },
+      "manifest": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PluginManifest"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Optional updated plugin manifest when the command modifies managed services, tools,\ncommands, or prompt sections."
       },
       "mode": {
         "$ref": "#/$defs/PluginCommandOutputMode",

@@ -1,15 +1,21 @@
 //! ACP stdio server entrypoint and per-session factory.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::Result;
 use ox_acp::{AcpServerConfig, AcpSession, AcpSessionRequest};
-use ox_core::agent::{Agent, PermissionHandler};
-use ox_core::catalog::ModelCatalog;
+use ox_core::agent::{Agent, AgentConfig, PermissionHandler};
+use ox_core::catalog::{CatalogModel, ModelCatalog};
 use ox_core::client::ReasoningEffort;
+use ox_core::config::AgentProfile;
+use ox_core::permissions::SessionMode;
+use ox_core::prompt::PromptSection;
 use ox_core::session::SessionStore;
+use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
+use ox_core::tools::ToolRegistry;
 use ox_core::trust::TrustDecision;
 use tokio::sync::mpsc;
 
@@ -22,10 +28,11 @@ use crate::runtime::{
 };
 use crate::sessions::open_shared_session_store;
 use crate::workspace::{
-    BuildAgentInputs, PluginChannels, ResolveWorkspaceOptions, SessionContextUpdate,
-    SubagentWiring, WorkspacePlugins, WorkspaceRuntime, build_attachment_resolver,
-    build_tool_registry, collect_plugin_prompt_sections, discover_skills, resolve_workspace_trust,
-    shutdown_plugins,
+    AcpSessionPluginRefresher, AcpSessionPluginRefresherInputs, BuildAgentInputs, PluginChannels,
+    ResolveWorkspaceOptions, SessionContextUpdate, SubagentWiring, WorkspacePlugins,
+    WorkspaceRuntime, build_attachment_resolver, build_tool_registry,
+    collect_plugin_prompt_sections_by_plugin, discover_skills, flatten_plugin_prompt_sections,
+    resolve_workspace_trust, shutdown_plugins,
 };
 
 pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
@@ -91,36 +98,65 @@ pub(super) struct AcpSessionFactory {
     pub(super) trust_flag: bool,
 }
 
+struct SessionAssembly {
+    workdir: PathBuf,
+    trust: TrustDecision,
+    skills: Arc<SkillRegistry>,
+    profiles: Arc<BTreeMap<String, AgentProfile>>,
+    session_mode: Arc<RwLock<SessionMode>>,
+    permission_handler: Arc<dyn PermissionHandler>,
+    model_resolver: Arc<dyn ModelResolver>,
+}
+
+impl SessionAssembly {
+    fn is_trusted(&self) -> bool {
+        self.trust == TrustDecision::Allowed
+    }
+}
+
+struct WrapSessionInputs {
+    agent: Agent,
+    config_model_resolver: Arc<ConfigModelResolver>,
+    session_context: SessionContextUpdate,
+    permission_handler: Arc<dyn PermissionHandler>,
+    plugin_refresher: AcpSessionPluginRefresher,
+    is_trusted: bool,
+    session_id: String,
+}
+
 impl AcpSessionFactory {
     pub(super) async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
         let workdir = match req.cwd {
             Some(dir) => resolve_workdir(Some(dir))?,
             None => self.ws.workdir.clone(),
         };
-        let trust_decision = resolve_workspace_trust(&workdir, self.trust_flag, false);
-        let is_trusted = trust_decision == TrustDecision::Allowed;
-        let project_root = is_trusted.then_some(workdir.as_path());
+        let trust = resolve_workspace_trust(&workdir, self.trust_flag, false);
+        let project_root = (trust == TrustDecision::Allowed).then_some(workdir.as_path());
+
         let skills = discover_skills(
             &workdir,
-            trust_decision,
+            trust,
             self.ws.runtime.extensions.user_skills_dir.as_deref(),
             &self.ws.runtime.extensions.package_skill_dirs,
         );
-        let profiles = self.ws.runtime.subagent.profiles_for_workdir(project_root);
+        let profiles = Arc::new(self.ws.runtime.subagent.profiles_for_workdir(project_root));
+
         let catalog = load_session_model_catalog(project_root, &self.ws.runtime.subagent.models)?;
         let reasoning_effort = self.resolve_session_reasoning_effort(&catalog);
         let default_target = self.resolve_session_default_target(&catalog, reasoning_effort);
         let config_model_resolver = self.ws.runtime.build_config_model_resolver_with_profiles(
             Arc::clone(&self.ws.wire),
             default_target.clone(),
-            profiles.clone(),
+            (*profiles).clone(),
             catalog,
         );
         let model_resolver: Arc<dyn ModelResolver> = config_model_resolver.clone();
-        let default_mode = ox_core::permissions::SessionMode::default_for_classifier(
+
+        let default_mode = SessionMode::default_for_classifier(
             self.plugins.hook_runner.has_permission_classifier(),
         );
         let session_mode = Arc::new(RwLock::new(default_mode));
+
         let mut agent_cfg = self
             .ws
             .runtime
@@ -130,65 +166,59 @@ impl AcpSessionFactory {
         agent_cfg.max_output_tokens = default_target.max_output_tokens;
         agent_cfg.reasoning_effort = reasoning_effort;
         agent_cfg.session_mode = default_mode;
+
+        let prompt_sections_by_plugin =
+            collect_plugin_prompt_sections_by_plugin(&self.plugins.clients, &workdir, trust).await;
         let prompt_sections =
-            collect_plugin_prompt_sections(&self.plugins.clients, &workdir, trust_decision).await;
-        let permission_handler = req.permission_handler;
-        let (tools, spawner) = build_tool_registry(
-            &self.plugins.clients,
-            &skills,
-            self.ws.runtime.active_profile.as_ref(),
-            SubagentWiring {
-                wire: &self.ws.wire,
-                wire_model: &self.ws.runtime.model.wire_model,
-                max_turns: agent_cfg.max_turns,
-                max_stop_blocks: agent_cfg.max_stop_blocks,
-                trusted: Some(is_trusted),
-                hooks: &self.plugins.hook_runner,
-                model_resolver: Arc::clone(&model_resolver),
-                profiles: Arc::new(profiles),
-                permission_handler: Some(Arc::clone(&permission_handler)),
-                session_mode: Some(Arc::clone(&session_mode)),
-                mailbox: None,
-                session_store: self.session_store.clone(),
-                team: None,
-            },
-        );
-        let session_context = SessionContextUpdate {
-            workdir: workdir.clone(),
-            trusted: Some(is_trusted),
-            tools: Arc::clone(&tools),
-            base_spawner: spawner,
-            session_mode: Arc::clone(&session_mode),
-            wire: Arc::clone(&self.ws.wire),
-            model: self.ws.runtime.model.wire_model.clone(),
-            model_resolver: Some(model_resolver),
+            flatten_plugin_prompt_sections(&self.plugins.clients, &prompt_sections_by_plugin);
+
+        let assembly = SessionAssembly {
+            workdir,
+            trust,
+            skills,
+            profiles,
+            session_mode,
+            permission_handler: req.permission_handler,
+            model_resolver,
         };
-        let mut agent = self
-            .ws
-            .build_agent(BuildAgentInputs {
-                workdir,
-                trust: trust_decision,
-                agent_cfg,
-                tools,
-                skills,
-                plugins: &self.plugins,
-                prompt_sections,
-            })
-            .with_session_mode_handle(session_mode)
-            .with_permission_handler(Arc::clone(&permission_handler));
-        agent.set_attachment_resolver(build_attachment_resolver(
-            self.ws.runtime.extensions.attachments.clone(),
+        let is_trusted = assembly.is_trusted();
+
+        let (tools, session_context) = self.build_session_tools(&assembly, &agent_cfg);
+        let agent = self.build_session_agent(
+            &assembly,
+            agent_cfg,
+            tools,
+            prompt_sections,
             default_target.catalog_model,
-            &self.plugins.clients,
-        ));
-        Ok(self.wrap_acp_session(
+        );
+
+        let plugin_refresher =
+            self.ws
+                .acp_session_plugin_refresher(AcpSessionPluginRefresherInputs {
+                    session_id: req.session_id.clone(),
+                    workdir: assembly.workdir,
+                    trust: assembly.trust,
+                    skills: assembly.skills,
+                    profiles: assembly.profiles,
+                    session_mode: assembly.session_mode,
+                    permission_handler: Arc::clone(&assembly.permission_handler),
+                    model_resolver: assembly.model_resolver,
+                    session_store: self.session_store.clone(),
+                    host_callback: Arc::clone(&self.plugins.host_callback),
+                    clients: self.plugins.clients.clone(),
+                    cached_sections: prompt_sections_by_plugin,
+                    explicit_system: self.explicit_system.clone(),
+                });
+
+        Ok(self.wrap_acp_session(WrapSessionInputs {
             agent,
             config_model_resolver,
             session_context,
-            permission_handler,
+            permission_handler: assembly.permission_handler,
+            plugin_refresher,
             is_trusted,
-            req.session_id,
-        ))
+            session_id: req.session_id,
+        }))
     }
 
     fn resolve_session_reasoning_effort(&self, catalog: &ModelCatalog) -> Option<ReasoningEffort> {
@@ -201,6 +231,7 @@ impl AcpSessionFactory {
             .and_then(|key| self.ws.runtime.subagent.models.get(key))
             .and_then(|cfg| cfg.extends.as_deref())
             .unwrap_or(&self.ws.runtime.model.wire_model);
+
         resolve_reasoning_effort(
             catalog,
             active_model_id,
@@ -225,6 +256,7 @@ impl AcpSessionFactory {
             Some(cfg) => catalog.resolve_for_config(cfg),
             None => catalog.get(&self.ws.runtime.model.wire_model),
         };
+
         let (display_name, pricing, context_window, max_output_tokens, catalog_model) =
             if let Some(entry) = catalog_entry {
                 (
@@ -255,6 +287,7 @@ impl AcpSessionFactory {
                     None,
                 )
             };
+
         ResolvedModelTarget {
             wire: Arc::clone(&self.ws.wire),
             model: self.ws.runtime.model.wire_model.clone(),
@@ -268,15 +301,90 @@ impl AcpSessionFactory {
         }
     }
 
-    fn wrap_acp_session(
+    fn build_session_tools(
         &self,
-        mut agent: Agent,
-        config_model_resolver: Arc<ConfigModelResolver>,
-        session_context: SessionContextUpdate,
-        permission_handler: Arc<dyn PermissionHandler>,
-        is_trusted: bool,
-        session_id: String,
-    ) -> AcpSession {
+        assembly: &SessionAssembly,
+        agent_cfg: &AgentConfig,
+    ) -> (Arc<ToolRegistry>, SessionContextUpdate) {
+        let is_trusted = assembly.is_trusted();
+
+        let (tools, spawner) = build_tool_registry(
+            &self.plugins.clients,
+            &assembly.skills,
+            self.ws.runtime.active_profile.as_ref(),
+            SubagentWiring {
+                wire: &self.ws.wire,
+                wire_model: &self.ws.runtime.model.wire_model,
+                max_turns: agent_cfg.max_turns,
+                max_stop_blocks: agent_cfg.max_stop_blocks,
+                trusted: Some(is_trusted),
+                hooks: &self.plugins.hook_runner,
+                model_resolver: Arc::clone(&assembly.model_resolver),
+                profiles: Arc::clone(&assembly.profiles),
+                permission_handler: Some(Arc::clone(&assembly.permission_handler)),
+                session_mode: Some(Arc::clone(&assembly.session_mode)),
+                mailbox: None,
+                session_store: self.session_store.clone(),
+                team: None,
+            },
+        );
+
+        let session_context = SessionContextUpdate {
+            workdir: assembly.workdir.clone(),
+            trusted: Some(is_trusted),
+            tools: Arc::clone(&tools),
+            base_spawner: spawner,
+            session_mode: Arc::clone(&assembly.session_mode),
+            wire: Arc::clone(&self.ws.wire),
+            model: self.ws.runtime.model.wire_model.clone(),
+            model_resolver: Some(Arc::clone(&assembly.model_resolver)),
+        };
+
+        (tools, session_context)
+    }
+
+    fn build_session_agent(
+        &self,
+        assembly: &SessionAssembly,
+        agent_cfg: AgentConfig,
+        tools: Arc<ToolRegistry>,
+        prompt_sections: Vec<PromptSection>,
+        catalog_model: Option<CatalogModel>,
+    ) -> Agent {
+        let mut agent = self
+            .ws
+            .build_agent(BuildAgentInputs {
+                workdir: assembly.workdir.clone(),
+                trust: assembly.trust,
+                agent_cfg,
+                tools,
+                skills: Arc::clone(&assembly.skills),
+                plugins: &self.plugins,
+                prompt_sections,
+            })
+            .with_session_mode_handle(Arc::clone(&assembly.session_mode))
+            .with_permission_handler(Arc::clone(&assembly.permission_handler));
+
+        agent.set_attachment_resolver(build_attachment_resolver(
+            self.ws.runtime.extensions.attachments.clone(),
+            catalog_model,
+            &self.plugins.clients,
+        ));
+
+        agent
+    }
+
+    fn wrap_acp_session(&self, inputs: WrapSessionInputs) -> AcpSession {
+        let WrapSessionInputs {
+            mut agent,
+            config_model_resolver,
+            session_context,
+            permission_handler,
+            mut plugin_refresher,
+            is_trusted,
+            session_id,
+        } = inputs;
+
         let doctor_args = DoctorArgs {
             config: self.explicit_config.clone(),
             cwd: Some(agent.workdir().to_path_buf()),
@@ -285,15 +393,18 @@ impl AcpSessionFactory {
             stats_db: None,
             json: false,
         };
+
         self.plugins.host_callback.register_session(
             session_id.clone(),
             session_context,
             permission_handler,
         );
         agent.set_session_id(&session_id);
+
         let model_host_callback = Arc::clone(&self.plugins.host_callback);
         let model_session_id = session_id.clone();
         let unregister_host_callback = Arc::clone(&self.plugins.host_callback);
+
         let mut session = AcpSession::new(agent)
             .with_model_resolver(config_model_resolver)
             .with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)))
@@ -304,15 +415,20 @@ impl AcpSessionFactory {
                     target.model.clone(),
                 );
             })
+            .with_on_plugin_manifest_refresh(move |agent, plugin_name, refreshed_sections| {
+                plugin_refresher.refresh(agent, plugin_name, refreshed_sections);
+            })
             .with_on_drop(move || {
                 unregister_host_callback.unregister_session(&session_id);
             });
+
         if let Some(provider) = self.ws.runtime.subagent.active_provider.clone() {
             session = session.with_provider(provider);
         }
         if let Some(key) = self.ws.runtime.model.config_key.clone() {
             session = session.with_active_model_key(key);
         }
+
         session
     }
 }

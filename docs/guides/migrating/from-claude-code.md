@@ -90,7 +90,7 @@ In `ox`, third-party extensions run as standalone executables over the [plugin p
 
 [^claude-bridge]: Planned official Claude Code compatibility bridge plugin for hooks and plugins, tracked in [#1459][Issue 1459].
 
-[^mcp-oauth]: Planned remote MCP OAuth 2.1, pagination caps, and auto-reconnect in `ox-plugin-mcp`, tracked in [#1494][Issue 1494].
+[^mcp-oauth]: Planned remote MCP OAuth 2.1 in `ox-plugin-mcp`, tracked in [#1494][Issue 1494].
 
 [^sandbox]: Planned OS-level sandboxing for bash and file tools, tracked in [#133][Issue 133].
 

@@ -1,0 +1,766 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use wiremock::MockServer;
+
+use super::{TestBridge, http_server_config, mock_mcp_command};
+use crate::config::{CommandSpec, HttpServerConfig, McpConfig, McpServerConfig, StdioServerConfig};
+use crate::protocol::{PluginManifest, PluginServiceState, RpcRequest};
+use crate::test_support::MockMcpServerBuilder;
+
+#[tokio::test]
+async fn initialize_defers_tools_and_builds_prompt_section_for_deferred_servers() {
+    let server = MockServer::start().await;
+    MockMcpServerBuilder::new()
+        .path("/ping")
+        .tool("ping", "Tool ping")
+        .mount(&server)
+        .await;
+    MockMcpServerBuilder::new()
+        .path("/search")
+        .tool("search", "Tool search")
+        .mount(&server)
+        .await;
+
+    let make_server = |endpoint: &str, defer_tools: Option<bool>| {
+        McpServerConfig::Http(HttpServerConfig {
+            url: format!("{}{endpoint}", server.uri()),
+            headers: BTreeMap::new(),
+            header_files: BTreeMap::new(),
+            bearer_token_file: None,
+            auth_command: None,
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
+            max_list_pages: None,
+            defer_tools,
+        })
+    };
+
+    let mut mixed_servers = BTreeMap::new();
+    mixed_servers.insert("eager_srv".to_owned(), make_server("/ping", Some(false)));
+    mixed_servers.insert("lazy_srv".to_owned(), make_server("/search", None));
+
+    let bridge = TestBridge::new(McpConfig {
+        defer_tools: true,
+        servers: mixed_servers,
+        ..McpConfig::default()
+    });
+    let (resp, _) = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+    assert_eq!(manifest.tools.len(), 2);
+    let eager_tool = manifest
+        .tools
+        .iter()
+        .find(|t| t.name == "eager_srv__ping")
+        .expect("eager tool");
+    let lazy_tool = manifest
+        .tools
+        .iter()
+        .find(|t| t.name == "lazy_srv__search")
+        .expect("lazy tool");
+    assert!(!eager_tool.deferred);
+    assert!(lazy_tool.deferred);
+    assert_eq!(manifest.prompt_sections.len(), 1);
+    let section = &manifest.prompt_sections[0];
+    assert_eq!(section.name, "mcp_tools");
+    assert!(section.content.contains("### lazy_srv"));
+    assert!(section.content.contains("lazy_srv__search"));
+    assert!(!section.content.contains("### eager_srv"));
+    assert!(!section.content.contains("eager_srv__ping"));
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_omits_prompt_section_when_all_servers_are_eager() {
+    let server = MockServer::start().await;
+    MockMcpServerBuilder::new()
+        .path("/ping")
+        .tool("ping", "Tool ping")
+        .mount(&server)
+        .await;
+
+    let mut eager_servers = BTreeMap::new();
+    eager_servers.insert(
+        "alpha".to_owned(),
+        McpServerConfig::Http(HttpServerConfig {
+            url: format!("{}/ping", server.uri()),
+            headers: BTreeMap::new(),
+            header_files: BTreeMap::new(),
+            bearer_token_file: None,
+            auth_command: None,
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
+            max_list_pages: None,
+            defer_tools: None,
+        }),
+    );
+
+    let eager_bridge = TestBridge::new(McpConfig {
+        defer_tools: false,
+        servers: eager_servers,
+        ..McpConfig::default()
+    });
+    let (resp, _) = eager_bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+    assert_eq!(manifest.tools.len(), 1);
+    assert!(!manifest.tools[0].deferred);
+    assert_eq!(manifest.prompt_sections, Vec::new());
+
+    let (sections_resp, _) = eager_bridge
+        .handle_request(RpcRequest::new(2, "prompt/sections", json!({})))
+        .await;
+    assert_eq!(
+        sections_resp.expect("response").result.expect("result")["sections"],
+        json!([])
+    );
+    eager_bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_merges_inline_params_config_servers() {
+    let server = MockServer::start().await;
+    MockMcpServerBuilder::new()
+        .path("/file")
+        .tool("from_file", "File tool")
+        .mount(&server)
+        .await;
+    MockMcpServerBuilder::new()
+        .path("/inline")
+        .tool("from_inline", "Inline tool")
+        .mount(&server)
+        .await;
+
+    let mut base_servers = BTreeMap::new();
+    base_servers.insert(
+        "file_srv".to_owned(),
+        McpServerConfig::Http(HttpServerConfig {
+            url: format!("{}/file", server.uri()),
+            headers: BTreeMap::new(),
+            header_files: BTreeMap::new(),
+            bearer_token_file: None,
+            auth_command: None,
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
+            max_list_pages: None,
+            defer_tools: None,
+        }),
+    );
+
+    let bridge = TestBridge::new(McpConfig {
+        defer_tools: false,
+        servers: base_servers,
+        ..McpConfig::default()
+    });
+
+    let (resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            1,
+            "initialize",
+            json!({
+                "protocol_version": 1,
+                "config": {
+                    "servers": {
+                        "inline_srv": {
+                            "url": format!("{}/inline", server.uri()),
+                            "timeout_ms": 5000
+                        }
+                    }
+                }
+            }),
+        ))
+        .await;
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+    let tool_names: Vec<&str> = manifest
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect();
+    assert_eq!(
+        tool_names,
+        vec!["file_srv__from_file", "inline_srv__from_inline"]
+    );
+    assert!(manifest.tools.iter().all(|tool| !tool.deferred));
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_merges_inline_timeout_defaults_and_applies_them_to_servers() {
+    let bridge = TestBridge::new(McpConfig::default());
+    let (resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            1,
+            "initialize",
+            json!({
+                "protocol_version": 1,
+                "config": {
+                    "timeout_ms": 60_000,
+                    "startup_timeout_ms": 150,
+                    "servers": {
+                        "slow_srv": {
+                            "command": ["sleep", "5"]
+                        }
+                    }
+                }
+            }),
+        ))
+        .await;
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+
+    let guard = bridge.lock().await;
+    assert_eq!(guard.config.timeout_ms, Some(60_000));
+    assert_eq!(guard.config.startup_timeout_ms, Some(150));
+    drop(guard);
+
+    assert_eq!(manifest.services.len(), 1);
+    assert_eq!(manifest.services[0].name, "slow_srv");
+    assert_eq!(manifest.services[0].state, PluginServiceState::Failed);
+    let err = manifest.services[0].error.as_deref();
+    assert!(
+        err.is_some_and(|msg| msg.contains("timed out after 150ms")),
+        "expected merged 150ms startup timeout error, got {err:?}"
+    );
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_merges_inline_max_list_pages_and_rejects_zero() {
+    let bridge = TestBridge::new(McpConfig::default());
+    let (bad_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            1,
+            "initialize",
+            json!({
+                "protocol_version": 1,
+                "config": { "max_list_pages": 0 }
+            }),
+        ))
+        .await;
+    let bad_err = bad_resp.expect("resp").error.expect("zero should fail");
+    assert_eq!(bad_err.code, ox_jsonrpc::INVALID_PARAMS);
+    assert!(bad_err.message.contains("max_list_pages"));
+
+    let server = MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("json body");
+            let method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match method {
+                "initialize" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": { "tools": {} },
+                        "serverInfo": { "name": "paged", "version": "1.0.0" }
+                    }
+                })),
+                "notifications/initialized" => wiremock::ResponseTemplate::new(202),
+                "tools/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [{ "name": "t1", "inputSchema": { "type": "object" } }],
+                        "nextCursor": "next-page"
+                    }
+                })),
+                _ => wiremock::ResponseTemplate::new(400),
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let (init_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            2,
+            "initialize",
+            json!({
+                "protocol_version": 1,
+                "config": {
+                    "max_list_pages": 1,
+                    "servers": {
+                        "paged": { "url": server.uri() }
+                    }
+                }
+            }),
+        ))
+        .await;
+    let manifest: PluginManifest =
+        serde_json::from_value(init_resp.expect("resp").result.expect("manifest"))
+            .expect("manifest");
+    assert_eq!(bridge.lock().await.config.max_list_pages, Some(1));
+    assert_eq!(manifest.services[0].state, PluginServiceState::Failed);
+    let err = manifest.services[0].error.as_deref().unwrap_or_default();
+    assert!(
+        err.contains("exceeded pagination limit"),
+        "expected inherited max_list_pages=1 error, got `{err}`"
+    );
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_rejects_invalid_inline_config() {
+    let bridge = TestBridge::new(McpConfig::default());
+
+    let cases = [
+        (
+            "non_object",
+            json!({ "config": "bad" }),
+            "invalid initialize params",
+        ),
+        (
+            "invalid_server_url",
+            json!({
+                "config": {
+                    "servers": {
+                        "bad_srv": { "url": "ftp://invalid.example.com" }
+                    }
+                }
+            }),
+            "http://",
+        ),
+    ];
+
+    for (idx, (name, params, expected_needle)) in cases.into_iter().enumerate() {
+        let (resp, _) = bridge
+            .handle_request(RpcRequest::new((idx + 1) as u64, "initialize", params))
+            .await;
+        let err = resp
+            .expect("response")
+            .error
+            .unwrap_or_else(|| panic!("case `{name}` should error"));
+        assert_eq!(err.code, ox_jsonrpc::INVALID_PARAMS, "case `{name}`");
+        assert!(
+            err.message.contains(expected_needle),
+            "case `{name}` expected `{expected_needle}` in `{}`",
+            err.message
+        );
+    }
+}
+
+#[tokio::test]
+async fn initialize_isolates_failed_server_and_serves_healthy_server_tools() {
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "a_good".to_owned(),
+        McpServerConfig::Stdio(StdioServerConfig {
+            command: CommandSpec::List(mock_mcp_command("echo")),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            env_files: BTreeMap::new(),
+            clear_proxy: false,
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
+            max_list_pages: None,
+            defer_tools: None,
+        }),
+    );
+    servers.insert(
+        "b_bad".to_owned(),
+        McpServerConfig::Stdio(StdioServerConfig {
+            command: CommandSpec::List(vec!["false".into()]),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            env_files: BTreeMap::new(),
+            clear_proxy: false,
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
+            max_list_pages: None,
+            defer_tools: None,
+        }),
+    );
+
+    let bridge = TestBridge::new(McpConfig {
+        servers,
+        ..McpConfig::default()
+    });
+    let (resp, should_exit) = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    assert!(!should_exit);
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+    let tool_names: Vec<&str> = manifest.tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(tool_names, vec!["a_good__echo"]);
+    assert_eq!(manifest.services.len(), 2);
+    assert_eq!(manifest.services[0].name, "a_good");
+    assert_eq!(manifest.services[0].state, PluginServiceState::Ready);
+    assert_eq!(manifest.services[0].summary.as_deref(), Some("1 tool"));
+    assert_eq!(manifest.services[0].error, None);
+    assert_eq!(manifest.services[1].name, "b_bad");
+    assert_eq!(manifest.services[1].state, PluginServiceState::Failed);
+    assert_eq!(manifest.services[1].summary, None);
+    let bad_error = manifest.services[1]
+        .error
+        .as_deref()
+        .expect("failed server should report an error");
+    assert_ne!(bad_error, "");
+    assert!(
+        !bad_error.contains("b_bad"),
+        "service error should not repeat server name: {bad_error}"
+    );
+    {
+        let guard = bridge.lock().await;
+        assert!(guard.initialized);
+        assert!(guard.clients.contains_key("a_good"));
+        assert!(guard.failed_servers.contains_key("b_bad"));
+    }
+
+    let (call_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            2,
+            "tool/call",
+            json!({ "name": "a_good__echo", "arguments": {} }),
+        ))
+        .await;
+    assert_eq!(
+        call_resp.expect("response").result.expect("result")["content"],
+        json!("stdio-ok")
+    );
+
+    let (failed_call_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            3,
+            "tool/call",
+            json!({ "name": "b_bad__ping", "arguments": {} }),
+        ))
+        .await;
+    let err = failed_call_resp.expect("response").error.expect("error");
+    assert_eq!(err.code, ox_jsonrpc::INTERNAL_ERROR);
+    assert!(err.message.contains("b_bad"));
+    assert!(err.message.contains("unavailable"));
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_connects_in_parallel_and_bounds_stalled_server_by_startup_timeout() {
+    let mut servers = BTreeMap::new();
+    for name in ["slow_a", "slow_b"] {
+        servers.insert(
+            name.to_owned(),
+            McpServerConfig::Stdio(StdioServerConfig {
+                command: CommandSpec::List(vec!["sleep".into(), "5".into()]),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                env_files: BTreeMap::new(),
+                clear_proxy: false,
+                timeout_ms: Some(30_000),
+                startup_timeout_ms: Some(250),
+                max_list_pages: None,
+                defer_tools: None,
+            }),
+        );
+    }
+    servers.insert(
+        "healthy".to_owned(),
+        McpServerConfig::Stdio(StdioServerConfig {
+            command: CommandSpec::List(mock_mcp_command("echo")),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            env_files: BTreeMap::new(),
+            clear_proxy: false,
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
+            max_list_pages: None,
+            defer_tools: None,
+        }),
+    );
+
+    let bridge = TestBridge::new(McpConfig {
+        servers,
+        ..McpConfig::default()
+    });
+    let started = Instant::now();
+    let (resp, _) = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    let elapsed = started.elapsed();
+
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+    let tool_names: Vec<&str> = manifest.tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(tool_names, vec!["healthy__echo"]);
+    assert_eq!(manifest.services.len(), 3);
+    assert_eq!(manifest.services[0].name, "healthy");
+    assert_eq!(manifest.services[0].state, PluginServiceState::Ready);
+    assert_eq!(manifest.services[1].name, "slow_a");
+    assert_eq!(manifest.services[1].state, PluginServiceState::Failed);
+    assert_eq!(manifest.services[2].name, "slow_b");
+    assert_eq!(manifest.services[2].state, PluginServiceState::Failed);
+    {
+        let guard = bridge.lock().await;
+        assert!(guard.failed_servers.contains_key("slow_a"));
+        assert!(guard.failed_servers.contains_key("slow_b"));
+    }
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "expected parallel startup timeouts to finish quickly, took {elapsed:?}"
+    );
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_supports_prompts_only_and_minimal_capability_servers() {
+    let prompts_only = MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("parse body");
+            let method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match method {
+                "initialize" => wiremock::ResponseTemplate::new(200)
+                    .insert_header("mcp-session-id", "prompts-only-1")
+                    .set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": { "prompts": {} },
+                            "serverInfo": { "name": "prompts-only", "version": "1.0.0" }
+                        }
+                    })),
+                "notifications/initialized" => wiremock::ResponseTemplate::new(202),
+                "tools/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": "method not found" }
+                })),
+                "prompts/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "prompts": [{ "name": "summarize", "description": "Summarize changes" }]
+                    }
+                })),
+                _ => wiremock::ResponseTemplate::new(400),
+            }
+        })
+        .mount(&prompts_only)
+        .await;
+
+    let minimal_tools = MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("parse body");
+            let method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match method {
+                "initialize" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "serverInfo": { "name": "minimal", "version": "1.0.0" }
+                    }
+                })),
+                "notifications/initialized" => wiremock::ResponseTemplate::new(202),
+                "tools/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [{
+                            "name": "echo",
+                            "description": "Echo input",
+                            "inputSchema": { "type": "object" }
+                        }]
+                    }
+                })),
+                _ => wiremock::ResponseTemplate::new(400),
+            }
+        })
+        .mount(&minimal_tools)
+        .await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("docs".to_owned(), http_server_config(prompts_only.uri()));
+    servers.insert(
+        "minimal".to_owned(),
+        http_server_config(minimal_tools.uri()),
+    );
+    let bridge = TestBridge::new(McpConfig {
+        defer_tools: false,
+        servers,
+        ..McpConfig::default()
+    });
+
+    let (init_resp, _) = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    let manifest: PluginManifest =
+        serde_json::from_value(init_resp.expect("init").result.expect("manifest"))
+            .expect("manifest");
+    assert_eq!(manifest.tools.len(), 1);
+    assert_eq!(manifest.tools[0].name, "minimal__echo");
+    assert_eq!(manifest.commands.len(), 2);
+    assert_eq!(manifest.commands[0].name, "mcp");
+    assert_eq!(manifest.commands[1].name, "docs:summarize");
+    assert_eq!(manifest.services.len(), 2);
+    assert!(
+        manifest
+            .services
+            .iter()
+            .all(|s| s.state == PluginServiceState::Ready)
+    );
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_closes_unresponsive_servers_concurrently_within_bounded_timeout() {
+    let server = MockServer::start().await;
+    let delete_arrivals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut servers = BTreeMap::new();
+
+    for idx in 1..=4 {
+        let endpoint = format!("/hang-{idx}");
+        MockMcpServerBuilder::new()
+            .path(&endpoint)
+            .session_id(format!("session-{idx}"))
+            .tool("ping", "Ping tool")
+            .mount(&server)
+            .await;
+
+        let arrivals = Arc::clone(&delete_arrivals);
+        wiremock::Mock::given(wiremock::matchers::method("DELETE"))
+            .and(wiremock::matchers::path(endpoint.as_str()))
+            .respond_with(move |_req: &wiremock::Request| {
+                arrivals
+                    .lock()
+                    .expect("lock delete arrivals")
+                    .push(Instant::now());
+                wiremock::ResponseTemplate::new(200).set_delay(Duration::from_secs(5))
+            })
+            .mount(&server)
+            .await;
+
+        servers.insert(
+            format!("srv_{idx}"),
+            McpServerConfig::Http(HttpServerConfig {
+                url: format!("{}{endpoint}", server.uri()),
+                headers: BTreeMap::new(),
+                header_files: BTreeMap::new(),
+                bearer_token_file: None,
+                auth_command: None,
+                extra_ca_certs: Vec::new(),
+                no_proxy: false,
+                timeout_ms: Some(400),
+                startup_timeout_ms: Some(2_000),
+                max_list_pages: None,
+                defer_tools: None,
+            }),
+        );
+    }
+
+    let bridge = TestBridge::new(McpConfig {
+        servers,
+        ..McpConfig::default()
+    });
+    let (resp, _) = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+    assert_eq!(manifest.tools.len(), 4);
+
+    let started = Instant::now();
+    bridge.shutdown().await;
+    let elapsed = started.elapsed();
+
+    let arrivals = delete_arrivals.lock().expect("lock delete arrivals");
+    assert_eq!(
+        arrivals.len(),
+        4,
+        "expected all 4 servers to initiate DELETE teardown"
+    );
+    let first = arrivals.iter().min().copied().expect("first arrival");
+    let last = arrivals.iter().max().copied().expect("last arrival");
+    let spread = last.saturating_duration_since(first);
+
+    assert!(
+        spread < Duration::from_secs(1),
+        "expected all 4 DELETE teardowns to overlap concurrently (spread {spread:?} >= 1s)"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(350),
+        "expected hanging DELETE teardown to hit per-client 400ms timeout, finished in {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "expected 4 unresponsive servers with 400ms timeout to shut down concurrently, took {elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn handle_request_covers_notifications_invalid_params_and_unknown_command_server() {
+    let bridge = TestBridge::new(McpConfig::default());
+
+    let (resp, should_exit) = bridge
+        .handle_request(RpcRequest::notification(
+            "notifications/cancelled",
+            json!({}),
+        ))
+        .await;
+    assert!(resp.is_none());
+    assert!(!should_exit);
+
+    let cases = [
+        (
+            1,
+            "tool/call",
+            json!({"wrong": true}),
+            "invalid tool/call params",
+        ),
+        (
+            2,
+            "command/invoke",
+            json!({"wrong": true}),
+            "invalid command/invoke params",
+        ),
+        (
+            3,
+            "command/invoke",
+            json!({"name": "missing:prompt", "args": ""}),
+            "unknown MCP server",
+        ),
+    ];
+    for (id, method, params, expected_msg) in cases {
+        let (resp, should_exit) = bridge
+            .handle_request(RpcRequest::new(id, method, params))
+            .await;
+        assert!(!should_exit);
+        let err = resp.expect("response").error.expect("error");
+        assert_eq!(err.code, ox_jsonrpc::INVALID_PARAMS);
+        assert!(
+            err.message.contains(expected_msg),
+            "expected `{expected_msg}` in `{}`",
+            err.message
+        );
+    }
+}

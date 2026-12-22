@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[cfg(doc)]
 use super::PluginManifest;
 
 /// Argument declaration for a plugin-provided slash command.
@@ -204,4 +203,8 @@ pub struct PluginCommandOutput {
     /// Optional opaque frontend view payload rendered by UI hosts when supported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<Value>,
+    /// Optional updated plugin manifest when the command modifies managed services, tools,
+    /// commands, or prompt sections.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<PluginManifest>,
 }

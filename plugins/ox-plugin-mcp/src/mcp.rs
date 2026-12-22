@@ -1,8 +1,10 @@
 //! MCP client adapter backed by `rmcp` over stdio and Streamable HTTP transports.
 
+mod reconnect;
+
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -14,7 +16,8 @@ use ox_sys::sync::lock_unpoisoned;
 use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ContentBlock,
-    ErrorCode, GetPromptRequestParams, GetPromptResult, Implementation, ResourceContents,
+    ErrorCode, GetPromptRequestParams, GetPromptResult, Implementation, PaginatedRequestParams,
+    ResourceContents,
 };
 use rmcp::service::{ClientInitializeError, RoleClient, RunningService, ServiceError};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -25,7 +28,13 @@ use thiserror::Error;
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
 use tokio::process::Command;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
+pub(crate) use self::reconnect::is_transient_mcp_error;
+use self::reconnect::{
+    ReconnectPolicy, RetryFailure, classify_mcp_error, http_diagnostic_hint, retry_with_backoff,
+};
 use crate::config::{HttpServerConfig, McpServerConfig, StdioServerConfig};
 use crate::protocol::{
     DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, PluginCommand, PluginCommandArg,
@@ -98,19 +107,57 @@ pub(crate) enum McpError {
         reason: String,
     },
     /// MCP session initialization failed.
-    #[error("MCP initialize failed: {source}{}", format_stderr_suffix(.stderr_tail.as_deref()))]
+    #[error(
+        "MCP initialize failed: {source}{}{}",
+        format_stderr_suffix(.stderr_tail.as_deref()),
+        format_hint_suffix(.hint.as_deref())
+    )]
     Initialize {
         /// Underlying initialization error.
         source: Box<ClientInitializeError>,
         /// Recent child stderr lines captured before failure, if any.
         stderr_tail: Option<String>,
+        /// Actionable diagnostic hint for HTTP connection failures, if any.
+        hint: Option<String>,
     },
     /// Upstream MCP service request failed.
-    #[error("MCP request failed: {0}")]
-    Service(#[from] Box<ServiceError>),
+    #[error(
+        "MCP request failed: {source}{}",
+        format_hint_suffix(.hint.as_deref())
+    )]
+    Service {
+        /// Underlying service error.
+        source: Box<ServiceError>,
+        /// Actionable diagnostic hint for HTTP request failures, if any.
+        hint: Option<String>,
+    },
     /// Tool arguments were neither a JSON object nor null.
     #[error("MCP tool arguments must be a JSON object")]
     InvalidToolArguments,
+    /// Paginated listing exceeded the configured maximum number of pages.
+    #[error("MCP server `{server}` exceeded pagination limit for `{method}` ({max_pages} pages)")]
+    PaginationLimitExceeded {
+        /// Server identifier.
+        server: String,
+        /// Paginated MCP method name.
+        method: &'static str,
+        /// Configured page cap.
+        max_pages: usize,
+    },
+    /// Paginated listing returned a `nextCursor` that was already seen.
+    #[error(
+        "MCP server `{server}` returned repeated nextCursor `{cursor}` for `{method}` on page {page}"
+    )]
+    PaginationCycle {
+        /// Server identifier.
+        server: String,
+        /// Paginated MCP method name.
+        method: &'static str,
+        /// Repeated pagination cursor.
+        cursor: String,
+        /// 1-based page number where the repeated cursor was observed.
+        page: usize,
+    },
     /// An MCP request timed out.
     #[error(
         "MCP request `{method}` timed out after {timeout_ms}ms{}",
@@ -124,6 +171,9 @@ pub(crate) enum McpError {
         /// Recent child stderr lines captured before timeout, if any.
         stderr_tail: Option<String>,
     },
+    /// The operation was cancelled before completion.
+    #[error("MCP operation cancelled")]
+    Cancelled,
 }
 
 struct OxMcpClientHandler;
@@ -154,7 +204,11 @@ impl Drop for AbortOnDrop {
 /// Connected MCP client over either stdio or Streamable HTTP.
 pub(crate) struct McpClient {
     service: RunningService<RoleClient, OxMcpClientHandler>,
+    server_name: String,
     timeout: Duration,
+    max_list_pages: usize,
+    is_http: bool,
+    has_extra_ca_certs: bool,
     stderr_tail: Option<StderrTail>,
     _stderr_task: Option<AbortOnDrop>,
 }
@@ -165,12 +219,15 @@ impl McpClient {
         server_name: &str,
         config: &McpServerConfig,
         startup_timeout: Option<Duration>,
+        cancel: &CancellationToken,
     ) -> Result<Self, McpError> {
         match config {
             McpServerConfig::Stdio(stdio) => {
-                Self::connect_stdio(server_name, stdio, startup_timeout).await
+                Self::connect_stdio(server_name, stdio, startup_timeout, cancel).await
             }
-            McpServerConfig::Http(http) => Self::connect_http(http, startup_timeout).await,
+            McpServerConfig::Http(http) => {
+                Self::connect_http(server_name, http, startup_timeout, cancel).await
+            }
         }
     }
 
@@ -178,7 +235,12 @@ impl McpClient {
         server_name: &str,
         config: &StdioServerConfig,
         startup_timeout: Option<Duration>,
+        cancel: &CancellationToken,
     ) -> Result<Self, McpError> {
+        if cancel.is_cancelled() {
+            return Err(McpError::Cancelled);
+        }
+
         let command_line = config.argv();
         let Some((program, args)) = command_line.split_first() else {
             return Err(McpError::Spawn {
@@ -213,19 +275,27 @@ impl McpClient {
         });
 
         let startup_timeout = startup_timeout.unwrap_or_else(|| config.startup_timeout());
-        let service = match with_timeout(
-            startup_timeout,
-            "initialize",
-            OxMcpClientHandler.serve(transport),
-        )
-        .await
-        {
+        let serve_result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                drain_stderr_task(&mut stderr_task).await;
+                return Err(McpError::Cancelled);
+            }
+            result = with_timeout(
+                startup_timeout,
+                "initialize",
+                OxMcpClientHandler.serve(transport),
+            ) => result,
+        };
+
+        let service = match serve_result {
             Ok(Ok(service)) => service,
             Ok(Err(err)) => {
                 drain_stderr_task(&mut stderr_task).await;
                 return Err(McpError::Initialize {
                     source: Box::new(err),
                     stderr_tail: snapshot_stderr_tail(&stderr_tail),
+                    hint: None,
                 });
             }
             Err(McpError::Timeout {
@@ -246,39 +316,115 @@ impl McpClient {
 
         Ok(Self {
             service,
+            server_name: server_name.to_owned(),
             timeout: config.timeout(),
+            max_list_pages: config.max_list_pages(),
+            is_http: false,
+            has_extra_ca_certs: false,
             stderr_tail: Some(stderr_tail),
             _stderr_task: stderr_task,
         })
     }
 
     async fn connect_http(
+        server_name: &str,
         config: &HttpServerConfig,
         startup_timeout: Option<Duration>,
+        cancel: &CancellationToken,
     ) -> Result<Self, McpError> {
-        let startup_timeout = startup_timeout.unwrap_or_else(|| config.startup_timeout());
-        let custom_headers = resolve_http_headers(config).await?;
-        let http_client = build_http_client(config).await?;
-        let transport_config = StreamableHttpClientTransportConfig::with_uri(config.url.clone())
-            .custom_headers(custom_headers);
-        let transport = StreamableHttpClientTransport::with_client(http_client, transport_config);
-
-        let service = with_timeout(
+        Self::connect_http_with_policy(
+            server_name,
+            config,
             startup_timeout,
-            "initialize",
-            OxMcpClientHandler.serve(transport),
+            ReconnectPolicy::default(),
+            cancel,
         )
-        .await?
-        .map_err(|err| McpError::Initialize {
-            source: Box::new(err),
-            stderr_tail: None,
-        })?;
+        .await
+    }
+
+    async fn connect_http_with_policy(
+        server_name: &str,
+        config: &HttpServerConfig,
+        startup_timeout: Option<Duration>,
+        policy: ReconnectPolicy,
+        cancel: &CancellationToken,
+    ) -> Result<Self, McpError> {
+        if cancel.is_cancelled() {
+            return Err(McpError::Cancelled);
+        }
+
+        let startup_timeout = startup_timeout.unwrap_or_else(|| config.startup_timeout());
+        let deadline = Instant::now() + startup_timeout;
+        let auth_timeout = deadline.saturating_duration_since(Instant::now());
+        let custom_headers = resolve_http_headers(config, auth_timeout, cancel).await?;
+        let http_client = build_http_client(config).await?;
+        let has_extra_ca_certs = !config.extra_ca_certs.is_empty();
+        let sse_retry_policy = policy.sse_retry_policy();
+
+        let service = match retry_with_backoff(
+            policy,
+            Some(deadline),
+            cancel,
+            |_attempt| {
+                let url = config.url.clone();
+                let headers = custom_headers.clone();
+                let client = http_client.clone();
+                let retry_policy = Arc::clone(&sse_retry_policy);
+                async move {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(McpError::Timeout {
+                            method: "initialize".to_owned(),
+                            timeout_ms: u64::try_from(startup_timeout.as_millis())
+                                .unwrap_or(u64::MAX),
+                            stderr_tail: None,
+                        });
+                    }
+                    let mut transport_config =
+                        StreamableHttpClientTransportConfig::with_uri(url).custom_headers(headers);
+                    transport_config.retry_config = retry_policy;
+                    let transport =
+                        StreamableHttpClientTransport::with_client(client, transport_config);
+
+                    with_timeout(remaining, "initialize", OxMcpClientHandler.serve(transport))
+                        .await?
+                        .map_err(|err| McpError::Initialize {
+                            source: Box::new(err),
+                            stderr_tail: None,
+                            hint: None,
+                        })
+                }
+            },
+            classify_mcp_error,
+        )
+        .await
+        {
+            Ok(service) => service,
+            Err(RetryFailure::Cancelled) => return Err(McpError::Cancelled),
+            Err(RetryFailure::Exhausted(mut error)) => {
+                let hint = http_diagnostic_hint(&error, server_name, has_extra_ca_certs);
+                if let McpError::Initialize { hint: slot, .. } = &mut error {
+                    *slot = hint;
+                }
+                return Err(error);
+            }
+        };
+
         Ok(Self {
             service,
+            server_name: server_name.to_owned(),
             timeout: config.timeout(),
+            max_list_pages: config.max_list_pages(),
+            is_http: true,
+            has_extra_ca_certs,
             stderr_tail: None,
             _stderr_task: None,
         })
+    }
+
+    /// Returns `true` when this client uses Streamable HTTP transport.
+    pub(crate) const fn is_http(&self) -> bool {
+        self.is_http
     }
 
     /// Returns `true` when the underlying MCP transport has closed.
@@ -291,35 +437,26 @@ impl McpClient {
         self.stderr_tail.as_deref().and_then(snapshot_stderr_tail)
     }
 
-    /// Discovers tools from the server via `tools/list` and namespaces them under `server_name`.
+    /// Discovers tools from the server via `tools/list` and namespaces them under this server's
+    /// configured name.
     ///
     /// Returns an empty list if the server does not implement `tools/list` (`-32601`).
     pub(crate) async fn list_tools(
         &self,
-        server_name: &str,
         deferred: bool,
         timeout: Option<Duration>,
     ) -> Result<Vec<ToolDefinition>, McpError> {
-        let tools = match with_timeout(
-            timeout.unwrap_or(self.timeout),
-            "tools/list",
-            self.service.list_all_tools(),
-        )
-        .await?
-        {
-            Ok(tools) => tools,
-
-            Err(ServiceError::McpError(err)) if err.code == ErrorCode::METHOD_NOT_FOUND => {
-                return Ok(Vec::new());
-            }
-
-            Err(err) => return Err(McpError::Service(Box::new(err))),
-        };
+        let tools = self
+            .collect_paginated("tools/list", timeout, |params| async move {
+                let result = self.service.list_tools(params).await?;
+                Ok((result.tools, result.next_cursor))
+            })
+            .await?;
 
         Ok(tools
             .into_iter()
             .map(|tool| ToolDefinition {
-                name: qualify_tool_name(server_name, &tool.name),
+                name: qualify_tool_name(&self.server_name, &tool.name),
                 description: tool.description.map(Cow::into_owned).unwrap_or_default(),
                 input_schema: Value::Object((*tool.input_schema).clone()),
                 deferred,
@@ -347,7 +484,7 @@ impl McpClient {
         let params = CallToolRequestParams::new(name.to_owned()).with_arguments(args);
         let result = with_timeout(self.timeout, "tools/call", self.service.call_tool(params))
             .await?
-            .map_err(|err| McpError::Service(Box::new(err)))?;
+            .map_err(|err| self.service_error(err))?;
         Ok(convert_call_tool_result(result))
     }
 
@@ -357,33 +494,23 @@ impl McpClient {
     /// implement `prompts/list` (`-32601`).
     pub(crate) async fn list_prompts(
         &self,
-        server_name: &str,
         timeout: Option<Duration>,
     ) -> Result<Vec<PluginCommand>, McpError> {
         if !self.supports_prompts() {
             return Ok(Vec::new());
         }
 
-        let prompts = match with_timeout(
-            timeout.unwrap_or(self.timeout),
-            "prompts/list",
-            self.service.list_all_prompts(),
-        )
-        .await?
-        {
-            Ok(prompts) => prompts,
-
-            Err(ServiceError::McpError(err)) if err.code == ErrorCode::METHOD_NOT_FOUND => {
-                return Ok(Vec::new());
-            }
-
-            Err(err) => return Err(McpError::Service(Box::new(err))),
-        };
+        let prompts = self
+            .collect_paginated("prompts/list", timeout, |params| async move {
+                let result = self.service.list_prompts(params).await?;
+                Ok((result.prompts, result.next_cursor))
+            })
+            .await?;
 
         Ok(prompts
             .into_iter()
             .map(|prompt| PluginCommand {
-                name: qualify_command_name(server_name, &prompt.name),
+                name: qualify_command_name(&self.server_name, &prompt.name),
                 description: prompt.description.unwrap_or_default(),
                 default_keybinding: None,
                 arguments: prompt
@@ -413,7 +540,7 @@ impl McpClient {
         let params = GetPromptRequestParams::new(name.to_owned()).with_arguments(args);
         let result = with_timeout(self.timeout, "prompts/get", self.service.get_prompt(params))
             .await?
-            .map_err(|err| McpError::Service(Box::new(err)))?;
+            .map_err(|err| self.service_error(err))?;
         Ok(convert_get_prompt_result(result))
     }
 
@@ -429,6 +556,85 @@ impl McpClient {
             Ok(client) => client.shutdown().await,
             Err(shared) => shared.service.cancellation_token().cancel(),
         }
+    }
+
+    async fn collect_paginated<T, Fut, Fetch>(
+        &self,
+        method: &'static str,
+        timeout: Option<Duration>,
+        mut fetch_page: Fetch,
+    ) -> Result<Vec<T>, McpError>
+    where
+        Fut: Future<Output = Result<(Vec<T>, Option<String>), ServiceError>>,
+        Fetch: FnMut(Option<PaginatedRequestParams>) -> Fut,
+    {
+        with_timeout(timeout.unwrap_or(self.timeout), method, async {
+            let mut items = Vec::new();
+            let mut cursor: Option<String> = None;
+            let mut seen_cursors = HashSet::new();
+            let mut pages = 0usize;
+
+            loop {
+                pages += 1;
+                let params = cursor
+                    .take()
+                    .map(|value| PaginatedRequestParams::default().with_cursor(Some(value)));
+
+                let (page_items, next_cursor) = match fetch_page(params).await {
+                    Ok(page) => page,
+
+                    Err(ServiceError::McpError(err))
+                        if pages == 1 && err.code == ErrorCode::METHOD_NOT_FOUND =>
+                    {
+                        return Ok(Vec::new());
+                    }
+
+                    Err(err) => return Err(self.service_error(err)),
+                };
+
+                items.extend(page_items);
+
+                let Some(next) = next_cursor else {
+                    break;
+                };
+
+                if !seen_cursors.insert(next.clone()) {
+                    return Err(McpError::PaginationCycle {
+                        server: self.server_name.clone(),
+                        method,
+                        cursor: next,
+                        page: pages,
+                    });
+                }
+
+                if pages >= self.max_list_pages {
+                    return Err(McpError::PaginationLimitExceeded {
+                        server: self.server_name.clone(),
+                        method,
+                        max_pages: self.max_list_pages,
+                    });
+                }
+
+                cursor = Some(next);
+            }
+
+            Ok(items)
+        })
+        .await?
+    }
+
+    fn service_error(&self, err: ServiceError) -> McpError {
+        let mut mcp_err = McpError::Service {
+            source: Box::new(err),
+            hint: None,
+        };
+        if self.is_http {
+            let hint = http_diagnostic_hint(&mcp_err, &self.server_name, self.has_extra_ca_certs);
+            if let McpError::Service { hint: slot, .. } = &mut mcp_err {
+                *slot = hint;
+            }
+        }
+        mcp_err
     }
 
     fn supports_prompts(&self) -> bool {
@@ -471,6 +677,8 @@ fn build_stdio_command(
 
 async fn resolve_http_headers(
     config: &HttpServerConfig,
+    auth_timeout: Duration,
+    cancel: &CancellationToken,
 ) -> Result<HashMap<HeaderName, HeaderValue>, McpError> {
     let mut custom_headers = HashMap::with_capacity(
         config.headers.len()
@@ -501,7 +709,7 @@ async fn resolve_http_headers(
                 parse_sensitive_header_value("Authorization", &format!("Bearer {token}"))?;
             entry.insert(header_value);
         } else if let Some(cmd) = &config.auth_command {
-            let token = run_auth_command(cmd, config.startup_timeout()).await?;
+            let token = run_auth_command(cmd, auth_timeout, cancel).await?;
             let header_value =
                 parse_sensitive_header_value("Authorization", &format!("Bearer {token}"))?;
             entry.insert(header_value);
@@ -586,7 +794,15 @@ async fn read_secret_file(key: &str, path: &Path) -> Result<String, McpError> {
     Ok(trimmed.to_owned())
 }
 
-async fn run_auth_command(command: &[String], timeout: Duration) -> Result<String, McpError> {
+async fn run_auth_command(
+    command: &[String],
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<String, McpError> {
+    if cancel.is_cancelled() {
+        return Err(McpError::Cancelled);
+    }
+
     let Some((program, args)) = command.split_first() else {
         return Err(McpError::AuthCommand {
             reason: "command must not be empty".to_owned(),
@@ -606,19 +822,20 @@ async fn run_auth_command(command: &[String], timeout: Duration) -> Result<Strin
         })?;
 
     let output = match child
-        .wait_with_output(None, Some(timeout), None)
+        .wait_with_output(None, Some(timeout), Some(cancel))
         .await
         .map_err(|err| McpError::AuthCommand {
             reason: format!("failed to wait for `{program}`: {err}"),
         })? {
         ProcessOutput::Completed(output) => output,
-        ProcessOutput::TimedOut | ProcessOutput::Cancelled => {
+        ProcessOutput::TimedOut => {
             return Err(McpError::Timeout {
                 method: "auth_command".to_owned(),
                 timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
                 stderr_tail: None,
             });
         }
+        ProcessOutput::Cancelled => return Err(McpError::Cancelled),
     };
 
     if !output.status.success() {
@@ -760,6 +977,13 @@ pub(crate) fn format_stderr_suffix(tail: Option<&str>) -> String {
     }
 }
 
+fn format_hint_suffix(hint: Option<&str>) -> String {
+    match hint {
+        Some(text) if !text.is_empty() => format!(" ({text})"),
+        _ => String::new(),
+    }
+}
+
 fn convert_call_tool_result(result: CallToolResult) -> ToolCallResult {
     let content = if result.content.is_empty() {
         result
@@ -794,6 +1018,7 @@ fn convert_get_prompt_result(result: GetPromptResult) -> PluginCommandOutput {
         description: result.description,
         mode: PluginCommandOutputMode::Prompt,
         view: None,
+        manifest: None,
     }
 }
 

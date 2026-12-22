@@ -426,6 +426,7 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
         description: Some("Review PR".into()),
         mode: PluginCommandOutputMode::Prompt,
         view: None,
+        manifest: None,
     };
     for trusted in [None, Some(false), Some(true)] {
         let output = client
@@ -438,6 +439,48 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
         *seen_trusted.lock().unwrap(),
         vec![None, Some(json!(false)), Some(json!(true))]
     );
+}
+
+#[tokio::test]
+async fn invoke_command_updates_cached_manifest_when_output_carries_manifest() {
+    let mut refreshed = test_manifest("mcp");
+    refreshed.tools.push(ToolDefinition {
+        name: "remote__ping".into(),
+        description: "Ping remote".into(),
+        input_schema: json!({ "type": "object" }),
+        deferred: false,
+        read_only: true,
+        display_arg: None,
+    });
+    let expected_manifest = refreshed.clone();
+
+    let client = ScriptedPlugin::new(test_manifest("mcp"))
+        .on_request("command/invoke", move |_params| {
+            let manifest = refreshed.clone();
+            ScriptedReply::Result(json!({
+                "content": "Reconnected MCP server `remote`: ready (1 tool).",
+                "mode": "markdown",
+                "manifest": manifest,
+            }))
+        })
+        .connect()
+        .await
+        .unwrap();
+
+    assert_eq!(client.manifest().tools.len(), 0);
+
+    let output = client
+        .invoke_command(
+            "mcp",
+            "reconnect remote",
+            &PluginCommandContext::default(),
+            None,
+        )
+        .await
+        .expect("invoke_command succeeds");
+    assert_eq!(output.manifest.as_ref(), Some(&expected_manifest));
+    assert_eq!(client.manifest().tools.len(), 1);
+    assert_eq!(client.manifest().tools[0].name, "remote__ping");
 }
 
 #[tokio::test]

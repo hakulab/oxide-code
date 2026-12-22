@@ -777,11 +777,13 @@ async fn plugin_prompt_command_cancels_active_idle_compaction() {
             viewport: (80, 16),
             resize_generation: None,
             parsed_view: None,
+            refreshed_prompt_sections: None,
             result: Ok(PluginCommandOutput {
                 content: "run follow-up".into(),
                 description: None,
                 mode: PluginCommandOutputMode::Prompt,
                 view: None,
+                manifest: None,
             }),
         })),
         &mut app,

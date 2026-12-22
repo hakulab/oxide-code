@@ -9,7 +9,8 @@ use ox_core::context::{
 use ox_core::doctor::{
     DOCTOR_UNAVAILABLE_MESSAGE, format_doctor_failed, format_doctor_report_markdown,
 };
-use ox_core::plugin::PluginCommandOutputMode;
+use ox_core::plugin::{PluginClient, PluginCommandOutputMode, PromptSectionsParams};
+use ox_core::prompt::PromptSection;
 use ox_core::skills::format_skill_prompt;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -401,18 +402,35 @@ impl SessionWorker {
             IdleFutureOutcome::Interrupted { should_exit } => return should_exit,
         };
         match result {
-            Ok(output) => match output.mode {
-                PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
-                    self.finish_command_reply(queued.id, &output.content).await
+            Ok(output) => {
+                if output.manifest.is_some() {
+                    let prompt_params = PromptSectionsParams {
+                        cwd: Some(self.session.agent().workdir().to_path_buf()),
+                        trusted,
+                    };
+                    let refreshed_sections =
+                        fetch_refreshed_prompt_sections(&client, plugin_name, &prompt_params).await;
+                    if self
+                        .apply_plugin_manifest_refresh(plugin_name, refreshed_sections)
+                        .await
                         == WriteStatus::Closed
+                    {
+                        return true;
+                    }
                 }
+                match output.mode {
+                    PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
+                        self.finish_command_reply(queued.id, &output.content).await
+                            == WriteStatus::Closed
+                    }
 
-                PluginCommandOutputMode::Prompt => {
-                    replace_leading_text(&mut queued.user_message, output.content);
-                    self.prompt_queue.push_back(QueuedWork::Prompt(queued));
-                    self.writer.is_closed()
+                    PluginCommandOutputMode::Prompt => {
+                        replace_leading_text(&mut queued.user_message, output.content);
+                        self.prompt_queue.push_back(QueuedWork::Prompt(queued));
+                        self.writer.is_closed()
+                    }
                 }
-            },
+            }
 
             Err(err) => {
                 let msg = format!("Plugin command `/{plugin_name}:{command_name}` failed: {err}");
@@ -442,6 +460,10 @@ impl SessionWorker {
         let snapshot = self.session_context_snapshot();
         let ctx = build_plugin_command_context(&self.session, &self.session_id, snapshot);
         let trusted = self.session.agent().trusted();
+        let prompt_params = PromptSectionsParams {
+            cwd: Some(self.session.agent().workdir().to_path_buf()),
+            trusted,
+        };
         let writer = self.writer.clone();
         let session_id = self.session_id.clone();
         let cmd_tx = self.cmd_tx.clone();
@@ -464,45 +486,58 @@ impl SessionWorker {
                 result = client.invoke_command(&command_name, &args, &ctx, trusted) => result,
             };
             match result {
-                Ok(output) => match output.mode {
-                    PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
-                        _ = finish_command_reply_with_writer(
-                            &writer,
-                            &session_id,
-                            queued.id,
-                            &output.content,
-                        )
-                        .await;
+                Ok(output) => {
+                    if output.manifest.is_some() {
+                        let refreshed_prompt_sections =
+                            fetch_refreshed_prompt_sections(&client, &plugin_name, &prompt_params)
+                                .await;
+                        if let Some(tx) = cmd_tx.upgrade() {
+                            _ = tx.send(SessionCommand::RefreshPluginManifest {
+                                plugin_name: plugin_name.clone(),
+                                refreshed_prompt_sections,
+                            });
+                        }
                     }
+                    match output.mode {
+                        PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
+                            _ = finish_command_reply_with_writer(
+                                &writer,
+                                &session_id,
+                                queued.id,
+                                &output.content,
+                            )
+                            .await;
+                        }
 
-                    PluginCommandOutputMode::Prompt => {
-                        if task_cancel.is_cancelled() {
-                            if let Some(id) = queued.id {
+                        PluginCommandOutputMode::Prompt => {
+                            if task_cancel.is_cancelled() {
+                                if let Some(id) = queued.id {
+                                    _ = send_cancelled_result_with_writer(&writer, &session_id, id)
+                                        .await;
+                                }
+                                return;
+                            }
+                            replace_leading_text(&mut queued.user_message, output.content);
+                            let unsent = match cmd_tx.upgrade() {
+                                Some(tx) => match tx.send(SessionCommand::EnqueuePrompt {
+                                    queued,
+                                    cancel: task_cancel.clone(),
+                                }) {
+                                    Ok(()) => None,
+                                    Err(mpsc::error::SendError(
+                                        SessionCommand::EnqueuePrompt { queued, .. },
+                                    )) => Some(queued.id),
+                                    Err(_) => unreachable!("only EnqueuePrompt is sent here"),
+                                },
+                                None => Some(queued.id),
+                            };
+                            if let Some(Some(id)) = unsent {
                                 _ = send_cancelled_result_with_writer(&writer, &session_id, id)
                                     .await;
                             }
-                            return;
-                        }
-                        replace_leading_text(&mut queued.user_message, output.content);
-                        let unsent = match cmd_tx.upgrade() {
-                            Some(tx) => match tx.send(SessionCommand::EnqueuePrompt {
-                                queued,
-                                cancel: task_cancel.clone(),
-                            }) {
-                                Ok(()) => None,
-                                Err(mpsc::error::SendError(SessionCommand::EnqueuePrompt {
-                                    queued,
-                                    ..
-                                })) => Some(queued.id),
-                                Err(_) => unreachable!("only EnqueuePrompt is sent here"),
-                            },
-                            None => Some(queued.id),
-                        };
-                        if let Some(Some(id)) = unsent {
-                            _ = send_cancelled_result_with_writer(&writer, &session_id, id).await;
                         }
                     }
-                },
+                }
 
                 Err(err) => {
                     let msg =
@@ -586,6 +621,16 @@ impl SessionWorker {
         }
     }
 
+    pub(super) async fn apply_plugin_manifest_refresh(
+        &mut self,
+        plugin_name: &str,
+        refreshed_prompt_sections: Option<Vec<PromptSection>>,
+    ) -> WriteStatus {
+        self.session
+            .notify_plugin_manifest_refresh(plugin_name, refreshed_prompt_sections);
+        self.refresh_commands().await
+    }
+
     pub(super) async fn refresh_commands(&mut self) -> WriteStatus {
         let (catalog, available_commands) = build_session_commands(&self.session).await;
         self.command_catalog = catalog;
@@ -609,6 +654,31 @@ impl SessionWorker {
 
     async fn finish_command_reply(&mut self, id: Option<Value>, text: &str) -> WriteStatus {
         finish_command_reply_with_writer(&self.writer, &self.session_id, id, text).await
+    }
+}
+
+async fn fetch_refreshed_prompt_sections(
+    client: &PluginClient,
+    plugin: &str,
+    prompt_params: &PromptSectionsParams,
+) -> Option<Vec<PromptSection>> {
+    if !client
+        .negotiated_protocol()
+        .capabilities
+        .dynamic_prompt_sections
+    {
+        return None;
+    }
+    match client.prompt_sections(prompt_params).await {
+        Ok(sections) => Some(sections),
+        Err(err) => {
+            tracing::warn!(
+                plugin = %plugin,
+                error = %err,
+                "failed to refresh dynamic plugin prompt sections"
+            );
+            None
+        }
     }
 }
 

@@ -1514,6 +1514,347 @@ async fn idle_doctor_completion_preserves_pending_permission_for_spawned_plugin_
     _ = client.shutdown().await;
 }
 
+#[tokio::test]
+async fn idle_plugin_command_with_manifest_triggers_refresh_callback_and_command_update() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, mut out_rx, _permissions, _perm_handler) =
+        make_worker(dir.path(), "s-idle-manifest", Vec::new(), None, false);
+
+    let (client, initial_manifest) = connect_manifest_refresh_plugin().await;
+    let refreshed_events = Arc::new(Mutex::new(Vec::<(
+        String,
+        Option<Vec<ox_core::prompt::PromptSection>>,
+    )>::new()));
+    let refreshed_hook = Arc::clone(&refreshed_events);
+
+    let mut agent = AgentTestBuilder::new(dir.path()).build();
+    agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+        Arc::clone(&client),
+    ]))));
+    worker.session =
+        AcpSession::new(agent).with_on_plugin_manifest_refresh(move |_agent, plugin, sections| {
+            refreshed_hook
+                .lock()
+                .expect("lock refreshed")
+                .push((plugin.to_owned(), sections));
+        });
+    worker.command_catalog = HeadlessCommandCatalog::build(
+        false,
+        None,
+        &[("mcp".to_owned(), initial_manifest.commands)],
+    );
+
+    let should_exit = worker
+        .handle_prompt_submission_idle(QueuedPrompt {
+            id: Some(json!(20)),
+            user_message: Message::user("/mcp reconnect"),
+        })
+        .await;
+    assert!(!should_exit);
+
+    let mut saw_commands_update = false;
+    let mut saw_done = false;
+    while !(saw_commands_update && saw_done) {
+        let msg = recv_json(&mut out_rx, "idle manifest refresh frames").await;
+        if msg["params"]["update"]["sessionUpdate"] == json!("available_commands_update") {
+            let names: Vec<&str> = msg["params"]["update"]["availableCommands"]
+                .as_array()
+                .expect("availableCommands")
+                .iter()
+                .filter_map(|cmd| cmd["name"].as_str())
+                .collect();
+            assert!(names.contains(&"remote:review"), "names: {names:?}");
+            saw_commands_update = true;
+        } else if msg["id"] == json!(20) {
+            assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
+            saw_done = true;
+        }
+    }
+
+    {
+        let recorded = refreshed_events.lock().expect("lock refreshed");
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, "mcp");
+        assert_eq!(
+            recorded[0].1.as_ref().map(Vec::len),
+            Some(1),
+            "refreshed prompt sections should be forwarded"
+        );
+    }
+
+    drop(worker);
+    _ = client.shutdown().await;
+}
+
+#[tokio::test]
+async fn in_flight_plugin_command_with_manifest_dispatches_refresh_on_worker_loop() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, cmd_tx, mut out_rx, _permissions, _perm_handler) =
+        make_worker(dir.path(), "s-inflight-manifest", Vec::new(), None, false);
+
+    let (client, initial_manifest) = connect_manifest_refresh_plugin().await;
+    let refreshed_events = Arc::new(Mutex::new(Vec::<(
+        String,
+        Option<Vec<ox_core::prompt::PromptSection>>,
+    )>::new()));
+    let refreshed_hook = Arc::clone(&refreshed_events);
+
+    let mut agent = AgentTestBuilder::new(dir.path()).build();
+    agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+        Arc::clone(&client),
+    ]))));
+    worker.session =
+        AcpSession::new(agent).with_on_plugin_manifest_refresh(move |_agent, plugin, sections| {
+            refreshed_hook
+                .lock()
+                .expect("lock refreshed")
+                .push((plugin.to_owned(), sections));
+        });
+    worker.command_catalog = HeadlessCommandCatalog::build(
+        false,
+        None,
+        &[("mcp".to_owned(), initial_manifest.commands)],
+    );
+
+    let status = worker
+        .handle_prompt_submission_in_flight(QueuedPrompt {
+            id: Some(json!(21)),
+            user_message: Message::user("/mcp reconnect"),
+        })
+        .await;
+    assert_ne!(status, WriteStatus::Closed);
+
+    let next_cmd = tokio::time::timeout(std::time::Duration::from_secs(2), worker.cmd_rx.recv())
+        .await
+        .expect("RefreshPluginManifest should be dispatched")
+        .expect("channel open");
+    assert!(
+        matches!(next_cmd, SessionCommand::RefreshPluginManifest { ref plugin_name, .. } if plugin_name == "mcp")
+    );
+    assert!(
+        worker
+            .handle_in_flight_command(next_cmd, None, None)
+            .await
+            .is_none()
+    );
+
+    let mut saw_commands_update = false;
+    let mut saw_done = false;
+    while !(saw_commands_update && saw_done) {
+        let msg = recv_json(&mut out_rx, "in-flight manifest refresh frames").await;
+        if msg["params"]["update"]["sessionUpdate"] == json!("available_commands_update") {
+            let names: Vec<&str> = msg["params"]["update"]["availableCommands"]
+                .as_array()
+                .expect("availableCommands")
+                .iter()
+                .filter_map(|cmd| cmd["name"].as_str())
+                .collect();
+            assert!(names.contains(&"remote:review"), "names: {names:?}");
+            saw_commands_update = true;
+        } else if msg["id"] == json!(21) {
+            assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
+            saw_done = true;
+        }
+    }
+
+    {
+        let recorded = refreshed_events.lock().expect("lock refreshed");
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, "mcp");
+        assert_eq!(recorded[0].1.as_ref().map(Vec::len), Some(1));
+    }
+
+    drop(cmd_tx);
+    drop(worker);
+    _ = client.shutdown().await;
+}
+
+#[tokio::test]
+async fn idle_queued_manifest_refresh_updates_commands_and_invokes_callback() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, mut out_rx, _permissions, _perm_handler) =
+        make_worker(dir.path(), "s-idle-queued-refresh", Vec::new(), None, false);
+    let (client, initial_manifest) = connect_manifest_refresh_plugin().await;
+    let refreshed_events = Arc::new(Mutex::new(Vec::<(
+        String,
+        Option<Vec<ox_core::prompt::PromptSection>>,
+    )>::new()));
+    let refreshed_hook = Arc::clone(&refreshed_events);
+    let mut agent = AgentTestBuilder::new(dir.path()).build();
+    agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+        Arc::clone(&client),
+    ]))));
+    worker.session =
+        AcpSession::new(agent).with_on_plugin_manifest_refresh(move |_agent, plugin, sections| {
+            refreshed_hook
+                .lock()
+                .expect("lock refreshed")
+                .push((plugin.to_owned(), sections));
+        });
+    worker.command_catalog = HeadlessCommandCatalog::build(
+        false,
+        None,
+        &[("mcp".to_owned(), initial_manifest.commands)],
+    );
+
+    let should_exit = worker
+        .handle_idle_command(SessionCommand::RefreshPluginManifest {
+            plugin_name: "mcp".to_owned(),
+            refreshed_prompt_sections: None,
+        })
+        .await;
+    assert!(!should_exit);
+
+    let update = recv_json(&mut out_rx, "idle queued refresh commands update").await;
+    assert_eq!(
+        update["params"]["update"]["sessionUpdate"],
+        json!("available_commands_update")
+    );
+    {
+        let recorded = refreshed_events.lock().expect("lock refreshed");
+        assert_eq!(recorded.as_slice(), &[("mcp".to_owned(), None)]);
+    }
+    drop(worker);
+    _ = client.shutdown().await;
+}
+
+#[tokio::test]
+async fn manifest_refresh_forwards_none_when_dynamic_sections_unsupported_or_error() {
+    let dir = TempDir::new().expect("tempdir");
+    for (case_name, dynamic_cap) in [("static_capability", false), ("dynamic_query_error", true)] {
+        let (mut worker, _cmd_tx, mut out_rx, _permissions, _perm_handler) =
+            make_worker(dir.path(), case_name, Vec::new(), None, false);
+
+        let mut initial = ox_core::plugin::PluginManifest::new("mcp", "0.2.0");
+        initial.capabilities.dynamic_prompt_sections = dynamic_cap;
+        initial.commands.push(ox_core::plugin::PluginCommand {
+            name: "mcp".into(),
+            description: "Manage MCP servers".into(),
+            default_keybinding: None,
+            arguments: Vec::new(),
+        });
+        let refreshed = initial.clone();
+        let prompt_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let prompt_calls_handler = Arc::clone(&prompt_calls);
+        let client = Arc::new(
+            ox_core::test_support::ScriptedPlugin::new(initial.clone())
+                .on_request("command/invoke", move |_params| {
+                    ox_core::test_support::ScriptedReply::Result(json!({
+                        "content": "Reconnected.",
+                        "mode": "markdown",
+                        "manifest": refreshed.clone(),
+                    }))
+                })
+                .on_request("prompt/sections", move |_params| {
+                    prompt_calls_handler.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    ox_core::test_support::ScriptedReply::Error(
+                        ox_jsonrpc::RpcError::internal_error("prompt sections unavailable"),
+                    )
+                })
+                .connect()
+                .await
+                .expect("connect plugin"),
+        );
+
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let recorded_hook = Arc::clone(&recorded);
+        let mut agent = AgentTestBuilder::new(dir.path()).build();
+        agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+            Arc::clone(&client),
+        ]))));
+        worker.session = AcpSession::new(agent).with_on_plugin_manifest_refresh(
+            move |_agent, plugin, sections| {
+                recorded_hook
+                    .lock()
+                    .expect("lock recorded")
+                    .push((plugin.to_owned(), sections));
+            },
+        );
+        worker.command_catalog =
+            HeadlessCommandCatalog::build(false, None, &[("mcp".to_owned(), initial.commands)]);
+
+        let should_exit = worker
+            .handle_prompt_submission_idle(QueuedPrompt {
+                id: Some(json!(30)),
+                user_message: Message::user("/mcp reconnect"),
+            })
+            .await;
+        assert!(!should_exit, "{case_name}");
+
+        loop {
+            let msg = recv_json(&mut out_rx, case_name).await;
+            if msg["id"] == json!(30) {
+                assert_eq!(
+                    msg["result"]["stopReason"],
+                    json!("end_turn"),
+                    "{case_name}"
+                );
+                break;
+            }
+        }
+
+        assert_eq!(
+            recorded.lock().expect("lock recorded").as_slice(),
+            &[("mcp".to_owned(), None)],
+            "{case_name}"
+        );
+        assert_eq!(
+            prompt_calls.load(std::sync::atomic::Ordering::SeqCst),
+            usize::from(dynamic_cap),
+            "{case_name}: prompt/sections should only be queried when dynamic capability is true"
+        );
+
+        drop(worker);
+        _ = client.shutdown().await;
+    }
+}
+
+async fn connect_manifest_refresh_plugin() -> (
+    Arc<ox_core::plugin::PluginClient>,
+    ox_core::plugin::PluginManifest,
+) {
+    let mut initial = ox_core::plugin::PluginManifest::new("mcp", "0.2.0");
+    initial.capabilities.dynamic_prompt_sections = true;
+    initial.commands.push(ox_core::plugin::PluginCommand {
+        name: "mcp".into(),
+        description: "Manage MCP servers".into(),
+        default_keybinding: None,
+        arguments: Vec::new(),
+    });
+
+    let mut refreshed = initial.clone();
+    refreshed.commands.push(ox_core::plugin::PluginCommand {
+        name: "remote:review".into(),
+        description: "Review PR".into(),
+        default_keybinding: None,
+        arguments: Vec::new(),
+    });
+    let dynamic_section = ox_core::prompt::PromptSection {
+        name: "mcp_tools".into(),
+        content: "## MCP Tools".into(),
+    };
+    refreshed.prompt_sections.push(dynamic_section.clone());
+
+    let manifest_for_reply = refreshed.clone();
+    let client = ox_core::test_support::ScriptedPlugin::new(initial.clone())
+        .on_request("command/invoke", move |_params| {
+            ox_core::test_support::ScriptedReply::Result(json!({
+                "content": "Reconnected MCP servers.",
+                "mode": "markdown",
+                "manifest": manifest_for_reply.clone(),
+            }))
+        })
+        .on_request("prompt/sections", move |_params| {
+            ox_core::test_support::ScriptedReply::Result(json!({
+                "sections": [dynamic_section.clone()],
+            }))
+        })
+        .connect()
+        .await
+        .expect("connect scripted manifest plugin");
+    (Arc::new(client), initial)
+}
+
 fn build_two_tier_pricing_resolver(
     wire: Arc<dyn ox_core::client::Wire>,
 ) -> (

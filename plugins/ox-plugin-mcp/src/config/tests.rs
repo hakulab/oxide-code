@@ -13,6 +13,7 @@ fn stdio_argv_flattens_command_and_args() {
         clear_proxy: false,
         timeout_ms: None,
         startup_timeout_ms: None,
+        max_list_pages: None,
         defer_tools: None,
     };
     assert_eq!(single.argv(), vec!["npx", "-y", "mcp-server"]);
@@ -21,6 +22,7 @@ fn stdio_argv_flattens_command_and_args() {
         single.startup_timeout(),
         Duration::from_millis(DEFAULT_STARTUP_TIMEOUT_MS)
     );
+    assert_eq!(single.max_list_pages(), DEFAULT_MAX_LIST_PAGES);
 
     let list = StdioServerConfig {
         command: CommandSpec::List(vec!["python3".to_owned(), "-m".to_owned()]),
@@ -30,6 +32,7 @@ fn stdio_argv_flattens_command_and_args() {
         clear_proxy: false,
         timeout_ms: Some(5_000),
         startup_timeout_ms: None,
+        max_list_pages: None,
         defer_tools: None,
     };
     assert_eq!(list.argv(), vec!["python3", "-m", "server"]);
@@ -227,6 +230,31 @@ fn resolve_server_applies_top_level_timeouts_and_respects_per_server_overrides()
     };
     assert_eq!(local.timeout(), Duration::from_secs(45));
     assert_eq!(local.startup_timeout(), Duration::from_secs(45));
+    assert_eq!(local.max_list_pages(), DEFAULT_MAX_LIST_PAGES);
+
+    let paginated: McpConfig = toml::from_str(indoc! {r#"
+        max_list_pages = 12
+
+        [servers.inherited_stdio]
+        command = ["mcp-local"]
+
+        [servers.override_http]
+        url = "https://mcp.example.com/rpc"
+        max_list_pages = 3
+    "#})
+    .expect("parse pagination config");
+    assert_eq!(
+        paginated
+            .resolve_server(&paginated.servers["inherited_stdio"])
+            .max_list_pages(),
+        12
+    );
+    assert_eq!(
+        paginated
+            .resolve_server(&paginated.servers["override_http"])
+            .max_list_pages(),
+        3
+    );
 }
 
 #[test]
@@ -293,6 +321,7 @@ fn validate_rejects_invalid_stdio_configs() {
         clear_proxy: false,
         timeout_ms: None,
         startup_timeout_ms: None,
+        max_list_pages: None,
         defer_tools: None,
     };
 
@@ -341,6 +370,13 @@ fn validate_rejects_invalid_stdio_configs() {
             "zero_startup_timeout_ms",
             McpServerConfig::Stdio(StdioServerConfig {
                 startup_timeout_ms: Some(0),
+                ..base_stdio.clone()
+            }),
+        ),
+        (
+            "zero_max_list_pages",
+            McpServerConfig::Stdio(StdioServerConfig {
+                max_list_pages: Some(0),
                 ..base_stdio
             }),
         ),
@@ -348,7 +384,7 @@ fn validate_rejects_invalid_stdio_configs() {
 }
 
 #[test]
-fn validate_rejects_zero_top_level_timeouts() {
+fn validate_rejects_zero_top_level_timeouts_and_max_list_pages() {
     let zero_timeout = McpConfig {
         timeout_ms: Some(0),
         ..McpConfig::default()
@@ -368,6 +404,17 @@ fn validate_rejects_zero_top_level_timeouts() {
             .expect_err("zero startup_timeout_ms should fail"),
         ConfigError::InvalidConfig(ref msg) if msg.contains("startup_timeout_ms")
     ));
+
+    let zero_pages = McpConfig {
+        max_list_pages: Some(0),
+        ..McpConfig::default()
+    };
+    assert!(matches!(
+        zero_pages
+            .validate()
+            .expect_err("zero max_list_pages should fail"),
+        ConfigError::InvalidConfig(ref msg) if msg.contains("max_list_pages")
+    ));
 }
 
 #[test]
@@ -382,6 +429,7 @@ fn validate_rejects_invalid_http_configs() {
         no_proxy: false,
         timeout_ms: None,
         startup_timeout_ms: None,
+        max_list_pages: None,
         defer_tools: None,
     };
 
@@ -446,6 +494,13 @@ fn validate_rejects_invalid_http_configs() {
             "zero_startup_timeout_ms",
             McpServerConfig::Http(HttpServerConfig {
                 startup_timeout_ms: Some(0),
+                ..base_http.clone()
+            }),
+        ),
+        (
+            "zero_max_list_pages",
+            McpServerConfig::Http(HttpServerConfig {
+                max_list_pages: Some(0),
                 ..base_http
             }),
         ),
@@ -465,6 +520,7 @@ fn debug_redacts_inline_secrets_and_auth_command_args() {
         clear_proxy: true,
         timeout_ms: None,
         startup_timeout_ms: None,
+        max_list_pages: None,
         defer_tools: None,
     };
     let stdio_rendered = format!("{stdio:?}");
@@ -494,6 +550,7 @@ fn debug_redacts_inline_secrets_and_auth_command_args() {
         no_proxy: true,
         timeout_ms: None,
         startup_timeout_ms: None,
+        max_list_pages: None,
         defer_tools: None,
     };
     let http_rendered = format!("{http:?}");
