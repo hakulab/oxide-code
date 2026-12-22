@@ -2,6 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use futures_util::stream;
+use indoc::indoc;
 use ox_core::agent::{
     AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, PermissionHandler as _,
     PermissionRequest, SteeringMessage, SteeringMode, steering_channel,
@@ -2179,7 +2180,14 @@ async fn acp_skill_slash_command_populates_user_message_loaded_skills() {
     std::fs::create_dir_all(&skill_dir).expect("create skill dir");
     std::fs::write(
         skill_dir.join("SKILL.md"),
-        "---\nname: review\ndescription: Review code\nuser-invocable: true\n---\nCheck edge cases.\n",
+        indoc! {"
+            ---
+            name: review
+            description: Review code
+            user-invocable: true
+            ---
+            Check edge cases.
+        "},
     )
     .expect("write SKILL.md");
     let skills = Arc::new(ox_core::skills::SkillRegistry::discover(&[dir

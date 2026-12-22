@@ -29,14 +29,15 @@ Indexes on `sessions` back recency-ordered session listing, active / archived fi
 
 ### `messages`
 
-| Column       | Type         | Description                                                  |
-| ------------ | ------------ | ------------------------------------------------------------ |
-| `id`         | `INTEGER PK` | Auto-incrementing row identifier                             |
-| `session_id` | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`) |
-| `seq`        | `INTEGER`    | Zero-based sequence number within the session                |
-| `role`       | `TEXT`       | `"user"` or `"assistant"`                                    |
-| `content`    | `TEXT`       | JSON-encoded array of message content blocks                 |
-| `created_at` | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds               |
+| Column          | Type         | Description                                                                |
+| --------------- | ------------ | -------------------------------------------------------------------------- |
+| `id`            | `INTEGER PK` | Auto-incrementing row identifier                                           |
+| `session_id`    | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`)               |
+| `seq`           | `INTEGER`    | Zero-based sequence number within the session                              |
+| `role`          | `TEXT`       | `"user"` or `"assistant"`                                                  |
+| `content`       | `TEXT`       | JSON-encoded array of message content blocks                               |
+| `loaded_skills` | `TEXT`       | JSON-encoded array of host-tracked loaded skill names (defaults to `'[]'`) |
+| `created_at`    | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds                             |
 
 `UNIQUE (session_id, seq)` enforces a single ordered message per sequence slot within each session.
 
@@ -52,14 +53,15 @@ Indexes on `sessions` back recency-ordered session listing, active / archived fi
 
 ### `compactions`
 
-| Column       | Type         | Description                                                  |
-| ------------ | ------------ | ------------------------------------------------------------ |
-| `id`         | `INTEGER PK` | Auto-incrementing row identifier                             |
-| `session_id` | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`) |
-| `up_to_seq`  | `INTEGER`    | Inclusive sequence number of the last compacted message      |
-| `summary`    | `TEXT`       | Persisted `<compaction-summary>` payload                     |
-| `trigger`    | `TEXT`       | Compaction trigger (`"auto"` or `"manual"`)                  |
-| `created_at` | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds               |
+| Column          | Type         | Description                                                                |
+| --------------- | ------------ | -------------------------------------------------------------------------- |
+| `id`            | `INTEGER PK` | Auto-incrementing row identifier                                           |
+| `session_id`    | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`)               |
+| `up_to_seq`     | `INTEGER`    | Inclusive sequence number of the last compacted message                    |
+| `summary`       | `TEXT`       | Persisted `<compaction-summary>` payload                                   |
+| `trigger`       | `TEXT`       | Compaction trigger (`"auto"` or `"manual"`)                                |
+| `active_skills` | `TEXT`       | JSON-encoded array of preserved on-demand skill names (defaults to `'[]'`) |
+| `created_at`    | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds                             |
 
 An index on `compactions` backs loading the latest compaction record and listing session epochs in sequence order.
 

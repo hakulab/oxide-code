@@ -87,7 +87,7 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 
 - **Active on-demand skills (`<active-skills>`)**: Rebuilt by the host and wrapped directly inside `<compaction-summary>`:
 
-  1. Collects host-tracked skill names recorded on compacted messages (from successful `load_skill` calls, matcher-driven auto-loads, user-invoked `/<skill>` or `$<skill>` prompts, and any prior compaction summary's preserved `active_skills`). It reloads the skills from disk, skipping `always` and pinned skills already in the system prompt.
+  1. Collects host-tracked skill names recorded on compacted messages and any prior compaction summary, then reloads the skills from disk, skipping `always` and pinned skills already in the system prompt.
   2. Allocates the preserved-skills character budget across reloaded bodies using fair water-filling allocation.
   3. Keeps small skills intact, truncates oversized skills with `\n[truncated]`, and records skills below the minimum preserved-skill floor as `load_skill("<name>")` pointers.
 

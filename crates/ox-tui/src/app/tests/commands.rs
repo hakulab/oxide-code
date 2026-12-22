@@ -1637,7 +1637,7 @@ fn test_model_resolver() -> Arc<ConfigModelResolver> {
 }
 
 #[test]
-fn inline_and_slash_skill_invocations_populate_message_loaded_skills() {
+fn inline_skill_invocations_populate_submit_and_steer_loaded_skills() {
     let temp = TempDir::new().expect("tempdir");
     write_test_skill(
         temp.path(),

@@ -172,10 +172,11 @@ pub(super) fn encode_sha256_hex(digest: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::formatdoc;
     use rusqlite::Connection;
 
     use super::{CURRENT_SCHEMA_VERSION, SessionError, migrate};
+    use crate::test_support::TEST_MODEL;
 
     #[test]
     fn initializes_fresh_database_idempotently() {
@@ -211,7 +212,7 @@ mod tests {
     #[test]
     fn migrates_v1_database_with_empty_skill_column_defaults() {
         let mut conn = Connection::open_in_memory().expect("open in-memory connection");
-        conn.execute_batch(indoc! {"
+        conn.execute_batch(&formatdoc! {r#"
             CREATE TABLE sessions (
                 id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
@@ -248,13 +249,13 @@ mod tests {
                 created_at INTEGER NOT NULL
             );
             INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
-            VALUES ('s1', 'Legacy', 'gpt', '/tmp', 1, 1);
+            VALUES ('s1', 'Legacy', '{TEST_MODEL}', '/tmp', 1, 1);
             INSERT INTO messages (session_id, seq, role, content, created_at)
-            VALUES ('s1', 0, 'user', '[{\"type\":\"text\",\"text\":\"hi\"}]', 1);
+            VALUES ('s1', 0, 'user', '[{{"type":"text","text":"hi"}}]', 1);
             INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
             VALUES ('s1', 0, '<compaction-summary>old</compaction-summary>', 'manual', 1);
             PRAGMA user_version = 1;
-        "})
+        "#})
             .expect("seed v1 schema");
 
         migrate(&mut conn).expect("migrate v1 to v2");

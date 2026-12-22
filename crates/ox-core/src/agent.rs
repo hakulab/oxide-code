@@ -838,7 +838,8 @@ impl LoopState {
                 }
             }
         }
-        // Seed after pinned injection so a skill tag in history cannot skip system-prompt pinning.
+        // Seed after pinned injection so a skill already tracked in history still pins into the
+        // system prompt.
         self.loaded_skills
             .extend(collect_loaded_skill_names(&self.messages));
     }
