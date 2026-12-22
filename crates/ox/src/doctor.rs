@@ -19,6 +19,7 @@ use serde::Serialize;
 
 use self::config::{check_config_with_bundled, check_models_catalog, check_packages};
 use self::network::check_tls_proxy;
+use self::sandbox::check_sandbox;
 use self::storage::{check_session_storage, check_stats_storage};
 use self::workspace::{
     check_hooks, check_instructions, check_plugins, check_prompts, check_skills,
@@ -222,7 +223,7 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
     ));
 
     checks.push(check_tls_proxy(effective_config));
-    checks.push(sandbox::check_sandbox(effective_config, &workdir));
+    checks.push(check_sandbox(effective_config, &workdir));
 
     let summary = summarize_checks(&checks);
     Ok(DoctorReport { checks, summary })

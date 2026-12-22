@@ -7,15 +7,21 @@ mod linux;
 mod macos;
 
 use std::convert::Infallible;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, ErrorKind, Read as _};
+use std::io::{self, ErrorKind, Read};
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::Output;
 
 use ox_protocol::sandbox::SandboxSpec;
 use tokio::process::Command;
+
+/// CLI flag that enters the synchronous sandbox exec trampoline before Tokio startup.
+pub const SANDBOX_EXEC_FLAG: &str = "--sandbox-exec";
+
+/// CLI flag naming the inherited file descriptor carrying the JSON [`SandboxSpec`].
+pub const SPEC_FD_FLAG: &str = "--spec-fd";
 
 /// Maximum serialized [`SandboxSpec`] payload accepted on stdin by [`exec_from_spec_fd`] (1 MiB).
 const MAX_SPEC_BYTES: u64 = 1024 * 1024;
@@ -69,8 +75,10 @@ pub fn probe_backend() -> SandboxProbe {
 /// Builds a [`tokio::process::Command`] that executes `program` with `args` inside the OS sandbox
 /// defined by `spec`, using `cwd` as the child working directory.
 ///
-/// On Linux, `ox_bin` is invoked as a self-exec trampoline (`ox --sandbox-exec --spec-fd 0`) so
-/// Landlock and seccomp are applied synchronously before `exec`ing `program`.
+/// This function owns the child's `stdin`. Callers must not override `.stdin(...)` on the returned
+/// [`Command`], because Linux passes the serialized [`SandboxSpec`] on fd `0` to the `ox_bin`
+/// trampoline (`ox --sandbox-exec --spec-fd 0`), which redirects stdin to `/dev/null` before
+/// `exec`ing `program`, and macOS configures `/dev/null` on stdin directly for parity.
 pub fn build_sandboxed_command(
     spec: &SandboxSpec,
     ox_bin: &Path,
@@ -100,17 +108,23 @@ pub fn build_sandboxed_command(
 /// Reads a JSON-encoded [`SandboxSpec`] from file descriptor `spec_fd` (currently only fd `0` /
 /// stdin), redirects stdin to `/dev/null`, applies the host OS sandbox synchronously, and replaces
 /// the current process image with `program` and `args`.
-pub fn exec_from_spec_fd(spec_fd: u32, program: &str, args: &[String]) -> io::Result<Infallible> {
+pub fn exec_from_spec_fd(
+    spec_fd: u32,
+    program: impl AsRef<OsStr>,
+    args: &[OsString],
+) -> io::Result<Infallible> {
     if spec_fd != 0 {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
-            format!("unsupported --spec-fd {spec_fd} (only fd 0 is supported)"),
+            format!("unsupported {SPEC_FD_FLAG} {spec_fd} (only fd 0 is supported)"),
         ));
     }
 
     let spec = read_spec_from_reader(io::stdin())?;
     let dev_null = File::open("/dev/null")?;
     rustix::stdio::dup2_stdin(&dev_null).map_err(io::Error::from)?;
+
+    let program = program.as_ref();
 
     #[cfg(target_os = "macos")]
     {
@@ -130,7 +144,7 @@ pub fn exec_from_spec_fd(spec_fd: u32, program: &str, args: &[String]) -> io::Re
     }
 }
 
-fn read_spec_from_reader(reader: impl io::Read) -> io::Result<SandboxSpec> {
+fn read_spec_from_reader(reader: impl Read) -> io::Result<SandboxSpec> {
     let mut buf = Vec::new();
     let max_bytes = usize::try_from(MAX_SPEC_BYTES).unwrap_or(usize::MAX);
     reader.take(MAX_SPEC_BYTES + 1).read_to_end(&mut buf)?;
@@ -176,6 +190,12 @@ mod tests {
     use super::{MAX_SPEC_BYTES, exec_from_spec_fd, read_spec_from_reader};
 
     #[test]
+    fn exec_from_spec_fd_rejects_non_zero_fd() {
+        let err = exec_from_spec_fd(3, "/usr/bin/true", &[]).expect_err("non-zero fd fails");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
     fn read_spec_from_reader_parses_valid_json() {
         let spec = SandboxSpec {
             workdir: PathBuf::from("/tmp/work"),
@@ -198,11 +218,5 @@ mod tests {
 
         let err = read_spec_from_reader(Cursor::new(b"{not-json}")).expect_err("invalid json");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-    }
-
-    #[test]
-    fn exec_from_spec_fd_rejects_non_zero_fd() {
-        let err = exec_from_spec_fd(3, "/usr/bin/true", &[]).expect_err("non-zero fd fails");
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
 }

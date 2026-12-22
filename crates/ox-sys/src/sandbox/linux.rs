@@ -1,9 +1,11 @@
 //! Linux hybrid sandbox backend combining `bwrap` mount isolation with Landlock and seccomp.
 
 use std::convert::Infallible;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, ErrorKind, Seek as _, Write as _};
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::OnceLock;
 
 use landlock::{
     ABI, Access as _, AccessFs, CompatLevel, Compatible as _, PathBeneath, PathFd, Ruleset,
@@ -16,19 +18,17 @@ use seccompiler::{
 };
 use tokio::process::Command;
 
-use super::{SandboxBackend, SandboxProbe, exec_command, run_probe_command};
+use super::{
+    SANDBOX_EXEC_FLAG, SPEC_FD_FLAG, SandboxBackend, SandboxProbe, exec_command, run_probe_command,
+};
 
 const DEV_WRITE_PATHS: &[&str] = &["/dev/null", "/dev/zero", "/dev/tty", "/dev/full"];
 
 /// Linux `EPERM` errno value returned by seccomp when blocking forbidden network sockets.
 const LINUX_EPERM: u32 = 1;
 
-/// Linux socket address family constants (architecture-independent).
+/// Linux `AF_UNIX` address family constant (architecture-independent).
 const AF_UNIX: u64 = 1;
-const AF_INET: u64 = 2;
-const AF_INET6: u64 = 10;
-const AF_PACKET: u64 = 17;
-const AF_VSOCK: u64 = 40;
 
 #[cfg(target_arch = "x86_64")]
 const SYS_SOCKET: i64 = 41;
@@ -40,8 +40,103 @@ const SYS_SOCKET: i64 = 198;
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
 const SYS_SOCKETPAIR: i64 = 199;
 
-/// Probes the Linux host for Landlock kernel support and `bwrap` availability.
+/// `io_uring_setup` syscall number (425 across x86_64, aarch64, and riscv64).
+const SYS_IO_URING_SETUP: i64 = 425;
+
+#[derive(Debug, Clone)]
+enum LinuxCapability {
+    BwrapLandlock,
+    LandlockOnly,
+    Unavailable(String),
+}
+
+#[derive(Debug, Clone)]
+struct LinuxProbe {
+    capability: LinuxCapability,
+    details: Vec<String>,
+}
+
+static CACHED_PROBE: OnceLock<LinuxProbe> = OnceLock::new();
+
+/// Probes the Linux host for Landlock kernel support and `bwrap` availability (cached per process).
 pub(super) fn probe_backend() -> SandboxProbe {
+    let cached = cached_linux_probe();
+    let backend = match &cached.capability {
+        LinuxCapability::BwrapLandlock => SandboxBackend::LinuxBwrapLandlock,
+        LinuxCapability::LandlockOnly => SandboxBackend::LinuxLandlockOnly,
+        LinuxCapability::Unavailable(reason) => SandboxBackend::Unavailable {
+            reason: reason.clone(),
+        },
+    };
+    SandboxProbe {
+        backend,
+        details: cached.details.clone(),
+    }
+}
+
+/// Builds a [`Command`] wrapped in `bwrap` (when available) and the `ox --sandbox-exec` trampoline.
+pub(super) fn build_sandboxed_command(
+    spec: &SandboxSpec,
+    ox_bin: &Path,
+    program: &str,
+    args: &[&str],
+    cwd: &Path,
+) -> io::Result<Command> {
+    let use_bwrap = match &cached_linux_probe().capability {
+        LinuxCapability::BwrapLandlock => true,
+        LinuxCapability::LandlockOnly => false,
+        LinuxCapability::Unavailable(reason) => {
+            return Err(io::Error::new(ErrorKind::Unsupported, reason.clone()));
+        }
+    };
+
+    let mut spec_file = tempfile::tempfile()?;
+    serde_json::to_writer(&mut spec_file, spec).map_err(|err| {
+        io::Error::new(
+            ErrorKind::InvalidData,
+            format!("failed to serialize sandbox spec: {err}"),
+        )
+    })?;
+    spec_file.flush()?;
+    spec_file.rewind()?;
+
+    let mut cmd = if use_bwrap {
+        let mut bwrap = Command::new("bwrap");
+        bwrap.args(build_bwrap_argv(spec, ox_bin, program, args, cwd));
+        bwrap
+    } else {
+        let mut trampoline = Command::new(ox_bin);
+        trampoline
+            .args([SANDBOX_EXEC_FLAG, SPEC_FD_FLAG, "0", "--"])
+            .arg(program)
+            .args(args)
+            .current_dir(cwd);
+        trampoline
+    };
+
+    cmd.stdin(Stdio::from(spec_file));
+    Ok(cmd)
+}
+
+/// Applies Landlock filesystem rules and optional seccomp network restrictions, then `exec`s
+/// `program`.
+pub(super) fn exec_sandboxed(
+    spec: &SandboxSpec,
+    program: &OsStr,
+    args: &[OsString],
+) -> io::Result<Infallible> {
+    apply_landlock(spec)?;
+    if !spec.allow_network {
+        apply_network_seccomp()?;
+    }
+    Err(exec_command(program, args))
+}
+
+fn cached_linux_probe() -> &'static LinuxProbe {
+    CACHED_PROBE.get_or_init(run_linux_probe)
+}
+
+fn run_linux_probe() -> LinuxProbe {
     let mut details = Vec::new();
     let landlock_ok = match probe_landlock() {
         Ok(()) => {
@@ -65,119 +160,24 @@ pub(super) fn probe_backend() -> SandboxProbe {
         }
     };
 
-    let backend = match (landlock_ok, bwrap_ok) {
-        (true, true) => SandboxBackend::LinuxBwrapLandlock,
-        (true, false) => SandboxBackend::LinuxLandlockOnly,
-        (false, _) => SandboxBackend::Unavailable {
-            reason: "Landlock LSM is unavailable on this kernel".to_owned(),
-        },
-    };
-
-    SandboxProbe { backend, details }
-}
-
-/// Builds a [`Command`] wrapped in `bwrap` (when available) and the `ox --sandbox-exec` trampoline.
-pub(super) fn build_sandboxed_command(
-    spec: &SandboxSpec,
-    ox_bin: &Path,
-    program: &str,
-    args: &[&str],
-    cwd: &Path,
-) -> io::Result<Command> {
-    let probe = probe_backend();
-    let use_bwrap = match probe.backend {
-        SandboxBackend::LinuxBwrapLandlock => true,
-        SandboxBackend::LinuxLandlockOnly => false,
-        SandboxBackend::Seatbelt => {
-            return Err(io::Error::new(
-                ErrorKind::Unsupported,
-                "unexpected macOS backend on Linux",
-            ));
-        }
-        SandboxBackend::Unavailable { reason } => {
-            return Err(io::Error::new(ErrorKind::Unsupported, reason));
+    let capability = match (landlock_ok, bwrap_ok) {
+        (true, true) => LinuxCapability::BwrapLandlock,
+        (true, false) => LinuxCapability::LandlockOnly,
+        (false, _) => {
+            LinuxCapability::Unavailable("Landlock LSM is unavailable on this kernel".to_owned())
         }
     };
 
-    let mut spec_file = tempfile::tempfile()?;
-    serde_json::to_writer(&mut spec_file, spec).map_err(|err| {
-        io::Error::new(
-            ErrorKind::InvalidData,
-            format!("failed to serialize sandbox spec: {err}"),
-        )
-    })?;
-    spec_file.flush()?;
-    spec_file.rewind()?;
-
-    let mut cmd = if use_bwrap {
-        let mut bwrap = Command::new("bwrap");
-        bwrap
-            .arg("--die-with-parent")
-            .args(["--ro-bind", "/", "/"])
-            .args(["--dev-bind", "/dev", "/dev"])
-            .args(["--proc", "/proc"]);
-
-        for root in &spec.writable_roots {
-            if root.exists() {
-                bwrap.arg("--bind").arg(root).arg(root);
-            }
-        }
-        for ro_path in &spec.read_only_subpaths {
-            if ro_path.exists() {
-                bwrap.arg("--ro-bind").arg(ro_path).arg(ro_path);
-            }
-        }
-        for deny_path in &spec.deny_read_paths {
-            if deny_path.is_dir() {
-                bwrap.arg("--tmpfs").arg(deny_path);
-            } else if deny_path.exists() {
-                bwrap.arg("--ro-bind").arg("/dev/null").arg(deny_path);
-            }
-        }
-        if !spec.allow_network {
-            bwrap.arg("--unshare-net");
-        }
-        bwrap
-            .arg("--chdir")
-            .arg(cwd)
-            .arg("--")
-            .arg(ox_bin)
-            .args(["--sandbox-exec", "--spec-fd", "0", "--"])
-            .arg(program)
-            .args(args);
-        bwrap
-    } else {
-        let mut trampoline = Command::new(ox_bin);
-        trampoline
-            .args(["--sandbox-exec", "--spec-fd", "0", "--"])
-            .arg(program)
-            .args(args)
-            .current_dir(cwd);
-        trampoline
-    };
-
-    cmd.stdin(Stdio::from(spec_file));
-    Ok(cmd)
-}
-
-/// Applies Landlock filesystem rules and optional seccomp network restrictions, then `exec`s
-/// `program`.
-pub(super) fn exec_sandboxed(
-    spec: &SandboxSpec,
-    program: &str,
-    args: &[String],
-) -> io::Result<Infallible> {
-    apply_landlock(spec)?;
-    if !spec.allow_network {
-        apply_network_seccomp()?;
+    LinuxProbe {
+        capability,
+        details,
     }
-    Err(exec_command(program, args))
 }
 
 fn probe_landlock() -> Result<(), String> {
     let ruleset = Ruleset::default()
-        .set_compatibility(CompatLevel::BestEffort)
-        .handle_access(AccessFs::from_all(ABI::V5))
+        .set_compatibility(CompatLevel::HardRequirement)
+        .handle_access(AccessFs::from_all(ABI::V1))
         .map_err(|err| err.to_string())?
         .create()
         .map_err(|err| err.to_string())?;
@@ -201,6 +201,71 @@ fn probe_bwrap() -> Result<(), String> {
         }
         Err(err) => Err(err.to_string()),
     }
+}
+
+fn build_bwrap_argv(
+    spec: &SandboxSpec,
+    ox_bin: &Path,
+    program: &str,
+    args: &[&str],
+    cwd: &Path,
+) -> Vec<OsString> {
+    let mut bwrap_args: Vec<OsString> = [
+        "--die-with-parent",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev-bind",
+        "/dev",
+        "/dev",
+        "--proc",
+        "/proc",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+
+    for root in &spec.writable_roots {
+        if root.exists() {
+            bwrap_args.push(OsString::from("--bind"));
+            bwrap_args.push(root.as_os_str().to_os_string());
+            bwrap_args.push(root.as_os_str().to_os_string());
+        }
+    }
+    for ro_path in &spec.read_only_subpaths {
+        if ro_path.exists() {
+            bwrap_args.push(OsString::from("--ro-bind"));
+            bwrap_args.push(ro_path.as_os_str().to_os_string());
+            bwrap_args.push(ro_path.as_os_str().to_os_string());
+        }
+    }
+    for deny_path in &spec.deny_read_paths {
+        if deny_path.is_dir() {
+            bwrap_args.push(OsString::from("--tmpfs"));
+            bwrap_args.push(deny_path.as_os_str().to_os_string());
+        } else if deny_path.exists() {
+            bwrap_args.push(OsString::from("--ro-bind"));
+            bwrap_args.push(OsString::from("/dev/null"));
+            bwrap_args.push(deny_path.as_os_str().to_os_string());
+        }
+    }
+    if !spec.allow_network {
+        bwrap_args.push(OsString::from("--unshare-net"));
+    }
+
+    bwrap_args.push(OsString::from("--chdir"));
+    bwrap_args.push(cwd.as_os_str().to_os_string());
+    bwrap_args.push(OsString::from("--"));
+    bwrap_args.push(ox_bin.as_os_str().to_os_string());
+    bwrap_args.push(OsString::from(SANDBOX_EXEC_FLAG));
+    bwrap_args.push(OsString::from(SPEC_FD_FLAG));
+    bwrap_args.push(OsString::from("0"));
+    bwrap_args.push(OsString::from("--"));
+    bwrap_args.push(OsString::from(program));
+    for arg in args {
+        bwrap_args.push(OsString::from(arg));
+    }
+    bwrap_args
 }
 
 fn apply_landlock(spec: &SandboxSpec) -> io::Result<()> {
@@ -252,6 +317,12 @@ fn apply_landlock(spec: &SandboxSpec) -> io::Result<()> {
 }
 
 fn apply_network_seccomp() -> io::Result<()> {
+    let bpf = build_network_seccomp_filter()?;
+    seccompiler::apply_filter(&bpf).map_err(seccomp_err)?;
+    Ok(())
+}
+
+fn build_network_seccomp_filter() -> io::Result<BpfProgram> {
     let arch: TargetArch = std::env::consts::ARCH.try_into().map_err(|err| {
         io::Error::new(
             ErrorKind::Unsupported,
@@ -259,18 +330,13 @@ fn apply_network_seccomp() -> io::Result<()> {
         )
     })?;
 
-    let socket_rules = [AF_INET, AF_INET6, AF_PACKET, AF_VSOCK]
-        .into_iter()
-        .map(|family| {
-            SeccompRule::new(vec![
-                SeccompCondition::new(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, family)
-                    .map_err(seccomp_err)?,
-            ])
-            .map_err(seccomp_err)
-        })
-        .collect::<io::Result<Vec<_>>>()?;
+    let non_unix_socket_rule = SeccompRule::new(vec![
+        SeccompCondition::new(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Ne, AF_UNIX)
+            .map_err(seccomp_err)?,
+    ])
+    .map_err(seccomp_err)?;
 
-    let socketpair_rule = SeccompRule::new(vec![
+    let non_unix_socketpair_rule = SeccompRule::new(vec![
         SeccompCondition::new(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Ne, AF_UNIX)
             .map_err(seccomp_err)?,
     ])
@@ -278,8 +344,9 @@ fn apply_network_seccomp() -> io::Result<()> {
 
     let filter = SeccompFilter::new(
         [
-            (SYS_SOCKET, socket_rules),
-            (SYS_SOCKETPAIR, vec![socketpair_rule]),
+            (SYS_SOCKET, vec![non_unix_socket_rule]),
+            (SYS_SOCKETPAIR, vec![non_unix_socketpair_rule]),
+            (SYS_IO_URING_SETUP, Vec::new()),
         ]
         .into_iter()
         .collect(),
@@ -289,9 +356,7 @@ fn apply_network_seccomp() -> io::Result<()> {
     )
     .map_err(seccomp_err)?;
 
-    let bpf: BpfProgram = filter.try_into().map_err(seccomp_err)?;
-    seccompiler::apply_filter(&bpf).map_err(seccomp_err)?;
-    Ok(())
+    filter.try_into().map_err(seccomp_err)
 }
 
 fn landlock_err(err: impl std::fmt::Display) -> io::Error {
@@ -300,4 +365,86 @@ fn landlock_err(err: impl std::fmt::Display) -> io::Error {
 
 fn seccomp_err(err: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("seccomp error: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::fs;
+    use std::path::Path;
+
+    use ox_protocol::sandbox::SandboxSpec;
+    use tempfile::TempDir;
+
+    use super::{build_bwrap_argv, build_network_seccomp_filter};
+
+    #[test]
+    fn build_bwrap_argv_maps_existing_paths_masks_secrets_and_toggles_network() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("work");
+        let hooks = workdir.join(".git/hooks");
+        let secret_dir = dir.path().join("ssh");
+        let secret_file = dir.path().join("netrc");
+        let missing = dir.path().join("does-not-exist");
+
+        fs::create_dir_all(&hooks).expect("create hooks");
+        fs::create_dir_all(&secret_dir).expect("create secret dir");
+        fs::write(&secret_file, "secret").expect("write secret file");
+
+        let spec = SandboxSpec {
+            workdir: workdir.clone(),
+            writable_roots: vec![workdir.clone(), missing.clone()],
+            read_only_subpaths: vec![hooks.clone(), missing.clone()],
+            deny_read_paths: vec![secret_dir.clone(), secret_file.clone(), missing.clone()],
+            allow_network: false,
+            enforce_file_tools: true,
+        };
+
+        let argv = build_bwrap_argv(
+            &spec,
+            Path::new("/usr/bin/ox"),
+            "/bin/sh",
+            &["-c", "true"],
+            &workdir,
+        );
+        let contains_pair = |flag: &str, path: &Path| {
+            argv.windows(2)
+                .any(|w| w[0] == OsString::from(flag) && w[1] == path.as_os_str())
+        };
+        let contains_triple = |flag: &str, src: &Path, dst: &Path| {
+            argv.windows(3).any(|w| {
+                w[0] == OsString::from(flag) && w[1] == src.as_os_str() && w[2] == dst.as_os_str()
+            })
+        };
+
+        assert!(contains_triple("--bind", &workdir, &workdir));
+        assert!(contains_triple("--ro-bind", &hooks, &hooks));
+        assert!(contains_pair("--tmpfs", &secret_dir));
+        assert!(contains_triple(
+            "--ro-bind",
+            Path::new("/dev/null"),
+            &secret_file
+        ));
+        assert!(!argv.iter().any(|arg| arg == missing.as_os_str()));
+        assert!(argv.contains(&OsString::from("--unshare-net")));
+
+        let allow_net_spec = SandboxSpec {
+            allow_network: true,
+            ..spec
+        };
+        let allow_net_argv = build_bwrap_argv(
+            &allow_net_spec,
+            Path::new("/usr/bin/ox"),
+            "/bin/sh",
+            &["-c", "true"],
+            &workdir,
+        );
+        assert!(!allow_net_argv.contains(&OsString::from("--unshare-net")));
+    }
+
+    #[test]
+    fn build_network_seccomp_filter_compiles_bpf_program() {
+        let bpf = build_network_seccomp_filter().expect("compile seccomp BPF filter");
+        assert_ne!(bpf.len(), 0);
+    }
 }

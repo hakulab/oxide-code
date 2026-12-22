@@ -53,14 +53,27 @@ pub(super) fn check_sandbox_with_probe(
             CheckStatus::Pass,
             "macOS Seatbelt sandbox available".to_owned(),
         ),
-        SandboxBackend::LinuxBwrapLandlock => (
-            CheckStatus::Pass,
-            "Linux bwrap and Landlock sandbox available".to_owned(),
-        ),
-        SandboxBackend::LinuxLandlockOnly => (
-            CheckStatus::Warn,
-            "Linux Landlock available without bwrap (subpath protection degraded)".to_owned(),
-        ),
+        SandboxBackend::LinuxBwrapLandlock => {
+            details.push(
+                "note: bwrap protects existing read_only_subpaths and masks existing deny_read_paths"
+                    .to_owned(),
+            );
+            (
+                CheckStatus::Pass,
+                "Linux bwrap and Landlock sandbox available".to_owned(),
+            )
+        }
+        SandboxBackend::LinuxLandlockOnly => {
+            details.push(
+                "note: without bwrap, read_only_subpaths and deny_read_paths are not enforced"
+                    .to_owned(),
+            );
+            (
+                CheckStatus::Warn,
+                "Linux Landlock available without bwrap (read_only_subpaths and deny_read_paths degraded)"
+                    .to_owned(),
+            )
+        }
         SandboxBackend::Unavailable { reason } => (
             CheckStatus::Warn,
             format!("OS sandbox unavailable ({reason})"),

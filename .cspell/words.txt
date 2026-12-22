@@ -105,6 +105,7 @@ stdenv
 substituters
 Swatinem
 syntect
+syscall
 taiki
 taplo
 tcsh
@@ -118,8 +119,8 @@ unarchives
 unarchiving
 uncacheable
 unpoisoned
+uring
 usize
-VSOCK
 WakaTime
 webp
 webpki

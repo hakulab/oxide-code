@@ -23,7 +23,7 @@ pub const DEFAULT_DENY_READ_PATHS: &[&str] = &[
 /// OS-level sandbox policy settings (`[sandbox]` in `config.toml`).
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "TOML [sandbox] table exposes four independent boolean policy toggles"
+    reason = "TOML [sandbox] table exposes independent boolean policy toggles"
 )]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,7 +34,7 @@ pub struct SandboxConfig {
     /// Whether outbound network access is allowed inside the sandbox.
     #[serde(default = "default_true")]
     pub allow_network: bool,
-    /// Whether existing developer tool cache directories are added to writable roots.
+    /// Whether existing developer tool cache subdirectories are added to writable roots.
     #[serde(default = "default_true")]
     pub allow_tool_caches: bool,
     /// Whether built-in file tools also enforce the sandbox path boundaries.
@@ -118,27 +118,23 @@ impl SandboxConfig {
             }
         }
 
-        for raw in &self.writable_paths {
-            if let Some(resolved) = resolve_config_path(raw, &canonical_workdir, home.as_deref()) {
-                push_unique_path(&mut writable_roots, &mut seen_writable, resolved);
-            }
+        for path in resolve_unique_paths(&self.writable_paths, &canonical_workdir, home.as_deref())
+        {
+            push_unique_path(&mut writable_roots, &mut seen_writable, path);
         }
 
-        let mut read_only_subpaths = Vec::new();
-        let mut seen_ro = BTreeSet::new();
-        for raw in &self.protected_subpaths {
-            if let Some(resolved) = resolve_config_path(raw, &canonical_workdir, home.as_deref()) {
-                push_unique_path(&mut read_only_subpaths, &mut seen_ro, resolved);
-            }
+        let mut read_only_subpaths = resolve_unique_paths(
+            &self.protected_subpaths,
+            &canonical_workdir,
+            home.as_deref(),
+        );
+        let mut seen_ro: BTreeSet<PathBuf> = read_only_subpaths.iter().cloned().collect();
+        for worktree_path in collect_git_worktree_protected_paths(&canonical_workdir) {
+            push_unique_path(&mut read_only_subpaths, &mut seen_ro, worktree_path);
         }
 
-        let mut deny_read_paths = Vec::new();
-        let mut seen_deny = BTreeSet::new();
-        for raw in &self.deny_read_paths {
-            if let Some(resolved) = resolve_config_path(raw, &canonical_workdir, home.as_deref()) {
-                push_unique_path(&mut deny_read_paths, &mut seen_deny, resolved);
-            }
-        }
+        let deny_read_paths =
+            resolve_unique_paths(&self.deny_read_paths, &canonical_workdir, home.as_deref());
 
         SandboxSpec {
             workdir: canonical_workdir,
@@ -166,87 +162,18 @@ fn default_deny_read_paths() -> Vec<PathBuf> {
     DEFAULT_DENY_READ_PATHS.iter().map(PathBuf::from).collect()
 }
 
-fn env_var_path(env_lookup: &impl Fn(&str) -> Option<String>, key: &str) -> Option<PathBuf> {
-    env_lookup(key)
-        .map(|val| val.trim().to_owned())
-        .filter(|val| !val.is_empty())
-        .map(PathBuf::from)
-}
-
-fn collect_tool_cache_paths(
-    env_lookup: &impl Fn(&str) -> Option<String>,
-    home: Option<&Path>,
-) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-
-    if let Some(xdg_cache) = env_var_path(env_lookup, "XDG_CACHE_HOME") {
-        paths.push(xdg_cache);
-    } else if let Some(home_dir) = home {
-        paths.push(home_dir.join(".cache"));
-    }
-
-    if let Some(cargo_home) = env_var_path(env_lookup, "CARGO_HOME") {
-        paths.push(cargo_home);
-    } else if let Some(home_dir) = home {
-        paths.push(home_dir.join(".cargo"));
-    }
-
-    if let Some(rustup_home) = env_var_path(env_lookup, "RUSTUP_HOME") {
-        paths.push(rustup_home);
-    } else if let Some(home_dir) = home {
-        paths.push(home_dir.join(".rustup"));
-    }
-
-    if let Some(gopath) = env_var_path(env_lookup, "GOPATH") {
-        paths.push(gopath);
-    } else if let Some(home_dir) = home {
-        paths.push(home_dir.join("go"));
-    }
-    if let Some(gomodcache) = env_var_path(env_lookup, "GOMODCACHE") {
-        paths.push(gomodcache);
-    }
-
-    if let Some(npm_cache) = env_var_path(env_lookup, "NPM_CONFIG_CACHE") {
-        paths.push(npm_cache);
-    } else if let Some(home_dir) = home {
-        paths.push(home_dir.join(".npm"));
-    }
-
-    #[cfg(target_os = "macos")]
-    if let Some(home_dir) = home {
-        paths.push(home_dir.join("Library/Caches"));
-    }
-
-    paths
-}
-
-fn resolve_config_path(raw: &Path, workdir: &Path, home: Option<&Path>) -> Option<PathBuf> {
-    let expanded = expand_tilde(raw, home)?;
-    let joined = if expanded.is_absolute() {
-        expanded
-    } else {
-        workdir.join(expanded)
-    };
-    Some(best_effort_canonicalize(&joined))
-}
-
-fn expand_tilde(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
-    let raw_str = path.to_str();
-    if raw_str == Some("~") {
-        return home.map(Path::to_path_buf);
-    }
-    if let Some(rest) = raw_str.and_then(|s| s.strip_prefix("~/")) {
-        return home.map(|h| h.join(rest));
-    }
-    Some(path.to_path_buf())
-}
-
 fn best_effort_canonicalize(path: &Path) -> PathBuf {
     if let Ok(canonical) = fs::canonicalize(path) {
         return canonical;
     }
 
-    let normalized = normalize_lexical(path);
+    let anchored = if path.is_relative() {
+        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
+    } else {
+        path.to_path_buf()
+    };
+
+    let normalized = normalize_lexical(&anchored);
     let mut existing = normalized.as_path();
     let mut suffix = Vec::new();
 
@@ -277,7 +204,9 @@ fn normalize_lexical(path: &Path) -> PathBuf {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !out.pop() {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    _ = out.pop();
+                } else if !out.has_root() {
                     out.push(component.as_os_str());
                 }
             }
@@ -289,22 +218,154 @@ fn normalize_lexical(path: &Path) -> PathBuf {
     out
 }
 
+fn env_var_path(env_lookup: &impl Fn(&str) -> Option<String>, key: &str) -> Option<PathBuf> {
+    env_lookup(key)
+        .map(|val| val.trim().to_owned())
+        .filter(|val| !val.is_empty())
+        .map(PathBuf::from)
+}
+
 fn push_unique_path(target: &mut Vec<PathBuf>, seen: &mut BTreeSet<PathBuf>, path: PathBuf) {
     if seen.insert(path.clone()) {
         target.push(path);
     }
 }
 
+fn collect_tool_cache_paths(
+    env_lookup: &impl Fn(&str) -> Option<String>,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    const DIRECT_ENV_OR_HOME: &[(&str, &str)] =
+        &[("XDG_CACHE_HOME", ".cache"), ("NPM_CONFIG_CACHE", ".npm")];
+
+    let mut paths = Vec::new();
+
+    for &(env_key, home_rel) in DIRECT_ENV_OR_HOME {
+        if let Some(env_dir) = env_var_path(env_lookup, env_key) {
+            paths.push(env_dir);
+        } else if let Some(home_dir) = home {
+            paths.push(home_dir.join(home_rel));
+        }
+    }
+
+    let cargo_home =
+        env_var_path(env_lookup, "CARGO_HOME").or_else(|| home.map(|h| h.join(".cargo")));
+    if let Some(cargo_dir) = cargo_home {
+        paths.push(cargo_dir.join("registry"));
+        paths.push(cargo_dir.join("git"));
+    }
+
+    if let Some(gomodcache) = env_var_path(env_lookup, "GOMODCACHE") {
+        paths.push(gomodcache);
+    } else if let Some(gopath) = env_var_path(env_lookup, "GOPATH") {
+        paths.push(gopath.join("pkg/mod"));
+    } else if let Some(home_dir) = home {
+        paths.push(home_dir.join("go/pkg/mod"));
+    }
+
+    #[cfg(target_os = "macos")]
+    if let Some(home_dir) = home {
+        paths.push(home_dir.join("Library/Caches"));
+    }
+
+    paths
+}
+
+fn resolve_unique_paths(
+    raw_paths: &[PathBuf],
+    workdir: &Path,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut resolved = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in raw_paths {
+        if let Some(path) = resolve_config_path(raw, workdir, home) {
+            push_unique_path(&mut resolved, &mut seen, path);
+        }
+    }
+    resolved
+}
+
+fn resolve_config_path(raw: &Path, workdir: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let expanded = expand_tilde(raw, home)?;
+    let joined = if expanded.is_absolute() {
+        expanded
+    } else {
+        workdir.join(expanded)
+    };
+    Some(best_effort_canonicalize(&joined))
+}
+
+fn expand_tilde(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let raw_str = path.to_str();
+    if raw_str == Some("~") {
+        return home.map(Path::to_path_buf);
+    }
+    if let Some(rest) = raw_str.and_then(|s| s.strip_prefix("~/")) {
+        return home.map(|h| h.join(rest));
+    }
+    Some(path.to_path_buf())
+}
+
+fn collect_git_worktree_protected_paths(workdir: &Path) -> Vec<PathBuf> {
+    let dot_git = workdir.join(".git");
+    if !dot_git.is_file() {
+        return Vec::new();
+    }
+
+    let mut protected = vec![dot_git.clone()];
+    let Ok(content) = fs::read_to_string(&dot_git) else {
+        return protected;
+    };
+
+    let Some(raw_gitdir) = content
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("gitdir:"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return protected;
+    };
+
+    let gitdir_path = Path::new(raw_gitdir);
+    let gitdir = best_effort_canonicalize(&if gitdir_path.is_absolute() {
+        gitdir_path.to_path_buf()
+    } else {
+        workdir.join(gitdir_path)
+    });
+    protected.push(gitdir.join("hooks"));
+    protected.push(gitdir.join("config"));
+
+    let commondir_file = gitdir.join("commondir");
+    if let Ok(raw_commondir) = fs::read_to_string(&commondir_file) {
+        let trimmed = raw_commondir.trim();
+        if !trimmed.is_empty() {
+            let common_path = Path::new(trimmed);
+            let commondir = best_effort_canonicalize(&if common_path.is_absolute() {
+                common_path.to_path_buf()
+            } else {
+                gitdir.join(common_path)
+            });
+            protected.push(commondir.join("hooks"));
+            protected.push(commondir.join("config"));
+        }
+    }
+
+    protected
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use indoc::indoc;
     use tempfile::TempDir;
 
-    use super::{DEFAULT_DENY_READ_PATHS, DEFAULT_PROTECTED_SUBPATHS, SandboxConfig};
+    use super::{
+        DEFAULT_DENY_READ_PATHS, DEFAULT_PROTECTED_SUBPATHS, SandboxConfig, normalize_lexical,
+    };
     use crate::config::{Config, ConfigError};
 
     #[test]
@@ -328,6 +389,17 @@ mod tests {
                 .iter()
                 .map(PathBuf::from)
                 .collect::<Vec<_>>()
+        );
+
+        assert_eq!(
+            Config::from_toml("").expect("empty config").sandbox,
+            SandboxConfig::default()
+        );
+        assert_eq!(
+            Config::from_toml("[sandbox]\n")
+                .expect("empty sandbox table")
+                .sandbox,
+            SandboxConfig::default()
         );
     }
 
@@ -367,18 +439,25 @@ mod tests {
     }
 
     #[test]
-    fn resolve_with_env_expands_tilde_includes_existing_caches_and_deduplicates() {
+    fn resolve_with_env_expands_tilde_includes_cache_subdirectories_only_and_deduplicates() {
         let dir = TempDir::new().expect("tempdir");
         let home = dir.path().join("home");
         let workdir = dir.path().join("workspace");
         let custom_tmp = dir.path().join("tmpdir");
-        let cargo_cache = home.join(".cargo");
+        let cargo_root = home.join(".cargo");
+        let cargo_registry = cargo_root.join("registry");
+        let cargo_bin = cargo_root.join("bin");
+        let go_root = home.join("go");
+        let go_mod = go_root.join("pkg/mod");
+        let rustup_root = home.join(".rustup");
         let extra_write = dir.path().join("extra-write");
 
-        fs::create_dir_all(&home).expect("create home");
         fs::create_dir_all(&workdir).expect("create workdir");
         fs::create_dir_all(&custom_tmp).expect("create tmpdir");
-        fs::create_dir_all(&cargo_cache).expect("create cargo cache");
+        fs::create_dir_all(&cargo_registry).expect("create cargo registry");
+        fs::create_dir_all(&cargo_bin).expect("create cargo bin");
+        fs::create_dir_all(&go_mod).expect("create go mod cache");
+        fs::create_dir_all(&rustup_root).expect("create rustup");
         fs::create_dir_all(&extra_write).expect("create extra write");
 
         let env = BTreeMap::from([
@@ -400,16 +479,25 @@ mod tests {
 
         let canonical_workdir = fs::canonicalize(&workdir).expect("canonical workdir");
         let canonical_home = fs::canonicalize(&home).expect("canonical home");
-        let canonical_tmp = fs::canonicalize(PathBuf::from("/tmp")).expect("canonical /tmp");
+        let canonical_tmp = fs::canonicalize(Path::new("/tmp")).expect("canonical /tmp");
         let canonical_custom_tmp = fs::canonicalize(&custom_tmp).expect("canonical tmpdir");
-        let canonical_cargo = fs::canonicalize(&cargo_cache).expect("canonical cargo");
+        let canonical_cargo_registry =
+            fs::canonicalize(&cargo_registry).expect("canonical cargo registry");
+        let canonical_cargo_root = fs::canonicalize(&cargo_root).expect("canonical cargo root");
+        let canonical_go_mod = fs::canonicalize(&go_mod).expect("canonical go mod");
+        let canonical_go_root = fs::canonicalize(&go_root).expect("canonical go root");
+        let canonical_rustup = fs::canonicalize(&rustup_root).expect("canonical rustup");
         let canonical_extra = fs::canonicalize(&extra_write).expect("canonical extra");
 
         assert_eq!(spec.workdir, canonical_workdir);
         assert!(spec.writable_roots.contains(&canonical_workdir));
         assert!(spec.writable_roots.contains(&canonical_tmp));
         assert!(spec.writable_roots.contains(&canonical_custom_tmp));
-        assert!(spec.writable_roots.contains(&canonical_cargo));
+        assert!(spec.writable_roots.contains(&canonical_cargo_registry));
+        assert!(spec.writable_roots.contains(&canonical_go_mod));
+        assert!(!spec.writable_roots.contains(&canonical_cargo_root));
+        assert!(!spec.writable_roots.contains(&canonical_go_root));
+        assert!(!spec.writable_roots.contains(&canonical_rustup));
         assert!(spec.writable_roots.contains(&canonical_extra));
         assert!(
             spec.writable_roots
@@ -417,7 +505,6 @@ mod tests {
         );
         assert!(spec.writable_roots.contains(&canonical_home.join("notes")));
 
-        // Deduplicated extra_write appears only once.
         let extra_count = spec
             .writable_roots
             .iter()
@@ -425,10 +512,7 @@ mod tests {
             .count();
         assert_eq!(extra_count, 1);
 
-        // Non-existent tool caches are omitted.
         assert!(!spec.writable_roots.contains(&canonical_home.join(".npm")));
-
-        // Protected subpaths are resolved relative to canonical workdir.
         assert!(
             spec.read_only_subpaths
                 .contains(&canonical_workdir.join(".git/hooks"))
@@ -441,30 +525,89 @@ mod tests {
             spec.read_only_subpaths
                 .contains(&canonical_workdir.join(".ox"))
         );
-
-        // Deny-read paths expand `~/` against HOME.
         assert!(spec.deny_read_paths.contains(&canonical_home.join(".ssh")));
         assert!(spec.deny_read_paths.contains(&canonical_home.join(".aws")));
     }
 
     #[test]
-    fn resolve_with_env_omits_caches_when_disabled_and_skips_tilde_without_home() {
+    fn resolve_with_env_omits_caches_when_disabled_even_with_home_set() {
         let dir = TempDir::new().expect("tempdir");
         let home = dir.path().join("home");
         let workdir = dir.path().join("workspace");
-        let cargo_cache = home.join(".cargo");
-        fs::create_dir_all(&cargo_cache).expect("create cargo cache");
+        let cargo_registry = home.join(".cargo/registry");
+        fs::create_dir_all(&cargo_registry).expect("create cargo registry");
         fs::create_dir_all(&workdir).expect("create workdir");
 
+        let env = BTreeMap::from([("HOME", home.display().to_string())]);
         let cfg = SandboxConfig {
             allow_tool_caches: false,
             ..SandboxConfig::default()
         };
 
-        let spec = cfg.resolve_with_env(&workdir, |_| None);
-        let canonical_cargo = fs::canonicalize(&cargo_cache).expect("canonical cargo");
-        assert!(!spec.writable_roots.contains(&canonical_cargo));
+        let spec = cfg.resolve_with_env(&workdir, |k| env.get(k).cloned());
+        let canonical_cargo_registry =
+            fs::canonicalize(&cargo_registry).expect("canonical cargo registry");
+        assert!(!spec.writable_roots.contains(&canonical_cargo_registry));
+        assert_ne!(spec.deny_read_paths, Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn resolve_with_env_skips_tilde_paths_when_home_unset() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("workspace");
+        fs::create_dir_all(&workdir).expect("create workdir");
+
+        let spec = SandboxConfig::default().resolve_with_env(&workdir, |_| None);
         assert_eq!(spec.deny_read_paths, Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn resolve_with_env_protects_git_worktree_pointer_and_common_dir() {
+        let dir = TempDir::new().expect("tempdir");
+        let common_git = dir.path().join("repo/.git");
+        let worktree_gitdir = common_git.join("worktrees/wt-1");
+        let workdir = dir.path().join("wt-1");
+        fs::create_dir_all(&worktree_gitdir).expect("create worktree gitdir");
+        fs::create_dir_all(&workdir).expect("create workdir");
+        fs::write(worktree_gitdir.join("commondir"), "../..\n").expect("write commondir");
+        fs::write(
+            workdir.join(".git"),
+            format!("gitdir: {}\n", worktree_gitdir.display()),
+        )
+        .expect("write .git file");
+
+        let spec = SandboxConfig::default().resolve_with_env(&workdir, |_| None);
+        let canonical_workdir = fs::canonicalize(&workdir).expect("canonical workdir");
+        let canonical_gitdir = fs::canonicalize(&worktree_gitdir).expect("canonical gitdir");
+        let canonical_common = fs::canonicalize(&common_git).expect("canonical common");
+
+        assert!(
+            spec.read_only_subpaths
+                .contains(&canonical_workdir.join(".git"))
+        );
+        assert!(
+            spec.read_only_subpaths
+                .contains(&canonical_gitdir.join("hooks"))
+        );
+        assert!(
+            spec.read_only_subpaths
+                .contains(&canonical_gitdir.join("config"))
+        );
+        assert!(
+            spec.read_only_subpaths
+                .contains(&canonical_common.join("hooks"))
+        );
+        assert!(
+            spec.read_only_subpaths
+                .contains(&canonical_common.join("config"))
+        );
+    }
+
+    #[test]
+    fn normalize_lexical_clamps_parent_dir_at_filesystem_root() {
+        assert_eq!(normalize_lexical(Path::new("/../foo")), Path::new("/foo"));
+        assert_eq!(normalize_lexical(Path::new("/a/../../b")), Path::new("/b"));
+        assert_eq!(normalize_lexical(Path::new("a/../../b")), Path::new("../b"));
     }
 
     #[test]
@@ -486,7 +629,7 @@ mod tests {
         let pkg_path = pkg_dir.display();
         fs::write(
             user_config_dir.join("config.toml"),
-            format!("package_roots = [\"{pkg_path}\"]\n"),
+            format!(r#"package_roots = ["{pkg_path}"]"#),
         )
         .expect("write user config");
 
