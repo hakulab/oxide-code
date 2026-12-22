@@ -14,10 +14,14 @@ workspace = true
 test-support = []
 
 [dependencies]
-rustix = { workspace = true, features = ["fs"] }
+indoc.workspace = true
+ox-protocol.workspace = true
+rustix = { workspace = true, features = ["fs", "stdio"] }
+serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 
-[dev-dependencies]
-indoc.workspace = true
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock.workspace = true
+seccompiler.workspace = true

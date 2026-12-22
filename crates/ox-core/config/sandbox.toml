@@ -1,0 +1,8 @@
+[sandbox]
+enabled = true
+allow_network = true
+allow_tool_caches = true
+enforce_file_tools = true
+writable_paths = []
+protected_subpaths = [".git/hooks", ".git/config", ".ox"]
+deny_read_paths = ["~/.ssh", "~/.gnupg", "~/.aws", "~/.config/gh", "~/.netrc", "~/.kube"]

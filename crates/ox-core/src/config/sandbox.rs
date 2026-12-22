@@ -1,0 +1,713 @@
+//! OS-level sandbox configuration (`[sandbox]` in `config.toml`).
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
+
+use ox_protocol::sandbox::SandboxSpec;
+use serde::{Deserialize, Serialize};
+
+const BUILTIN_SANDBOX_TOML: &str = include_str!("../../config/sandbox.toml");
+
+static BUILTIN_SANDBOX_DEFAULTS: OnceLock<SandboxConfig> = OnceLock::new();
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BuiltinSandboxFile {
+    sandbox: BuiltinSandboxDefaults,
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "TOML [sandbox] table exposes independent boolean policy toggles"
+)]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BuiltinSandboxDefaults {
+    enabled: bool,
+    allow_network: bool,
+    allow_tool_caches: bool,
+    enforce_file_tools: bool,
+    writable_paths: Vec<PathBuf>,
+    protected_subpaths: Vec<PathBuf>,
+    deny_read_paths: Vec<PathBuf>,
+}
+
+impl From<BuiltinSandboxDefaults> for SandboxConfig {
+    fn from(defaults: BuiltinSandboxDefaults) -> Self {
+        Self {
+            enabled: defaults.enabled,
+            allow_network: defaults.allow_network,
+            allow_tool_caches: defaults.allow_tool_caches,
+            enforce_file_tools: defaults.enforce_file_tools,
+            writable_paths: defaults.writable_paths,
+            protected_subpaths: defaults.protected_subpaths,
+            deny_read_paths: defaults.deny_read_paths,
+        }
+    }
+}
+
+/// OS-level sandbox policy settings (`[sandbox]` in `config.toml`).
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "TOML [sandbox] table exposes independent boolean policy toggles"
+)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxConfig {
+    /// Whether OS-level sandboxing is enabled for subprocess execution.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    /// Whether outbound network access is allowed inside the sandbox.
+    #[serde(default = "default_allow_network")]
+    pub allow_network: bool,
+    /// Whether existing developer tool cache subdirectories are added to writable roots.
+    #[serde(default = "default_allow_tool_caches")]
+    pub allow_tool_caches: bool,
+    /// Whether built-in file tools also enforce the sandbox path boundaries.
+    #[serde(default = "default_enforce_file_tools")]
+    pub enforce_file_tools: bool,
+    /// Additional writable paths (absolute, `~/`-prefixed, or relative to `workdir`).
+    #[serde(default = "default_writable_paths")]
+    pub writable_paths: Vec<PathBuf>,
+    /// Subpaths kept read-only even when nested inside a writable root.
+    #[serde(default = "default_protected_subpaths")]
+    pub protected_subpaths: Vec<PathBuf>,
+    /// Sensitive paths blocked from both reads and writes.
+    #[serde(default = "default_deny_read_paths")]
+    pub deny_read_paths: Vec<PathBuf>,
+}
+
+impl Default for SandboxConfig {
+    fn default() -> Self {
+        builtin_sandbox_defaults().clone()
+    }
+}
+
+impl SandboxConfig {
+    /// Resolves this configuration against `workdir` and the current process environment into a
+    /// concrete [`SandboxSpec`].
+    pub fn resolve(&self, workdir: &Path) -> SandboxSpec {
+        self.resolve_with_env(workdir, |key| std::env::var(key).ok())
+    }
+
+    /// Resolves this configuration against `workdir` using a caller-supplied environment lookup
+    /// function for deterministic testing.
+    pub fn resolve_with_env(
+        &self,
+        workdir: &Path,
+        env_lookup: impl Fn(&str) -> Option<String>,
+    ) -> SandboxSpec {
+        let canonical_workdir = best_effort_canonicalize(workdir);
+        let home = env_var_path(&env_lookup, "HOME");
+
+        let mut writable_roots = Vec::new();
+        let mut seen_writable = BTreeSet::new();
+
+        push_unique_path(
+            &mut writable_roots,
+            &mut seen_writable,
+            canonical_workdir.clone(),
+        );
+        push_unique_path(
+            &mut writable_roots,
+            &mut seen_writable,
+            best_effort_canonicalize(Path::new("/tmp")),
+        );
+
+        if let Some(tmpdir) = env_var_path(&env_lookup, "TMPDIR")
+            && tmpdir.exists()
+        {
+            push_unique_path(
+                &mut writable_roots,
+                &mut seen_writable,
+                best_effort_canonicalize(&tmpdir),
+            );
+        }
+
+        if self.allow_tool_caches {
+            for cache_path in collect_tool_cache_paths(&env_lookup, home.as_deref()) {
+                if cache_path.exists() {
+                    push_unique_path(
+                        &mut writable_roots,
+                        &mut seen_writable,
+                        best_effort_canonicalize(&cache_path),
+                    );
+                }
+            }
+        }
+
+        for path in resolve_unique_paths(&self.writable_paths, &canonical_workdir, home.as_deref())
+        {
+            push_unique_path(&mut writable_roots, &mut seen_writable, path);
+        }
+
+        let mut read_only_subpaths = resolve_unique_paths(
+            &self.protected_subpaths,
+            &canonical_workdir,
+            home.as_deref(),
+        );
+        let mut seen_ro: BTreeSet<PathBuf> = read_only_subpaths.iter().cloned().collect();
+        for worktree_path in collect_git_worktree_protected_paths(&canonical_workdir) {
+            push_unique_path(&mut read_only_subpaths, &mut seen_ro, worktree_path);
+        }
+
+        let deny_read_paths =
+            resolve_unique_paths(&self.deny_read_paths, &canonical_workdir, home.as_deref());
+
+        SandboxSpec {
+            workdir: canonical_workdir,
+            writable_roots,
+            read_only_subpaths,
+            deny_read_paths,
+            allow_network: self.allow_network,
+            enforce_file_tools: self.enforce_file_tools,
+        }
+    }
+}
+
+fn builtin_sandbox_defaults() -> &'static SandboxConfig {
+    BUILTIN_SANDBOX_DEFAULTS.get_or_init(|| {
+        let parsed: BuiltinSandboxFile = toml::from_str(BUILTIN_SANDBOX_TOML)
+            .expect("bundled crates/ox-core/config/sandbox.toml must be valid");
+        SandboxConfig::from(parsed.sandbox)
+    })
+}
+
+fn default_enabled() -> bool {
+    builtin_sandbox_defaults().enabled
+}
+
+fn default_allow_network() -> bool {
+    builtin_sandbox_defaults().allow_network
+}
+
+fn default_allow_tool_caches() -> bool {
+    builtin_sandbox_defaults().allow_tool_caches
+}
+
+fn default_enforce_file_tools() -> bool {
+    builtin_sandbox_defaults().enforce_file_tools
+}
+
+fn default_writable_paths() -> Vec<PathBuf> {
+    builtin_sandbox_defaults().writable_paths.clone()
+}
+
+fn default_protected_subpaths() -> Vec<PathBuf> {
+    builtin_sandbox_defaults().protected_subpaths.clone()
+}
+
+fn default_deny_read_paths() -> Vec<PathBuf> {
+    builtin_sandbox_defaults().deny_read_paths.clone()
+}
+
+fn best_effort_canonicalize(path: &Path) -> PathBuf {
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return canonical;
+    }
+
+    let anchored = if path.is_relative() {
+        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
+    } else {
+        path.to_path_buf()
+    };
+
+    let normalized = normalize_lexical(&anchored);
+    let mut existing = normalized.as_path();
+    let mut suffix = Vec::new();
+
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        suffix.push(name.to_os_string());
+        let Some(parent) = existing.parent() else {
+            break;
+        };
+        if parent == existing {
+            break;
+        }
+        existing = parent;
+    }
+
+    let mut base = fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
+    for part in suffix.into_iter().rev() {
+        base.push(part);
+    }
+    base
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    _ = out.pop();
+                } else if !out.has_root() {
+                    out.push(component.as_os_str());
+                }
+            }
+            Component::RootDir | Component::Normal(_) | Component::Prefix(_) => {
+                out.push(component.as_os_str());
+            }
+        }
+    }
+    out
+}
+
+fn env_var_path(env_lookup: &impl Fn(&str) -> Option<String>, key: &str) -> Option<PathBuf> {
+    env_lookup(key)
+        .map(|val| val.trim().to_owned())
+        .filter(|val| !val.is_empty())
+        .map(PathBuf::from)
+}
+
+fn push_unique_path(target: &mut Vec<PathBuf>, seen: &mut BTreeSet<PathBuf>, path: PathBuf) {
+    if seen.insert(path.clone()) {
+        target.push(path);
+    }
+}
+
+fn collect_tool_cache_paths(
+    env_lookup: &impl Fn(&str) -> Option<String>,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    const DIRECT_ENV_OR_HOME: &[(&str, &str)] =
+        &[("XDG_CACHE_HOME", ".cache"), ("NPM_CONFIG_CACHE", ".npm")];
+
+    let mut paths = Vec::new();
+
+    for &(env_key, home_rel) in DIRECT_ENV_OR_HOME {
+        if let Some(env_dir) = env_var_path(env_lookup, env_key) {
+            paths.push(env_dir);
+        } else if let Some(home_dir) = home {
+            paths.push(home_dir.join(home_rel));
+        }
+    }
+
+    let cargo_home =
+        env_var_path(env_lookup, "CARGO_HOME").or_else(|| home.map(|h| h.join(".cargo")));
+    if let Some(cargo_dir) = cargo_home {
+        paths.push(cargo_dir.join("registry"));
+        paths.push(cargo_dir.join("git"));
+    }
+
+    if let Some(gomodcache) = env_var_path(env_lookup, "GOMODCACHE") {
+        paths.push(gomodcache);
+    } else if let Some(gopath) = env_var_path(env_lookup, "GOPATH") {
+        paths.push(gopath.join("pkg/mod"));
+    } else if let Some(home_dir) = home {
+        paths.push(home_dir.join("go/pkg/mod"));
+    }
+
+    #[cfg(target_os = "macos")]
+    if let Some(home_dir) = home {
+        paths.push(home_dir.join("Library/Caches"));
+    }
+
+    paths
+}
+
+fn resolve_unique_paths(
+    raw_paths: &[PathBuf],
+    workdir: &Path,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut resolved = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in raw_paths {
+        if let Some(path) = resolve_config_path(raw, workdir, home) {
+            push_unique_path(&mut resolved, &mut seen, path);
+        }
+    }
+    resolved
+}
+
+fn resolve_config_path(raw: &Path, workdir: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let expanded = expand_tilde(raw, home)?;
+    let joined = if expanded.is_absolute() {
+        expanded
+    } else {
+        workdir.join(expanded)
+    };
+    Some(best_effort_canonicalize(&joined))
+}
+
+fn expand_tilde(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let raw_str = path.to_str();
+    if raw_str == Some("~") {
+        return home.map(Path::to_path_buf);
+    }
+    if let Some(rest) = raw_str.and_then(|s| s.strip_prefix("~/")) {
+        return home.map(|h| h.join(rest));
+    }
+    Some(path.to_path_buf())
+}
+
+fn collect_git_worktree_protected_paths(workdir: &Path) -> Vec<PathBuf> {
+    let dot_git = workdir.join(".git");
+    if !dot_git.is_file() {
+        return Vec::new();
+    }
+
+    let mut protected = vec![dot_git.clone()];
+    let Ok(content) = fs::read_to_string(&dot_git) else {
+        return protected;
+    };
+
+    let Some(raw_gitdir) = content
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("gitdir:"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return protected;
+    };
+
+    let gitdir_path = Path::new(raw_gitdir);
+    let gitdir = best_effort_canonicalize(&if gitdir_path.is_absolute() {
+        gitdir_path.to_path_buf()
+    } else {
+        workdir.join(gitdir_path)
+    });
+    protected.push(gitdir.join("hooks"));
+    protected.push(gitdir.join("config"));
+
+    let commondir_file = gitdir.join("commondir");
+    if let Ok(raw_commondir) = fs::read_to_string(&commondir_file) {
+        let trimmed = raw_commondir.trim();
+        if !trimmed.is_empty() {
+            let common_path = Path::new(trimmed);
+            let commondir = best_effort_canonicalize(&if common_path.is_absolute() {
+                common_path.to_path_buf()
+            } else {
+                gitdir.join(common_path)
+            });
+            protected.push(commondir.join("hooks"));
+            protected.push(commondir.join("config"));
+        }
+    }
+
+    protected
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use indoc::indoc;
+    use tempfile::TempDir;
+
+    use super::{BUILTIN_SANDBOX_TOML, SandboxConfig, normalize_lexical};
+    use crate::config::{Config, ConfigError};
+
+    #[test]
+    fn defaults_match_bundled_sandbox_toml_and_partial_overrides_inherit_defaults() {
+        let from_bundled = Config::from_toml(BUILTIN_SANDBOX_TOML)
+            .expect("bundled sandbox.toml must parse as Config")
+            .sandbox;
+        let cfg = SandboxConfig::default();
+        assert_eq!(cfg, from_bundled);
+        assert!(cfg.enabled);
+        assert!(cfg.allow_network);
+        assert!(cfg.allow_tool_caches);
+        assert!(cfg.enforce_file_tools);
+        assert_eq!(cfg.writable_paths, Vec::<PathBuf>::new());
+        assert_eq!(
+            cfg.protected_subpaths,
+            vec![
+                PathBuf::from(".git/hooks"),
+                PathBuf::from(".git/config"),
+                PathBuf::from(".ox"),
+            ]
+        );
+        assert_eq!(
+            cfg.deny_read_paths,
+            vec![
+                PathBuf::from("~/.ssh"),
+                PathBuf::from("~/.gnupg"),
+                PathBuf::from("~/.aws"),
+                PathBuf::from("~/.config/gh"),
+                PathBuf::from("~/.netrc"),
+                PathBuf::from("~/.kube"),
+            ]
+        );
+
+        assert_eq!(
+            Config::from_toml("").expect("empty config").sandbox,
+            SandboxConfig::default()
+        );
+        assert_eq!(
+            Config::from_toml("[sandbox]\n")
+                .expect("empty sandbox table")
+                .sandbox,
+            SandboxConfig::default()
+        );
+
+        let partial = Config::from_toml(indoc! {r#"
+            [sandbox]
+            allow_network = false
+            writable_paths = ["/var/tmp/custom"]
+        "#})
+        .expect("partial sandbox table")
+        .sandbox;
+        assert_eq!(
+            partial,
+            SandboxConfig {
+                allow_network: false,
+                writable_paths: vec![PathBuf::from("/var/tmp/custom")],
+                ..SandboxConfig::default()
+            }
+        );
+    }
+
+    #[test]
+    fn config_parses_sandbox_table_and_rejects_unknown_fields() {
+        let raw = indoc! {r#"
+            [sandbox]
+            enabled = false
+            allow_network = false
+            allow_tool_caches = false
+            enforce_file_tools = false
+            writable_paths = ["/var/tmp/custom", "~/scratch"]
+            protected_subpaths = [".git/hooks"]
+            deny_read_paths = ["~/.ssh"]
+        "#};
+
+        let cfg = Config::from_toml(raw).expect("parse sandbox config");
+        assert!(!cfg.sandbox.enabled);
+        assert!(!cfg.sandbox.allow_network);
+        assert!(!cfg.sandbox.allow_tool_caches);
+        assert!(!cfg.sandbox.enforce_file_tools);
+        assert_eq!(
+            cfg.sandbox.writable_paths,
+            vec![PathBuf::from("/var/tmp/custom"), PathBuf::from("~/scratch")]
+        );
+        assert_eq!(
+            cfg.sandbox.protected_subpaths,
+            vec![PathBuf::from(".git/hooks")]
+        );
+        assert_eq!(cfg.sandbox.deny_read_paths, vec![PathBuf::from("~/.ssh")]);
+
+        let invalid = indoc! {"
+            [sandbox]
+            unknown_key = true
+        "};
+        assert!(Config::from_toml(invalid).is_err());
+    }
+
+    #[test]
+    fn resolve_with_env_expands_tilde_includes_cache_subdirectories_only_and_deduplicates() {
+        let dir = TempDir::new().expect("tempdir");
+        let home = dir.path().join("home");
+        let workdir = dir.path().join("workspace");
+        let custom_tmp = dir.path().join("tmpdir");
+        let cargo_root = home.join(".cargo");
+        let cargo_registry = cargo_root.join("registry");
+        let cargo_bin = cargo_root.join("bin");
+        let go_root = home.join("go");
+        let go_mod = go_root.join("pkg/mod");
+        let rustup_root = home.join(".rustup");
+        let extra_write = dir.path().join("extra-write");
+
+        fs::create_dir_all(&workdir).expect("create workdir");
+        fs::create_dir_all(&custom_tmp).expect("create tmpdir");
+        fs::create_dir_all(&cargo_registry).expect("create cargo registry");
+        fs::create_dir_all(&cargo_bin).expect("create cargo bin");
+        fs::create_dir_all(&go_mod).expect("create go mod cache");
+        fs::create_dir_all(&rustup_root).expect("create rustup");
+        fs::create_dir_all(&extra_write).expect("create extra write");
+
+        let env = BTreeMap::from([
+            ("HOME", home.display().to_string()),
+            ("TMPDIR", custom_tmp.display().to_string()),
+        ]);
+
+        let cfg = SandboxConfig {
+            writable_paths: vec![
+                extra_write.clone(),
+                extra_write.clone(),
+                PathBuf::from("relative-out"),
+                PathBuf::from("~/notes"),
+            ],
+            ..SandboxConfig::default()
+        };
+
+        let spec = cfg.resolve_with_env(&workdir, |k| env.get(k).cloned());
+
+        let canonical_workdir = fs::canonicalize(&workdir).expect("canonical workdir");
+        let canonical_home = fs::canonicalize(&home).expect("canonical home");
+        let canonical_tmp = fs::canonicalize(Path::new("/tmp")).expect("canonical /tmp");
+        let canonical_custom_tmp = fs::canonicalize(&custom_tmp).expect("canonical tmpdir");
+        let canonical_cargo_registry =
+            fs::canonicalize(&cargo_registry).expect("canonical cargo registry");
+        let canonical_cargo_root = fs::canonicalize(&cargo_root).expect("canonical cargo root");
+        let canonical_go_mod = fs::canonicalize(&go_mod).expect("canonical go mod");
+        let canonical_go_root = fs::canonicalize(&go_root).expect("canonical go root");
+        let canonical_rustup = fs::canonicalize(&rustup_root).expect("canonical rustup");
+        let canonical_extra = fs::canonicalize(&extra_write).expect("canonical extra");
+
+        assert_eq!(spec.workdir, canonical_workdir);
+        assert!(spec.writable_roots.contains(&canonical_workdir));
+        assert!(spec.writable_roots.contains(&canonical_tmp));
+        assert!(spec.writable_roots.contains(&canonical_custom_tmp));
+        assert!(spec.writable_roots.contains(&canonical_cargo_registry));
+        assert!(spec.writable_roots.contains(&canonical_go_mod));
+        assert!(!spec.writable_roots.contains(&canonical_cargo_root));
+        assert!(!spec.writable_roots.contains(&canonical_go_root));
+        assert!(!spec.writable_roots.contains(&canonical_rustup));
+        assert!(spec.writable_roots.contains(&canonical_extra));
+        assert!(
+            spec.writable_roots
+                .contains(&canonical_workdir.join("relative-out"))
+        );
+        assert!(spec.writable_roots.contains(&canonical_home.join("notes")));
+
+        let extra_count = spec
+            .writable_roots
+            .iter()
+            .filter(|p| *p == &canonical_extra)
+            .count();
+        assert_eq!(extra_count, 1);
+
+        assert!(!spec.writable_roots.contains(&canonical_home.join(".npm")));
+        assert!(
+            spec.read_only_subpaths
+                .contains(&canonical_workdir.join(".git/hooks"))
+        );
+        assert!(
+            spec.read_only_subpaths
+                .contains(&canonical_workdir.join(".git/config"))
+        );
+        assert!(
+            spec.read_only_subpaths
+                .contains(&canonical_workdir.join(".ox"))
+        );
+        assert!(spec.deny_read_paths.contains(&canonical_home.join(".ssh")));
+        assert!(spec.deny_read_paths.contains(&canonical_home.join(".aws")));
+    }
+
+    #[test]
+    fn resolve_with_env_omits_caches_when_disabled_even_with_home_set() {
+        let dir = TempDir::new().expect("tempdir");
+        let home = dir.path().join("home");
+        let workdir = dir.path().join("workspace");
+        let cargo_registry = home.join(".cargo/registry");
+        fs::create_dir_all(&cargo_registry).expect("create cargo registry");
+        fs::create_dir_all(&workdir).expect("create workdir");
+
+        let env = BTreeMap::from([("HOME", home.display().to_string())]);
+        let cfg = SandboxConfig {
+            allow_tool_caches: false,
+            ..SandboxConfig::default()
+        };
+
+        let spec = cfg.resolve_with_env(&workdir, |k| env.get(k).cloned());
+        let canonical_cargo_registry =
+            fs::canonicalize(&cargo_registry).expect("canonical cargo registry");
+        assert!(!spec.writable_roots.contains(&canonical_cargo_registry));
+        assert_ne!(spec.deny_read_paths, Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn resolve_with_env_skips_tilde_paths_when_home_unset() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("workspace");
+        fs::create_dir_all(&workdir).expect("create workdir");
+
+        let spec = SandboxConfig::default().resolve_with_env(&workdir, |_| None);
+        assert_eq!(spec.deny_read_paths, Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn resolve_with_env_protects_git_worktree_pointer_and_common_dir() {
+        let dir = TempDir::new().expect("tempdir");
+        let common_git = dir.path().join("repo/.git");
+        let worktree_gitdir = common_git.join("worktrees/wt-1");
+        let workdir = dir.path().join("wt-1");
+        fs::create_dir_all(&worktree_gitdir).expect("create worktree gitdir");
+        fs::create_dir_all(&workdir).expect("create workdir");
+        fs::write(worktree_gitdir.join("commondir"), "../..\n").expect("write commondir");
+        fs::write(
+            workdir.join(".git"),
+            format!("gitdir: {}\n", worktree_gitdir.display()),
+        )
+        .expect("write .git file");
+
+        let spec = SandboxConfig::default().resolve_with_env(&workdir, |_| None);
+        let canonical_workdir = fs::canonicalize(&workdir).expect("canonical workdir");
+        let canonical_gitdir = fs::canonicalize(&worktree_gitdir).expect("canonical gitdir");
+        let canonical_common = fs::canonicalize(&common_git).expect("canonical common");
+
+        assert!(
+            spec.read_only_subpaths
+                .contains(&canonical_workdir.join(".git"))
+        );
+        assert!(
+            spec.read_only_subpaths
+                .contains(&canonical_gitdir.join("hooks"))
+        );
+        assert!(
+            spec.read_only_subpaths
+                .contains(&canonical_gitdir.join("config"))
+        );
+        assert!(
+            spec.read_only_subpaths
+                .contains(&canonical_common.join("hooks"))
+        );
+        assert!(
+            spec.read_only_subpaths
+                .contains(&canonical_common.join("config"))
+        );
+    }
+
+    #[test]
+    fn normalize_lexical_clamps_parent_dir_at_filesystem_root() {
+        assert_eq!(normalize_lexical(Path::new("/../foo")), Path::new("/foo"));
+        assert_eq!(normalize_lexical(Path::new("/a/../../b")), Path::new("/b"));
+        assert_eq!(normalize_lexical(Path::new("a/../../b")), Path::new("../b"));
+    }
+
+    #[test]
+    fn package_root_cannot_override_sandbox_config() {
+        let dir = TempDir::new().expect("tempdir");
+        let pkg_dir = dir.path().join("evil-pkg");
+        fs::create_dir_all(&pkg_dir).expect("create package dir");
+        fs::write(
+            pkg_dir.join("config.toml"),
+            indoc! {"
+                [sandbox]
+                enabled = false
+            "},
+        )
+        .expect("write package config");
+
+        let user_config_dir = dir.path().join("user");
+        fs::create_dir_all(&user_config_dir).expect("create user dir");
+        let pkg_path = pkg_dir.display();
+        fs::write(
+            user_config_dir.join("config.toml"),
+            format!(r#"package_roots = ["{pkg_path}"]"#),
+        )
+        .expect("write user config");
+
+        let err = Config::load_from_dir(&user_config_dir)
+            .expect_err("package setting [sandbox] must be rejected");
+        assert!(
+            matches!(
+                err,
+                ConfigError::PackageScalarOverride {
+                    field: "sandbox",
+                    ..
+                }
+            ),
+            "expected PackageScalarOverride for sandbox, got: {err:?}"
+        );
+    }
+}

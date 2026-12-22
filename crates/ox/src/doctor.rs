@@ -2,6 +2,7 @@
 
 mod config;
 mod network;
+mod sandbox;
 mod storage;
 mod workspace;
 
@@ -18,6 +19,7 @@ use serde::Serialize;
 
 use self::config::{check_config_with_bundled, check_models_catalog, check_packages};
 use self::network::check_tls_proxy;
+use self::sandbox::check_sandbox;
 use self::storage::{check_session_storage, check_stats_storage};
 use self::workspace::{
     check_hooks, check_instructions, check_plugins, check_prompts, check_skills,
@@ -221,17 +223,22 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
     ));
 
     checks.push(check_tls_proxy(effective_config));
+    checks.push(check_sandbox(effective_config, &workdir));
 
+    let summary = summarize_checks(&checks);
+    Ok(DoctorReport { checks, summary })
+}
+
+fn summarize_checks(checks: &[DiagnosticCheck]) -> DoctorSummary {
     let mut summary = DoctorSummary::default();
-    for check in &checks {
+    for check in checks {
         match check.status {
             CheckStatus::Pass => summary.pass += 1,
             CheckStatus::Warn => summary.warn += 1,
             CheckStatus::Fail => summary.fail += 1,
         }
     }
-
-    Ok(DoctorReport { checks, summary })
+    summary
 }
 
 fn check_environment(workdir: &Path, trust: TrustDecision) -> DiagnosticCheck {
