@@ -226,6 +226,7 @@ fn render_body(
             entry_offset: 0,
             hidden_turns: 0,
             scroll: &view.state.scroll,
+            expand_overrides: Some(&view.state.expand_overrides),
             markdown_caches: view.app.task_preview_markdown_caches(),
             spinner_tick: view.app.spinner_tick(),
             surface: crate::app::CodeBlockSurface::TaskPreview,

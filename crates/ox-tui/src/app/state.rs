@@ -1,6 +1,8 @@
 //! Private cohesive sub-state structs backing [`super::App`].
 
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -252,6 +254,71 @@ impl SessionMeta {
     }
 }
 
+/// Default expand state with per-entry overrides keyed by absolute transcript entry index.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ExpandState {
+    default_expanded: bool,
+    overrides: HashSet<usize>,
+}
+
+impl ExpandState {
+    #[must_use]
+    pub(crate) const fn default_expanded(&self) -> bool {
+        self.default_expanded
+    }
+
+    #[must_use]
+    pub(crate) const fn overrides(&self) -> &HashSet<usize> {
+        &self.overrides
+    }
+
+    pub(crate) fn set_default(&mut self, expanded: bool) {
+        self.default_expanded = expanded;
+        self.overrides.clear();
+    }
+
+    pub(crate) fn toggle_all(&mut self) {
+        self.default_expanded = !self.default_expanded;
+        self.overrides.clear();
+    }
+
+    #[must_use]
+    pub(crate) fn is_expanded(&self, entry_idx: usize) -> bool {
+        self.default_expanded ^ self.overrides.contains(&entry_idx)
+    }
+
+    pub(crate) fn toggle_entry(&mut self, entry_idx: usize) {
+        if !self.overrides.remove(&entry_idx) {
+            _ = self.overrides.insert(entry_idx);
+        }
+    }
+
+    pub(crate) fn clear_overrides(&mut self) {
+        self.overrides.clear();
+    }
+
+    pub(crate) fn restore(&mut self, default_expanded: bool, overrides: HashSet<usize>) {
+        self.default_expanded = default_expanded;
+        self.overrides = overrides;
+    }
+
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.overrides.retain(|&idx| idx < len);
+    }
+
+    pub(crate) fn remove_at(&mut self, pos: usize) {
+        self.overrides = self
+            .overrides
+            .drain()
+            .filter_map(|idx| match idx.cmp(&pos) {
+                Ordering::Less => Some(idx),
+                Ordering::Equal => None,
+                Ordering::Greater => Some(idx - 1),
+            })
+            .collect();
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct TranscriptState {
     pub(super) entries: Vec<TranscriptEntry>,
@@ -261,7 +328,7 @@ pub(super) struct TranscriptState {
     pub(super) messages: Vec<Message>,
     pub(super) has_leading_compaction_summary: bool,
     pub(super) scroll: ScrollState,
-    pub(super) expanded: bool,
+    pub(super) expand: ExpandState,
     pub(super) markdown_caches: RefCell<Vec<MarkdownCache>>,
 }
 
@@ -275,7 +342,7 @@ impl Default for TranscriptState {
             messages: Vec::new(),
             has_leading_compaction_summary: false,
             scroll: ScrollState::new(),
-            expanded: false,
+            expand: ExpandState::default(),
             markdown_caches: RefCell::new(Vec::new()),
         }
     }
@@ -323,6 +390,7 @@ impl TranscriptState {
         };
         self.messages.remove(msg_pos);
         self.entries.remove(entry_pos);
+        self.expand.remove_at(entry_pos);
         if entry_pos < self.visible_start {
             self.visible_start -= 1;
             self.hidden_turns = self.hidden_turns.saturating_sub(1);
@@ -345,6 +413,7 @@ impl TranscriptState {
         self.visible_start = 0;
         self.hidden_turns = 0;
         self.scroll.reset();
+        self.expand.clear_overrides();
         self.markdown_caches.borrow_mut().clear();
         self.messages = messages;
         self.has_leading_compaction_summary = has_leading_compaction_summary;
@@ -441,6 +510,7 @@ impl TranscriptState {
         self.messages.clear();
         self.has_leading_compaction_summary = false;
         self.scroll.reset();
+        self.expand.clear_overrides();
         self.markdown_caches.borrow_mut().clear();
     }
 
@@ -466,6 +536,7 @@ impl TranscriptState {
             let old_visible_start = self.visible_start;
             self.messages.truncate(msg_idx);
             self.entries.truncate(idx);
+            self.expand.truncate(idx);
             self.visible_start = self.visible_start.min(self.entries.len());
             self.hidden_turns = self
                 .entries
@@ -892,7 +963,50 @@ impl ActivityState {
 
 #[cfg(test)]
 mod tests {
-    use super::TopScrollState;
+    use super::{ExpandState, TopScrollState};
+
+    #[test]
+    fn expand_state_toggles_per_entry_clears_on_global_and_maintains_index_invariants() {
+        let mut expand = ExpandState::default();
+        assert!(!expand.default_expanded());
+        assert!(!expand.is_expanded(0));
+        assert!(!expand.is_expanded(1));
+
+        expand.toggle_entry(1);
+        assert!(!expand.is_expanded(0));
+        assert!(expand.is_expanded(1));
+
+        expand.toggle_entry(1);
+        assert!(!expand.is_expanded(1));
+
+        expand.toggle_entry(0);
+        expand.toggle_entry(2);
+        expand.toggle_entry(4);
+        expand.remove_at(2);
+        assert!(expand.is_expanded(0));
+        assert!(!expand.is_expanded(1));
+        assert!(!expand.is_expanded(2));
+        assert!(expand.is_expanded(3));
+        assert!(!expand.is_expanded(4));
+
+        expand.truncate(3);
+        assert!(expand.is_expanded(0));
+        assert!(!expand.is_expanded(3));
+
+        expand.toggle_all();
+        assert!(expand.default_expanded());
+        assert!(expand.is_expanded(0));
+        assert!(expand.is_expanded(1));
+
+        expand.toggle_entry(1);
+        assert!(expand.is_expanded(0));
+        assert!(!expand.is_expanded(1));
+
+        expand.set_default(false);
+        assert!(!expand.default_expanded());
+        assert!(!expand.is_expanded(0));
+        assert!(!expand.is_expanded(1));
+    }
 
     #[test]
     fn top_scroll_reset_clears_stale_viewport_and_max_scroll() {

@@ -706,15 +706,39 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
     let (tool_col, tool_row) = find_text(&buf, "search_code");
     let (think_col, think_row) = find_text(&buf, "thought line 1");
 
+    let tool_idx = app
+        .entries()
+        .iter()
+        .position(|e| matches!(e, crate::app::TranscriptEntry::ToolCall { name, .. } if name == "search_code"))
+        .expect("search_code entry");
+    let think_idx = app
+        .entries()
+        .iter()
+        .position(|e| matches!(e, crate::app::TranscriptEntry::Thinking(t) if t.contains("thought line 1")))
+        .expect("thinking entry");
+
     assert!(!app.expanded());
+    assert!(!app.is_entry_expanded(tool_idx));
+    assert!(!app.is_entry_expanded(think_idx));
     assert_eq!(app.handle_mouse(left_click(tool_col, tool_row)), None);
-    assert!(app.expanded());
+    assert!(!app.expanded());
+    assert!(app.is_entry_expanded(tool_idx));
+    assert!(!app.is_entry_expanded(think_idx));
 
     let buf = render_buffer(&app, 108, 14);
     let (think_col, think_row) =
         try_find_text(&buf, "thought line 1").unwrap_or((think_col, think_row));
     assert_eq!(app.handle_mouse(left_click(think_col, think_row)), None);
+    assert!(app.is_entry_expanded(tool_idx));
+    assert!(app.is_entry_expanded(think_idx));
+
+    let (expand_col, expand_row) = find_text(&buf, "Ctrl+O expand");
+    assert_eq!(app.handle_mouse(left_click(expand_col, expand_row)), None);
+    assert!(app.expanded());
+    assert_eq!(app.handle_mouse(left_click(expand_col, expand_row)), None);
     assert!(!app.expanded());
+    assert!(!app.is_entry_expanded(tool_idx));
+    assert!(!app.is_entry_expanded(think_idx));
 
     for _ in 0..8 {
         assert_eq!(
@@ -832,28 +856,49 @@ fn transcript_clicks_toggle_tool_calls_and_multiline_thinking_but_not_single_lin
             assert!(app.scroll() > 0, "{label}: expected scrolled transcript");
         }
 
+        let tool_idx = app
+            .entries()
+            .iter()
+            .position(|e| matches!(e, crate::app::TranscriptEntry::ToolCall { name, .. } if name == "read_file"))
+            .expect("read_file entry");
+        let multi_idx = app
+            .entries()
+            .iter()
+            .position(|e| matches!(e, crate::app::TranscriptEntry::Thinking(t) if t.contains("multi thought alpha")))
+            .expect("multi-line thinking entry");
+
         let buf = render_buffer(&app, 90, 18);
         let (single_col, single_row) = find_text(&buf, "single line thought");
         let (tool_col, tool_row) = find_text(&buf, "read_file");
 
         assert_eq!(app.handle_mouse(left_click(single_col, single_row)), None);
         assert!(
-            !app.expanded(),
+            !app.expanded()
+                && !app.is_entry_expanded(tool_idx)
+                && !app.is_entry_expanded(multi_idx),
             "{label}: single-line thinking must not toggle expanded"
         );
 
         assert_eq!(app.handle_mouse(left_click(tool_col, tool_row)), None);
         assert!(
-            app.expanded(),
-            "{label}: clicking collapsed tool call must expand"
+            !app.expanded() && app.is_entry_expanded(tool_idx) && !app.is_entry_expanded(multi_idx),
+            "{label}: clicking collapsed tool call must expand only that entry"
         );
 
         let buf = render_buffer(&app, 90, 18);
         let (multi_col, multi_row) = find_text(&buf, "multi thought alpha");
         assert_eq!(app.handle_mouse(left_click(multi_col, multi_row)), None);
         assert!(
-            !app.expanded(),
-            "{label}: clicking multi-line thinking must collapse"
+            app.is_entry_expanded(tool_idx) && app.is_entry_expanded(multi_idx),
+            "{label}: clicking multi-line thinking must expand it independently"
+        );
+
+        let buf = render_buffer(&app, 90, 18);
+        let (multi_col, multi_row) = find_text(&buf, "multi thought alpha");
+        assert_eq!(app.handle_mouse(left_click(multi_col, multi_row)), None);
+        assert!(
+            app.is_entry_expanded(tool_idx) && !app.is_entry_expanded(multi_idx),
+            "{label}: clicking expanded multi-line thinking again must collapse only that entry"
         );
     }
 }
@@ -1470,11 +1515,18 @@ fn clicking_dismissible_notice_dismisses_and_advances_queue_without_opening_over
 fn double_clicking_rewind_turn_confirms_rewind_and_transcript_click_toggles_expand() {
     let mut app = make_rewind_app();
     push_completed_tool_turn(&mut app, "extra", "read_file", "line 1\nline 2\nline 3");
+    let tool_idx = app
+        .entries()
+        .iter()
+        .position(|e| matches!(e, crate::app::TranscriptEntry::ToolCall { name, .. } if name == "read_file"))
+        .expect("read_file entry");
     let main_buf = render_buffer(&app, 90, 24);
     let (toggle_col, toggle_row) = find_text(&main_buf, "read_file");
     assert!(!app.expanded());
+    assert!(!app.is_entry_expanded(tool_idx));
     assert_eq!(app.handle_mouse(left_click(toggle_col, toggle_row)), None);
-    assert!(app.expanded());
+    assert!(!app.expanded());
+    assert!(app.is_entry_expanded(tool_idx));
 
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
@@ -1721,7 +1773,7 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
         ))
     );
 
-    // Expanded Compaction Summary: copy button wins painter's order over TranscriptToggleExpand.
+    // Expanded Compaction Summary: copy button wins painter's order over TranscriptToggleEntry.
     let summary_md = indoc! {"
         Earlier context summary:
 
@@ -1733,7 +1785,7 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
         "{SUMMARY_OPEN_TAG}\n{summary_md}\n{SUMMARY_CLOSE_TAG}"
     ))]);
     compact_app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
-    assert!(compact_app.expanded());
+    assert!(compact_app.expanded() && compact_app.is_entry_expanded(0));
 
     let compact_buf = render_buffer(&compact_app, 80, 18);
     let (copy_col, copy_row) = find_text(&compact_buf, "⧉ copy");
@@ -1747,7 +1799,7 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
         ))
     );
     assert!(
-        compact_app.expanded(),
+        compact_app.is_entry_expanded(0),
         "clicking copy button inside expanded compaction summary must not collapse it"
     );
 
@@ -1756,7 +1808,7 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
         compact_app.handle_mouse(left_click(header_col, header_row)),
         None
     );
-    assert!(!compact_app.expanded());
+    assert!(compact_app.expanded() && !compact_app.is_entry_expanded(0));
 }
 
 #[test]
@@ -1970,6 +2022,283 @@ fn copied_code_block_clears_across_surface_reset_rewind_side_chat_and_task_previ
     app.mark_code_block_copied(task_block);
     app.close_task_preview();
     assert_eq!(app.copied_code_block(), None);
+}
+
+#[test]
+fn clicking_tool_call_toggles_only_clicked_entry_and_ctrl_o_clears_overrides() {
+    let mut app = test_app();
+    push_completed_tool_turn(&mut app, "turn 1", "alpha_tool", "alpha_secret_output");
+    push_completed_tool_turn(&mut app, "turn 2", "beta_tool", "beta_secret_output");
+
+    let alpha_idx = app
+        .entries()
+        .iter()
+        .position(|e| {
+            matches!(e, crate::app::TranscriptEntry::ToolCall { name, .. } if name == "alpha_tool")
+        })
+        .expect("alpha_tool entry");
+    let beta_idx = app
+        .entries()
+        .iter()
+        .position(|e| {
+            matches!(e, crate::app::TranscriptEntry::ToolCall { name, .. } if name == "beta_tool")
+        })
+        .expect("beta_tool entry");
+
+    let initial = render_buffer(&app, 90, 20);
+    let initial_text = buffer_text(&initial);
+    assert!(!initial_text.contains("alpha_secret_output"));
+    assert!(!initial_text.contains("beta_secret_output"));
+
+    let (alpha_col, alpha_row) = find_text(&initial, "alpha_tool");
+    assert_eq!(app.handle_mouse(left_click(alpha_col, alpha_row)), None);
+    assert!(!app.expanded());
+    assert!(app.is_entry_expanded(alpha_idx));
+    assert!(!app.is_entry_expanded(beta_idx));
+
+    let after_click = render_buffer(&app, 90, 20);
+    let after_click_text = buffer_text(&after_click);
+    assert!(
+        after_click_text.contains("alpha_secret_output"),
+        "clicked tool call should render expanded output:\n{after_click_text}"
+    );
+    assert!(
+        !after_click_text.contains("beta_secret_output"),
+        "sibling tool call must remain collapsed:\n{after_click_text}"
+    );
+
+    app.handle_key(ctrl('o'));
+    assert!(app.expanded());
+    assert!(app.is_entry_expanded(alpha_idx));
+    assert!(app.is_entry_expanded(beta_idx));
+
+    let expanded_buf = render_buffer(&app, 90, 22);
+    let (beta_col, beta_row) = find_text(&expanded_buf, "beta_tool");
+    assert_eq!(app.handle_mouse(left_click(beta_col, beta_row)), None);
+    assert!(app.expanded());
+    assert!(app.is_entry_expanded(alpha_idx));
+    assert!(!app.is_entry_expanded(beta_idx));
+
+    app.handle_key(ctrl('o'));
+    assert!(!app.expanded());
+    assert!(!app.is_entry_expanded(alpha_idx));
+    assert!(!app.is_entry_expanded(beta_idx));
+}
+
+#[test]
+fn per_entry_toggle_works_in_side_chat_and_rewind() {
+    let mut app = test_app();
+    push_completed_tool_turn(&mut app, "main turn", "main_tool", "main_output");
+    app.open_side_chat(None, "Side".into(), Vec::new(), 0);
+    for (id, name, out) in [
+        ("s1", "side_first", "side_first_body"),
+        ("s2", "side_second", "side_second_body"),
+    ] {
+        app.apply_side_chat_event(AgentEvent::ToolCallStart {
+            id: id.into(),
+            name: name.into(),
+            arguments: json!({}),
+            summary: None,
+        });
+        app.apply_side_chat_event(AgentEvent::ToolResult {
+            call_id: id.into(),
+            name: name.into(),
+            content: out.into(),
+            is_error: false,
+            display: None,
+        });
+    }
+
+    let side_first_idx = app
+        .side_chat()
+        .expect("side")
+        .entries
+        .iter()
+        .position(|e| {
+            matches!(e, crate::app::TranscriptEntry::ToolCall { name, .. } if name == "side_first")
+        })
+        .expect("side_first entry");
+    let side_second_idx = app
+        .side_chat()
+        .expect("side")
+        .entries
+        .iter()
+        .position(|e| {
+            matches!(e, crate::app::TranscriptEntry::ToolCall { name, .. } if name == "side_second")
+        })
+        .expect("side_second entry");
+
+    let side_buf = render_buffer(&app, 120, 20);
+    let (sf_col, sf_row) = find_text(&side_buf, "side_first");
+    assert_eq!(app.handle_mouse(left_click(sf_col, sf_row)), None);
+    let side = app.side_chat().expect("side");
+    assert!(side.is_entry_expanded(side_first_idx, app.expanded()));
+    assert!(!side.is_entry_expanded(side_second_idx, app.expanded()));
+    assert!(!app.expanded());
+
+    let side_after_text = buffer_text(&render_buffer(&app, 120, 20));
+    assert!(side_after_text.contains("side_first_body"));
+    assert!(!side_after_text.contains("side_second_body"));
+
+    app.handle_key(ctrl('o'));
+    let side = app.side_chat().expect("side");
+    assert!(app.expanded() && side.expand_overrides.is_empty());
+    assert!(side.is_entry_expanded(side_first_idx, app.expanded()));
+    assert!(side.is_entry_expanded(side_second_idx, app.expanded()));
+    app.close_side_chat();
+
+    app.set_expanded(false);
+    push_completed_tool_turn(&mut app, "turn 2", "second_tool", "second_output");
+    let main_tool_idx = app
+        .entries()
+        .iter()
+        .position(|e| {
+            matches!(e, crate::app::TranscriptEntry::ToolCall { name, .. } if name == "main_tool")
+        })
+        .expect("main_tool entry");
+    let second_tool_idx = app
+        .entries()
+        .iter()
+        .position(|e| {
+            matches!(e, crate::app::TranscriptEntry::ToolCall { name, .. } if name == "second_tool")
+        })
+        .expect("second_tool entry");
+
+    app.toggle_entry_expanded(main_tool_idx);
+    type_text(&mut app, "/rewind");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    let rewind_buf = render_buffer(&app, 100, 18);
+    let (sec_col, sec_row) = find_text(&rewind_buf, "second_tool");
+    assert_eq!(app.handle_mouse(left_click(sec_col, sec_row)), None);
+    assert!(app.is_entry_expanded(main_tool_idx) && app.is_entry_expanded(second_tool_idx));
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(!app.expanded());
+    assert!(app.is_entry_expanded(main_tool_idx) && !app.is_entry_expanded(second_tool_idx));
+}
+
+#[test]
+fn per_entry_toggle_works_in_task_preview() {
+    let mut app = test_app();
+    app.apply_team_event(spawn_subagent_event(
+        "worker-a",
+        "work",
+        ox_core::subagent::TeammateState::Running,
+    ));
+    app.apply_team_event(spawn_subagent_event(
+        "worker-b",
+        "other",
+        ox_core::subagent::TeammateState::Running,
+    ));
+    for (id, name, out) in [
+        ("t1", "task_first", "task_first_body"),
+        ("t2", "task_second", "task_second_body"),
+    ] {
+        app.apply_team_event(TeamEvent::AgentEvent {
+            name: "worker-a".into(),
+            event: AgentEvent::ToolCallStart {
+                id: id.into(),
+                name: name.into(),
+                arguments: json!({}),
+                summary: None,
+            },
+        });
+        app.apply_team_event(TeamEvent::AgentEvent {
+            name: "worker-a".into(),
+            event: AgentEvent::ToolResult {
+                call_id: id.into(),
+                name: name.into(),
+                content: out.into(),
+                is_error: false,
+                display: None,
+            },
+        });
+    }
+    assert!(app.open_task_preview(0));
+
+    let preview_buf = render_buffer(&app, 90, 16);
+    let (tf_col, tf_row) = find_text(&preview_buf, "task_first");
+    assert_eq!(app.handle_mouse(left_click(tf_col, tf_row)), None);
+    match app.fullscreen() {
+        Some(FullscreenMode::TaskPreview(state)) => {
+            assert!(!state.expanded);
+            assert!(state.is_entry_expanded(0));
+            assert!(!state.is_entry_expanded(1));
+        }
+        other => panic!("expected TaskPreview, got {other:?}"),
+    }
+
+    let preview_after_text = buffer_text(&render_buffer(&app, 90, 16));
+    assert!(preview_after_text.contains("task_first_body"));
+    assert!(!preview_after_text.contains("task_second_body"));
+
+    assert_eq!(app.handle_key(key(KeyCode::Right)), None);
+    match app.fullscreen() {
+        Some(FullscreenMode::TaskPreview(state)) => {
+            assert!(state.expand_overrides.is_empty());
+        }
+        other => panic!("expected TaskPreview after switch, got {other:?}"),
+    }
+
+    assert_eq!(app.handle_key(key(KeyCode::Left)), None);
+    let preview_buf2 = render_buffer(&app, 90, 16);
+    let (tf_col, tf_row) = find_text(&preview_buf2, "task_first");
+    assert_eq!(app.handle_mouse(left_click(tf_col, tf_row)), None);
+    let (exp_col, exp_row) = find_text(&preview_buf2, "Ctrl+O expand");
+    assert_eq!(app.handle_mouse(left_click(exp_col, exp_row)), None);
+    match app.fullscreen() {
+        Some(FullscreenMode::TaskPreview(state)) => {
+            assert!(state.expanded);
+            assert!(state.expand_overrides.is_empty());
+            assert!(state.is_entry_expanded(0));
+            assert!(state.is_entry_expanded(1));
+        }
+        other => panic!("expected TaskPreview after footer toggle, got {other:?}"),
+    }
+}
+
+#[test]
+fn per_entry_toggle_preserves_index_invariants_across_clear_screen_rewind_and_prompt_rejected() {
+    let mut app = test_app();
+    push_completed_tool_turn(&mut app, "turn 1", "tool_one", "output_one");
+    push_completed_tool_turn(&mut app, "turn 2", "tool_two", "output_two");
+    push_completed_tool_turn(&mut app, "turn 3", "tool_three", "output_three");
+
+    // Hide earlier turns so visible_start > 0.
+    app.clear_screen(Some(1));
+    assert_eq!(app.hidden_turns(), 2);
+
+    let tool_three_idx = app
+        .entries()
+        .iter()
+        .position(|e| {
+            matches!(e, crate::app::TranscriptEntry::ToolCall { name, .. } if name == "tool_three")
+        })
+        .expect("tool_three entry");
+    let visible_buf = render_buffer(&app, 90, 18);
+    let (t3_col, t3_row) = find_text(&visible_buf, "tool_three");
+    assert_eq!(app.handle_mouse(left_click(t3_col, t3_row)), None);
+    assert!(app.is_entry_expanded(tool_three_idx));
+
+    let expanded_visible = render_buffer(&app, 90, 18);
+    assert!(buffer_text(&expanded_visible).contains("output_three"));
+
+    app.submit_user_message("rejected prompt".into(), Vec::new());
+    app.record_shell_result("echo hi".into(), "hi".into(), Some(0), true);
+    let shell_idx_before = app.entries().len() - 1;
+    app.toggle_entry_expanded(shell_idx_before);
+    assert!(app.is_entry_expanded(shell_idx_before));
+
+    app.apply_agent_event(AgentEvent::PromptRejected {
+        reason: "denied".into(),
+    });
+    let shell_idx_after = shell_idx_before - 1;
+    assert!(app.is_entry_expanded(shell_idx_after));
+    assert!(!app.is_entry_expanded(shell_idx_before));
+
+    assert!(app.apply_rewind(1, false).is_some());
+    assert!(!app.is_entry_expanded(tool_three_idx));
+    assert!(!app.is_entry_expanded(shell_idx_after));
 }
 
 fn copy_block_action(

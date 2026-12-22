@@ -92,12 +92,15 @@ impl App {
                         None
                     }
 
-                    Some(
-                        HitTarget::TranscriptToggleExpand
-                        | HitTarget::RewindAction(RewindFooterAction::ToggleExpand),
-                    ) => {
+                    Some(HitTarget::TranscriptToggleEntry(idx)) => {
                         self.last_click = None;
-                        self.transcript.expanded = !self.transcript.expanded;
+                        self.transcript.expand.toggle_entry(idx);
+                        None
+                    }
+
+                    Some(HitTarget::RewindAction(RewindFooterAction::ToggleExpand)) => {
+                        self.last_click = None;
+                        self.transcript.expand.toggle_all();
                         None
                     }
 
@@ -357,12 +360,16 @@ impl App {
                 self.last_click = None;
                 let hit = self.hit_map().borrow().hit_test(mouse.column, mouse.row);
                 match hit {
-                    Some(
-                        HitTarget::TranscriptToggleExpand
-                        | HitTarget::TaskPreviewAction(TaskPreviewFooterAction::ToggleExpand),
-                    ) => {
+                    Some(HitTarget::TranscriptToggleEntry(idx)) => {
                         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
-                            state.expanded = !state.expanded;
+                            state.toggle_entry_expanded(idx);
+                        }
+                        None
+                    }
+
+                    Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::ToggleExpand)) => {
+                        if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
+                            state.toggle_all_expanded();
                         }
                         None
                     }
@@ -573,8 +580,10 @@ impl App {
                     if let Some(HitTarget::CodeBlockCopy(idx)) = hit {
                         return self.copy_code_block_hit(idx);
                     }
-                    if matches!(hit, Some(HitTarget::TranscriptToggleExpand)) {
-                        self.transcript.expanded = !self.transcript.expanded;
+                    if let Some(HitTarget::TranscriptToggleEntry(idx)) = hit
+                        && let Some(side) = self.side_chat.as_mut()
+                    {
+                        side.toggle_entry_expanded(idx);
                     }
                     return None;
                 }
@@ -604,8 +613,8 @@ impl App {
                     Some(HitTarget::NoticeBar) if !cleared_pending_quit => {
                         self.handle_notice_bar_click(now);
                     }
-                    Some(HitTarget::TranscriptToggleExpand) => {
-                        self.transcript.expanded = !self.transcript.expanded;
+                    Some(HitTarget::TranscriptToggleEntry(idx)) => {
+                        self.toggle_entry_expanded(idx);
                     }
                     Some(HitTarget::AttachmentChip(idx))
                         if !self.is_busy() && idx < self.composer.pending_attachments.len() =>

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::time::Instant;
 
@@ -29,6 +30,7 @@ const THINKING_PREVIEW_MAX_COLS: usize = 60;
 #[derive(Clone, Copy)]
 struct TranscriptCtx<'a> {
     render: RenderCtx<'a>,
+    expand_overrides: Option<&'a HashSet<usize>>,
     config: &'a TuiConfig,
     running_glyph: &'a str,
     inner_width: u16,
@@ -39,6 +41,15 @@ struct TranscriptCtx<'a> {
     copied_block: Option<CodeBlockId>,
     now: Instant,
     show_expand_hint: bool,
+}
+
+impl TranscriptCtx<'_> {
+    fn is_entry_expanded(&self, entry_idx: usize) -> bool {
+        let overridden = self
+            .expand_overrides
+            .is_some_and(|overrides| overrides.contains(&entry_idx));
+        self.render.expanded ^ overridden
+    }
 }
 
 struct RawEntrySpan {
@@ -80,6 +91,7 @@ pub(super) struct EntriesView<'a> {
     pub(super) entry_offset: usize,
     pub(super) hidden_turns: usize,
     pub(super) scroll: &'a ScrollState,
+    pub(super) expand_overrides: Option<&'a HashSet<usize>>,
     pub(super) markdown_caches: &'a RefCell<Vec<MarkdownCache>>,
     pub(super) spinner_tick: usize,
     pub(super) surface: CodeBlockSurface,
@@ -110,6 +122,7 @@ pub(super) fn render_entries(
                 width: area.width,
                 ..ctx
             },
+            expand_overrides: view.expand_overrides,
             config,
             running_glyph: config.glyphs.tool_running_frame(view.spinner_tick),
             inner_width: area.width,
@@ -169,6 +182,7 @@ pub(super) fn render_transcript(
             entry_offset,
             hidden_turns: app.hidden_turns(),
             scroll: app.scroll_state(),
+            expand_overrides: Some(app.expand_overrides()),
             markdown_caches: app.markdown_caches(),
             spinner_tick: app.spinner_tick(),
             surface: CodeBlockSurface::Transcript,
@@ -250,6 +264,7 @@ pub(super) fn render_preview_entries(
             expanded: false,
             ..render
         },
+        expand_overrides: None,
         config,
         running_glyph: config.glyphs.tool_running_frame(0),
         inner_width,
@@ -281,6 +296,7 @@ fn prepare_transcript_frame<'a>(
         inner_height: usize::from(viewport_height),
         ctx: TranscriptCtx {
             render: ctx,
+            expand_overrides: Some(app.expand_overrides()),
             config,
             running_glyph: config.glyphs.tool_running_frame(app.spinner_tick()),
             inner_width,
@@ -409,20 +425,28 @@ fn build_transcript_lines(
         let is_selected =
             is_turn && rewind.is_some_and(|state| state.selected_turn == user_turn_idx);
         let entry_start = lines.len();
+        let abs_idx = entry_offset + idx;
+        let entry_ctx = TranscriptCtx {
+            render: RenderCtx {
+                expanded: ctx.is_entry_expanded(abs_idx),
+                ..ctx.render
+            },
+            ..ctx
+        };
 
         let toggleable = render_transcript_entry(
             &mut lines,
             &mut code_hits,
             entry,
-            entry_offset + idx,
+            abs_idx,
             is_selected,
             &mut markdown_caches[idx],
-            ctx,
+            entry_ctx,
         );
         if toggleable && lines.len() > entry_start {
             raw_spans.push(RawEntrySpan {
                 raw_range: entry_start..lines.len(),
-                target: HitTarget::TranscriptToggleExpand,
+                target: HitTarget::TranscriptToggleEntry(abs_idx),
             });
         }
 
@@ -1286,6 +1310,7 @@ mod tests {
                             theme: &theme,
                             expanded: false,
                         },
+                        expand_overrides: None,
                         config: &config,
                         running_glyph: "*",
                         inner_width: 40,

@@ -1006,14 +1006,15 @@ fn render_compaction_summary_card_toggles_via_ctrl_o_and_mouse_click() {
 
     let hit_row = (0..16)
         .find(|&row| {
-            app.hit_map().borrow().hit_test(4, row) == Some(HitTarget::TranscriptToggleExpand)
+            app.hit_map().borrow().hit_test(4, row) == Some(HitTarget::TranscriptToggleEntry(0))
         })
-        .expect("compaction summary card should register TranscriptToggleExpand hit target");
+        .expect("compaction summary card should register TranscriptToggleEntry(0) hit target");
 
     app.handle_key(ctrl('o'));
     let expanded = render_to_string(&app, 96, 18);
 
     assert!(app.expanded());
+    assert!(app.is_entry_expanded(0));
     assert!(
         expanded.contains("▾") && expanded.contains("Compaction summary"),
         "expanded card should show expanded marker and header:\n{expanded}"
@@ -1036,8 +1037,12 @@ fn render_compaction_summary_card_toggles_via_ctrl_o_and_mouse_click() {
 
     assert_eq!(app.handle_mouse(click), None);
     assert!(
-        !app.expanded(),
+        !app.is_entry_expanded(0),
         "clicking the compaction summary card should collapse it"
+    );
+    assert!(
+        app.expanded(),
+        "clicking a single entry must not flip the global default expand state"
     );
 
     let without_pointer = test_app().with_messages(vec![Message::user(indoc! {"

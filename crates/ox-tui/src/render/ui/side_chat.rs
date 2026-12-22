@@ -189,6 +189,7 @@ fn render_side_transcript(
             entry_offset: 0,
             hidden_turns: 0,
             scroll: &side.scroll,
+            expand_overrides: Some(&side.expand_overrides),
             markdown_caches: side.markdown_caches(),
             spinner_tick: app.spinner_tick(),
             surface: crate::app::CodeBlockSurface::SideChat,

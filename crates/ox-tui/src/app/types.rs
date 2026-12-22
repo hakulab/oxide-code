@@ -345,6 +345,7 @@ pub struct RewindState {
     pub turn_count: usize,
     pub prefill: bool,
     pub saved_expanded: bool,
+    pub saved_expand_overrides: HashSet<usize>,
     /// Distinct modified file counts for each active user turn.
     pub per_turn_file_counts: Vec<usize>,
     /// Cumulative distinct modified file counts from each active user turn to session head.
@@ -436,6 +437,7 @@ pub struct TaskPreviewState {
     pub task_id: TaskId,
     pub scroll: ScrollState,
     pub expanded: bool,
+    pub expand_overrides: HashSet<usize>,
     pub message_draft: Option<String>,
     /// Cursor byte offset within [`Self::message_draft`].
     pub message_cursor: usize,

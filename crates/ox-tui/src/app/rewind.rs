@@ -1,6 +1,7 @@
 //! Fullscreen `/rewind` picker state, key handling, and restore overlays.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::path::Path;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -28,10 +29,11 @@ const REWIND_CONFLICT_POLICIES: [ConflictPolicy; 2] = [
 ];
 
 impl RewindState {
-    const fn new(
+    fn new(
         turn_count: usize,
         prefill: bool,
         saved_expanded: bool,
+        saved_expand_overrides: HashSet<usize>,
         per_turn_file_counts: Vec<usize>,
         cumulative_file_counts: Vec<usize>,
     ) -> Self {
@@ -40,6 +42,7 @@ impl RewindState {
             turn_count,
             prefill,
             saved_expanded,
+            saved_expand_overrides,
             per_turn_file_counts,
             cumulative_file_counts,
             scroll: Cell::new(0),
@@ -150,7 +153,8 @@ impl App {
         self.set_fullscreen(FullscreenMode::Rewind(RewindState::new(
             turn_count,
             prefill,
-            self.transcript.expanded,
+            self.transcript.expand.default_expanded(),
+            self.transcript.expand.overrides().clone(),
             per_turn_file_counts,
             cumulative_file_counts,
         )));
@@ -290,7 +294,9 @@ impl App {
             return None;
         };
         self.last_click = None;
-        self.transcript.expanded = state.saved_expanded;
+        self.transcript
+            .expand
+            .restore(state.saved_expanded, state.saved_expand_overrides);
         Some(AppAction::Rewind {
             turn_index: state.selected_turn,
             prefill: state.prefill,
@@ -302,7 +308,9 @@ impl App {
             return None;
         };
         self.last_click = None;
-        self.transcript.expanded = state.saved_expanded;
+        self.transcript
+            .expand
+            .restore(state.saved_expanded, state.saved_expand_overrides);
         let has_summary = self.transcript.has_leading_compaction_summary;
         let prefill = if state.prefill {
             self.transcript
@@ -324,7 +332,9 @@ impl App {
     pub(super) fn cancel_rewind(&mut self) {
         if let Some(FullscreenMode::Rewind(state)) = self.take_fullscreen() {
             self.last_click = None;
-            self.transcript.expanded = state.saved_expanded;
+            self.transcript
+                .expand
+                .restore(state.saved_expanded, state.saved_expand_overrides);
         }
     }
 }

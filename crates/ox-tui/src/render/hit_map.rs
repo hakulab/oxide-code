@@ -69,7 +69,7 @@ pub(crate) enum HitTarget {
     DiffPane,
     DiffFileRow(usize),
     DiffScopeToggle,
-    TranscriptToggleExpand,
+    TranscriptToggleEntry(usize),
     CodeBlockCopy(usize),
     AttachmentChip(usize),
     TaskChip(usize),

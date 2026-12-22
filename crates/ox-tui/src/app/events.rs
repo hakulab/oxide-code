@@ -372,12 +372,15 @@ impl App {
                 }
             )
         });
-        let has_collapsed_tools = !self.transcript.expanded
-            && self
-                .transcript
-                .entries
-                .iter()
-                .any(|entry| matches!(entry, TranscriptEntry::ToolCall { .. }));
+        let has_collapsed_tools = self
+            .transcript
+            .entries
+            .iter()
+            .enumerate()
+            .any(|(idx, entry)| {
+                matches!(entry, TranscriptEntry::ToolCall { .. })
+                    && !self.transcript.expand.is_expanded(idx)
+            });
         let has_long_input = self.composer.input.as_str().chars().count()
             >= self.tui_config.input.paste.fold_chars
             || self.composer.input.as_str().lines().count()

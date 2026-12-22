@@ -1,6 +1,7 @@
 //! Concurrent multi-turn Side Chat pane state and key handling for [`App`].
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::time::Instant;
 
 use crossterm::event::KeyEvent;
@@ -28,6 +29,7 @@ pub struct SideChatState {
     pub entries: Vec<TranscriptEntry>,
     pub(crate) input: TextInput,
     pub scroll: ScrollState,
+    pub expand_overrides: HashSet<usize>,
     pub(crate) markdown_caches: RefCell<Vec<MarkdownCache>>,
     pub streaming: bool,
     pub visible: bool,
@@ -58,10 +60,26 @@ impl SideChatState {
             entries,
             input: TextInput::default(),
             scroll: ScrollState::new(),
+            expand_overrides: HashSet::new(),
             markdown_caches: RefCell::new(Vec::new()),
             streaming: false,
             visible: true,
         }
+    }
+
+    #[must_use]
+    pub fn is_entry_expanded(&self, entry_idx: usize, default_expanded: bool) -> bool {
+        default_expanded ^ self.expand_overrides.contains(&entry_idx)
+    }
+
+    pub(crate) fn toggle_entry_expanded(&mut self, entry_idx: usize) {
+        if !self.expand_overrides.remove(&entry_idx) {
+            _ = self.expand_overrides.insert(entry_idx);
+        }
+    }
+
+    pub(crate) fn clear_expand_overrides(&mut self) {
+        self.expand_overrides.clear();
     }
 
     #[must_use]
@@ -120,6 +138,15 @@ impl SideChatState {
                     .rposition(|entry| matches!(entry, TranscriptEntry::User(_)))
                 {
                     self.entries.remove(pos);
+                    self.expand_overrides = self
+                        .expand_overrides
+                        .drain()
+                        .filter_map(|idx| match idx.cmp(&pos) {
+                            std::cmp::Ordering::Less => Some(idx),
+                            std::cmp::Ordering::Equal => None,
+                            std::cmp::Ordering::Greater => Some(idx - 1),
+                        })
+                        .collect();
                     let mut caches = self.markdown_caches.borrow_mut();
                     if pos < caches.len() {
                         caches.remove(pos);
@@ -283,7 +310,10 @@ impl App {
             CommandId::PasteClipboard => Some(AppAction::PasteClipboard),
 
             CommandId::ToggleExpand => {
-                self.transcript.expanded = !self.transcript.expanded;
+                self.transcript.expand.toggle_all();
+                if let Some(side) = self.side_chat.as_mut() {
+                    side.clear_expand_overrides();
+                }
                 None
             }
 

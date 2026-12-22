@@ -2,6 +2,7 @@
 //! buffers, and strip focus.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -581,15 +582,37 @@ impl BackgroundTaskStripState {
 
 impl TaskPreviewState {
     #[must_use]
-    pub const fn new(task_id: TaskId, expanded: bool) -> Self {
+    pub fn new(task_id: TaskId, expanded: bool) -> Self {
         Self {
             task_id,
             scroll: ScrollState::new(),
             expanded,
+            expand_overrides: HashSet::new(),
             message_draft: None,
             message_cursor: 0,
             notice: None,
         }
+    }
+
+    #[must_use]
+    pub fn is_entry_expanded(&self, entry_idx: usize) -> bool {
+        self.expanded ^ self.expand_overrides.contains(&entry_idx)
+    }
+
+    pub(crate) fn toggle_entry_expanded(&mut self, entry_idx: usize) {
+        if !self.expand_overrides.remove(&entry_idx) {
+            _ = self.expand_overrides.insert(entry_idx);
+        }
+    }
+
+    pub(crate) fn toggle_all_expanded(&mut self) {
+        self.expanded = !self.expanded;
+        self.expand_overrides.clear();
+    }
+
+    pub(crate) fn set_expanded(&mut self, expanded: bool) {
+        self.expanded = expanded;
+        self.expand_overrides.clear();
     }
 
     pub fn scroll_by(&self, lines: u16, up: bool) {
@@ -694,7 +717,7 @@ impl App {
         self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
         self.set_fullscreen(FullscreenMode::TaskPreview(TaskPreviewState::new(
             id,
-            self.transcript.expanded || !is_subagent,
+            self.transcript.expand.default_expanded() || !is_subagent,
         )));
         self.last_click = None;
         true
@@ -757,7 +780,9 @@ impl App {
         };
         if next != current {
             state.task_id.clone_from(&records[next].id);
-            state.expanded = self.transcript.expanded || !records[next].is_subagent();
+            state.set_expanded(
+                self.transcript.expand.default_expanded() || !records[next].is_subagent(),
+            );
             state.scroll.reset();
             state.message_draft = None;
             state.message_cursor = 0;
@@ -782,7 +807,8 @@ impl App {
             .or_else(|| self.tasks.records().first())
         {
             state.task_id.clone_from(&fallback.id);
-            state.expanded = self.transcript.expanded || !fallback.is_subagent();
+            state
+                .set_expanded(self.transcript.expand.default_expanded() || !fallback.is_subagent());
             state.scroll.reset();
             state.message_draft = None;
             state.message_cursor = 0;
@@ -857,7 +883,7 @@ impl App {
 
         if self.keymap.resolve(&key) == Some(CommandId::ToggleExpand) {
             if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
-                state.expanded = !state.expanded;
+                state.toggle_all_expanded();
             }
             return None;
         }

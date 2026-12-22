@@ -19,7 +19,7 @@ mod theme_picker;
 mod types;
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::mem;
 use std::path::PathBuf;
@@ -918,11 +918,26 @@ impl App {
     }
 
     pub const fn expanded(&self) -> bool {
-        self.transcript.expanded
+        self.transcript.expand.default_expanded()
     }
 
-    pub const fn set_expanded(&mut self, expanded: bool) {
-        self.transcript.expanded = expanded;
+    pub fn set_expanded(&mut self, expanded: bool) {
+        self.transcript.expand.set_default(expanded);
+        if let Some(side) = self.side_chat.as_mut() {
+            side.clear_expand_overrides();
+        }
+    }
+
+    pub fn is_entry_expanded(&self, entry_idx: usize) -> bool {
+        self.transcript.expand.is_expanded(entry_idx)
+    }
+
+    pub(crate) fn toggle_entry_expanded(&mut self, entry_idx: usize) {
+        self.transcript.expand.toggle_entry(entry_idx);
+    }
+
+    pub(crate) const fn expand_overrides(&self) -> &HashSet<usize> {
+        self.transcript.expand.overrides()
     }
 
     pub(crate) const fn markdown_caches(&self) -> &RefCell<Vec<MarkdownCache>> {
