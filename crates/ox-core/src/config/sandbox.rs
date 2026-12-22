@@ -3,22 +3,50 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
 use ox_protocol::sandbox::SandboxSpec;
 use serde::{Deserialize, Serialize};
 
-/// Default protected subpaths kept read-only inside writable roots.
-pub const DEFAULT_PROTECTED_SUBPATHS: &[&str] = &[".git/hooks", ".git/config", ".ox"];
+const BUILTIN_SANDBOX_TOML: &str = include_str!("../../config/sandbox.toml");
 
-/// Default sensitive paths blocked from both reads and writes inside the sandbox.
-pub const DEFAULT_DENY_READ_PATHS: &[&str] = &[
-    "~/.ssh",
-    "~/.gnupg",
-    "~/.aws",
-    "~/.config/gh",
-    "~/.netrc",
-    "~/.kube",
-];
+static BUILTIN_SANDBOX_DEFAULTS: OnceLock<SandboxConfig> = OnceLock::new();
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BuiltinSandboxFile {
+    sandbox: BuiltinSandboxDefaults,
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "TOML [sandbox] table exposes independent boolean policy toggles"
+)]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BuiltinSandboxDefaults {
+    enabled: bool,
+    allow_network: bool,
+    allow_tool_caches: bool,
+    enforce_file_tools: bool,
+    writable_paths: Vec<PathBuf>,
+    protected_subpaths: Vec<PathBuf>,
+    deny_read_paths: Vec<PathBuf>,
+}
+
+impl From<BuiltinSandboxDefaults> for SandboxConfig {
+    fn from(defaults: BuiltinSandboxDefaults) -> Self {
+        Self {
+            enabled: defaults.enabled,
+            allow_network: defaults.allow_network,
+            allow_tool_caches: defaults.allow_tool_caches,
+            enforce_file_tools: defaults.enforce_file_tools,
+            writable_paths: defaults.writable_paths,
+            protected_subpaths: defaults.protected_subpaths,
+            deny_read_paths: defaults.deny_read_paths,
+        }
+    }
+}
 
 /// OS-level sandbox policy settings (`[sandbox]` in `config.toml`).
 #[expect(
@@ -29,19 +57,19 @@ pub const DEFAULT_DENY_READ_PATHS: &[&str] = &[
 #[serde(deny_unknown_fields)]
 pub struct SandboxConfig {
     /// Whether OS-level sandboxing is enabled for subprocess execution.
-    #[serde(default = "default_true")]
+    #[serde(default = "default_enabled")]
     pub enabled: bool,
     /// Whether outbound network access is allowed inside the sandbox.
-    #[serde(default = "default_true")]
+    #[serde(default = "default_allow_network")]
     pub allow_network: bool,
     /// Whether existing developer tool cache subdirectories are added to writable roots.
-    #[serde(default = "default_true")]
+    #[serde(default = "default_allow_tool_caches")]
     pub allow_tool_caches: bool,
     /// Whether built-in file tools also enforce the sandbox path boundaries.
-    #[serde(default = "default_true")]
+    #[serde(default = "default_enforce_file_tools")]
     pub enforce_file_tools: bool,
     /// Additional writable paths (absolute, `~/`-prefixed, or relative to `workdir`).
-    #[serde(default)]
+    #[serde(default = "default_writable_paths")]
     pub writable_paths: Vec<PathBuf>,
     /// Subpaths kept read-only even when nested inside a writable root.
     #[serde(default = "default_protected_subpaths")]
@@ -53,15 +81,7 @@ pub struct SandboxConfig {
 
 impl Default for SandboxConfig {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            allow_network: true,
-            allow_tool_caches: true,
-            enforce_file_tools: true,
-            writable_paths: Vec::new(),
-            protected_subpaths: default_protected_subpaths(),
-            deny_read_paths: default_deny_read_paths(),
-        }
+        builtin_sandbox_defaults().clone()
     }
 }
 
@@ -147,19 +167,40 @@ impl SandboxConfig {
     }
 }
 
-const fn default_true() -> bool {
-    true
+fn builtin_sandbox_defaults() -> &'static SandboxConfig {
+    BUILTIN_SANDBOX_DEFAULTS.get_or_init(|| {
+        let parsed: BuiltinSandboxFile = toml::from_str(BUILTIN_SANDBOX_TOML)
+            .expect("bundled crates/ox-core/config/sandbox.toml must be valid");
+        SandboxConfig::from(parsed.sandbox)
+    })
+}
+
+fn default_enabled() -> bool {
+    builtin_sandbox_defaults().enabled
+}
+
+fn default_allow_network() -> bool {
+    builtin_sandbox_defaults().allow_network
+}
+
+fn default_allow_tool_caches() -> bool {
+    builtin_sandbox_defaults().allow_tool_caches
+}
+
+fn default_enforce_file_tools() -> bool {
+    builtin_sandbox_defaults().enforce_file_tools
+}
+
+fn default_writable_paths() -> Vec<PathBuf> {
+    builtin_sandbox_defaults().writable_paths.clone()
 }
 
 fn default_protected_subpaths() -> Vec<PathBuf> {
-    DEFAULT_PROTECTED_SUBPATHS
-        .iter()
-        .map(PathBuf::from)
-        .collect()
+    builtin_sandbox_defaults().protected_subpaths.clone()
 }
 
 fn default_deny_read_paths() -> Vec<PathBuf> {
-    DEFAULT_DENY_READ_PATHS.iter().map(PathBuf::from).collect()
+    builtin_sandbox_defaults().deny_read_paths.clone()
 }
 
 fn best_effort_canonicalize(path: &Path) -> PathBuf {
@@ -363,14 +404,16 @@ mod tests {
     use indoc::indoc;
     use tempfile::TempDir;
 
-    use super::{
-        DEFAULT_DENY_READ_PATHS, DEFAULT_PROTECTED_SUBPATHS, SandboxConfig, normalize_lexical,
-    };
+    use super::{BUILTIN_SANDBOX_TOML, SandboxConfig, normalize_lexical};
     use crate::config::{Config, ConfigError};
 
     #[test]
-    fn defaults_match_expected_policy() {
+    fn defaults_match_bundled_sandbox_toml_and_partial_overrides_inherit_defaults() {
+        let from_bundled = Config::from_toml(BUILTIN_SANDBOX_TOML)
+            .expect("bundled sandbox.toml must parse as Config")
+            .sandbox;
         let cfg = SandboxConfig::default();
+        assert_eq!(cfg, from_bundled);
         assert!(cfg.enabled);
         assert!(cfg.allow_network);
         assert!(cfg.allow_tool_caches);
@@ -378,17 +421,22 @@ mod tests {
         assert_eq!(cfg.writable_paths, Vec::<PathBuf>::new());
         assert_eq!(
             cfg.protected_subpaths,
-            DEFAULT_PROTECTED_SUBPATHS
-                .iter()
-                .map(PathBuf::from)
-                .collect::<Vec<_>>()
+            vec![
+                PathBuf::from(".git/hooks"),
+                PathBuf::from(".git/config"),
+                PathBuf::from(".ox"),
+            ]
         );
         assert_eq!(
             cfg.deny_read_paths,
-            DEFAULT_DENY_READ_PATHS
-                .iter()
-                .map(PathBuf::from)
-                .collect::<Vec<_>>()
+            vec![
+                PathBuf::from("~/.ssh"),
+                PathBuf::from("~/.gnupg"),
+                PathBuf::from("~/.aws"),
+                PathBuf::from("~/.config/gh"),
+                PathBuf::from("~/.netrc"),
+                PathBuf::from("~/.kube"),
+            ]
         );
 
         assert_eq!(
@@ -400,6 +448,22 @@ mod tests {
                 .expect("empty sandbox table")
                 .sandbox,
             SandboxConfig::default()
+        );
+
+        let partial = Config::from_toml(indoc! {r#"
+            [sandbox]
+            allow_network = false
+            writable_paths = ["/var/tmp/custom"]
+        "#})
+        .expect("partial sandbox table")
+        .sandbox;
+        assert_eq!(
+            partial,
+            SandboxConfig {
+                allow_network: false,
+                writable_paths: vec![PathBuf::from("/var/tmp/custom")],
+                ..SandboxConfig::default()
+            }
         );
     }
 

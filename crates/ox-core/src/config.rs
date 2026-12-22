@@ -27,7 +27,7 @@ pub use profile::{
     AgentProfile, ProfileError, discover_profiles_in_dir, parse_profile_content, parse_profile_file,
 };
 pub use provider::{ModelConfig, ProviderConfig, ProviderWire, ResolvedCredential};
-pub use sandbox::{DEFAULT_DENY_READ_PATHS, DEFAULT_PROTECTED_SUBPATHS, SandboxConfig};
+pub use sandbox::SandboxConfig;
 
 /// User-facing message emitted when runtime model switching is unavailable in the active session.
 pub const MODEL_SWITCHING_UNAVAILABLE_MESSAGE: &str =

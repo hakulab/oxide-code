@@ -7,7 +7,7 @@ use std::io;
 use std::path::Path;
 use std::process::Stdio;
 
-use indoc::indoc;
+use indoc::{indoc, writedoc};
 use ox_protocol::sandbox::SandboxSpec;
 use tokio::process::Command;
 
@@ -41,6 +41,11 @@ const BASE_SBPL_PROFILE: &str = indoc! {r#"
       (literal "/dev/tty")
       (literal "/dev/dtracehelper"))
 "#};
+
+const ALLOW_NETWORK_RULES: &str = indoc! {"
+    (allow network*)
+    (allow system-socket)
+"};
 
 const LOCAL_UNIX_NETWORK_RULES: &str = indoc! {"
     (allow network-outbound (local unix-socket))
@@ -153,19 +158,28 @@ fn build_seatbelt_profile(spec: &SandboxSpec) -> (String, Vec<(String, OsString)
         ro_keys.push(key);
     }
 
+    let ro_clauses = ro_keys
+        .iter()
+        .map(|ro_key| format!(r#"    (require-not (subpath (param "{ro_key}")))"#))
+        .collect::<Vec<_>>()
+        .join("\n");
+
     for (idx, root) in spec.writable_roots.iter().enumerate() {
         let key = format!("WRITABLE_ROOT_{idx}");
         params.push((key.clone(), root.as_os_str().to_os_string()));
         if ro_keys.is_empty() {
             _ = writeln!(profile, r#"(allow file-write* (subpath (param "{key}")))"#);
         } else {
-            _ = writeln!(profile, "(allow file-write*");
-            _ = writeln!(profile, "  (require-all");
-            _ = writeln!(profile, r#"    (subpath (param "{key}"))"#);
-            for ro_key in &ro_keys {
-                _ = writeln!(profile, r#"    (require-not (subpath (param "{ro_key}")))"#);
-            }
-            _ = writeln!(profile, "  ))");
+            _ = writedoc!(
+                profile,
+                r#"
+                    (allow file-write*
+                      (require-all
+                        (subpath (param "{key}"))
+                    {ro_clauses}
+                      ))
+                "#
+            );
         }
     }
 
@@ -189,15 +203,20 @@ fn build_seatbelt_profile(spec: &SandboxSpec) -> (String, Vec<(String, OsString)
     for (idx, deny_path) in spec.deny_read_paths.iter().enumerate() {
         let key = format!("DENY_READ_{idx}");
         params.push((key.clone(), deny_path.as_os_str().to_os_string()));
-        _ = writeln!(profile, r#"(deny file-read* (subpath (param "{key}")))"#);
-        _ = writeln!(profile, r#"(deny file-write* (subpath (param "{key}")))"#);
+        _ = writedoc!(
+            profile,
+            r#"
+                (deny file-read* (subpath (param "{key}")))
+                (deny file-write* (subpath (param "{key}")))
+            "#
+        );
     }
 
-    if spec.allow_network {
-        profile.push_str("(allow network*)\n(allow system-socket)\n");
+    profile.push_str(if spec.allow_network {
+        ALLOW_NETWORK_RULES
     } else {
-        profile.push_str(LOCAL_UNIX_NETWORK_RULES);
-    }
+        LOCAL_UNIX_NETWORK_RULES
+    });
 
     (profile, params)
 }
@@ -207,6 +226,7 @@ mod tests {
     use std::ffi::{OsStr, OsString};
     use std::path::PathBuf;
 
+    use indoc::indoc;
     use ox_protocol::sandbox::SandboxSpec;
 
     use super::{build_seatbelt_argv, build_seatbelt_profile};
@@ -217,7 +237,10 @@ mod tests {
         let spec = SandboxSpec {
             workdir: tricky_path.clone(),
             writable_roots: vec![tricky_path.clone()],
-            read_only_subpaths: vec![tricky_path.join(".git/hooks")],
+            read_only_subpaths: vec![
+                tricky_path.join(".git/hooks"),
+                tricky_path.join(".git/config"),
+            ],
             deny_read_paths: vec![PathBuf::from("/Users/test/.ssh")],
             allow_network: false,
             enforce_file_tools: true,
@@ -225,12 +248,21 @@ mod tests {
 
         let (profile, params) = build_seatbelt_profile(&spec);
         assert!(profile.contains("(deny default)"));
-        assert!(profile.contains(r#"(subpath (param "WRITABLE_ROOT_0"))"#));
-        assert!(profile.contains(r#"(require-not (subpath (param "RO_SUBPATH_0")))"#));
+        assert!(profile.contains(indoc! {r#"
+            (allow file-write*
+              (require-all
+                (subpath (param "WRITABLE_ROOT_0"))
+                (require-not (subpath (param "RO_SUBPATH_0")))
+                (require-not (subpath (param "RO_SUBPATH_1")))
+              ))
+        "#}));
         assert!(profile.contains(r#"(deny file-write* (subpath (param "RO_SUBPATH_0")))"#));
+        assert!(profile.contains(r#"(deny file-write* (subpath (param "RO_SUBPATH_1")))"#));
         assert!(profile.contains(r#"(deny file-write-unlink (literal (param "RO_ANCESTOR_0")))"#));
-        assert!(profile.contains(r#"(deny file-read* (subpath (param "DENY_READ_0")))"#));
-        assert!(profile.contains(r#"(deny file-write* (subpath (param "DENY_READ_0")))"#));
+        assert!(profile.contains(indoc! {r#"
+            (deny file-read* (subpath (param "DENY_READ_0")))
+            (deny file-write* (subpath (param "DENY_READ_0")))
+        "#}));
         assert!(!profile.contains("quoted"));
         assert!(!profile.contains("(allow network*)"));
         assert!(profile.contains("(allow network-outbound (local unix-socket))"));
@@ -241,6 +273,10 @@ mod tests {
                 (
                     "RO_SUBPATH_0".to_owned(),
                     OsString::from(r#"/tmp/work "quoted" (paren)/.git/hooks"#)
+                ),
+                (
+                    "RO_SUBPATH_1".to_owned(),
+                    OsString::from(r#"/tmp/work "quoted" (paren)/.git/config"#)
                 ),
                 (
                     "WRITABLE_ROOT_0".to_owned(),
