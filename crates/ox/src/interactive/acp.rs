@@ -173,7 +173,6 @@ impl AcpSessionFactory {
         let prompt_sections =
             flatten_plugin_prompt_sections(&self.plugins.clients, &prompt_sections_by_plugin);
         let (mailbox, team, team_event_rx) = self.build_session_team();
-
         let assembly = SessionAssembly {
             workdir,
             trust,
@@ -385,6 +384,7 @@ impl AcpSessionFactory {
             tools: Arc::clone(&tools),
             base_spawner: spawner,
             team: Some(Arc::clone(&assembly.team)),
+            subagent_permission_handler: Some(Arc::clone(&assembly.subagent_permission_handler)),
             session_mode: Arc::clone(&assembly.session_mode),
             wire: Arc::clone(&self.ws.wire),
             model: self.ws.runtime.model.wire_model.clone(),

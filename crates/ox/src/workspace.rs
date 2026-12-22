@@ -1088,6 +1088,7 @@ mod tests {
                     tools: Arc::clone(&empty_tools),
                     base_spawner: base_spawner.clone(),
                     team: None,
+                    subagent_permission_handler: None,
                     session_mode: Arc::clone(&session_mode),
                 },
                 Arc::clone(&permission_handler),

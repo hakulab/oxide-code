@@ -1,11 +1,12 @@
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use indoc::{formatdoc, indoc};
 use ox_core::catalog::ModelCatalog;
-use ox_core::client::{ReasoningEffort, Wire};
+use ox_core::client::{ReasoningEffort, ResponseEvent, StopReason, Wire};
 use ox_core::config::{ProviderConfig, ProviderWire};
-use ox_core::hooks::HookRunner;
+use ox_core::hooks::{HookRunner, PermissionDecision};
 use ox_core::message::Message;
 use ox_core::plugin::{
     HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HostCallback as _, HostCompleteResult,
@@ -14,7 +15,7 @@ use ox_core::plugin::{
 use ox_core::session::SessionStore;
 use ox_core::subagent::{INVOKE_SUBAGENT_TOOL_NAME, ModelResolver as _};
 use ox_core::test_support::{
-    AgentTestBuilder, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, text_turn,
+    AgentTestBuilder, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, events_turn, text_turn,
 };
 use ox_core::trust::TrustDecision;
 use ox_tui::{
@@ -127,7 +128,16 @@ async fn acp_session_factory_gates_project_overrides_on_cwd_trust() {
 async fn acp_session_factory_wires_team_handle_and_mailbox_for_background_subagents() {
     let dir = TempDir::new().expect("temp dir");
     let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
-        ox_core::test_support::text_turn("background complete"),
+        events_turn([
+            ResponseEvent::ToolCall {
+                id: "bg-bash-1".to_owned(),
+                name: "bash".to_owned(),
+                arguments: serde_json::json!({ "command": "true" }),
+                thought_signature: None,
+            },
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]),
+        text_turn("background complete"),
     ]));
     let host_callback = Arc::new(WorkspaceHostCallback::new(
         dir.path().to_path_buf(),
@@ -159,12 +169,17 @@ async fn acp_session_factory_wires_team_handle_and_mailbox_for_background_subage
         trust_flag: false,
     };
 
+    let root_handler = RecordingPermissionHandler::new();
+    let subagent_handler = RecordingPermissionHandler::new();
+
     let _session = factory
         .create_session(ox_acp::AcpSessionRequest {
             session_id: "test-session".to_owned(),
             cwd: None,
-            permission_handler: Arc::new(AllowAllPermissionHandler),
-            subagent_permission_handler: Arc::new(AllowAllPermissionHandler),
+            permission_handler: Arc::clone(&root_handler)
+                as Arc<dyn ox_core::agent::PermissionHandler>,
+            subagent_permission_handler: Arc::clone(&subagent_handler)
+                as Arc<dyn ox_core::agent::PermissionHandler>,
         })
         .await
         .expect("create_session should succeed");
@@ -192,6 +207,17 @@ async fn acp_session_factory_wires_team_handle_and_mailbox_for_background_subage
         "expected spawned agent name in output: {}",
         res.content
     );
+
+    subagent_handler.wait_for("bash").await;
+
+    let root_tools = root_handler.seen.lock().expect("lock root seen").clone();
+    let subagent_tools = subagent_handler
+        .seen
+        .lock()
+        .expect("lock subagent seen")
+        .clone();
+    assert_eq!(root_tools, vec![INVOKE_SUBAGENT_TOOL_NAME.to_owned()]);
+    assert_eq!(subagent_tools, vec!["bash".to_owned()]);
 }
 
 #[tokio::test]
@@ -2554,4 +2580,54 @@ async fn acp_session_without_catalog_model_still_enforces_error_attachment_polic
     assert_eq!(wire.recorded_requests().len(), 0);
 
     client.finish().await;
+}
+
+struct RecordingPermissionHandler {
+    seen: Arc<Mutex<Vec<String>>>,
+    notified: Arc<tokio::sync::Notify>,
+}
+
+impl RecordingPermissionHandler {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            notified: Arc::new(tokio::sync::Notify::new()),
+        })
+    }
+
+    async fn wait_for(&self, tool_name: &str) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let notified = self.notified.notified();
+                if self
+                    .seen
+                    .lock()
+                    .expect("lock seen")
+                    .iter()
+                    .any(|name| name == tool_name)
+                {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("timed out waiting for recorded permission check");
+    }
+}
+
+#[async_trait]
+impl ox_core::agent::PermissionHandler for RecordingPermissionHandler {
+    fn handles_unspecified(&self) -> bool {
+        true
+    }
+
+    async fn check(&self, request: &ox_core::agent::PermissionRequest<'_>) -> PermissionDecision {
+        self.seen
+            .lock()
+            .expect("lock seen")
+            .push(request.tool_name.to_owned());
+        self.notified.notify_waiters();
+        PermissionDecision::Allow
+    }
 }

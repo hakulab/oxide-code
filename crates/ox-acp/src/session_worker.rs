@@ -550,7 +550,8 @@ impl SessionWorker {
 
                     Some(pending) = self.permission_rx.recv() => {
                         let is_prompt_owned = pending.is_root && pending.tool_call_id.is_some();
-                        if is_prompt_owned
+                        if !matches!(control, WorkerControl::CancelActivePrompt)
+                            || is_prompt_owned
                             || (self.in_flight_commands.is_empty() && self.team.is_none())
                         {
                             pending.respond(PermissionDecision::Deny);
@@ -1130,7 +1131,9 @@ impl PromptOutcome {
     }
 }
 
-async fn recv_team_event(rx: &mut Option<mpsc::UnboundedReceiver<TeamEvent>>) -> Option<TeamEvent> {
+pub(super) async fn recv_team_event(
+    rx: &mut Option<mpsc::UnboundedReceiver<TeamEvent>>,
+) -> Option<TeamEvent> {
     match rx.as_mut() {
         Some(rx) => rx.recv().await,
         None => std::future::pending().await,

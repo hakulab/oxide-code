@@ -288,6 +288,7 @@ async fn host_complete_uses_updated_wire_model_and_resolver() {
                 "switched-c-model".to_owned(),
             ),
             team: None,
+            subagent_permission_handler: None,
             session_mode: Arc::new(RwLock::new(SessionMode::Plan)),
             wire: session_wire,
             model: "switched-c-model".to_owned(),

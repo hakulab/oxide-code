@@ -2,12 +2,15 @@
 //! tests for `ox-acp`.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use async_trait::async_trait;
+use futures_util::stream;
 use ox_acp::AcpSession;
 use ox_core::agent::{Agent, PermissionHandler, steering_channel};
-use ox_core::client::{ResponseEvent, StopReason, Wire};
+use ox_core::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::permissions::SessionMode;
 use ox_core::subagent::{AgentSpawner, InvokeSubagentTool, TeamHandle};
@@ -163,13 +166,7 @@ async fn background_subagent_falls_back_to_thought_chunks_without_team_capabilit
         Ok(session)
     });
 
-    harness
-        .send_rpc(1, "initialize", Some(json!({ "protocolVersion": 1 })))
-        .await
-        .expect("send initialize");
-    _ = harness.read().await.expect("read initialize");
-
-    let session_id = harness.new_session(2).await.expect("new session");
+    let session_id = initialize_team_session(&mut harness, false).await;
     harness
         .send_prompt(3, &session_id, json!("start background task"))
         .await
@@ -275,37 +272,99 @@ async fn background_subagent_permission_survives_root_prompt_completion() {
         .await
         .expect("approve child bash");
 
-    let mut saw_tool_ok = false;
-    let mut saw_completed = false;
-    timeout(Duration::from_secs(5), async {
-        while !(saw_tool_ok && saw_completed) {
-            let frame = harness.read().await.expect("read post-approval frame");
-            if frame["method"] == "session/update"
-                && frame["params"]["update"]["sessionUpdate"] == "team_update"
-            {
-                let update = &frame["params"]["update"];
-                if update["event"] == "agent_event"
-                    && update["kind"] == "tool_result"
-                    && update["toolName"] == "bash"
-                {
-                    assert_eq!(update["isError"], false);
-                    saw_tool_ok = true;
-                }
-                if update["event"] == "state_changed" && update["state"] == "completed" {
-                    saw_completed = true;
+    wait_for_subagent_bash_completed(&mut harness).await;
+    harness.shutdown(4).await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn cancel_request_preserves_pending_background_subagent_permission() {
+    let dir = TempDir::new().expect("temp dir");
+    let root_wire: Arc<dyn Wire> = Arc::new(SpawnThenBlockWire {
+        spawned: AtomicBool::new(false),
+    });
+    let child_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
+        events_turn([
+            ResponseEvent::ToolCall {
+                id: "child-bash-cancel".to_owned(),
+                name: "bash".to_owned(),
+                arguments: json!({ "command": "echo survived" }),
+                thought_signature: None,
+            },
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]),
+        text_turn("bash succeeded after root cancel"),
+    ]));
+
+    let default_cwd = dir.path().to_path_buf();
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let cwd = req.cwd.unwrap_or_else(|| default_cwd.clone());
+        let (session, _) = build_team_session(
+            Arc::clone(&root_wire),
+            Arc::clone(&child_wire),
+            cwd,
+            SessionMode::Manual,
+            req.permission_handler,
+            req.subagent_permission_handler,
+        );
+        Ok(session)
+    });
+
+    let session_id = initialize_team_session(&mut harness, true).await;
+    harness
+        .send_prompt(3, &session_id, json!("spawn and wait"))
+        .await
+        .expect("send prompt");
+
+    let child_perm_id = timeout(Duration::from_secs(5), async {
+        loop {
+            let frame = harness.read().await.expect("read frame");
+            if frame["method"] == "session/request_permission" {
+                let req_id = frame["id"].as_str().expect("permission id").to_owned();
+                let title = frame["params"]["toolCall"]["title"]
+                    .as_str()
+                    .unwrap_or_default();
+                if title.starts_with("invoke_subagent") {
+                    harness
+                        .send_permission_outcome(&req_id, "allow_once")
+                        .await
+                        .expect("approve invoke_subagent");
+                } else if title.starts_with("bash") {
+                    break req_id;
                 }
             }
         }
     })
     .await
-    .expect("timed out waiting for approved subagent completion");
+    .expect("timed out waiting for subagent permission");
 
-    harness.shutdown(4).await.expect("shutdown");
+    // Cancel only the active root prompt while the subagent permission is still pending.
+    harness
+        .send_rpc(4, "$/cancel_request", Some(json!({ "requestId": 3 })))
+        .await
+        .expect("send $/cancel_request");
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let frame = harness.read().await.expect("read cancel frame");
+            if frame.get("id") == Some(&json!(3)) {
+                assert_eq!(frame["result"]["stopReason"], "cancelled");
+                break;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for cancelled root prompt");
+
+    harness
+        .send_permission_outcome(&child_perm_id, "allow_once")
+        .await
+        .expect("approve subagent bash after root cancel");
+    wait_for_subagent_bash_completed(&mut harness).await;
+    harness.shutdown(5).await.expect("shutdown");
 }
 
 #[tokio::test]
 async fn session_close_tears_down_background_subagent_blocked_on_permission() {
-    let (mut harness, session_id, team_slot) =
+    let (_dir, mut harness, session_id, team_slot) =
         spawn_session_with_blocked_subagent_permission().await;
 
     harness
@@ -347,7 +406,8 @@ async fn session_close_tears_down_background_subagent_blocked_on_permission() {
 
 #[tokio::test]
 async fn shutdown_tears_down_background_subagent_blocked_on_permission() {
-    let (harness, _session_id, team_slot) = spawn_session_with_blocked_subagent_permission().await;
+    let (_dir, harness, _session_id, team_slot) =
+        spawn_session_with_blocked_subagent_permission().await;
 
     timeout(Duration::from_secs(5), harness.shutdown(10))
         .await
@@ -451,7 +511,35 @@ async fn wait_for_prompt_done_and_child_bash_perm(
     child_perm_id.expect("captured child permission id")
 }
 
+async fn wait_for_subagent_bash_completed(harness: &mut TestHarness) {
+    let mut saw_tool_ok = false;
+    let mut saw_completed = false;
+    timeout(Duration::from_secs(5), async {
+        while !(saw_tool_ok && saw_completed) {
+            let frame = harness.read().await.expect("read post-approval frame");
+            if frame["method"] == "session/update"
+                && frame["params"]["update"]["sessionUpdate"] == "team_update"
+            {
+                let update = &frame["params"]["update"];
+                if update["event"] == "agent_event"
+                    && update["kind"] == "tool_result"
+                    && update["toolName"] == "bash"
+                {
+                    assert_eq!(update["isError"], false);
+                    saw_tool_ok = true;
+                }
+                if update["event"] == "state_changed" && update["state"] == "completed" {
+                    saw_completed = true;
+                }
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for approved subagent completion");
+}
+
 async fn spawn_session_with_blocked_subagent_permission() -> (
+    TempDir,
     TestHarness,
     String,
     Arc<std::sync::Mutex<Option<Arc<TeamHandle>>>>,
@@ -503,54 +591,42 @@ async fn spawn_session_with_blocked_subagent_permission() -> (
         Ok(session)
     });
 
-    harness
-        .send_rpc(
-            1,
-            "initialize",
-            Some(json!({
-                "protocolVersion": 1,
-                "clientCapabilities": { "session": { "team": true } },
-            })),
-        )
-        .await
-        .expect("send initialize");
-    _ = harness.read().await.expect("read initialize");
-
-    let session_id = harness.new_session(2).await.expect("new session");
+    let session_id = initialize_team_session(&mut harness, true).await;
     harness
         .send_prompt(3, &session_id, json!("spawn blocked worker"))
         .await
         .expect("send prompt");
+    _ = wait_for_prompt_done_and_child_bash_perm(&mut harness, 3).await;
 
-    let mut prompt_done = false;
-    let mut saw_child_perm = false;
-    timeout(Duration::from_secs(5), async {
-        while !(prompt_done && saw_child_perm) {
-            let frame = harness.read().await.expect("read frame");
-            if frame.get("id") == Some(&json!(3)) {
-                prompt_done = true;
-                continue;
-            }
-            if frame["method"] == "session/request_permission" {
-                let req_id = frame["id"].as_str().expect("permission id").to_owned();
-                let title = frame["params"]["toolCall"]["title"]
-                    .as_str()
-                    .unwrap_or_default();
-                if title.starts_with("invoke_subagent") {
-                    harness
-                        .send_permission_outcome(&req_id, "allow_once")
-                        .await
-                        .expect("approve invoke_subagent");
-                } else if title.starts_with("bash") {
-                    saw_child_perm = true;
-                }
-            }
+    (dir, harness, session_id, team_slot)
+}
+
+struct SpawnThenBlockWire {
+    spawned: AtomicBool,
+}
+
+#[async_trait]
+impl Wire for SpawnThenBlockWire {
+    async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
+        if self.spawned.swap(true, Ordering::SeqCst) {
+            Ok(Box::pin(stream::pending()))
+        } else {
+            let events = vec![
+                Ok(ResponseEvent::ToolCall {
+                    id: "tc-spawn-block".to_owned(),
+                    name: "invoke_subagent".to_owned(),
+                    arguments: json!({
+                        "prompt": "run shell command",
+                        "background": true,
+                        "name": "cancel-worker",
+                    }),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ];
+            Ok(Box::pin(stream::iter(events)))
         }
-    })
-    .await
-    .expect("timed out waiting for blocked subagent permission");
-
-    (harness, session_id, team_slot)
+    }
 }
 
 fn build_team_session(

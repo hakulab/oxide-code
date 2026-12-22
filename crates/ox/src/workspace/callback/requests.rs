@@ -28,6 +28,7 @@ struct ResolvedInvokeToolContext {
     trusted: Option<bool>,
     hooks: HookRunner,
     handler: Option<Arc<dyn PermissionHandler>>,
+    subagent_handler: Option<Arc<dyn PermissionHandler>>,
     base_spawner: Option<AgentSpawner>,
     team: Option<Arc<TeamHandle>>,
     tools: Option<Arc<ToolRegistry>>,
@@ -167,7 +168,7 @@ impl WorkspaceHostCallback {
         }
         let outcome = if let Some(mut spawner) = resolved.base_spawner {
             spawner = spawner.with_hooks(resolved.hooks).with_max_stop_blocks(0);
-            if let Some(handler) = resolved.handler {
+            if let Some(handler) = resolved.subagent_handler.or(resolved.handler) {
                 spawner = spawner.with_permission_handler(handler);
             }
             let tool = match resolved.team {
@@ -335,6 +336,7 @@ impl WorkspaceHostCallback {
                 trusted: ctx.context.trusted,
                 hooks,
                 handler: Some(ctx.permission_handler),
+                subagent_handler: ctx.context.subagent_permission_handler,
                 base_spawner,
                 team,
                 tools,
@@ -359,6 +361,7 @@ impl WorkspaceHostCallback {
                 trusted: state.trusted,
                 hooks,
                 handler: state.permission_handler.clone(),
+                subagent_handler: None,
                 base_spawner,
                 team,
                 tools,

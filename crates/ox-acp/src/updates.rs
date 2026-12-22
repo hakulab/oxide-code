@@ -390,6 +390,7 @@ mod tests {
     use ox_core::catalog::ModelPricing;
     use ox_core::client::{StopReason, Usage};
     use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
+    use ox_core::test_support::TEST_MODEL;
     use serde_json::json;
 
     use super::{
@@ -640,7 +641,7 @@ mod tests {
             name: "audit-1".to_owned(),
             description: "audit crate".to_owned(),
             profile: Some("reviewer".to_owned()),
-            model: "claude-sonnet".to_owned(),
+            model: TEST_MODEL.to_owned(),
             lifecycle: SpawnLifecycle::OneShot,
             state: TeammateState::Running,
             turns: 0,
@@ -654,7 +655,7 @@ mod tests {
                 "name": "audit-1",
                 "description": "audit crate",
                 "profile": "reviewer",
-                "model": "claude-sonnet",
+                "model": TEST_MODEL,
                 "lifecycle": "one_shot",
                 "state": "running",
                 "turns": 0,
@@ -809,7 +810,7 @@ mod tests {
             name: "worker-1".to_owned(),
             description: "check tests".to_owned(),
             profile: None,
-            model: "test-model".to_owned(),
+            model: TEST_MODEL.to_owned(),
             lifecycle: SpawnLifecycle::Persistent,
             state: TeammateState::Running,
             turns: 0,
@@ -821,7 +822,7 @@ mod tests {
                 "sessionUpdate": "agent_thought_chunk",
                 "content": {
                     "type": "text",
-                    "text": "[team] Spawned worker-1 (test-model): check tests",
+                    "text": format!("[team] Spawned worker-1 ({TEST_MODEL}): check tests"),
                 },
             }))
         );

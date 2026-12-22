@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::wire::{PermissionSendStatus, send_result_with_writer, write_text_chunk};
-use super::{QueuedPrompt, QueuedWork, SessionCommand, SessionWorker, WorkerControl};
+use super::{
+    QueuedPrompt, QueuedWork, SessionCommand, SessionWorker, WorkerControl, recv_team_event,
+};
 use crate::commands::{
     build_plugin_command_context, build_session_commands, format_effort_status, format_mode_status,
     format_model_status, leading_prompt_text, replace_leading_text, resolve_session_provider,
@@ -239,6 +241,19 @@ impl SessionWorker {
                             self.permissions.mark_session_scoped(&req_id, &self.session_id);
                         }
                         PermissionSendStatus::Written(None) => {}
+                    }
+                }
+
+                event = recv_team_event(&mut self.team_event_rx) => {
+                    match event {
+                        Some(event) => {
+                            if self.write_team_event(&event).await == WriteStatus::Closed {
+                                break WorkerControl::OutputClosed;
+                            }
+                        }
+                        None => {
+                            self.team_event_rx = None;
+                        }
                     }
                 }
 
