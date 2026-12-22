@@ -1,6 +1,16 @@
 'use strict';
 
 (() => {
+  const nextSortDirection = (current, type) => {
+    if (current === 'ascending') {
+      return 'descending';
+    }
+    if (current === 'descending') {
+      return 'ascending';
+    }
+    return type === 'string' ? 'ascending' : 'descending';
+  };
+
   const initSortableTables = () => {
     for (const table of document.querySelectorAll('table[data-sortable]')) {
       const tbody = table.tBodies[0];
@@ -11,21 +21,19 @@
 
       const sortByColumn = (colIndex, header) => {
         const type = header.getAttribute('data-sort-type') || 'number';
-        const current = header.getAttribute('aria-sort');
-        const dir =
-          current === 'ascending'
-            ? 'descending'
-            : current === 'descending'
-              ? 'ascending'
-              : type === 'string'
-                ? 'ascending'
-                : 'descending';
+        const dir = nextSortDirection(header.getAttribute('aria-sort'), type);
 
         const rows = Array.from(tbody.rows).sort((a, b) => {
           const av = a.cells[colIndex]?.getAttribute('data-sort-value') ?? null;
           const bv = b.cells[colIndex]?.getAttribute('data-sort-value') ?? null;
-          if (av === null || bv === null) {
-            return av === bv ? 0 : av === null ? 1 : -1;
+          if (av === null && bv === null) {
+            return 0;
+          }
+          if (av === null) {
+            return 1;
+          }
+          if (bv === null) {
+            return -1;
           }
           const cmp = type === 'string' ? av.localeCompare(bv) : Number(av) - Number(bv);
           return dir === 'ascending' ? cmp : -cmp;
@@ -33,12 +41,13 @@
 
         tbody.replaceChildren(...rows);
 
+        const glyph = dir === 'ascending' ? '^' : 'v';
         for (const th of headers) {
           const active = th === header;
           th.setAttribute('aria-sort', active ? dir : 'none');
           const ind = th.querySelector('.sort-indicator');
           if (ind) {
-            ind.textContent = active ? (dir === 'ascending' ? '^' : 'v') : '';
+            ind.textContent = active ? glyph : '';
           }
         }
       };
