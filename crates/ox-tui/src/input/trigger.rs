@@ -24,7 +24,7 @@ pub enum TriggerSource {
 pub enum TriggerScope {
     /// Active only at the start of input (ignoring leading whitespace).
     LineStart,
-    /// Active at the start of input or after whitespace.
+    /// Active at the start of input or after whitespace, CJK text, or prose/opening punctuation.
     Inline,
 }
 
@@ -105,7 +105,7 @@ impl TriggerRouter {
         cursor: usize,
         ctx: &TriggerContext<'_>,
     ) -> Option<ActiveTrigger> {
-        let (token_start, end_byte) = current_token_range(text, cursor);
+        let (token_start, end_byte) = self.active_token_range(text, cursor)?;
         let token = &text[token_start..end_byte];
         let mut chars = token.chars();
         let prefix = chars.next()?;
@@ -162,6 +162,48 @@ impl TriggerRouter {
             candidates,
             selected: 0,
         })
+    }
+
+    /// Returns the prefix character of the active trigger token ending at `cursor`, if any.
+    #[must_use]
+    pub fn active_prefix(&self, text: &str, cursor: usize) -> Option<char> {
+        let (start, end) = self.active_token_range(text, cursor)?;
+        text[start..end].chars().next()
+    }
+
+    /// Returns the byte range `(start, end)` of the active trigger token ending at `cursor`, if any.
+    #[must_use]
+    pub fn active_token_range(&self, text: &str, cursor: usize) -> Option<(usize, usize)> {
+        let end = text.floor_char_boundary(cursor);
+        let ws_start = text[..end]
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| ch.is_whitespace())
+            .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+        let slice = &text[ws_start..end];
+        if slice.is_empty() {
+            return None;
+        }
+
+        for (rel_idx, ch) in slice.char_indices().rev() {
+            if ch != self.config.skill && ch != self.config.file {
+                continue;
+            }
+            let prev_ok = slice[..rel_idx]
+                .chars()
+                .next_back()
+                .is_none_or(|prev| prev != ch && is_inline_trigger_boundary(prev));
+            let next_repeats = slice[rel_idx + ch.len_utf8()..].starts_with(ch);
+            if prev_ok && !next_repeats {
+                return Some((ws_start + rel_idx, end));
+            }
+        }
+
+        if text[..ws_start].trim().is_empty() && slice.starts_with(self.config.command) {
+            return Some((ws_start, end));
+        }
+
+        None
     }
 }
 
@@ -313,30 +355,34 @@ fn sort_by_prefix_then_label(candidates: &mut [TriggerCandidate], needle: &str) 
     });
 }
 
-pub(crate) fn current_token_range(text: &str, cursor: usize) -> (usize, usize) {
-    let end = text.floor_char_boundary(cursor);
-    let start = text[..end]
-        .char_indices()
-        .rev()
-        .find(|(_, ch)| ch.is_whitespace())
-        .map_or(0, |(idx, ch)| idx + ch.len_utf8());
-    (start, end)
-}
-
 /// Prepends `<skill>` blocks for unique `user_invocable` `<trigger><name>` tokens in order of
 /// first appearance, leaving unknown tokens untouched.
 #[must_use]
 pub fn expand_inline_skills(text: &str, trigger: char, skills: &SkillRegistry) -> String {
     let mut seen: HashSet<&str> = HashSet::new();
     let mut blocks = Vec::new();
+    let mut prev: Option<char> = None;
 
-    for token in text.split_whitespace() {
-        let Some(rest) = token.strip_prefix(trigger) else {
+    for (idx, ch) in text.char_indices() {
+        let boundary_ok = prev.is_none_or(|p| p != trigger && is_inline_trigger_boundary(p));
+        prev = Some(ch);
+        if ch != trigger || !boundary_ok {
             continue;
-        };
-        let name =
-            rest.trim_end_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_');
-        if name.is_empty() || !seen.insert(name) {
+        }
+
+        let name_start = idx + ch.len_utf8();
+        let rest = &text[name_start..];
+        let raw_len = rest
+            .char_indices()
+            .find(|(_, c)| !is_skill_name_char(*c, trigger))
+            .map_or(rest.len(), |(i, _)| i);
+        let name = rest[..raw_len].trim_end_matches(':');
+        if name.is_empty() {
+            continue;
+        }
+
+        let after = &text[name_start + name.len()..];
+        if !is_inline_skill_trailing_boundary(after) || !seen.insert(name) {
             continue;
         }
         let Some(meta) = skills.get(name) else {
@@ -356,6 +402,65 @@ pub fn expand_inline_skills(text: &str, trigger: char, skills: &SkillRegistry) -
     }
 
     format!("{}\n\n{text}", blocks.join("\n\n"))
+}
+
+fn is_inline_trigger_boundary(ch: char) -> bool {
+    ch.is_whitespace()
+        || is_ascii_inline_boundary_punctuation(ch)
+        || is_cjk_or_unicode_punctuation(ch)
+}
+
+fn is_ascii_inline_boundary_punctuation(ch: char) -> bool {
+    matches!(
+        ch,
+        '(' | '[' | '{' | '<' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '`'
+    )
+}
+
+fn is_cjk_or_unicode_punctuation(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x11FF       // Hangul Jamo
+        | 0x2000..=0x206F     // General Punctuation
+        | 0x2E00..=0x2E7F     // Supplemental Punctuation
+        | 0x2E80..=0x2FDF     // CJK Radicals Supplement, Kangxi Radicals
+        | 0x3000..=0x303F     // CJK Symbols and Punctuation
+        | 0x3040..=0x309F     // Hiragana
+        | 0x30A0..=0x30FF     // Katakana
+        | 0x3100..=0x312F     // Bopomofo
+        | 0x3130..=0x318F     // Hangul Compatibility Jamo
+        | 0x31A0..=0x31BF     // Bopomofo Extended
+        | 0x31F0..=0x31FF     // Katakana Phonetic Extensions
+        | 0x3400..=0x4DBF     // CJK Unified Ideographs Extension A
+        | 0x4E00..=0x9FFF     // CJK Unified Ideographs
+        | 0xA960..=0xA97F     // Hangul Jamo Extended-A
+        | 0xAC00..=0xD7AF     // Hangul Syllables
+        | 0xD7B0..=0xD7FF     // Hangul Jamo Extended-B
+        | 0xF900..=0xFAFF     // CJK Compatibility Ideographs
+        | 0xFE10..=0xFE1F     // Vertical Forms
+        | 0xFE30..=0xFE4F     // CJK Compatibility Forms
+        | 0xFE50..=0xFE6F     // Small Form Variants
+        | 0xFF00..=0xFFEF     // Halfwidth and Fullwidth Forms
+        | 0x20000..=0x2EE5F   // CJK Unified Ideographs Extensions B-F, I
+        | 0x2F800..=0x2FA1F   // CJK Compatibility Ideographs Supplement
+        | 0x30000..=0x323AF   // CJK Unified Ideographs Extensions G-H
+    )
+}
+
+fn is_skill_name_char(ch: char, trigger: char) -> bool {
+    ch != trigger && (ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':'))
+}
+
+fn is_inline_skill_trailing_boundary(after: &str) -> bool {
+    let mut chars = after.chars();
+    match chars.next() {
+        Some(ch) if ch.is_whitespace() || is_cjk_or_unicode_punctuation(ch) => true,
+        None | Some(')' | ']' | '}' | '>' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '`') => true,
+        Some('.') => !chars
+            .next()
+            .is_some_and(|next| next.is_ascii_alphanumeric() || next == '_'),
+        Some(_) => false,
+    }
 }
 
 #[cfg(test)]
@@ -522,6 +627,209 @@ mod tests {
                 router.detect(input, input.len(), &ctx),
                 None,
                 "{name}: `{input}` must not activate a trigger"
+            );
+        }
+    }
+
+    #[test]
+    fn detect_allows_inline_triggers_after_cjk_and_punctuation() {
+        let temp = TempDir::new().expect("tempdir");
+        std::fs::create_dir_all(temp.path().join("src")).expect("create src");
+        std::fs::create_dir_all(temp.path().join("文档")).expect("create cjk dir");
+        std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").expect("write main.rs");
+        std::fs::write(temp.path().join("文档/说明.md"), "# 说明").expect("write cjk doc");
+        let skills = sample_skills(temp.path());
+        let commands = CommandRegistry::with_builtins();
+        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
+        let ctx = TriggerContext {
+            commands: &commands,
+            skills: Some(&skills),
+            cwd: Some(temp.path()),
+            cached_files: None,
+        };
+
+        let skill_cases = [
+            ("cjk prefix", "用$rev", "用".len()),
+            ("fullwidth comma", "，$rev", "，".len()),
+            ("opening paren", "($rev", 1),
+            ("hiragana prefix", "あ$rev", "あ".len()),
+            ("katakana prefix", "ア$rev", "ア".len()),
+            ("hangul prefix", "한$rev", "한".len()),
+            ("bopomofo prefix", "ㄅ$rev", "ㄅ".len()),
+            ("unicode quote", "「$rev", "「".len()),
+            (
+                "file then comma then skill",
+                "@src/main.rs,$rev",
+                "@src/main.rs,".len(),
+            ),
+        ];
+
+        for (name, input, expected_start) in skill_cases {
+            let active = router
+                .detect(input, input.len(), &ctx)
+                .unwrap_or_else(|| panic!("{name}: `{input}` should activate skill trigger"));
+            assert_eq!(active.prefix, '$', "{name}");
+            assert_eq!(active.start_byte, expected_start, "{name}");
+            assert_eq!(active.end_byte, input.len(), "{name}");
+            assert_eq!(active.query, "rev", "{name}");
+            assert_eq!(active.candidates[0].label, "review", "{name}");
+            assert_eq!(
+                router.active_prefix(input, input.len()),
+                Some('$'),
+                "{name}"
+            );
+        }
+
+        let file_cases = [
+            (
+                "cjk before ascii path",
+                "看@src/main",
+                "看".len(),
+                "src/main.rs",
+            ),
+            (
+                "cjk before cjk path",
+                "看@文档/说明.md",
+                "看".len(),
+                "文档/说明.md",
+            ),
+            (
+                "skill then cjk then file",
+                "用$review看@main",
+                "用$review看".len(),
+                "src/main.rs",
+            ),
+        ];
+
+        for (name, input, expected_start, expected_label) in file_cases {
+            let active = router
+                .detect(input, input.len(), &ctx)
+                .unwrap_or_else(|| panic!("{name}: `{input}` should activate file trigger"));
+            assert_eq!(active.prefix, '@', "{name}");
+            assert_eq!(active.start_byte, expected_start, "{name}");
+            assert_eq!(active.end_byte, input.len(), "{name}");
+            assert_eq!(active.candidates[0].label, expected_label, "{name}");
+            assert_eq!(
+                router.active_prefix(input, input.len()),
+                Some('@'),
+                "{name}"
+            );
+        }
+
+        let mixed = "用$review看@main";
+        let mid_cursor = "用$review".len();
+        let mid_active = router
+            .detect(mixed, mid_cursor, &ctx)
+            .expect("mid-string cursor after skill");
+        assert_eq!(mid_active.prefix, '$');
+        assert_eq!(mid_active.start_byte, "用".len());
+        assert_eq!(mid_active.end_byte, mid_cursor);
+        assert_eq!(mid_active.candidates[0].label, "review");
+
+        assert_eq!(router.active_token_range("用$rev", 1), None);
+        assert_eq!(router.detect("用$rev", 1, &ctx), None);
+        let cjk_path = "看@文档/说明.md";
+        let mid_cjk_cursor = "看@文".len() + 1;
+        let floored = router
+            .detect(cjk_path, mid_cjk_cursor, &ctx)
+            .expect("floored mid-char cursor");
+        assert_eq!(floored.end_byte, "看@文".len());
+        assert_eq!(floored.query, "文");
+    }
+
+    #[test]
+    fn detect_suppresses_cjk_command_and_identifier_operator_repeat_triggers() {
+        let temp = TempDir::new().expect("tempdir");
+        std::fs::create_dir_all(temp.path().join("src")).expect("create src");
+        std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").expect("write main.rs");
+        let skills = sample_skills(temp.path());
+        let commands = CommandRegistry::with_builtins();
+        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
+        let ctx = TriggerContext {
+            commands: &commands,
+            skills: Some(&skills),
+            cwd: Some(temp.path()),
+            cached_files: None,
+        };
+
+        let suppressed = [
+            ("cjk before slash command", "用/help"),
+            ("ascii email", "foo@bar.com"),
+            ("non-cjk accented email", "café@bar.com"),
+            ("ascii identifier before skill", "a$review"),
+            ("repeated skill prefix", "$$review"),
+            ("cjk repeated skill prefix", "用$$review"),
+            ("repeated file prefix", "@@main"),
+            ("assignment before skill", "FOO=$review"),
+            ("slash before file", "path/@main"),
+            ("dot-slash before file", "./@main"),
+            ("closing paren before skill", ")$review"),
+            ("closing bracket before skill", "]$review"),
+            ("closing brace before skill", "}$review"),
+            ("closing angle before skill", ">$review"),
+        ];
+
+        for (name, input) in suppressed {
+            assert_eq!(
+                router.detect(input, input.len(), &ctx),
+                None,
+                "{name}: `{input}` must not activate a trigger"
+            );
+            assert_eq!(
+                router.active_prefix(input, input.len()),
+                None,
+                "{name}: `{input}` must not report an active prefix"
+            );
+        }
+    }
+
+    #[test]
+    fn expand_inline_skills_handles_cjk_punctuation_dedup_and_suppression() {
+        let temp = TempDir::new().expect("tempdir");
+        let skills = sample_skills(temp.path());
+
+        let cjk = expand_inline_skills("用$review检查一下", '$', &skills);
+        assert_eq!(cjk.matches(r#"<skill name="review">"#).count(), 1);
+        assert!(cjk.ends_with("用$review检查一下"));
+
+        let multi = expand_inline_skills("用$review，再用$help！再来$review。", '$', &skills);
+        let review_pos = multi
+            .find(r#"<skill name="review">"#)
+            .expect("review block");
+        let help_pos = multi.find(r#"<skill name="help">"#).expect("help block");
+        assert!(
+            review_pos < help_pos,
+            "blocks must preserve first appearance order"
+        );
+        assert_eq!(multi.matches(r#"<skill name="review">"#).count(), 1);
+        assert_eq!(multi.matches(r#"<skill name="help">"#).count(), 1);
+
+        for input in [
+            "($review)",
+            "[$review]",
+            "Please run $review.",
+            "Please run $review: check this",
+        ] {
+            let expanded = expand_inline_skills(input, '$', &skills);
+            assert_eq!(
+                expanded.matches(r#"<skill name="review">"#).count(),
+                1,
+                "`{input}` should expand"
+            );
+        }
+
+        for input in [
+            "$review.rs",
+            "$review/foo",
+            "a$review",
+            "$$review",
+            "FOO=$review",
+            "café$review",
+        ] {
+            assert_eq!(
+                expand_inline_skills(input, '$', &skills),
+                input,
+                "`{input}` must stay untouched"
             );
         }
     }

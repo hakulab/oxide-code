@@ -101,6 +101,8 @@ Trigger prefixes are configurable under `[tui.input.triggers]` in `config.toml` 
 | `@path` | Inline     | Workspace file completion (skips `.git`, `target`, and `node_modules`)                                                       |
 | `$name` | Inline     | Skill completion and submit-time expansion for known `user-invocable` skills (unknown tokens like `$HOME` stay untouched)    |
 
+Inline triggers (`@` and `$`) activate at the start of input or after whitespace, CJK characters, and prose or opening punctuation, while `/` remains line-start only.
+
 When `skill` and `command` share the same prefix, line-start completion merges command and skill candidates into one popup (commands win exact name collisions) and displays `[cmd]` / `[skill]` source tags only when candidates come from multiple sources. Mid-prompt completion shows only skill candidates without source tags.
 
 See [Overlays and Completion] for completion popup navigation keys.

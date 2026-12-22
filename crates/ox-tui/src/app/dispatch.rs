@@ -27,8 +27,7 @@ use crate::input::paste::{
 use crate::input::plain_char;
 use crate::input::text_input::TextInput;
 use crate::input::trigger::{
-    TriggerContext, TriggerRouter, collect_workspace_files, current_token_range,
-    expand_inline_skills,
+    TriggerContext, TriggerRouter, collect_workspace_files, expand_inline_skills,
 };
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::markdown::CodeBlockSnippet;
@@ -718,7 +717,7 @@ impl App {
         let router = TriggerRouter::from_config(&triggers);
         let text = self.composer.input.as_str();
         let cursor = self.composer.input.cursor();
-        let token_prefix = current_token_prefix(text, cursor);
+        let token_prefix = router.active_prefix(text, cursor);
         if token_prefix == Some(triggers.file) {
             if self.composer.cached_trigger_files.is_none()
                 && let Some(cwd) = self.session.cwd.as_deref()
@@ -1660,11 +1659,6 @@ pub(super) fn apply_text_input_command(input: &mut TextInput, command: CommandId
         CommandId::Redo => input.redo(),
         _ => false,
     }
-}
-
-fn current_token_prefix(text: &str, cursor: usize) -> Option<char> {
-    let (start, end) = current_token_range(text, cursor);
-    text[start..end].chars().next()
 }
 
 fn format_code_block_picker_item(

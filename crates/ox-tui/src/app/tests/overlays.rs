@@ -188,6 +188,46 @@ fn completion_popup_navigates_inserts_and_expands_inline_skills_on_submit() {
     assert!(submitted.ends_with("please $review $HOME"));
 }
 
+#[test]
+fn completion_popup_completes_and_expands_inline_skill_after_cjk_text() {
+    let temp = TempDir::new().expect("tempdir");
+    let skill_dir = temp.path().join("review");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join(SKILL_FILENAME),
+        indoc! {"
+            ---
+            name: review
+            description: Review changes
+            ---
+
+            Check edge cases carefully.
+        "},
+    )
+    .unwrap();
+    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
+    let mut app = test_app().with_skills(&skills);
+
+    type_text(&mut app, "用$rev");
+    let trigger = app.active_trigger().expect("cjk inline skill trigger");
+    assert_eq!(trigger.prefix, '$');
+    assert_eq!(trigger.start_byte, "用".len());
+    assert_eq!(app.handle_key(key(KeyCode::Tab)), None);
+    assert_eq!(app.input(), "用$review ");
+    assert!(app.active_trigger().is_none());
+
+    type_text(&mut app, "检查");
+    let Some(AppAction::Submit {
+        text: submitted, ..
+    }) = app.handle_key(key(KeyCode::Enter))
+    else {
+        panic!("expected submit action");
+    };
+    assert!(submitted.contains(r#"<skill name="review">"#));
+    assert!(submitted.contains("Check edge cases carefully."));
+    assert!(submitted.ends_with("用$review 检查"));
+}
+
 #[tokio::test]
 async fn permission_overlay_allows_and_denies_without_caching_allowlists() {
     let temp = TempDir::new().expect("create temp dir");
