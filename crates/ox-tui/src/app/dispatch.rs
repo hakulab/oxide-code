@@ -314,6 +314,7 @@ impl App {
                             self.close_task_preview();
                         }
                     }
+                    Some(FullscreenMode::EntryViewer(_)) => self.close_entry_viewer(),
                     None => {}
                 }
                 return None;
@@ -404,6 +405,7 @@ impl App {
             Some(FullscreenMode::Resume(_)) => self.handle_resume_key(key, now),
             Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_key(key),
             Some(FullscreenMode::TaskPreview(_)) => self.handle_task_preview_key(key, now),
+            Some(FullscreenMode::EntryViewer(_)) => self.handle_entry_viewer_key(key),
             None => None,
         }
     }
@@ -414,7 +416,12 @@ impl App {
                 state.confirm_delete.is_some() || state.renaming.is_some()
             }
             Some(FullscreenMode::TaskPreview(state)) => state.message_draft.is_some(),
-            Some(FullscreenMode::Rewind(_) | FullscreenMode::PluginView(_)) | None => false,
+            Some(
+                FullscreenMode::Rewind(_)
+                | FullscreenMode::PluginView(_)
+                | FullscreenMode::EntryViewer(_),
+            )
+            | None => false,
         }
     }
 

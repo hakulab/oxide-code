@@ -185,12 +185,14 @@ fn render_side_transcript(
 ) {
     render_entries(
         EntriesView {
-            entries: &side.entries,
+            tracked: &side.entries,
+            slice_start: 0,
             entry_offset: 0,
             hidden_turns: 0,
             scroll: &side.scroll,
             expand_overrides: side.expand_overrides(),
             markdown_caches: side.markdown_caches(),
+            render_cache: side.render_cache(),
             spinner_tick: app.spinner_tick(),
             surface: crate::app::CodeBlockSurface::SideChat,
             copied_block: app.copied_code_block(),

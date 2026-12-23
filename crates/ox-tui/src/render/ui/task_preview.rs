@@ -222,12 +222,14 @@ fn render_body(
 
     render_entries(
         EntriesView {
-            entries: &record.entries,
+            tracked: &record.entries,
+            slice_start: 0,
             entry_offset: record.evicted_entries(),
             hidden_turns: 0,
             scroll: &view.state.scroll,
             expand_overrides: view.state.expand.overrides(),
             markdown_caches: view.app.task_preview_markdown_caches(),
+            render_cache: view.app.task_preview_render_cache(),
             spinner_tick: view.app.spinner_tick(),
             surface: crate::app::CodeBlockSurface::TaskPreview,
             copied_block: view.app.copied_code_block(),

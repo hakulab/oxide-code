@@ -266,6 +266,21 @@ Opened by plugin slash commands that return a fullscreen view (such as `/stats`)
 | `r`                      | Refresh the plugin view                                              |
 | `Esc`, `q`               | Close the plugin view                                                |
 
+### Entry Viewer
+
+Opened by clicking `[Show all N lines]` on a large expanded tool call, shell output, thinking block, or compaction summary in the transcript, Side Chat, `/rewind`, or Task preview. Closing the viewer returns to the previous fullscreen mode when opened from `/rewind` or Task preview.
+
+| Key         | Description                                                                   |
+| ----------- | ----------------------------------------------------------------------------- |
+| `Up`, `k`   | Scroll up by 1 line                                                           |
+| `Down`, `j` | Scroll down by 1 line                                                         |
+| `PageUp`    | Scroll up by one page                                                         |
+| `PageDown`  | Scroll down by one page                                                       |
+| `Home`, `g` | Jump to the top of the entry                                                  |
+| `End`, `G`  | Jump to the bottom of the entry                                               |
+| `c`, `y`    | Copy the entry's full raw content to the clipboard                            |
+| `Esc`, `q`  | Close the entry viewer and return to the transcript or previous fullscreen UI |
+
 ## Mouse
 
 When mouse capture is enabled (the default), scrolling, clicking controls (buttons, rows, and footer actions), and clicking outside popups or overlays to dismiss them work across interactive surfaces. Additional interactions:
@@ -273,6 +288,7 @@ When mouse capture is enabled (the default), scrolling, clicking controls (butto
 | Surface                                        | Action                                                                   | Behavior                                                                                                    |
 | ---------------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
 | Transcript, Side Chat, `/rewind`, Task preview | Click tool call, shell output, compaction summary, or multi-line thought | Toggle expand or collapse on the clicked entry                                                              |
+| Transcript, Side Chat, `/rewind`, Task preview | Click `[Show all N lines]` action                                        | Open the fullscreen entry viewer for that entry                                                             |
 | Transcript, Side Chat, Task preview            | Click code block header `copy` button                                    | Copy the fenced code block's raw text to the clipboard                                                      |
 | `/rewind`, `/resume`                           | Double-click turn, session, or epoch                                     | Rewind to the turn, switch to the session, or fork from the archived epoch (single click selects)           |
 | `/resume`                                      | Click fold chevron                                                       | Expand or collapse a session's child branches and archived epochs                                           |
@@ -284,6 +300,7 @@ When mouse capture is enabled (the default), scrolling, clicking controls (butto
 | Statusline                                     | Click `context` segment                                                  | Open the Context Breakdown overlay (`/context`)                                                             |
 | Task preview                                   | Scroll wheel or click controls                                           | Scroll the preview output, expand or collapse all entries, or trigger footer actions                        |
 | Plugin view                                    | Click tabs, filters, footer, or wheel                                    | Switch tabs, cycle filters, scroll the view body, or copy, refresh, and close via footer actions            |
+| Entry viewer                                   | Scroll wheel or click footer actions                                     | Scroll the entry body, copy full raw content (`c copy`), or close the viewer (`q/Esc close`)                |
 
 For one-off native terminal text selection while capture is enabled, hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app). To toggle or set capture for the current session without modifying `config.toml`, run `/mouse [on | off | toggle]` (see [Commands]), select `toggle-mouse-capture` from `/palette`, or bind it under [`[keybindings]`][keybindings-config]. Single-chord bindings work globally across overlays, completion popups, side panes, and fullscreen modes without closing them, while multi-chord bindings trigger from the main composer.
 

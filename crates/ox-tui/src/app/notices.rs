@@ -156,7 +156,9 @@ impl App {
         match mode {
             FullscreenMode::Resume(state) => state.notice = None,
             FullscreenMode::TaskPreview(state) => state.notice = None,
-            FullscreenMode::Rewind(_) | FullscreenMode::PluginView(_) => {}
+            FullscreenMode::Rewind(_)
+            | FullscreenMode::PluginView(_)
+            | FullscreenMode::EntryViewer(_) => {}
         }
         self.fullscreen_notice = Some(FullscreenNotice {
             severity,

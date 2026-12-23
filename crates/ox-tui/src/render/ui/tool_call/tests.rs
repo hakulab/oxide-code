@@ -3,8 +3,9 @@ mod errors;
 mod header;
 mod summary;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr as _;
 
@@ -61,4 +62,137 @@ fn render_lines_at(
         },
     );
     out.iter().map(line_text).collect()
+}
+
+#[test]
+fn collapsed_fast_path_handles_oversized_arguments_and_large_output() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 80,
+            theme: &theme,
+            expanded: false,
+        },
+        glyphs: &glyphs,
+        running_glyph: "⠋",
+        inner_width: 80,
+        ascii: false,
+        now: Instant::now(),
+    };
+
+    let huge_args = format!(
+        r#"{{"payload":"{}"}}"#,
+        "x".repeat(ox_protocol::display::MAX_DISPLAY_BYTES + 256)
+    );
+    let huge_output: String = (1..=500)
+        .map(|i| format!("row-{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let ok_status = ToolCallStatus::Ok(huge_output);
+    let mut ok_out = Vec::new();
+    let action = render_tool_call(
+        &mut ok_out,
+        ToolCallView {
+            name: "dump",
+            arguments: &huge_args,
+            summary: None,
+            status: &ok_status,
+            display: None,
+            started_at: None,
+            duration: Some(Duration::from_millis(2_300)),
+        },
+        ctx,
+    );
+
+    assert_eq!(action, None);
+    assert_eq!(ok_out.len(), 1);
+    let header = line_text(&ok_out[0]);
+    assert!(header.contains("dump"), "header={header:?}");
+    assert!(header.contains("500 lines"), "header={header:?}");
+    assert!(header.contains("2.3s"), "header={header:?}");
+    assert!(header.width() <= 80, "header width overflow: {header:?}");
+}
+
+#[test]
+fn collapsed_fast_path_extracts_error_excerpt_and_suppresses_badge_duplicate() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 80,
+            theme: &theme,
+            expanded: false,
+        },
+        glyphs: &glyphs,
+        running_glyph: "⠋",
+        inner_width: 80,
+        ascii: false,
+        now: Instant::now(),
+    };
+
+    let err_display = ToolDisplay {
+        summary: Some("src/app.rs".into()),
+        preview: Some("compile failed".into()),
+        blocks: vec![
+            DisplayBlock::Code {
+                lang: Some("rs".into()),
+                title: None,
+                start_line: None,
+                content: "let x = 1;".into(),
+                truncated: false,
+                omitted_lines: None,
+            },
+            DisplayBlock::Text {
+                title: None,
+                content: "\n  error[E0308]: mismatched types\nhelp: try casting".into(),
+                is_error: true,
+                truncated: false,
+                omitted_lines: None,
+            },
+        ],
+    };
+    let err_status = ToolCallStatus::Error("raw fallback error".into());
+    let mut err_out = Vec::new();
+    _ = render_tool_call(
+        &mut err_out,
+        ToolCallView {
+            name: "check",
+            arguments: "",
+            summary: None,
+            status: &err_status,
+            display: Some(&err_display),
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+    assert_eq!(err_out.len(), 2);
+    assert!(
+        line_text(&err_out[1]).contains("error[E0308]: mismatched types"),
+        "expected is_error text block excerpt: {:?}",
+        line_text(&err_out[1])
+    );
+
+    let dup_display = ToolDisplay {
+        summary: None,
+        preview: Some("permission denied".into()),
+        blocks: Vec::new(),
+    };
+    let dup_status = ToolCallStatus::Error("Permission Denied".into());
+    let mut dup_out = Vec::new();
+    _ = render_tool_call(
+        &mut dup_out,
+        ToolCallView {
+            name: "write",
+            arguments: "",
+            summary: None,
+            status: &dup_status,
+            display: Some(&dup_display),
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+    assert_eq!(dup_out.len(), 1);
 }

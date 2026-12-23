@@ -12,13 +12,15 @@ use super::events::{
     apply_stream_event_to_entries, cancel_running_tool_calls, messages_to_transcript_entries,
 };
 use super::{
-    App, AppAction, ExpandOverrides, FocusTarget, NormalFocus, ScrollState, TranscriptEntry,
+    App, AppAction, ExpandOverrides, FocusTarget, NormalFocus, ScrollState, TrackedEntries,
+    TranscriptEntry,
 };
 use crate::input::keymap::CommandId;
 use crate::input::paste::normalize_pasted_text;
 use crate::input::plain_char;
 use crate::input::text_input::TextInput;
 use crate::render::markdown::MarkdownCache;
+use crate::render::transcript_cache::TranscriptRenderCache;
 
 #[derive(Debug)]
 pub struct SideChatState {
@@ -27,11 +29,12 @@ pub struct SideChatState {
     pub title: String,
     pub messages: Vec<Message>,
     /// Starts with the fork divider followed by side-chat turns only.
-    pub entries: Vec<TranscriptEntry>,
+    pub entries: TrackedEntries,
     pub(crate) input: TextInput,
     pub scroll: ScrollState,
     expand_overrides: ExpandOverrides,
     pub(crate) markdown_caches: RefCell<Vec<MarkdownCache>>,
+    pub(crate) render_cache: RefCell<TranscriptRenderCache>,
     pub streaming: bool,
     pub visible: bool,
 }
@@ -58,11 +61,12 @@ impl SideChatState {
             session_id,
             title,
             messages,
-            entries,
+            entries: TrackedEntries::from_vec(entries),
             input: TextInput::default(),
             scroll: ScrollState::new(),
             expand_overrides: ExpandOverrides::new(),
             markdown_caches: RefCell::new(Vec::new()),
+            render_cache: RefCell::new(TranscriptRenderCache::new()),
             streaming: false,
             visible: true,
         }
@@ -88,6 +92,10 @@ impl SideChatState {
 
     pub(crate) fn clear_expand_overrides(&mut self) {
         self.expand_overrides.clear();
+    }
+
+    pub(crate) const fn render_cache(&self) -> &RefCell<TranscriptRenderCache> {
+        &self.render_cache
     }
 
     #[must_use]
@@ -145,7 +153,7 @@ impl SideChatState {
                     .iter()
                     .rposition(|entry| matches!(entry, TranscriptEntry::User(_)))
                 {
-                    self.entries.remove(pos);
+                    _ = self.entries.remove(pos);
                     self.expand_overrides.remove_at(pos);
                     let mut caches = self.markdown_caches.borrow_mut();
                     if pos < caches.len() {

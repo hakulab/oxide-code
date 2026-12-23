@@ -10,6 +10,7 @@ use ox_core::plugin::PluginHint;
 use ox_core::session::is_user_turn;
 use ox_protocol::display::{ToolDisplay, sanitize_single_line};
 
+use super::TrackedEntries;
 use super::{App, AppStatus, FullscreenMode, ToolCallStatus, TranscriptEntry};
 use crate::hints::HintContext;
 
@@ -324,8 +325,15 @@ impl App {
         messages: Vec<Message>,
         has_compaction_summary: bool,
     ) {
-        if matches!(self.fullscreen, Some(FullscreenMode::Rewind(_))) {
-            self.cancel_rewind();
+        match self.fullscreen.as_ref() {
+            Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
+            Some(FullscreenMode::EntryViewer(state))
+                if matches!(state.return_to.as_deref(), Some(FullscreenMode::Rewind(_))) =>
+            {
+                self.close_entry_viewer();
+                self.cancel_rewind();
+            }
+            _ => {}
         }
         self.transcript
             .replace_transcript_from_messages_with_compaction(messages, has_compaction_summary);
@@ -434,7 +442,7 @@ impl App {
 }
 
 pub(super) fn apply_stream_event_to_entries(
-    entries: &mut Vec<TranscriptEntry>,
+    entries: &mut TrackedEntries,
     event: AgentEvent,
     now: Instant,
 ) -> Result<StreamEntryUpdate, AgentEvent> {
@@ -443,9 +451,15 @@ pub(super) fn apply_stream_event_to_entries(
             if text.is_empty() {
                 return Ok(StreamEntryUpdate::Unchanged);
             }
-            if let Some(TranscriptEntry::Assistant(existing)) = entries.last_mut() {
-                existing.push_str(&text);
-            } else {
+            let appended = entries.mutate_last_if(|last| {
+                if let TranscriptEntry::Assistant(existing) = last {
+                    existing.push_str(&text);
+                    true
+                } else {
+                    false
+                }
+            });
+            if !appended {
                 entries.push(TranscriptEntry::Assistant(text));
             }
             Ok(StreamEntryUpdate::Streaming)
@@ -455,9 +469,15 @@ pub(super) fn apply_stream_event_to_entries(
             if text.is_empty() {
                 return Ok(StreamEntryUpdate::Unchanged);
             }
-            if let Some(TranscriptEntry::Thinking(existing)) = entries.last_mut() {
-                existing.push_str(&text);
-            } else {
+            let appended = entries.mutate_last_if(|last| {
+                if let TranscriptEntry::Thinking(existing) = last {
+                    existing.push_str(&text);
+                    true
+                } else {
+                    false
+                }
+            });
+            if !appended {
                 entries.push(TranscriptEntry::Thinking(text));
             }
             Ok(StreamEntryUpdate::Thinking)
@@ -515,22 +535,34 @@ pub(super) fn apply_stream_event_to_entries(
     }
 }
 
-fn apply_tool_progress_to_entries(entries: &mut [TranscriptEntry], call_id: &str, detail: &str) {
-    if let Some(clean) = sanitize_single_line(detail)
-        && let Some(TranscriptEntry::ToolCall {
-            status: ToolCallStatus::Running(progress),
-            ..
-        }) = entries
-            .iter_mut()
-            .rev()
-            .find(|entry| matches!(entry, TranscriptEntry::ToolCall { id, .. } if id == call_id))
-    {
-        *progress = Some(clean);
+fn apply_tool_progress_to_entries(entries: &mut TrackedEntries, call_id: &str, detail: &str) {
+    if let Some(clean) = sanitize_single_line(detail) {
+        _ = entries.mutate_rev_find(
+            |entry| {
+                matches!(
+                    entry,
+                    TranscriptEntry::ToolCall {
+                        id,
+                        status: ToolCallStatus::Running(_),
+                        ..
+                    } if id == call_id
+                )
+            },
+            |entry| {
+                if let TranscriptEntry::ToolCall {
+                    status: ToolCallStatus::Running(progress),
+                    ..
+                } = entry
+                {
+                    *progress = Some(clean);
+                }
+            },
+        );
     }
 }
 
 fn apply_tool_result_to_entries(
-    entries: &mut Vec<TranscriptEntry>,
+    entries: &mut TrackedEntries,
     result: ToolResultUpdate,
     now: Instant,
 ) {
@@ -552,18 +584,23 @@ fn apply_tool_result_to_entries(
                 None
             }
         });
-    if let Some(TranscriptEntry::ToolCall {
-        status,
-        display,
-        started_at,
-        duration,
-        ..
-    }) = entries.iter_mut().rev().find(
+    if let Some(idx) = entries.iter().rposition(
         |entry| matches!(entry, TranscriptEntry::ToolCall { id, .. } if id == &result.call_id),
     ) {
-        *status = next_status;
-        *display = next_display;
-        *duration = started_at.map(|started| now.saturating_duration_since(started));
+        _ = entries.mutate_at(idx, |entry| {
+            if let TranscriptEntry::ToolCall {
+                status,
+                display,
+                started_at,
+                duration,
+                ..
+            } = entry
+            {
+                *status = next_status;
+                *display = next_display;
+                *duration = started_at.map(|started| now.saturating_duration_since(started));
+            }
+        });
     } else {
         entries.push(TranscriptEntry::ToolCall {
             id: result.call_id,
@@ -578,8 +615,8 @@ fn apply_tool_result_to_entries(
     }
 }
 
-pub(super) fn cancel_running_tool_calls(entries: &mut [TranscriptEntry], now: Instant) {
-    for entry in entries {
+pub(super) fn cancel_running_tool_calls(entries: &mut TrackedEntries, now: Instant) {
+    entries.mutate_each_if(|entry| {
         if let TranscriptEntry::ToolCall {
             status,
             started_at,
@@ -590,8 +627,11 @@ pub(super) fn cancel_running_tool_calls(entries: &mut [TranscriptEntry], now: In
         {
             *status = ToolCallStatus::Error(ox_core::CANCELLED_BY_USER_MESSAGE.to_owned());
             *duration = started_at.map(|started| now.saturating_duration_since(started));
+            true
+        } else {
+            false
         }
-    }
+    });
 }
 
 pub(crate) fn format_attachment_label(media_type: &str, filename: Option<&str>) -> String {

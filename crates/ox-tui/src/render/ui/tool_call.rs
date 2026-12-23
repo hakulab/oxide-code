@@ -14,6 +14,10 @@ use serde_json::Value;
 use unicode_width::UnicodeWidthStr as _;
 
 use self::blocks::{is_block_empty, render_display_blocks};
+use super::disclosure::{
+    BoundedBodySpec, INLINE_MAX_BODY_LINES, RenderedActionHit, bound_inline_body_lines,
+    cap_viewer_lines, push_capped_lines, push_viewer_cap_notice, slice_inline_head_tail,
+};
 use crate::app::ToolCallStatus;
 use crate::render::wrapping::{
     WrapOptions, ellipsis_for_width, truncate_to_width, wrap_owned_line,
@@ -119,12 +123,11 @@ pub(super) struct HeaderParts<'a> {
     pub(super) duration: Option<&'a str>,
 }
 
-struct NormalizedToolCall<'a> {
+struct ToolCallHeader<'a> {
     target: Option<String>,
     badge: Option<HeaderBadge<'a>>,
     duration: Option<String>,
     collapsed_error: Option<String>,
-    blocks: Vec<Cow<'a, DisplayBlock>>,
 }
 
 pub(super) struct GutterCtx<'a> {
@@ -159,6 +162,17 @@ impl<'a> GutterCtx<'a> {
             ascii,
         }
     }
+
+    pub(super) fn plain(theme: &'a Theme, inner_width: u16, ascii: bool) -> Self {
+        let width = usize::from(inner_width);
+        Self {
+            theme,
+            gutter: Span::raw(""),
+            width,
+            body_width: width,
+            ascii,
+        }
+    }
 }
 
 const fn rail_style(is_error: bool, theme: &Theme) -> Style {
@@ -169,11 +183,21 @@ const fn rail_style(is_error: bool, theme: &Theme) -> Style {
     }
 }
 
+#[cfg(test)]
 pub(super) fn render_tool_call(
     out: &mut Vec<Line<'static>>,
     call: ToolCallView<'_>,
     ctx: ToolCallCtx<'_>,
-) {
+) -> Option<RenderedActionHit> {
+    render_tool_call_with_action(out, call, ctx, true)
+}
+
+pub(super) fn render_tool_call_with_action(
+    out: &mut Vec<Line<'static>>,
+    call: ToolCallView<'_>,
+    ctx: ToolCallCtx<'_>,
+    show_action: bool,
+) -> Option<RenderedActionHit> {
     let theme = ctx.render.theme;
     let marker = if ctx.render.expanded {
         ctx.glyphs.tool_expanded.as_str()
@@ -187,7 +211,42 @@ pub(super) fn render_tool_call(
     };
 
     let width = usize::from(ctx.inner_width);
-    let normalized = normalize_tool_call(call, marker, icon, ctx);
+
+    if !ctx.render.expanded {
+        let header = normalize_tool_call_header(call, marker, icon, ctx);
+        out.push(build_header_line(
+            HeaderParts {
+                marker,
+                marker_style: theme.chrome.muted,
+                icon,
+                name: call.name,
+                header_style,
+                target: header.target.as_deref(),
+                target_style: theme.tool.body,
+                badge: header.badge,
+                duration: header.duration.as_deref(),
+            },
+            theme,
+            width,
+            ctx.ascii,
+        ));
+        if let Some(excerpt) = header.collapsed_error.as_deref() {
+            render_collapsed_error_line(out, excerpt, marker, width, theme, ctx.ascii);
+        }
+        return None;
+    }
+
+    let badge = resolve_badge(call, theme, ctx.glyphs);
+    let duration = effective_duration(call, ctx.now);
+    let (target, args_overflow) = resolve_target_and_args(
+        call,
+        marker,
+        icon,
+        badge.as_ref(),
+        duration.as_deref(),
+        ctx,
+        true,
+    );
 
     out.push(build_header_line(
         HeaderParts {
@@ -196,97 +255,337 @@ pub(super) fn render_tool_call(
             icon,
             name: call.name,
             header_style,
-            target: normalized.target.as_deref(),
+            target: target.as_deref(),
             target_style: theme.tool.body,
-            badge: normalized.badge,
-            duration: normalized.duration.as_deref(),
+            badge,
+            duration: duration.as_deref(),
         },
         theme,
         width,
         ctx.ascii,
     ));
 
-    if !ctx.render.expanded {
-        if let Some(excerpt) = normalized.collapsed_error.as_deref() {
-            render_collapsed_error_line(out, excerpt, marker, width, theme, ctx.ascii);
+    let is_error = matches!(call.status, ToolCallStatus::Error(_));
+    let gutter_ctx = GutterCtx::new(theme, marker, is_error, ctx.inner_width, ctx.ascii, None);
+    let (body_lines, pre_omitted) =
+        render_expanded_tool_body(call, target.as_deref(), args_overflow, &gutter_ctx);
+
+    let prefix_width = gutter_ctx.gutter.content.width();
+    bound_inline_body_lines(
+        out,
+        body_lines,
+        None,
+        &BoundedBodySpec {
+            prefix: gutter_ctx.gutter,
+            prefix_width,
+            inner_width: ctx.inner_width,
+            pre_omitted,
+            theme,
+            ascii: ctx.ascii,
+            show_action,
+        },
+    )
+}
+
+fn render_expanded_tool_body(
+    call: ToolCallView<'_>,
+    target: Option<&str>,
+    args_overflow: Option<DisplayBlock>,
+    gutter_ctx: &GutterCtx<'_>,
+) -> (Vec<Line<'static>>, usize) {
+    let theme = gutter_ctx.theme;
+    let explicit_blocks = collect_explicit_blocks(call.display, target);
+    let mut body_lines = Vec::new();
+    let mut pre_omitted = 0usize;
+
+    if explicit_blocks.is_empty() {
+        if let Some(overflow) = args_overflow {
+            pre_omitted += render_display_blocks(
+                &mut body_lines,
+                &[Cow::Owned(overflow)],
+                target,
+                gutter_ctx,
+                true,
+                None,
+            );
         }
+
+        let raw_output = match call.status {
+            ToolCallStatus::Ok(output) if !output.is_empty() => Some((output.as_str(), false)),
+            ToolCallStatus::Error(err) if !err.is_empty() => Some((err.as_str(), true)),
+            ToolCallStatus::Running(_) | ToolCallStatus::Ok(_) | ToolCallStatus::Error(_) => None,
+        };
+        if let Some((text, output_is_error)) = raw_output {
+            if !body_lines.is_empty() {
+                body_lines.push(Line::from(gutter_ctx.gutter.clone()));
+            }
+            if let Some(json_value) = parse_inline_json_output(text, output_is_error) {
+                let block = build_json_code_block(None, &json_value, false);
+                pre_omitted += render_display_blocks(
+                    &mut body_lines,
+                    &[Cow::Owned(block)],
+                    target,
+                    gutter_ctx,
+                    true,
+                    None,
+                );
+            } else {
+                let total_raw = text.lines().count();
+                let body_style = if output_is_error {
+                    theme.tool.error
+                } else {
+                    theme.tool.body
+                };
+                if total_raw > INLINE_MAX_BODY_LINES {
+                    let (selected, skipped) = slice_inline_head_tail(text.lines(), true);
+                    for (_, line) in selected {
+                        let clean = sanitize_body_line(line);
+                        push_gutter_line(
+                            &mut body_lines,
+                            Line::from(Span::styled(clean.into_owned(), body_style)),
+                            gutter_ctx,
+                        );
+                    }
+                    pre_omitted += skipped;
+                } else {
+                    let block = clamped_text_block(None, text, output_is_error);
+                    pre_omitted += render_display_blocks(
+                        &mut body_lines,
+                        &[Cow::Owned(block)],
+                        target,
+                        gutter_ctx,
+                        true,
+                        None,
+                    );
+                }
+            }
+        }
+    } else {
+        let mut blocks =
+            Vec::with_capacity(usize::from(args_overflow.is_some()) + explicit_blocks.len());
+        if let Some(overflow) = args_overflow {
+            blocks.push(Cow::Owned(overflow));
+        }
+        blocks.extend(explicit_blocks);
+        pre_omitted +=
+            render_display_blocks(&mut body_lines, &blocks, target, gutter_ctx, true, None);
+    }
+
+    (body_lines, pre_omitted)
+}
+
+pub(super) fn render_tool_call_full(
+    out: &mut Vec<Line<'static>>,
+    call: ToolCallView<'_>,
+    theme: &Theme,
+    width: u16,
+    ascii: bool,
+    max_lines: usize,
+) {
+    let gutter_ctx = GutterCtx::plain(theme, width, ascii);
+    let (target, args_overflow) = resolve_target_and_args_full(call, usize::from(width), ascii);
+    let explicit_blocks = collect_explicit_blocks(call.display, target.as_deref());
+
+    if !explicit_blocks.is_empty() {
+        let mut blocks =
+            Vec::with_capacity(usize::from(args_overflow.is_some()) + explicit_blocks.len());
+        if let Some(overflow) = args_overflow {
+            blocks.push(Cow::Owned(overflow));
+        }
+        blocks.extend(explicit_blocks);
+        let omitted = render_display_blocks(
+            out,
+            &blocks,
+            target.as_deref(),
+            &gutter_ctx,
+            false,
+            Some(max_lines),
+        );
+        finalize_viewer_cap(out, max_lines, omitted, theme, width, ascii);
         return;
     }
 
-    let is_error = matches!(call.status, ToolCallStatus::Error(_));
-    let gutter_ctx = GutterCtx::new(theme, marker, is_error, ctx.inner_width, ctx.ascii, None);
-    render_display_blocks(
+    let mut omitted = 0usize;
+    if let Some(overflow) = args_overflow {
+        omitted += render_display_blocks(
+            out,
+            &[Cow::Owned(overflow)],
+            target.as_deref(),
+            &gutter_ctx,
+            false,
+            Some(max_lines),
+        );
+    }
+
+    let raw_output = match call.status {
+        ToolCallStatus::Running(_) => {
+            if out.is_empty() {
+                out.push(Line::from(Span::styled("Running...", theme.tool.running)));
+            }
+            finalize_viewer_cap(out, max_lines, omitted, theme, width, ascii);
+            return;
+        }
+        ToolCallStatus::Ok(output) if !output.is_empty() => Some((output.as_str(), false)),
+        ToolCallStatus::Error(err) if !err.is_empty() => Some((err.as_str(), true)),
+        ToolCallStatus::Ok(_) | ToolCallStatus::Error(_) => None,
+    };
+
+    let Some((text, is_error)) = raw_output else {
+        if out.is_empty() {
+            out.push(Line::from(Span::styled("(no output)", theme.chrome.muted)));
+        }
+        finalize_viewer_cap(out, max_lines, omitted, theme, width, ascii);
+        return;
+    };
+
+    if out.len() >= max_lines {
+        let remaining = omitted.saturating_add(text.lines().count());
+        finalize_viewer_cap(out, max_lines, remaining, theme, width, ascii);
+        return;
+    }
+
+    if !out.is_empty() {
+        out.push(Line::default());
+    }
+
+    if let Some(json_value) = parse_inline_json_output(text, is_error) {
+        let block = build_json_code_block(None, &json_value, false);
+        omitted += render_display_blocks(
+            out,
+            &[Cow::Owned(block)],
+            target.as_deref(),
+            &gutter_ctx,
+            false,
+            Some(max_lines),
+        );
+        finalize_viewer_cap(out, max_lines, omitted, theme, width, ascii);
+        return;
+    }
+
+    let body_style = if is_error {
+        theme.tool.error
+    } else {
+        theme.tool.body
+    };
+    push_capped_lines(
         out,
-        &normalized.blocks,
-        normalized.target.as_deref(),
-        &gutter_ctx,
+        text.lines(),
+        max_lines,
+        theme,
+        width,
+        ascii,
+        |dst, raw_line| {
+            let clean = sanitize_body_line(raw_line);
+            push_gutter_line(
+                dst,
+                Line::from(Span::styled(clean.into_owned(), body_style)),
+                &gutter_ctx,
+            );
+        },
     );
 }
 
-fn normalize_tool_call<'a>(
+fn finalize_viewer_cap(
+    out: &mut Vec<Line<'static>>,
+    max_lines: usize,
+    extra_omitted: usize,
+    theme: &Theme,
+    width: u16,
+    ascii: bool,
+) {
+    if extra_omitted > 0 {
+        let overflow = out.len().saturating_sub(max_lines);
+        out.truncate(max_lines);
+        push_viewer_cap_notice(
+            out,
+            extra_omitted.saturating_add(overflow),
+            theme,
+            width,
+            ascii,
+        );
+    } else {
+        cap_viewer_lines(out, max_lines, theme, width, ascii);
+    }
+}
+
+pub(super) fn tool_call_title_target(call: ToolCallView<'_>) -> Option<String> {
+    if let Some(explicit) = explicit_summary(call) {
+        return Some(explicit);
+    }
+    summarize_args_with_options(call.arguments, 80, false, false, true).0
+}
+
+fn normalize_tool_call_header<'a>(
     call: ToolCallView<'a>,
     marker: &str,
     icon: &str,
     ctx: ToolCallCtx<'_>,
-) -> NormalizedToolCall<'a> {
+) -> ToolCallHeader<'a> {
     let badge = resolve_badge(call, ctx.render.theme, ctx.glyphs);
     let duration = effective_duration(call, ctx.now);
-    let (target, args_overflow) =
-        resolve_target_and_args(call, marker, icon, badge.as_ref(), duration.as_deref(), ctx);
-
-    let explicit_blocks: Vec<Cow<'a, DisplayBlock>> = call
-        .display
-        .map(|display| {
-            display
-                .blocks
-                .iter()
-                .filter(|block| !is_block_empty(block, target.as_deref()))
-                .map(Cow::Borrowed)
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let has_args_overflow = args_overflow.is_some();
-    let mut blocks =
-        Vec::with_capacity(usize::from(has_args_overflow) + explicit_blocks.len().max(1));
-    if let Some(overflow) = args_overflow {
-        blocks.push(Cow::Owned(overflow));
-    }
-
-    if explicit_blocks.is_empty() {
-        let synthesized = match call.status {
-            ToolCallStatus::Ok(output) if !output.is_empty() => {
-                Some(synthesize_output_block(output, false))
-            }
-            ToolCallStatus::Error(err) if !err.is_empty() => {
-                Some(synthesize_output_block(err, true))
-            }
-            ToolCallStatus::Running(_) | ToolCallStatus::Ok(_) | ToolCallStatus::Error(_) => None,
-        };
-        if let Some(block) = synthesized
-            && !is_block_empty(&block, target.as_deref())
-        {
-            blocks.push(Cow::Owned(block));
-        }
-    } else {
-        blocks.extend(explicit_blocks);
-    }
-
-    let output_blocks = &blocks[usize::from(has_args_overflow)..];
-    let collapsed_error = extract_collapsed_error(
-        call.status,
-        output_blocks,
+    let (target, _) = resolve_target_and_args(
+        call,
+        marker,
+        icon,
         badge.as_ref(),
-        usize::from(ctx.inner_width),
+        duration.as_deref(),
+        ctx,
+        false,
     );
+    let collapsed_error =
+        extract_collapsed_error_fast(call, badge.as_ref(), usize::from(ctx.inner_width));
 
-    NormalizedToolCall {
+    ToolCallHeader {
         target,
         badge,
         duration,
         collapsed_error,
-        blocks,
     }
+}
+
+fn collect_explicit_blocks<'a>(
+    display: Option<&'a ToolDisplay>,
+    target: Option<&str>,
+) -> Vec<Cow<'a, DisplayBlock>> {
+    display
+        .map(|display| {
+            display
+                .blocks
+                .iter()
+                .filter(|block| !is_block_empty(block, target))
+                .map(Cow::Borrowed)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn explicit_summary(call: ToolCallView<'_>) -> Option<String> {
+    call.display
+        .and_then(|d| d.summary.as_deref())
+        .and_then(sanitize_single_line_text)
+        .or_else(|| call.summary.and_then(sanitize_single_line_text))
+}
+
+fn resolve_target_and_args_full(
+    call: ToolCallView<'_>,
+    max_width: usize,
+    ascii: bool,
+) -> (Option<String>, Option<DisplayBlock>) {
+    if let Some(explicit) = explicit_summary(call) {
+        return (Some(explicit), None);
+    }
+    summarize_args_with_options(call.arguments, max_width, ascii, true, false)
+}
+
+fn parse_inline_json_output(text: &str, is_error: bool) -> Option<Value> {
+    if is_error || text.len() > MAX_DISPLAY_BYTES {
+        return None;
+    }
+    let trimmed = text.trim();
+    if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
+        return None;
+    }
+    serde_json::from_str::<Value>(trimmed).ok()
 }
 
 fn resolve_badge(
@@ -379,7 +678,7 @@ fn effective_duration(call: ToolCallView<'_>, now: Instant) -> Option<String> {
     }
 }
 
-fn format_duration(duration: Duration) -> Option<String> {
+pub(crate) fn format_duration(duration: Duration) -> Option<String> {
     let secs = duration.as_secs();
     if secs < 1 {
         return None;
@@ -405,13 +704,9 @@ fn resolve_target_and_args(
     badge: Option<&HeaderBadge<'_>>,
     duration: Option<&str>,
     ctx: ToolCallCtx<'_>,
+    build_overflow: bool,
 ) -> (Option<String>, Option<DisplayBlock>) {
-    if let Some(explicit) = call
-        .display
-        .and_then(|d| d.summary.as_deref())
-        .and_then(sanitize_single_line_text)
-        .or_else(|| call.summary.and_then(sanitize_single_line_text))
-    {
+    if let Some(explicit) = explicit_summary(call) {
         return (Some(explicit), None);
     }
 
@@ -423,7 +718,13 @@ fn resolve_target_and_args(
         badge,
         duration,
     );
-    summarize_args(call.arguments, target_budget, ctx.ascii)
+    summarize_args_with_options(
+        call.arguments,
+        target_budget,
+        ctx.ascii,
+        build_overflow,
+        true,
+    )
 }
 
 fn compute_target_budget(
@@ -445,24 +746,39 @@ fn compute_target_budget(
     remaining.saturating_sub(1)
 }
 
+#[cfg(test)]
 fn summarize_args(
     arguments: &str,
     max_width: usize,
     ascii: bool,
+) -> (Option<String>, Option<DisplayBlock>) {
+    summarize_args_with_options(arguments, max_width, ascii, true, true)
+}
+
+fn summarize_args_with_options(
+    arguments: &str,
+    max_width: usize,
+    ascii: bool,
+    build_overflow: bool,
+    clamp_overflow: bool,
 ) -> (Option<String>, Option<DisplayBlock>) {
     let trimmed = arguments.trim();
     if trimmed.is_empty() || trimmed == "{}" {
         return (None, None);
     }
 
-    let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+    let parsed = (trimmed.len() <= MAX_DISPLAY_BYTES)
+        .then(|| serde_json::from_str::<Value>(trimmed).ok())
+        .flatten();
+    let Some(value) = parsed else {
         let (target, truncated) = fit_single_line(
             sanitize_single_line_bounded(trimmed, max_width),
             max_width,
             ascii,
         );
-        let overflow = (truncated || trimmed.contains('\n') || trimmed.contains('\r'))
-            .then(|| clamped_text_block(Some("args".to_owned()), trimmed, false));
+        let overflow = (build_overflow
+            && (truncated || trimmed.contains('\n') || trimmed.contains('\r')))
+        .then(|| build_text_block(Some("args".to_owned()), trimmed, false, clamp_overflow));
         return (target, overflow);
     };
 
@@ -487,23 +803,37 @@ fn summarize_args(
                         };
                         (target, truncated || key_lossy || !s.is_empty())
                     };
-                let overflow = force_overflow.then(|| {
+                let overflow = (build_overflow && force_overflow).then(|| {
                     let title = sanitize_single_line_text(k).unwrap_or_else(|| "args".to_owned());
-                    clamped_text_block(Some(title), s, false)
+                    build_text_block(Some(title), s, false, clamp_overflow)
                 });
                 return (target, overflow);
             }
-            summarize_object_pairs(map, &value, max_width, ascii)
+            summarize_object_pairs(
+                map,
+                &value,
+                max_width,
+                ascii,
+                build_overflow,
+                clamp_overflow,
+            )
         }
-        Value::Object(map) => summarize_object_pairs(map, &value, max_width, ascii),
+        Value::Object(map) => summarize_object_pairs(
+            map,
+            &value,
+            max_width,
+            ascii,
+            build_overflow,
+            clamp_overflow,
+        ),
         _ => {
             let (target, truncated) = fit_single_line(
                 sanitize_single_line_bounded(trimmed, max_width),
                 max_width,
                 ascii,
             );
-            let overflow =
-                truncated.then(|| clamped_json_code_block(Some("args".to_owned()), &value));
+            let overflow = (build_overflow && truncated)
+                .then(|| build_json_code_block(Some("args".to_owned()), &value, clamp_overflow));
             (target, overflow)
         }
     }
@@ -541,11 +871,14 @@ fn summarize_object_pairs(
     raw_value: &Value,
     max_width: usize,
     ascii: bool,
+    build_overflow: bool,
+    clamp_overflow: bool,
 ) -> (Option<String>, Option<DisplayBlock>) {
     if max_width == 0 {
         return (
             None,
-            Some(clamped_json_code_block(Some("args".to_owned()), raw_value)),
+            build_overflow
+                .then(|| build_json_code_block(Some("args".to_owned()), raw_value, clamp_overflow)),
         );
     }
 
@@ -604,7 +937,8 @@ fn summarize_object_pairs(
     }
 
     let target = (!parts.is_empty()).then(|| parts.join(" "));
-    let overflow = lossy.then(|| clamped_json_code_block(Some("args".to_owned()), raw_value));
+    let overflow = (build_overflow && lossy)
+        .then(|| build_json_code_block(Some("args".to_owned()), raw_value, clamp_overflow));
     (target, overflow)
 }
 
@@ -770,17 +1104,39 @@ fn truncate_pair(
     fallback()
 }
 
-fn synthesize_output_block(text: &str, is_error: bool) -> DisplayBlock {
-    if !is_error && text.len() <= MAX_DISPLAY_BYTES {
-        let trimmed = text.trim();
-        if (trimmed.starts_with('{') || trimmed.starts_with('['))
-            && let Ok(value) = serde_json::from_str::<Value>(trimmed)
-        {
-            return clamped_json_code_block(None, &value);
+fn build_text_block(
+    title: Option<String>,
+    content: &str,
+    is_error: bool,
+    clamp: bool,
+) -> DisplayBlock {
+    if clamp {
+        clamped_text_block(title, content, is_error)
+    } else {
+        DisplayBlock::Text {
+            title,
+            content: content.to_owned(),
+            is_error,
+            truncated: false,
+            omitted_lines: None,
         }
     }
+}
 
-    clamped_text_block(None, text, is_error)
+fn build_json_code_block(title: Option<String>, value: &Value, clamp: bool) -> DisplayBlock {
+    if clamp {
+        clamped_json_code_block(title, value)
+    } else {
+        let pretty = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
+        DisplayBlock::Code {
+            lang: Some("json".to_owned()),
+            title,
+            start_line: None,
+            content: pretty,
+            truncated: false,
+            omitted_lines: None,
+        }
+    }
 }
 
 fn clamped_json_code_block(title: Option<String>, value: &Value) -> DisplayBlock {
@@ -809,13 +1165,12 @@ fn clamped_text_block(title: Option<String>, content: &str, is_error: bool) -> D
     }
 }
 
-fn extract_collapsed_error(
-    status: &ToolCallStatus,
-    blocks: &[Cow<'_, DisplayBlock>],
+fn extract_collapsed_error_fast(
+    call: ToolCallView<'_>,
     badge: Option<&HeaderBadge<'_>>,
     max_width: usize,
 ) -> Option<String> {
-    let ToolCallStatus::Error(err) = status else {
+    let ToolCallStatus::Error(err) = call.status else {
         return None;
     };
 
@@ -825,9 +1180,10 @@ fn extract_collapsed_error(
     };
     let line_budget = max_width.max(badge_w);
 
+    let blocks = call.display.map_or(&[][..], |d| d.blocks.as_slice());
     let excerpt = blocks
         .iter()
-        .find_map(|block| match block.as_ref() {
+        .find_map(|block| match block {
             DisplayBlock::Text {
                 content,
                 is_error: true,
@@ -836,7 +1192,7 @@ fn extract_collapsed_error(
             _ => None,
         })
         .or_else(|| {
-            blocks.iter().find_map(|block| match block.as_ref() {
+            blocks.iter().find_map(|block| match block {
                 DisplayBlock::Text { content, .. }
                 | DisplayBlock::Code { content, .. }
                 | DisplayBlock::Markdown { content, .. } => {
@@ -1030,9 +1386,14 @@ fn push_gutter_line_with_indent(
     gutter_ctx: &GutterCtx<'_>,
     hanging_indent: bool,
 ) {
+    let indent = if gutter_ctx.gutter.content.is_empty() {
+        Vec::new()
+    } else {
+        vec![gutter_ctx.gutter.clone()]
+    };
     let options = WrapOptions::new(gutter_ctx.width)
-        .initial_indent(vec![gutter_ctx.gutter.clone()])
-        .subsequent_indent(vec![gutter_ctx.gutter.clone()])
+        .initial_indent(indent.clone())
+        .subsequent_indent(indent)
         .hanging_indent(hanging_indent);
     out.extend(wrap_owned_line(line, &options));
 }

@@ -1252,3 +1252,303 @@ fn collapsed_thinking_app(thinking: &str, cfg: Option<TuiConfig>) -> App {
     app.apply_agent_event(AgentEvent::ThinkingDelta(thinking.to_owned()));
     app
 }
+
+#[test]
+fn tier1_inline_disclosure_bounds_thinking_and_remaps_compaction_summary_code_hits() {
+    let mut thinking_app = test_app();
+    let thoughts = (1..=25)
+        .map(|i| format!("thought-step-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    thinking_app.apply_agent_event(AgentEvent::ThinkingDelta(thoughts));
+    thinking_app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    thinking_app.set_expanded(true);
+
+    let thinking_view = render_to_string(&thinking_app, 80, 28);
+    assert!(thinking_view.contains("thought-step-01") && thinking_view.contains("thought-step-08"));
+    assert!(!thinking_view.contains("thought-step-12"));
+    assert!(thinking_view.contains("thought-step-20") && thinking_view.contains("thought-step-25"));
+    assert!(thinking_view.contains("… 11 lines omitted"));
+    assert!(thinking_view.contains("[Show all 25 lines]"));
+
+    let mut summary_parts = vec![
+        "```rs\nfn head_code() {}\n```".to_owned(),
+        String::new(),
+        "mid-01".to_owned(),
+        "mid-02".to_owned(),
+        "mid-03".to_owned(),
+        "mid-04".to_owned(),
+        "mid-05".to_owned(),
+        "mid-06".to_owned(),
+        "```rs\nfn omitted_middle() {}\n```".to_owned(),
+        String::new(),
+    ];
+    for i in 7..=16 {
+        summary_parts.push(format!("mid-{i:02}"));
+    }
+    summary_parts.push(String::new());
+    summary_parts.push("```rs\nfn tail_code() {}\n```".to_owned());
+    let summary_md = summary_parts.join("\n");
+    let wrapped_summary = format!("<compaction-summary>\n{summary_md}\n</compaction-summary>");
+
+    let mut compact_app =
+        test_app().with_messages_and_compaction(vec![Message::user(wrapped_summary)], true);
+    compact_app.set_expanded(true);
+
+    let buf = render_buffer(&compact_app, 80, 28);
+    let rendered = crate::test_support::buffer_text(&buf);
+    assert!(rendered.contains("fn head_code() {}"));
+    assert!(!rendered.contains("fn omitted_middle() {}"));
+    assert!(rendered.contains("fn tail_code() {}"));
+    assert!(rendered.contains("lines omitted"));
+    assert!(rendered.contains("[Show all"));
+
+    let copy_label = compact_app.tui_config().glyphs.code_copy_label();
+    let mut copy_clicks = Vec::new();
+    for y in 0..buf.area.height {
+        let row = crate::test_support::row_text(&buf, y);
+        if let Some(byte_idx) = row.find(copy_label.as_ref()) {
+            let col = u16::try_from(unicode_width::UnicodeWidthStr::width(&row[..byte_idx]))
+                .expect("col fits in u16");
+            if let Some(AppAction::CopyCodeBlock { block, text }) =
+                compact_app.handle_mouse(MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: col,
+                    row: y,
+                    modifiers: KeyModifiers::NONE,
+                })
+            {
+                copy_clicks.push((block.block_idx, text));
+            }
+        }
+    }
+    assert_eq!(
+        copy_clicks,
+        vec![
+            (0, "fn head_code() {}\n".to_owned()),
+            (2, "fn tail_code() {}\n".to_owned()),
+        ],
+        "head and tail code-block hits must survive remapping while omitted middle hit is dropped"
+    );
+}
+
+#[test]
+fn transcript_render_cache_tracks_exact_rerender_counts_on_scroll_spinner_and_deltas() {
+    let mut app = seed_cached_transcript_app();
+    _ = render_buffer(&app, 80, 16);
+    assert_eq!(app.transcript_render_cache().borrow().render_count(), 5);
+
+    app.transcript_render_cache()
+        .borrow_mut()
+        .reset_render_count();
+    app.handle_key(shift(KeyCode::Up));
+    _ = render_buffer(&app, 80, 16);
+    assert_eq!(app.transcript_render_cache().borrow().render_count(), 0);
+
+    app.tick_spinner();
+    _ = render_buffer(&app, 80, 16);
+    assert_eq!(app.transcript_render_cache().borrow().render_count(), 0);
+
+    let tool_idx = app
+        .entries()
+        .iter()
+        .position(|e| matches!(e, crate::app::TranscriptEntry::ToolCall { .. }))
+        .expect("tool entry");
+    app.toggle_entry_expanded(tool_idx);
+    _ = render_buffer(&app, 80, 16);
+    assert_eq!(app.transcript_render_cache().borrow().render_count(), 1);
+
+    app.transcript_render_cache()
+        .borrow_mut()
+        .reset_render_count();
+    app.apply_agent_event(AgentEvent::TextDelta("hello".into()));
+    _ = render_buffer(&app, 80, 16);
+    assert_eq!(app.transcript_render_cache().borrow().render_count(), 1);
+
+    app.transcript_render_cache()
+        .borrow_mut()
+        .reset_render_count();
+    app.apply_agent_event(AgentEvent::TextDelta(" world".into()));
+    _ = render_buffer(&app, 80, 16);
+    assert_eq!(app.transcript_render_cache().borrow().render_count(), 1);
+
+    app.transcript_render_cache()
+        .borrow_mut()
+        .reset_render_count();
+    app.apply_agent_event(AgentEvent::ThinkingDelta("step".into()));
+    _ = render_buffer(&app, 80, 16);
+    assert_eq!(app.transcript_render_cache().borrow().render_count(), 1);
+
+    app.transcript_render_cache()
+        .borrow_mut()
+        .reset_render_count();
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "t_run".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({"cmd": "sleep 1"}),
+        summary: Some("sleep 1".into()),
+    });
+    _ = render_buffer(&app, 80, 16);
+    assert_eq!(app.transcript_render_cache().borrow().render_count(), 1);
+
+    app.transcript_render_cache()
+        .borrow_mut()
+        .reset_render_count();
+    app.tick_spinner();
+    _ = render_buffer(&app, 80, 16);
+    assert_eq!(app.transcript_render_cache().borrow().render_count(), 1);
+
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "t_run".into(),
+        name: "bash".into(),
+        content: "done".into(),
+        is_error: false,
+        display: None,
+    });
+    _ = render_buffer(&app, 80, 16);
+
+    app.transcript_render_cache()
+        .borrow_mut()
+        .reset_render_count();
+    app.mark_code_block_copied(crate::app::CodeBlockId {
+        surface: crate::app::CodeBlockSurface::Transcript,
+        entry_idx: 2,
+        block_idx: 0,
+    });
+    _ = render_buffer(&app, 80, 16);
+    assert_eq!(app.transcript_render_cache().borrow().render_count(), 1);
+}
+
+#[test]
+fn transcript_render_cache_invalidates_on_style_changes_and_mutations() {
+    let mut app = seed_cached_transcript_app();
+    let total_entries = app.entries().len();
+    _ = render_buffer(&app, 80, 16);
+
+    app.transcript_render_cache()
+        .borrow_mut()
+        .reset_render_count();
+    _ = render_buffer(&app, 92, 16);
+    assert_eq!(
+        app.transcript_render_cache().borrow().render_count(),
+        total_entries
+    );
+
+    app.transcript_render_cache()
+        .borrow_mut()
+        .reset_render_count();
+    type_text(&mut app, "/theme");
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Down));
+    _ = render_buffer(&app, 92, 16);
+    assert_eq!(
+        app.transcript_render_cache().borrow().render_count(),
+        total_entries
+    );
+
+    app.transcript_render_cache()
+        .borrow_mut()
+        .reset_render_count();
+    app.handle_key(key(KeyCode::Esc));
+    _ = render_buffer(&app, 92, 16);
+    assert_eq!(
+        app.transcript_render_cache().borrow().render_count(),
+        total_entries
+    );
+
+    let mut cfg = app.tui_config().clone();
+    cfg.chrome.density = Density::Compact;
+    app = app.with_tui_config(cfg);
+    app.transcript_render_cache()
+        .borrow_mut()
+        .reset_render_count();
+    _ = render_buffer(&app, 92, 16);
+    assert_eq!(
+        app.transcript_render_cache().borrow().render_count(),
+        total_entries
+    );
+
+    app.clear_screen(Some(1));
+    let cleared = render_to_string(&app, 92, 16);
+    assert!(cleared.contains("earlier turn hidden") && !cleared.contains("turn 1"));
+
+    assert!(app.apply_rewind(1, false).is_some());
+    assert!(render_to_string(&app, 92, 16).contains("rewound to before turn #2"));
+
+    app.submit_user_message("ephemeral prompt".into(), Vec::new());
+    _ = render_buffer(&app, 92, 16);
+    app.apply_agent_event(AgentEvent::PromptRejected {
+        reason: "policy".into(),
+    });
+    let rejected = render_to_string(&app, 92, 16);
+    assert!(!rejected.contains("ephemeral prompt") && rejected.contains("Blocked by hook: policy"));
+
+    let mut task_app = test_app();
+    task_app.apply_team_event(spawn_subagent_event(
+        "worker",
+        "running task",
+        TeammateState::Running,
+    ));
+    assert!(task_app.open_task_preview(0));
+    task_app.apply_team_event(ox_core::subagent::TeamEvent::AgentEvent {
+        name: "worker".into(),
+        event: AgentEvent::Error("initial-warm".into()),
+    });
+    _ = render_buffer(&task_app, 90, 16);
+    for i in 0..(crate::app::MAX_TASK_PREVIEW_ENTRIES + 5) {
+        task_app.apply_team_event(ox_core::subagent::TeamEvent::AgentEvent {
+            name: "worker".into(),
+            event: AgentEvent::Error(format!("task-msg-{i}")),
+        });
+    }
+    let task_view = render_to_string(&task_app, 90, 16);
+    assert!(
+        task_view.contains(&format!(
+            "task-msg-{}",
+            crate::app::MAX_TASK_PREVIEW_ENTRIES + 4
+        )),
+        "task preview cache must stay in sync after enforce_preview_bounds:\n{task_view}"
+    );
+}
+
+fn seed_cached_transcript_app() -> crate::app::App {
+    let mut app = test_app();
+    app.set_task_clock_override(Some(std::time::Instant::now()));
+    app.submit_user_message("turn 1".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ThinkingDelta("plan".into()));
+    app.apply_agent_event(AgentEvent::TextDelta("```rs\nfn cached() {}\n```".into()));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![Message::user("turn 1"), Message::assistant("done")],
+    });
+    app.submit_user_message("turn 2".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "t1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({"path": "a.rs"}),
+        summary: Some("a.rs".into()),
+    });
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "t1".into(),
+        name: "read".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: None,
+    });
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![
+            Message::user("turn 1"),
+            Message::assistant("done"),
+            Message::user("turn 2"),
+            Message::assistant("done 2"),
+        ],
+    });
+    app
+}

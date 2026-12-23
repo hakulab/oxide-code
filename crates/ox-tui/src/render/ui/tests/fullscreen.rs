@@ -1,8 +1,11 @@
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use insta::assert_snapshot;
+use ox_core::agent::AgentEvent;
 use ox_core::message::Message;
 use ox_core::session::ForkPoint;
+use ox_core::subagent::{TeamEvent, TeammateState};
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
+use ox_protocol::display::{DisplayBlock, DisplayField, ToolDisplay};
 use ratatui::layout::Position;
 use unicode_width::UnicodeWidthStr as _;
 
@@ -10,9 +13,16 @@ use super::{
     ctrl, key, render_buffer, render_frame, render_snapshot, render_snapshot_matrix,
     render_to_string, row_text, test_app, test_app_with_sessions, type_text,
 };
-use crate::app::{App, FullscreenMode, ResumeState};
+use crate::app::{
+    App, EntryViewerSource, FullscreenMode, MAX_TASK_PREVIEW_ENTRIES, ResumeState, TaskId,
+    ToolCallStatus, TranscriptEntry, entry_viewer_copy_text,
+};
+use crate::render::ui::entry_viewer::build_entry_viewer_lines;
 use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
-use crate::test_support::TEST_WALL_CLOCK_MS;
+use crate::style::theme::Theme;
+use crate::test_support::{
+    TEST_WALL_CLOCK_MS, enqueue_bash_permission, find_text, line_text, spawn_subagent_event,
+};
 
 #[test]
 fn render_fullscreen_rewind_shows_transcript_and_footer() {
@@ -636,5 +646,460 @@ fn resume_places_cursor_on_search_bar_and_rename_footer() {
         rename_cursor,
         Position::new(expected_rename_x, 13),
         "/resume rename mode should place terminal cursor on the rename footer"
+    );
+}
+
+#[test]
+fn entry_viewer_renders_full_shell_and_tool_call_with_scroll_and_copy() {
+    let shell_250: String = (1..=250)
+        .map(|i| format!("shell-line-{i:03}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let tool_250: String = (1..=250)
+        .map(|i| format!("tool-line-{i:03}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut app = test_app();
+    app.record_shell_result("seq 250".into(), shell_250.clone(), Some(0), true);
+    app.apply_agent_event(ox_core::agent::AgentEvent::ToolCallStart {
+        id: "c_big".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({"path": "big.log"}),
+        summary: Some("big.log".into()),
+    });
+    app.apply_agent_event(ox_core::agent::AgentEvent::ToolResult {
+        call_id: "c_big".into(),
+        name: "read".into(),
+        content: tool_250,
+        is_error: false,
+        display: None,
+    });
+
+    assert!(app.open_entry_viewer(crate::app::EntryViewerSource::Transcript, 0));
+    let top_view = render_to_string(&app, 80, 14);
+    assert!(top_view.contains("!seq 250 (exit 0)") && top_view.contains("250 lines"));
+    assert!(top_view.contains("shell-line-001") && top_view.contains("1-10 / 250"));
+
+    app.handle_key(key('j'));
+    app.handle_key(key(KeyCode::Down));
+    let scrolled_down = render_to_string(&app, 80, 14);
+    assert!(
+        !scrolled_down.contains("shell-line-001")
+            && scrolled_down.contains("shell-line-003")
+            && scrolled_down.contains("3-12 / 250"),
+        "expected viewport shifted by 2 rows:\n{scrolled_down}"
+    );
+
+    app.handle_key(key('k'));
+    app.handle_key(key(KeyCode::Up));
+    let scrolled_back = render_to_string(&app, 80, 14);
+    assert!(scrolled_back.contains("shell-line-001") && scrolled_back.contains("1-10 / 250"));
+
+    app.handle_key(key(KeyCode::PageDown));
+    let paged_down = render_to_string(&app, 80, 14);
+    assert!(
+        !paged_down.contains("shell-line-001")
+            && paged_down.contains("shell-line-009")
+            && paged_down.contains("9-18 / 250"),
+        "expected PageDown viewport shift:\n{paged_down}"
+    );
+    app.handle_key(key(KeyCode::PageUp));
+    let paged_up = render_to_string(&app, 80, 14);
+    assert!(paged_up.contains("shell-line-001") && paged_up.contains("1-10 / 250"));
+
+    app.handle_key(key('G'));
+    let bottom_view = render_to_string(&app, 80, 14);
+    assert!(bottom_view.contains("shell-line-250") && bottom_view.contains("241-250 / 250"));
+
+    app.handle_key(key('g'));
+    assert!(render_to_string(&app, 80, 14).contains("shell-line-001"));
+
+    assert_eq!(
+        app.handle_key(key('c')),
+        Some(crate::app::AppAction::CopyToClipboard(shell_250.clone()))
+    );
+    assert_eq!(
+        app.handle_key(key('y')),
+        Some(crate::app::AppAction::CopyToClipboard(shell_250))
+    );
+    app.set_fullscreen_notice(
+        crate::notices::NoticeSeverity::Info,
+        "Copied to clipboard",
+        std::time::Duration::from_secs(2),
+    );
+    assert!(render_to_string(&app, 80, 14).contains("Copied to clipboard"));
+
+    app.handle_key(key('q'));
+    assert!(app.fullscreen().is_none());
+
+    assert!(app.open_entry_viewer(crate::app::EntryViewerSource::Transcript, 1));
+    let tool_top = render_to_string(&app, 80, 14);
+    assert!(tool_top.contains("read") && tool_top.contains("big.log"));
+    assert!(tool_top.contains("tool-line-001"));
+    app.handle_key(key(KeyCode::End));
+    assert!(render_to_string(&app, 80, 14).contains("tool-line-250"));
+    app.handle_key(ctrl('c'));
+    assert!(app.fullscreen().is_none());
+}
+
+#[test]
+fn entry_viewer_caps_past_max_lines_and_preemption_restores_rewind_expand() {
+    let over_cap_count = crate::render::ui::disclosure::ENTRY_VIEWER_MAX_LINES + 20;
+    let huge_shell: String = (1..=over_cap_count)
+        .map(|i| format!("cap-row-{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut cap_app = test_app();
+    cap_app.record_shell_result("seq huge".into(), huge_shell.clone(), Some(0), true);
+    assert!(cap_app.open_entry_viewer(crate::app::EntryViewerSource::Transcript, 0));
+    _ = render_to_string(&cap_app, 90, 14);
+    cap_app.handle_key(key('G'));
+    let cap_bottom = render_to_string(&cap_app, 90, 14);
+    assert!(
+        cap_bottom.contains("… +20 more lines (press c to copy full content)"),
+        "expected cap notice at bottom:\n{cap_bottom}"
+    );
+    assert_eq!(
+        cap_app.handle_key(key('c')),
+        Some(crate::app::AppAction::CopyToClipboard(huge_shell))
+    );
+
+    let mut rewind_app = test_app().with_messages(vec![
+        Message::user("turn 1"),
+        Message::assistant("answer 1"),
+    ]);
+    rewind_app.record_shell_result("seq 25".into(), "row\n".repeat(25), Some(0), true);
+    assert!(!rewind_app.expanded());
+    type_text(&mut rewind_app, "/rewind");
+    rewind_app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(
+        rewind_app.fullscreen(),
+        Some(FullscreenMode::Rewind(_))
+    ));
+    rewind_app.handle_key(ctrl('o'));
+    match rewind_app.fullscreen() {
+        Some(FullscreenMode::Rewind(rewind_state)) => {
+            assert!(rewind_state.expand.default_expanded());
+        }
+        other => panic!("expected Rewind fullscreen mode, got {other:?}"),
+    }
+    assert!(!rewind_app.expanded());
+    assert!(rewind_app.open_entry_viewer(crate::app::EntryViewerSource::Rewind, 2));
+    assert!(matches!(
+        rewind_app.fullscreen(),
+        Some(FullscreenMode::EntryViewer(_))
+    ));
+
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    rewind_app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
+        "bash",
+        serde_json::json!({"command": "echo hi"}),
+        None,
+        tx,
+    ));
+    assert!(rewind_app.fullscreen().is_none());
+    assert!(
+        !rewind_app.expanded(),
+        "permission preemption of EntryViewer wrapping Rewind must preserve main expand state"
+    );
+    assert!(rewind_app.active_permission_prompt().is_some());
+}
+
+#[test]
+fn entry_viewer_copy_text_covers_entry_variants() {
+    let display_fields = ToolDisplay {
+        summary: Some("meta".into()),
+        preview: None,
+        blocks: vec![DisplayBlock::Fields {
+            title: Some("Details".into()),
+            fields: vec![
+                DisplayField {
+                    key: "host".into(),
+                    value: "localhost".into(),
+                },
+                DisplayField {
+                    key: "port".into(),
+                    value: "8080".into(),
+                },
+            ],
+        }],
+    };
+    let copy_cases: Vec<(&str, TranscriptEntry, Option<&str>)> = vec![
+        (
+            "tool ok text wins",
+            TranscriptEntry::ToolCall {
+                id: "1".into(),
+                name: "read".into(),
+                arguments: r#"{"path":"a"}"#.into(),
+                summary: None,
+                status: ToolCallStatus::Ok("body-ok".into()),
+                display: Some(display_fields.clone()),
+                started_at: None,
+                duration: None,
+            },
+            Some("body-ok"),
+        ),
+        (
+            "tool display blocks fallback when status empty",
+            TranscriptEntry::ToolCall {
+                id: "2".into(),
+                name: "inspect".into(),
+                arguments: r#"{"id":1}"#.into(),
+                summary: None,
+                status: ToolCallStatus::Ok(String::new()),
+                display: Some(display_fields),
+                started_at: None,
+                duration: None,
+            },
+            Some("host: localhost\nport: 8080"),
+        ),
+        (
+            "tool arguments fallback when running without display",
+            TranscriptEntry::ToolCall {
+                id: "3".into(),
+                name: "bash".into(),
+                arguments: r#"{"cmd":"ls"}"#.into(),
+                summary: None,
+                status: ToolCallStatus::Running(None),
+                display: None,
+                started_at: None,
+                duration: None,
+            },
+            Some(r#"{"cmd":"ls"}"#),
+        ),
+        (
+            "thinking trims trailing whitespace",
+            TranscriptEntry::Thinking("step 1\nstep 2\n\n".into()),
+            Some("step 1\nstep 2"),
+        ),
+        (
+            "shell falls back to command when output empty",
+            TranscriptEntry::Shell {
+                command: "true".into(),
+                output: String::new(),
+                exit_code: Some(0),
+                injected: false,
+            },
+            Some("true"),
+        ),
+        (
+            "compaction summary trims",
+            TranscriptEntry::CompactionSummary {
+                summary: "  kept summary  ".into(),
+                archived_session_id: Some("session-1".into()),
+                archived_seq_range: Some((1, 5)),
+            },
+            Some("kept summary"),
+        ),
+    ];
+
+    for (label, entry, expected) in copy_cases {
+        assert_eq!(
+            entry_viewer_copy_text(&entry).as_deref(),
+            expected,
+            "copy case: {label}"
+        );
+    }
+}
+
+#[test]
+fn entry_viewer_renders_thinking_compaction_json_and_running_variants() {
+    let theme = Theme::default();
+    let render_joined = |entry: &TranscriptEntry| -> String {
+        build_entry_viewer_lines(entry, 80, &theme, false)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let thinking_text = render_joined(&TranscriptEntry::Thinking("line a\nline b".into()));
+    assert!(thinking_text.contains("line a") && thinking_text.contains("line b"));
+
+    let compact_text = render_joined(&TranscriptEntry::CompactionSummary {
+        summary: "## Decisions\n- kept item".into(),
+        archived_session_id: Some("session-42".into()),
+        archived_seq_range: Some((1, 10)),
+    });
+    assert!(
+        compact_text.contains("Decisions") && compact_text.contains("ox sessions show session-42"),
+        "expected compaction summary and archive pointer:\n{compact_text}"
+    );
+
+    let json_tool = render_joined(&TranscriptEntry::ToolCall {
+        id: "j1".into(),
+        name: "api".into(),
+        arguments: "{}".into(),
+        summary: None,
+        status: ToolCallStatus::Ok(r#"{"alpha":1,"beta":2}"#.into()),
+        display: None,
+        started_at: None,
+        duration: None,
+    });
+    assert!(json_tool.contains("\"alpha\"") && json_tool.contains("\"beta\""));
+
+    let running_tool = render_joined(&TranscriptEntry::ToolCall {
+        id: "r1".into(),
+        name: "wait".into(),
+        arguments: "{}".into(),
+        summary: None,
+        status: ToolCallStatus::Running(None),
+        display: None,
+        started_at: None,
+        duration: None,
+    });
+    assert!(running_tool.contains("Running..."));
+}
+
+#[test]
+fn entry_viewer_lifecycle_guards_reject_invalid_sources_and_permissions() {
+    let mut app = test_app().with_messages(vec![
+        Message::user("turn 1"),
+        Message::assistant("answer 1"),
+    ]);
+    assert!(
+        !app.open_entry_viewer(EntryViewerSource::Rewind, 0),
+        "Rewind source must be rejected when not in Rewind fullscreen"
+    );
+
+    type_text(&mut app, "/rewind");
+    app.handle_key(key(KeyCode::Enter));
+    assert!(
+        app.fullscreen()
+            .is_some_and(FullscreenMode::is_rewind_active)
+    );
+    assert!(app.open_entry_viewer(EntryViewerSource::Rewind, 0));
+    assert!(
+        app.fullscreen()
+            .is_some_and(FullscreenMode::is_rewind_active),
+        "EntryViewer wrapping Rewind must report is_rewind_active()"
+    );
+    app.close_entry_viewer();
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.fullscreen().is_none());
+
+    let _perm_rx = enqueue_bash_permission(&mut app, "echo blocked");
+    assert!(
+        !app.open_entry_viewer(EntryViewerSource::Transcript, 0),
+        "open_entry_viewer must be blocked while a permission prompt is active"
+    );
+}
+
+#[test]
+fn entry_viewer_task_preview_eviction_opens_and_resyncs_on_close() {
+    let mut tp_app = test_app();
+    tp_app.apply_team_event(spawn_subagent_event(
+        "worker",
+        "evicting task",
+        TeammateState::Running,
+    ));
+    for i in 0..=MAX_TASK_PREVIEW_ENTRIES {
+        tp_app.apply_team_event(TeamEvent::AgentEvent {
+            name: "worker".into(),
+            event: AgentEvent::Error(format!("old-msg-{i}")),
+        });
+    }
+    let lines_25: String = (1..=25)
+        .map(|i| format!("evicted-tool-row-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    tp_app.apply_team_event(TeamEvent::AgentEvent {
+        name: "worker".into(),
+        event: AgentEvent::ToolCallStart {
+            id: "tp_ev".into(),
+            name: "read_evicted".into(),
+            arguments: serde_json::json!({"path": "ev.txt"}),
+            summary: Some("ev.txt".into()),
+        },
+    });
+    tp_app.apply_team_event(TeamEvent::AgentEvent {
+        name: "worker".into(),
+        event: AgentEvent::ToolResult {
+            call_id: "tp_ev".into(),
+            name: "read_evicted".into(),
+            content: lines_25,
+            is_error: false,
+            display: None,
+        },
+    });
+    assert!(tp_app.background_tasks()[0].evicted_entries() > 0);
+    assert!(tp_app.open_task_preview(0));
+    tp_app.handle_key(ctrl('o'));
+
+    let tp_buf = render_buffer(&tp_app, 90, 28);
+    let (col, row) = find_text(&tp_buf, "[Show all 25 lines]");
+    assert_eq!(
+        tp_app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }),
+        None
+    );
+    assert!(matches!(
+        tp_app.fullscreen(),
+        Some(FullscreenMode::EntryViewer(state)) if state.source == EntryViewerSource::TaskPreview
+    ));
+    assert!(render_to_string(&tp_app, 90, 14).contains("evicted-tool-row-01"));
+
+    tp_app.apply_team_event(TeamEvent::StateChanged {
+        name: "worker".into(),
+        state: TeammateState::Completed,
+        turns: 1,
+        session_id: None,
+    });
+    for idx in 0..7 {
+        tp_app.apply_team_event(spawn_subagent_event(
+            &format!("finished-{idx}"),
+            "done",
+            TeammateState::Completed,
+        ));
+    }
+    tp_app.close_entry_viewer();
+    match tp_app.fullscreen() {
+        Some(FullscreenMode::TaskPreview(state)) => {
+            assert_ne!(
+                state.task_id,
+                TaskId::Subagent("worker".into()),
+                "closing EntryViewer must resync TaskPreview away from pruned task"
+            );
+        }
+        other => panic!("expected resynchronized TaskPreview, got {other:?}"),
+    }
+}
+
+#[test]
+fn entry_viewer_preemption_wrapping_task_preview_clears_preview_cache() {
+    let mut preempt_app = test_app();
+    preempt_app.apply_team_event(spawn_subagent_event(
+        "w2",
+        "running",
+        TeammateState::Running,
+    ));
+    preempt_app.apply_team_event(TeamEvent::AgentEvent {
+        name: "w2".into(),
+        event: AgentEvent::Error("preview-line".into()),
+    });
+    assert!(preempt_app.open_task_preview(0));
+    _ = render_buffer(&preempt_app, 90, 16);
+    assert!(
+        preempt_app
+            .task_preview_render_cache()
+            .borrow()
+            .total_lines()
+            > 0
+    );
+    assert!(preempt_app.open_entry_viewer(EntryViewerSource::TaskPreview, 0));
+    let _rx2 = enqueue_bash_permission(&mut preempt_app, "echo preempt");
+    assert!(preempt_app.fullscreen().is_none());
+    assert_eq!(
+        preempt_app
+            .task_preview_render_cache()
+            .borrow()
+            .total_lines(),
+        0,
+        "preempting EntryViewer wrapping TaskPreview must clear preview render cache"
     );
 }
