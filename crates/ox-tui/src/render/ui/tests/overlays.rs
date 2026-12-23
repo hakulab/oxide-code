@@ -196,7 +196,15 @@ fn render_overlays_align_search_query_with_list_items_across_presets() {
         let palette_query_col = palette_query_row
             [..palette_query_row.find("Type to filter...").expect("query")]
             .width();
-        let after_marker = palette_item_row.find('>').expect("palette selected marker") + 1;
+        let marker = if palette_app.tui_config().glyphs.is_ascii() {
+            '>'
+        } else {
+            '›'
+        };
+        let after_marker = palette_item_row
+            .find(marker)
+            .expect("palette selected marker")
+            + marker.len_utf8();
         let item_start = after_marker
             + palette_item_row[after_marker..]
                 .find(|ch: char| ch != ' ')
@@ -381,7 +389,7 @@ fn render_completion_popup_highlights_selected_row_source_tag() {
     let muted_style = app.theme().chrome.muted;
 
     let selected_y = (0..buf.area.height)
-        .find(|&y| row_text(&buf, y).contains("> [cmd]"))
+        .find(|&y| row_text(&buf, y).contains("› [cmd]"))
         .expect("selected completion row");
     let selected_line = row_text(&buf, selected_y);
     let tag = "[cmd]";
@@ -407,7 +415,7 @@ fn render_completion_popup_highlights_selected_row_source_tag() {
     let unselected_y = (0..buf.area.height)
         .find(|&y| {
             let line = row_text(&buf, y);
-            line.contains("  [skill]") && !line.contains("> [skill]")
+            line.contains("  [skill]") && !line.contains("› [skill]")
         })
         .expect("unselected completion row");
     let unselected_line = row_text(&buf, unselected_y);
@@ -430,7 +438,9 @@ fn render_completion_popup_highlights_selected_row_source_tag() {
 
 #[test]
 fn render_completion_popup_renders_top_divider_above_candidates() {
-    for (preset, divider) in [("default", "────"), ("ascii", "----")] {
+    for (preset, divider, expected_row) in
+        [("default", "────", "› /help"), ("ascii", "----", "> /help")]
+    {
         let preset_table = load_builtin_tui_preset(preset).expect("built-in preset");
         let cfg = resolve_tui_config(None, Some(&preset_table), &toml::Table::new())
             .expect("resolve built-in preset");
@@ -439,7 +449,7 @@ fn render_completion_popup_renders_top_divider_above_candidates() {
 
         let buf = render_buffer(&app, 90, 24);
         let item_y = (0..buf.area.height)
-            .find(|&y| row_text(&buf, y).contains("> /help"))
+            .find(|&y| row_text(&buf, y).contains(expected_row))
             .expect("completion row");
         assert!(
             item_y > 0,
@@ -939,7 +949,7 @@ fn permission_overlay_renders_keys_guarded_hint_and_restores_hotkeys_after_expir
         "bash",
         json!({ "command": "cargo test" }),
         "Permission Required (keys guarded)",
-        "Permission Required (y/a/n/d, Esc cancel)",
+        "Permission Required (y/a/n/d · Esc cancel)",
         &[(
             "[y] Allow once",
             HitTarget::PermissionButton(PermissionChoice::AllowOnce),
@@ -954,7 +964,7 @@ fn exit_plan_mode_overlay_renders_keys_guarded_hint_and_restores_hotkeys_after_e
         EXIT_PLAN_MODE_TOOL_NAME,
         json!({ "summary": "Ready to implement" }),
         "Exit Plan Mode (keys guarded)",
-        "Exit Plan Mode (y/n, Esc cancel)",
+        "Exit Plan Mode (y/n · Esc cancel)",
         &[
             ("[y] Exit Plan", HitTarget::ConfirmButton(true), false),
             ("[n] Stay in Plan", HitTarget::ConfirmButton(false), true),

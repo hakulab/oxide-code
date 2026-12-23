@@ -4,6 +4,6 @@ expression: "render_snapshot(&app, 110, 5)"
 ---
 ⌕  Search sessions by title, id, model, or path...  [Current Folder] [Active] (1/1)
 ──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
->  Short Viewport                                 │ Short Viewport  (s-short)
+›  Short Viewport                                 │ Short Viewport  (s-short)
 ──────────────────────────────────────────────────┴───────────────────────────────────────────────────────────
 ↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+F fork · Ctrl+R rename · Ctrl+D delete · Esc close

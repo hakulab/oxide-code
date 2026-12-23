@@ -11,6 +11,7 @@ use crate::app::TopScrollState;
 use crate::input::overlay::PermissionChoice;
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
+use crate::render::ui::hint_bar::{join_hints, nav_vertical_key};
 use crate::render::wrapping::{truncate_to_width, wrap_lines, wrap_markdown_lines};
 use crate::style::theme::RenderCtx;
 
@@ -59,9 +60,10 @@ pub(super) fn render_confirm_overlay(
     area: Rect,
     hits: &mut HitMap,
 ) {
+    let hint = join_hints(&["y/n", "Esc cancel"], ascii);
     let prompt = ButtonPromptView {
         title: view.title,
-        hint: "y/n, Esc cancel",
+        hint: &hint,
         message: view.message,
         arguments: None,
         session_rule: None,
@@ -93,13 +95,16 @@ pub(super) fn render_permission_overlay(
     area: Rect,
     hits: &mut HitMap,
 ) {
+    let hint = join_hints(
+        &[
+            if view.allow_session { "y/a/n/d" } else { "y/n" },
+            "Esc cancel",
+        ],
+        ascii,
+    );
     let prompt = ButtonPromptView {
         title: view.title,
-        hint: if view.allow_session {
-            "y/a/n/d, Esc cancel"
-        } else {
-            "y/n, Esc cancel"
-        },
+        hint: &hint,
         message: view.message,
         arguments: view.arguments,
         session_rule: view.session_rule,
@@ -168,11 +173,7 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
             total_body_rows,
             ascii,
         );
-        let scroll_hint = if ascii {
-            " Up/Down scroll "
-        } else {
-            " ↑/↓ scroll "
-        };
+        let scroll_hint = format!(" {} scroll ", nav_vertical_key(ascii));
         let hint_budget = border_budget.saturating_sub(indicator.width());
         if hint_budget >= scroll_hint.width() {
             block = block.title_bottom(Line::from(Span::styled(

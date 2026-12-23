@@ -5,7 +5,7 @@ expression: rendered
 Type a prompt below and press Enter to begin (/help for commands).
 
 
-╭ Permission Required (y/a/n/d, Esc cancel) ─────────────────────────────────────────────╮
+╭ Permission Required (y/a/n/d · Esc cancel) ────────────────────────────────────────────╮
 │ Allow tool bash to run?                                                                │
 │                                                                                        │
 │ confirm shell                                                                          │

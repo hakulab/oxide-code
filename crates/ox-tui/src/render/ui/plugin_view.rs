@@ -8,7 +8,8 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
 use super::primitives::{
-    inset_x, render_divider, render_fullscreen_notice_footer, split_fullscreen_content,
+    ScrollSummary, inset_x, render_divider, render_footer_with_scroll,
+    render_fullscreen_notice_footer, render_scrolled_lines, split_fullscreen_content,
 };
 use crate::app::{FullscreenNotice, PluginViewState};
 use crate::render::hit_map::{HitMap, HitTarget, PluginViewFooterAction};
@@ -72,13 +73,6 @@ pub(super) fn render_plugin_view(
         );
     }
     render_footer(view, scroll_summary, frame, footer_area, hits);
-}
-
-#[derive(Clone, Copy)]
-struct ScrollSummary {
-    first_row: usize,
-    last_row: usize,
-    total_rows: usize,
 }
 
 type HeaderEntry = (usize, String, bool);
@@ -408,26 +402,7 @@ fn render_body(
         return None;
     }
 
-    let viewport_rows = usize::from(inner.height);
-    let total_rows = lines.len();
-    let max_scroll = u16::try_from(total_rows.saturating_sub(viewport_rows)).unwrap_or(u16::MAX);
-
-    let effective_scroll = usize::from(state.scroll.record_viewport(area.height, max_scroll));
-    let end = effective_scroll
-        .saturating_add(viewport_rows)
-        .min(total_rows);
-    let visible: Vec<Line<'static>> = lines[effective_scroll..end].to_vec();
-    frame.render_widget(Paragraph::new(visible), inner);
-
-    if total_rows > viewport_rows {
-        Some(ScrollSummary {
-            first_row: effective_scroll + 1,
-            last_row: end,
-            total_rows,
-        })
-    } else {
-        None
-    }
+    render_scrolled_lines(lines, &state.scroll, frame, inner)
 }
 
 fn render_footer(
@@ -438,86 +413,62 @@ fn render_footer(
     hits: &mut HitMap,
 ) {
     let inner = inset_x(area, PLUGIN_VIEW_BODY_PAD_X);
-    if inner.width == 0 || inner.height == 0 {
-        return;
-    }
+    render_footer_with_scroll(
+        scroll_summary,
+        view.render.theme.chrome.muted,
+        frame,
+        inner,
+        |frame, hint_area| {
+            if let Some(notice) = view.notice {
+                render_fullscreen_notice_footer(notice, view.render, view.config, frame, hint_area);
+            } else {
+                let prefix = format!("/{}", view.state.command_name);
+                let mut items: Vec<(HintItem<'_>, Option<HitTarget>)> = Vec::new();
+                let tab_hint =
+                    if !view.state.view.single_tab_shorthand && view.state.view.tabs.len() > 1 {
+                        Some(format!("Tab/1-{} switch", view.state.view.tabs.len()))
+                    } else {
+                        None
+                    };
 
-    let scroll_text =
-        scroll_summary.map(|s| format!("{}-{} / {}", s.first_row, s.last_row, s.total_rows));
-    let scroll_w = scroll_text.as_deref().map_or(0, str::width);
+                if let Some(ref hint) = tab_hint {
+                    items.push((HintItem::new(hint.as_str(), 2), None));
+                }
+                if view.state.can_cycle_filters() {
+                    items.push((
+                        HintItem::new("[/] filter", 1),
+                        Some(HitTarget::PluginViewAction(
+                            PluginViewFooterAction::CycleFilter,
+                        )),
+                    ));
+                }
+                items.push((HintItem::new("j/k scroll", 3), None));
+                items.push((
+                    HintItem::new("c copy", 4),
+                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::Copy)),
+                ));
+                items.push((
+                    HintItem::new("r refresh", 5),
+                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::Refresh)),
+                ));
+                items.push((
+                    HintItem::new("q/Esc close", 0),
+                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::Close)),
+                ));
+                if let Some(custom_footer) = view.state.view.footer.as_deref() {
+                    items.push((HintItem::new(custom_footer, 6), None));
+                }
 
-    let (hint_area, scroll_area) = if let Some(ref text) = scroll_text
-        && usize::from(inner.width) > scroll_w + 12
-    {
-        let sw = u16::try_from(scroll_w).unwrap_or(0);
-        let [left, _, right] = Layout::horizontal([
-            Constraint::Min(1),
-            Constraint::Length(2),
-            Constraint::Length(sw),
-        ])
-        .areas(inner);
-        (left, Some((right, text.as_str())))
-    } else {
-        (inner, None)
-    };
-
-    if let Some(notice) = view.notice {
-        render_fullscreen_notice_footer(notice, view.render, view.config, frame, hint_area);
-    } else {
-        let prefix = format!("/{}", view.state.command_name);
-        let mut items: Vec<(HintItem<'_>, Option<HitTarget>)> = Vec::new();
-        let tab_hint = if !view.state.view.single_tab_shorthand && view.state.view.tabs.len() > 1 {
-            Some(format!("Tab/1-{} switch", view.state.view.tabs.len()))
-        } else {
-            None
-        };
-
-        if let Some(ref hint) = tab_hint {
-            items.push((HintItem::new(hint.as_str(), 2), None));
-        }
-        if view.state.can_cycle_filters() {
-            items.push((
-                HintItem::new("[/] filter", 1),
-                Some(HitTarget::PluginViewAction(
-                    PluginViewFooterAction::CycleFilter,
-                )),
-            ));
-        }
-        items.push((HintItem::new("j/k scroll", 3), None));
-        items.push((
-            HintItem::new("c copy", 4),
-            Some(HitTarget::PluginViewAction(PluginViewFooterAction::Copy)),
-        ));
-        items.push((
-            HintItem::new("r refresh", 5),
-            Some(HitTarget::PluginViewAction(PluginViewFooterAction::Refresh)),
-        ));
-        items.push((
-            HintItem::new("q/Esc close", 0),
-            Some(HitTarget::PluginViewAction(PluginViewFooterAction::Close)),
-        ));
-        if let Some(custom_footer) = view.state.view.footer.as_deref() {
-            items.push((HintItem::new(custom_footer, 6), None));
-        }
-
-        render_interactive_hint_bar(
-            Some((&prefix, view.render.theme.overlay.title)),
-            &items,
-            view.render.theme.chrome.muted,
-            view.config.glyphs.is_ascii(),
-            frame,
-            hint_area,
-            hits,
-        );
-    }
-
-    if let Some((right_rect, text)) = scroll_area {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                text.to_owned(),
-                view.render.theme.chrome.muted,
-            ))),
-            right_rect,
-        );
-    }
+                render_interactive_hint_bar(
+                    Some((&prefix, view.render.theme.overlay.title)),
+                    &items,
+                    view.render.theme.chrome.muted,
+                    view.config.glyphs.is_ascii(),
+                    frame,
+                    hint_area,
+                    hits,
+                );
+            }
+        },
+    );
 }

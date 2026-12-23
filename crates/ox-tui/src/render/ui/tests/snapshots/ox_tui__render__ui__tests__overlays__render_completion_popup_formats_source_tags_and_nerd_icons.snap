@@ -22,7 +22,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-> @src/main.rs  Entry point
+› @src/main.rs  Entry point
   @src/lib.rs   Library root
 ────────────────────────────────────────────────────────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
@@ -42,7 +42,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-> [cmd] /cmd-0  Command 0
+› [cmd] /cmd-0  Command 0
   [cmd] /cmd-1  Command 1
   [cmd] /cmd-2  Command 2
   [cmd] /cmd-3  Command 3
@@ -74,7 +74,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
->  /help    Show help
+›  /help    Show help
    /review  Code review skill
 ────────────────────────────────────────────────────────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)

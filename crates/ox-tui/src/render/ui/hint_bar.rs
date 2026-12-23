@@ -27,6 +27,18 @@ pub(super) const fn hint_separator(ascii: bool) -> &'static str {
     if ascii { " | " } else { " · " }
 }
 
+pub(super) const fn nav_vertical_key(ascii: bool) -> &'static str {
+    if ascii { "Up/Down" } else { "↑/↓" }
+}
+
+pub(super) const fn nav_horizontal_key(ascii: bool) -> &'static str {
+    if ascii { "<-/->" } else { "←/→" }
+}
+
+pub(super) fn join_hints(items: &[&str], ascii: bool) -> String {
+    items.join(hint_separator(ascii))
+}
+
 /// Always shows `prefix` (truncated if needed), selects remaining items by ascending `priority`,
 /// and emits them in slice order.
 pub(super) fn fit_hint_bar(

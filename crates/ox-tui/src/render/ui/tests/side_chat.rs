@@ -26,7 +26,7 @@ fn wide_terminal_renders_horizontal_split_with_focus_border_and_cursor() {
     let rendered = crate::test_support::buffer_text(&buf);
     assert!(rendered.contains("main hello"));
     assert!(rendered.contains("Side: Cache audit"));
-    assert!(rendered.contains("Alt+S switch, Esc main"));
+    assert!(rendered.contains("Alt+S switch · Esc main"));
     assert!(rendered.contains("Forked from main (2 messages)"));
     assert!(rendered.contains("side answer"));
 
@@ -141,7 +141,7 @@ fn narrow_terminal_shows_vertical_drawer_when_focused_and_header_badge_when_unfo
     let tall = render_to_string(&app, 80, 24);
     assert!(tall.contains("main msg"));
     assert!(tall.contains("Side: Quick check"));
-    assert!(tall.contains("Alt+S switch, Esc hide"));
+    assert!(tall.contains("Alt+S switch · Esc hide"));
     assert!(tall.contains("Forked from main (1 message)"));
 
     let short = render_to_string(&app, 80, 14);

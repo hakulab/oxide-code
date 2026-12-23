@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use ox_core::permissions::SessionMode;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
@@ -10,10 +10,10 @@ use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph};
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use super::hint_bar;
-use crate::app::FullscreenNotice;
+use crate::app::{FullscreenNotice, TopScrollState};
 use crate::notices::NoticeSeverity;
 use crate::render::wrapping::truncate_to_width;
-use crate::style::config::TuiConfig;
+use crate::style::config::{TuiConfig, TuiGlyphsConfig};
 use crate::style::theme::RenderCtx;
 
 pub(crate) const WIDE_SPLIT_MIN_WIDTH: u16 = 100;
@@ -105,12 +105,146 @@ pub(super) fn slice_sanitized_input_window(
     slice_horizontal_input_window(&clean, clean_cursor, max_width)
 }
 
-pub(super) fn list_item_prefix(is_selected: bool, gutter_width: usize) -> String {
+pub(super) fn disclosure_chevron(glyphs: &TuiGlyphsConfig, expanded: bool) -> String {
+    let glyph = if expanded {
+        glyphs.tool_expanded.as_str()
+    } else {
+        glyphs.tool_collapsed.as_str()
+    };
+    format!("{glyph} ")
+}
+
+pub(super) fn list_item_prefix(is_selected: bool, gutter_width: usize, ascii: bool) -> String {
     let width = gutter_width.max(2);
     if is_selected {
-        format!(">{}", " ".repeat(width - 1))
+        let marker = if ascii { '>' } else { '›' };
+        format!("{marker}{}", " ".repeat(width - 1))
     } else {
         " ".repeat(width)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ScrollSummary {
+    pub(super) first_row: usize,
+    pub(super) last_row: usize,
+    pub(super) total_rows: usize,
+}
+
+impl ScrollSummary {
+    pub(super) fn format_range(self) -> String {
+        format!("{}-{}/{}", self.first_row, self.last_row, self.total_rows)
+    }
+}
+
+pub(super) fn render_scrolled_lines(
+    lines: &[Line<'static>],
+    scroll: &TopScrollState,
+    frame: &mut Frame,
+    area: Rect,
+) -> Option<ScrollSummary> {
+    if area.width == 0 || area.height == 0 {
+        _ = scroll.record_viewport(0, 0);
+        return None;
+    }
+
+    let total_rows = lines.len();
+    let viewport_rows = usize::from(area.height);
+    let max_scroll = u16::try_from(total_rows.saturating_sub(viewport_rows)).unwrap_or(u16::MAX);
+    let effective_scroll = usize::from(scroll.record_viewport(area.height, max_scroll));
+    let end = effective_scroll
+        .saturating_add(viewport_rows)
+        .min(total_rows);
+    let visible: Vec<Line<'static>> = lines[effective_scroll..end].to_vec();
+    frame.render_widget(Paragraph::new(visible), area);
+
+    (total_rows > viewport_rows).then_some(ScrollSummary {
+        first_row: effective_scroll + 1,
+        last_row: end,
+        total_rows,
+    })
+}
+
+pub(super) fn render_split_header(
+    left_text: &str,
+    left_style: Style,
+    right_text: Option<&str>,
+    right_style: Style,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let width = usize::from(area.width);
+    if width == 0 || area.height == 0 {
+        return;
+    }
+
+    let (left_area, right_area) = match right_text {
+        Some(label) if !label.is_empty() && label.width() + 2 < width => {
+            let right_w = u16::try_from(label.width()).unwrap_or(area.width);
+            let [left, _, right] = Layout::horizontal([
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(right_w),
+            ])
+            .areas(area);
+            (left, Some((right, label)))
+        }
+        _ => (area, None),
+    };
+
+    let fitted = truncate_to_width(left_text, usize::from(left_area.width), ascii);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(fitted, left_style))),
+        left_area,
+    );
+
+    if let Some((right, label)) = right_area {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(label, right_style)))
+                .alignment(Alignment::Right),
+            right,
+        );
+    }
+}
+
+pub(super) fn render_footer_with_scroll(
+    scroll_summary: Option<ScrollSummary>,
+    muted_style: Style,
+    frame: &mut Frame,
+    area: Rect,
+    render_left: impl FnOnce(&mut Frame, Rect),
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+
+    let scroll_text = scroll_summary.map(ScrollSummary::format_range);
+    let scroll_w = scroll_text.as_deref().map_or(0, str::width);
+
+    let (left_area, scroll_area) = if let Some(ref text) = scroll_text
+        && usize::from(area.width) > scroll_w + 12
+    {
+        let sw = u16::try_from(scroll_w).unwrap_or(0);
+        let [left, _, right] = Layout::horizontal([
+            Constraint::Min(1),
+            Constraint::Length(2),
+            Constraint::Length(sw),
+        ])
+        .areas(area);
+        (left, Some((right, text.as_str())))
+    } else {
+        (area, None)
+    };
+
+    render_left(frame, left_area);
+
+    if let Some((right_rect, text)) = scroll_area {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(text.to_owned(), muted_style)))
+                .alignment(Alignment::Right),
+            right_rect,
+        );
     }
 }
 
@@ -307,18 +441,29 @@ pub(super) fn render_fullscreen_notice_footer(
     frame: &mut Frame,
     area: Rect,
 ) {
+    render_notice_footer_message(notice.severity, &notice.message, ctx, config, frame, area);
+}
+
+pub(super) fn render_notice_footer_message(
+    severity: NoticeSeverity,
+    message: &str,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+) {
     let width = usize::from(area.width);
     if width == 0 || area.height == 0 {
         return;
     }
     let ascii = config.glyphs.is_ascii();
-    let (glyph, style) = match notice.severity {
+    let (glyph, style) = match severity {
         NoticeSeverity::Error => (config.glyphs.tool_error.as_str(), ctx.theme.tool.error),
         NoticeSeverity::Warn if ascii => ("!", ctx.theme.tool.running),
         NoticeSeverity::Warn => ("⚠", ctx.theme.tool.running),
         NoticeSeverity::Info => (config.glyphs.tool_ok.as_str(), ctx.theme.tool.ok),
     };
-    let text = format!("{glyph} {}", notice.message);
+    let text = format!("{glyph} {message}");
     let line = Line::from(Span::styled(truncate_to_width(&text, width, ascii), style));
     frame.render_widget(Paragraph::new(line), area);
 }

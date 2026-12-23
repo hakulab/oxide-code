@@ -7,13 +7,15 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
-use super::hint_bar::{HintItem, fit_hint_bar};
-use super::primitives::render_divider;
+use super::hint_bar::{HintItem, fit_hint_bar, nav_horizontal_key};
+use super::primitives::{list_item_prefix, render_divider};
 use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_side_pane_frame};
 use crate::app::{App, DiffPaneState, SidePane};
 use crate::diff::{DiffFile, DiffScope};
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_lines, wrap_owned_line};
+use crate::render::wrapping::{
+    WrapOptions, ellipsis_str, truncate_to_width, wrap_lines, wrap_owned_line,
+};
 use crate::style::config::TuiConfig;
 use crate::style::theme::{RenderCtx, Theme, fg_only};
 
@@ -301,7 +303,7 @@ fn format_file_row(
     theme: &Theme,
     ascii: bool,
 ) -> Line<'static> {
-    let prefix = if is_selected { "> " } else { "  " };
+    let prefix = list_item_prefix(is_selected, 2, ascii);
     let status = format!("{} ", file.status.indicator());
     let stat_add = (file.additions > 0).then(|| format!(" +{}", file.additions));
     let stat_del = (file.deletions > 0).then(|| format!(" -{}", file.deletions));
@@ -432,10 +434,10 @@ fn render_diff_body(diff: &DiffPaneState, theme: &Theme, frame: &mut Frame, area
 
 fn render_diff_footer(view: DiffPaneRenderCtx<'_>, theme: &Theme, frame: &mut Frame, area: Rect) {
     let ascii = view.config.glyphs.is_ascii();
-    let file_hint = if ascii { "<-/-> file" } else { "←/→ file" };
+    let file_hint = format!("{} file", nav_horizontal_key(ascii));
     let esc_hint = if view.wide { "Esc main" } else { "Esc hide" };
     let items = [
-        HintItem::new(file_hint, 0),
+        HintItem::new(&file_hint, 0),
         HintItem::new("Tab scope", 1),
         HintItem::new("r refresh", 3),
         HintItem::new(esc_hint, 4),
@@ -502,7 +504,7 @@ fn truncate_path_left(path: &str, max_width: usize, ascii: bool) -> String {
     if path.width() <= max_width {
         return path.to_owned();
     }
-    let ellipsis = if ascii { "..." } else { "…" };
+    let ellipsis = ellipsis_str(ascii);
     let ellipsis_w = ellipsis.width();
     if max_width <= ellipsis_w {
         return truncate_to_width(path, max_width, ascii);

@@ -1717,7 +1717,7 @@ async fn prepare_and_render_expires_elapsed_permission_guard_and_redraws() {
     assert!(redraw.last_draw.is_some());
     let unlocked_screen = buffer_text(terminal.backend().buffer());
     assert!(
-        unlocked_screen.contains("Permission Required (y/a/n/d, Esc cancel)"),
+        unlocked_screen.contains("Permission Required (y/a/n/d · Esc cancel)"),
         "expected unlocked permission hotkeys after expiry:\n{unlocked_screen}"
     );
     assert!(
@@ -1739,7 +1739,7 @@ async fn run_loop_expires_permission_guard_and_redraws_on_timer() {
             return false;
         }
         saw_guarded.load(std::sync::atomic::Ordering::SeqCst)
-            && text.contains("Permission Required (y/a/n/d, Esc cancel)")
+            && text.contains("Permission Required (y/a/n/d · Esc cancel)")
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
     let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));

@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::primitives::{bordered_block, visible_window};
+use super::primitives::{bordered_block, list_item_prefix, visible_window};
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::truncate_to_width;
@@ -107,7 +107,7 @@ fn fit_completion_row(
     if layout.inner_width == 0 {
         return Line::default();
     }
-    let marker = if is_selected { "> " } else { "  " };
+    let marker = list_item_prefix(is_selected, 2, layout.ascii);
     let display_tag = layout
         .show_source_tag
         .then(|| format_source_tag(candidate.source_tag, layout.nerd));
@@ -117,7 +117,11 @@ fn fit_completion_row(
         2
     };
     if prefix_width >= layout.inner_width {
-        let raw = display_tag.map_or_else(|| marker.to_owned(), |tag| format!("{marker}{tag}"));
+        let raw = if let Some(tag) = display_tag {
+            format!("{marker}{tag}")
+        } else {
+            marker
+        };
         let compact = truncate_to_width(&raw, layout.inner_width, layout.ascii);
         return Line::from(Span::styled(compact, row_style));
     }

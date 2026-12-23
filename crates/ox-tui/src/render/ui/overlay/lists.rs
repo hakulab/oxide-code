@@ -8,9 +8,10 @@ use unicode_width::UnicodeWidthStr as _;
 use super::{OVERLAY_HORIZONTAL_CHROME, OverlayChrome, format_overlay_title, overlay_block};
 use crate::input::overlay::PaletteEntry;
 use crate::render::hit_map::{HitMap, HitTarget};
+use crate::render::ui::hint_bar::join_hints;
 use crate::render::ui::primitives::{
-    list_item_prefix, place_line_cursor, search_icon_prefix, slice_horizontal_input_window,
-    slice_sanitized_input_window, visible_window,
+    list_item_prefix, place_line_cursor, search_icon_prefix, slice_sanitized_input_window,
+    visible_window,
 };
 use crate::render::wrapping::truncate_to_width;
 use crate::style::theme::RenderCtx;
@@ -49,10 +50,11 @@ pub(super) fn render_select_overlay(
     area: Rect,
     hits: &mut HitMap,
 ) {
+    let hint = join_hints(&["Enter select", "Esc cancel"], chrome.ascii);
     render_searchable_list_overlay(
         &SearchableListSpec {
             title: view.title,
-            hint: "Enter select, Esc cancel",
+            hint: &hint,
             query: view.query,
             cursor: view.cursor,
             empty_label: "(no matches)",
@@ -69,7 +71,7 @@ pub(super) fn render_select_overlay(
                 .enumerate()
                 .map(|(offset, item)| {
                     let is_selected = offset == local_selected;
-                    let prefix = list_item_prefix(is_selected, gutter_width);
+                    let prefix = list_item_prefix(is_selected, gutter_width, chrome.ascii);
                     let prefix_w = prefix.width();
                     let style = if is_selected {
                         ctx.theme.overlay.selected
@@ -109,9 +111,10 @@ pub(super) fn render_input_overlay(
     area: Rect,
     hits: &mut HitMap,
 ) {
+    let hint = join_hints(&["Enter confirm", "Esc cancel"], ascii);
     let block_title = format_overlay_title(
         view.title,
-        "Enter confirm, Esc cancel",
+        &hint,
         usize::from(area.width.saturating_sub(2)),
         ascii,
     );
@@ -119,8 +122,9 @@ pub(super) fn render_input_overlay(
     let inner = block.inner(area);
     hits.push_selectable(inner);
     let max_width = usize::from(inner.width);
-    let (visible, cursor_col) = slice_horizontal_input_window(view.value, view.cursor, max_width);
-    let widget = Paragraph::new(visible).block(block);
+    let (visible, cursor_col) = slice_sanitized_input_window(view.value, view.cursor, max_width);
+    let widget =
+        Paragraph::new(Line::from(Span::styled(visible, ctx.theme.overlay.item))).block(block);
     frame.render_widget(widget, area);
 
     place_line_cursor(inner, cursor_col, frame);
@@ -134,10 +138,11 @@ pub(super) fn render_palette_overlay(
     area: Rect,
     hits: &mut HitMap,
 ) {
+    let hint = join_hints(&["Enter run", "Esc cancel"], chrome.ascii);
     render_searchable_list_overlay(
         &SearchableListSpec {
             title: view.title,
-            hint: "Enter run, Esc cancel",
+            hint: &hint,
             query: view.query,
             cursor: view.cursor,
             empty_label: "(no matching commands)",
@@ -159,7 +164,7 @@ pub(super) fn render_palette_overlay(
                 .enumerate()
                 .map(|(offset, entry)| {
                     let is_selected = offset == local_selected;
-                    let prefix = list_item_prefix(is_selected, gutter_width);
+                    let prefix = list_item_prefix(is_selected, gutter_width, chrome.ascii);
                     let name_style = if is_selected {
                         ctx.theme.overlay.selected
                     } else {

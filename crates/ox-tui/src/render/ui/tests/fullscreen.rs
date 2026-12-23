@@ -679,7 +679,7 @@ fn entry_viewer_renders_full_shell_and_tool_call_with_scroll_and_copy() {
     assert!(app.open_entry_viewer(crate::app::EntryViewerSource::Transcript, 0));
     let top_view = render_to_string(&app, 80, 14);
     assert!(top_view.contains("!seq 250 (exit 0)") && top_view.contains("250 lines"));
-    assert!(top_view.contains("shell-line-001") && top_view.contains("1-10 / 250"));
+    assert!(top_view.contains("shell-line-001") && top_view.contains("1-10/250"));
 
     app.handle_key(key('j'));
     app.handle_key(key(KeyCode::Down));
@@ -687,30 +687,30 @@ fn entry_viewer_renders_full_shell_and_tool_call_with_scroll_and_copy() {
     assert!(
         !scrolled_down.contains("shell-line-001")
             && scrolled_down.contains("shell-line-003")
-            && scrolled_down.contains("3-12 / 250"),
+            && scrolled_down.contains("3-12/250"),
         "expected viewport shifted by 2 rows:\n{scrolled_down}"
     );
 
     app.handle_key(key('k'));
     app.handle_key(key(KeyCode::Up));
     let scrolled_back = render_to_string(&app, 80, 14);
-    assert!(scrolled_back.contains("shell-line-001") && scrolled_back.contains("1-10 / 250"));
+    assert!(scrolled_back.contains("shell-line-001") && scrolled_back.contains("1-10/250"));
 
     app.handle_key(key(KeyCode::PageDown));
     let paged_down = render_to_string(&app, 80, 14);
     assert!(
         !paged_down.contains("shell-line-001")
             && paged_down.contains("shell-line-009")
-            && paged_down.contains("9-18 / 250"),
+            && paged_down.contains("9-18/250"),
         "expected PageDown viewport shift:\n{paged_down}"
     );
     app.handle_key(key(KeyCode::PageUp));
     let paged_up = render_to_string(&app, 80, 14);
-    assert!(paged_up.contains("shell-line-001") && paged_up.contains("1-10 / 250"));
+    assert!(paged_up.contains("shell-line-001") && paged_up.contains("1-10/250"));
 
     app.handle_key(key('G'));
     let bottom_view = render_to_string(&app, 80, 14);
-    assert!(bottom_view.contains("shell-line-250") && bottom_view.contains("241-250 / 250"));
+    assert!(bottom_view.contains("shell-line-250") && bottom_view.contains("241-250/250"));
 
     app.handle_key(key('g'));
     assert!(render_to_string(&app, 80, 14).contains("shell-line-001"));

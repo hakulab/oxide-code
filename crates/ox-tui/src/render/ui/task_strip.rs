@@ -6,8 +6,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::hint_bar::{HintItem, fit_hint_bar};
-use super::primitives::visible_window;
+use super::hint_bar::{HintItem, fit_hint_bar, nav_vertical_key};
+use super::primitives::{list_item_prefix, visible_window};
 use super::{LayoutPlanInputs, reserved_rows_without_task_strip};
 use crate::app::{App, BackgroundTaskRecord, TaskState, format_elapsed_compact};
 use crate::render::hit_map::{HitMap, HitTarget};
@@ -120,11 +120,7 @@ pub(super) fn render_background_task_strip(
     for idx in plan.range.clone() {
         let task = &tasks[idx];
         let selected = selected_idx == Some(idx);
-        let prefix = if selected {
-            if ascii { "> " } else { "› " }
-        } else {
-            "  "
-        };
+        let prefix = list_item_prefix(selected, 2, ascii);
         let elapsed_text = format_elapsed_compact(task.elapsed(now));
         let core_w = measure_task_row_core_width(task, config, running_glyph, &elapsed_text);
         let summary = has_summary_segment.then(|| task.live_summary()).flatten();
@@ -133,7 +129,7 @@ pub(super) fn render_background_task_strip(
             task,
             ctx,
             config,
-            prefix,
+            prefix: &prefix,
             running_glyph,
             elapsed_text: &elapsed_text,
             summary: summary.as_deref(),
@@ -320,22 +316,14 @@ fn build_task_strip_footer_line(
 
     if !focused {
         let prefix = format!("  {down_arrow} {hidden_below} more");
-        let focus_hint = if ascii {
-            "Down to focus"
-        } else {
-            "↓ to focus"
-        };
+        let focus_hint = if ascii { "Down focus" } else { "↓ focus" };
         let items = [HintItem::new(focus_hint, 0)];
         return fit_hint_bar(Some((&prefix, muted)), &items, muted, width, ascii);
     }
 
-    let select_hint = if ascii {
-        "Up/Down select"
-    } else {
-        "↑/↓ select"
-    };
+    let select_hint = format!("{} select", nav_vertical_key(ascii));
     let items = [
-        HintItem::new(select_hint, 2),
+        HintItem::new(&select_hint, 2),
         HintItem::new("Enter open", 0),
         HintItem::new("k cancel", 3),
         HintItem::new("x dismiss", 4),

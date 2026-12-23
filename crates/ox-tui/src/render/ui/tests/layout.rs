@@ -745,7 +745,7 @@ fn background_task_strip_windows_rows_with_overflow_and_focus_hints() {
     assert!(!unfocused.contains("worker-3"), "{unfocused}");
     assert!(!unfocused.contains("↑ "), "{unfocused}");
     assert!(
-        unfocused.contains("  ↓ 2 more · ↓ to focus"),
+        unfocused.contains("  ↓ 2 more · ↓ focus"),
         "expected unfocused overflow footer in:\n{unfocused}"
     );
 
@@ -823,10 +823,7 @@ fn background_task_strip_focused_degrades_cleanly_on_narrow_and_ascii_terminals(
     ));
 
     let unfocused = render_to_string(&app, 60, 12);
-    assert!(
-        unfocused.contains("  v 1 more | Down to focus"),
-        "{unfocused}"
-    );
+    assert!(unfocused.contains("  v 1 more | Down focus"), "{unfocused}");
 
     assert!(app.focus_task_strip());
     app.handle_key(key(KeyCode::Down));
@@ -1043,7 +1040,7 @@ fn render_contextual_hint_anchors_chrome_and_dismisses_with_esc() {
     assert_snapshot!(with_tip);
     let hint_y = find_row(
         &with_tip,
-        " ✦ Tip  Try /stats for token usage · Esc to dismiss",
+        " ✦ Tip  Try /stats for token usage · Esc dismiss",
     );
     let input_y_with = find_row(&with_tip, "Ask anything...");
     let status_y_with = find_row(&with_tip, TEST_MODEL);
@@ -1873,7 +1870,7 @@ fn contextual_hint_styles_badge_body_separator_and_dismiss_across_themes_and_asc
         HintStyleCase {
             name: "default pill",
             app: test_app(),
-            expected_row: " ✦ Tip  Try /stats for token usage · Esc to dismiss",
+            expected_row: " ✦ Tip  Try /stats for token usage · Esc dismiss",
             badge: " ✦ Tip ",
             separator: " · ",
             uses_pill: true,
@@ -1883,7 +1880,7 @@ fn contextual_hint_styles_badge_body_separator_and_dismiss_across_themes_and_asc
         HintStyleCase {
             name: "status_bar modifiers do not leak into pill",
             app: test_app().with_theme(decorated_status_theme),
-            expected_row: " ✦ Tip  Try /stats for token usage · Esc to dismiss",
+            expected_row: " ✦ Tip  Try /stats for token usage · Esc dismiss",
             badge: " ✦ Tip ",
             separator: " · ",
             uses_pill: true,
@@ -1893,7 +1890,7 @@ fn contextual_hint_styles_badge_body_separator_and_dismiss_across_themes_and_asc
         HintStyleCase {
             name: "ansi",
             app: test_app().with_theme(Theme::by_name("ansi").expect("ansi theme")),
-            expected_row: "✦ Tip Try /stats for token usage · Esc to dismiss",
+            expected_row: "✦ Tip Try /stats for token usage · Esc dismiss",
             badge: "✦ Tip",
             separator: " · ",
             uses_pill: false,
@@ -1903,7 +1900,7 @@ fn contextual_hint_styles_badge_body_separator_and_dismiss_across_themes_and_asc
         HintStyleCase {
             name: "reset status_bar bg omits pill",
             app: test_app().with_theme(reset_bg_theme),
-            expected_row: "✦ Tip Try /stats for token usage · Esc to dismiss",
+            expected_row: "✦ Tip Try /stats for token usage · Esc dismiss",
             badge: "✦ Tip",
             separator: " · ",
             uses_pill: false,
@@ -1913,7 +1910,7 @@ fn contextual_hint_styles_badge_body_separator_and_dismiss_across_themes_and_asc
         HintStyleCase {
             name: "ascii",
             app: test_app().with_tui_config(preset_config("ascii")),
-            expected_row: "[Tip] Try /stats for token usage | Esc to dismiss",
+            expected_row: "[Tip] Try /stats for token usage | Esc dismiss",
             badge: "[Tip]",
             separator: " | ",
             uses_pill: false,
@@ -1923,7 +1920,7 @@ fn contextual_hint_styles_badge_body_separator_and_dismiss_across_themes_and_asc
         HintStyleCase {
             name: "nerd pill",
             app: test_app().with_tui_config(preset_config("nerd")),
-            expected_row: " \u{f0eb} Tip  Try /stats for token usage · Esc to dismiss",
+            expected_row: " \u{f0eb} Tip  Try /stats for token usage · Esc dismiss",
             badge: " \u{f0eb} Tip ",
             separator: " · ",
             uses_pill: true,
@@ -1933,7 +1930,7 @@ fn contextual_hint_styles_badge_body_separator_and_dismiss_across_themes_and_asc
         HintStyleCase {
             name: "whitespace and ANSI-only tip glyph falls back to bare pill",
             app: test_app().with_tui_config(blank_tip_cfg),
-            expected_row: " Tip  Try /stats for token usage · Esc to dismiss",
+            expected_row: " Tip  Try /stats for token usage · Esc dismiss",
             badge: " Tip ",
             separator: " · ",
             uses_pill: true,
@@ -1943,7 +1940,7 @@ fn contextual_hint_styles_badge_body_separator_and_dismiss_across_themes_and_asc
         HintStyleCase {
             name: "ascii preset with custom tip glyph",
             app: test_app().with_tui_config(ascii_star_cfg),
-            expected_row: "[* Tip] Try /stats for token usage | Esc to dismiss",
+            expected_row: "[* Tip] Try /stats for token usage | Esc dismiss",
             badge: "[* Tip]",
             separator: " | ",
             uses_pill: false,
@@ -2001,9 +1998,8 @@ fn assert_hint_style_case(mut case: HintStyleCase, tip_body: &str) {
         name,
         "separator",
     );
-    let dismiss_col =
-        u16::try_from(row[..row.find("Esc to dismiss").expect("dismiss text")].width())
-            .expect("dismiss col fits u16");
+    let dismiss_col = u16::try_from(row[..row.find("Esc dismiss").expect("dismiss text")].width())
+        .expect("dismiss col fits u16");
     assert_cell_style(&buf[(dismiss_col, y)], theme.chrome.muted, name, "dismiss");
 }
 

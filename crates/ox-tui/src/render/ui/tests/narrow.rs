@@ -128,18 +128,18 @@ fn narrow_contextual_tip_wraps_dynamically_up_to_two_rows() {
 
     assert_snapshot!(summary, @"
     width=100:
-       ✦ Tip  Press Ctrl+O to expand collapsed tool output · Esc to dismiss
+       ✦ Tip  Press Ctrl+O to expand collapsed tool output · Esc dismiss
     width=80:
-       ✦ Tip  Press Ctrl+O to expand collapsed tool output · Esc to dismiss
+       ✦ Tip  Press Ctrl+O to expand collapsed tool output · Esc dismiss
     width=60:
        ✦ Tip  Press Ctrl+O to expand collapsed tool output · Esc
-      to dismiss
+      dismiss
     width=50:
        ✦ Tip  Press Ctrl+O to expand collapsed tool
-      output · Esc to dismiss
+      output · Esc dismiss
     width=40:
        ✦ Tip  Press Ctrl+O to expand collapsed
-      tool output · Esc to dismiss
+      tool output · Esc dismiss
     width=20:
        ✦ Tip  Press Ctrl+O
       to expand collapsed…
