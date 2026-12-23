@@ -525,6 +525,53 @@ mod tests {
     use crate::test_support::{AgentTestBuilder, TEST_MODEL, TEST_PROVIDER};
 
     #[test]
+    fn compute_agent_context_metadata_resolves_prompt_breakdown() {
+        let dir = tempdir().expect("create tempdir");
+        let explicit = PromptTokenBreakdown {
+            instructions_tokens: 300,
+            skills_tokens: 120,
+            mcp_index_tokens: 80,
+            total_tokens: 500,
+        };
+        let cases = [
+            (
+                "system with breakdown preserves explicit breakdown",
+                Some("abcd1234"),
+                Some(explicit),
+                explicit,
+            ),
+            (
+                "system without breakdown estimates instructions",
+                Some("abcd1234"),
+                None,
+                PromptTokenBreakdown {
+                    instructions_tokens: 2,
+                    skills_tokens: 0,
+                    mcp_index_tokens: 0,
+                    total_tokens: 2,
+                },
+            ),
+            (
+                "missing system clears stale breakdown",
+                None,
+                Some(explicit),
+                PromptTokenBreakdown::default(),
+            ),
+        ];
+
+        for (label, system, system_breakdown, expected) in cases {
+            let mut cfg = AgentConfig::new(TEST_MODEL);
+            cfg.system = system.map(str::to_owned);
+            cfg.system_breakdown = system_breakdown;
+            let agent = AgentTestBuilder::new(dir.path()).config(cfg).build();
+
+            let meta = compute_agent_context_metadata(&agent);
+
+            assert_eq!(meta.prompt_breakdown, expected, "case `{label}`");
+        }
+    }
+
+    #[test]
     fn known_window_reconciles_local_exact_and_signed_provider_deltas() {
         let cases = [
             (
@@ -1102,53 +1149,6 @@ mod tests {
                 .expect("auto-compact header line");
 
             assert_eq!(actual_line, expected_line, "case `{label}`");
-        }
-    }
-
-    #[test]
-    fn compute_agent_context_metadata_resolves_prompt_breakdown() {
-        let dir = tempdir().expect("create tempdir");
-        let explicit = PromptTokenBreakdown {
-            instructions_tokens: 300,
-            skills_tokens: 120,
-            mcp_index_tokens: 80,
-            total_tokens: 500,
-        };
-        let cases = [
-            (
-                "missing system clears stale breakdown",
-                None,
-                Some(explicit),
-                PromptTokenBreakdown::default(),
-            ),
-            (
-                "system without breakdown estimates instructions",
-                Some("abcd1234"),
-                None,
-                PromptTokenBreakdown {
-                    instructions_tokens: 2,
-                    skills_tokens: 0,
-                    mcp_index_tokens: 0,
-                    total_tokens: 2,
-                },
-            ),
-            (
-                "system with breakdown preserves explicit breakdown",
-                Some("abcd1234"),
-                Some(explicit),
-                explicit,
-            ),
-        ];
-
-        for (label, system, system_breakdown, expected) in cases {
-            let mut cfg = AgentConfig::new(TEST_MODEL);
-            cfg.system = system.map(str::to_owned);
-            cfg.system_breakdown = system_breakdown;
-            let agent = AgentTestBuilder::new(dir.path()).config(cfg).build();
-
-            let meta = compute_agent_context_metadata(&agent);
-
-            assert_eq!(meta.prompt_breakdown, expected, "case `{label}`");
         }
     }
 

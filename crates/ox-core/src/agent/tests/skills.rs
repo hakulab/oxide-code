@@ -804,26 +804,10 @@ async fn auto_compaction_without_refresher_preserves_restored_pinned_skill_in_ac
     std::fs::remove_file(&rust_skill_path).expect("remove rust-files to make it unreadable");
 
     let plugins = compactor_plugin("## Goal\nCompacted summary").await;
-    let restore_turn = events_turn([
-        ResponseEvent::ToolCall {
-            id: "call_1".into(),
-            name: "write".into(),
-            arguments: json!({
-                "path": "skills/rust-files/SKILL.md",
-                "content": saved_skill_body,
-            }),
-            thought_signature: None,
-        },
-        ResponseEvent::Usage(Usage {
-            input_tokens: 9_000,
-            output_tokens: 500,
-            reasoning_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-        }),
-        ResponseEvent::Done(StopReason::ToolUse),
-    ]);
-    let wire = Arc::new(ScriptedWire::from_turns([restore_turn, text_turn("done")]));
+    let wire = Arc::new(ScriptedWire::from_turns([
+        high_usage_write_file_turn("skills/rust-files/SKILL.md", &saved_skill_body),
+        text_turn("done"),
+    ]));
 
     let mut cfg = auto_compact_config(true, 80);
     cfg.system = Some("initial-sys".into());
@@ -859,6 +843,11 @@ async fn auto_compaction_without_refresher_preserves_restored_pinned_skill_in_ac
         }
     )));
 
+    let tool_results = tool_results_from_events(&events);
+    assert_eq!(tool_results.len(), 1);
+    let (content, is_error) = tool_results[0];
+    assert!(!is_error, "unexpected write error: {content}");
+
     let requests = wire.recorded_requests();
     assert_eq!(requests.len(), 2);
     for req in &requests {
@@ -867,11 +856,6 @@ async fn auto_compaction_without_refresher_preserves_restored_pinned_skill_in_ac
         assert!(system.contains(r#"<skill name="read-tool">"#));
         assert!(!system.contains(r#"<skill name="rust-files">"#));
     }
-
-    let tool_results = tool_results_from_events(&events);
-    assert_eq!(tool_results.len(), 1);
-    let (content, is_error) = tool_results[0];
-    assert!(!is_error, "unexpected write error: {content}");
 
     let summary = extract_prior_summary(&requests[1].messages).expect("post-compaction summary");
     assert!(
@@ -883,8 +867,7 @@ async fn auto_compaction_without_refresher_preserves_restored_pinned_skill_in_ac
 }
 
 #[tokio::test]
-async fn auto_compaction_with_refresher_injects_restored_pinned_skill_and_excludes_from_active_skills()
- {
+async fn auto_compaction_with_refresher_pins_restored_skill_outside_active_skills() {
     let dir = tempdir().expect("create tempdir");
     let skills_root = dir.path().join("skills");
     let skills = write_test_skills(&skills_root);
@@ -893,26 +876,10 @@ async fn auto_compaction_with_refresher_injects_restored_pinned_skill_and_exclud
     std::fs::remove_file(&rust_skill_path).expect("remove rust-files to make it unreadable");
 
     let plugins = compactor_plugin("## Goal\nCompacted summary").await;
-    let restore_turn = events_turn([
-        ResponseEvent::ToolCall {
-            id: "call_1".into(),
-            name: "write".into(),
-            arguments: json!({
-                "path": "skills/rust-files/SKILL.md",
-                "content": saved_skill_body,
-            }),
-            thought_signature: None,
-        },
-        ResponseEvent::Usage(Usage {
-            input_tokens: 9_000,
-            output_tokens: 500,
-            reasoning_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-        }),
-        ResponseEvent::Done(StopReason::ToolUse),
-    ]);
-    let wire = Arc::new(ScriptedWire::from_turns([restore_turn, text_turn("done")]));
+    let wire = Arc::new(ScriptedWire::from_turns([
+        high_usage_write_file_turn("skills/rust-files/SKILL.md", &saved_skill_body),
+        text_turn("done"),
+    ]));
 
     let mut cfg = auto_compact_config(true, 80);
     cfg.system = Some("initial-sys".into());
@@ -1170,6 +1137,25 @@ fn high_usage_read_turn(path: &str) -> ScriptedTurn {
             id: "call_1".into(),
             name: "read".into(),
             arguments: json!({ "path": path }),
+            thought_signature: None,
+        },
+        ResponseEvent::Usage(Usage {
+            input_tokens: 9_000,
+            output_tokens: 500,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        }),
+        ResponseEvent::Done(StopReason::ToolUse),
+    ])
+}
+
+fn high_usage_write_file_turn(path: &str, content: &str) -> ScriptedTurn {
+    events_turn([
+        ResponseEvent::ToolCall {
+            id: "call_1".into(),
+            name: "write".into(),
+            arguments: json!({ "path": path, "content": content }),
             thought_signature: None,
         },
         ResponseEvent::Usage(Usage {
