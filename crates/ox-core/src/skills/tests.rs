@@ -29,6 +29,7 @@ fn parse_skill_content_parses_activation_and_matchers() {
     assert!(!skill.user_invocable);
     assert_eq!(skill.on_files, vec!["*.rs", "Cargo.toml", "docs/*"]);
     assert_eq!(skill.on_tools, vec!["edit", "write", "mcp__*"]);
+    assert_eq!(skill.on_match, SkillMatchMode::All);
 
     let (explicit_true, _) = parse_skill_content(
         path,
@@ -72,9 +73,237 @@ fn parse_skill_content_parses_activation_and_matchers() {
     assert!(skill.matches_tool("mcp__git_diff"));
     assert!(!skill.matches_tool("bash"));
 
-    assert!(skill.matches_tool_call("bash", Some("src/lib.rs")));
-    assert!(skill.matches_tool_call("write", None));
+    assert!(skill.matches_tool_call("edit", Some("src/lib.rs")));
+    assert!(!skill.matches_tool_call("bash", Some("src/lib.rs")));
+    assert!(!skill.matches_tool_call("write", None));
+    assert!(!skill.matches_tool_call("edit", Some("README.md")));
     assert!(!skill.matches_tool_call("bash", Some("README.md")));
+}
+
+#[test]
+fn matches_tool_call_respects_on_match_combinator_and_single_matchers() {
+    let path = Path::new("/skills/matchers/SKILL.md");
+
+    let (default_all, _) = parse_skill_content(
+        path,
+        indoc! {"
+            ---
+            name: code-layout
+            description: Layout rules for edited files
+            on-files: ['**/*']
+            on-tools: ['edit', 'write']
+            ---
+
+            Format cleanly.
+        "},
+    )
+    .expect("parse default on-match");
+    assert_eq!(default_all.on_match, SkillMatchMode::All);
+
+    let (explicit_all, _) = parse_skill_content(
+        path,
+        indoc! {"
+            ---
+            name: rust-all
+            description: Explicitly require both Rust files and edit tools
+            on-files: ['*.rs']
+            on-tools: ['edit']
+            on-match: all
+            ---
+
+            Rust all guidance.
+        "},
+    )
+    .expect("parse explicit on-match all");
+    assert_eq!(explicit_all.on_match, SkillMatchMode::All);
+
+    let (explicit_any, _) = parse_skill_content(
+        path,
+        indoc! {"
+            ---
+            name: rust-any
+            description: Match either Rust files or edit tools
+            on-files: ['*.rs']
+            on-tools: ['edit']
+            on-match: any
+            ---
+
+            Rust guidance.
+        "},
+    )
+    .expect("parse explicit on-match any");
+    assert_eq!(explicit_any.on_match, SkillMatchMode::Any);
+
+    let (files_only, _) = parse_skill_content(
+        path,
+        indoc! {"
+            ---
+            name: files-only
+            description: Only on-files configured
+            on-files: ['**/*']
+            ---
+
+            Files only.
+        "},
+    )
+    .expect("parse files-only skill");
+
+    let (tools_only, _) = parse_skill_content(
+        path,
+        indoc! {"
+            ---
+            name: tools-only
+            description: Only on-tools configured
+            on-tools: ['edit']
+            ---
+
+            Tools only.
+        "},
+    )
+    .expect("parse tools-only skill");
+
+    let (no_matchers, _) = parse_skill_content(
+        path,
+        indoc! {"
+            ---
+            name: manual-only
+            description: No auto-load matchers
+            ---
+
+            Manual only.
+        "},
+    )
+    .expect("parse manual-only skill");
+
+    let cases = [
+        (
+            "default all: nested file + edit",
+            &default_all,
+            "edit",
+            Some("src/lib.rs"),
+            true,
+        ),
+        (
+            "default all: root-level file matches **/*",
+            &default_all,
+            "write",
+            Some("README.md"),
+            true,
+        ),
+        (
+            "default all: file matches but tool does not",
+            &default_all,
+            "read",
+            Some("src/lib.rs"),
+            false,
+        ),
+        (
+            "default all: tool matches but no file path",
+            &default_all,
+            "edit",
+            None,
+            false,
+        ),
+        (
+            "explicit all: both match",
+            &explicit_all,
+            "edit",
+            Some("src/lib.rs"),
+            true,
+        ),
+        (
+            "explicit all: only file matches",
+            &explicit_all,
+            "read",
+            Some("src/lib.rs"),
+            false,
+        ),
+        (
+            "explicit any: both match",
+            &explicit_any,
+            "edit",
+            Some("src/lib.rs"),
+            true,
+        ),
+        (
+            "explicit any: only file matches",
+            &explicit_any,
+            "read",
+            Some("src/lib.rs"),
+            true,
+        ),
+        (
+            "explicit any: only tool matches",
+            &explicit_any,
+            "edit",
+            Some("README.md"),
+            true,
+        ),
+        (
+            "explicit any: only tool matches with no path",
+            &explicit_any,
+            "edit",
+            None,
+            true,
+        ),
+        (
+            "explicit any: neither matches",
+            &explicit_any,
+            "read",
+            Some("README.md"),
+            false,
+        ),
+        (
+            "files only: nested file matches",
+            &files_only,
+            "read",
+            Some("src/lib.rs"),
+            true,
+        ),
+        (
+            "files only: root-level file matches **/*",
+            &files_only,
+            "read",
+            Some("Cargo.toml"),
+            true,
+        ),
+        (
+            "files only: no file path does not match",
+            &files_only,
+            "read",
+            None,
+            false,
+        ),
+        (
+            "tools only: tool matches without path",
+            &tools_only,
+            "edit",
+            None,
+            true,
+        ),
+        (
+            "tools only: non-matching tool",
+            &tools_only,
+            "read",
+            Some("src/lib.rs"),
+            false,
+        ),
+        (
+            "no matchers: never matches",
+            &no_matchers,
+            "edit",
+            Some("src/lib.rs"),
+            false,
+        ),
+    ];
+
+    for (label, skill, tool_name, file_path, expected) in cases {
+        assert_eq!(
+            skill.matches_tool_call(tool_name, file_path),
+            expected,
+            "case `{label}`"
+        );
+    }
 }
 
 #[test]
@@ -186,6 +415,21 @@ fn parse_skill_content_validates_required_fields_and_maps_errors() {
         Err(SkillError::MalformedFrontmatter { reason, .. })
             if reason.contains("invalid user-invocable")
     ));
+
+    assert!(matches!(
+        parse_skill_content(
+            path,
+            indoc! {"
+                ---
+                name: bad-on-match
+                description: Invalid on-match combinator
+                on-match: both
+                ---
+            "}
+        ),
+        Err(SkillError::MalformedFrontmatter { reason, .. })
+            if reason.contains("invalid on-match") && reason.contains("`all`")
+    ));
 }
 
 #[test]
@@ -213,6 +457,17 @@ fn parse_skill_content_rejects_non_scalar_values_for_scalar_fields() {
                 ---
             "},
             "activation",
+        ),
+        (
+            "sequence on-match",
+            indoc! {"
+                ---
+                name: list-on-match
+                description: Non-scalar on-match
+                on-match: [any]
+                ---
+            "},
+            "on-match",
         ),
     ];
 
@@ -249,6 +504,17 @@ fn parse_skill_content_rejects_non_scalar_values_for_scalar_fields() {
                 ---
             "#},
             "invalid activation",
+        ),
+        (
+            "empty on-match",
+            indoc! {r#"
+                ---
+                name: empty-on-match
+                description: Empty on-match
+                on-match: ""
+                ---
+            "#},
+            "invalid on-match",
         ),
     ];
 
@@ -809,6 +1075,7 @@ fn prompt_index_excludes_always_skills_and_formats_on_demand_deterministically()
         user_invocable: false,
         on_files: Vec::new(),
         on_tools: Vec::new(),
+        on_match: SkillMatchMode::All,
     }));
     assert_eq!(registry.prompt_index(), None);
 
@@ -820,6 +1087,7 @@ fn prompt_index_excludes_always_skills_and_formats_on_demand_deterministically()
         user_invocable: true,
         on_files: Vec::new(),
         on_tools: Vec::new(),
+        on_match: SkillMatchMode::All,
     }));
 
     assert!(registry.register(Skill {
@@ -830,6 +1098,7 @@ fn prompt_index_excludes_always_skills_and_formats_on_demand_deterministically()
         user_invocable: true,
         on_files: Vec::new(),
         on_tools: Vec::new(),
+        on_match: SkillMatchMode::All,
     }));
 
     assert!(!registry.register(Skill {
@@ -840,6 +1109,7 @@ fn prompt_index_excludes_always_skills_and_formats_on_demand_deterministically()
         user_invocable: true,
         on_files: Vec::new(),
         on_tools: Vec::new(),
+        on_match: SkillMatchMode::All,
     }));
 
     let index = registry.prompt_index().expect("non-empty index");

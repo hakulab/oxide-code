@@ -1,6 +1,7 @@
 //! Tool execution, permission gating, hooks, and skill injection for [`Agent`](super::Agent).
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -349,28 +350,16 @@ async fn run_single_tool(
         out
     };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-
-    let post_context = if ctx.runtime.hooks.has_hooks_for(HookEvent::PostToolUse) {
-        let post_input = HookInput::post_tool_use(
-            &ctx.runtime.tool_ctx.cwd,
-            name,
-            arguments.clone(),
-            &out.content,
-            out.is_error,
-        )
-        .with_trusted(ctx.runtime.tool_ctx.trusted)
-        .with_session_id(ctx.session_id())
-        .with_session_mode(ctx.session_mode())
-        .with_tool_read_only(read_only)
-        .with_last_assistant_message(state.last_assistant_message.map(str::to_owned))
-        .with_duration_ms(duration_ms);
-        match ctx.runtime.hooks.run(&post_input).await {
-            HookOutcome::Allow { system_message, .. } => system_message,
-            HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
-        }
-    } else {
-        None
-    };
+    let post_context = run_post_tool_hooks(
+        ctx,
+        state.last_assistant_message,
+        name,
+        arguments,
+        &out,
+        read_only,
+        duration_ms,
+    )
+    .await;
 
     record_explicit_skill_load(state, name, arguments, &mut out);
     if let Some(pre) = pre_context {
@@ -382,6 +371,7 @@ async fn run_single_tool(
     if !out.is_error {
         append_matching_skills(
             &ctx.runtime.skills,
+            &ctx.runtime.tool_ctx.cwd,
             state,
             name,
             arguments,
@@ -562,6 +552,37 @@ async fn ingest_and_cleanup_file_snapshots(
     .await;
 }
 
+async fn run_post_tool_hooks(
+    ctx: &RunContext,
+    last_assistant_message: Option<&str>,
+    name: &str,
+    arguments: &Value,
+    out: &ToolOutput,
+    read_only: Option<bool>,
+    duration_ms: u64,
+) -> Option<String> {
+    if !ctx.runtime.hooks.has_hooks_for(HookEvent::PostToolUse) {
+        return None;
+    }
+    let post_input = HookInput::post_tool_use(
+        &ctx.runtime.tool_ctx.cwd,
+        name,
+        arguments.clone(),
+        &out.content,
+        out.is_error,
+    )
+    .with_trusted(ctx.runtime.tool_ctx.trusted)
+    .with_session_id(ctx.session_id())
+    .with_session_mode(ctx.session_mode())
+    .with_tool_read_only(read_only)
+    .with_last_assistant_message(last_assistant_message.map(str::to_owned))
+    .with_duration_ms(duration_ms);
+    match ctx.runtime.hooks.run(&post_input).await {
+        HookOutcome::Allow { system_message, .. } => system_message,
+        HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
+    }
+}
+
 fn record_explicit_skill_load(
     state: &mut ToolBatchState<'_>,
     tool_name: &str,
@@ -584,6 +605,7 @@ fn record_explicit_skill_load(
 
 fn append_matching_skills(
     skills: &SkillRegistry,
+    cwd: &Path,
     state: &mut ToolBatchState<'_>,
     tool_name: &str,
     arguments: &Value,
@@ -593,7 +615,7 @@ fn append_matching_skills(
         return;
     }
 
-    let file_path = extract_file_path(arguments);
+    let file_path = extract_file_path(arguments, cwd);
     for skill in skills.matching_skills(tool_name, file_path) {
         if state.loaded_skills.contains(&skill.name) {
             continue;
@@ -605,12 +627,22 @@ fn append_matching_skills(
     }
 }
 
-fn extract_file_path(arguments: &Value) -> Option<&str> {
-    arguments
+fn extract_file_path<'a>(arguments: &'a Value, cwd: &Path) -> Option<&'a str> {
+    let raw = arguments
         .get("path")
         .or_else(|| arguments.get("file_path"))
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty())?;
+    (!is_directory_path(raw, cwd)).then_some(raw)
+}
+
+fn is_directory_path(raw: &str, cwd: &Path) -> bool {
+    let path = Path::new(raw);
+    raw.ends_with(['/', '\\'])
+        || raw.ends_with("/.")
+        || raw.ends_with("\\.")
+        || path.file_name().is_none()
+        || cwd.join(path).is_dir()
 }
 
 fn format_loaded_skill(name: &str, body: &str) -> String {
