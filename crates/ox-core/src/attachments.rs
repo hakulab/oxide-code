@@ -598,6 +598,7 @@ pub fn decode_text_attachments_in_messages(
             role: message.role,
             content,
             loaded_skills: message.loaded_skills.clone(),
+            compaction: message.compaction.clone(),
         });
     }
     Ok(resolved)
