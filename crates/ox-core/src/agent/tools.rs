@@ -190,7 +190,8 @@ pub(super) fn inject_pinned_skills(
     pinned: &[String],
     system: &mut Option<String>,
     loaded_skills: &mut HashSet<String>,
-) {
+) -> HashSet<String> {
+    let mut injected = HashSet::new();
     for raw_name in pinned {
         let name = raw_name.trim();
         if name.is_empty() || loaded_skills.contains(name) {
@@ -201,6 +202,7 @@ pub(super) fn inject_pinned_skills(
                 let formatted = format_loaded_skill(name, &body);
                 append_system_context(system, &formatted);
                 loaded_skills.insert(name.to_owned());
+                injected.insert(name.to_owned());
             }
             Err(err) => {
                 tracing::warn!(
@@ -211,6 +213,7 @@ pub(super) fn inject_pinned_skills(
             }
         }
     }
+    injected
 }
 
 fn emit_tool_result(

@@ -713,6 +713,7 @@ impl Agent {
                 turns: 0,
                 stop_block_count: 0,
                 loaded_skills: HashSet::new(),
+                injected_pinned_skills: HashSet::new(),
                 session_start_context: None,
             }
             .run(),
@@ -780,6 +781,7 @@ struct LoopState {
     turns: usize,
     stop_block_count: usize,
     loaded_skills: HashSet<String>,
+    injected_pinned_skills: HashSet<String>,
     session_start_context: Option<String>,
 }
 
@@ -821,7 +823,7 @@ impl LoopState {
     fn sync_system_and_loaded_skills(&mut self, apply_system_additions: bool) {
         self.loaded_skills = preloaded_skills(&self.ctx.runtime.skills);
         if apply_system_additions {
-            inject_pinned_skills(
+            self.injected_pinned_skills = inject_pinned_skills(
                 &self.ctx.runtime.skills,
                 &self.config.pinned_skills,
                 &mut self.config.system,
@@ -831,12 +833,8 @@ impl LoopState {
                 append_system_context(&mut self.config.system, session_ctx);
             }
         } else {
-            for raw_name in &self.config.pinned_skills {
-                let name = raw_name.trim();
-                if !name.is_empty() && self.ctx.runtime.skills.get(name).is_some() {
-                    self.loaded_skills.insert(name.to_owned());
-                }
-            }
+            self.loaded_skills
+                .extend(self.injected_pinned_skills.iter().cloned());
         }
         // Seed after pinned injection so a skill already tracked in history still pins into the
         // system prompt.

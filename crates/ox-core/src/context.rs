@@ -602,6 +602,45 @@ mod tests {
         }
     }
 
+    const LOCAL_ONLY_KNOWN_WINDOW_ROWS: &str = indoc! {"
+        | System prompt & AGENTS.md | 2.0K | 2.0% |
+        | Skills | 1.0K | 1.0% |
+        | Tool schemas & MCP index | 3.5K | 3.5% |
+        | Compaction summary | 1.5K | 1.5% |
+        | Conversation turns | 12.0K | 12.0% |
+        | **Total used** | **20.0K** | **20.0%** |
+    "};
+
+    const EXACT_MATCH_KNOWN_WINDOW_ROWS: &str = indoc! {"
+        | System prompt & AGENTS.md | 5.0K | 5.0% |
+        | Skills | 0 | 0.0% |
+        | Tool schemas & MCP index | 5.0K | 5.0% |
+        | Compaction summary | 0 | 0.0% |
+        | Conversation turns | 15.0K | 15.0% |
+        | **Total used** | **25.0K** | **25.0%** |
+    "};
+
+    const POSITIVE_DELTA_KNOWN_WINDOW_ROWS: &str = indoc! {"
+        | System prompt & AGENTS.md | 4.0K | 4.0% |
+        | Skills | 1.0K | 1.0% |
+        | Tool schemas & MCP index | 5.0K | 5.0% |
+        | Compaction summary | 0 | 0.0% |
+        | Conversation turns | 15.0K | 15.0% |
+        | Attachments | 3.0K | 3.0% |
+        | Provider usage delta | +12.0K | +12.0% |
+        | **Total used** | **40.0K** | **40.0%** |
+    "};
+
+    const NEGATIVE_DELTA_KNOWN_WINDOW_ROWS: &str = indoc! {"
+        | System prompt & AGENTS.md | 5.0K | 5.0% |
+        | Skills | 0 | 0.0% |
+        | Tool schemas & MCP index | 10.0K | 10.0% |
+        | Compaction summary | 0 | 0.0% |
+        | Conversation turns | 25.0K | 25.0% |
+        | Provider usage delta | -10.0K | -10.0% |
+        | **Total used** | **30.0K** | **30.0%** |
+    "};
+
     #[test]
     fn system_tokens_fallback_applies_only_when_breakdown_components_are_zero() {
         let cases = [
@@ -629,6 +668,19 @@ mod tests {
                     | Compaction summary | 0 | 0.0% |
                     | Conversation turns | 0 | 0.0% |
                     | **Total used** | **6.0K** | **6.0%** |
+                "},
+            ),
+            (
+                "instructions-only breakdown",
+                (5_000, 3_000, 0, 0),
+                (3_000, "3.0K / 100.0K (3.0%)", "97.0K (97.0%)"),
+                indoc! {"
+                    | System prompt & AGENTS.md | 3.0K | 3.0% |
+                    | Skills | 0 | 0.0% |
+                    | Tool schemas & MCP index | 0 | 0.0% |
+                    | Compaction summary | 0 | 0.0% |
+                    | Conversation turns | 0 | 0.0% |
+                    | **Total used** | **3.0K** | **3.0%** |
                 "},
             ),
             (
@@ -966,44 +1018,109 @@ mod tests {
         assert!(neg_out.contains("**Free space**: -- (window unknown)"));
     }
 
-    const LOCAL_ONLY_KNOWN_WINDOW_ROWS: &str = indoc! {"
-        | System prompt & AGENTS.md | 2.0K | 2.0% |
-        | Skills | 1.0K | 1.0% |
-        | Tool schemas & MCP index | 3.5K | 3.5% |
-        | Compaction summary | 1.5K | 1.5% |
-        | Conversation turns | 12.0K | 12.0% |
-        | **Total used** | **20.0K** | **20.0%** |
-    "};
+    #[test]
+    fn auto_compact_header_formats_threshold_percentage_and_boundary_states() {
+        let cases = [
+            (
+                "known window with headroom",
+                SessionContextSnapshot {
+                    context_window: Some(100_000),
+                    compaction_threshold_tokens: Some(80_000),
+                    auto_compact_threshold_pct: Some(85),
+                    latest_context_tokens: 60_000,
+                    ..base_snapshot()
+                },
+                "**Auto-compact**: 80.0K (80%, 20.0K headroom)",
+            ),
+            (
+                "exact used equals threshold",
+                SessionContextSnapshot {
+                    context_window: Some(100_000),
+                    compaction_threshold_tokens: Some(80_000),
+                    auto_compact_threshold_pct: Some(80),
+                    latest_context_tokens: 80_000,
+                    ..base_snapshot()
+                },
+                "**Auto-compact**: 80.0K (80%, at threshold)",
+            ),
+            (
+                "above threshold",
+                SessionContextSnapshot {
+                    context_window: Some(100_000),
+                    compaction_threshold_tokens: Some(80_000),
+                    auto_compact_threshold_pct: Some(80),
+                    latest_context_tokens: 90_000,
+                    ..base_snapshot()
+                },
+                "**Auto-compact**: 80.0K (80%, at threshold)",
+            ),
+            (
+                "threshold without percentage with headroom",
+                SessionContextSnapshot {
+                    context_window: None,
+                    compaction_threshold_tokens: Some(80_000),
+                    auto_compact_threshold_pct: None,
+                    latest_context_tokens: 50_000,
+                    ..base_snapshot()
+                },
+                "**Auto-compact**: 80.0K (30.0K headroom)",
+            ),
+            (
+                "threshold without percentage at threshold",
+                SessionContextSnapshot {
+                    context_window: None,
+                    compaction_threshold_tokens: Some(80_000),
+                    auto_compact_threshold_pct: None,
+                    latest_context_tokens: 80_000,
+                    ..base_snapshot()
+                },
+                "**Auto-compact**: 80.0K (at threshold)",
+            ),
+            (
+                "threshold with percentage and unknown window",
+                SessionContextSnapshot {
+                    context_window: None,
+                    compaction_threshold_tokens: Some(80_000),
+                    auto_compact_threshold_pct: Some(80),
+                    latest_context_tokens: 60_000,
+                    ..base_snapshot()
+                },
+                "**Auto-compact**: 80.0K (80%, 20.0K headroom)",
+            ),
+            (
+                "percentage-only without token threshold",
+                SessionContextSnapshot {
+                    context_window: None,
+                    compaction_threshold_tokens: None,
+                    auto_compact_threshold_pct: Some(80),
+                    latest_context_tokens: 60_000,
+                    ..base_snapshot()
+                },
+                "**Auto-compact**: 80% of context window",
+            ),
+            (
+                "disabled",
+                SessionContextSnapshot {
+                    context_window: Some(100_000),
+                    compaction_threshold_tokens: None,
+                    auto_compact_threshold_pct: None,
+                    latest_context_tokens: 20_000,
+                    ..base_snapshot()
+                },
+                "**Auto-compact**: disabled",
+            ),
+        ];
 
-    const EXACT_MATCH_KNOWN_WINDOW_ROWS: &str = indoc! {"
-        | System prompt & AGENTS.md | 5.0K | 5.0% |
-        | Skills | 0 | 0.0% |
-        | Tool schemas & MCP index | 5.0K | 5.0% |
-        | Compaction summary | 0 | 0.0% |
-        | Conversation turns | 15.0K | 15.0% |
-        | **Total used** | **25.0K** | **25.0%** |
-    "};
+        for (label, snapshot, expected_line) in cases {
+            let out = format_context_breakdown_markdown(&snapshot);
+            let actual_line = out
+                .lines()
+                .find(|line| line.starts_with("**Auto-compact**:"))
+                .expect("auto-compact header line");
 
-    const POSITIVE_DELTA_KNOWN_WINDOW_ROWS: &str = indoc! {"
-        | System prompt & AGENTS.md | 4.0K | 4.0% |
-        | Skills | 1.0K | 1.0% |
-        | Tool schemas & MCP index | 5.0K | 5.0% |
-        | Compaction summary | 0 | 0.0% |
-        | Conversation turns | 15.0K | 15.0% |
-        | Attachments | 3.0K | 3.0% |
-        | Provider usage delta | +12.0K | +12.0% |
-        | **Total used** | **40.0K** | **40.0%** |
-    "};
-
-    const NEGATIVE_DELTA_KNOWN_WINDOW_ROWS: &str = indoc! {"
-        | System prompt & AGENTS.md | 5.0K | 5.0% |
-        | Skills | 0 | 0.0% |
-        | Tool schemas & MCP index | 10.0K | 10.0% |
-        | Compaction summary | 0 | 0.0% |
-        | Conversation turns | 25.0K | 25.0% |
-        | Provider usage delta | -10.0K | -10.0% |
-        | **Total used** | **30.0K** | **30.0%** |
-    "};
+            assert_eq!(actual_line, expected_line, "case `{label}`");
+        }
+    }
 
     fn base_snapshot() -> SessionContextSnapshot {
         SessionContextSnapshot {

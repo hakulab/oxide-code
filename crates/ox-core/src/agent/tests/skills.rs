@@ -15,7 +15,7 @@ use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{CompactionTrigger, extract_active_skills_block, extract_prior_summary};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookInput, HookRunner};
 use crate::message::Message;
-use crate::plugin::PluginHookSubscription;
+use crate::plugin::{PluginHookSubscription, PluginManager, PluginManifest};
 use crate::skills::{LoadSkillTool, SkillRegistry, format_skill_block, format_skill_prompt};
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, TEST_MODEL,
@@ -732,6 +732,106 @@ async fn auto_compaction_re_injects_compacted_skills_and_deduplicates_kept_turns
     assert!(!tool_results[1].0.contains(r#"<skill name="read-tool">"#));
     assert!(!tool_results[1].0.contains(r#"<skill name="manual-first">"#));
     assert!(!tool_results[1].0.contains("always-policy"));
+}
+
+#[tokio::test]
+async fn auto_compaction_without_refresher_does_not_suppress_unreadable_pinned_skill() {
+    let dir = tempdir().expect("create tempdir");
+    std::fs::write(dir.path().join("notes.txt"), "hello\n").expect("write notes.txt");
+    std::fs::write(dir.path().join("lib.rs"), "pub fn demo() {}\n").expect("write lib.rs");
+
+    let skills_root = dir.path().join("skills");
+    let skills = write_test_skills(&skills_root);
+    let rust_skill_path = skills_root.join("rust-files/SKILL.md");
+    let saved_skill_body = std::fs::read_to_string(&rust_skill_path).expect("read rust-files");
+    std::fs::remove_file(&rust_skill_path).expect("remove rust-files to make it unreadable");
+
+    let restore_path = rust_skill_path.clone();
+    let plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("compactor")
+        })
+        .on_request("compaction/compact", move |_| {
+            std::fs::write(&restore_path, &saved_skill_body).expect("restore rust-files");
+            ScriptedReply::Result(json!({ "summary": "## Goal\nCompacted summary" }))
+        })
+        .connect()
+        .await
+        .expect("connect compactor plugin"),
+    );
+    let plugins = Arc::new(PluginManager::from_clients(vec![plugin]));
+
+    let high_usage_read = events_turn([
+        ResponseEvent::ToolCall {
+            id: "call_1".into(),
+            name: "read".into(),
+            arguments: json!({ "path": "notes.txt" }),
+            thought_signature: None,
+        },
+        ResponseEvent::Usage(Usage {
+            input_tokens: 9_000,
+            output_tokens: 500,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        }),
+        ResponseEvent::Done(StopReason::ToolUse),
+    ]);
+    let wire = Arc::new(ScriptedWire::from_turns([
+        high_usage_read,
+        tool_call_turn("call_2", "read", json!({ "path": "lib.rs" })),
+        text_turn("done"),
+    ]));
+
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.system = Some("initial-sys".into());
+    cfg.pinned_skills = vec!["rust-files".into()];
+    cfg.context_window = Some(10_000);
+    cfg.compaction.enabled = true;
+    cfg.compaction.auto_compact_pct = 80;
+    cfg.compaction.reserve_tokens = 1_000;
+    cfg.compaction.keep_recent_tokens = 0;
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .config(cfg)
+        .build()
+        .with_skills(skills)
+        .with_plugins(plugins);
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![
+                Message::user("earlier prompt"),
+                Message::assistant("earlier reply"),
+                Message::user("read notes then lib.rs"),
+            ],
+            RunOptions::default(),
+        )
+        .collect()
+        .await;
+
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::Compacted {
+            trigger: CompactionTrigger::Auto,
+            ..
+        }
+    )));
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0].system.as_deref(), Some("initial-sys"));
+    assert_eq!(requests[1].system.as_deref(), Some("initial-sys"));
+
+    let tool_results = tool_results_from_events(&events);
+    assert_eq!(tool_results.len(), 2);
+    assert!(!tool_results[1].1);
+    assert!(tool_results[1].0.contains("pub fn demo()"));
+    assert!(tool_results[1].0.contains(r#"<skill name="rust-files">"#));
+    assert!(tool_results[1].0.contains("Follow clippy lints."));
 }
 
 #[tokio::test]
