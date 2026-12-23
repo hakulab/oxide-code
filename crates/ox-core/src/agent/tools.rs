@@ -189,18 +189,19 @@ pub(super) fn inject_pinned_skills(
     skills: &SkillRegistry,
     pinned: &[String],
     system: &mut Option<String>,
-    loaded_skills: &mut HashSet<String>,
-) {
+    preloaded: &HashSet<String>,
+) -> Vec<String> {
+    let mut injected = Vec::new();
     for raw_name in pinned {
         let name = raw_name.trim();
-        if name.is_empty() || loaded_skills.contains(name) {
+        if name.is_empty() || preloaded.contains(name) || injected.iter().any(|seen| seen == name) {
             continue;
         }
         match skills.load_body(name) {
             Ok(body) => {
                 let formatted = format_loaded_skill(name, &body);
                 append_system_context(system, &formatted);
-                loaded_skills.insert(name.to_owned());
+                injected.push(name.to_owned());
             }
             Err(err) => {
                 tracing::warn!(
@@ -211,6 +212,7 @@ pub(super) fn inject_pinned_skills(
             }
         }
     }
+    injected
 }
 
 fn emit_tool_result(

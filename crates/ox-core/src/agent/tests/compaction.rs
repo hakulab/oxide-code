@@ -13,7 +13,8 @@ use super::super::{
     SteeringSender, steering_channel,
 };
 use super::{
-    compactor_plugin, high_usage_write_turn, stub_file_tools_registry, tool_results_from_events,
+    auto_compact_config, compactor_plugin, high_usage_write_turn, stub_file_tools_registry,
+    tool_results_from_events,
 };
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{
@@ -1160,108 +1161,6 @@ async fn mid_run_auto_compaction_flushes_turns_and_steering_across_multiple_epoc
     assert!(epochs[2].is_current);
 }
 
-fn auto_compact_config(enabled: bool, auto_compact_pct: u8) -> AgentConfig {
-    let mut cfg = AgentConfig::new(TEST_MODEL);
-    cfg.context_window = Some(10_000);
-    cfg.compaction.enabled = enabled;
-    cfg.compaction.auto_compact_pct = auto_compact_pct;
-    cfg.compaction.reserve_tokens = 1_000;
-    cfg.compaction.keep_recent_tokens = 0;
-    cfg
-}
-
-async fn multi_epoch_compactor_plugin(steer_tx: SteeringSender) -> Arc<PluginManager> {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let plugin = Arc::new(
-        ScriptedPlugin::new(PluginManifest {
-            compaction: true,
-            ..test_manifest("multi-compactor")
-        })
-        .on_request("compaction/compact", move |_| {
-            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
-            if n == 1 {
-                steer_tx
-                    .send("Second steering turn", SteeringMode::Queue)
-                    .expect("queue second steering turn");
-            }
-            ScriptedReply::Result(json!({ "summary": format!("## Epoch {n} summary") }))
-        })
-        .connect()
-        .await
-        .expect("connect compactor"),
-    );
-    Arc::new(PluginManager::from_clients(vec![plugin]))
-}
-
-fn scripted_write_usage_turn(
-    call_id: &str,
-    path: &str,
-    content: &str,
-    input_tokens: u64,
-) -> ScriptedTurn {
-    events_turn([
-        ResponseEvent::ToolCall {
-            id: call_id.into(),
-            name: "write".into(),
-            arguments: json!({ "path": path, "content": content }),
-            thought_signature: None,
-        },
-        ResponseEvent::Usage(Usage {
-            input_tokens,
-            output_tokens: 100,
-            reasoning_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-        }),
-        ResponseEvent::Done(StopReason::ToolUse),
-    ])
-}
-
-fn compacted_session_fixture() -> SessionStore {
-    let store = SessionSeed::new("session-post-compact")
-        .title("PostCompact")
-        .messages([
-            Message::user("u0"),
-            Message::assistant("a0"),
-            Message::user("u1"),
-            Message::assistant("a1"),
-            Message::user("u2"),
-            Message::assistant("a2"),
-        ])
-        .compaction(
-            3,
-            indoc! {"
-                <compaction-summary>
-                Compacted u0..a1
-                </compaction-summary>"
-            },
-            "manual",
-        )
-        .into_store();
-
-    let initial_active = store.load_active_messages("session-post-compact").unwrap();
-    assert_eq!(initial_active.len(), 3);
-
-    store
-}
-
-fn low_usage_write_turn(path: &str) -> ScriptedTurn {
-    events_turn([
-        ResponseEvent::ToolCall {
-            id: "low-1".into(),
-            name: "write".into(),
-            arguments: json!({ "path": path, "content": "ok\n" }),
-            thought_signature: None,
-        },
-        ResponseEvent::Usage(Usage {
-            input_tokens: 1_000,
-            output_tokens: 100,
-            ..Usage::default()
-        }),
-        ResponseEvent::Done(StopReason::ToolUse),
-    ])
-}
-
 #[tokio::test]
 async fn auto_compaction_skips_when_effective_threshold_is_zero() {
     let dir = tempdir().expect("create tempdir");
@@ -1642,4 +1541,96 @@ async fn missing_compactor_plugin_skips_auto_compaction_without_tripping_breaker
         "auto-compaction should run once a compactor plugin becomes available: {third_events:?}"
     );
     assert!(extract_prior_summary(&wire.recorded_requests()[2].messages).is_some());
+}
+
+fn compacted_session_fixture() -> SessionStore {
+    let store = SessionSeed::new("session-post-compact")
+        .title("PostCompact")
+        .messages([
+            Message::user("u0"),
+            Message::assistant("a0"),
+            Message::user("u1"),
+            Message::assistant("a1"),
+            Message::user("u2"),
+            Message::assistant("a2"),
+        ])
+        .compaction(
+            3,
+            indoc! {"
+                <compaction-summary>
+                Compacted u0..a1
+                </compaction-summary>"
+            },
+            "manual",
+        )
+        .into_store();
+
+    let initial_active = store.load_active_messages("session-post-compact").unwrap();
+    assert_eq!(initial_active.len(), 3);
+
+    store
+}
+
+fn low_usage_write_turn(path: &str) -> ScriptedTurn {
+    events_turn([
+        ResponseEvent::ToolCall {
+            id: "low-1".into(),
+            name: "write".into(),
+            arguments: json!({ "path": path, "content": "ok\n" }),
+            thought_signature: None,
+        },
+        ResponseEvent::Usage(Usage {
+            input_tokens: 1_000,
+            output_tokens: 100,
+            ..Usage::default()
+        }),
+        ResponseEvent::Done(StopReason::ToolUse),
+    ])
+}
+
+async fn multi_epoch_compactor_plugin(steer_tx: SteeringSender) -> Arc<PluginManager> {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("multi-compactor")
+        })
+        .on_request("compaction/compact", move |_| {
+            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                steer_tx
+                    .send("Second steering turn", SteeringMode::Queue)
+                    .expect("queue second steering turn");
+            }
+            ScriptedReply::Result(json!({ "summary": format!("## Epoch {n} summary") }))
+        })
+        .connect()
+        .await
+        .expect("connect compactor"),
+    );
+    Arc::new(PluginManager::from_clients(vec![plugin]))
+}
+
+fn scripted_write_usage_turn(
+    call_id: &str,
+    path: &str,
+    content: &str,
+    input_tokens: u64,
+) -> ScriptedTurn {
+    events_turn([
+        ResponseEvent::ToolCall {
+            id: call_id.into(),
+            name: "write".into(),
+            arguments: json!({ "path": path, "content": content }),
+            thought_signature: None,
+        },
+        ResponseEvent::Usage(Usage {
+            input_tokens,
+            output_tokens: 100,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        }),
+        ResponseEvent::Done(StopReason::ToolUse),
+    ])
 }

@@ -7,19 +7,21 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use super::super::{
-    Agent, AgentConfig, AgentEvent, RunOptions, SteeringMessage, SteeringMode, SteeringOrigin,
-    steering_channel,
+    Agent, AgentConfig, AgentEvent, RunOptions, SessionMode, SteeringMessage, SteeringMode,
+    SteeringOrigin, steering_channel,
 };
-use super::{compactor_plugin, stub_file_tools_registry, tool_results_from_events};
+use super::{
+    auto_compact_config, compactor_plugin, stub_file_tools_registry, tool_results_from_events,
+};
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{CompactionTrigger, extract_active_skills_block, extract_prior_summary};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookInput, HookRunner};
 use crate::message::Message;
-use crate::plugin::PluginHookSubscription;
+use crate::plugin::{PluginHookSubscription, PluginManager, PluginManifest};
 use crate::skills::{LoadSkillTool, SkillRegistry, format_skill_block, format_skill_prompt};
 use crate::test_support::{
-    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, TEST_MODEL,
-    events_turn, test_manifest, text_turn, tool_call_turn,
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedTurn, ScriptedWire, SessionSeed,
+    TEST_MODEL, events_turn, test_manifest, text_turn, tool_call_turn,
 };
 
 #[tokio::test]
@@ -649,35 +651,14 @@ async fn auto_compaction_re_injects_compacted_skills_and_deduplicates_kept_turns
     let skills = write_test_skills(&dir.path().join("skills"));
     let plugins = compactor_plugin("## Goal\nCompacted summary").await;
 
-    let high_usage_read = events_turn([
-        ResponseEvent::ToolCall {
-            id: "call_1".into(),
-            name: "read".into(),
-            arguments: json!({ "path": "lib.rs" }),
-            thought_signature: None,
-        },
-        ResponseEvent::Usage(Usage {
-            input_tokens: 9_000,
-            output_tokens: 500,
-            reasoning_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-        }),
-        ResponseEvent::Done(StopReason::ToolUse),
-    ]);
     let wire = Arc::new(ScriptedWire::from_turns([
-        high_usage_read,
+        high_usage_read_turn("lib.rs"),
         tool_call_turn("call_2", "read", json!({ "path": "lib.rs" })),
         text_turn("done"),
     ]));
 
-    let mut cfg = AgentConfig::new(TEST_MODEL);
+    let mut cfg = auto_compact_config(true, 80);
     cfg.system = Some("initial-sys".into());
-    cfg.context_window = Some(10_000);
-    cfg.compaction.enabled = true;
-    cfg.compaction.auto_compact_pct = 80;
-    cfg.compaction.reserve_tokens = 1_000;
-    cfg.compaction.keep_recent_tokens = 0;
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
@@ -732,6 +713,224 @@ async fn auto_compaction_re_injects_compacted_skills_and_deduplicates_kept_turns
     assert!(!tool_results[1].0.contains(r#"<skill name="read-tool">"#));
     assert!(!tool_results[1].0.contains(r#"<skill name="manual-first">"#));
     assert!(!tool_results[1].0.contains("always-policy"));
+}
+
+#[tokio::test]
+async fn auto_compaction_without_refresher_does_not_suppress_unreadable_pinned_skill() {
+    let dir = tempdir().expect("create tempdir");
+    std::fs::write(dir.path().join("notes.txt"), "hello\n").expect("write notes.txt");
+    std::fs::write(dir.path().join("lib.rs"), "pub fn demo() {}\n").expect("write lib.rs");
+
+    let skills_root = dir.path().join("skills");
+    let skills = write_test_skills(&skills_root);
+    let rust_skill_path = skills_root.join("rust-files/SKILL.md");
+    let saved_skill_body = std::fs::read_to_string(&rust_skill_path).expect("read rust-files");
+    std::fs::remove_file(&rust_skill_path).expect("remove rust-files to make it unreadable");
+
+    let restore_path = rust_skill_path.clone();
+    let plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("compactor")
+        })
+        .on_request("compaction/compact", move |_| {
+            std::fs::write(&restore_path, &saved_skill_body).expect("restore rust-files");
+            ScriptedReply::Result(json!({ "summary": "## Goal\nCompacted summary" }))
+        })
+        .connect()
+        .await
+        .expect("connect compactor plugin"),
+    );
+    let plugins = Arc::new(PluginManager::from_clients(vec![plugin]));
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        high_usage_read_turn("notes.txt"),
+        tool_call_turn("call_2", "read", json!({ "path": "lib.rs" })),
+        text_turn("done"),
+    ]));
+
+    let mut cfg = auto_compact_config(true, 80);
+    cfg.system = Some("initial-sys".into());
+    cfg.pinned_skills = vec!["rust-files".into()];
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .config(cfg)
+        .build()
+        .with_skills(skills)
+        .with_plugins(plugins);
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![
+                Message::user("earlier prompt"),
+                Message::assistant("earlier reply"),
+                Message::user("read notes then lib.rs"),
+            ],
+            RunOptions::default(),
+        )
+        .collect()
+        .await;
+
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::Compacted {
+            trigger: CompactionTrigger::Auto,
+            ..
+        }
+    )));
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0].system.as_deref(), Some("initial-sys"));
+    assert_eq!(requests[1].system.as_deref(), Some("initial-sys"));
+
+    let tool_results = tool_results_from_events(&events);
+    assert_eq!(tool_results.len(), 2);
+    assert!(!tool_results[1].1);
+    assert!(tool_results[1].0.contains("pub fn demo()"));
+    assert!(tool_results[1].0.contains(r#"<skill name="rust-files">"#));
+    assert!(tool_results[1].0.contains("Follow clippy lints."));
+}
+
+#[tokio::test]
+async fn auto_compaction_without_refresher_preserves_restored_pinned_skill_in_active_skills() {
+    let dir = tempdir().expect("create tempdir");
+    let skills_root = dir.path().join("skills");
+    let skills = write_test_skills(&skills_root);
+    let rust_skill_path = skills_root.join("rust-files/SKILL.md");
+    let saved_skill_body = std::fs::read_to_string(&rust_skill_path).expect("read rust-files");
+    std::fs::remove_file(&rust_skill_path).expect("remove rust-files to make it unreadable");
+
+    let plugins = compactor_plugin("## Goal\nCompacted summary").await;
+    let wire = Arc::new(ScriptedWire::from_turns([
+        high_usage_write_file_turn("skills/rust-files/SKILL.md", &saved_skill_body),
+        text_turn("done"),
+    ]));
+
+    let mut cfg = auto_compact_config(true, 80);
+    cfg.system = Some("initial-sys".into());
+    cfg.pinned_skills = vec!["rust-files".into(), "read-tool".into()];
+    cfg.session_mode = SessionMode::Yolo;
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .config(cfg)
+        .build()
+        .with_skills(skills)
+        .with_plugins(plugins);
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![
+                Message::user(format_skill_block("rust-files", "Follow clippy lints."))
+                    .with_loaded_skills(vec!["rust-files".into(), "read-tool".into()]),
+                Message::assistant("earlier reply"),
+                Message::user("restore skill file"),
+            ],
+            RunOptions::default(),
+        )
+        .collect()
+        .await;
+
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::Compacted {
+            trigger: CompactionTrigger::Auto,
+            ..
+        }
+    )));
+
+    let tool_results = tool_results_from_events(&events);
+    assert_eq!(tool_results.len(), 1);
+    let (content, is_error) = tool_results[0];
+    assert!(!is_error, "unexpected write error: {content}");
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    for req in &requests {
+        let system = req.system.as_deref().expect("system prompt");
+        assert!(system.contains("initial-sys"));
+        assert!(system.contains(r#"<skill name="read-tool">"#));
+        assert!(!system.contains(r#"<skill name="rust-files">"#));
+    }
+
+    let summary = extract_prior_summary(&requests[1].messages).expect("post-compaction summary");
+    assert!(
+        summary.contains(r#"<skill name="rust-files">"#),
+        "expected rust-files in summary, got:\n{summary}"
+    );
+    assert!(summary.contains("Follow clippy lints."));
+    assert!(!summary.contains(r#"<skill name="read-tool">"#));
+}
+
+#[tokio::test]
+async fn auto_compaction_with_refresher_pins_restored_skill_outside_active_skills() {
+    let dir = tempdir().expect("create tempdir");
+    let skills_root = dir.path().join("skills");
+    let skills = write_test_skills(&skills_root);
+    let rust_skill_path = skills_root.join("rust-files/SKILL.md");
+    let saved_skill_body = std::fs::read_to_string(&rust_skill_path).expect("read rust-files");
+    std::fs::remove_file(&rust_skill_path).expect("remove rust-files to make it unreadable");
+
+    let plugins = compactor_plugin("## Goal\nCompacted summary").await;
+    let wire = Arc::new(ScriptedWire::from_turns([
+        high_usage_write_file_turn("skills/rust-files/SKILL.md", &saved_skill_body),
+        text_turn("done"),
+    ]));
+
+    let mut cfg = auto_compact_config(true, 80);
+    cfg.system = Some("initial-sys".into());
+    cfg.pinned_skills = vec!["rust-files".into()];
+    cfg.session_mode = SessionMode::Yolo;
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .config(cfg)
+        .build()
+        .with_skills(skills)
+        .with_plugins(plugins)
+        .with_system_refresher(Arc::new(|_| (Some("refreshed-sys".into()), None)));
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![
+                Message::user(format_skill_block("rust-files", "Follow clippy lints."))
+                    .with_loaded_skills(vec!["rust-files".into()]),
+                Message::assistant("earlier reply"),
+                Message::user("restore skill file"),
+            ],
+            RunOptions::default(),
+        )
+        .collect()
+        .await;
+
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::Compacted {
+            trigger: CompactionTrigger::Auto,
+            ..
+        }
+    )));
+
+    let tool_results = tool_results_from_events(&events);
+    assert_eq!(tool_results.len(), 1);
+    let (content, is_error) = tool_results[0];
+    assert!(!is_error, "unexpected write error: {content}");
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].system.as_deref(), Some("initial-sys"));
+    let refreshed_system = requests[1].system.as_deref().expect("refreshed system");
+    assert!(refreshed_system.contains("refreshed-sys"));
+    assert!(refreshed_system.contains(r#"<skill name="rust-files">"#));
+    assert!(refreshed_system.contains("Follow clippy lints."));
+
+    let summary = extract_prior_summary(&requests[1].messages).expect("post-compaction summary");
+    assert!(!summary.contains(r#"<skill name="rust-files">"#));
 }
 
 #[tokio::test]
@@ -930,4 +1129,42 @@ async fn run_and_collect(agent: &Agent, messages: Vec<Message>) -> (Vec<String>,
         other => panic!("expected AgentEvent::Done, got {other:?}"),
     };
     (tool_results, final_messages)
+}
+
+fn high_usage_read_turn(path: &str) -> ScriptedTurn {
+    events_turn([
+        ResponseEvent::ToolCall {
+            id: "call_1".into(),
+            name: "read".into(),
+            arguments: json!({ "path": path }),
+            thought_signature: None,
+        },
+        ResponseEvent::Usage(Usage {
+            input_tokens: 9_000,
+            output_tokens: 500,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        }),
+        ResponseEvent::Done(StopReason::ToolUse),
+    ])
+}
+
+fn high_usage_write_file_turn(path: &str, content: &str) -> ScriptedTurn {
+    events_turn([
+        ResponseEvent::ToolCall {
+            id: "call_1".into(),
+            name: "write".into(),
+            arguments: json!({ "path": path, "content": content }),
+            thought_signature: None,
+        },
+        ResponseEvent::Usage(Usage {
+            input_tokens: 9_000,
+            output_tokens: 500,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        }),
+        ResponseEvent::Done(StopReason::ToolUse),
+    ])
 }

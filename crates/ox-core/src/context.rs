@@ -32,17 +32,17 @@ pub struct AgentContextMetadata {
 #[must_use]
 pub fn compute_agent_context_metadata(agent: &Agent) -> AgentContextMetadata {
     let config = agent.config();
-    let prompt_breakdown = if config.system.is_none() {
-        PromptTokenBreakdown::default()
-    } else if let Some(breakdown) = config.system_breakdown {
-        breakdown
-    } else {
-        let tokens = config.system.as_deref().map_or(0, estimate_text_tokens);
-        PromptTokenBreakdown {
-            instructions_tokens: tokens,
-            skills_tokens: 0,
-            mcp_index_tokens: 0,
-            total_tokens: tokens,
+    let prompt_breakdown = match (config.system.as_deref(), config.system_breakdown) {
+        (None, _) => PromptTokenBreakdown::default(),
+        (Some(_), Some(breakdown)) => breakdown,
+        (Some(system), None) => {
+            let tokens = estimate_text_tokens(system);
+            PromptTokenBreakdown {
+                instructions_tokens: tokens,
+                skills_tokens: 0,
+                mcp_index_tokens: 0,
+                total_tokens: tokens,
+            }
         }
     };
 
@@ -515,11 +515,61 @@ const fn u64_to_f64(value: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use indoc::{formatdoc, indoc};
+    use tempfile::tempdir;
 
     use super::{
-        SessionContextSnapshot, effective_context_tokens, format_context_breakdown_markdown,
+        PromptTokenBreakdown, SessionContextSnapshot, compute_agent_context_metadata,
+        effective_context_tokens, format_context_breakdown_markdown,
     };
-    use crate::test_support::{TEST_MODEL, TEST_PROVIDER};
+    use crate::agent::AgentConfig;
+    use crate::test_support::{AgentTestBuilder, TEST_MODEL, TEST_PROVIDER};
+
+    #[test]
+    fn compute_agent_context_metadata_resolves_prompt_breakdown() {
+        let dir = tempdir().expect("create tempdir");
+        let explicit = PromptTokenBreakdown {
+            instructions_tokens: 300,
+            skills_tokens: 120,
+            mcp_index_tokens: 80,
+            total_tokens: 500,
+        };
+        let cases = [
+            (
+                "system with breakdown preserves explicit breakdown",
+                Some("abcd1234"),
+                Some(explicit),
+                explicit,
+            ),
+            (
+                "system without breakdown estimates instructions",
+                Some("abcd1234"),
+                None,
+                PromptTokenBreakdown {
+                    instructions_tokens: 2,
+                    skills_tokens: 0,
+                    mcp_index_tokens: 0,
+                    total_tokens: 2,
+                },
+            ),
+            (
+                "missing system clears stale breakdown",
+                None,
+                Some(explicit),
+                PromptTokenBreakdown::default(),
+            ),
+        ];
+
+        for (label, system, system_breakdown, expected) in cases {
+            let mut cfg = AgentConfig::new(TEST_MODEL);
+            cfg.system = system.map(str::to_owned);
+            cfg.system_breakdown = system_breakdown;
+            let agent = AgentTestBuilder::new(dir.path()).config(cfg).build();
+
+            let meta = compute_agent_context_metadata(&agent);
+
+            assert_eq!(meta.prompt_breakdown, expected, "case `{label}`");
+        }
+    }
 
     #[test]
     fn known_window_reconciles_local_exact_and_signed_provider_deltas() {
@@ -602,6 +652,45 @@ mod tests {
         }
     }
 
+    const LOCAL_ONLY_KNOWN_WINDOW_ROWS: &str = indoc! {"
+        | System prompt & AGENTS.md | 2.0K | 2.0% |
+        | Skills | 1.0K | 1.0% |
+        | Tool schemas & MCP index | 3.5K | 3.5% |
+        | Compaction summary | 1.5K | 1.5% |
+        | Conversation turns | 12.0K | 12.0% |
+        | **Total used** | **20.0K** | **20.0%** |
+    "};
+
+    const EXACT_MATCH_KNOWN_WINDOW_ROWS: &str = indoc! {"
+        | System prompt & AGENTS.md | 5.0K | 5.0% |
+        | Skills | 0 | 0.0% |
+        | Tool schemas & MCP index | 5.0K | 5.0% |
+        | Compaction summary | 0 | 0.0% |
+        | Conversation turns | 15.0K | 15.0% |
+        | **Total used** | **25.0K** | **25.0%** |
+    "};
+
+    const POSITIVE_DELTA_KNOWN_WINDOW_ROWS: &str = indoc! {"
+        | System prompt & AGENTS.md | 4.0K | 4.0% |
+        | Skills | 1.0K | 1.0% |
+        | Tool schemas & MCP index | 5.0K | 5.0% |
+        | Compaction summary | 0 | 0.0% |
+        | Conversation turns | 15.0K | 15.0% |
+        | Attachments | 3.0K | 3.0% |
+        | Provider usage delta | +12.0K | +12.0% |
+        | **Total used** | **40.0K** | **40.0%** |
+    "};
+
+    const NEGATIVE_DELTA_KNOWN_WINDOW_ROWS: &str = indoc! {"
+        | System prompt & AGENTS.md | 5.0K | 5.0% |
+        | Skills | 0 | 0.0% |
+        | Tool schemas & MCP index | 10.0K | 10.0% |
+        | Compaction summary | 0 | 0.0% |
+        | Conversation turns | 25.0K | 25.0% |
+        | Provider usage delta | -10.0K | -10.0% |
+        | **Total used** | **30.0K** | **30.0%** |
+    "};
+
     #[test]
     fn system_tokens_fallback_applies_only_when_breakdown_components_are_zero() {
         let cases = [
@@ -629,6 +718,19 @@ mod tests {
                     | Compaction summary | 0 | 0.0% |
                     | Conversation turns | 0 | 0.0% |
                     | **Total used** | **6.0K** | **6.0%** |
+                "},
+            ),
+            (
+                "instructions-only breakdown",
+                (5_000, 3_000, 0, 0),
+                (3_000, "3.0K / 100.0K (3.0%)", "97.0K (97.0%)"),
+                indoc! {"
+                    | System prompt & AGENTS.md | 3.0K | 3.0% |
+                    | Skills | 0 | 0.0% |
+                    | Tool schemas & MCP index | 0 | 0.0% |
+                    | Compaction summary | 0 | 0.0% |
+                    | Conversation turns | 0 | 0.0% |
+                    | **Total used** | **3.0K** | **3.0%** |
                 "},
             ),
             (
@@ -966,44 +1068,107 @@ mod tests {
         assert!(neg_out.contains("**Free space**: -- (window unknown)"));
     }
 
-    const LOCAL_ONLY_KNOWN_WINDOW_ROWS: &str = indoc! {"
-        | System prompt & AGENTS.md | 2.0K | 2.0% |
-        | Skills | 1.0K | 1.0% |
-        | Tool schemas & MCP index | 3.5K | 3.5% |
-        | Compaction summary | 1.5K | 1.5% |
-        | Conversation turns | 12.0K | 12.0% |
-        | **Total used** | **20.0K** | **20.0%** |
-    "};
+    #[test]
+    fn auto_compact_header_formats_threshold_percentage_and_boundary_states() {
+        let cases = [
+            (
+                "known window with headroom",
+                (Some(100_000), 60_000, Some(85), Some(80_000)),
+                "**Auto-compact**: 80.0K (80%, 20.0K headroom)",
+            ),
+            (
+                "exact used equals threshold",
+                (Some(100_000), 80_000, Some(80), Some(80_000)),
+                "**Auto-compact**: 80.0K (80%, at threshold)",
+            ),
+            (
+                "above threshold",
+                (Some(100_000), 90_000, Some(80), Some(80_000)),
+                "**Auto-compact**: 80.0K (80%, at threshold)",
+            ),
+            (
+                "threshold above window clamps percentage to 100%",
+                (Some(100_000), 60_000, Some(80), Some(120_000)),
+                "**Auto-compact**: 120.0K (100%, 60.0K headroom)",
+            ),
+            (
+                "threshold with percentage and unknown window",
+                (None, 60_000, Some(80), Some(80_000)),
+                "**Auto-compact**: 80.0K (80%, 20.0K headroom)",
+            ),
+            (
+                "zero window falls back to configured percentage",
+                (Some(0), 60_000, Some(80), Some(80_000)),
+                "**Auto-compact**: 80.0K (80%, 20.0K headroom)",
+            ),
+            (
+                "threshold without percentage with headroom",
+                (None, 50_000, None, Some(80_000)),
+                "**Auto-compact**: 80.0K (30.0K headroom)",
+            ),
+            (
+                "threshold without percentage at threshold",
+                (None, 80_000, None, Some(80_000)),
+                "**Auto-compact**: 80.0K (at threshold)",
+            ),
+            (
+                "percentage-only without token threshold",
+                (None, 60_000, Some(80), None),
+                "**Auto-compact**: 80% of context window",
+            ),
+            (
+                "disabled",
+                (Some(100_000), 20_000, None, None),
+                "**Auto-compact**: disabled",
+            ),
+        ];
 
-    const EXACT_MATCH_KNOWN_WINDOW_ROWS: &str = indoc! {"
-        | System prompt & AGENTS.md | 5.0K | 5.0% |
-        | Skills | 0 | 0.0% |
-        | Tool schemas & MCP index | 5.0K | 5.0% |
-        | Compaction summary | 0 | 0.0% |
-        | Conversation turns | 15.0K | 15.0% |
-        | **Total used** | **25.0K** | **25.0%** |
-    "};
+        for (
+            label,
+            (
+                context_window,
+                latest_context_tokens,
+                auto_compact_threshold_pct,
+                compaction_threshold_tokens,
+            ),
+            expected_line,
+        ) in cases
+        {
+            let snapshot = SessionContextSnapshot {
+                context_window,
+                latest_context_tokens,
+                auto_compact_threshold_pct,
+                compaction_threshold_tokens,
+                ..base_snapshot()
+            };
 
-    const POSITIVE_DELTA_KNOWN_WINDOW_ROWS: &str = indoc! {"
-        | System prompt & AGENTS.md | 4.0K | 4.0% |
-        | Skills | 1.0K | 1.0% |
-        | Tool schemas & MCP index | 5.0K | 5.0% |
-        | Compaction summary | 0 | 0.0% |
-        | Conversation turns | 15.0K | 15.0% |
-        | Attachments | 3.0K | 3.0% |
-        | Provider usage delta | +12.0K | +12.0% |
-        | **Total used** | **40.0K** | **40.0%** |
-    "};
+            let out = format_context_breakdown_markdown(&snapshot);
+            let actual_line = out
+                .lines()
+                .find(|line| line.starts_with("**Auto-compact**:"))
+                .expect("auto-compact header line");
 
-    const NEGATIVE_DELTA_KNOWN_WINDOW_ROWS: &str = indoc! {"
-        | System prompt & AGENTS.md | 5.0K | 5.0% |
-        | Skills | 0 | 0.0% |
-        | Tool schemas & MCP index | 10.0K | 10.0% |
-        | Compaction summary | 0 | 0.0% |
-        | Conversation turns | 25.0K | 25.0% |
-        | Provider usage delta | -10.0K | -10.0% |
-        | **Total used** | **30.0K** | **30.0%** |
-    "};
+            assert_eq!(actual_line, expected_line, "case `{label}`");
+        }
+    }
+
+    #[test]
+    fn header_omits_provider_when_absent_and_formats_prompt_cache_hit_ratio() {
+        let snapshot = SessionContextSnapshot {
+            provider: None,
+            session_input_tokens: 2_000,
+            session_cache_read_tokens: 6_000,
+            session_cache_write_tokens: 2_000,
+            ..base_snapshot()
+        };
+
+        let out = format_context_breakdown_markdown(&snapshot);
+
+        assert!(out.starts_with(&format!("**Model**: `{TEST_MODEL}`\n")));
+        assert!(
+            out.contains("**Prompt cache**: 60.0% hit (6.0K read, 2.0K write, 2.0K uncached)\n")
+        );
+    }
 
     fn base_snapshot() -> SessionContextSnapshot {
         SessionContextSnapshot {

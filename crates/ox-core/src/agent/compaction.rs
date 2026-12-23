@@ -122,6 +122,7 @@ impl Agent {
         let (next_messages, outcome) = Box::pin(run_compaction(
             &self.runtime,
             &self.config,
+            &self.config.pinned_skills,
             messages,
             trigger,
             focus,
@@ -146,6 +147,7 @@ impl Agent {
             let result = Box::pin(run_compaction_cancellable(
                 &runtime,
                 &config,
+                &config.pinned_skills,
                 &messages,
                 trigger,
                 focus.as_deref(),
@@ -255,9 +257,15 @@ impl LoopState {
                 max_attempts,
             });
 
+            let pinned_skills = if self.ctx.runtime.system_refresher.is_some() {
+                self.config.pinned_skills.as_slice()
+            } else {
+                self.injected_pinned_skills.as_slice()
+            };
             let Some(result) = run_compaction_cancellable(
                 &self.ctx.runtime,
                 &self.config,
+                pinned_skills,
                 &self.messages,
                 CompactionTrigger::Auto,
                 None,
@@ -365,6 +373,7 @@ impl LoopState {
 async fn run_compaction_cancellable(
     runtime: &AgentRuntime,
     config: &AgentConfig,
+    pinned_skills: &[String],
     messages: &[Message],
     trigger: CompactionTrigger,
     focus: Option<&str>,
@@ -373,7 +382,14 @@ async fn run_compaction_cancellable(
     tokio::select! {
         biased;
         () = crate::cancelled_or_pending(cancel) => None,
-        result = run_compaction(runtime, config, messages, trigger, focus) => Some(result),
+        result = run_compaction(
+            runtime,
+            config,
+            pinned_skills,
+            messages,
+            trigger,
+            focus,
+        ) => Some(result),
     }
 }
 
@@ -388,6 +404,7 @@ async fn sleep_cancellable(delay: Duration, cancel: Option<&CancellationToken>) 
 async fn run_compaction(
     runtime: &AgentRuntime,
     config: &AgentConfig,
+    pinned_skills: &[String],
     messages: &[Message],
     trigger: CompactionTrigger,
     focus: Option<&str>,
@@ -408,7 +425,7 @@ async fn run_compaction(
         trusted: runtime.tool_ctx.trusted.unwrap_or(false),
         config: &config.compaction,
         skills: &runtime.skills,
-        pinned_skills: &config.pinned_skills,
+        pinned_skills,
         plugins: runtime.plugins.as_deref(),
         trigger,
         focus,
