@@ -225,8 +225,8 @@ fn narrow_contextual_tip_preserves_pill_padding_and_wraps_cjk_body() {
         }
     }
 
-    // A 55-col token after an 8-col badge indent overflows width 60 if OptimalFit's overflow_penalty
-    // is smaller than the raggedness cost of leaving 52 columns empty on row 0.
+    // A 55-col token after an 8-col badge indent overflows width 60 if OptimalFit's
+    // overflow_penalty is smaller than the raggedness cost of leaving 52 columns empty on row 0.
     let long_token = "a".repeat(55);
     let mut wide_app = test_app().with_tui_config(TuiConfig::default());
     wide_app

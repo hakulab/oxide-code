@@ -441,13 +441,17 @@ fn wrap_line_slow(
         .collect()
 }
 
+// Keep `overflow_penalty` above the split cost so `OptimalFit` never prefers overflowing a line
+// over splitting around an indent or multi-space run.
 // cspell:ignore nline
 fn wrap_penalties(width: usize) -> Penalties {
     let mut penalties = Penalties::new();
     penalties.overflow_penalty = penalties.overflow_penalty.max(
         width
             .saturating_mul(width)
+            .saturating_mul(2)
             .saturating_add(penalties.nline_penalty)
+            .saturating_add(penalties.short_last_line_penalty)
             .saturating_add(1),
     );
     penalties
@@ -887,6 +891,50 @@ mod tests {
 
         assert_eq!(wrap_raw_line_ranges("", 10), vec![(0, 0)]);
         assert_eq!(wrap_raw_line_ranges("hello", 0), vec![(0, 5)]);
+    }
+
+    #[test]
+    fn optimal_fit_never_overflows_width_on_indented_long_tokens_or_multi_space_runs() {
+        let width = 60;
+        let long_token = "a".repeat(55);
+        let indented_rows = wrap_line(
+            &Line::from(long_token.as_str()),
+            &WrapOptions::new(width).initial_indent(vec![Span::raw(" ".repeat(8))]),
+        );
+        let indented_texts: Vec<String> = indented_rows.iter().map(line_text).collect();
+        assert_eq!(indented_texts, vec![" ".repeat(8), long_token]);
+        for row in &indented_texts {
+            assert!(
+                row.width() <= width,
+                "indented row overflowed {width}: {row:?}"
+            );
+        }
+
+        let multi_space = format!("a{}{} {}", " ".repeat(11), "b".repeat(49), "c".repeat(60));
+        let wrapped_rows = wrap_line(&Line::from(multi_space.as_str()), &WrapOptions::new(width));
+        for row in &wrapped_rows {
+            let text = line_text(row);
+            assert!(
+                text.width() <= width,
+                "wrap_line multi-space row overflowed {width}: {text:?}"
+            );
+        }
+
+        let ranges = wrap_raw_line_ranges(&multi_space, width);
+        for &(start, end) in &ranges {
+            let piece = &multi_space[start..end];
+            assert!(
+                piece.width() <= width,
+                "wrap_raw_line_ranges multi-space row overflowed {width}: {piece:?}"
+            );
+        }
+        assert_eq!(
+            ranges
+                .iter()
+                .map(|&(s, e)| &multi_space[s..e])
+                .collect::<Vec<_>>(),
+            wrapped_rows.iter().map(line_text).collect::<Vec<_>>()
+        );
     }
 
     #[test]

@@ -429,20 +429,33 @@ impl TuiGlyphsConfig {
     }
 
     fn any_glyph(&self, mut pred: impl FnMut(&str) -> bool) -> bool {
-        pred(&self.tool_collapsed)
-            || pred(&self.tool_expanded)
-            || pred(&self.tool_ok)
-            || pred(&self.tool_error)
-            || self.spinner.any_frame(&mut pred)
-            || self
-                .tool_running
+        let Self {
+            tool_collapsed,
+            tool_expanded,
+            tool_ok,
+            tool_error,
+            spinner,
+            tool_running,
+            status_separator,
+            attachment,
+            search,
+            copy,
+            tip,
+        } = self;
+
+        pred(tool_collapsed)
+            || pred(tool_expanded)
+            || pred(tool_ok)
+            || pred(tool_error)
+            || spinner.any_frame(&mut pred)
+            || tool_running
                 .as_ref()
                 .is_some_and(|frames| frames.any_frame(&mut pred))
-            || pred(&self.status_separator)
-            || pred(&self.attachment)
-            || pred(&self.search)
-            || pred(&self.copy)
-            || pred(&self.tip)
+            || pred(status_separator)
+            || pred(attachment)
+            || pred(search)
+            || pred(copy)
+            || pred(tip)
     }
 
     /// Falls back to `"..."` when `spinner` is empty.
