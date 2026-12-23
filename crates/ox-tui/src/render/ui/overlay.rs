@@ -297,7 +297,8 @@ fn scroll_position_indicator(
     } else {
         "↑↓"
     };
-    format!(" {arrows} {} ", summary.format_range())
+    let range = summary.format_range();
+    format!(" {arrows} {range} ")
 }
 
 fn format_overlay_title(title: &str, hint: &str, max_width: usize, ascii: bool) -> String {

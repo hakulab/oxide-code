@@ -173,7 +173,8 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
             total_body_rows,
             ascii,
         );
-        let scroll_hint = format!(" {} scroll ", nav_vertical_key(ascii));
+        let nav = nav_vertical_key(ascii);
+        let scroll_hint = format!(" {nav} scroll ");
         let hint_budget = border_budget.saturating_sub(indicator.width());
         if hint_budget >= scroll_hint.width() {
             block = block.title_bottom(Line::from(Span::styled(

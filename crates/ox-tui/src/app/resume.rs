@@ -15,8 +15,8 @@ use ox_core::sqlite::now_millis;
 
 use super::events::messages_to_transcript_entries;
 use super::{
-    App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode, ResumePreviewTarget, ResumeState,
-    TopScrollState, TranscriptEntry,
+    App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode, LocalNotice, ResumePreviewTarget,
+    ResumeState, TopScrollState, TranscriptEntry,
 };
 use crate::input::overlay::{clamp_move, handle_text_cursor_key};
 use crate::notices::NoticeSeverity;
@@ -496,7 +496,10 @@ impl ResumeState {
                 if let Some(store) = store
                     && let Err(err) = with_session_store(store, |s| s.update_title(&id, &title))
                 {
-                    self.notice = Some(format!("Rename failed: {err}"));
+                    self.notice = Some(LocalNotice::new(
+                        NoticeSeverity::Error,
+                        format!("Rename failed: {err}"),
+                    ));
                     return ResumeTyping::None;
                 }
                 if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
@@ -554,7 +557,10 @@ impl ResumeState {
         if let Some(store) = store
             && let Err(err) = with_session_store(store, |s| s.delete_session(&id))
         {
-            self.notice = Some(format!("Delete failed: {err}"));
+            self.notice = Some(LocalNotice::new(
+                NoticeSeverity::Error,
+                format!("Delete failed: {err}"),
+            ));
             return;
         }
         self.sessions.retain(|s| s.id != id);
@@ -834,7 +840,10 @@ impl ResumeState {
         };
 
         if !is_archived && active_session_id == Some(id.as_str()) {
-            self.notice = Some("Cannot archive the active session.".to_owned());
+            self.notice = Some(LocalNotice::new(
+                NoticeSeverity::Warn,
+                "Cannot archive the active session.",
+            ));
             return;
         }
 
@@ -846,7 +855,10 @@ impl ResumeState {
             };
             if let Err(err) = result {
                 let verb = if is_archived { "Unarchive" } else { "Archive" };
-                self.notice = Some(format!("{verb} failed: {err}"));
+                self.notice = Some(LocalNotice::new(
+                    NoticeSeverity::Error,
+                    format!("{verb} failed: {err}"),
+                ));
                 return;
             }
         }
@@ -872,7 +884,10 @@ impl ResumeState {
     pub(super) fn request_delete(&mut self, cwd: Option<&str>, active_session_id: Option<&str>) {
         if let Some(id) = self.selected_session(cwd).map(|session| session.id.clone()) {
             if active_session_id == Some(id.as_str()) {
-                self.notice = Some("Cannot delete the active session.".to_owned());
+                self.notice = Some(LocalNotice::new(
+                    NoticeSeverity::Warn,
+                    "Cannot delete the active session.",
+                ));
             } else {
                 self.notice = None;
                 self.confirm_delete = Some(id);

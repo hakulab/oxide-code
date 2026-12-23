@@ -19,7 +19,6 @@ use super::transcript::{EntriesView, render_entries};
 use crate::app::{
     App, BackgroundTaskRecord, TaskKind, TaskPreviewState, TaskState, format_elapsed_compact,
 };
-use crate::notices::NoticeSeverity;
 use crate::render::hit_map::{HitMap, HitTarget, TaskPreviewFooterAction};
 use crate::render::wrapping::truncate_to_width;
 use crate::style::config::TuiConfig;
@@ -237,8 +236,7 @@ fn render_footer(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let width = usize::from(area.width);
-    if width == 0 || area.height == 0 {
+    if area.width == 0 || area.height == 0 {
         return;
     }
     let ascii = view.ascii();
@@ -265,8 +263,8 @@ fn render_footer(
 
     if let Some(notice) = &view.state.notice {
         render_notice_footer_message(
-            NoticeSeverity::Info,
-            notice,
+            notice.severity,
+            &notice.message,
             view.render,
             view.config,
             frame,
@@ -287,8 +285,10 @@ fn render_footer(
     } else {
         "Ctrl+O expand"
     };
-    let switch_label = format!("{} switch", nav_horizontal_key(ascii));
-    let scroll_label = format!("{} scroll", nav_vertical_key(ascii));
+    let h_nav = nav_horizontal_key(ascii);
+    let v_nav = nav_vertical_key(ascii);
+    let switch_label = format!("{h_nav} switch");
+    let scroll_label = format!("{v_nav} scroll");
 
     let mut items = Vec::with_capacity(6);
     if total > 1 {

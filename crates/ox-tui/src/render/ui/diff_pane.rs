@@ -434,7 +434,8 @@ fn render_diff_body(diff: &DiffPaneState, theme: &Theme, frame: &mut Frame, area
 
 fn render_diff_footer(view: DiffPaneRenderCtx<'_>, theme: &Theme, frame: &mut Frame, area: Rect) {
     let ascii = view.config.glyphs.is_ascii();
-    let file_hint = format!("{} file", nav_horizontal_key(ascii));
+    let nav = nav_horizontal_key(ascii);
+    let file_hint = format!("{nav} file");
     let esc_hint = if view.wide { "Esc main" } else { "Esc hide" };
     let items = [
         HintItem::new(&file_hint, 0),

@@ -230,7 +230,7 @@ fn render_overlay_and_completion_align_description_column() {
         AlignCase {
             name: "palette",
             setup: App::open_palette,
-            selected_prefix: "│ >  ",
+            selected_prefix: "│ ›  ",
             unselected_prefix: "│    ",
         },
         AlignCase {
@@ -238,7 +238,7 @@ fn render_overlay_and_completion_align_description_column() {
             setup: |app| {
                 app.handle_key(key(KeyCode::Char('/')));
             },
-            selected_prefix: "> /",
+            selected_prefix: "› /",
             unselected_prefix: "  /",
         },
     ];
@@ -255,9 +255,20 @@ fn render_overlay_and_completion_align_description_column() {
             })
             .collect();
         assert!(
-            entry_lines.len() >= 2,
-            "{}: expected multiple rows, got:\n{rendered}",
-            case.name
+            entry_lines
+                .iter()
+                .any(|line| line.contains(case.selected_prefix)),
+            "{}: expected a selected row with {:?}, got:\n{rendered}",
+            case.name,
+            case.selected_prefix
+        );
+        assert!(
+            entry_lines
+                .iter()
+                .any(|line| line.contains(case.unselected_prefix)),
+            "{}: expected an unselected row with {:?}, got:\n{rendered}",
+            case.name,
+            case.unselected_prefix
         );
 
         let desc_cols: Vec<usize> = entry_lines
@@ -1443,6 +1454,30 @@ fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool, u16)> {
         ),
         ("input", Overlay::input("Tag"), false, 9),
     ]
+}
+
+#[test]
+fn render_input_overlay_sanitizes_controls_and_applies_item_style() {
+    let mut app = test_app();
+    let value = "val\x1b[31m\tue\x1b[0m\x07";
+    app.open_overlay(Overlay::Input {
+        title: "Rename".into(),
+        value: value.into(),
+        cursor: value.len(),
+    });
+
+    let buf = render_buffer(&app, 80, 14);
+    let screen = render_to_string(&app, 80, 14);
+    assert!(
+        !screen.chars().any(|c| c.is_control() && c != '\n'),
+        "input overlay must not emit control characters:\n{screen}"
+    );
+    let (col, row) = find_text(&buf, "val    ue");
+    assert_eq!(
+        buf[(col, row)].style().fg,
+        app.theme().overlay.item.fg,
+        "input overlay text should use theme.overlay.item"
+    );
 }
 
 fn app_with_filled_transcript() -> App {

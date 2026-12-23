@@ -79,7 +79,8 @@ pub(super) fn render_info_overlay(
                 if view.spinner.is_empty() {
                     join_hints(&["streaming...", "Esc cancel"], ascii)
                 } else {
-                    let streaming_label = format!("{} streaming...", view.spinner);
+                    let spinner = view.spinner;
+                    let streaming_label = format!("{spinner} streaming...");
                     join_hints(&[&streaming_label, "Esc cancel"], ascii)
                 }
             } else if view.body.is_empty() {
@@ -87,7 +88,8 @@ pub(super) fn render_info_overlay(
             } else if !scrollable {
                 join_hints(&["c copy", "Esc close"], ascii)
             } else {
-                let scroll_hint = format!("{} scroll", nav_vertical_key(ascii));
+                let nav = nav_vertical_key(ascii);
+                let scroll_hint = format!("{nav} scroll");
                 join_hints(&[&scroll_hint, "c copy", "Esc close"], ascii)
             }
         },
@@ -352,8 +354,6 @@ pub(super) struct StatusRow<'a> {
 
 struct StatusGlyphs<'a> {
     cfg: &'a TuiGlyphsConfig,
-    ok: &'a str,
-    error: &'a str,
     pending: &'a str,
     warn: &'a str,
     inactive: &'a str,
@@ -372,8 +372,6 @@ pub(super) fn build_inspector_lines(
     let pending_fallback = if ascii { "~" } else { "↻" };
     let glyphs = StatusGlyphs {
         cfg: cfg_glyphs,
-        ok: cfg_glyphs.tool_ok.as_str(),
-        error: cfg_glyphs.tool_error.as_str(),
         pending: if spinner.is_empty() {
             pending_fallback
         } else {
@@ -443,9 +441,9 @@ fn inspector_status_icon<'a>(
     ctx: RenderCtx<'_>,
 ) -> (&'a str, Style) {
     match status {
-        InspectorStatus::Ok => (glyphs.ok, ctx.theme.tool.ok),
+        InspectorStatus::Ok => (glyphs.cfg.tool_ok.as_str(), ctx.theme.tool.ok),
         InspectorStatus::Warn => (glyphs.warn, ctx.theme.tool.running),
-        InspectorStatus::Error => (glyphs.error, ctx.theme.tool.error),
+        InspectorStatus::Error => (glyphs.cfg.tool_error.as_str(), ctx.theme.tool.error),
         InspectorStatus::Inactive => (glyphs.inactive, ctx.theme.chrome.muted),
         InspectorStatus::Pending => (glyphs.pending, ctx.theme.tool.running),
     }

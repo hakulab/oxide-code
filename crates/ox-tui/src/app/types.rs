@@ -406,7 +406,7 @@ pub struct ResumeState {
     pub renaming: Option<(String, String)>,
     /// Cursor byte offset within the active rename draft.
     pub rename_cursor: usize,
-    pub notice: Option<String>,
+    pub notice: Option<LocalNotice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -458,7 +458,22 @@ pub struct TaskPreviewState {
     pub message_draft: Option<String>,
     /// Cursor byte offset within [`Self::message_draft`].
     pub message_cursor: usize,
-    pub notice: Option<String>,
+    pub notice: Option<LocalNotice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalNotice {
+    pub severity: NoticeSeverity,
+    pub message: String,
+}
+
+impl LocalNotice {
+    pub fn new(severity: NoticeSeverity, message: impl Into<String>) -> Self {
+        Self {
+            severity,
+            message: message.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

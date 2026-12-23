@@ -53,11 +53,7 @@ pub(super) fn place_line_cursor(area: Rect, col_offset: usize, frame: &mut Frame
 
 /// Computes a horizontal window of `value` keeping the byte `cursor` visible within `max_width`
 /// display columns, returning `(visible_slice, cursor_col_offset)`.
-pub(super) fn slice_horizontal_input_window(
-    value: &str,
-    cursor: usize,
-    max_width: usize,
-) -> (String, usize) {
+fn slice_horizontal_input_window(value: &str, cursor: usize, max_width: usize) -> (String, usize) {
     if max_width == 0 {
         return (String::new(), 0);
     }
@@ -118,7 +114,8 @@ pub(super) fn list_item_prefix(is_selected: bool, gutter_width: usize, ascii: bo
     let width = gutter_width.max(2);
     if is_selected {
         let marker = if ascii { '>' } else { '›' };
-        format!("{marker}{}", " ".repeat(width - 1))
+        let padding = " ".repeat(width - 1);
+        format!("{marker}{padding}")
     } else {
         " ".repeat(width)
     }
@@ -133,7 +130,12 @@ pub(super) struct ScrollSummary {
 
 impl ScrollSummary {
     pub(super) fn format_range(self) -> String {
-        format!("{}-{}/{}", self.first_row, self.last_row, self.total_rows)
+        let Self {
+            first_row,
+            last_row,
+            total_rows,
+        } = self;
+        format!("{first_row}-{last_row}/{total_rows}")
     }
 }
 
@@ -241,8 +243,7 @@ pub(super) fn render_footer_with_scroll(
 
     if let Some((right_rect, text)) = scroll_area {
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(text.to_owned(), muted_style)))
-                .alignment(Alignment::Right),
+            Paragraph::new(Line::from(Span::styled(text, muted_style))).alignment(Alignment::Right),
             right_rect,
         );
     }

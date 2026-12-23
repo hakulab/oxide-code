@@ -45,6 +45,25 @@ fn render_fullscreen_rewind_shows_transcript_and_footer() {
         ("turn_2", turn_2),
         ("turn_1", turn_1),
     ]));
+
+    let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii preset");
+    let ascii_cfg =
+        resolve_tui_config(None, Some(&ascii_preset), &toml::Table::new()).expect("resolve ascii");
+    let mut ascii_app = test_app().with_tui_config(ascii_cfg).with_messages(vec![
+        Message::user("first prompt"),
+        Message::assistant("ok"),
+    ]);
+    type_text(&mut ascii_app, "/rewind");
+    ascii_app.handle_key(key(KeyCode::Enter));
+    let ascii_screen = render_to_string(&ascii_app, 110, 12);
+    assert!(
+        ascii_screen.contains("Up/Down turn | Shift+Up/Down scroll"),
+        "expected ASCII rewind footer hints without Unicode arrows:\n{ascii_screen}"
+    );
+    assert!(
+        !ascii_screen.contains('↑') && !ascii_screen.contains('↓'),
+        "ASCII rewind footer must not leak Unicode arrows:\n{ascii_screen}"
+    );
 }
 
 #[test]
@@ -413,7 +432,10 @@ fn subagent_preview_renders_empty_states_notices_ascii_and_long_draft_tail() {
     assert!(running_frame.contains("Waiting for output..."));
     assert!(running_frame.contains("1 turn"));
 
-    app.set_task_preview_notice("Sent message to running-empty");
+    app.set_task_preview_notice(
+        crate::notices::NoticeSeverity::Info,
+        "Sent message to running-empty",
+    );
     let notice_frame = render_to_string(&app, 80, 10);
     assert!(notice_frame.contains("Sent message to running-empty"));
 
@@ -563,7 +585,10 @@ fn resume_picker_and_fullscreen_notice_sanitize_untrusted_fields() {
         "demo", "t-1", "build", "task", None,
     ));
     assert!(app.open_task_preview(0));
-    app.set_task_preview_notice("notice\x1b[31m\tmsg\x1b[0m\x07");
+    app.set_task_preview_notice(
+        crate::notices::NoticeSeverity::Info,
+        "notice\x1b[31m\tmsg\x1b[0m\x07",
+    );
     let notice_frame = render_to_string(&app, 100, 10);
     assert!(
         !notice_frame.chars().any(|c| c.is_control() && c != '\n'),

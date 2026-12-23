@@ -399,7 +399,10 @@ mod tests {
         type_text(&mut resume_app, "/resume");
         assert_eq!(resume_app.handle_key(key(KeyCode::Enter)), None);
         if let Some(FullscreenMode::Resume(state)) = resume_app.fullscreen_mut() {
-            state.notice = Some("stale inline resume notice".into());
+            state.notice = Some(crate::app::LocalNotice::new(
+                NoticeSeverity::Warn,
+                "stale inline resume notice",
+            ));
         } else {
             panic!("expected FullscreenMode::Resume");
         }
@@ -426,7 +429,10 @@ mod tests {
             expand: ExpandState::default(),
             message_draft: None,
             message_cursor: 0,
-            notice: Some("stale inline task notice".into()),
+            notice: Some(crate::app::LocalNotice::new(
+                NoticeSeverity::Info,
+                "stale inline task notice",
+            )),
         }));
 
         task_app.set_fullscreen_notice(

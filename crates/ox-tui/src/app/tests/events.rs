@@ -614,7 +614,7 @@ fn task_preview_syncs_target_on_eviction() {
     )));
     assert!(app.open_task_preview(0));
     expect_task_preview(&app).scroll.set_offset(5);
-    app.set_task_preview_notice("temporary notice");
+    app.set_task_preview_notice(crate::notices::NoticeSeverity::Info, "temporary notice");
 
     for idx in 2..=(MAX_FINISHED_TASKS + 1) {
         app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
@@ -1232,8 +1232,11 @@ fn report_task_cancel_error_surfaces_in_notice_center_or_task_preview() {
     assert!(app.open_task_preview(0));
     app.report_task_cancel_error("cancel failed");
     assert_eq!(
-        expect_task_preview(&app).notice.as_deref(),
-        Some("cancel failed")
+        expect_task_preview(&app).notice,
+        Some(crate::app::LocalNotice::new(
+            crate::notices::NoticeSeverity::Error,
+            "cancel failed",
+        ))
     );
 }
 

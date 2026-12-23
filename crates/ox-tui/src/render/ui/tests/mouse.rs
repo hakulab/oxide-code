@@ -2550,7 +2550,7 @@ fn task_preview_resets_on_in_place_replacement_and_prunes_evicted_overrides() {
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
     assert_eq!(app.handle_key(key('m')), None);
     assert_eq!(app.handle_key(key('h')), None);
-    app.set_task_preview_notice("transient notice");
+    app.set_task_preview_notice(crate::notices::NoticeSeverity::Info, "transient notice");
     let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() else {
         panic!("expected task preview before replacement");
     };
@@ -2589,7 +2589,7 @@ fn task_preview_resets_on_plugin_task_in_place_replacement() {
     assert!(app.open_task_preview(0));
     assert_eq!(app.handle_key(ctrl('o')), None);
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
-    app.set_task_preview_notice("plugin notice");
+    app.set_task_preview_notice(crate::notices::NoticeSeverity::Info, "plugin notice");
 
     app.apply_plugin_task_event(PluginTaskEvent::Started {
         plugin_name: "ox-bg".into(),

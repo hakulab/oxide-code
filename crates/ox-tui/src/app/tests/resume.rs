@@ -151,12 +151,9 @@ fn resume_picker_blocks_deleting_active_session() {
     app.handle_key(ctrl('d'));
     let state = resume_state(&app);
     assert!(state.confirm_delete.is_none());
-    assert!(
-        state
-            .notice
-            .as_deref()
-            .is_some_and(|n| n.contains("active"))
-    );
+    assert!(state.notice.as_ref().is_some_and(|n| {
+        n.severity == crate::notices::NoticeSeverity::Warn && n.message.contains("active")
+    }));
 }
 
 #[test]
@@ -694,8 +691,11 @@ fn resume_picker_archives_unarchives_and_cycles_archive_filter() {
 
     app.handle_key(ctrl('a'));
     assert_eq!(
-        resume_state(&app).notice.as_deref(),
-        Some("Cannot archive the active session.")
+        resume_state(&app).notice,
+        Some(crate::app::LocalNotice::new(
+            crate::notices::NoticeSeverity::Warn,
+            "Cannot archive the active session.",
+        ))
     );
     assert!(!is_archived("s-active"));
 

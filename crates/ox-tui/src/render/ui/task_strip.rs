@@ -321,7 +321,8 @@ fn build_task_strip_footer_line(
         return fit_hint_bar(Some((&prefix, muted)), &items, muted, width, ascii);
     }
 
-    let select_hint = format!("{} select", nav_vertical_key(ascii));
+    let nav = nav_vertical_key(ascii);
+    let select_hint = format!("{nav} select");
     let items = [
         HintItem::new(&select_hint, 2),
         HintItem::new("Enter open", 0),

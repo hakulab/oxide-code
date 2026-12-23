@@ -69,9 +69,9 @@ use self::types::{
 pub use self::types::{
     AppAction, AppStatus, CodeBlockId, CodeBlockSurface, DEFAULT_CLEAR_KEEP_TURNS,
     EntryViewerSource, EntryViewerState, FocusTarget, FullscreenMode, FullscreenNotice,
-    ModePolicySummary, NormalFocus, PendingSubmit, PluginRestartStatus, PluginViewState,
-    ResumePreviewTarget, ResumeState, RewindMode, RewindState, SidePane, TaskId, TaskPreviewState,
-    TaskState, ToolCallStatus, TranscriptEntry,
+    LocalNotice, ModePolicySummary, NormalFocus, PendingSubmit, PluginRestartStatus,
+    PluginViewState, ResumePreviewTarget, ResumeState, RewindMode, RewindState, SidePane, TaskId,
+    TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
 };
 #[cfg(test)]
 pub use self::types::{

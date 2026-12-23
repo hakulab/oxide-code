@@ -18,7 +18,6 @@ use super::primitives::{
 };
 use super::transcript::render_preview_entries;
 use crate::app::{App, ResumeRow, ResumeState};
-use crate::notices::NoticeSeverity;
 use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
 use crate::render::wrapping::{ellipsis_str, truncate_to_width, wrap_markdown_lines};
 use crate::style::config::TuiConfig;
@@ -903,8 +902,8 @@ fn render_resume_footer(
 
     if let Some(notice) = &view.state.notice {
         render_notice_footer_message(
-            NoticeSeverity::Warn,
-            notice,
+            notice.severity,
+            &notice.message,
             view.render,
             view.config,
             frame,
@@ -918,8 +917,10 @@ fn render_resume_footer(
         return;
     }
 
-    let select_hint = format!("{} select", nav_vertical_key(ascii));
-    let fold_hint = format!("{} fold", nav_horizontal_key(ascii));
+    let v_nav = nav_vertical_key(ascii);
+    let h_nav = nav_horizontal_key(ascii);
+    let select_hint = format!("{v_nav} select");
+    let fold_hint = format!("{h_nav} fold");
     let items = build_resume_footer_hints(
         body_width,
         selected_is_epoch,
