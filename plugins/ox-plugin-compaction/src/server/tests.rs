@@ -182,6 +182,52 @@ struct CompactionServeCase {
     expected_read_files: &'static [&'static str],
 }
 
+fn initial_compaction_case() -> CompactionServeCase {
+    CompactionServeCase {
+        name: "initial",
+        max_tokens: Some(2048),
+        req_id: 2,
+        params: CompactionRpcParams {
+            focus: Some("Keep file paths".to_owned()),
+            prompt_append: Some("Preserve subagent findings for {{model}}.".to_owned()),
+            ..sample_compaction_params(
+                vec![
+                    Message::user("Implement stats plugin"),
+                    Message::new(
+                        Role::Assistant,
+                        vec![
+                            ContentBlock::Text {
+                                text: "Created ox-plugin-stats.".to_owned(),
+                            },
+                            ContentBlock::ToolCall {
+                                id: "c1".to_owned(),
+                                name: "write".to_owned(),
+                                arguments: json!({
+                                    "path": "plugins/ox-plugin-stats/src/lib.rs"
+                                }),
+                                thought_signature: None,
+                            },
+                        ],
+                    ),
+                ],
+                "manual",
+            )
+        },
+        sys_needle: "Preserve subagent findings for test-model.",
+        prompt_needles: &["Implement stats plugin", "Keep file paths"],
+        model_reply: indoc! {"
+            ## Goal
+            Implement stats plugin."
+        },
+        expected_summary: indoc! {"
+            ## Goal
+            Implement stats plugin."
+        },
+        expected_modified_files: &["plugins/ox-plugin-stats/src/lib.rs"],
+        expected_read_files: &[],
+    }
+}
+
 fn incremental_echoed_wrapper_case() -> CompactionServeCase {
     CompactionServeCase {
         name: "incremental_echoed_wrapper",
@@ -231,52 +277,6 @@ fn incremental_echoed_wrapper_case() -> CompactionServeCase {
         },
         expected_modified_files: &["src/lib.rs"],
         expected_read_files: &["Cargo.toml", "README.md"],
-    }
-}
-
-fn initial_compaction_case() -> CompactionServeCase {
-    CompactionServeCase {
-        name: "initial",
-        max_tokens: Some(2048),
-        req_id: 2,
-        params: CompactionRpcParams {
-            focus: Some("Keep file paths".to_owned()),
-            prompt_append: Some("Preserve subagent findings for {{model}}.".to_owned()),
-            ..sample_compaction_params(
-                vec![
-                    Message::user("Implement stats plugin"),
-                    Message::new(
-                        Role::Assistant,
-                        vec![
-                            ContentBlock::Text {
-                                text: "Created ox-plugin-stats.".to_owned(),
-                            },
-                            ContentBlock::ToolCall {
-                                id: "c1".to_owned(),
-                                name: "write".to_owned(),
-                                arguments: json!({
-                                    "path": "plugins/ox-plugin-stats/src/lib.rs"
-                                }),
-                                thought_signature: None,
-                            },
-                        ],
-                    ),
-                ],
-                "manual",
-            )
-        },
-        sys_needle: "Preserve subagent findings for test-model.",
-        prompt_needles: &["Implement stats plugin", "Keep file paths"],
-        model_reply: indoc! {"
-            ## Goal
-            Implement stats plugin."
-        },
-        expected_summary: indoc! {"
-            ## Goal
-            Implement stats plugin."
-        },
-        expected_modified_files: &["plugins/ox-plugin-stats/src/lib.rs"],
-        expected_read_files: &[],
     }
 }
 

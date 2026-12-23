@@ -1190,8 +1190,13 @@ fn fork_session_rewrites_archived_transcript_session_pointer_to_fork_id() {
     let modified_files = vec!["crates/ox-core/src/session.rs".to_owned()];
     let read_files = vec!["Cargo.toml".to_owned()];
     let active_skills = vec!["rust".to_owned()];
-    let active_skills_block =
-        "<active-skills>\n<skill name=\"rust\">\nUse indoc.\n</skill>\n</active-skills>";
+    let active_skills_block = indoc! {r#"
+        <active-skills>
+        <skill name="rust">
+        Use indoc.
+        </skill>
+        </active-skills>"#
+    };
 
     let parent_recorded = store
         .record_compaction_structured(
