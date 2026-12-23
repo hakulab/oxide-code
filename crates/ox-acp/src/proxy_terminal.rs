@@ -895,7 +895,8 @@ mod tests {
             ClientRpcHandle::new("session-term".to_owned(), writer, Arc::clone(&rpc_registry));
         let term_registry = Arc::new(ProxiedTerminalRegistry::new(rpc));
 
-        // 1. ctx.detach promotes to background without killing, leaving terminal tracked for release_all.
+        // 1. ctx.detach promotes to background without killing, keeping the terminal tracked for
+        //    release_all.
         let detach_token = CancellationToken::new();
         let bash_detach = AcpBashTool::new(Arc::clone(&term_registry));
         let ctx_detach = ToolContext::new("/workspace").with_detach(detach_token.clone());

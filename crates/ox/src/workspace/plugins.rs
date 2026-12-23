@@ -1701,6 +1701,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn build_tool_registry_with_overlay_layers_overrides_mcp_and_ask_user_before_profile_filter()
+     {
+        let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
+        let skills = Arc::new(SkillRegistry::default());
+        let hooks = HookRunner::default();
+
+        let workspace_manifest = PluginManifest {
+            tools: vec![
+                stub_tool_def("read", "workspace-read"),
+                stub_tool_def("srv__tool", "workspace-srv-tool"),
+                stub_tool_def("other__tool", "workspace-other-tool"),
+            ],
+            ..PluginManifest::new("workspace-mcp", "0.1.0")
+        };
+        let workspace_plugin = Arc::new(
+            ScriptedPlugin::new(workspace_manifest)
+                .connect()
+                .await
+                .expect("connect ws"),
+        );
+
+        let session_manifest = PluginManifest {
+            tools: vec![stub_tool_def("srv__tool", "session-srv-tool")],
+            ..PluginManifest::new("acp-session-mcp", "0.1.0")
+        };
+        let session_plugin = Arc::new(
+            ScriptedPlugin::new(session_manifest)
+                .connect()
+                .await
+                .expect("connect session mcp"),
+        );
+
+        let overlay = super::SessionToolOverlay {
+            overridden_mcp_servers: vec!["srv".to_owned()],
+            session_mcp_client: Some(Arc::clone(&session_plugin)),
+            tool_overrides: vec![
+                Arc::new(NamedStubTool {
+                    name: "read",
+                    read_only: true,
+                }),
+                Arc::new(NamedStubTool {
+                    name: "write",
+                    read_only: false,
+                }),
+            ],
+            elicitation_handler: Some(Arc::new(StubFormHandler)),
+        };
+
+        let profile = AgentProfile {
+            read_only: true,
+            tools: Some(vec![
+                "read".to_owned(),
+                "srv__tool".to_owned(),
+                "other__tool".to_owned(),
+                ASK_USER_TOOL_NAME.to_owned(),
+            ]),
+            ..AgentProfile::default()
+        };
+
+        let resolver = stub_model_resolver(&wire);
+
+        let (tools, _spawner) = super::build_tool_registry_with_overlay(
+            &[Arc::clone(&workspace_plugin)],
+            &skills,
+            Some(&profile),
+            Some(&overlay),
+            SubagentWiring {
+                wire: &wire,
+                wire_model: TEST_MODEL,
+                max_turns: None,
+                max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
+                trusted: Some(true),
+                hooks: &hooks,
+                model_resolver: resolver,
+                profiles: Arc::new(BTreeMap::new()),
+                permission_handler: None,
+                session_mode: None,
+                mailbox: None,
+                session_store: None,
+                team: None,
+            },
+        );
+
+        let read_tool = tools.get("read").expect("read present");
+        assert_eq!(read_tool.spec().description, "test");
+        let srv_tool = tools.get("srv__tool").expect("srv__tool replaced");
+        assert_eq!(srv_tool.spec().description, "session-srv-tool");
+        let other_tool = tools.get("other__tool").expect("other__tool preserved");
+        assert_eq!(other_tool.spec().description, "workspace-other-tool");
+        assert!(tools.get(ASK_USER_TOOL_NAME).is_some());
+        assert!(tools.get("write").is_none());
+
+        _ = session_plugin.shutdown().await;
+        _ = workspace_plugin.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn collect_plugin_prompt_sections_forwards_cwd_trust_and_falls_back_to_manifest() {
         let dir = TempDir::new().expect("create temp dir");
         let expected_cwd = dir.path().to_str().expect("utf8 temp dir").to_owned();
@@ -1932,6 +2029,7 @@ mod tests {
             deferred: false,
             read_only: true,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }
@@ -1956,103 +2054,6 @@ mod tests {
             BTreeMap::new(),
             ModelCatalog::default(),
         ))
-    }
-
-    #[tokio::test]
-    async fn build_tool_registry_with_overlay_layers_overrides_mcp_and_ask_user_before_profile_filter()
-     {
-        let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
-        let skills = Arc::new(SkillRegistry::default());
-        let hooks = HookRunner::default();
-
-        let workspace_manifest = PluginManifest {
-            tools: vec![
-                stub_tool_def("read", "workspace-read"),
-                stub_tool_def("srv__tool", "workspace-srv-tool"),
-                stub_tool_def("other__tool", "workspace-other-tool"),
-            ],
-            ..PluginManifest::new("workspace-mcp", "0.1.0")
-        };
-        let workspace_plugin = Arc::new(
-            ScriptedPlugin::new(workspace_manifest)
-                .connect()
-                .await
-                .expect("connect ws"),
-        );
-
-        let session_manifest = PluginManifest {
-            tools: vec![stub_tool_def("srv__tool", "session-srv-tool")],
-            ..PluginManifest::new("acp-session-mcp", "0.1.0")
-        };
-        let session_plugin = Arc::new(
-            ScriptedPlugin::new(session_manifest)
-                .connect()
-                .await
-                .expect("connect session mcp"),
-        );
-
-        let overlay = super::SessionToolOverlay {
-            overridden_mcp_servers: vec!["srv".to_owned()],
-            session_mcp_client: Some(Arc::clone(&session_plugin)),
-            tool_overrides: vec![
-                Arc::new(NamedStubTool {
-                    name: "read",
-                    read_only: true,
-                }),
-                Arc::new(NamedStubTool {
-                    name: "write",
-                    read_only: false,
-                }),
-            ],
-            elicitation_handler: Some(Arc::new(StubFormHandler)),
-        };
-
-        let profile = AgentProfile {
-            read_only: true,
-            tools: Some(vec![
-                "read".to_owned(),
-                "srv__tool".to_owned(),
-                "other__tool".to_owned(),
-                ASK_USER_TOOL_NAME.to_owned(),
-            ]),
-            ..AgentProfile::default()
-        };
-
-        let resolver = stub_model_resolver(&wire);
-
-        let (tools, _spawner) = super::build_tool_registry_with_overlay(
-            &[Arc::clone(&workspace_plugin)],
-            &skills,
-            Some(&profile),
-            Some(&overlay),
-            SubagentWiring {
-                wire: &wire,
-                wire_model: TEST_MODEL,
-                max_turns: None,
-                max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
-                trusted: Some(true),
-                hooks: &hooks,
-                model_resolver: resolver,
-                profiles: Arc::new(BTreeMap::new()),
-                permission_handler: None,
-                session_mode: None,
-                mailbox: None,
-                session_store: None,
-                team: None,
-            },
-        );
-
-        let read_tool = tools.get("read").expect("read present");
-        assert_eq!(read_tool.spec().description, "test");
-        let srv_tool = tools.get("srv__tool").expect("srv__tool replaced");
-        assert_eq!(srv_tool.spec().description, "session-srv-tool");
-        let other_tool = tools.get("other__tool").expect("other__tool preserved");
-        assert_eq!(other_tool.spec().description, "workspace-other-tool");
-        assert!(tools.get(ASK_USER_TOOL_NAME).is_some());
-        assert!(tools.get("write").is_none());
-
-        _ = session_plugin.shutdown().await;
-        _ = workspace_plugin.shutdown().await;
     }
 
     fn plugin_entry(name: &str) -> PluginConfig {
