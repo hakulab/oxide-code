@@ -81,13 +81,7 @@ pub(super) fn render_table_widget(
         .filter(|(_, col)| col.2 <= max_priority)
         .map(|(idx, _)| idx)
         .collect();
-    let has_swatches = !spec.row_swatches.is_empty()
-        || spec
-            .post_footer_rows
-            .iter()
-            .any(|(_, swatch)| swatch.is_some());
-    let swatch_pad = if has_swatches { 2 } else { 0 };
-    let col_widths = compute_table_widths(&visible, spec, swatch_pad, area.width);
+    let col_widths = compute_table_widths(&visible, spec, area.width);
     let gap_total = TABLE_COL_GAP
         .saturating_mul(u16::try_from(col_widths.len().saturating_sub(1)).unwrap_or(0));
     let rule_w = col_widths
@@ -210,7 +204,7 @@ fn build_table_row<'a>(
     visible: &[usize],
     columns: &[TableCol],
     values: &'a [String],
-    swatch: Option<(&'static str, Style)>,
+    swatch: TableSwatch,
     style: Style,
 ) -> Row<'a> {
     let cells = visible.iter().enumerate().map(|(pos, &col_idx)| {
@@ -229,21 +223,22 @@ fn build_table_row<'a>(
     Row::new(cells)
 }
 
-fn compute_table_widths(
-    visible: &[usize],
-    spec: &TableSpec,
-    swatch_pad: usize,
-    max_width: u16,
-) -> Vec<u16> {
+fn compute_table_widths(visible: &[usize], spec: &TableSpec, max_width: u16) -> Vec<u16> {
     let mut widths: Vec<usize> = visible
         .iter()
         .enumerate()
         .map(|(pos, &idx)| {
-            let extra = if pos == 0 { swatch_pad } else { 0 };
             let mut w = spec.columns[idx].0.width();
-            for row in &spec.rows {
+            for (row_idx, row) in spec.rows.iter().enumerate() {
                 if let Some(cell) = row.get(idx) {
-                    w = w.max(cell.width() + extra);
+                    let row_extra = if pos == 0
+                        && spec.row_swatches.get(row_idx).copied().flatten().is_some()
+                    {
+                        2
+                    } else {
+                        0
+                    };
+                    w = w.max(cell.width() + row_extra);
                 }
             }
             if let Some(cell) = spec.footer.as_deref().and_then(|f| f.get(idx)) {

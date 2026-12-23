@@ -189,7 +189,7 @@ impl ContextUsageDelta {
 
     /// Returns `'+'` for a positive delta or `'-'` for a negative delta.
     #[must_use]
-    pub const fn sign(&self) -> char {
+    pub const fn sign(self) -> char {
         match self {
             Self::Positive(_) => '+',
             Self::Negative(_) => '-',
@@ -198,8 +198,8 @@ impl ContextUsageDelta {
 
     /// Returns the absolute token difference.
     #[must_use]
-    pub const fn magnitude(&self) -> u64 {
-        match *self {
+    pub const fn magnitude(self) -> u64 {
+        match self {
             Self::Positive(tokens) | Self::Negative(tokens) => tokens,
         }
     }

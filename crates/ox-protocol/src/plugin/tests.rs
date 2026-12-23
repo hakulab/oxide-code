@@ -587,7 +587,7 @@ fn session_context_reconcile_handles_local_fallback_and_granular_system() {
                 instructions_tokens: 2_000,
                 skills_tokens: 1_000,
                 mcp_index_tokens: 500,
-                ..base
+                ..base.clone()
             },
             ReconciledSessionContext {
                 instructions_tokens: 2_000,
@@ -599,6 +599,26 @@ fn session_context_reconcile_handles_local_fallback_and_granular_system() {
                 window: Some(100_000),
                 share_denom: 100_000,
                 free: Some(96_500),
+                window_overage: 0,
+            },
+        ),
+        (
+            "skills-only granular breakdown overrides legacy system_tokens",
+            SessionContextSnapshot {
+                system_tokens: 5_000,
+                skills_tokens: 1_500,
+                ..base
+            },
+            ReconciledSessionContext {
+                instructions_tokens: 0,
+                system_tokens: 1_500,
+                estimated_used: 1_500,
+                used: 1_500,
+                is_provider_reported: false,
+                provider_delta: None,
+                window: Some(100_000),
+                share_denom: 100_000,
+                free: Some(98_500),
                 window_overage: 0,
             },
         ),

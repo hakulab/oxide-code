@@ -338,7 +338,8 @@ fn build_context_footer_rows(
     let mut post_footer_rows = Vec::new();
     if let Some(free) = reconciled.free {
         let free_details = if reconciled.window_overage > 0 {
-            format!("{} over window", format_tokens(reconciled.window_overage))
+            let over = format_tokens(reconciled.window_overage);
+            format!("{over} over window")
         } else {
             "Remaining context window".to_owned()
         };
