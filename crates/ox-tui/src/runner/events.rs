@@ -196,6 +196,7 @@ where
         }
 
         Event::Resize(width, height) => {
+            ctx.app.cancel_mouse_gesture();
             ctx.state.terminal_size = (width, height);
             if matches!(ctx.app.fullscreen(), Some(FullscreenMode::PluginView(_))) {
                 ctx.state.plugin_view_resize_deadline =
@@ -204,7 +205,10 @@ where
             Ok(LoopControl::Continue)
         }
 
-        Event::FocusLost => Ok(LoopControl::Continue),
+        Event::FocusLost => {
+            ctx.app.cancel_mouse_gesture();
+            Ok(LoopControl::Continue)
+        }
     }
 }
 

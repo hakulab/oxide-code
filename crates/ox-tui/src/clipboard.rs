@@ -1,8 +1,8 @@
-//! Clipboard copy (OSC 52) and SSH-aware local OS clipboard read.
+//! Clipboard copy (OSC 52 + best-effort local OS write) and SSH-aware local OS clipboard read.
 
 use std::env;
 use std::io::{self, Write};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
@@ -120,10 +120,28 @@ fn format_osc52_for(text: &str, multiplexer: TerminalMultiplexer) -> String {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn copy_osc52<W: Write>(writer: &mut W, text: &str) -> io::Result<CopySummary> {
+    copy_to_clipboard_with(writer, text, true, |_| {})
+}
+
 pub(crate) fn copy_to_clipboard<W: Write>(writer: &mut W, text: &str) -> io::Result<CopySummary> {
+    copy_to_clipboard_with(writer, text, is_ssh_session(), write_local_clipboard)
+}
+
+fn copy_to_clipboard_with<W: Write>(
+    writer: &mut W,
+    text: &str,
+    is_ssh: bool,
+    local_writer: impl FnOnce(&str),
+) -> io::Result<CopySummary> {
     let sequence = format_osc52(text);
     writer.write_all(sequence.as_bytes())?;
     writer.flush()?;
+
+    if !is_ssh {
+        local_writer(text);
+    }
 
     let (lines, bytes) = crate::transcript::text_line_and_byte_counts(text);
 
@@ -132,6 +150,77 @@ pub(crate) fn copy_to_clipboard<W: Write>(writer: &mut W, text: &str) -> io::Res
         bytes,
         exceeds_limit: bytes > OSC52_LARGE_PAYLOAD_BYTES,
     })
+}
+
+fn write_local_clipboard(text: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        _ = run_cli_stdin("pbcopy", &[], text.as_bytes());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let wayland = env::var("WAYLAND_DISPLAY").ok();
+        let display = env::var("DISPLAY").ok();
+        let wsl_distro = env::var("WSL_DISTRO_NAME").ok();
+        let wsl_interop = env::var("WSL_INTEROP").ok();
+        _ = write_unix_clipboard_with(
+            wayland.as_deref(),
+            display.as_deref(),
+            wsl_distro.as_deref(),
+            wsl_interop.as_deref(),
+            text,
+            &mut run_cli_stdin,
+        );
+    }
+}
+
+// Redirect stdout and stderr to null so `xclip` and `wl-copy` background clipboard holders exit
+// their parent process immediately without hanging on inherited pipes.
+fn run_cli_stdin(program: &str, args: &[&str], input: &[u8]) -> bool {
+    let Ok(mut child) = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take()
+        && stdin.write_all(input).is_err()
+    {
+        _ = child.wait();
+        return false;
+    }
+    child.wait().is_ok_and(|status| status.success())
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+fn write_unix_clipboard_with(
+    wayland: Option<&str>,
+    display: Option<&str>,
+    wsl_distro: Option<&str>,
+    wsl_interop: Option<&str>,
+    text: &str,
+    run: &mut impl FnMut(&str, &[&str], &[u8]) -> bool,
+) -> bool {
+    let bytes = text.as_bytes();
+    if wayland.is_some_and(|val| !val.trim().is_empty()) && run("wl-copy", &[], bytes) {
+        return true;
+    }
+    if display.is_some_and(|val| !val.trim().is_empty())
+        && run("xclip", &["-selection", "clipboard"], bytes)
+    {
+        return true;
+    }
+    if (wsl_distro.is_some_and(|val| !val.trim().is_empty())
+        || wsl_interop.is_some_and(|val| !val.trim().is_empty()))
+        && run("clip.exe", &[], bytes)
+    {
+        return true;
+    }
+    false
 }
 
 /// Errors in SSH sessions. Otherwise delegates to [`read_local_clipboard`].

@@ -285,12 +285,14 @@ fn mouse_clicks_switch_focus_and_wheel_scrolls_side_chat_pane() {
     assert_eq!(app.scroll(), 0, "main transcript scroll must not change");
 
     app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), 10, 5));
+    app.handle_mouse(mouse_event(MouseEventKind::Up(MouseButton::Left), 10, 5));
     assert!(
         !app.is_side_chat_focused(),
         "clicking main pane must unfocus side chat"
     );
 
     app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), 90, 10));
+    app.handle_mouse(mouse_event(MouseEventKind::Up(MouseButton::Left), 90, 10));
     assert!(
         app.is_side_chat_focused(),
         "clicking SideChatPane must focus side chat"

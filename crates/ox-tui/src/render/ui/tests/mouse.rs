@@ -45,7 +45,7 @@ fn confirm_overlay_clicks_buttons_ignores_wheel_and_dismisses_without_click_thro
     let buf = render_buffer(&app, 90, 18);
     let (yes_col, yes_row) = find_text(&buf, "[Yes]");
 
-    assert_eq!(app.handle_mouse(left_click(yes_col, yes_row)), None);
+    assert_eq!(app.click(left_click(yes_col, yes_row)), None);
 
     assert!(app.overlay().is_none());
     assert_eq!(
@@ -57,7 +57,7 @@ fn confirm_overlay_clicks_buttons_ignores_wheel_and_dismisses_without_click_thro
     let buf = render_buffer(&app, 90, 18);
     let (no_col, no_row) = find_text(&buf, "[No]");
 
-    assert_eq!(app.handle_mouse(left_click(no_col, no_row)), None);
+    assert_eq!(app.click(left_click(no_col, no_row)), None);
 
     assert!(app.overlay().is_none());
     assert_eq!(
@@ -82,7 +82,7 @@ fn confirm_overlay_clicks_buttons_ignores_wheel_and_dismisses_without_click_thro
     assert!(matches!(app.overlay(), Some(Overlay::Confirm { .. })));
     assert_eq!(app.scroll(), 0);
 
-    assert_eq!(app.handle_mouse(left_click(tool_col, tool_row)), None);
+    assert_eq!(app.click(left_click(tool_col, tool_row)), None);
 
     assert!(app.overlay().is_none());
     assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
@@ -113,7 +113,7 @@ fn permission_overlay_clicks_allow_and_deny_buttons() {
         let (col, row) = find_text(&buf, label);
 
         assert_eq!(
-            app.handle_mouse(left_click(col, row)),
+            app.click(left_click(col, row)),
             None,
             "clicking `{label}` should resolve overlay without emitting an AppAction"
         );
@@ -157,7 +157,7 @@ fn select_overlay_scrolls_filters_clicks_rows_and_dismisses_without_click_throug
     let buf = render_buffer(&app, 90, 20);
     let (target_col, target_row) = find_text(&buf, "option-05");
 
-    assert_eq!(app.handle_mouse(left_click(target_col, target_row)), None);
+    assert_eq!(app.click(left_click(target_col, target_row)), None);
 
     assert!(app.overlay().is_none());
     assert_eq!(
@@ -181,10 +181,7 @@ fn select_overlay_scrolls_filters_clicks_rows_and_dismisses_without_click_throug
     let buf = render_buffer(&app, 90, 20);
     let (filtered_col, filtered_row) = find_text(&buf, "alpha-three");
 
-    assert_eq!(
-        app.handle_mouse(left_click(filtered_col, filtered_row)),
-        None
-    );
+    assert_eq!(app.click(left_click(filtered_col, filtered_row)), None);
 
     assert!(app.overlay().is_none());
     assert_eq!(
@@ -199,7 +196,7 @@ fn select_overlay_scrolls_filters_clicks_rows_and_dismisses_without_click_throug
     let buf = render_buffer(&app, 90, 20);
     let (tool_col, tool_row) = find_text(&buf, "read_file");
 
-    assert_eq!(app.handle_mouse(left_click(tool_col, tool_row)), None);
+    assert_eq!(app.click(left_click(tool_col, tool_row)), None);
 
     assert!(app.overlay().is_none());
     assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
@@ -245,7 +242,7 @@ fn palette_overlay_scrolls_clicks_actions_and_dismisses_without_click_through() 
     let buf = render_buffer(&app, 100, 20);
     let (clear_col, clear_row) = find_text(&buf, "[Ctrl+L]");
 
-    let clear_action = app.handle_mouse(left_click(clear_col, clear_row));
+    let clear_action = app.click(left_click(clear_col, clear_row));
 
     assert_eq!(clear_action, Some(AppAction::ClearScreen));
     assert!(app.overlay().is_none());
@@ -257,10 +254,7 @@ fn palette_overlay_scrolls_clicks_actions_and_dismisses_without_click_through() 
     let buf = render_buffer(&app, 100, 20);
     let (col, row) = find_text(&buf, "Clear the transcript");
 
-    assert_eq!(
-        app.handle_mouse(left_click(col, row)),
-        Some(AppAction::Clear)
-    );
+    assert_eq!(app.click(left_click(col, row)), Some(AppAction::Clear));
     assert_eq!(app.messages(), history);
     assert!(app.overlay().is_none());
 
@@ -269,7 +263,7 @@ fn palette_overlay_scrolls_clicks_actions_and_dismisses_without_click_through() 
     let buf = render_buffer(&app, 100, 20);
     let (tool_col, tool_row) = find_text(&buf, "read_file");
 
-    assert_eq!(app.handle_mouse(left_click(tool_col, tool_row)), None);
+    assert_eq!(app.click(left_click(tool_col, tool_row)), None);
 
     assert!(app.overlay().is_none());
     assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
@@ -281,7 +275,7 @@ fn palette_overlay_scrolls_clicks_actions_and_dismisses_without_click_through() 
     let buf = render_buffer(&app, 100, 20);
     let (quit_col, quit_row) = find_text(&buf, ">  /quit");
 
-    let quit_action = app.handle_mouse(left_click(quit_col, quit_row));
+    let quit_action = app.click(left_click(quit_col, quit_row));
 
     assert_eq!(quit_action, Some(AppAction::Quit));
     assert!(app.should_quit());
@@ -305,13 +299,13 @@ fn overlay_top_margin_dismisses_while_internal_padding_keeps_overlay_open() {
     let (top_y, bottom_y) = rounded_box_bounds(&buf, "info overlay");
     assert!(top_y > 0 && row_text(&buf, top_y - 1).trim().is_empty());
 
-    assert_eq!(app.handle_mouse(left_click(4, top_y + 1)), None);
+    assert_eq!(app.click(left_click(4, top_y + 1)), None);
     assert!(matches!(app.overlay(), Some(Overlay::Info { .. })));
 
-    assert_eq!(app.handle_mouse(left_click(4, bottom_y - 1)), None);
+    assert_eq!(app.click(left_click(4, bottom_y - 1)), None);
     assert!(matches!(app.overlay(), Some(Overlay::Info { .. })));
 
-    assert_eq!(app.handle_mouse(left_click(4, top_y - 1)), None);
+    assert_eq!(app.click(left_click(4, top_y - 1)), None);
     assert!(app.overlay().is_none());
     assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
     assert!(!app.expanded());
@@ -345,28 +339,28 @@ fn overlay_top_margin_dismisses_while_internal_padding_keeps_overlay_open() {
     let (top_y, bottom_y) = rounded_box_bounds(&buf, "inspector overlay");
     assert!(top_y > 0 && row_text(&buf, top_y - 1).trim().is_empty());
 
-    assert_eq!(app.handle_mouse(left_click(4, top_y + 1)), None);
+    assert_eq!(app.click(left_click(4, top_y + 1)), None);
     assert!(matches!(
         app.overlay(),
         Some(Overlay::Inspector(state))
             if state.selected_index() == Some(1) && !state.is_expanded("first")
     ));
 
-    assert_eq!(app.handle_mouse(left_click(4, bottom_y - 1)), None);
+    assert_eq!(app.click(left_click(4, bottom_y - 1)), None);
     assert!(matches!(
         app.overlay(),
         Some(Overlay::Inspector(state))
             if state.selected_index() == Some(1) && !state.is_expanded("second")
     ));
 
-    assert_eq!(app.handle_mouse(left_click(4, top_y + 2)), None);
+    assert_eq!(app.click(left_click(4, top_y + 2)), None);
     assert!(matches!(
         app.overlay(),
         Some(Overlay::Inspector(state))
             if state.selected_index() == Some(0) && !state.is_expanded("first")
     ));
 
-    assert_eq!(app.handle_mouse(left_click(4, top_y - 1)), None);
+    assert_eq!(app.click(left_click(4, top_y - 1)), None);
     assert!(app.overlay().is_none());
     assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
 }
@@ -421,7 +415,7 @@ fn completion_popup_clicks_candidate_scrolls_and_dismisses_without_click_through
         first_row > 0,
         "completion popup should render a top divider"
     );
-    assert_eq!(app.handle_mouse(left_click(first_col, first_row - 1)), None);
+    assert_eq!(app.click(left_click(first_col, first_row - 1)), None);
     assert!(
         app.active_trigger().is_some(),
         "clicking completion popup top divider must not dismiss or select a candidate"
@@ -429,7 +423,7 @@ fn completion_popup_clicks_candidate_scrolls_and_dismisses_without_click_through
     assert_eq!(app.input(), "/");
     assert!(!app.expanded() && app.expand_overrides().is_empty());
 
-    assert_eq!(app.handle_mouse(left_click(popup_col, popup_row)), None);
+    assert_eq!(app.click(left_click(popup_col, popup_row)), None);
 
     assert_eq!(app.input(), "/diff ");
     assert!(app.active_trigger().is_none());
@@ -441,7 +435,7 @@ fn completion_popup_clicks_candidate_scrolls_and_dismisses_without_click_through
     let buf = render_buffer(&app, 90, 20);
     let (tool_col, tool_row) = find_text(&buf, "read_file");
 
-    assert_eq!(app.handle_mouse(left_click(tool_col, tool_row)), None);
+    assert_eq!(app.click(left_click(tool_col, tool_row)), None);
 
     assert!(app.active_trigger().is_none());
     assert!(
@@ -472,7 +466,7 @@ fn resume_picker_click_and_double_click_behavior_in_wide_and_narrow_layouts() {
         let (row2_col, row2_row) = find_text(&buf, &row2_title);
 
         assert_eq!(
-            app.handle_mouse_at(left_click(row1_col, row1_row), base),
+            app.click_at(left_click(row1_col, row1_row), base),
             None,
             "{label}: first click should only select"
         );
@@ -485,7 +479,7 @@ fn resume_picker_click_and_double_click_behavior_in_wide_and_narrow_layouts() {
         );
 
         assert_eq!(
-            app.handle_mouse_at(
+            app.click_at(
                 left_click(row1_col, row1_row),
                 base + Duration::from_millis(401)
             ),
@@ -494,7 +488,7 @@ fn resume_picker_click_and_double_click_behavior_in_wide_and_narrow_layouts() {
         );
 
         assert_eq!(
-            app.handle_mouse_at(
+            app.click_at(
                 left_click(row2_col, row2_row),
                 base + Duration::from_millis(500)
             ),
@@ -502,7 +496,7 @@ fn resume_picker_click_and_double_click_behavior_in_wide_and_narrow_layouts() {
             "{label}: clicking a different row within 400ms must not switch"
         );
 
-        let switch_action = app.handle_mouse_at(
+        let switch_action = app.click_at(
             left_click(row2_col, row2_row),
             base + Duration::from_millis(700),
         );
@@ -513,7 +507,7 @@ fn resume_picker_click_and_double_click_behavior_in_wide_and_narrow_layouts() {
         );
         assert!(app.fullscreen().is_none(), "{label}: closes fullscreen");
 
-        let third_click = app.handle_mouse_at(
+        let third_click = app.click_at(
             left_click(row2_col, row2_row),
             base + Duration::from_millis(800),
         );
@@ -530,7 +524,7 @@ fn resume_picker_independent_pane_wheel_scroll_and_reset_on_selection_change() {
     let mut app = open_resume_app(store);
     let buf = render_buffer(&app, 120, 14);
     let (beta_col, beta_row) = find_text(&buf, "Beta Session");
-    assert_eq!(app.handle_mouse(left_click(beta_col, beta_row)), None);
+    assert_eq!(app.click(left_click(beta_col, beta_row)), None);
     let selected_beta = resume_state(&app).selected;
 
     let buf = render_buffer(&app, 120, 14);
@@ -586,23 +580,23 @@ fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm
     let buf = render_buffer(&app, 120, 18);
     let (scope_col, scope_row) = find_text(&buf, "[Current Folder]");
 
-    assert_eq!(app.handle_mouse(left_click(scope_col, scope_row)), None);
+    assert_eq!(app.click(left_click(scope_col, scope_row)), None);
     let state = resume_state(&app);
     assert!(state.all_projects);
     assert_eq!(state.filtered_sessions(app.cwd()).len(), 4);
 
     let buf = render_buffer(&app, 120, 18);
     let (all_col, all_row) = find_text(&buf, "[All Projects]");
-    assert_eq!(app.handle_mouse(left_click(all_col, all_row)), None);
+    assert_eq!(app.click(left_click(all_col, all_row)), None);
     assert!(!resume_state(&app).all_projects);
 
     let buf = render_buffer(&app, 120, 18);
     let (beta_col, beta_row) = find_text(&buf, "Beta Session");
-    assert_eq!(app.handle_mouse(left_click(beta_col, beta_row)), None);
+    assert_eq!(app.click(left_click(beta_col, beta_row)), None);
 
     let buf = render_buffer(&app, 120, 18);
     let (del_col, del_row) = find_text(&buf, "Ctrl+D delete");
-    assert_eq!(app.handle_mouse(left_click(del_col, del_row)), None);
+    assert_eq!(app.click(left_click(del_col, del_row)), None);
     assert_eq!(
         resume_state(&app).confirm_delete.as_deref(),
         Some("s-second")
@@ -610,7 +604,7 @@ fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm
 
     let buf = render_buffer(&app, 120, 18);
     let (yn_col, yn_row) = find_text(&buf, "[y/N]");
-    assert_eq!(app.handle_mouse(left_click(yn_col + 3, yn_row)), None);
+    assert_eq!(app.click(left_click(yn_col + 3, yn_row)), None);
     assert!(resume_state(&app).confirm_delete.is_none());
     assert!(
         store
@@ -623,10 +617,10 @@ fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm
 
     let buf = render_buffer(&app, 120, 18);
     let (del_col, del_row) = find_text(&buf, "Ctrl+D delete");
-    assert_eq!(app.handle_mouse(left_click(del_col, del_row)), None);
+    assert_eq!(app.click(left_click(del_col, del_row)), None);
     let buf = render_buffer(&app, 120, 18);
     let (yn_col, yn_row) = find_text(&buf, "[y/N]");
-    assert_eq!(app.handle_mouse(left_click(yn_col + 1, yn_row)), None);
+    assert_eq!(app.click(left_click(yn_col + 1, yn_row)), None);
     assert!(
         store
             .lock()
@@ -638,19 +632,19 @@ fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm
 
     let buf = render_buffer(&app, 120, 18);
     let (fork_col, fork_row) = find_text(&buf, "Ctrl+F fork");
-    let fork_action = app.handle_mouse(left_click(fork_col, fork_row));
+    let fork_action = app.click(left_click(fork_col, fork_row));
     assert!(matches!(fork_action, Some(AppAction::ForkSession { .. })));
 
     let mut app = open_resume_app(Arc::clone(&store));
     let buf = render_buffer(&app, 120, 18);
     let (resume_col, resume_row) = find_text(&buf, "Enter resume");
-    let resume_action = app.handle_mouse(left_click(resume_col, resume_row));
+    let resume_action = app.click(left_click(resume_col, resume_row));
     assert!(matches!(resume_action, Some(AppAction::SwitchSession(_))));
 
     let mut app = open_resume_app(store);
     let buf = render_buffer(&app, 120, 18);
     let (close_col, close_row) = find_text(&buf, "Esc close");
-    assert_eq!(app.handle_mouse(left_click(close_col, close_row)), None);
+    assert_eq!(app.click(left_click(close_col, close_row)), None);
     assert!(app.fullscreen().is_none());
 }
 
@@ -661,11 +655,11 @@ fn resume_picker_archive_badge_and_footer_action_toggle_archived_state() {
 
     let buf = render_buffer(&app, 140, 18);
     let (beta_col, beta_row) = find_text(&buf, "Beta Session");
-    assert_eq!(app.handle_mouse(left_click(beta_col, beta_row)), None);
+    assert_eq!(app.click(left_click(beta_col, beta_row)), None);
 
     let buf = render_buffer(&app, 140, 18);
     let (archive_col, archive_row) = find_text(&buf, "Ctrl+A archive");
-    assert_eq!(app.handle_mouse(left_click(archive_col, archive_row)), None);
+    assert_eq!(app.click(left_click(archive_col, archive_row)), None);
     assert!(
         store
             .lock()
@@ -679,7 +673,7 @@ fn resume_picker_archive_badge_and_footer_action_toggle_archived_state() {
 
     let buf = render_buffer(&app, 140, 18);
     let (badge_col, badge_row) = find_text(&buf, "[Active]");
-    assert_eq!(app.handle_mouse(left_click(badge_col, badge_row)), None);
+    assert_eq!(app.click(left_click(badge_col, badge_row)), None);
     assert_eq!(
         resume_state(&app).archive_filter,
         ox_core::session::SessionArchiveFilter::Archived
@@ -687,10 +681,7 @@ fn resume_picker_archive_badge_and_footer_action_toggle_archived_state() {
 
     let buf = render_buffer(&app, 140, 18);
     let (unarchive_col, unarchive_row) = find_text(&buf, "Ctrl+A unarchive");
-    assert_eq!(
-        app.handle_mouse(left_click(unarchive_col, unarchive_row)),
-        None
-    );
+    assert_eq!(app.click(left_click(unarchive_col, unarchive_row)), None);
     assert!(
         store
             .lock()
@@ -722,13 +713,13 @@ fn resume_picker_chevron_click_toggles_expand_and_collapse() {
     let buf = render_buffer(&app, 120, 20);
     let (chevron_col, chevron_row) = find_text(&buf, "▶");
 
-    assert_eq!(app.handle_mouse(left_click(chevron_col, chevron_row)), None);
+    assert_eq!(app.click(left_click(chevron_col, chevron_row)), None);
     assert!(resume_state(&app).expanded_sessions.contains("s-third"));
 
     let buf = render_buffer(&app, 120, 20);
     let (chevron_col, chevron_row) = find_text(&buf, "▼");
 
-    assert_eq!(app.handle_mouse(left_click(chevron_col, chevron_row)), None);
+    assert_eq!(app.click(left_click(chevron_col, chevron_row)), None);
     assert!(!resume_state(&app).expanded_sessions.contains("s-third"));
 }
 
@@ -744,19 +735,16 @@ fn resume_picker_double_click_and_footer_on_archived_epoch_forks_before_compacti
 
     let buf = render_buffer(&app, 120, 20);
     let (chevron_col, chevron_row) = find_text(&buf, "▶");
-    assert_eq!(app.handle_mouse(left_click(chevron_col, chevron_row)), None);
+    assert_eq!(app.click(left_click(chevron_col, chevron_row)), None);
 
     let buf = render_buffer(&app, 120, 20);
     let (epoch_col, epoch_row) = find_text(&buf, "Epoch 1");
     let base = Instant::now();
-    assert_eq!(
-        app.handle_mouse_at(left_click(epoch_col, epoch_row), base),
-        None
-    );
+    assert_eq!(app.click_at(left_click(epoch_col, epoch_row), base), None);
 
     let buf = render_buffer(&app, 120, 20);
     let (fork_col, fork_row) = find_text(&buf, "Enter/Ctrl+F fork");
-    let footer_fork = app.handle_mouse_at(
+    let footer_fork = app.click_at(
         left_click(fork_col, fork_row),
         base + Duration::from_millis(50),
     );
@@ -771,15 +759,12 @@ fn resume_picker_double_click_and_footer_on_archived_epoch_forks_before_compacti
     let mut app = open_resume_app(store);
     let buf = render_buffer(&app, 120, 20);
     let (chevron_col, chevron_row) = find_text(&buf, "▶");
-    assert_eq!(app.handle_mouse(left_click(chevron_col, chevron_row)), None);
+    assert_eq!(app.click(left_click(chevron_col, chevron_row)), None);
 
     let buf = render_buffer(&app, 120, 20);
     let (epoch_col, epoch_row) = find_text(&buf, "Epoch 1");
-    assert_eq!(
-        app.handle_mouse_at(left_click(epoch_col, epoch_row), base),
-        None
-    );
-    let dbl_action = app.handle_mouse_at(
+    assert_eq!(app.click_at(left_click(epoch_col, epoch_row), base), None);
+    let dbl_action = app.click_at(
         left_click(epoch_col, epoch_row),
         base + Duration::from_millis(200),
     );
@@ -811,7 +796,7 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
 
     assert!(!app.expanded() && !rewind_expand(&app).is_expanded(tool_idx));
     assert!(!rewind_expand(&app).is_expanded(think_idx));
-    assert_eq!(app.handle_mouse(left_click(tool_col, tool_row)), None);
+    assert_eq!(app.click(left_click(tool_col, tool_row)), None);
     let expand = rewind_expand(&app);
     assert!(!app.expanded() && !app.is_entry_expanded(tool_idx));
     assert!(expand.is_expanded(tool_idx) && !expand.is_expanded(think_idx));
@@ -819,15 +804,15 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
     let buf = render_buffer(&app, 108, 14);
     let (think_col, think_row) =
         try_find_text(&buf, "thought line 1").unwrap_or((think_col, think_row));
-    assert_eq!(app.handle_mouse(left_click(think_col, think_row)), None);
+    assert_eq!(app.click(left_click(think_col, think_row)), None);
     let expand = rewind_expand(&app);
     assert!(expand.is_expanded(tool_idx) && expand.is_expanded(think_idx));
 
     let (expand_col, expand_row) = find_text(&buf, "Ctrl+O expand");
-    assert_eq!(app.handle_mouse(left_click(expand_col, expand_row)), None);
+    assert_eq!(app.click(left_click(expand_col, expand_row)), None);
     assert!(rewind_expand(&app).default_expanded() && !app.expanded());
     assert!(buffer_text(&render_buffer(&app, 108, 14)).contains("thought line 2"));
-    assert_eq!(app.handle_mouse(left_click(expand_col, expand_row)), None);
+    assert_eq!(app.click(left_click(expand_col, expand_row)), None);
     let expand = rewind_expand(&app);
     assert!(!expand.default_expanded() && expand.overrides().is_empty());
     assert!(!buffer_text(&render_buffer(&app, 108, 14)).contains("thought line 2"));
@@ -847,10 +832,7 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
     let (turn_col, turn_row) = find_text(&buf, "user turn 2");
     let base = Instant::now();
 
-    assert_eq!(
-        app.handle_mouse_at(left_click(turn_col, turn_row), base),
-        None
-    );
+    assert_eq!(app.click_at(left_click(turn_col, turn_row), base), None);
     _ = render_buffer(&app, 108, 14);
     let Some(FullscreenMode::Rewind(state)) = app.fullscreen() else {
         panic!("expected rewind fullscreen");
@@ -862,7 +844,7 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
         "single-clicking a user turn must not jump scroll"
     );
 
-    let rewind_action = app.handle_mouse_at(
+    let rewind_action = app.click_at(
         left_click(turn_col, turn_row),
         base + Duration::from_millis(200),
     );
@@ -881,7 +863,7 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     let buf = render_buffer(&app, 108, 14);
     let (fork_col, fork_row) = find_text(&buf, "f fork");
-    let fork_action = app.handle_mouse(left_click(fork_col, fork_row));
+    let fork_action = app.click(left_click(fork_col, fork_row));
     assert_eq!(
         fork_action,
         Some(AppAction::Fork {
@@ -897,7 +879,7 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     let buf = render_buffer(&app, 108, 14);
     let (cancel_col, cancel_row) = find_text(&buf, "Esc cancel");
-    assert_eq!(app.handle_mouse(left_click(cancel_col, cancel_row)), None);
+    assert_eq!(app.click(left_click(cancel_col, cancel_row)), None);
     assert!(app.fullscreen().is_none());
 }
 
@@ -963,7 +945,7 @@ fn transcript_clicks_toggle_tool_calls_and_multiline_thinking_but_not_single_lin
         let (single_col, single_row) = find_text(&buf, "single line thought");
         let (tool_col, tool_row) = find_text(&buf, "read_file");
 
-        assert_eq!(app.handle_mouse(left_click(single_col, single_row)), None);
+        assert_eq!(app.click(left_click(single_col, single_row)), None);
         assert!(
             !app.expanded()
                 && !app.is_entry_expanded(tool_idx)
@@ -971,7 +953,7 @@ fn transcript_clicks_toggle_tool_calls_and_multiline_thinking_but_not_single_lin
             "{label}: single-line thinking must not toggle expanded"
         );
 
-        assert_eq!(app.handle_mouse(left_click(tool_col, tool_row)), None);
+        assert_eq!(app.click(left_click(tool_col, tool_row)), None);
         assert!(
             !app.expanded() && app.is_entry_expanded(tool_idx) && !app.is_entry_expanded(multi_idx),
             "{label}: clicking collapsed tool call must expand only that entry"
@@ -979,7 +961,7 @@ fn transcript_clicks_toggle_tool_calls_and_multiline_thinking_but_not_single_lin
 
         let buf = render_buffer(&app, 90, 18);
         let (multi_col, multi_row) = find_text(&buf, "multi thought alpha");
-        assert_eq!(app.handle_mouse(left_click(multi_col, multi_row)), None);
+        assert_eq!(app.click(left_click(multi_col, multi_row)), None);
         assert!(
             app.is_entry_expanded(tool_idx) && app.is_entry_expanded(multi_idx),
             "{label}: clicking multi-line thinking must expand it independently"
@@ -987,7 +969,7 @@ fn transcript_clicks_toggle_tool_calls_and_multiline_thinking_but_not_single_lin
 
         let buf = render_buffer(&app, 90, 18);
         let (multi_col, multi_row) = find_text(&buf, "multi thought alpha");
-        assert_eq!(app.handle_mouse(left_click(multi_col, multi_row)), None);
+        assert_eq!(app.click(left_click(multi_col, multi_row)), None);
         assert!(
             app.is_entry_expanded(tool_idx) && !app.is_entry_expanded(multi_idx),
             "{label}: clicking expanded multi-line thinking again must collapse only that entry"
@@ -1005,7 +987,7 @@ fn clicking_readonly_statusline_does_not_toggle_expanded() {
     let buf = render_buffer(&app, 80, 12);
     let (exp_col, exp_row) = find_text(&buf, "expanded");
 
-    assert_eq!(app.handle_mouse(left_click(exp_col, exp_row)), None);
+    assert_eq!(app.click(left_click(exp_col, exp_row)), None);
     assert!(
         app.expanded(),
         "clicking non-interactive statusline segments must not toggle expanded"
@@ -1035,20 +1017,20 @@ fn clicking_statusline_context_region_opens_and_second_click_dismisses_overlay()
     let (ctx_col, ctx_row) = find_text(&buf, "21%");
     assert_eq!(ctx_row, status_row);
 
-    assert_eq!(app.handle_mouse(left_click(model_col, status_row)), None);
+    assert_eq!(app.click(left_click(model_col, status_row)), None);
     assert!(
         app.overlay().is_none(),
         "clicking a non-context statusline segment must not open the context overlay"
     );
 
-    assert_eq!(app.handle_mouse(left_click(ctx_col, ctx_row)), None);
+    assert_eq!(app.click(left_click(ctx_col, ctx_row)), None);
     match app.overlay() {
         Some(Overlay::Info { title, .. }) => assert_eq!(title, "Context Breakdown"),
         other => panic!("expected Context Breakdown info overlay, got {other:?}"),
     }
 
     _ = render_buffer(&app, 80, 14);
-    assert_eq!(app.handle_mouse(left_click(ctx_col, ctx_row)), None);
+    assert_eq!(app.click(left_click(ctx_col, ctx_row)), None);
     assert!(
         app.overlay().is_none(),
         "clicking the statusline context region again should dismiss the overlay"
@@ -1084,7 +1066,7 @@ fn clicking_statusline_context_in_narrow_fullscreen_side_pane_preserves_focus() 
     let (ctx_col, ctx_row) = find_text(&buf, "21%");
     assert_eq!(ctx_row, 13);
 
-    assert_eq!(app.handle_mouse(left_click(ctx_col, ctx_row)), None);
+    assert_eq!(app.click(left_click(ctx_col, ctx_row)), None);
     match app.overlay() {
         Some(Overlay::Info { title, .. }) => assert_eq!(title, "Context Breakdown"),
         other => panic!("expected Context Breakdown info overlay, got {other:?}"),
@@ -1099,11 +1081,11 @@ fn clicking_statusline_context_in_narrow_fullscreen_side_pane_preserves_focus() 
 
     let reopened_buf = render_buffer(&app, narrow_width, 14);
     let (ctx_col, ctx_row) = find_text(&reopened_buf, "21%");
-    assert_eq!(app.handle_mouse(left_click(ctx_col, ctx_row)), None);
+    assert_eq!(app.click(left_click(ctx_col, ctx_row)), None);
     assert!(matches!(app.overlay(), Some(Overlay::Info { .. })));
 
     _ = render_buffer(&app, narrow_width, 14);
-    assert_eq!(app.handle_mouse(left_click(ctx_col, ctx_row)), None);
+    assert_eq!(app.click(left_click(ctx_col, ctx_row)), None);
     assert!(app.overlay().is_none());
     assert!(
         app.is_diff_pane_focused(),
@@ -1159,7 +1141,7 @@ fn clicking_right_aligned_statusline_context_in_wide_side_pane_split_preserves_f
     assert_eq!(ctx_col, ctx_col_local);
     assert_eq!(ctx_col + 3, slot_width);
 
-    assert_eq!(app.handle_mouse(left_click(ctx_col, ctx_row)), None);
+    assert_eq!(app.click(left_click(ctx_col, ctx_row)), None);
     match app.overlay() {
         Some(Overlay::Info { title, .. }) => assert_eq!(title, "Context Breakdown"),
         other => panic!("expected Context Breakdown info overlay, got {other:?}"),
@@ -1285,7 +1267,7 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
         "task strip row {strip_row} must appear below composer row {prompt_row}"
     );
 
-    assert_eq!(app.handle_mouse(left_click(second_col, second_row)), None);
+    assert_eq!(app.click(left_click(second_col, second_row)), None);
     assert_eq!(app.selected_task_index(), Some(1));
     match app.fullscreen() {
         Some(FullscreenMode::TaskPreview(state)) => {
@@ -1296,11 +1278,11 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
 
     let preview_buf = render_buffer(&app, 80, 12);
     let (close_col, close_row) = find_text(&preview_buf, "Esc close");
-    assert_eq!(app.handle_mouse(left_click(close_col, close_row)), None);
+    assert_eq!(app.click(left_click(close_col, close_row)), None);
     assert!(app.fullscreen().is_none());
 
     _ = render_buffer(&app, 80, 12);
-    assert_eq!(app.handle_mouse(left_click(first_col, strip_row)), None);
+    assert_eq!(app.click(left_click(first_col, strip_row)), None);
     assert_eq!(app.selected_task_index(), Some(0));
     match app.fullscreen() {
         Some(FullscreenMode::TaskPreview(state)) => {
@@ -1328,14 +1310,14 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
     }
 
     let (expand_col, expand_row) = find_text(&active_buf, "Ctrl+O expand");
-    assert_eq!(app.handle_mouse(left_click(expand_col, expand_row)), None);
+    assert_eq!(app.click(left_click(expand_col, expand_row)), None);
     match app.fullscreen() {
         Some(FullscreenMode::TaskPreview(state)) => assert!(state.expand.default_expanded()),
         other => panic!("expected TaskPreview after expand click, got {other:?}"),
     }
 
     let (msg_col, msg_row) = find_text(&active_buf, "m message");
-    assert_eq!(app.handle_mouse(left_click(msg_col, msg_row)), None);
+    assert_eq!(app.click(left_click(msg_col, msg_row)), None);
     match app.fullscreen() {
         Some(FullscreenMode::TaskPreview(state)) => {
             assert_eq!(state.message_draft.as_deref(), Some(""));
@@ -1347,12 +1329,12 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
     let active_buf = render_buffer(&app, 80, 12);
     let (kill_col, kill_row) = find_text(&active_buf, "k kill");
     assert_eq!(
-        app.handle_mouse(left_click(kill_col, kill_row)),
+        app.click(left_click(kill_col, kill_row)),
         Some(AppAction::CancelTask(TaskId::Subagent("reviewer".into())))
     );
 
     let (switch_col, switch_row) = find_text(&active_buf, "←/→ switch");
-    assert_eq!(app.handle_mouse(left_click(switch_col, switch_row)), None);
+    assert_eq!(app.click(left_click(switch_col, switch_row)), None);
     match app.fullscreen() {
         Some(FullscreenMode::TaskPreview(state)) => {
             assert_eq!(state.task_id, TaskId::Subagent("tester".into()));
@@ -1386,13 +1368,38 @@ fn push_completed_tool_turn(app: &mut App, prompt: &str, tool_name: &str, output
     });
 }
 
-fn left_click(col: u16, row: u16) -> MouseEvent {
-    MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: col,
-        row,
-        modifiers: KeyModifiers::NONE,
+trait MouseClickExt {
+    fn click(&mut self, events: [MouseEvent; 2]) -> Option<AppAction>;
+    fn click_at(&mut self, events: [MouseEvent; 2], now: Instant) -> Option<AppAction>;
+}
+
+impl MouseClickExt for App {
+    fn click(&mut self, events: [MouseEvent; 2]) -> Option<AppAction> {
+        let now = self.task_clock_now();
+        self.click_at(events, now)
     }
+
+    fn click_at(&mut self, [down, up]: [MouseEvent; 2], now: Instant) -> Option<AppAction> {
+        assert_eq!(self.handle_mouse_at(down, now), None);
+        self.handle_mouse_at(up, now)
+    }
+}
+
+fn left_click(col: u16, row: u16) -> [MouseEvent; 2] {
+    [
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        },
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        },
+    ]
 }
 
 fn wheel(kind: MouseEventKind, col: u16, row: u16) -> MouseEvent {
@@ -1504,7 +1511,7 @@ fn clicking_notice_bar_opens_plugin_status_overlay_and_wheel_scrolls_it() {
     let buf = render_buffer(&app, 90, 20);
     let (notice_col, notice_row) = find_text(&buf, "1 plugin unavailable");
 
-    assert_eq!(app.handle_mouse(left_click(notice_col, notice_row)), None);
+    assert_eq!(app.click(left_click(notice_col, notice_row)), None);
     assert!(matches!(app.overlay(), Some(Overlay::Inspector(_))));
 
     let overlay_buf = render_buffer(&app, 90, 20);
@@ -1546,7 +1553,7 @@ fn clicking_dismissible_notice_dismisses_and_advances_queue_without_opening_over
     );
     let (col, row) = find_text(&first_buf, "Copied to clipboard");
 
-    assert_eq!(app.handle_mouse(left_click(col, row)), None);
+    assert_eq!(app.click(left_click(col, row)), None);
     assert!(
         app.overlay().is_none(),
         "dismissible notice click must not open plugin status overlay"
@@ -1558,7 +1565,7 @@ fn clicking_dismissible_notice_dismisses_and_advances_queue_without_opening_over
 
     let second_buf = render_buffer(&app, 90, 20);
     let (col2, row2) = find_text(&second_buf, "Cancel failed");
-    assert_eq!(app.handle_mouse(left_click(col2, row2)), None);
+    assert_eq!(app.click(left_click(col2, row2)), None);
     assert!(app.notices().is_empty());
 }
 
@@ -1571,7 +1578,7 @@ fn double_clicking_rewind_turn_confirms_rewind_and_transcript_click_toggles_expa
     let (toggle_col, toggle_row) = find_text(&main_buf, "read_file");
     assert!(!app.expanded());
     assert!(!app.is_entry_expanded(tool_idx));
-    assert_eq!(app.handle_mouse(left_click(toggle_col, toggle_row)), None);
+    assert_eq!(app.click(left_click(toggle_col, toggle_row)), None);
     assert!(!app.expanded());
     assert!(app.is_entry_expanded(tool_idx));
 
@@ -1580,14 +1587,11 @@ fn double_clicking_rewind_turn_confirms_rewind_and_transcript_click_toggles_expa
     let rewind_buf = render_buffer(&app, 90, 24);
     let (turn_col, turn_row) = find_text(&rewind_buf, "user turn 5");
     let t0 = Instant::now();
-    assert_eq!(
-        app.handle_mouse_at(left_click(turn_col, turn_row), t0),
-        None
-    );
+    assert_eq!(app.click_at(left_click(turn_col, turn_row), t0), None);
     assert!(matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))));
 
     assert_eq!(
-        app.handle_mouse_at(
+        app.click_at(
             left_click(turn_col, turn_row),
             t0 + Duration::from_millis(100)
         ),
@@ -1607,12 +1611,12 @@ fn resume_footer_clicks_toggle_preview_start_rename_and_inspector_clicks_row() {
     let buf = render_buffer(&app, 86, 24);
     let was_preview = resume_state(&app).show_preview;
     let (preview_col, preview_row) = find_text(&buf, "Ctrl+E preview");
-    assert_eq!(app.handle_mouse(left_click(preview_col, preview_row)), None);
+    assert_eq!(app.click(left_click(preview_col, preview_row)), None);
     assert_eq!(resume_state(&app).show_preview, !was_preview);
 
     let buf2 = render_buffer(&app, 110, 24);
     let (rename_col, rename_row) = find_text(&buf2, "Ctrl+R rename");
-    assert_eq!(app.handle_mouse(left_click(rename_col, rename_row)), None);
+    assert_eq!(app.click(left_click(rename_col, rename_row)), None);
     assert!(resume_state(&app).renaming.is_some());
 
     let mut insp_app = test_app();
@@ -1620,10 +1624,7 @@ fn resume_footer_clicks_toggle_preview_start_rename_and_inspector_clicks_row() {
     insp_app.mark_plugin_unavailable("beta");
     let notice_buf = render_buffer(&insp_app, 90, 20);
     let (notice_col, notice_row) = find_text(&notice_buf, "plugins unavailable");
-    assert_eq!(
-        insp_app.handle_mouse(left_click(notice_col, notice_row)),
-        None
-    );
+    assert_eq!(insp_app.click(left_click(notice_col, notice_row)), None);
     assert!(matches!(
         insp_app.overlay(),
         Some(Overlay::Inspector(s)) if s.selected_index() == Some(0)
@@ -1631,7 +1632,7 @@ fn resume_footer_clicks_toggle_preview_start_rename_and_inspector_clicks_row() {
 
     let overlay_buf = render_buffer(&insp_app, 90, 20);
     let (beta_col, beta_row) = find_text(&overlay_buf, "beta");
-    assert_eq!(insp_app.handle_mouse(left_click(beta_col, beta_row)), None);
+    assert_eq!(insp_app.click(left_click(beta_col, beta_row)), None);
     assert!(matches!(
         insp_app.overlay(),
         Some(Overlay::Inspector(s)) if s.selected_index() == Some(1)
@@ -1647,7 +1648,7 @@ fn clicking_quit_pending_notice_dismisses_only_quit_without_triggering_underlyin
     let buf = render_buffer(&app, 90, 20);
     let (col, row) = find_text(&buf, "Press Ctrl+C again to exit");
 
-    assert_eq!(app.handle_mouse(left_click(col, row)), None);
+    assert_eq!(app.click(left_click(col, row)), None);
     assert_eq!(app.quit_confirm_hint(), None);
     assert!(
         app.overlay().is_none(),
@@ -1694,7 +1695,7 @@ fn clicking_code_block_copy_button_copies_raw_code_across_wraps_and_scroll() {
     let bottom_buf = render_buffer(&app, 50, 14);
     let (copy2_col, copy2_row) = find_text(&bottom_buf, "⧉ copy");
     assert_eq!(
-        app.handle_mouse(left_click(copy2_col, copy2_row)),
+        app.click(left_click(copy2_col, copy2_row)),
         Some(AppAction::CopyCodeBlock {
             block: CodeBlockId {
                 surface: CodeBlockSurface::Transcript,
@@ -1717,12 +1718,12 @@ fn clicking_code_block_copy_button_copies_raw_code_across_wraps_and_scroll() {
     let (copy1_col, copy1_row) = find_text(&top_buf, "⧉ copy");
     assert_eq!(copy1_row, lang_row);
     assert_eq!(
-        app.handle_mouse(left_click(lang_col, lang_row)),
+        app.click(left_click(lang_col, lang_row)),
         None,
         "clicking language label outside the copy button must not copy"
     );
     assert_eq!(
-        app.handle_mouse(left_click(copy1_col, copy1_row)),
+        app.click(left_click(copy1_col, copy1_row)),
         Some(AppAction::CopyCodeBlock {
             block: CodeBlockId {
                 surface: CodeBlockSurface::Transcript,
@@ -1741,7 +1742,7 @@ fn clicking_code_block_copy_button_copies_raw_code_across_wraps_and_scroll() {
         "narrow viewport should omit copy button:\n{narrow_text}"
     );
     let (_, narrow_row) = find_text(&narrow_buf, "╭─ rust");
-    assert_eq!(app.handle_mouse(left_click(11, narrow_row)), None);
+    assert_eq!(app.click(left_click(11, narrow_row)), None);
 }
 
 #[test]
@@ -1773,7 +1774,7 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
         "side chat copy button should render in right split pane (col={side_col})"
     );
     assert_eq!(
-        side_app.handle_mouse(left_click(side_col, side_row)),
+        side_app.click(left_click(side_col, side_row)),
         Some(copy_block_action(
             CodeBlockSurface::SideChat,
             1,
@@ -1802,7 +1803,7 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
     });
     let strip_buf = render_buffer(&task_app, 80, 14);
     let (chip_col, chip_row) = find_text(&strip_buf, "worker");
-    assert_eq!(task_app.handle_mouse(left_click(chip_col, chip_row)), None);
+    assert_eq!(task_app.click(left_click(chip_col, chip_row)), None);
     assert!(matches!(
         task_app.fullscreen(),
         Some(FullscreenMode::TaskPreview(_))
@@ -1811,7 +1812,7 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
     let preview_buf = render_buffer(&task_app, 80, 14);
     let (preview_col, preview_row) = find_text(&preview_buf, "⧉ copy");
     assert_eq!(
-        task_app.handle_mouse(left_click(preview_col, preview_row)),
+        task_app.click(left_click(preview_col, preview_row)),
         Some(copy_block_action(
             CodeBlockSurface::TaskPreview,
             0,
@@ -1837,7 +1838,7 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
     let compact_buf = render_buffer(&compact_app, 80, 18);
     let (copy_col, copy_row) = find_text(&compact_buf, "⧉ copy");
     assert_eq!(
-        compact_app.handle_mouse(left_click(copy_col, copy_row)),
+        compact_app.click(left_click(copy_col, copy_row)),
         Some(copy_block_action(
             CodeBlockSurface::Transcript,
             0,
@@ -1851,10 +1852,7 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
     );
 
     let (header_col, header_row) = find_text(&compact_buf, "Compaction summary");
-    assert_eq!(
-        compact_app.handle_mouse(left_click(header_col, header_row)),
-        None
-    );
+    assert_eq!(compact_app.click(left_click(header_col, header_row)), None);
     assert!(compact_app.expanded() && !compact_app.is_entry_expanded(0));
 }
 
@@ -1892,7 +1890,7 @@ fn code_block_copy_feedback_scopes_to_clicked_block_switches_targets_and_reverts
     let cached_len_before = app.markdown_caches().borrow()[1].cached_len();
 
     let Some(AppAction::CopyCodeBlock { block: block1, .. }) =
-        app.handle_mouse(left_click(copy1_col, copy1_row))
+        app.click(left_click(copy1_col, copy1_row))
     else {
         panic!("expected CopyCodeBlock action for first block");
     };
@@ -1913,7 +1911,7 @@ fn code_block_copy_feedback_scopes_to_clicked_block_switches_targets_and_reverts
         "copied label must use theme success color"
     );
     assert_eq!(
-        app.handle_mouse(left_click(copied1_col, row1)),
+        app.click(left_click(copied1_col, row1)),
         Some(copy_block_action(
             CodeBlockSurface::Transcript,
             1,
@@ -1931,7 +1929,7 @@ fn code_block_copy_feedback_scopes_to_clicked_block_switches_targets_and_reverts
 
     // Clicking the second block updates the active copied target cleanly.
     let Some(AppAction::CopyCodeBlock { block: block2, .. }) =
-        app.handle_mouse(left_click(copy2_col, copy2_row))
+        app.click(left_click(copy2_col, copy2_row))
     else {
         panic!("expected CopyCodeBlock action for second block");
     };
@@ -2086,7 +2084,7 @@ fn clicking_tool_call_toggles_only_clicked_entry_and_ctrl_o_clears_overrides() {
     assert!(!initial_text.contains("beta_secret_output"));
 
     let (alpha_col, alpha_row) = find_text(&initial, "alpha_tool");
-    assert_eq!(app.handle_mouse(left_click(alpha_col, alpha_row)), None);
+    assert_eq!(app.click(left_click(alpha_col, alpha_row)), None);
     assert!(!app.expanded());
     assert!(app.is_entry_expanded(alpha_idx));
     assert!(!app.is_entry_expanded(beta_idx));
@@ -2109,7 +2107,7 @@ fn clicking_tool_call_toggles_only_clicked_entry_and_ctrl_o_clears_overrides() {
 
     let expanded_buf = render_buffer(&app, 90, 22);
     let (beta_col, beta_row) = find_text(&expanded_buf, "beta_tool");
-    assert_eq!(app.handle_mouse(left_click(beta_col, beta_row)), None);
+    assert_eq!(app.click(left_click(beta_col, beta_row)), None);
     assert!(app.expanded());
     assert!(app.is_entry_expanded(alpha_idx));
     assert!(!app.is_entry_expanded(beta_idx));
@@ -2150,7 +2148,7 @@ fn per_entry_toggle_works_in_side_chat_and_rewind() {
 
     let side_buf = render_buffer(&app, 120, 20);
     let (sf_col, sf_row) = find_text(&side_buf, "side_first");
-    assert_eq!(app.handle_mouse(left_click(sf_col, sf_row)), None);
+    assert_eq!(app.click(left_click(sf_col, sf_row)), None);
     let side = app.side_chat().expect("side");
     assert!(side.is_entry_expanded(side_first_idx, app.expanded()));
     assert!(!side.is_entry_expanded(side_second_idx, app.expanded()));
@@ -2177,7 +2175,7 @@ fn per_entry_toggle_works_in_side_chat_and_rewind() {
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     let rewind_buf = render_buffer(&app, 100, 18);
     let (sec_col, sec_row) = find_text(&rewind_buf, "second_tool");
-    assert_eq!(app.handle_mouse(left_click(sec_col, sec_row)), None);
+    assert_eq!(app.click(left_click(sec_col, sec_row)), None);
     let Some(FullscreenMode::Rewind(rewind_state)) = app.fullscreen() else {
         panic!("expected rewind fullscreen mode");
     };
@@ -2237,7 +2235,7 @@ fn per_entry_toggle_works_in_task_preview() {
 
     let preview_buf = render_buffer(&app, 90, 16);
     let (tf_col, tf_row) = find_text(&preview_buf, "task_first");
-    assert_eq!(app.handle_mouse(left_click(tf_col, tf_row)), None);
+    assert_eq!(app.click(left_click(tf_col, tf_row)), None);
     match app.fullscreen() {
         Some(FullscreenMode::TaskPreview(state)) => {
             assert!(!state.expand.default_expanded());
@@ -2262,9 +2260,9 @@ fn per_entry_toggle_works_in_task_preview() {
     assert_eq!(app.handle_key(key(KeyCode::Left)), None);
     let preview_buf2 = render_buffer(&app, 90, 16);
     let (tf_col, tf_row) = find_text(&preview_buf2, "task_first");
-    assert_eq!(app.handle_mouse(left_click(tf_col, tf_row)), None);
+    assert_eq!(app.click(left_click(tf_col, tf_row)), None);
     let (exp_col, exp_row) = find_text(&preview_buf2, "Ctrl+O expand");
-    assert_eq!(app.handle_mouse(left_click(exp_col, exp_row)), None);
+    assert_eq!(app.click(left_click(exp_col, exp_row)), None);
     match app.fullscreen() {
         Some(FullscreenMode::TaskPreview(state)) => {
             assert!(state.expand.default_expanded());
@@ -2325,7 +2323,7 @@ fn task_preview_per_entry_toggle_survives_front_eviction() {
     assert!(app.open_task_preview(0));
     let before = render_buffer(&app, 90, 18);
     let (col, row) = find_text(&before, "target_tool");
-    assert_eq!(app.handle_mouse(left_click(col, row)), None);
+    assert_eq!(app.click(left_click(col, row)), None);
 
     let after_toggle = buffer_text(&render_buffer(&app, 90, 18));
     assert!(after_toggle.contains("target_tool_secret_body"));
@@ -2381,7 +2379,7 @@ fn per_entry_toggle_preserves_index_invariants_across_clear_screen_rewind_and_pr
     let tool_three_idx = tool_entry_idx(app.entries(), "tool_three");
     let visible_buf = render_buffer(&app, 90, 18);
     let (t3_col, t3_row) = find_text(&visible_buf, "tool_three");
-    assert_eq!(app.handle_mouse(left_click(t3_col, t3_row)), None);
+    assert_eq!(app.click(left_click(t3_col, t3_row)), None);
     assert!(app.is_entry_expanded(tool_three_idx));
 
     let expanded_visible = render_buffer(&app, 90, 18);
@@ -2431,7 +2429,7 @@ fn rewind_expand_stays_isolated_across_ctrl_o_and_preemption() {
 
     let side_buf = render_buffer(&app, 120, 18);
     let (side_col, side_row) = find_text(&side_buf, "side_tool");
-    assert_eq!(app.handle_mouse(left_click(side_col, side_row)), None);
+    assert_eq!(app.click(left_click(side_col, side_row)), None);
     assert!(
         app.side_chat()
             .expect("side chat")
@@ -2503,8 +2501,8 @@ fn task_preview_resets_on_in_place_replacement_and_prunes_evicted_overrides() {
     let buf = render_buffer(&app, 100, 18);
     let (col0, row0) = find_text(&buf, "first_tool");
     let (col1, row1) = find_text(&buf, "second_tool");
-    assert_eq!(app.handle_mouse(left_click(col0, row0)), None);
-    assert_eq!(app.handle_mouse(left_click(col1, row1)), None);
+    assert_eq!(app.click(left_click(col0, row0)), None);
+    assert_eq!(app.click(left_click(col1, row1)), None);
     let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() else {
         panic!("expected task preview");
     };
@@ -2547,7 +2545,7 @@ fn task_preview_resets_on_in_place_replacement_and_prunes_evicted_overrides() {
     });
     let live_buf = render_buffer(&app, 100, 18);
     let (live_col, live_row) = find_text(&live_buf, "live_tool");
-    assert_eq!(app.handle_mouse(left_click(live_col, live_row)), None);
+    assert_eq!(app.click(left_click(live_col, live_row)), None);
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
     assert_eq!(app.handle_key(key('m')), None);
     assert_eq!(app.handle_key(key('h')), None);
@@ -2629,7 +2627,7 @@ fn stale_transcript_toggle_clicks_ignore_out_of_range_indices_on_all_surfaces() 
             HitTarget::TranscriptToggleEntry(stale_idx),
         );
         drop(hits);
-        assert_eq!(app.handle_mouse(left_click(2, 0)), None);
+        assert_eq!(app.click(left_click(2, 0)), None);
     }
     assert!(app.expand_overrides().is_empty());
 
@@ -2644,7 +2642,7 @@ fn stale_transcript_toggle_clicks_ignore_out_of_range_indices_on_all_surfaces() 
             HitTarget::TranscriptToggleEntry(side_oob),
         );
     }
-    assert_eq!(app.handle_mouse(left_click(2, 0)), None);
+    assert_eq!(app.click(left_click(2, 0)), None);
     assert!(
         app.side_chat()
             .expect("side chat")
@@ -2663,7 +2661,7 @@ fn stale_transcript_toggle_clicks_ignore_out_of_range_indices_on_all_surfaces() 
             HitTarget::TranscriptToggleEntry(out_of_bounds),
         );
     }
-    assert_eq!(app.handle_mouse(left_click(2, 0)), None);
+    assert_eq!(app.click(left_click(2, 0)), None);
     let Some(FullscreenMode::Rewind(rewind_state)) = app.fullscreen() else {
         panic!("expected rewind fullscreen mode");
     };
@@ -2692,7 +2690,7 @@ fn stale_transcript_toggle_clicks_ignore_out_of_range_indices_on_all_surfaces() 
             HitTarget::TranscriptToggleEntry(stale_idx),
         );
         drop(hits);
-        assert_eq!(app.handle_mouse(left_click(2, 0)), None);
+        assert_eq!(app.click(left_click(2, 0)), None);
     }
     let Some(FullscreenMode::TaskPreview(preview_state)) = app.fullscreen() else {
         panic!("expected task preview");
@@ -2718,7 +2716,7 @@ fn entry_viewer_mouse_show_all_scroll_copy_shift_bypass_and_collapse() {
 
     let main_buf = render_buffer(&app, 90, 26);
     let (show_col, show_row) = find_text(&main_buf, "[Show all 25 lines]");
-    assert_eq!(app.handle_mouse(left_click(show_col, show_row)), None);
+    assert_eq!(app.click(left_click(show_col, show_row)), None);
     match app.fullscreen() {
         Some(FullscreenMode::EntryViewer(state)) => {
             assert_eq!(state.source, EntryViewerSource::Transcript);
@@ -2757,7 +2755,7 @@ fn entry_viewer_mouse_show_all_scroll_copy_shift_bypass_and_collapse() {
 
     let (copy_col, copy_row) = find_text(&back_buf, "c copy");
     assert_eq!(
-        app.handle_mouse(left_click(copy_col, copy_row)),
+        app.click(left_click(copy_col, copy_row)),
         Some(AppAction::CopyToClipboard(lines_25))
     );
 
@@ -2775,12 +2773,12 @@ fn entry_viewer_mouse_show_all_scroll_copy_shift_bypass_and_collapse() {
         matches!(app.fullscreen(), Some(FullscreenMode::EntryViewer(_))),
         "Shift+click must bypass mouse capture"
     );
-    assert_eq!(app.handle_mouse(left_click(close_col, close_row)), None);
+    assert_eq!(app.click(left_click(close_col, close_row)), None);
     assert!(app.fullscreen().is_none());
 
     let main_buf2 = render_buffer(&app, 90, 26);
     let (hdr_col, hdr_row) = find_text(&main_buf2, "read_big");
-    assert_eq!(app.handle_mouse(left_click(hdr_col, hdr_row)), None);
+    assert_eq!(app.click(left_click(hdr_col, hdr_row)), None);
     assert!(
         !app.is_entry_expanded(tool_idx),
         "clicking elsewhere on an expanded entry must collapse it"
@@ -2818,10 +2816,7 @@ fn entry_viewer_opens_via_show_all_from_side_chat_task_preview_and_rewind() {
     app.set_expanded(true);
     let side_buf = render_buffer(&app, 120, 28);
     let (side_show_col, side_show_row) = find_text(&side_buf, "[Show all 26 lines]");
-    assert_eq!(
-        app.handle_mouse(left_click(side_show_col, side_show_row)),
-        None
-    );
+    assert_eq!(app.click(left_click(side_show_col, side_show_row)), None);
     match app.fullscreen() {
         Some(FullscreenMode::EntryViewer(state)) => {
             assert_eq!(state.source, EntryViewerSource::SideChat);
@@ -2859,7 +2854,7 @@ fn entry_viewer_opens_via_show_all_from_side_chat_task_preview_and_rewind() {
     assert!(app.open_task_preview(0));
     let tp_buf = render_buffer(&app, 90, 28);
     let (tp_show_col, tp_show_row) = find_text(&tp_buf, "[Show all 25 lines]");
-    assert_eq!(app.handle_mouse(left_click(tp_show_col, tp_show_row)), None);
+    assert_eq!(app.click(left_click(tp_show_col, tp_show_row)), None);
     match app.fullscreen() {
         Some(FullscreenMode::EntryViewer(state)) => {
             assert_eq!(state.source, EntryViewerSource::TaskPreview);
@@ -2878,7 +2873,7 @@ fn entry_viewer_opens_via_show_all_from_side_chat_task_preview_and_rewind() {
     assert!(matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))));
     let rw_buf = render_buffer(&app, 90, 28);
     let (rw_show_col, rw_show_row) = find_text(&rw_buf, "[Show all 25 lines]");
-    assert_eq!(app.handle_mouse(left_click(rw_show_col, rw_show_row)), None);
+    assert_eq!(app.click(left_click(rw_show_col, rw_show_row)), None);
     match app.fullscreen() {
         Some(FullscreenMode::EntryViewer(state)) => {
             assert_eq!(state.source, EntryViewerSource::Rewind);
@@ -2890,6 +2885,168 @@ fn entry_viewer_opens_via_show_all_from_side_chat_task_preview_and_rewind() {
         matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))),
         "Esc must restore wrapped Rewind"
     );
+}
+
+#[test]
+fn drag_to_select_copies_text_highlights_cells_and_disambiguates_from_click() {
+    let mut app = test_app();
+    push_completed_tool_turn(&mut app, "inspect output", "read_file", "line 1\nline 2");
+    app.apply_agent_event(AgentEvent::TextDelta(
+        "Hello drag copy world\nSecond selectable line".into(),
+    ));
+    let buf = render_buffer(&app, 90, 20);
+    let (start_col, start_row) = find_text(&buf, "drag");
+    let (end_col, end_row) = find_text(&buf, "Second");
+
+    // Drag across two transcript rows: highlights during drag and copies on release.
+    assert_eq!(app.handle_mouse(left_down(start_col, start_row)), None);
+    assert_eq!(
+        app.handle_mouse(left_drag(end_col + 5, end_row)),
+        None,
+        "drag must enter Selecting without emitting an action yet"
+    );
+    let highlighted = render_buffer(&app, 90, 20);
+    assert!(
+        highlighted[(start_col, start_row)]
+            .modifier
+            .contains(ratatui::style::Modifier::REVERSED),
+        "selected start cell must render with REVERSED modifier"
+    );
+    let copied = app.handle_mouse(left_up(end_col + 5, end_row));
+    assert_eq!(
+        copied,
+        Some(AppAction::CopyToClipboard("drag copy world\nSecond".into()))
+    );
+
+    // Dragging across a toggleable tool call copies text without toggling expansion.
+    let (tool_col, tool_row) = find_text(&buf, "read_file");
+    assert!(!app.expanded());
+    assert_eq!(app.handle_mouse(left_down(tool_col, tool_row)), None);
+    assert_eq!(app.handle_mouse(left_drag(tool_col + 8, tool_row)), None);
+    assert_eq!(
+        app.handle_mouse(left_up(tool_col + 8, tool_row)),
+        Some(AppAction::CopyToClipboard("read_file".into()))
+    );
+    assert!(
+        app.expand_overrides().is_empty(),
+        "drag across a toggleable tool call must not toggle it"
+    );
+
+    // Plain click (Down + Up at same cell) still toggles expansion.
+    assert_eq!(app.click(left_click(tool_col, tool_row)), None);
+    assert!(
+        !app.expand_overrides().is_empty(),
+        "plain click on tool call must still toggle it"
+    );
+}
+
+#[test]
+fn drag_to_select_cancels_on_esc_without_dismissing_overlay_and_on_scroll() {
+    let mut app = test_app();
+    app.open_overlay(Overlay::info("Info", "alpha beta gamma delta", false));
+    let buf = render_buffer(&app, 80, 16);
+    let (col, row) = find_text(&buf, "alpha");
+
+    // Esc cancels active drag without dismissing the open overlay.
+    assert_eq!(app.handle_mouse(left_down(col, row)), None);
+    assert_eq!(app.handle_mouse(left_drag(col + 9, row)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(
+        matches!(app.overlay(), Some(Overlay::Info { .. })),
+        "Esc during active drag must cancel drag without dismissing overlay"
+    );
+    assert_eq!(
+        app.handle_mouse(left_up(col + 9, row)),
+        None,
+        "releasing mouse after Esc-cancelled drag must not copy"
+    );
+
+    // Scroll cancels active drag.
+    assert_eq!(app.handle_mouse(left_down(col, row)), None);
+    assert_eq!(app.handle_mouse(left_drag(col + 9, row)), None);
+    assert_eq!(
+        app.handle_mouse(wheel(MouseEventKind::ScrollDown, col, row)),
+        None
+    );
+    assert_eq!(
+        app.handle_mouse(left_up(col + 9, row)),
+        None,
+        "releasing mouse after scroll-cancelled drag must not copy"
+    );
+
+    // Right-click cancels active drag.
+    assert_eq!(app.handle_mouse(left_down(col, row)), None);
+    assert_eq!(app.handle_mouse(left_drag(col + 9, row)), None);
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Right),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }),
+        None
+    );
+    assert_eq!(app.handle_mouse(left_up(col + 9, row)), None);
+}
+
+#[test]
+fn drag_to_select_pauses_transcript_auto_follow_while_streaming() {
+    let mut app = test_app();
+    let initial: String = (1..=15)
+        .map(|i| format!("initial-line-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.apply_agent_event(AgentEvent::TextDelta(initial));
+    let before = render_buffer(&app, 80, 14);
+    let (col, row) = find_text(&before, "initial-line-12");
+
+    // Begin drag selection on a visible line.
+    assert_eq!(app.handle_mouse(left_down(col, row)), None);
+    assert_eq!(app.handle_mouse(left_drag(col + 14, row)), None);
+
+    // Stream additional lines while drag is active.
+    app.apply_agent_event(AgentEvent::TextDelta(
+        "\nstreamed-line-16\nstreamed-line-17\nstreamed-line-18\nstreamed-line-19".into(),
+    ));
+    let during = render_buffer(&app, 80, 14);
+    assert_eq!(
+        find_text(&during, "initial-line-12"),
+        (col, row),
+        "visible transcript rows must stay pinned while drag selection is active"
+    );
+
+    let copied = app.handle_mouse(left_up(col + 14, row));
+    assert_eq!(
+        copied,
+        Some(AppAction::CopyToClipboard("initial-line-12".into()))
+    );
+}
+
+fn left_down(col: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn left_drag(col: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn left_up(col: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
 }
 
 fn copy_block_action(

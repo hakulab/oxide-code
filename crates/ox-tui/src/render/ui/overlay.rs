@@ -216,7 +216,7 @@ pub(super) fn render_overlay(
             value,
             cursor,
         } => {
-            render_input_overlay(title, value, *cursor, ctx, chrome.ascii, frame, area);
+            render_input_overlay(title, value, *cursor, ctx, chrome.ascii, frame, area, hits);
         }
 
         Overlay::Palette { title, list } => {
@@ -245,7 +245,7 @@ pub(super) fn render_overlay(
                 scroll,
                 spinner: chrome.spinner,
             };
-            render_info_overlay(view, ctx, chrome.ascii, frame, area);
+            render_info_overlay(view, ctx, chrome.ascii, frame, area, hits);
         }
 
         Overlay::Inspector(state) => {

@@ -6,10 +6,10 @@ use base64::engine::general_purpose::STANDARD;
 #[cfg(not(target_os = "macos"))]
 use super::run_cli_capture;
 use super::{
-    ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,
-    copy_to_clipboard, decode_clipboard_image, detect_multiplexer_from, format_osc52_for,
+    ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer, copy_osc52,
+    copy_to_clipboard_with, decode_clipboard_image, detect_multiplexer_from, format_osc52_for,
     is_remote_session_from, is_ssh_session_from, pick_preferred_image_mime, read_clipboard_with,
-    read_powershell_clipboard_with, read_unix_clipboard_with,
+    read_powershell_clipboard_with, read_unix_clipboard_with, write_unix_clipboard_with,
 };
 
 #[test]
@@ -101,7 +101,7 @@ fn format_osc52_for_handles_plain_tmux_and_screen_passthrough() {
 fn copy_to_clipboard_writes_and_summarizes() {
     let mut buf = Vec::new();
     let text = "line 1\nline 2";
-    let summary = copy_to_clipboard(&mut buf, text).expect("write to vec");
+    let summary = copy_osc52(&mut buf, text).expect("write to vec");
     assert_eq!(summary.lines, 2);
     assert_eq!(summary.bytes, 13);
     assert!(!summary.exceeds_limit);
@@ -114,7 +114,7 @@ fn copy_to_clipboard_writes_and_summarizes() {
 fn copy_to_clipboard_flags_large_payload() {
     let mut buf = Vec::new();
     let payload = "a".repeat(OSC52_LARGE_PAYLOAD_BYTES + 1);
-    let summary = copy_to_clipboard(&mut buf, &payload).expect("write to vec");
+    let summary = copy_osc52(&mut buf, &payload).expect("write to vec");
     assert_eq!(summary.lines, 1);
     assert_eq!(summary.bytes, OSC52_LARGE_PAYLOAD_BYTES + 1);
     assert!(summary.exceeds_limit);
@@ -127,7 +127,7 @@ fn copy_to_clipboard_handles_empty_input() {
         "\x1b]52;c;\x07"
     );
     let mut buf = Vec::new();
-    let summary = copy_to_clipboard(&mut buf, "").expect("write to vec");
+    let summary = copy_osc52(&mut buf, "").expect("write to vec");
     assert_eq!(
         summary,
         CopySummary {
@@ -138,6 +138,79 @@ fn copy_to_clipboard_handles_empty_input() {
     );
     let written = String::from_utf8(buf).expect("valid utf8");
     assert!(written.contains("]52;c;\x07"));
+}
+
+#[test]
+fn copy_to_clipboard_with_skips_local_writer_in_ssh_and_invokes_locally() {
+    let mut local_buf = Vec::new();
+    let mut local_written = None;
+    _ = copy_to_clipboard_with(&mut local_buf, "hello", false, |text| {
+        local_written = Some(text.to_owned());
+    })
+    .expect("local copy");
+    assert_eq!(local_written.as_deref(), Some("hello"));
+
+    let mut ssh_buf = Vec::new();
+    let mut ssh_called = false;
+    _ = copy_to_clipboard_with(&mut ssh_buf, "hello", true, |_| {
+        ssh_called = true;
+    })
+    .expect("ssh copy");
+    assert!(!ssh_called);
+}
+
+#[test]
+fn write_unix_clipboard_with_selects_wayland_x11_and_wsl_with_fallback() {
+    let mut calls = Vec::new();
+    let ok = write_unix_clipboard_with(
+        Some("wayland-0"),
+        Some(":0"),
+        None,
+        None,
+        "copied",
+        &mut |prog, args, input| {
+            calls.push((
+                prog.to_owned(),
+                args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+                String::from_utf8_lossy(input).into_owned(),
+            ));
+            prog != "wl-copy"
+        },
+    );
+    assert!(ok);
+    assert_eq!(
+        calls,
+        vec![
+            ("wl-copy".into(), vec![], "copied".into()),
+            (
+                "xclip".into(),
+                vec!["-selection".into(), "clipboard".into()],
+                "copied".into(),
+            ),
+        ]
+    );
+
+    let mut wsl_calls = Vec::new();
+    let ok = write_unix_clipboard_with(
+        None,
+        None,
+        Some("Ubuntu"),
+        None,
+        "wsl text",
+        &mut |prog, args, input| {
+            wsl_calls.push((
+                prog.to_owned(),
+                args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+                String::from_utf8_lossy(input).into_owned(),
+            ));
+            true
+        },
+    );
+    assert!(ok);
+    assert_eq!(
+        wsl_calls,
+        vec![("clip.exe".into(), vec![], "wsl text".into())]
+    );
 }
 
 #[test]

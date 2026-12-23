@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crossterm::event::KeyModifiers;
 use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::client::ReasoningEffort;
 use ox_core::message::ContentBlock;
@@ -13,6 +14,7 @@ use ox_core::session::{
     ConflictPolicy, FileRestorePlan, ForkPoint, SessionArchiveFilter, SessionEpoch, SessionSummary,
 };
 use ox_protocol::display::ToolDisplay;
+use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 
 use super::state::{ExpandState, ScrollState, TopScrollState};
@@ -330,6 +332,22 @@ pub(super) struct PendingChord {
 pub(super) struct LastClick {
     pub(super) target: HitTarget,
     pub(super) at: Instant,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum MouseGesture {
+    #[default]
+    Idle,
+    PendingClick {
+        anchor: Position,
+        region: Rect,
+        modifiers: KeyModifiers,
+    },
+    Selecting {
+        anchor: Position,
+        focus: Position,
+        region: Rect,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

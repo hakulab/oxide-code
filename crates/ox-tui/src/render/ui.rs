@@ -38,6 +38,7 @@ use self::task_strip::{
 use crate::app::{App, FullscreenMode, RewindState};
 use crate::input::trigger::ActiveTrigger;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
+use crate::render::selection::apply_selection_highlight;
 use crate::render::statusline::{render_statusline_with_hits, statusline_height};
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
@@ -104,17 +105,17 @@ pub fn render(app: &App, frame: &mut Frame) {
     let config = app.tui_config();
     if let Some(mode) = app.fullscreen() {
         render_fullscreen(app, mode, ctx, config, frame, &mut hits);
-        app.set_hit_map(hits);
-        return;
+    } else if !side_pane::render_side_pane_layout(app, ctx, config, frame, frame_area, &mut hits) {
+        let show_side_badge = app.side_chat().is_some() || app.is_diff_pane_open();
+        render_main_layout(app, config, show_side_badge, frame, frame_area, &mut hits);
     }
 
-    if side_pane::render_side_pane_layout(app, ctx, config, frame, frame_area, &mut hits) {
-        app.set_hit_map(hits);
-        return;
+    if app.mouse_capture() {
+        app.update_screen_snapshot(frame.buffer_mut());
+        if let Some(range) = app.active_selection() {
+            apply_selection_highlight(frame.buffer_mut(), range);
+        }
     }
-
-    let show_side_badge = app.side_chat().is_some() || app.is_diff_pane_open();
-    render_main_layout(app, config, show_side_badge, frame, frame_area, &mut hits);
     app.set_hit_map(hits);
 }
 
@@ -321,7 +322,7 @@ fn render_main_layout(
             }
 
             ResolvedSlot::Configured(LayoutSlot::Input) => {
-                input::render_input(app, ctx, config, frame, area);
+                input::render_input(app, ctx, config, frame, area, hits);
             }
 
             ResolvedSlot::Configured(LayoutSlot::Statusline) => {

@@ -785,18 +785,8 @@ fn permission_typing_guard_applies_to_exit_plan_mode_while_allowing_ctrl_c_and_m
     );
     click_app.set_hit_map(hit_map);
 
-    assert_eq!(
-        click_app.handle_mouse_at(
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: 2,
-                row: 1,
-                modifiers: KeyModifiers::NONE,
-            },
-            t_open + Duration::from_millis(50),
-        ),
-        None
-    );
+    let click_at = t_open + Duration::from_millis(50);
+    assert_eq!(left_click_at(&mut click_app, 2, 1, click_at), None);
 
     assert!(!click_app.has_active_permission_overlay());
     assert_eq!(rx.try_recv().ok(), Some(PermissionDecision::Allow));
@@ -1702,15 +1692,8 @@ fn theme_picker_previews_on_mouse_scroll_and_reverts_on_ctrl_c_outside_click_or_
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(app.handle_key(key(KeyCode::Down)), None);
     assert_eq!(app.theme(), &latte);
-    assert_eq!(
-        app.handle_mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: 0,
-            row: 0,
-            modifiers: KeyModifiers::NONE,
-        }),
-        None
-    );
+    let now = app.task_clock_now();
+    assert_eq!(left_click_at(&mut app, 0, 0, now), None);
     assert!(app.overlay().is_none());
     assert_eq!(app.theme(), &initial_theme);
 
@@ -2032,4 +2015,28 @@ fn review_skill_registry() -> (TempDir, Arc<SkillRegistry>) {
     );
     let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
     (temp, skills)
+}
+
+fn left_click_at(app: &mut App, column: u16, row: u16, now: Instant) -> Option<AppAction> {
+    assert_eq!(
+        app.handle_mouse_at(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            },
+            now,
+        ),
+        None
+    );
+    app.handle_mouse_at(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        },
+        now,
+    )
 }

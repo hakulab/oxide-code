@@ -125,6 +125,14 @@ fn diff_pane_supports_clickable_files_scope_toggle_keyboard_nav_and_scroll() {
         )),
         None
     );
+    assert_eq!(
+        app.handle_mouse(mouse_event(
+            MouseEventKind::Up(MouseButton::Left),
+            file_col,
+            file_row,
+        )),
+        None
+    );
     assert_eq!(app.diff_pane().expect("diff").selected_file, 1);
 
     _ = render_buffer(&app, 120, 14);
@@ -140,8 +148,16 @@ fn diff_pane_supports_clickable_files_scope_toggle_keyboard_nav_and_scroll() {
     assert_eq!(app.diff_pane().expect("diff").scroll.offset(), 0);
 
     let (scope_col, scope_row) = find_hit(&app, 120, 14, HitTarget::DiffScopeToggle);
+    assert_eq!(
+        app.handle_mouse(mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            scope_col,
+            scope_row,
+        )),
+        None
+    );
     let action = app.handle_mouse(mouse_event(
-        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
         scope_col,
         scope_row,
     ));

@@ -1035,14 +1035,21 @@ fn render_compaction_summary_card_toggles_via_ctrl_o_and_mouse_click() {
         "expanded card should retain archival pointer hint:\n{expanded}"
     );
 
-    let click = MouseEvent {
+    let click_down = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 4,
         row: hit_row,
         modifiers: KeyModifiers::NONE,
     };
+    let click_up = MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: 4,
+        row: hit_row,
+        modifiers: KeyModifiers::NONE,
+    };
 
-    assert_eq!(app.handle_mouse(click), None);
+    assert_eq!(app.handle_mouse(click_down), None);
+    assert_eq!(app.handle_mouse(click_up), None);
     assert!(
         !app.is_entry_expanded(0),
         "clicking the compaction summary card should collapse it"
@@ -1314,9 +1321,18 @@ fn tier1_inline_disclosure_bounds_thinking_and_remaps_compaction_summary_code_hi
         if let Some(byte_idx) = row.find(copy_label.as_ref()) {
             let col = u16::try_from(unicode_width::UnicodeWidthStr::width(&row[..byte_idx]))
                 .expect("col fits in u16");
-            if let Some(AppAction::CopyCodeBlock { block, text }) =
+            assert_eq!(
                 compact_app.handle_mouse(MouseEvent {
                     kind: MouseEventKind::Down(MouseButton::Left),
+                    column: col,
+                    row: y,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                None
+            );
+            if let Some(AppAction::CopyCodeBlock { block, text }) =
+                compact_app.handle_mouse(MouseEvent {
+                    kind: MouseEventKind::Up(MouseButton::Left),
                     column: col,
                     row: y,
                     modifiers: KeyModifiers::NONE,

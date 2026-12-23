@@ -52,6 +52,7 @@ pub(super) fn render_info_overlay(
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
     let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
     let lines = info_body_lines(
@@ -63,7 +64,7 @@ pub(super) fn render_info_overlay(
         ascii,
     );
     let sep = hint_separator(ascii);
-    _ = render_scrollable_overlay(
+    let inner = render_scrollable_overlay(
         ScrollableOverlay {
             title: view.title,
             lines,
@@ -91,6 +92,7 @@ pub(super) fn render_info_overlay(
         frame,
         area,
     );
+    hits.push_selectable(inner);
 }
 
 pub(super) fn info_body_lines(
@@ -173,6 +175,7 @@ pub(super) fn render_inspector_overlay(
         frame,
         area,
     );
+    hits.push_selectable(content_inner);
 
     if content_inner.height > 0 && area.width > 2 {
         let clamped_scroll = usize::from(state.scroll.offset());

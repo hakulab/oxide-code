@@ -100,12 +100,14 @@ pub(crate) struct CodeBlockHit {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HitMap {
     regions: Vec<HitRegion>,
+    selectable_regions: Vec<Rect>,
     code_blocks: Vec<CodeBlockHit>,
 }
 
 impl HitMap {
     pub(crate) fn clear(&mut self) {
         self.regions.clear();
+        self.selectable_regions.clear();
         self.code_blocks.clear();
     }
 
@@ -119,6 +121,24 @@ impl HitMap {
             return;
         }
         self.regions.push(HitRegion { area, target });
+    }
+
+    /// Records a selectable content region (excluding borders and dividers), ignoring empty rects.
+    pub(crate) fn push_selectable(&mut self, area: Rect) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        self.selectable_regions.push(area);
+    }
+
+    /// Returns the innermost registered selectable region enclosing `(col, row)`.
+    pub(crate) fn selectable_region_at(&self, col: u16, row: u16) -> Option<Rect> {
+        let pos = Position::new(col, row);
+        self.selectable_regions
+            .iter()
+            .rev()
+            .copied()
+            .find(|area| area.contains(pos))
     }
 
     /// Records a 1-row region at `(col_offset, row_offset)` relative to and clipped to `area`.
@@ -264,5 +284,23 @@ mod tests {
         assert_eq!(enclosing_pane, Some(HitTarget::ResumePreviewPane));
         assert_eq!(enclosing_row, Some(HitTarget::ResumeSessionRow(2)));
         assert_eq!(unmatched, None);
+    }
+
+    #[test]
+    fn selectable_region_at_prefers_innermost_and_clears() {
+        let mut hits = HitMap::default();
+        let outer = Rect::new(0, 0, 40, 20);
+        let inner = Rect::new(2, 2, 30, 10);
+
+        hits.push_selectable(Rect::new(0, 0, 0, 5));
+        hits.push_selectable(outer);
+        hits.push_selectable(inner);
+
+        assert_eq!(hits.selectable_region_at(5, 5), Some(inner));
+        assert_eq!(hits.selectable_region_at(1, 1), Some(outer));
+        assert_eq!(hits.selectable_region_at(40, 20), None);
+
+        hits.clear();
+        assert_eq!(hits.selectable_region_at(5, 5), None);
     }
 }

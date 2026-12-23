@@ -71,6 +71,7 @@ pub(super) struct EntriesView<'a> {
     pub(super) surface: CodeBlockSurface,
     pub(super) copied_block: Option<CodeBlockId>,
     pub(super) pane_target: Option<HitTarget>,
+    pub(super) pause_auto_follow: bool,
     pub(super) now: Instant,
 }
 
@@ -104,6 +105,7 @@ pub(super) fn render_entries(
     if let Some(target) = view.pane_target {
         hits.push(area, target);
     }
+    hits.push_selectable(area);
     view.scroll.set_viewport_height(area.height);
 
     let inner_height = usize::from(area.height);
@@ -134,7 +136,9 @@ pub(super) fn render_entries(
 
     let max_scroll = render_cache.total_lines().saturating_sub(inner_height);
     let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
-    let clamped_scroll = view.scroll.clamp(max_scroll_u16);
+    let clamped_scroll = view
+        .scroll
+        .resolve_offset(max_scroll_u16, view.pause_auto_follow);
     let start = max_scroll.saturating_sub(usize::from(clamped_scroll));
 
     let visible = render_cache.collect_viewport(start, inner_height, area, hits);
@@ -167,6 +171,7 @@ pub(super) fn render_transcript(
             surface: CodeBlockSurface::Transcript,
             copied_block: app.copied_code_block(),
             pane_target: Some(HitTarget::TranscriptPane),
+            pause_auto_follow: app.is_selecting_text(),
             now: app.task_clock_now(),
         },
         ctx,
@@ -186,6 +191,7 @@ pub(super) fn render_rewind_transcript(
     area: Rect,
     hits: &mut HitMap,
 ) {
+    hits.push_selectable(area);
     app.set_viewport_height(area.height);
     let inner_height = usize::from(area.height);
     let render_cache = sync_transcript_cache(

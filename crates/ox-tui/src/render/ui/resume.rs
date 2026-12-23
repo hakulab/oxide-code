@@ -332,7 +332,9 @@ fn render_session_list(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let inner_width = usize::from(area.width.saturating_sub(u16::from(has_right_divider)));
+    let inner_width_u16 = area.width.saturating_sub(u16::from(has_right_divider));
+    hits.push_selectable(Rect::new(area.x, area.y, inner_width_u16, area.height));
+    let inner_width = usize::from(inner_width_u16);
     let ascii = view.config.glyphs.is_ascii();
     let max_rows = (usize::from(area.height) / 2).max(1);
     view.state.list_page_size.set(max_rows);
@@ -755,6 +757,7 @@ fn render_preview_pane(
     } else {
         area
     };
+    hits.push_selectable(inner);
 
     let Some(row) = selected else {
         _ = view.state.preview_scroll.record_viewport(0, 0);
