@@ -465,6 +465,12 @@ pub struct CompactionRpcParams<M = Value> {
     /// Unwrapped prior compaction summary prose when performing an incremental compaction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_summary: Option<String>,
+    /// Sorted file paths modified before this compaction (carried from a prior compaction).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_modified_files: Vec<String>,
+    /// Sorted file paths read before this compaction (carried from a prior compaction).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_read_files: Vec<String>,
     /// Optional user-supplied focus instructions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focus: Option<String>,
@@ -501,6 +507,13 @@ pub struct CompactionRpcParams<M = Value> {
 pub struct CompactionRpcResult {
     /// Plain summarized conversation prose replacing the compacted prefix.
     pub summary: String,
+    /// Sorted file paths modified during the compacted prefix and any prior compaction.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modified_files: Vec<String>,
+    /// Sorted file paths read (and not modified) during the compacted prefix and any prior
+    /// compaction.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_files: Vec<String>,
 }
 
 /// Parameters for the `tool/call` host request.

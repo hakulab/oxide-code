@@ -973,16 +973,22 @@ fn render_clamps_upward_scroll_overshoot_for_transcript_and_side_chat() {
 
 #[test]
 fn render_compaction_summary_card_toggles_via_ctrl_o_and_mouse_click() {
-    let summary_msg = Message::user(indoc! {r#"
-        <compaction-summary>
-        Migrated parser to zero-copy slices.
+    let summary_meta = ox_core::compaction::CompactionMetadata {
+        summary: indoc! {"
+            Migrated parser to zero-copy slices.
 
-        - Updated lexer tokens
-        - Kept public API stable
-
-        <archived-transcript session="session-42" seq="1..=12" command="ox sessions show session-42 --full" />
-        </compaction-summary>"#
-    });
+            - Updated lexer tokens
+            - Kept public API stable"
+        }
+        .to_owned(),
+        archived_session_id: Some("session-42".into()),
+        archived_seq_range: Some((1, 12)),
+        ..ox_core::compaction::CompactionMetadata::default()
+    };
+    let summary_msg = Message::user(ox_core::compaction::render_compaction_summary(
+        &summary_meta,
+    ))
+    .with_compaction(summary_meta);
     let mut app = test_app().with_messages(vec![
         summary_msg,
         Message::user("follow-up question"),
@@ -1059,11 +1065,16 @@ fn render_compaction_summary_card_toggles_via_ctrl_o_and_mouse_click() {
         "clicking a single entry must not flip the global default expand state"
     );
 
-    let without_pointer = test_app().with_messages(vec![Message::user(indoc! {"
-        <compaction-summary>
-        In-memory compaction without SQLite archive.
-        </compaction-summary>"
-    })]);
+    let without_pointer_meta = ox_core::compaction::CompactionMetadata {
+        summary: "In-memory compaction without SQLite archive.".into(),
+        ..ox_core::compaction::CompactionMetadata::default()
+    };
+    let without_pointer = test_app().with_messages(vec![
+        Message::user(ox_core::compaction::render_compaction_summary(
+            &without_pointer_meta,
+        ))
+        .with_compaction(without_pointer_meta),
+    ]);
 
     let no_ptr_screen = render_to_string(&without_pointer, 96, 12);
 
@@ -1300,10 +1311,16 @@ fn tier1_inline_disclosure_bounds_thinking_and_remaps_compaction_summary_code_hi
     summary_parts.push(String::new());
     summary_parts.push("```rs\nfn tail_code() {}\n```".to_owned());
     let summary_md = summary_parts.join("\n");
-    let wrapped_summary = format!("<compaction-summary>\n{summary_md}\n</compaction-summary>");
+    let summary_meta = ox_core::compaction::CompactionMetadata {
+        summary: summary_md,
+        ..ox_core::compaction::CompactionMetadata::default()
+    };
+    let wrapped_summary = ox_core::compaction::render_compaction_summary(&summary_meta);
 
-    let mut compact_app =
-        test_app().with_messages_and_compaction(vec![Message::user(wrapped_summary)], true);
+    let mut compact_app = test_app().with_messages_and_compaction(
+        vec![Message::user(wrapped_summary).with_compaction(summary_meta)],
+        true,
+    );
     compact_app.set_expanded(true);
 
     let buf = render_buffer(&compact_app, 80, 28);

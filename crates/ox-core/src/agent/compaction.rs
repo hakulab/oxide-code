@@ -12,21 +12,20 @@ use super::{
     Agent, AgentConfig, AgentEvent, AgentRuntime, LoopState, SystemPromptRefresher, is_cancelled,
 };
 use crate::compaction::{
-    CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger,
-    MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS, attach_archive_pointer, compact_messages,
-    extract_prior_summary, find_cut_point, prune_deferred_tools,
+    CompactOutput, CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger,
+    MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS, compact_messages, find_cut_point,
+    prune_deferred_tools, render_compaction_summary,
 };
 use crate::hooks::{HookEvent, HookInput, HookOutcome, HookRunner};
 use crate::message::Message;
 use crate::plugin::PluginManager;
 use crate::retry::exponential_backoff;
-use crate::session::{SessionError, SessionStore};
+use crate::session::{CompactionInsert, SessionError, SessionStore};
 
 /// Output of a detached compaction run ready to be committed via [`Agent::commit_compaction`].
 pub struct PreparedCompaction {
     original_messages: Vec<Message>,
-    next_messages: Vec<Message>,
-    outcome: CompactionOutcome,
+    output: CompactOutput,
 }
 
 impl PreparedCompaction {
@@ -119,7 +118,7 @@ impl Agent {
         trigger: CompactionTrigger,
         focus: Option<&str>,
     ) -> Result<CompactionOutcome, CompactionError> {
-        let (next_messages, outcome) = Box::pin(run_compaction(
+        let output = Box::pin(run_compaction(
             &self.runtime,
             &self.config,
             &self.config.pinned_skills,
@@ -128,7 +127,7 @@ impl Agent {
             focus,
         ))
         .await?;
-        self.apply_and_persist_compaction(None, next_messages, outcome, messages)
+        self.apply_and_persist_compaction(None, output, messages)
     }
 
     /// Runs cancellable compaction without borrowing `self`, returning a [`PreparedCompaction`]
@@ -154,10 +153,9 @@ impl Agent {
                 Some(&cancel),
             ))
             .await?;
-            Some(result.map(|(next_messages, outcome)| PreparedCompaction {
+            Some(result.map(|output| PreparedCompaction {
                 original_messages: messages,
-                next_messages,
-                outcome,
+                output,
             }))
         }
     }
@@ -170,22 +168,15 @@ impl Agent {
     ) -> Result<CompactionOutcome, CompactionError> {
         let PreparedCompaction {
             original_messages,
-            next_messages,
-            outcome,
+            output,
         } = prepared;
-        self.apply_and_persist_compaction(
-            Some(&original_messages),
-            next_messages,
-            outcome,
-            messages,
-        )
+        self.apply_and_persist_compaction(Some(&original_messages), output, messages)
     }
 
     fn apply_and_persist_compaction(
         &mut self,
         original_messages: Option<&[Message]>,
-        mut next_messages: Vec<Message>,
-        mut outcome: CompactionOutcome,
+        mut output: CompactOutput,
         messages: &mut Vec<Message>,
     ) -> Result<CompactionOutcome, CompactionError> {
         if let Some((store, session_id)) = &self.runtime.session {
@@ -194,16 +185,15 @@ impl Agent {
                 session_id,
                 original_messages.unwrap_or(messages.as_slice()),
                 None,
-                &mut outcome,
-                &mut next_messages,
+                &mut output,
             )?;
         }
 
-        *messages = next_messages;
+        *messages = output.next_messages;
         self.reset_context_fill();
         _ = refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
 
-        Ok(outcome)
+        Ok(output.outcome)
     }
 
     /// Rebuilds [`AgentConfig::system`] and [`AgentConfig::system_breakdown`] via the configured
@@ -277,8 +267,8 @@ impl LoopState {
             };
 
             match result {
-                Ok((next_messages, outcome)) => {
-                    self.apply_auto_compaction(next_messages, outcome, attempt);
+                Ok(output) => {
+                    self.apply_auto_compaction(output, attempt);
                     return;
                 }
 
@@ -317,22 +307,16 @@ impl LoopState {
         }
     }
 
-    fn apply_auto_compaction(
-        &mut self,
-        mut next_messages: Vec<Message>,
-        mut outcome: CompactionOutcome,
-        attempt: u32,
-    ) {
+    fn apply_auto_compaction(&mut self, mut output: CompactOutput, attempt: u32) {
         if let Some((store, session_id)) = &self.ctx.runtime.session {
             match persist_compaction(
                 store,
                 session_id,
                 &self.messages,
                 Some(self.persisted_prefix_len),
-                &mut outcome,
-                &mut next_messages,
+                &mut output,
             ) {
-                Ok(()) => self.persisted_prefix_len = next_messages.len(),
+                Ok(()) => self.persisted_prefix_len = output.next_messages.len(),
                 Err(err) => {
                     lock_unpoisoned(&self.ctx.runtime.auto_compaction_state)
                         .guard
@@ -346,7 +330,7 @@ impl LoopState {
                 }
             }
         }
-        self.messages = next_messages;
+        self.messages = output.next_messages;
         self.active_deferred_tools = prune_deferred_tools(
             &self.active_deferred_tools,
             &self.ctx.runtime.tools,
@@ -361,9 +345,9 @@ impl LoopState {
             state.guard.record_compacted();
         }
         _ = self.ctx.tx.send(AgentEvent::Compacted {
-            before_messages: outcome.before_messages,
-            after_messages: outcome.after_messages,
-            summary_chars: outcome.summary.chars().count(),
+            before_messages: output.outcome.before_messages,
+            after_messages: output.outcome.after_messages,
+            summary_chars: output.outcome.summary.chars().count(),
             trigger: CompactionTrigger::Auto,
             messages: self.messages.clone(),
         });
@@ -378,7 +362,7 @@ async fn run_compaction_cancellable(
     trigger: CompactionTrigger,
     focus: Option<&str>,
     cancel: Option<&CancellationToken>,
-) -> Option<Result<(Vec<Message>, CompactionOutcome), CompactionError>> {
+) -> Option<Result<CompactOutput, CompactionError>> {
     tokio::select! {
         biased;
         () = crate::cancelled_or_pending(cancel) => None,
@@ -408,7 +392,7 @@ async fn run_compaction(
     messages: &[Message],
     trigger: CompactionTrigger,
     focus: Option<&str>,
-) -> Result<(Vec<Message>, CompactionOutcome), CompactionError> {
+) -> Result<CompactOutput, CompactionError> {
     let session_id = runtime.session_id();
     let hook_guidance = run_pre_compact_hooks_inner(
         &runtime.hooks,
@@ -431,17 +415,8 @@ async fn run_compaction(
         focus,
         hook_guidance: hook_guidance.as_deref(),
     };
-    let stored;
-    let prior_summary = if let Some((store, id)) = &runtime.session {
-        stored = lock_unpoisoned(store).latest_compaction(id)?;
-        stored
-            .as_ref()
-            .filter(|record| messages.first() == Some(&record.to_summary_message()))
-            .map(|record| extract_prior_summary(messages).unwrap_or(&record.summary))
-    } else {
-        extract_prior_summary(messages)
-    };
-    compact_messages(&req, messages, prior_summary).await
+    let prior = messages.first().and_then(Message::compaction_metadata);
+    compact_messages(&req, messages, prior).await
 }
 
 fn refresh_system_prompt(
@@ -487,8 +462,7 @@ fn persist_compaction(
     session_id: &str,
     pre_compaction_messages: &[Message],
     persisted_prefix_len: Option<usize>,
-    outcome: &mut CompactionOutcome,
-    next_messages: &mut [Message],
+    output: &mut CompactOutput,
 ) -> Result<(), SessionError> {
     let guard = lock_unpoisoned(store);
     let already_persisted = match persisted_prefix_len {
@@ -505,7 +479,7 @@ fn persist_compaction(
     let up_to_seq = if let Some(prev) = latest {
         // Active history had [prev_summary, ...stored[seq > prev.up_to_seq]].
         // `compacted_prefix_len` includes the leading summary message at index 0.
-        let tail_count = outcome.compacted_prefix_len.saturating_sub(1);
+        let tail_count = output.outcome.compacted_prefix_len.saturating_sub(1);
         if tail_count == 0 {
             prev.up_to_seq
         } else {
@@ -516,7 +490,7 @@ fn persist_compaction(
                 .map_or(prev.up_to_seq, |m| m.seq)
         }
     } else {
-        let idx = outcome.compacted_prefix_len.saturating_sub(1);
+        let idx = output.outcome.compacted_prefix_len.saturating_sub(1);
         let Some(msg) = stored.get(idx) else {
             return Ok(());
         };
@@ -524,17 +498,30 @@ fn persist_compaction(
     };
 
     let start_seq = stored.first().map_or(0, |m| m.seq);
-    let summary = attach_archive_pointer(&outcome.summary, session_id, start_seq, up_to_seq);
-    _ = guard.record_compaction_with_skills(
+    output.outcome.metadata.archived_session_id = Some(session_id.to_owned());
+    output.outcome.metadata.archived_seq_range = Some((start_seq, up_to_seq));
+
+    _ = guard.record_compaction_structured(
         session_id,
         up_to_seq,
-        &summary,
-        outcome.trigger.as_str(),
-        &outcome.active_skills,
+        &CompactionInsert {
+            summary: &output.outcome.metadata.summary,
+            trigger: output.outcome.trigger.as_str(),
+            active_skills: &output.outcome.active_skills,
+            active_skills_block: output.outcome.metadata.active_skills_block.as_deref(),
+            archived_seq_range: output.outcome.metadata.archived_seq_range,
+            subagent_outputs: &output.outcome.metadata.subagent_outputs,
+            modified_files: &output.outcome.metadata.modified_files,
+            read_files: &output.outcome.metadata.read_files,
+        },
     )?;
-    outcome.summary.clone_from(&summary);
-    if let Some(first) = next_messages.first_mut() {
-        *first = Message::user(summary).with_loaded_skills(outcome.active_skills.clone());
+
+    let rendered = render_compaction_summary(&output.outcome.metadata);
+    output.outcome.summary.clone_from(&rendered);
+    if let Some(first) = output.next_messages.first_mut() {
+        *first = Message::user(rendered)
+            .with_loaded_skills(output.outcome.active_skills.clone())
+            .with_compaction(output.outcome.metadata.clone());
     }
     Ok(())
 }

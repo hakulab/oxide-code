@@ -777,7 +777,7 @@ pub(super) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
         BackgroundEvent::Compact(outcome) => {
             apply_compact_outcome(
                 app,
-                outcome,
+                *outcome,
                 &mut state.turn_persistence,
                 &mut state.active_turn,
                 &mut state.active_manual_compact,

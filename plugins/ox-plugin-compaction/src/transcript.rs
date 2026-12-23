@@ -1,9 +1,8 @@
-//! Transcript formatting, fair tool-payload budgeting, file tracking, and summary formatting.
+//! Transcript formatting, fair tool-payload budgeting, file tracking, and summary sanitization.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 
-use indoc::formatdoc;
 use ox_protocol::budget::{allocate_fair_budgets, truncate_chars_with_marker};
 use serde_json::Value;
 
@@ -169,27 +168,30 @@ fn strip_delimited_blocks(text: &str, open: &str, close: &str) -> String {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct ExtractedFiles {
-    modified: BTreeSet<String>,
-    read: BTreeSet<String>,
+    pub(crate) modified: BTreeSet<String>,
+    pub(crate) read: BTreeSet<String>,
 }
 
 pub(crate) fn extract_files(
     messages: &[WireMessage],
-    prior_summary: Option<&str>,
+    previous_modified_files: &[String],
+    previous_read_files: &[String],
 ) -> ExtractedFiles {
     let mut files = ExtractedFiles::default();
 
-    if let Some(prior) = prior_summary {
-        if let Some(section) = extract_xml_block(prior, MODIFIED_FILES_TAG) {
-            for line in section.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                files.modified.insert(line.to_owned());
-            }
-        }
-        if let Some(section) = extract_xml_block(prior, READ_FILES_TAG) {
-            for line in section.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                files.read.insert(line.to_owned());
-            }
-        }
+    for path in previous_modified_files
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        files.modified.insert(path.to_owned());
+    }
+    for path in previous_read_files
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        files.read.insert(path.to_owned());
     }
 
     let failed_call_ids: HashSet<&str> = messages
@@ -242,50 +244,12 @@ pub(crate) fn extract_files(
     files
 }
 
-fn extract_xml_block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let start = text.find(&open)? + open.len();
-    let end = text[start..].find(&close)? + start;
-    Some(text[start..end].trim())
-}
-
 fn extract_path_arg(arguments: &Value) -> Option<&str> {
     ["path", "file_path"]
         .into_iter()
         .filter_map(|key| arguments.get(key).and_then(Value::as_str))
         .map(str::trim)
         .find(|path| !path.is_empty())
-}
-
-pub(crate) fn format_summary(body: &str, files: &ExtractedFiles) -> String {
-    let mut sections = vec![body.to_owned()];
-
-    if let Some(modified) = format_xml_list(MODIFIED_FILES_TAG, &files.modified) {
-        sections.push(modified);
-    }
-    if let Some(read) = format_xml_list(READ_FILES_TAG, &files.read) {
-        sections.push(read);
-    }
-
-    sections.join("\n\n")
-}
-
-fn format_xml_list(tag: &str, items: &BTreeSet<String>) -> Option<String> {
-    if items.is_empty() {
-        return None;
-    }
-
-    let lines = items
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join("\n");
-    Some(formatdoc! {"
-        <{tag}>
-        {lines}
-        </{tag}>"
-    })
 }
 
 #[cfg(test)]
@@ -296,8 +260,7 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        ExtractedFiles, MAX_COMPACTION_TOOL_PAYLOAD_CHARS, extract_files, format_summary,
-        format_transcript, sanitize_model_summary,
+        MAX_COMPACTION_TOOL_PAYLOAD_CHARS, extract_files, format_transcript, sanitize_model_summary,
     };
     use crate::protocol::{WireContentBlock, WireMessage, WireRole};
 
@@ -470,20 +433,9 @@ mod tests {
     }
 
     #[test]
-    fn extract_files_tracks_modified_read_prior_summary_and_skips_failed_calls() {
-        let prior = indoc! {"
-            ## Goal
-            Ship compaction.
-
-            <modified-files>
-            src/old_mod.rs
-            </modified-files>
-
-            <read-files>
-            src/old_read.rs
-            src/promoted.rs
-            </read-files>
-        "};
+    fn extract_files_tracks_modified_read_prior_files_and_skips_failed_calls() {
+        let previous_modified = vec!["src/old_mod.rs".to_owned()];
+        let previous_read = vec!["src/old_read.rs".to_owned(), "src/promoted.rs".to_owned()];
         let messages = vec![
             WireMessage {
                 role: WireRole::Assistant,
@@ -532,7 +484,7 @@ mod tests {
             },
         ];
 
-        let files = extract_files(&messages, Some(prior));
+        let files = extract_files(&messages, &previous_modified, &previous_read);
 
         assert_eq!(
             files.modified,
@@ -541,36 +493,6 @@ mod tests {
         assert_eq!(
             files.read,
             BTreeSet::from(["src/fresh_read.rs".into(), "src/old_read.rs".into()])
-        );
-    }
-
-    #[test]
-    fn format_summary_appends_file_blocks_without_envelope() {
-        let files = ExtractedFiles {
-            modified: BTreeSet::from(["src/lib.rs".into()]),
-            read: BTreeSet::from(["Cargo.toml".into()]),
-        };
-        let body = indoc! {"
-            ## Goal
-            Ship it."
-        };
-
-        let formatted = format_summary(body, &files);
-
-        assert_eq!(
-            formatted,
-            indoc! {"
-                ## Goal
-                Ship it.
-
-                <modified-files>
-                src/lib.rs
-                </modified-files>
-
-                <read-files>
-                Cargo.toml
-                </read-files>"
-            }
         );
     }
 }

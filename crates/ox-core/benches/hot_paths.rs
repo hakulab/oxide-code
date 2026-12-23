@@ -5,13 +5,11 @@ use std::hint::black_box;
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use futures_util::{StreamExt as _, stream};
-use indoc::{formatdoc, indoc, writedoc};
+use indoc::{indoc, writedoc};
 use ox_core::budget::{allocate_fair_budgets, truncate_chars_with_marker};
 use ox_core::catalog::ModelCatalog;
 use ox_core::client::{ClientError, anthropic, openai};
-use ox_core::compaction::{
-    SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG, find_cut_point, parse_compaction_summary,
-};
+use ox_core::compaction::{CompactionMetadata, find_cut_point, render_compaction_summary};
 use ox_core::frontmatter;
 use ox_core::message::{ContentBlock, Message, Role};
 use serde_json::json;
@@ -65,9 +63,9 @@ fn bench_compaction(c: &mut Criterion) {
         b.iter(|| find_cut_point(black_box(&messages), black_box(2_000)));
     });
 
-    let prior = sample_prior_summary();
-    group.bench_function("parse_compaction_summary", |b| {
-        b.iter(|| parse_compaction_summary(black_box(prior.as_str())));
+    let prior = sample_compaction_metadata();
+    group.bench_function("render_compaction_summary", |b| {
+        b.iter(|| render_compaction_summary(black_box(&prior)));
     });
 
     group.finish();
@@ -213,30 +211,21 @@ fn sample_conversation(turns: usize) -> Vec<Message> {
     messages
 }
 
-fn sample_prior_summary() -> String {
-    let modified = (0..24)
+fn sample_compaction_metadata() -> CompactionMetadata {
+    let modified_files = (0..24)
         .map(|idx| format!("crates/ox-core/src/modified_{idx}.rs"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let read = (0..24)
+        .collect();
+    let read_files = (0..24)
         .map(|idx| format!("crates/ox-core/src/read_{idx}.rs"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    formatdoc! {r#"
-        {SUMMARY_OPEN_TAG}
-        ## Goal
-        Refactor streaming parsers.
-
-        <modified-files>
-        {modified}
-        </modified-files>
-
-        <read-files>
-        {read}
-        </read-files>
-
-        <archived-transcript session="bench-session" seq="0..=47" command="ox sessions show bench-session --full" />
-        {SUMMARY_CLOSE_TAG}"#
+        .collect();
+    CompactionMetadata {
+        summary: "## Goal\nRefactor streaming parsers.".to_owned(),
+        archived_session_id: Some("bench-session".to_owned()),
+        archived_seq_range: Some((0, 47)),
+        active_skills_block: None,
+        subagent_outputs: Vec::new(),
+        modified_files,
+        read_files,
     }
 }
 

@@ -23,10 +23,12 @@ use thiserror::Error;
 use self::compaction::latest_compaction_conn;
 use self::schema::{migrate, store_message_blobs};
 use self::snapshots::link_message_snapshots;
+use crate::compaction::{CompactedSubagentOutput, CompactionMetadata, render_compaction_summary};
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::sqlite::{self, now_millis};
 
 pub use self::branch::{ForkPoint, RewindTarget};
+pub use self::compaction::CompactionInsert;
 pub use self::lease::{PruneLeaseGuard, SessionLease, SessionLeaseDir};
 pub use self::maintenance::{BlobGcReport, PrunePolicy, PruneReport, PrunedSession, VacuumReport};
 pub use self::schema::CURRENT_SCHEMA_VERSION;
@@ -274,21 +276,53 @@ pub struct CompactionRecord {
     pub session_id: String,
     /// Inclusive `messages.seq` boundary summarized by this record.
     pub up_to_seq: i64,
-    /// Persisted compaction summary message text.
+    /// Plain Markdown compaction summary body without XML wrappers or metadata blocks.
     pub summary: String,
     /// Compaction trigger (`"manual"` or `"auto"`).
     pub trigger: String,
     /// Host-tracked on-demand skills carried forward by this compaction summary.
     pub active_skills: Vec<String>,
+    /// First inclusive `messages.seq` covered by the archived transcript, if recorded.
+    pub archived_start_seq: Option<i64>,
+    /// Last inclusive `messages.seq` covered by the archived transcript, if recorded.
+    pub archived_end_seq: Option<i64>,
+    /// Pre-formatted `<active-skills>` XML block carried across compaction, if recorded.
+    pub active_skills_block: Option<String>,
+    /// Preserved non-error subagent outputs carried across compaction.
+    pub subagent_outputs: Vec<CompactedSubagentOutput>,
+    /// Sorted file paths modified during compacted turns.
+    pub modified_files: Vec<String>,
+    /// Sorted file paths read (and not modified) during compacted turns.
+    pub read_files: Vec<String>,
     /// Creation timestamp in Unix epoch milliseconds.
     pub created_at: i64,
 }
 
 impl CompactionRecord {
-    /// Reconstructs the leading compaction summary [`Message`] with its tracked active skills.
+    /// Returns the structured [`CompactionMetadata`] represented by this record.
+    #[must_use]
+    pub fn metadata(&self) -> CompactionMetadata {
+        let archived_seq_range = self.archived_start_seq.zip(self.archived_end_seq);
+        CompactionMetadata {
+            summary: self.summary.clone(),
+            archived_session_id: archived_seq_range.map(|_| self.session_id.clone()),
+            archived_seq_range,
+            active_skills_block: self.active_skills_block.clone(),
+            subagent_outputs: self.subagent_outputs.clone(),
+            modified_files: self.modified_files.clone(),
+            read_files: self.read_files.clone(),
+        }
+    }
+
+    /// Reconstructs the leading compaction summary [`Message`] by rendering the
+    /// `<compaction-summary>` envelope one-way from this record's structured metadata.
     #[must_use]
     pub fn to_summary_message(&self) -> Message {
-        Message::user(&self.summary).with_loaded_skills(self.active_skills.clone())
+        let metadata = self.metadata();
+        let rendered = render_compaction_summary(&metadata);
+        Message::user(rendered)
+            .with_loaded_skills(self.active_skills.clone())
+            .with_compaction(metadata)
     }
 }
 
@@ -760,6 +794,7 @@ impl SessionStore {
                 role: message.role,
                 content: persisted_content,
                 loaded_skills: message.loaded_skills.clone(),
+                compaction: message.compaction.clone(),
             },
             created_at: now,
         })
@@ -890,6 +925,7 @@ impl SessionStore {
             role: message.role,
             content,
             loaded_skills: message.loaded_skills.clone(),
+            compaction: message.compaction.clone(),
         })
     }
 
@@ -928,6 +964,7 @@ impl SessionStore {
                     role,
                     content,
                     loaded_skills,
+                    compaction: None,
                 },
                 created_at,
             });
@@ -1182,8 +1219,14 @@ fn load_active_history_conn(
 }
 
 fn messages_match(persisted: &Message, incoming: &Message) -> bool {
-    persisted.role == incoming.role
-        && persisted.loaded_skills == incoming.loaded_skills
+    if persisted.role != incoming.role || persisted.loaded_skills != incoming.loaded_skills {
+        return false;
+    }
+    if let (Some(lhs), Some(rhs)) = (&persisted.compaction, &incoming.compaction) {
+        return lhs == rhs;
+    }
+    persisted.compaction.is_none()
+        && incoming.compaction.is_none()
         && persisted.content.len() == incoming.content.len()
         && persisted
             .content
@@ -1250,6 +1293,7 @@ fn decode_message_rows(
             role,
             content,
             loaded_skills,
+            compaction: None,
         });
     }
     Ok(messages)

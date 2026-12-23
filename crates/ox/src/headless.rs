@@ -1019,7 +1019,7 @@ mod tests {
         let store = Arc::new(Mutex::new(
             SessionStore::open_in_memory().expect("open in-memory store"),
         ));
-        {
+        let summary_msg = {
             let guard = store.lock().expect("lock store");
             guard
                 .create_session("session-compact", "Compacted run", TEST_MODEL, "/tmp")
@@ -1037,11 +1037,12 @@ mod tests {
             let stored = guard.load_messages("session-compact").expect("load");
             guard
                 .record_compaction("session-compact", stored[1].seq, "summary", "auto")
-                .expect("record compaction");
-        }
+                .expect("record compaction")
+                .to_summary_message()
+        };
 
         let final_messages = vec![
-            Message::user("summary"),
+            summary_msg,
             Message::user("old 2"),
             Message::assistant("reply 2"),
             Message::user("new prompt"),

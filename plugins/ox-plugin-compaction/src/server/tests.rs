@@ -43,46 +43,10 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
                 ## Goal
                 Updated summary."
             },
+            expected_modified_files: &[],
+            expected_read_files: &[],
         },
-        CompactionServeCase {
-            name: "incremental_echoed_wrapper",
-            max_tokens: None,
-            req_id: 4,
-            params: CompactionRpcParams {
-                previous_summary: Some(
-                    indoc! {"
-                        ## Goal
-                        Implement stats plugin.
-
-                        <modified-files>
-                        src/lib.rs
-                        </modified-files>"
-                    }
-                    .to_owned(),
-                ),
-                ..sample_compaction_params(vec![Message::user("Refine docs")], "auto")
-            },
-            sys_needle: "updating an existing compaction summary",
-            prompt_needles: &["[PREVIOUS SUMMARY]", "Refine docs"],
-            model_reply: indoc! {"
-                <compaction-summary>
-                ## Goal
-                Updated summary.
-
-                <modified-files>
-                src/echoed.rs
-                </modified-files>
-                </compaction-summary>"
-            },
-            expected_summary: indoc! {"
-                ## Goal
-                Updated summary.
-
-                <modified-files>
-                src/lib.rs
-                </modified-files>"
-            },
-        },
+        incremental_echoed_wrapper_case(),
         CompactionServeCase {
             name: "empty_reply",
             max_tokens: None,
@@ -95,6 +59,8 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
             prompt_needles: &["Compact this"],
             model_reply: "   \n  ",
             expected_summary: "",
+            expected_modified_files: &[],
+            expected_read_files: &[],
         },
     ];
 
@@ -212,6 +178,8 @@ struct CompactionServeCase {
     prompt_needles: &'static [&'static str],
     model_reply: &'static str,
     expected_summary: &'static str,
+    expected_modified_files: &'static [&'static str],
+    expected_read_files: &'static [&'static str],
 }
 
 fn initial_compaction_case() -> CompactionServeCase {
@@ -253,12 +221,62 @@ fn initial_compaction_case() -> CompactionServeCase {
         },
         expected_summary: indoc! {"
             ## Goal
-            Implement stats plugin.
+            Implement stats plugin."
+        },
+        expected_modified_files: &["plugins/ox-plugin-stats/src/lib.rs"],
+        expected_read_files: &[],
+    }
+}
+
+fn incremental_echoed_wrapper_case() -> CompactionServeCase {
+    CompactionServeCase {
+        name: "incremental_echoed_wrapper",
+        max_tokens: None,
+        req_id: 4,
+        params: CompactionRpcParams {
+            previous_summary: Some(
+                indoc! {"
+                    ## Goal
+                    Implement stats plugin."
+                }
+                .to_owned(),
+            ),
+            previous_modified_files: vec!["src/lib.rs".to_owned()],
+            previous_read_files: vec!["Cargo.toml".to_owned()],
+            ..sample_compaction_params(
+                vec![
+                    Message::user("Refine docs"),
+                    Message::new(
+                        Role::Assistant,
+                        vec![ContentBlock::ToolCall {
+                            id: "r1".to_owned(),
+                            name: "read".to_owned(),
+                            arguments: json!({ "path": "README.md" }),
+                            thought_signature: None,
+                        }],
+                    ),
+                ],
+                "auto",
+            )
+        },
+        sys_needle: "updating an existing compaction summary",
+        prompt_needles: &["[PREVIOUS SUMMARY]", "Refine docs"],
+        model_reply: indoc! {"
+            <compaction-summary>
+            ## Goal
+            Updated summary.
 
             <modified-files>
-            plugins/ox-plugin-stats/src/lib.rs
-            </modified-files>"
+            src/echoed.rs
+            </modified-files>
+            </compaction-summary>"
         },
+        expected_summary: indoc! {"
+            ## Goal
+            Updated summary."
+        },
+        expected_modified_files: &["src/lib.rs"],
+        expected_read_files: &["Cargo.toml", "README.md"],
     }
 }
 
@@ -266,6 +284,8 @@ fn sample_compaction_params(messages: Vec<Message>, trigger: &str) -> Compaction
     CompactionRpcParams {
         messages,
         previous_summary: None,
+        previous_modified_files: Vec::new(),
+        previous_read_files: Vec::new(),
         focus: None,
         hook_guidance: None,
         trigger: trigger.to_owned(),
@@ -336,6 +356,14 @@ async fn run_compaction_serve_case(case: CompactionServeCase) {
             .expect("compaction result should deserialize");
     assert_eq!(
         compact_result.summary, case.expected_summary,
+        "case `{case_name}`"
+    );
+    assert_eq!(
+        compact_result.modified_files, case.expected_modified_files,
+        "case `{case_name}`"
+    );
+    assert_eq!(
+        compact_result.read_files, case.expected_read_files,
         "case `{case_name}`"
     );
 

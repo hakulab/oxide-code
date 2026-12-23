@@ -579,7 +579,11 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
         .with_context_window(200_000)
         .with_auto_compact_threshold_pct(85)
         .with_messages(vec![
-            Message::user("<compaction-summary>Prior summary text here.</compaction-summary>"),
+            Message::user("<compaction-summary>Prior summary text here.</compaction-summary>")
+                .with_compaction(ox_core::compaction::CompactionMetadata {
+                    summary: "Prior summary text here.".into(),
+                    ..ox_core::compaction::CompactionMetadata::default()
+                }),
             Message::new(
                 Role::User,
                 vec![

@@ -341,7 +341,7 @@ pub(super) enum BackgroundEvent {
     TaskCancelNotice(String),
     DiffRefresh(DiffRefreshOutcome),
     Doctor(DoctorRunOutcome),
-    Compact(CompactOutcome),
+    Compact(Box<CompactOutcome>),
     Recap(RecapOutcome),
 }
 

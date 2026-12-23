@@ -15,9 +15,12 @@ use super::{
     auto_compact_config, compactor_plugin, stub_file_tools_registry, tool_results_from_events,
 };
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
-use crate::compaction::{CompactionTrigger, extract_active_skills_block, extract_prior_summary};
+use crate::compaction::{
+    CompactionMetadata, CompactionTrigger, extract_active_skills_block,
+    has_leading_compaction_summary,
+};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookInput, HookRunner};
-use crate::message::{Message, ToolSpec};
+use crate::message::{ContentBlock, Message, ToolSpec};
 use crate::plugin::{PluginHookSubscription, PluginManager, PluginManifest};
 use crate::skills::{LoadSkillTool, SkillRegistry, format_skill_block, format_skill_prompt};
 use crate::test_support::{
@@ -696,7 +699,10 @@ async fn auto_compaction_re_injects_compacted_skills_and_deduplicates_kept_turns
     assert_eq!(requests.len(), 3);
     assert_eq!(requests[0].system.as_deref(), Some("initial-sys"));
     assert_eq!(requests[1].system.as_deref(), Some("refreshed-sys"));
-    let summary = extract_prior_summary(&requests[1].messages).expect("post-compaction summary");
+    assert!(has_leading_compaction_summary(&requests[1].messages));
+    let [ContentBlock::Text { text: summary }] = requests[1].messages[0].content.as_slice() else {
+        panic!("expected single text block in post-compaction summary");
+    };
     assert!(summary.contains(r#"<skill name="rust-files">"#));
 
     let tool_results = tool_results_from_events(&events);
@@ -859,7 +865,10 @@ async fn auto_compaction_without_refresher_preserves_restored_pinned_skill_in_ac
         assert!(!system.contains(r#"<skill name="rust-files">"#));
     }
 
-    let summary = extract_prior_summary(&requests[1].messages).expect("post-compaction summary");
+    assert!(has_leading_compaction_summary(&requests[1].messages));
+    let [ContentBlock::Text { text: summary }] = requests[1].messages[0].content.as_slice() else {
+        panic!("expected single text block in post-compaction summary");
+    };
     assert!(
         summary.contains(r#"<skill name="rust-files">"#),
         "expected rust-files in summary, got:\n{summary}"
@@ -931,7 +940,10 @@ async fn auto_compaction_with_refresher_pins_restored_skill_outside_active_skill
     assert!(refreshed_system.contains(r#"<skill name="rust-files">"#));
     assert!(refreshed_system.contains("Follow clippy lints."));
 
-    let summary = extract_prior_summary(&requests[1].messages).expect("post-compaction summary");
+    assert!(has_leading_compaction_summary(&requests[1].messages));
+    let [ContentBlock::Text { text: summary }] = requests[1].messages[0].content.as_slice() else {
+        panic!("expected single text block in post-compaction summary");
+    };
     assert!(!summary.contains(r#"<skill name="rust-files">"#));
 }
 
@@ -970,7 +982,11 @@ async fn compaction_summary_boundary_allows_re_injection_then_deduplicates_again
         </active-skills>
         </compaction-summary>"#
     })
-    .with_loaded_skills(vec!["read-tool".into(), "rust-files".into()]);
+    .with_loaded_skills(vec!["read-tool".into(), "rust-files".into()])
+    .with_compaction(CompactionMetadata {
+        summary: "## Goal\nContinue after compaction.".to_owned(),
+        ..CompactionMetadata::default()
+    });
 
     let (turn1_results, mut history) =
         run_and_collect(&agent, vec![summary, Message::user("check lib.rs")]).await;

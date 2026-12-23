@@ -4,7 +4,7 @@ use std::borrow::Borrow;
 use std::time::Instant;
 
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringOrigin};
-use ox_core::compaction::{extract_prior_summary, parse_compaction_summary};
+use ox_core::compaction::has_leading_compaction_summary;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::PluginHint;
 use ox_core::session::is_user_turn;
@@ -312,15 +312,15 @@ impl App {
     }
 
     /// Clears the active transcript and projects `messages` into transcript entries,
-    /// rendering a leading `<compaction-summary>` message as a collapsible summary card.
+    /// rendering a leading compaction summary message as a collapsible summary card.
     pub fn replace_transcript_from_messages(&mut self, messages: Vec<Message>) {
-        let has_compaction_summary = extract_prior_summary(&messages).is_some();
+        let has_compaction_summary = has_leading_compaction_summary(&messages);
         self.replace_transcript_from_messages_with_compaction(messages, has_compaction_summary);
     }
 
     /// Clears the active transcript and projects `messages` into transcript entries using an
-    /// explicit `has_compaction_summary` flag so an ordinary user prompt containing literal
-    /// `<compaction-summary>` tags in a non-compacted session is not misclassified.
+    /// explicit `has_compaction_summary` flag (overriding automatic [`Message::compaction`]
+    /// detection when callers already know whether the leading message is a compaction summary).
     pub fn replace_transcript_from_messages_with_compaction(
         &mut self,
         messages: Vec<Message>,
@@ -652,16 +652,16 @@ pub(super) fn is_rewindable_user_turn(
     is_user_turn(message) && !(index == 0 && has_leading_compaction_summary)
 }
 
-pub(super) fn compaction_summary_entry(text: String) -> TranscriptEntry {
-    if let Some(parsed) = parse_compaction_summary(&text) {
+pub(super) fn compaction_summary_entry(message: &Message) -> TranscriptEntry {
+    if let Some(meta) = message.compaction_metadata() {
         TranscriptEntry::CompactionSummary {
-            summary: parsed.summary,
-            archived_session_id: parsed.archived_session_id,
-            archived_seq_range: parsed.archived_seq_range,
+            summary: meta.summary.clone(),
+            archived_session_id: meta.archived_session_id.clone(),
+            archived_seq_range: meta.archived_seq_range,
         }
     } else {
         TranscriptEntry::CompactionSummary {
-            summary: text,
+            summary: message_text(message),
             archived_session_id: None,
             archived_seq_range: None,
         }
@@ -674,11 +674,11 @@ pub(super) fn messages_to_transcript_entries(
 ) -> Vec<TranscriptEntry> {
     let mut entries = Vec::new();
     for (idx, msg) in messages.iter().enumerate() {
-        let text = message_text(msg);
         if idx == 0 && has_leading_compaction_summary && msg.role == Role::User {
-            entries.push(compaction_summary_entry(text));
+            entries.push(compaction_summary_entry(msg));
             continue;
         }
+        let text = message_text(msg);
         if text.is_empty() {
             continue;
         }

@@ -1085,15 +1085,10 @@ fn fork_session_supports_head_turn_compaction_and_custom_title() {
             Message::assistant("a1"),
         ])
         .into_shared_store();
-    store
+    let compaction = store
         .lock()
         .expect("lock store")
-        .record_compaction(
-            "s-src",
-            1,
-            "<compaction-summary>S1</compaction-summary>",
-            "manual",
-        )
+        .record_compaction("s-src", 1, "S1", "manual")
         .expect("record compaction");
 
     let spawner = AgentSpawner::new(wire, tools, TEST_MODEL).with_session_store(Arc::clone(&store));
@@ -1105,7 +1100,7 @@ fn fork_session_supports_head_turn_compaction_and_custom_title() {
     assert_eq!(
         head.messages,
         vec![
-            Message::user("<compaction-summary>S1</compaction-summary>"),
+            compaction.to_summary_message(),
             Message::user("u1"),
             Message::assistant("a1"),
         ]

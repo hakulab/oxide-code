@@ -6,12 +6,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use anyhow::{anyhow, bail};
 use crossterm::event::{Event, KeyCode};
 use futures_util::{StreamExt as _, stream};
-use indoc::indoc;
 use ox_core::agent::{
     AgentEvent, AgentStopReason, CancellationToken, RunOptions, SteeringMode, steering_channel,
 };
 use ox_core::client::{ClientError, StopReason};
-use ox_core::compaction::{CompactionOutcome, CompactionTrigger};
+use ox_core::compaction::{CompactionMetadata, CompactionOutcome, CompactionTrigger};
 use ox_core::mailbox::{AgentMailbox, PeerMessage, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
 use ox_core::session::{
@@ -305,13 +304,6 @@ async fn resume_requires_closing_an_open_side_chat_before_switching_to_it() {
 
 #[tokio::test]
 async fn head_fork_refreshes_compaction_pointer_and_preserves_live_entries() {
-    let summary = indoc! {r#"
-        <compaction-summary>
-        Earlier work.
-
-        <archived-transcript session="s-src" seq="0..=1" command="ox sessions show s-src --full" />
-        </compaction-summary>"#
-    };
     let (app, store) = test_app_with_sessions([SessionSeed::new("s-src").messages([
         Message::user("old question"),
         Message::assistant("old reply"),
@@ -320,11 +312,26 @@ async fn head_fork_refreshes_compaction_pointer_and_preserves_live_entries() {
     store
         .lock()
         .unwrap()
-        .record_compaction("s-src", 1, summary, "manual")
+        .record_compaction_structured(
+            "s-src",
+            1,
+            &ox_core::session::CompactionInsert {
+                summary: "Earlier work.",
+                trigger: "manual",
+                archived_seq_range: Some((0, 1)),
+                ..Default::default()
+            },
+        )
         .unwrap();
-    let live_summary = summary.replace("Earlier work.", "Live summary.");
+    let live_meta = CompactionMetadata {
+        summary: "Live summary.".into(),
+        archived_session_id: Some("s-src".into()),
+        archived_seq_range: Some((0, 1)),
+        ..CompactionMetadata::default()
+    };
+    let live_summary = ox_core::compaction::render_compaction_summary(&live_meta);
     let mut app = app.with_session_id("s-src").with_messages(vec![
-        Message::user(&live_summary),
+        Message::user(&live_summary).with_compaction(live_meta),
         Message::user("recent question"),
     ]);
     app.push_system_message("live notice");
@@ -346,10 +353,17 @@ async fn head_fork_refreshes_compaction_pointer_and_preserves_live_entries() {
 
     let id = app.session_id().unwrap();
     assert_ne!(id, "s-src");
+    let expected_meta = CompactionMetadata {
+        summary: "Live summary.".into(),
+        archived_session_id: Some(id.into()),
+        archived_seq_range: Some((0, 1)),
+        ..CompactionMetadata::default()
+    };
+    let expected_rendered = ox_core::compaction::render_compaction_summary(&expected_meta);
     assert_eq!(
         app.messages(),
         &[
-            Message::user(live_summary.replace("s-src", id)),
+            Message::user(expected_rendered).with_compaction(expected_meta),
             Message::user("recent question"),
         ]
     );
@@ -729,15 +743,15 @@ async fn handle_switch_and_fork_session_sync_peer_session_handle_metadata() {
 
 #[test]
 fn resume_and_manual_compact_project_compaction_summary_card_identically() {
-    let wrapped_summary = indoc! {r#"
-        <compaction-summary>
-        Prior session work summarized.
-
-        <archived-transcript session="s-compact" seq="1..=4" command="ox sessions show s-compact --full" />
-        </compaction-summary>"#
+    let summary_meta = CompactionMetadata {
+        summary: "Prior session work summarized.".into(),
+        archived_session_id: Some("s-compact".into()),
+        archived_seq_range: Some((1, 4)),
+        ..CompactionMetadata::default()
     };
+    let wrapped_summary = ox_core::compaction::render_compaction_summary(&summary_meta);
     let active_messages = vec![
-        Message::user(wrapped_summary),
+        Message::user(&wrapped_summary).with_compaction(summary_meta),
         Message::user("recent question"),
         Message::assistant("recent answer"),
     ];
@@ -783,7 +797,11 @@ fn resume_and_manual_compact_project_compaction_summary_card_identically() {
             CompactionOutcome {
                 before_messages: 6,
                 after_messages: active_messages.len(),
-                summary: wrapped_summary.to_owned(),
+                summary: wrapped_summary.clone(),
+                metadata: active_messages[0]
+                    .compaction_metadata()
+                    .cloned()
+                    .unwrap_or_default(),
                 trigger: CompactionTrigger::Manual,
                 compacted_prefix_len: 4,
                 active_skills: Vec::new(),
@@ -1143,11 +1161,18 @@ fn done_after_mid_turn_compaction_persists_only_the_new_reply() {
     ]);
     let mut turn_persistence = TurnPersistence::new(app.messages().len());
     let history = app.submit_user_message("latest".into(), Vec::new());
-    let summary = "<compaction-summary>Earlier turns</compaction-summary>";
+    let summary = "Earlier turns";
     let store = SessionSeed::new("s-compact")
         .messages(history)
         .compaction(3, summary, "auto")
         .into_shared_store();
+    let summary_msg = store
+        .lock()
+        .expect("lock store")
+        .latest_compaction("s-compact")
+        .expect("load compaction")
+        .expect("compaction recorded")
+        .to_summary_message();
     let agent = AgentTestBuilder::new(dir.path())
         .build()
         .with_session(Arc::clone(&store), "s-compact");
@@ -1158,7 +1183,7 @@ fn done_after_mid_turn_compaction_persists_only_the_new_reply() {
         }),
         ..TestHost::default()
     };
-    let mut messages = vec![Message::user(summary), Message::user("latest")];
+    let mut messages = vec![summary_msg, Message::user("latest")];
     let compacted = AgentEvent::Compacted {
         before_messages: app.messages().len(),
         after_messages: messages.len(),
@@ -1573,8 +1598,13 @@ fn assert_transition_persisted_history(
         }
         SessionTransitionCase::Compact => {
             assert_eq!(active_session_id, "s-main", "case `{label}` session id");
+            let meta = CompactionMetadata {
+                summary: "Compacted earlier turns".into(),
+                ..CompactionMetadata::default()
+            };
             vec![
-                Message::user("<compaction-summary>Compacted earlier turns</compaction-summary>"),
+                Message::user(ox_core::compaction::render_compaction_summary(&meta))
+                    .with_compaction(meta),
                 Message::user("after prompt"),
                 Message::assistant("after transition"),
             ]
@@ -1637,17 +1667,19 @@ fn compact_main_session_for_test(
     messages: Vec<Message>,
     trigger: CompactionTrigger,
 ) -> CompactPrepared {
-    let summary = "<compaction-summary>Compacted earlier turns</compaction-summary>";
-    store
+    let record = store
         .lock()
         .expect("lock store")
-        .record_compaction("s-main", 3, summary, trigger.as_str())
+        .record_compaction("s-main", 3, "Compacted earlier turns", trigger.as_str())
         .expect("record compaction");
-    let next_messages = vec![Message::user(summary)];
+    let metadata = record.metadata();
+    let rendered = ox_core::compaction::render_compaction_summary(&metadata);
+    let next_messages = vec![record.to_summary_message()];
     let outcome = CompactionOutcome {
         before_messages: messages.len(),
         after_messages: next_messages.len(),
-        summary: summary.to_owned(),
+        summary: rendered,
+        metadata,
         trigger,
         compacted_prefix_len: 4,
         active_skills: Vec::new(),
@@ -2242,8 +2274,13 @@ fn compaction_after_failed_ensure_session_does_not_advance_turn_persistence() {
         Message::user("second"),
         Message::assistant("reply 2"),
     ];
+    let summary_meta = CompactionMetadata {
+        summary: "summary".into(),
+        ..CompactionMetadata::default()
+    };
     let compacted_msgs = vec![
-        Message::user("<compaction-summary>summary</compaction-summary>"),
+        Message::user("<compaction-summary>summary</compaction-summary>")
+            .with_compaction(summary_meta.clone()),
         Message::assistant("ok"),
     ];
     let outcome_meta = CompactionOutcome {
@@ -2251,6 +2288,7 @@ fn compaction_after_failed_ensure_session_does_not_advance_turn_persistence() {
         before_messages: initial.len(),
         after_messages: compacted_msgs.len(),
         summary: "<compaction-summary>summary</compaction-summary>".into(),
+        metadata: summary_meta,
         compacted_prefix_len: 2,
         active_skills: Vec::new(),
     };

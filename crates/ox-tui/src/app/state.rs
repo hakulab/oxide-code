@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use ox_core::agent::{SteeringMessage, SteeringSender};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
-use ox_core::compaction::rewrite_archive_pointer_session;
+use ox_core::compaction::render_compaction_summary;
 use ox_core::config::AttachmentsConfig;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::permissions::SessionMode;
@@ -747,15 +747,21 @@ impl TranscriptState {
         let Some(first) = self.messages.first_mut() else {
             return;
         };
-        let [ContentBlock::Text { text }] = first.content.as_mut_slice() else {
+        let Some(meta) = first.compaction.as_deref_mut() else {
             return;
         };
-        *text = rewrite_archive_pointer_session(text, parent_id, new_id);
+        if meta.archived_session_id.as_deref() != Some(parent_id) {
+            return;
+        }
+        meta.archived_session_id = Some(new_id.to_owned());
+        let rendered = render_compaction_summary(meta);
+        first.content = vec![ContentBlock::Text { text: rendered }];
+        let replacement = compaction_summary_entry(first);
         let updated = self
             .entries
             .mutate_at(0, |entry| {
                 if matches!(entry, TranscriptEntry::CompactionSummary { .. }) {
-                    *entry = compaction_summary_entry(text.clone());
+                    *entry = replacement.clone();
                     true
                 } else {
                     false

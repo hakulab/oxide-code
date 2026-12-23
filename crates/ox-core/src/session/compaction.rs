@@ -8,11 +8,32 @@ use super::{
     CompactionRecord, SessionEpoch, SessionError, SessionStore, StoredMessage, decode_message_rows,
     is_user_turn, touch_session,
 };
-use crate::compaction::parse_compaction_summary;
+use crate::compaction::CompactedSubagentOutput;
 use crate::message::{ContentBlock, Message};
 use crate::sqlite::now_millis;
 
 const MAX_PREVIEW_CHARS: usize = 80;
+
+/// Structured fields persisted for a new compaction boundary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompactionInsert<'a> {
+    /// Plain Markdown compaction summary body.
+    pub summary: &'a str,
+    /// Compaction trigger (`"manual"` or `"auto"`).
+    pub trigger: &'a str,
+    /// Host-tracked on-demand skills carried forward.
+    pub active_skills: &'a [String],
+    /// Pre-formatted `<active-skills>` XML block carried forward, if any.
+    pub active_skills_block: Option<&'a str>,
+    /// Inclusive `(start_seq, end_seq)` range covered by the archived transcript.
+    pub archived_seq_range: Option<(i64, i64)>,
+    /// Preserved non-error subagent outputs.
+    pub subagent_outputs: &'a [CompactedSubagentOutput],
+    /// Sorted file paths modified during compacted turns.
+    pub modified_files: &'a [String],
+    /// Sorted file paths read (and not modified) during compacted turns.
+    pub read_files: &'a [String],
+}
 
 impl SessionStore {
     /// Records a non-destructive compaction summary covering messages up to and including
@@ -24,37 +45,56 @@ impl SessionStore {
         summary: &str,
         trigger: &str,
     ) -> Result<CompactionRecord, SessionError> {
-        self.record_compaction_with_skills(session_id, up_to_seq, summary, trigger, &[])
+        self.record_compaction_structured(
+            session_id,
+            up_to_seq,
+            &CompactionInsert {
+                summary,
+                trigger,
+                ..Default::default()
+            },
+        )
     }
 
-    /// Records a non-destructive compaction summary and its preserved `active_skills` covering
+    /// Records a non-destructive compaction boundary with full structured metadata covering
     /// messages up to and including `up_to_seq`, bumping the session's `updated_at` timestamp.
-    pub fn record_compaction_with_skills(
+    pub fn record_compaction_structured(
         &self,
         session_id: &str,
         up_to_seq: i64,
-        summary: &str,
-        trigger: &str,
-        active_skills: &[String],
+        insert: &CompactionInsert<'_>,
     ) -> Result<CompactionRecord, SessionError> {
         let now = now_millis();
-        let active_skills_json = serde_json::to_string(active_skills)?;
+        let active_skills_json = serde_json::to_string(insert.active_skills)?;
+        let subagent_outputs_json = serde_json::to_string(insert.subagent_outputs)?;
+        let modified_files_json = serde_json::to_string(insert.modified_files)?;
+        let read_files_json = serde_json::to_string(insert.read_files)?;
+        let archived_start_seq = insert.archived_seq_range.map(|(start, _)| start);
+        let archived_end_seq = insert.archived_seq_range.map(|(_, end)| end);
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         touch_session(&tx, session_id, now)?;
 
         tx.execute(
             indoc! {"
                 INSERT INTO compactions (
-                    session_id, up_to_seq, summary, trigger, active_skills, created_at
+                    session_id, up_to_seq, summary, trigger, active_skills,
+                    archived_start_seq, archived_end_seq, active_skills_block,
+                    subagent_outputs, modified_files, read_files, created_at
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
             "},
             params![
                 session_id,
                 up_to_seq,
-                summary,
-                trigger,
+                insert.summary,
+                insert.trigger,
                 active_skills_json,
+                archived_start_seq,
+                archived_end_seq,
+                insert.active_skills_block,
+                subagent_outputs_json,
+                modified_files_json,
+                read_files_json,
                 now
             ],
         )?;
@@ -65,9 +105,15 @@ impl SessionStore {
             id,
             session_id: session_id.to_owned(),
             up_to_seq,
-            summary: summary.to_owned(),
-            trigger: trigger.to_owned(),
-            active_skills: active_skills.to_vec(),
+            summary: insert.summary.to_owned(),
+            trigger: insert.trigger.to_owned(),
+            active_skills: insert.active_skills.to_vec(),
+            archived_start_seq,
+            archived_end_seq,
+            active_skills_block: insert.active_skills_block.map(ToOwned::to_owned),
+            subagent_outputs: insert.subagent_outputs.to_vec(),
+            modified_files: insert.modified_files.to_vec(),
+            read_files: insert.read_files.to_vec(),
             created_at: now,
         })
     }
@@ -92,7 +138,10 @@ impl SessionStore {
         }
 
         let mut stmt = self.conn.prepare(indoc! {"
-            SELECT id, session_id, up_to_seq, summary, trigger, active_skills, created_at
+            SELECT
+                id, session_id, up_to_seq, summary, trigger, active_skills,
+                archived_start_seq, archived_end_seq, active_skills_block,
+                subagent_outputs, modified_files, read_files, created_at
             FROM compactions
             WHERE session_id = ?1
             ORDER BY up_to_seq ASC, id ASC
@@ -136,7 +185,7 @@ impl SessionStore {
                 message_count: slice.len(),
                 created_at: compaction.created_at,
                 first_user_preview: first_user_turn_preview(slice),
-                summary_preview: summary_preview(&compaction.summary),
+                summary_preview: compact_preview(&compaction.summary),
             });
             prev_end = Some(compaction.up_to_seq);
         }
@@ -190,7 +239,10 @@ pub(super) fn latest_compaction_conn(
     let raw = conn
         .query_row(
             indoc! {"
-                SELECT id, session_id, up_to_seq, summary, trigger, active_skills, created_at
+                SELECT
+                    id, session_id, up_to_seq, summary, trigger, active_skills,
+                    archived_start_seq, archived_end_seq, active_skills_block,
+                    subagent_outputs, modified_files, read_files, created_at
                 FROM compactions
                 WHERE session_id = ?1
                 ORDER BY up_to_seq DESC, id DESC
@@ -203,31 +255,60 @@ pub(super) fn latest_compaction_conn(
     raw.map(decode_compaction_row).transpose()
 }
 
-type RawCompactionRow = (i64, String, i64, String, String, String, i64);
+struct RawCompactionRow {
+    id: i64,
+    session_id: String,
+    up_to_seq: i64,
+    summary: String,
+    trigger: String,
+    active_skills_raw: String,
+    archived_start_seq: Option<i64>,
+    archived_end_seq: Option<i64>,
+    active_skills_block: Option<String>,
+    subagent_outputs_raw: String,
+    modified_files_raw: String,
+    read_files_raw: String,
+    created_at: i64,
+}
 
 fn read_compaction_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawCompactionRow> {
-    Ok((
-        row.get(0)?,
-        row.get(1)?,
-        row.get(2)?,
-        row.get(3)?,
-        row.get(4)?,
-        row.get(5)?,
-        row.get(6)?,
-    ))
+    Ok(RawCompactionRow {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        up_to_seq: row.get(2)?,
+        summary: row.get(3)?,
+        trigger: row.get(4)?,
+        active_skills_raw: row.get(5)?,
+        archived_start_seq: row.get(6)?,
+        archived_end_seq: row.get(7)?,
+        active_skills_block: row.get(8)?,
+        subagent_outputs_raw: row.get(9)?,
+        modified_files_raw: row.get(10)?,
+        read_files_raw: row.get(11)?,
+        created_at: row.get(12)?,
+    })
 }
 
 fn decode_compaction_row(row: RawCompactionRow) -> Result<CompactionRecord, SessionError> {
-    let (id, session_id, up_to_seq, summary, trigger, active_skills_raw, created_at) = row;
-    let active_skills: Vec<String> = serde_json::from_str(&active_skills_raw)?;
+    let active_skills: Vec<String> = serde_json::from_str(&row.active_skills_raw)?;
+    let subagent_outputs: Vec<CompactedSubagentOutput> =
+        serde_json::from_str(&row.subagent_outputs_raw)?;
+    let modified_files: Vec<String> = serde_json::from_str(&row.modified_files_raw)?;
+    let read_files: Vec<String> = serde_json::from_str(&row.read_files_raw)?;
     Ok(CompactionRecord {
-        id,
-        session_id,
-        up_to_seq,
-        summary,
-        trigger,
+        id: row.id,
+        session_id: row.session_id,
+        up_to_seq: row.up_to_seq,
+        summary: row.summary,
+        trigger: row.trigger,
         active_skills,
-        created_at,
+        archived_start_seq: row.archived_start_seq,
+        archived_end_seq: row.archived_end_seq,
+        active_skills_block: row.active_skills_block,
+        subagent_outputs,
+        modified_files,
+        read_files,
+        created_at: row.created_at,
     })
 }
 
@@ -243,14 +324,6 @@ fn first_user_turn_preview(messages: &[StoredMessage]) -> Option<String> {
         }
     }
     compact_preview(&parts.join(" "))
-}
-
-fn summary_preview(raw_summary: &str) -> Option<String> {
-    if let Some(view) = parse_compaction_summary(raw_summary) {
-        compact_preview(&view.summary)
-    } else {
-        compact_preview(raw_summary)
-    }
 }
 
 fn compact_preview(text: &str) -> Option<String> {

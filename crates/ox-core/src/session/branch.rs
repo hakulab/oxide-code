@@ -1,13 +1,12 @@
 //! Session rewind and forking operations.
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 use super::{
     SessionError, SessionRecord, SessionStore, generate_session_id, is_user_turn, role_from_str,
     touch_session,
 };
-use crate::compaction::rewrite_archive_pointer_session;
 use crate::message::{ContentBlock, Message, Role};
 use crate::sqlite::now_millis;
 
@@ -253,52 +252,26 @@ fn copy_forked_compactions(
     limit: i64,
     exclude_boundary_compaction: bool,
 ) -> Result<(), SessionError> {
-    let select_sql = if exclude_boundary_compaction {
-        indoc! {"
-            SELECT up_to_seq, summary, trigger, active_skills, created_at
-            FROM compactions
-            WHERE session_id = ?1 AND up_to_seq < ?2
-            ORDER BY id ASC
-        "}
+    let cmp = if exclude_boundary_compaction {
+        "<"
     } else {
-        indoc! {"
-            SELECT up_to_seq, summary, trigger, active_skills, created_at
-            FROM compactions
-            WHERE session_id = ?1 AND up_to_seq <= ?2
-            ORDER BY id ASC
-        "}
+        "<="
     };
-    let mut select_stmt = tx.prepare(select_sql)?;
-    let rows = select_stmt
-        .query_map(params![source_id, limit], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, i64>(4)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    drop(select_stmt);
-
-    let mut insert_stmt = tx.prepare(indoc! {"
+    let sql = formatdoc! {"
         INSERT INTO compactions (
-            session_id, up_to_seq, summary, trigger, active_skills, created_at
+            session_id, up_to_seq, summary, trigger, active_skills,
+            archived_start_seq, archived_end_seq, active_skills_block,
+            subagent_outputs, modified_files, read_files, created_at
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-    "})?;
-    for (up_to_seq, summary, trigger, active_skills, created_at) in rows {
-        let rewritten = rewrite_archive_pointer_session(&summary, source_id, new_id);
-        insert_stmt.execute(params![
-            new_id,
-            up_to_seq,
-            rewritten,
-            trigger,
-            active_skills,
-            created_at
-        ])?;
-    }
+        SELECT
+            ?1, up_to_seq, summary, trigger, active_skills,
+            archived_start_seq, archived_end_seq, active_skills_block,
+            subagent_outputs, modified_files, read_files, created_at
+        FROM compactions
+        WHERE session_id = ?2 AND up_to_seq {cmp} ?3
+        ORDER BY id ASC
+    "};
+    tx.execute(&sql, params![new_id, source_id, limit])?;
     Ok(())
 }
 
