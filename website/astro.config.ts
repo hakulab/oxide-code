@@ -27,9 +27,8 @@ export default defineConfig({
       favicon: '/assets/icon.svg',
 
       logo: {
-        light: './src/assets/logo-light.svg',
         dark: './src/assets/logo-dark.svg',
-        alt: 'oxide-code',
+        light: './src/assets/logo-light.svg',
       },
 
       editLink: {
