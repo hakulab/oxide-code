@@ -398,37 +398,6 @@ async fn run_single_tool(
     out
 }
 
-async fn run_post_tool_hooks(
-    ctx: &RunContext,
-    name: &str,
-    arguments: &Value,
-    out: &ToolOutput,
-    read_only: Option<bool>,
-    last_assistant_message: Option<&str>,
-    duration_ms: u64,
-) -> Option<String> {
-    if !ctx.runtime.hooks.has_hooks_for(HookEvent::PostToolUse) {
-        return None;
-    }
-    let post_input = HookInput::post_tool_use(
-        &ctx.runtime.tool_ctx.cwd,
-        name,
-        arguments.clone(),
-        &out.content,
-        out.is_error,
-    )
-    .with_trusted(ctx.runtime.tool_ctx.trusted)
-    .with_session_id(ctx.session_id())
-    .with_session_mode(ctx.session_mode())
-    .with_tool_read_only(read_only)
-    .with_last_assistant_message(last_assistant_message.map(str::to_owned))
-    .with_duration_ms(duration_ms);
-    match ctx.runtime.hooks.run(&post_input).await {
-        HookOutcome::Allow { system_message, .. } => system_message,
-        HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
-    }
-}
-
 fn plan_mode_blocked_output(
     ctx: &RunContext,
     name: &str,
