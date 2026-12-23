@@ -107,7 +107,7 @@ Run `ox doctor` to verify your configuration, credentials, plugins, and storage 
 ox doctor
 ```
 
-`ox` loads your `config.toml` automatically when present, or you can pass an explicit file with `-c` / `--config` or `OX_CONFIG`:
+`ox` loads your `config.toml` automatically when present, or you can pass an explicit file with `--config` or `OX_CONFIG`:
 
 ```bash
 # Launch the interactive terminal UI

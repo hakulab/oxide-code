@@ -60,6 +60,7 @@ pub(super) async fn build_chat_agent(
     default_config_path: Option<PathBuf>,
     interactive: bool,
 ) -> Result<(Agent, App, ActivePlugins)> {
+    let session_mode = chat.session.to_mode()?;
     let (mut ws, skills, doctor_args) =
         resolve_chat_workspace(&chat, default_config_path, interactive).await?;
     let hint_store = HintStore::open_default();
@@ -70,7 +71,6 @@ pub(super) async fn build_chat_agent(
     let agent_cfg = ws
         .runtime
         .agent_config(explicit_system.clone(), chat.workspace.max_turns);
-    let session_mode = chat.session.to_mode();
     let session_store =
         open_optional_session_store(session_mode.as_ref(), chat.session.storage.session_db)?;
     let (plugin_channels, lifecycle_tx, team_event_tx, mut receivers) = init_chat_channels();
@@ -367,6 +367,11 @@ pub(super) fn attach_chat_session(
     };
     if matches!(session_mode, SessionMode::New) {
         app = app.with_session_store(store);
+        return Ok((app, agent, None));
+    }
+    if matches!(session_mode, SessionMode::Pick) {
+        app = app.with_session_store(store);
+        app.open_resume_from_store();
         return Ok((app, agent, None));
     }
     let session_ctx = SessionContext {

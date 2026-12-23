@@ -1143,7 +1143,12 @@ impl App {
         self.set_fullscreen(FullscreenMode::Resume(state));
     }
 
-    pub(super) fn open_resume_from_store(&mut self) {
+    #[must_use]
+    pub const fn is_resume_picker_open(&self) -> bool {
+        matches!(self.fullscreen, Some(FullscreenMode::Resume(_)))
+    }
+
+    pub fn open_resume_from_store(&mut self) {
         if self.is_busy() {
             self.push_notice(
                 BUSY_COMMAND_NOTICE_KEY,

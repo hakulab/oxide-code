@@ -17,7 +17,7 @@ Model-backed commands (`acp`, `chat`, `complete`, and `run`) accept these flags:
 | -------------------------- | ------------------------------------------------------------------------ |
 | `--api-key <key>`          | Override the API key when no credential is set in config                 |
 | `--base-url <url>`         | Override the provider base URL                                           |
-| `-c`, `--config <path>`    | Path to a TOML configuration file (also read from `OX_CONFIG`)           |
+| `--config <path>`          | Path to a TOML configuration file (also read from `OX_CONFIG`)           |
 | `-m`, `--model <name>`     | Model key in `[models]`, or a wire model ID without configuration        |
 | `--profile <name>`         | Named agent profile from config or `profiles/` (fails fast when missing) |
 | `--reasoning-effort <lvl>` | Requested [reasoning effort]                                             |
@@ -41,13 +41,16 @@ Agent-loop commands (`acp`, `chat`, and `run`) accept these flags:
 
 Session-backed commands (`chat` and `run`) accept these flags:
 
-| Flag                  | Description                                                |
-| --------------------- | ---------------------------------------------------------- |
-| `--continue`          | Resume the most recently updated session                   |
-| `--fork`              | Fork the resumed or most recent session into a new session |
-| `--no-session`        | Run without reading or persisting session state            |
-| `--session <id>`      | Resume an existing session by identifier                   |
-| `--session-db <path>` | Override the SQLite session database path                  |
+| Flag                  | Description                                                                                                   |
+| --------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `-c`, `--continue`    | Resume the most recently updated session                                                                      |
+| `--fork`              | Fork the resumed or most recent session into a new session                                                    |
+| `--no-session`        | Run without reading or persisting session state                                                               |
+| `-r`, `--resume [id]` | Resume an existing session by identifier, or open the interactive session picker when omitted (`ox` / `chat`) |
+| `--session <id>`      | Resume an existing session by identifier                                                                      |
+| `--session-db <path>` | Override the SQLite session database path                                                                     |
+
+On `ox run`, `-r` / `--resume <id>` requires a session identifier. Passing `--fork` with `-r` / `--resume` also requires a session identifier (use `--fork` alone to fork the latest session, or press `Ctrl+F` inside the interactive picker).
 
 ## Subcommands
 
@@ -80,14 +83,14 @@ Sends a single prompt directly to the configured provider without tools and stre
 
 Runs offline, read-only diagnostics across configuration, model catalogs, instruction files, skills, prompt overrides, plugins, command hooks, SQLite databases (`sessions.db` and `stats.db`), and TLS / proxy settings. Exits with a non-zero status when any check fails.
 
-| Flag                    | Description                                                         |
-| ----------------------- | ------------------------------------------------------------------- |
-| `-c`, `--config <path>` | Path to a TOML configuration file (also read from `OX_CONFIG`)      |
-| `-C`, `--cwd <path>`    | Working directory to inspect (defaults to current)                  |
-| `--trust`               | Trust the working directory when inspecting project-local resources |
-| `--session-db <path>`   | Override the SQLite session database path                           |
-| `--stats-db <path>`     | Override the SQLite stats database path                             |
-| `--json`                | Emit the diagnostic report as pretty-printed JSON                   |
+| Flag                  | Description                                                         |
+| --------------------- | ------------------------------------------------------------------- |
+| `--config <path>`     | Path to a TOML configuration file (also read from `OX_CONFIG`)      |
+| `-C`, `--cwd <path>`  | Working directory to inspect (defaults to current)                  |
+| `--trust`             | Trust the working directory when inspecting project-local resources |
+| `--session-db <path>` | Override the SQLite session database path                           |
+| `--stats-db <path>`   | Override the SQLite stats database path                             |
+| `--json`              | Emit the diagnostic report as pretty-printed JSON                   |
 
 ### `ox sessions`
 

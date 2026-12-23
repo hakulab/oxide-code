@@ -15,7 +15,7 @@ mod workspace;
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand};
 use ox_core::client::{ReasoningEffort, Request, build_wire};
 use ox_core::message::Message;
@@ -53,7 +53,7 @@ struct Cli {
 #[derive(Debug, Default, Args)]
 pub(crate) struct ProviderArgs {
     /// Path to a TOML configuration file.
-    #[arg(short, long, env = "OX_CONFIG")]
+    #[arg(long, env = "OX_CONFIG")]
     pub(crate) config: Option<PathBuf>,
     /// Model name or key in the configuration file.
     #[arg(short, long)]
@@ -113,14 +113,31 @@ pub(crate) struct SessionStorageArgs {
     pub(crate) session_db: Option<PathBuf>,
 }
 
-/// Shared session persistence flags for interactive and headless runs.
+/// Session persistence flags for interactive chat (`ox` / `ox chat`).
 #[derive(Debug, Default, Clone, Args)]
-pub(crate) struct SessionArgs {
+pub(crate) struct ChatSessionArgs {
     /// Resume an existing session by identifier.
-    #[arg(long, conflicts_with_all = ["continue_session", "no_session"])]
+    #[arg(long, conflicts_with_all = ["continue_session", "resume", "no_session"])]
     pub(crate) session: Option<String>,
+    /// Resume an existing session by identifier, or open the interactive picker when omitted.
+    #[arg(
+        short = 'r',
+        long = "resume",
+        num_args = 0..=1,
+        value_name = "SESSION",
+        conflicts_with_all = ["session", "continue_session", "no_session"]
+    )]
+    #[expect(
+        clippy::option_option,
+        reason = "clap requires Option<Option<T>> to represent an optional flag with an optional value"
+    )]
+    pub(crate) resume: Option<Option<String>>,
     /// Resume the most recently updated session.
-    #[arg(long = "continue", conflicts_with_all = ["session", "no_session"])]
+    #[arg(
+        short = 'c',
+        long = "continue",
+        conflicts_with_all = ["session", "resume", "no_session"]
+    )]
     pub(crate) continue_session: bool,
     /// Fork the resumed or most recent session into a new session before running.
     #[arg(long, conflicts_with = "no_session")]
@@ -130,22 +147,89 @@ pub(crate) struct SessionArgs {
     pub(crate) storage: SessionStorageArgs,
 }
 
-impl SessionArgs {
+impl ChatSessionArgs {
+    pub(crate) fn to_mode(&self) -> Result<Option<SessionMode>> {
+        if self.storage.no_session {
+            return Ok(None);
+        }
+        if matches!(self.resume, Some(None)) {
+            if self.fork {
+                bail!(
+                    "--fork with --resume requires a session ID (use --fork to fork the latest session, or press Ctrl+F inside the --resume picker)"
+                );
+            }
+            return Ok(Some(SessionMode::Pick));
+        }
+        let target_id = self
+            .session
+            .as_deref()
+            .or_else(|| self.resume.as_ref().and_then(Option::as_deref));
+        Ok(Some(resolve_session_mode(
+            target_id,
+            self.continue_session,
+            self.fork,
+        )))
+    }
+}
+
+/// Session persistence flags for headless runs (`ox run`).
+#[derive(Debug, Default, Clone, Args)]
+pub(crate) struct RunSessionArgs {
+    /// Resume an existing session by identifier.
+    #[arg(long, conflicts_with_all = ["continue_session", "resume", "no_session"])]
+    pub(crate) session: Option<String>,
+    /// Resume an existing session by identifier.
+    #[arg(
+        short = 'r',
+        long = "resume",
+        value_name = "SESSION",
+        conflicts_with_all = ["session", "continue_session", "no_session"]
+    )]
+    pub(crate) resume: Option<String>,
+    /// Resume the most recently updated session.
+    #[arg(
+        short = 'c',
+        long = "continue",
+        conflicts_with_all = ["session", "resume", "no_session"]
+    )]
+    pub(crate) continue_session: bool,
+    /// Fork the resumed or most recent session into a new session before running.
+    #[arg(long, conflicts_with = "no_session")]
+    pub(crate) fork: bool,
+    /// Session database and persistence toggle flags.
+    #[command(flatten)]
+    pub(crate) storage: SessionStorageArgs,
+}
+
+impl RunSessionArgs {
     pub(crate) fn to_mode(&self) -> Option<SessionMode> {
         if self.storage.no_session {
-            None
-        } else if self.fork {
-            Some(match &self.session {
-                Some(id) => SessionMode::Fork(id.clone()),
-                None => SessionMode::ForkLatest,
-            })
-        } else if self.continue_session {
-            Some(SessionMode::Continue)
-        } else if let Some(id) = &self.session {
-            Some(SessionMode::Resume(id.clone()))
-        } else {
-            Some(SessionMode::New)
+            return None;
         }
+        let target_id = self.session.as_deref().or(self.resume.as_deref());
+        Some(resolve_session_mode(
+            target_id,
+            self.continue_session,
+            self.fork,
+        ))
+    }
+}
+
+fn resolve_session_mode(
+    target_id: Option<&str>,
+    continue_session: bool,
+    fork: bool,
+) -> SessionMode {
+    if fork {
+        target_id.map_or(SessionMode::ForkLatest, |id| {
+            SessionMode::Fork(id.to_owned())
+        })
+    } else if continue_session {
+        SessionMode::Continue
+    } else if let Some(id) = target_id {
+        SessionMode::Resume(id.to_owned())
+    } else {
+        SessionMode::New
     }
 }
 
@@ -185,7 +269,7 @@ pub(crate) struct ChatArgs {
     pub(crate) workspace: WorkspaceArgs,
     /// Session persistence flags.
     #[command(flatten)]
-    pub(crate) session: SessionArgs,
+    pub(crate) session: ChatSessionArgs,
 }
 
 /// Headless agent execution flags.
@@ -202,7 +286,7 @@ pub(crate) struct RunArgs {
     pub(crate) attach: Vec<PathBuf>,
     /// Session persistence flags.
     #[command(flatten)]
-    pub(crate) session: SessionArgs,
+    pub(crate) session: RunSessionArgs,
 }
 
 #[derive(Debug, Subcommand)]
@@ -466,8 +550,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        Cli, Command, McpCommand, PluginCommand, SessionArgs, SessionStorageArgs, SessionsCommand,
-        run_sessions_command,
+        ChatSessionArgs, Cli, Command, McpCommand, PluginCommand, RunSessionArgs,
+        SessionStorageArgs, SessionsCommand, run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
@@ -573,22 +657,6 @@ mod tests {
                 &["ox", "run", "-p", "hi", "--max-turns", "0"],
             ),
             (
-                "run --session + --continue",
-                &["ox", "run", "-p", "hi", "--session", "s1", "--continue"],
-            ),
-            (
-                "run --continue + --no-session",
-                &["ox", "run", "-p", "hi", "--continue", "--no-session"],
-            ),
-            (
-                "run --session + --no-session",
-                &["ox", "run", "-p", "hi", "--session", "s1", "--no-session"],
-            ),
-            (
-                "run --fork + --no-session",
-                &["ox", "run", "-p", "hi", "--fork", "--no-session"],
-            ),
-            (
                 "sessions show --full + --epoch",
                 &[
                     "ox",
@@ -623,12 +691,279 @@ mod tests {
     }
 
     #[test]
-    fn resolve_session_mode_selects_expected_variant() {
-        let cases = [
-            ("default", SessionArgs::default(), Some(SessionMode::New)),
+    fn cli_parses_continue_and_resume_session_flags() {
+        let root_continue = Cli::try_parse_from(["ox", "-c"]).expect("parse ox -c");
+        assert!(root_continue.command.is_none());
+        assert_eq!(
+            root_continue.chat.session.to_mode().expect("mode"),
+            Some(SessionMode::Continue)
+        );
+
+        let root_pick = Cli::try_parse_from(["ox", "-r"]).expect("parse ox -r");
+        assert!(root_pick.command.is_none());
+        assert_eq!(
+            root_pick.chat.session.to_mode().expect("mode"),
+            Some(SessionMode::Pick)
+        );
+
+        let root_resume_short = Cli::try_parse_from(["ox", "-r", "s1"]).expect("parse ox -r s1");
+        assert_eq!(
+            root_resume_short.chat.session.to_mode().expect("mode"),
+            Some(SessionMode::Resume("s1".into()))
+        );
+
+        let root_resume_eq =
+            Cli::try_parse_from(["ox", "--resume=s1"]).expect("parse ox --resume=s1");
+        assert_eq!(
+            root_resume_eq.chat.session.to_mode().expect("mode"),
+            Some(SessionMode::Resume("s1".into()))
+        );
+
+        let root_pick_with_model =
+            Cli::try_parse_from(["ox", "-r", "--model", "m"]).expect("parse ox -r --model m");
+        assert_eq!(
+            root_pick_with_model.chat.session.to_mode().expect("mode"),
+            Some(SessionMode::Pick)
+        );
+        assert_eq!(
+            root_pick_with_model
+                .chat
+                .workspace
+                .provider
+                .model
+                .as_deref(),
+            Some("m")
+        );
+
+        let root_resume_fork =
+            Cli::try_parse_from(["ox", "-r", "s1", "--fork"]).expect("parse ox -r s1 --fork");
+        assert_eq!(
+            root_resume_fork.chat.session.to_mode().expect("mode"),
+            Some(SessionMode::Fork("s1".into()))
+        );
+
+        let root_continue_fork =
+            Cli::try_parse_from(["ox", "-c", "--fork"]).expect("parse ox -c --fork");
+        assert_eq!(
+            root_continue_fork.chat.session.to_mode().expect("mode"),
+            Some(SessionMode::ForkLatest)
+        );
+
+        let root_pick_fork = Cli::try_parse_from(["ox", "-r", "--fork"])
+            .expect("ox -r --fork parses before mode validation");
+        let err = root_pick_fork
+            .chat
+            .session
+            .to_mode()
+            .expect_err("ox -r --fork must fail mode resolution");
+        assert!(
+            err.to_string()
+                .contains("--fork with --resume requires a session ID"),
+            "unexpected error: {err}"
+        );
+
+        let chat_pick = Cli::try_parse_from(["ox", "chat", "-r"]).expect("parse ox chat -r");
+        assert!(matches!(
+            chat_pick.command,
+            Some(Command::Chat(ref chat))
+                if chat.session.to_mode().expect("mode") == Some(SessionMode::Pick)
+        ));
+
+        let run_continue =
+            Cli::try_parse_from(["ox", "run", "-c", "-p", "hi"]).expect("parse ox run -c -p hi");
+        assert!(matches!(
+            run_continue.command,
+            Some(Command::Run(ref run)) if run.session.to_mode() == Some(SessionMode::Continue)
+        ));
+
+        let run_resume = Cli::try_parse_from(["ox", "run", "-r", "s1", "-p", "hi"])
+            .expect("parse ox run -r s1 -p hi");
+        assert!(matches!(
+            run_resume.command,
+            Some(Command::Run(ref run))
+                if run.session.to_mode() == Some(SessionMode::Resume("s1".into()))
+        ));
+    }
+
+    #[test]
+    fn cli_rejects_conflicting_session_and_removed_config_short_flags() {
+        let cases: &[(&str, &[&str])] = &[
+            ("run -r without value", &["ox", "run", "-r", "-p", "hi"]),
+            (
+                "run --session + --continue",
+                &["ox", "run", "-p", "hi", "--session", "s1", "--continue"],
+            ),
+            (
+                "run --session + --resume",
+                &["ox", "run", "-p", "hi", "--session", "s1", "--resume", "s2"],
+            ),
+            (
+                "run --resume + --continue",
+                &["ox", "run", "-p", "hi", "-r", "s1", "-c"],
+            ),
+            (
+                "run --resume + --no-session",
+                &["ox", "run", "-p", "hi", "-r", "s1", "--no-session"],
+            ),
+            (
+                "run --continue + --no-session",
+                &["ox", "run", "-p", "hi", "--continue", "--no-session"],
+            ),
+            (
+                "run --session + --no-session",
+                &["ox", "run", "-p", "hi", "--session", "s1", "--no-session"],
+            ),
+            (
+                "run --fork + --no-session",
+                &["ox", "run", "-p", "hi", "--fork", "--no-session"],
+            ),
+            (
+                "chat --session + --resume",
+                &["ox", "--session", "s1", "--resume", "s2"],
+            ),
+            (
+                "chat --session + --continue",
+                &["ox", "--session", "s1", "-c"],
+            ),
+            ("chat --resume + --continue", &["ox", "-r", "-c"]),
+            ("chat --resume id + --continue", &["ox", "-r", "s1", "-c"]),
+            (
+                "chat --resume + --no-session",
+                &["ox", "-r", "--no-session"],
+            ),
+            (
+                "chat --continue + --no-session",
+                &["ox", "-c", "--no-session"],
+            ),
+            (
+                "chat --session + --no-session",
+                &["ox", "--session", "s1", "--no-session"],
+            ),
+            (
+                "chat --fork + --no-session",
+                &["ox", "--fork", "--no-session"],
+            ),
+            (
+                "chat -c with config path value",
+                &["ox", "-c", "/tmp/ox.toml"],
+            ),
+            (
+                "doctor -c removed for --config",
+                &["ox", "doctor", "-c", "/tmp/ox.toml"],
+            ),
+            (
+                "plugin test -c removed for --config",
+                &["ox", "plugin", "test", "demo", "-c", "/tmp/ox.toml"],
+            ),
+            (
+                "complete -c removed for --config",
+                &["ox", "complete", "-c", "/tmp/ox.toml", "-p", "hi"],
+            ),
+        ];
+
+        for (label, argv) in cases {
+            assert!(
+                Cli::try_parse_from(*argv).is_err(),
+                "{label} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_chat_session_mode_selects_expected_variant() {
+        let chat_cases = [
+            (
+                "default",
+                ChatSessionArgs::default(),
+                Some(SessionMode::New),
+            ),
             (
                 "no_session",
-                SessionArgs {
+                ChatSessionArgs {
+                    storage: SessionStorageArgs {
+                        no_session: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                None,
+            ),
+            (
+                "pick",
+                ChatSessionArgs {
+                    resume: Some(None),
+                    ..Default::default()
+                },
+                Some(SessionMode::Pick),
+            ),
+            (
+                "continue",
+                ChatSessionArgs {
+                    continue_session: true,
+                    ..Default::default()
+                },
+                Some(SessionMode::Continue),
+            ),
+            (
+                "resume_by_session",
+                ChatSessionArgs {
+                    session: Some("s1".into()),
+                    ..Default::default()
+                },
+                Some(SessionMode::Resume("s1".into())),
+            ),
+            (
+                "resume_by_flag",
+                ChatSessionArgs {
+                    resume: Some(Some("s1".into())),
+                    ..Default::default()
+                },
+                Some(SessionMode::Resume("s1".into())),
+            ),
+            (
+                "fork_latest",
+                ChatSessionArgs {
+                    fork: true,
+                    ..Default::default()
+                },
+                Some(SessionMode::ForkLatest),
+            ),
+            (
+                "fork_by_session",
+                ChatSessionArgs {
+                    session: Some("s1".into()),
+                    fork: true,
+                    ..Default::default()
+                },
+                Some(SessionMode::Fork("s1".into())),
+            ),
+            (
+                "fork_by_resume",
+                ChatSessionArgs {
+                    resume: Some(Some("s1".into())),
+                    fork: true,
+                    ..Default::default()
+                },
+                Some(SessionMode::Fork("s1".into())),
+            ),
+        ];
+
+        for (label, args, expected) in chat_cases {
+            assert_eq!(
+                args.to_mode().expect("valid chat session args"),
+                expected,
+                "chat session mode case: {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_run_session_mode_selects_expected_variant() {
+        let run_cases = [
+            ("default", RunSessionArgs::default(), Some(SessionMode::New)),
+            (
+                "no_session",
+                RunSessionArgs {
                     storage: SessionStorageArgs {
                         no_session: true,
                         ..Default::default()
@@ -639,32 +974,49 @@ mod tests {
             ),
             (
                 "continue",
-                SessionArgs {
+                RunSessionArgs {
                     continue_session: true,
                     ..Default::default()
                 },
                 Some(SessionMode::Continue),
             ),
             (
-                "resume",
-                SessionArgs {
+                "resume_by_session",
+                RunSessionArgs {
                     session: Some("s1".into()),
                     ..Default::default()
                 },
                 Some(SessionMode::Resume("s1".into())),
             ),
             (
+                "resume_by_flag",
+                RunSessionArgs {
+                    resume: Some("s1".into()),
+                    ..Default::default()
+                },
+                Some(SessionMode::Resume("s1".into())),
+            ),
+            (
                 "fork_latest",
-                SessionArgs {
+                RunSessionArgs {
                     fork: true,
                     ..Default::default()
                 },
                 Some(SessionMode::ForkLatest),
             ),
             (
-                "fork_by_id",
-                SessionArgs {
+                "fork_by_session",
+                RunSessionArgs {
                     session: Some("s1".into()),
+                    fork: true,
+                    ..Default::default()
+                },
+                Some(SessionMode::Fork("s1".into())),
+            ),
+            (
+                "fork_by_resume",
+                RunSessionArgs {
+                    resume: Some("s1".into()),
                     fork: true,
                     ..Default::default()
                 },
@@ -672,8 +1024,8 @@ mod tests {
             ),
         ];
 
-        for (label, args, expected) in cases {
-            assert_eq!(args.to_mode(), expected, "session mode case: {label}");
+        for (label, args, expected) in run_cases {
+            assert_eq!(args.to_mode(), expected, "run session mode case: {label}");
         }
     }
 

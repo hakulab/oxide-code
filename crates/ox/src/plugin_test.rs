@@ -40,7 +40,7 @@ pub(crate) struct PluginTestArgs {
     #[arg(last = true)]
     pub(crate) args: Vec<String>,
     /// Path to a TOML configuration file used to resolve named `[[plugins]]` entries.
-    #[arg(short, long, env = "OX_CONFIG")]
+    #[arg(long, env = "OX_CONFIG")]
     pub(crate) config: Option<PathBuf>,
     /// Per-request RPC timeout in milliseconds.
     #[arg(

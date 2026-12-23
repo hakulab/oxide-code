@@ -107,6 +107,12 @@ A message counts as a user turn only when its `role` is `"user"` and its `conten
 
 - **Ephemeral sessions**: When no session database is attached, user-turn rewinds truncate in-memory history directly.
 
+## Resuming and Continuing Sessions
+
+- Pass `-c` or `--continue` to `ox`, `ox chat`, or `ox run` to resume the most recently updated active session.
+- Pass `-r <id>`, `--resume <id>`, or `--session <id>` to resume a specific persisted session by identifier.
+- Pass `-r` or `--resume` without an identifier to `ox` or `ox chat` to open the interactive `/resume` picker at startup without inserting a new `sessions` row. On `ox run`, `-r` / `--resume <id>` requires a session identifier.
+
 ## Forking Sessions
 
 Forking creates a new independent session from an existing parent session without modifying the parent or duplicating content-addressed blobs.
@@ -118,7 +124,7 @@ Forking creates a new independent session from an existing parent session withou
   - **Before compaction**: Copies messages through `up_to_seq` and only compaction records strictly earlier than `up_to_seq`, leaving the forked session active at that epoch.
   - **User turn**: Resolves a zero-based user turn and copies messages through that turn.
 
-- From the CLI, pass `--fork` (optionally with `--session <id>`) to `ox` or `ox run` to fork before starting the turn. In the interactive TUI, run `/fork` or `/fork <turn>` to fork the active session in place and switch directly to the new fork. When no session database is attached, forking is unavailable.
+- From the CLI, pass `--fork` (optionally with `-c` / `--continue`, `--session <id>`, or `-r` / `--resume <id>`) to `ox` or `ox run` to fork before starting the turn. In the interactive TUI, run `/fork` or `/fork <turn>` to fork the active session in place and switch directly to the new fork. When no session database is attached, forking is unavailable.
 
 ## Compaction Epochs
 

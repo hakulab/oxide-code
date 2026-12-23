@@ -26,11 +26,13 @@ const SESSION_DIR_NAME: &str = "ox";
 pub(crate) enum SessionMode {
     /// Create a brand-new session (default).
     New,
-    /// Resume a specific session by identifier (`--session <id>`).
+    /// Open the interactive `/resume` session picker (`ox --resume` / `ox -r`).
+    Pick,
+    /// Resume a specific session by identifier (`--session <id>` or `--resume <id>`).
     Resume(String),
-    /// Resume the most recently updated session (`--continue`).
+    /// Resume the most recently updated session (`-c` / `--continue`).
     Continue,
-    /// Fork a specific session by identifier (`--session <id> --fork`).
+    /// Fork a specific session by identifier (`--session <id> --fork` or `--resume <id> --fork`).
     Fork(String),
     /// Fork the most recently updated session (`--fork` or `--continue --fork`).
     ForkLatest,
@@ -103,6 +105,9 @@ pub(crate) fn prepare_session(
 ) -> Result<ActiveSession> {
     match mode {
         SessionMode::New => create_session(store, ctx, &mut stderr),
+        SessionMode::Pick => {
+            bail!("--resume without a session ID is only supported in interactive mode")
+        }
         SessionMode::Resume(id) => {
             let session = store
                 .get_session(id)
@@ -905,6 +910,13 @@ mod tests {
         let err = run_prepare(&empty_store, &SessionMode::Continue, "hi")
             .expect_err("continue on empty store must fail");
         assert!(err.to_string().contains("no sessions found"));
+
+        let err = run_prepare(&empty_store, &SessionMode::Pick, "hi")
+            .expect_err("pick in non-interactive prepare_session must fail");
+        assert!(
+            err.to_string()
+                .contains("only supported in interactive mode")
+        );
     }
 
     #[test]

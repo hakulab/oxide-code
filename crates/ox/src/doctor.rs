@@ -34,7 +34,7 @@ use crate::workspace::{
 #[derive(Debug, Default, Args)]
 pub(crate) struct DoctorArgs {
     /// Path to a TOML configuration file.
-    #[arg(short, long, env = "OX_CONFIG")]
+    #[arg(long, env = "OX_CONFIG")]
     pub(crate) config: Option<PathBuf>,
     /// Working directory to inspect (defaults to current directory).
     #[arg(short = 'C', long)]
