@@ -375,7 +375,7 @@ Optional table mapping kebab-case TUI action names to one or more key chord or k
 
 ### `[acp]`
 
-Optional frontend settings for `ox acp` (cannot be overridden by `package_roots`). See [ACP] for capability negotiation details.
+Optional frontend settings for `ox acp` (cannot be set by `package_roots`). See [ACP] for capability negotiation details.
 
 | Field                       | Type      | Default | Description                                                                                         |
 | --------------------------- | --------- | ------- | --------------------------------------------------------------------------------------------------- |

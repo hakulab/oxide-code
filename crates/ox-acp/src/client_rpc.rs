@@ -1,8 +1,8 @@
 //! Bidirectional server-to-client JSON-RPC 2.0 request bridge for ACP capability calls.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ox_core::agent::CancellationToken;
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::sync::oneshot;
 
+use crate::ACP_CANCEL_REQUEST_METHOD;
 use crate::writer::{OutboundWriter, WriteStatus};
 
 /// Prefix applied to all server-originated capability RPC request IDs.
@@ -21,8 +22,6 @@ pub(crate) const CLIENT_RPC_ID_PREFIX: &str = "ox-rpc-";
 
 /// Default timeout for bounded client capability RPCs such as `fs/*` and `terminal/create`.
 pub(crate) const DEFAULT_CLIENT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
-
-const CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
 
 /// Errors produced by server-to-client ACP capability RPC calls.
 #[derive(Debug, Error)]
@@ -50,6 +49,8 @@ struct PendingRpcEntry {
 #[derive(Default)]
 pub(crate) struct PendingClientRpcRegistry {
     next_id: AtomicU64,
+    closed: AtomicBool,
+    closed_sessions: Mutex<HashSet<String>>,
     pending: Mutex<HashMap<String, PendingRpcEntry>>,
 }
 
@@ -59,21 +60,37 @@ impl PendingClientRpcRegistry {
         Self::default()
     }
 
+    /// Re-enables client RPCs for `session_id` when a previously closed session is reopened.
+    pub(crate) fn reopen_session(&self, session_id: &str) {
+        lock_unpoisoned(&self.closed_sessions).remove(session_id);
+    }
+
     fn insert(
         &self,
         session_id: &str,
-    ) -> (String, oneshot::Receiver<Result<Value, ClientRpcError>>) {
+    ) -> Result<(String, oneshot::Receiver<Result<Value, ClientRpcError>>), ClientRpcError> {
+        if self.closed.load(Ordering::Acquire)
+            || lock_unpoisoned(&self.closed_sessions).contains(session_id)
+        {
+            return Err(ClientRpcError::Closed);
+        }
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let id = format!("{CLIENT_RPC_ID_PREFIX}{seq}");
         let (tx, rx) = oneshot::channel();
-        lock_unpoisoned(&self.pending).insert(
+        let mut guard = lock_unpoisoned(&self.pending);
+        if self.closed.load(Ordering::Acquire)
+            || lock_unpoisoned(&self.closed_sessions).contains(session_id)
+        {
+            return Err(ClientRpcError::Closed);
+        }
+        guard.insert(
             id.clone(),
             PendingRpcEntry {
                 session_id: session_id.to_owned(),
                 tx,
             },
         );
-        (id, rx)
+        Ok((id, rx))
     }
 
     fn remove(&self, id: &str) {
@@ -100,6 +117,30 @@ impl PendingClientRpcRegistry {
 
     /// Cancels all pending RPC calls belonging to `session_id`.
     pub(crate) fn cancel_for_session(&self, session_id: &str) {
+        self.fail_for_session(session_id, || ClientRpcError::Cancelled);
+    }
+
+    /// Marks `session_id` closed so future RPC calls fail fast with [`ClientRpcError::Closed`],
+    /// and fails any pending RPC calls for that session.
+    pub(crate) fn close_session(&self, session_id: &str) {
+        lock_unpoisoned(&self.closed_sessions).insert(session_id.to_owned());
+        self.fail_for_session(session_id, || ClientRpcError::Closed);
+    }
+
+    /// Marks the registry closed so future RPC calls fail fast, and fails all pending RPC calls
+    /// with [`ClientRpcError::Closed`].
+    pub(crate) fn cancel_all(&self) {
+        self.closed.store(true, Ordering::Release);
+        let entries: Vec<PendingRpcEntry> = {
+            let mut guard = lock_unpoisoned(&self.pending);
+            guard.drain().map(|(_, v)| v).collect()
+        };
+        for entry in entries {
+            _ = entry.tx.send(Err(ClientRpcError::Closed));
+        }
+    }
+
+    fn fail_for_session(&self, session_id: &str, make_err: impl Fn() -> ClientRpcError) {
         let matching: Vec<PendingRpcEntry> = {
             let mut guard = lock_unpoisoned(&self.pending);
             let keys: Vec<String> = guard
@@ -110,18 +151,7 @@ impl PendingClientRpcRegistry {
             keys.into_iter().filter_map(|k| guard.remove(&k)).collect()
         };
         for entry in matching {
-            _ = entry.tx.send(Err(ClientRpcError::Cancelled));
-        }
-    }
-
-    /// Fails all pending RPC calls with [`ClientRpcError::Closed`].
-    pub(crate) fn cancel_all(&self) {
-        let entries: Vec<PendingRpcEntry> = {
-            let mut guard = lock_unpoisoned(&self.pending);
-            guard.drain().map(|(_, v)| v).collect()
-        };
-        for entry in entries {
-            _ = entry.tx.send(Err(ClientRpcError::Closed));
+            _ = entry.tx.send(Err(make_err()));
         }
     }
 }
@@ -142,7 +172,7 @@ impl Drop for PendingRpcGuard<'_> {
 pub(crate) struct ClientRpcHandle {
     session_id: String,
     writer: OutboundWriter,
-    registry: std::sync::Arc<PendingClientRpcRegistry>,
+    registry: Arc<PendingClientRpcRegistry>,
 }
 
 impl ClientRpcHandle {
@@ -150,7 +180,7 @@ impl ClientRpcHandle {
     pub(crate) fn new(
         session_id: String,
         writer: OutboundWriter,
-        registry: std::sync::Arc<PendingClientRpcRegistry>,
+        registry: Arc<PendingClientRpcRegistry>,
     ) -> Self {
         Self {
             session_id,
@@ -180,7 +210,7 @@ impl ClientRpcHandle {
             return Err(ClientRpcError::Closed);
         }
 
-        let (id, mut rx) = self.registry.insert(&self.session_id);
+        let (id, mut rx) = self.registry.insert(&self.session_id)?;
         let _guard = PendingRpcGuard {
             registry: &self.registry,
             id: id.clone(),
@@ -212,7 +242,8 @@ impl ClientRpcHandle {
         if self.writer.is_closed() {
             return;
         }
-        let notification = RpcNotification::new(CANCEL_REQUEST_METHOD, json!({ "requestId": id }));
+        let notification =
+            RpcNotification::new(ACP_CANCEL_REQUEST_METHOD, json!({ "requestId": id }));
         _ = self.writer.send_wire(&notification).await;
     }
 }
@@ -234,6 +265,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{CLIENT_RPC_ID_PREFIX, ClientRpcError, ClientRpcHandle, PendingClientRpcRegistry};
+    use crate::ACP_CANCEL_REQUEST_METHOD;
     use crate::writer::OutboundWriter;
 
     #[tokio::test]
@@ -288,13 +320,13 @@ mod tests {
         let id2 = parsed2["id"].as_str().expect("string id").to_owned();
         assert!(registry.resolve(RpcResponse::err(
             json!(id2),
-            RpcError::invalid_params("not found")
+            RpcError::invalid_params("not found"),
         )));
         let err = err_task.await.expect("join").expect_err("rpc error");
         assert!(matches!(err, ClientRpcError::Rpc(rpc) if rpc.message == "not found"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn client_rpc_sends_cancel_notification_on_cancel_and_timeout() {
         let (writer, mut out_rx, _closed) = OutboundWriter::channel();
         let registry = Arc::new(PendingClientRpcRegistry::new());
@@ -323,18 +355,149 @@ mod tests {
 
         let cancel_raw = out_rx.recv().await.expect("cancel notification");
         let cancel_json: Value = serde_json::from_str(&cancel_raw).expect("json");
-        assert_eq!(cancel_json["method"], "$/cancel_request");
+        assert_eq!(cancel_json["method"], ACP_CANCEL_REQUEST_METHOD);
         assert_eq!(cancel_json["params"]["requestId"], req_id);
 
-        let timeout_err = handle
+        let timeout_task = tokio::spawn({
+            let handle = handle.clone();
+            async move {
+                handle
+                    .call(
+                        "fs/read_text_file",
+                        json!({}),
+                        &CancellationToken::new(),
+                        Some(Duration::from_secs(5)),
+                    )
+                    .await
+            }
+        });
+        let timeout_req_raw = out_rx.recv().await.expect("timeout request");
+        let timeout_req_id = serde_json::from_str::<Value>(&timeout_req_raw).expect("json")["id"]
+            .as_str()
+            .expect("id")
+            .to_owned();
+
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let timeout_err = timeout_task.await.expect("join").expect_err("timeout");
+        assert!(matches!(timeout_err, ClientRpcError::Timeout(_)));
+
+        let timeout_cancel_raw = out_rx.recv().await.expect("timeout cancel notification");
+        let timeout_cancel: Value = serde_json::from_str(&timeout_cancel_raw).expect("json");
+        assert_eq!(timeout_cancel["method"], ACP_CANCEL_REQUEST_METHOD);
+        assert_eq!(timeout_cancel["params"]["requestId"], timeout_req_id);
+    }
+
+    #[tokio::test]
+    async fn client_rpc_isolates_session_cancellation_and_fails_fast_when_closed() {
+        let (writer, mut out_rx, _closed) = OutboundWriter::channel();
+        let registry = Arc::new(PendingClientRpcRegistry::new());
+        let handle_a = ClientRpcHandle::new(
+            "session-a".to_owned(),
+            writer.clone(),
+            Arc::clone(&registry),
+        );
+        let handle_b = ClientRpcHandle::new("session-b".to_owned(), writer, Arc::clone(&registry));
+
+        let task_a = tokio::spawn({
+            let handle = handle_a.clone();
+            async move {
+                handle
+                    .call(
+                        "fs/read_text_file",
+                        json!({}),
+                        &CancellationToken::new(),
+                        None,
+                    )
+                    .await
+            }
+        });
+        let task_b = tokio::spawn({
+            let handle = handle_b.clone();
+            async move {
+                handle
+                    .call(
+                        "fs/read_text_file",
+                        json!({}),
+                        &CancellationToken::new(),
+                        None,
+                    )
+                    .await
+            }
+        });
+
+        let req_1 =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("req 1")).expect("json");
+        let req_2 =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("req 2")).expect("json");
+
+        registry.cancel_for_session("session-a");
+        assert!(matches!(
+            task_a.await.expect("join a"),
+            Err(ClientRpcError::Cancelled)
+        ));
+
+        // Session B's in-flight request must remain unaffected and resolve cleanly.
+        let id_b = if registry.resolve(RpcResponse::ok(req_1["id"].clone(), json!({ "ok": 1 }))) {
+            req_1["id"].clone()
+        } else {
+            assert!(registry.resolve(RpcResponse::ok(req_2["id"].clone(), json!({ "ok": 1 }))));
+            req_2["id"].clone()
+        };
+        assert!(id_b.is_string());
+        assert_eq!(
+            task_b.await.expect("join b").expect("b ok"),
+            json!({ "ok": 1 })
+        );
+
+        // Closing session A fails future calls fast until reopened.
+        registry.close_session("session-a");
+        let closed_err = handle_a
             .call(
                 "fs/read_text_file",
                 json!({}),
                 &CancellationToken::new(),
-                Some(Duration::from_millis(20)),
+                None,
             )
             .await
-            .expect_err("timeout");
-        assert!(matches!(timeout_err, ClientRpcError::Timeout(_)));
+            .expect_err("closed session fails fast");
+        assert!(matches!(closed_err, ClientRpcError::Closed));
+
+        registry.reopen_session("session-a");
+        let reopened_task = tokio::spawn({
+            let handle = handle_a.clone();
+            async move {
+                handle
+                    .call(
+                        "fs/read_text_file",
+                        json!({}),
+                        &CancellationToken::new(),
+                        None,
+                    )
+                    .await
+            }
+        });
+        let req_3 =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("req 3")).expect("json");
+        assert!(registry.resolve(RpcResponse::ok(req_3["id"].clone(), json!({ "ok": 2 }))));
+        assert_eq!(
+            reopened_task
+                .await
+                .expect("join reopened")
+                .expect("reopened ok"),
+            json!({ "ok": 2 })
+        );
+
+        // cancel_all permanently closes the registry so subsequent calls fail fast.
+        registry.cancel_all();
+        let after_all = handle_b
+            .call(
+                "fs/read_text_file",
+                json!({}),
+                &CancellationToken::new(),
+                None,
+            )
+            .await
+            .expect_err("closed registry fails fast");
+        assert!(matches!(after_all, ClientRpcError::Closed));
     }
 }

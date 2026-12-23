@@ -398,3 +398,31 @@ fn parse_name_value_pairs(
         ))),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::parse_elicitation_capabilities;
+
+    #[test]
+    fn parse_elicitation_capabilities_accepts_permissive_shapes() {
+        let cases = [
+            (None, (false, false)),
+            (Some(json!(false)), (false, false)),
+            (Some(json!(true)), (true, false)),
+            (Some(json!({})), (true, false)),
+            (Some(json!({ "form": {} })), (true, false)),
+            (Some(json!({ "url": {} })), (false, true)),
+            (Some(json!({ "form": {}, "url": {} })), (true, true)),
+            (Some(json!({ "form": false, "url": null })), (false, false)),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                parse_elicitation_capabilities(input.as_ref()),
+                expected,
+                "input: {input:?}"
+            );
+        }
+    }
+}

@@ -9,13 +9,13 @@ use ox_jsonrpc::RpcError;
 use serde_json::{Value, json};
 use tokio::io::AsyncRead;
 
+use super::Server;
 use super::protocol::{
     SessionCancelParams, SessionPromptParams, SessionSetConfigOptionParams, SessionSetModeParams,
     SessionSteeringParams,
 };
-use super::{CANCEL_REQUEST_UNDERSCORE_METHOD, Server};
 use crate::session_worker::{QueuedPrompt, SessionCommand};
-use crate::{AcpSession, AcpSessionRequest};
+use crate::{ACP_CANCEL_REQUEST_METHOD, AcpSession, AcpSessionRequest};
 
 impl<R, F, Fut> Server<R, F>
 where
@@ -182,7 +182,7 @@ where
         if let Some(id) = id {
             _ = self.writer.send_result(id, json!({})).await?;
         }
-        let target_field = if method == CANCEL_REQUEST_UNDERSCORE_METHOD {
+        let target_field = if method == ACP_CANCEL_REQUEST_METHOD {
             "requestId"
         } else {
             "id"

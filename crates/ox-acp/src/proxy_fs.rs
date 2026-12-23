@@ -2,24 +2,27 @@
 //! and `fs/write_text_file`.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use ox_core::agent::CancellationToken;
 use ox_core::message::ToolSpec;
 use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput};
+use ox_jsonrpc::RpcError;
 use ox_protocol::display::{DisplayBlock, MAX_DIFF_TEXT_BYTES, ToolDisplay, lang_from_path};
 use ox_sys::sync::lock_unpoisoned;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
 
+use crate::attach_display;
 use crate::client_rpc::{ClientRpcError, ClientRpcHandle, DEFAULT_CLIENT_RPC_TIMEOUT};
 
 const DEFAULT_MAX_LINES: usize = 2000;
 const MAX_OUTPUT_BYTES: usize = 32 * 1024;
 const TRUNCATION_NOTICE: &str = "\n[output truncated]";
+const ACP_RESOURCE_NOT_FOUND_CODE: i64 = -32002;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ContentFingerprint {
@@ -172,25 +175,7 @@ impl Tool for AcpReadTool {
             return Err(ToolError::InvalidArgs("limit must be >= 1".to_owned()));
         }
 
-        let mut params = json!({
-            "sessionId": self.rpc.session_id(),
-            "path": resolved.display().to_string(),
-        });
-        if let Some(offset) = args.offset {
-            params["line"] = json!(offset);
-        }
-        if let Some(limit) = args.limit {
-            params["limit"] = json!(limit);
-        }
-
-        let result = self
-            .rpc
-            .call(
-                "fs/read_text_file",
-                params,
-                &ctx.cancel,
-                Some(DEFAULT_CLIENT_RPC_TIMEOUT),
-            )
+        let result = read_text_file(&self.rpc, &resolved, args.offset, args.limit, &ctx.cancel)
             .await
             .map_err(|err| map_fs_rpc_error(&args.path, err))?;
 
@@ -273,46 +258,25 @@ impl Tool for AcpWriteTool {
 
         let _mutation = self.tracker.lock_mutations().await;
         let prior_text = if self.can_read {
-            let read_params = json!({
-                "sessionId": self.rpc.session_id(),
-                "path": resolved.display().to_string(),
-            });
-            match self
-                .rpc
-                .call(
-                    "fs/read_text_file",
-                    read_params,
-                    &ctx.cancel,
-                    Some(DEFAULT_CLIENT_RPC_TIMEOUT),
-                )
-                .await
-            {
+            match read_text_file(&self.rpc, &resolved, None, None, &ctx.cancel).await {
                 Ok(value) => {
                     let prior = extract_read_content(&value)?.to_owned();
                     self.tracker
                         .check_unchanged(&resolved, &prior, &args.path)?;
                     Some(prior)
                 }
-                Err(ClientRpcError::Rpc(_)) => None,
+                Err(ClientRpcError::Rpc(ref rpc))
+                    if !self.tracker.is_tracked(&resolved) && is_not_found_rpc_error(rpc) =>
+                {
+                    None
+                }
                 Err(err) => return Err(map_fs_rpc_error(&args.path, err)),
             }
         } else {
             None
         };
 
-        let write_params = json!({
-            "sessionId": self.rpc.session_id(),
-            "path": resolved.display().to_string(),
-            "content": args.content,
-        });
-        _ = self
-            .rpc
-            .call(
-                "fs/write_text_file",
-                write_params,
-                &ctx.cancel,
-                Some(DEFAULT_CLIENT_RPC_TIMEOUT),
-            )
+        write_text_file(&self.rpc, &resolved, &args.content, &ctx.cancel)
             .await
             .map_err(|err| map_fs_rpc_error(&args.path, err))?;
 
@@ -434,18 +398,7 @@ impl Tool for AcpEditTool {
         let _mutation = self.tracker.lock_mutations().await;
         self.tracker.ensure_tracked(&resolved, &args.path)?;
 
-        let read_params = json!({
-            "sessionId": self.rpc.session_id(),
-            "path": resolved.display().to_string(),
-        });
-        let read_value = self
-            .rpc
-            .call(
-                "fs/read_text_file",
-                read_params,
-                &ctx.cancel,
-                Some(DEFAULT_CLIENT_RPC_TIMEOUT),
-            )
+        let read_value = read_text_file(&self.rpc, &resolved, None, None, &ctx.cancel)
             .await
             .map_err(|err| map_fs_rpc_error(&args.path, err))?;
 
@@ -455,19 +408,7 @@ impl Tool for AcpEditTool {
 
         let updated = apply_atomic_edits(&raw_content, &args.edits, &args.path)?;
 
-        let write_params = json!({
-            "sessionId": self.rpc.session_id(),
-            "path": resolved.display().to_string(),
-            "content": updated,
-        });
-        _ = self
-            .rpc
-            .call(
-                "fs/write_text_file",
-                write_params,
-                &ctx.cancel,
-                Some(DEFAULT_CLIENT_RPC_TIMEOUT),
-            )
+        write_text_file(&self.rpc, &resolved, &updated, &ctx.cancel)
             .await
             .map_err(|err| map_fs_rpc_error(&args.path, err))?;
 
@@ -484,6 +425,64 @@ impl Tool for AcpEditTool {
     }
 }
 
+async fn read_text_file(
+    rpc: &ClientRpcHandle,
+    resolved: &Path,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    cancel: &CancellationToken,
+) -> Result<Value, ClientRpcError> {
+    let mut params = json!({
+        "sessionId": rpc.session_id(),
+        "path": resolved.display().to_string(),
+    });
+    if let Some(offset) = offset {
+        params["line"] = json!(offset);
+    }
+    if let Some(limit) = limit {
+        params["limit"] = json!(limit);
+    }
+    rpc.call(
+        "fs/read_text_file",
+        params,
+        cancel,
+        Some(DEFAULT_CLIENT_RPC_TIMEOUT),
+    )
+    .await
+}
+
+async fn write_text_file(
+    rpc: &ClientRpcHandle,
+    resolved: &Path,
+    content: &str,
+    cancel: &CancellationToken,
+) -> Result<(), ClientRpcError> {
+    let params = json!({
+        "sessionId": rpc.session_id(),
+        "path": resolved.display().to_string(),
+        "content": content,
+    });
+    _ = rpc
+        .call(
+            "fs/write_text_file",
+            params,
+            cancel,
+            Some(DEFAULT_CLIENT_RPC_TIMEOUT),
+        )
+        .await?;
+    Ok(())
+}
+
+fn is_not_found_rpc_error(err: &RpcError) -> bool {
+    if err.code == ACP_RESOURCE_NOT_FOUND_CODE {
+        return true;
+    }
+    let lower = err.message.to_ascii_lowercase();
+    lower.contains("not found")
+        || lower.contains("no such file")
+        || lower.contains("does not exist")
+}
+
 fn resolve_normalized_path(ctx: &ToolContext, raw: &str) -> Result<PathBuf, ToolError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -498,11 +497,13 @@ fn normalize_lexical_path(path: &Path) -> PathBuf {
     for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::ParentDir => {
-                if !normalized.pop() {
-                    normalized.push(component.as_os_str());
+            Component::ParentDir => match normalized.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normalized.pop();
                 }
-            }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => normalized.push(component.as_os_str()),
+            },
             other => normalized.push(other.as_os_str()),
         }
     }
@@ -666,18 +667,6 @@ fn build_diff_block(path: &str, old_text: Option<&str>, new_text: &str) -> Displ
         (old_text.map(str::to_owned), Some(new_text.to_owned()))
     };
 
-    let mut summary = String::new();
-    if let Some(old) = old_text {
-        _ = writeln!(summary, "--- {path}");
-        _ = writeln!(summary, "+++ {path}");
-        for line in old.lines().take(20) {
-            _ = writeln!(summary, "-{line}");
-        }
-    }
-    for line in new_text.lines().take(20) {
-        _ = writeln!(summary, "+{line}");
-    }
-
     DisplayBlock::Diff {
         path: Some(path.to_owned()),
         lang: lang_from_path(path),
@@ -686,7 +675,7 @@ fn build_diff_block(path: &str, old_text: Option<&str>, new_text: &str) -> Displ
         deletions: None,
         old_text: stored_old,
         new_text: stored_new,
-        content: summary.trim_end_matches('\n').to_owned(),
+        content: String::new(),
         truncated: false,
         omitted_lines: None,
     }
@@ -705,13 +694,6 @@ fn first_differing_line(old_text: &str, new_text: &str) -> Option<usize> {
     }
 }
 
-fn attach_display(output: ToolOutput, display: &ToolDisplay) -> ToolOutput {
-    match serde_json::to_value(display) {
-        Ok(value) => output.with_display(value),
-        Err(_) => output,
-    }
-}
-
 fn map_fs_rpc_error(display_path: &str, err: ClientRpcError) -> ToolError {
     match err {
         ClientRpcError::Rpc(rpc) => {
@@ -726,15 +708,134 @@ fn map_fs_rpc_error(display_path: &str, err: ClientRpcError) -> ToolError {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use ox_core::tools::{Tool as _, ToolContext, ToolError};
     use ox_jsonrpc::{Response as RpcResponse, RpcError};
     use serde_json::{Value, json};
 
-    use super::{AcpEditTool, AcpReadTool, AcpWriteTool, ProxiedFileTracker};
+    use super::{
+        AcpEditTool, AcpReadTool, AcpWriteTool, EditOp, ProxiedFileTracker, apply_atomic_edits,
+        normalize_lexical_path, validate_edits,
+    };
     use crate::client_rpc::{ClientRpcHandle, PendingClientRpcRegistry};
     use crate::writer::OutboundWriter;
+
+    #[test]
+    fn normalize_lexical_path_handles_root_clamping_and_relative_parents() {
+        let cases = [
+            ("/../etc/hosts", "/etc/hosts"),
+            ("/a/b/../c/./d", "/a/c/d"),
+            ("../../a.txt", "../../a.txt"),
+            ("./x/../y/z.rs", "y/z.rs"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                normalize_lexical_path(Path::new(input)),
+                PathBuf::from(expected),
+                "input: {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_and_apply_atomic_edits_cover_edge_cases() {
+        assert!(matches!(
+            validate_edits(&[]),
+            Err(ToolError::InvalidArgs(_))
+        ));
+        assert!(matches!(
+            validate_edits(&[EditOp {
+                old_text: String::new(),
+                new_text: "x".to_owned(),
+                replace_all: false,
+            }]),
+            Err(ToolError::InvalidArgs(_))
+        ));
+        assert!(matches!(
+            validate_edits(&[EditOp {
+                old_text: "same".to_owned(),
+                new_text: "same".to_owned(),
+                replace_all: false,
+            }]),
+            Err(ToolError::InvalidArgs(_))
+        ));
+
+        let multi = apply_atomic_edits(
+            "alpha\nbeta\ngamma\n",
+            &[
+                EditOp {
+                    old_text: "alpha".to_owned(),
+                    new_text: "ALPHA".to_owned(),
+                    replace_all: false,
+                },
+                EditOp {
+                    old_text: "gamma".to_owned(),
+                    new_text: "GAMMA".to_owned(),
+                    replace_all: false,
+                },
+            ],
+            "f.txt",
+        )
+        .expect("multi edit");
+        assert_eq!(multi, "ALPHA\nbeta\nGAMMA\n");
+
+        let replaced_all = apply_atomic_edits(
+            "foo bar foo",
+            &[EditOp {
+                old_text: "foo".to_owned(),
+                new_text: "baz".to_owned(),
+                replace_all: true,
+            }],
+            "f.txt",
+        )
+        .expect("replace_all");
+        assert_eq!(replaced_all, "baz bar baz");
+
+        let overlap = apply_atomic_edits(
+            "alpha beta gamma",
+            &[
+                EditOp {
+                    old_text: "alpha beta".to_owned(),
+                    new_text: "X".to_owned(),
+                    replace_all: false,
+                },
+                EditOp {
+                    old_text: "beta gamma".to_owned(),
+                    new_text: "Y".to_owned(),
+                    replace_all: false,
+                },
+            ],
+            "f.txt",
+        );
+        assert!(matches!(overlap, Err(ToolError::PreconditionFailed(_))));
+
+        let ambiguous = apply_atomic_edits(
+            "dup dup",
+            &[EditOp {
+                old_text: "dup".to_owned(),
+                new_text: "x".to_owned(),
+                replace_all: false,
+            }],
+            "f.txt",
+        );
+        assert!(matches!(ambiguous, Err(ToolError::PreconditionFailed(_))));
+
+        let overlapping_single = apply_atomic_edits(
+            "aaa",
+            &[EditOp {
+                old_text: "aa".to_owned(),
+                new_text: "b".to_owned(),
+                replace_all: false,
+            }],
+            "f.txt",
+        );
+        assert!(matches!(
+            overlapping_single,
+            Err(ToolError::PreconditionFailed(_))
+        ));
+    }
 
     #[tokio::test]
     async fn acp_read_write_edit_enforce_tracking_and_preserve_bom_crlf() {
@@ -771,13 +872,13 @@ mod tests {
         assert_eq!(req["params"]["path"], "/workspace/a.txt");
         assert!(registry.resolve(RpcResponse::ok(
             req["id"].clone(),
-            json!({ "content": "\u{FEFF}hello\r\nworld\r\n" })
+            json!({ "content": "\u{FEFF}hello\r\nworld\r\n" }),
         )));
         let read_out = read_task.await.expect("join").expect("read ok");
         assert!(read_out.content.contains("1\t\u{FEFF}hello"));
         assert!(read_out.content.contains("2\tworld"));
 
-        // Edit the tracked file; verify BOM and CRLF are preserved and diff display is attached.
+        // Edit the tracked file, verifying BOM and CRLF are preserved and diff display is attached.
         let edit_task = tokio::spawn({
             let ctx = ctx.clone();
             async move {
@@ -796,7 +897,7 @@ mod tests {
         assert_eq!(r1["method"], "fs/read_text_file");
         assert!(registry.resolve(RpcResponse::ok(
             r1["id"].clone(),
-            json!({ "content": "\u{FEFF}hello\r\nworld\r\n" })
+            json!({ "content": "\u{FEFF}hello\r\nworld\r\n" }),
         )));
         let w1 = serde_json::from_str::<Value>(&out_rx.recv().await.expect("w1")).expect("json");
         assert_eq!(w1["method"], "fs/write_text_file");
@@ -815,7 +916,7 @@ mod tests {
         assert_eq!(r2["method"], "fs/read_text_file");
         assert!(registry.resolve(RpcResponse::err(
             r2["id"].clone(),
-            RpcError::invalid_params("file not found")
+            RpcError::invalid_params("file not found"),
         )));
         let w2 = serde_json::from_str::<Value>(&out_rx.recv().await.expect("w2")).expect("json");
         assert_eq!(w2["method"], "fs/write_text_file");
@@ -825,5 +926,106 @@ mod tests {
         let write_out = write_task.await.expect("join").expect("write ok");
         assert!(write_out.content.contains("Wrote 6 bytes to new.txt"));
         assert!(write_out.display.is_some());
+    }
+
+    #[tokio::test]
+    async fn acp_write_enforces_stale_drift_read_errors_and_can_read_false() {
+        let (writer, mut out_rx, _closed) = OutboundWriter::channel();
+        let registry = Arc::new(PendingClientRpcRegistry::new());
+        let rpc = ClientRpcHandle::new("session-fs".to_owned(), writer, Arc::clone(&registry));
+        let tracker = Arc::new(ProxiedFileTracker::new());
+
+        let read_tool = AcpReadTool::new(rpc.clone(), Arc::clone(&tracker));
+        let write_with_read = AcpWriteTool::new(rpc.clone(), Arc::clone(&tracker), true);
+        let write_only = AcpWriteTool::new(rpc, Arc::clone(&tracker), false);
+        let ctx = ToolContext::new("/workspace");
+
+        // Non-not-found read error (permission denied) must propagate instead of overwriting.
+        let perm_task = tokio::spawn({
+            let ctx = ctx.clone();
+            let write_with_read =
+                AcpWriteTool::new(write_with_read.rpc.clone(), Arc::clone(&tracker), true);
+            async move {
+                write_with_read
+                    .execute(&ctx, json!({ "path": "secret.txt", "content": "x" }))
+                    .await
+            }
+        });
+        let perm_req =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("perm req")).expect("json");
+        assert!(registry.resolve(RpcResponse::err(
+            perm_req["id"].clone(),
+            RpcError::internal_error("permission denied"),
+        )));
+        let perm_err = perm_task
+            .await
+            .expect("join")
+            .expect_err("permission denied must propagate");
+        assert!(
+            matches!(perm_err, ToolError::PreconditionFailed(msg) if msg.contains("permission denied"))
+        );
+
+        // Full read followed by external modification triggers drift rejection on overwrite.
+        let read_task = tokio::spawn({
+            let ctx = ctx.clone();
+            async move {
+                read_tool
+                    .execute(&ctx, json!({ "path": "drift.txt" }))
+                    .await
+            }
+        });
+        let r1 = serde_json::from_str::<Value>(&out_rx.recv().await.expect("r1")).expect("json");
+        assert!(registry.resolve(RpcResponse::ok(
+            r1["id"].clone(),
+            json!({ "content": "v1\n" }),
+        )));
+        _ = read_task.await.expect("join").expect("read ok");
+
+        let drift_task = tokio::spawn({
+            let ctx = ctx.clone();
+            async move {
+                write_with_read
+                    .execute(&ctx, json!({ "path": "drift.txt", "content": "v3\n" }))
+                    .await
+            }
+        });
+        let r2 = serde_json::from_str::<Value>(&out_rx.recv().await.expect("r2")).expect("json");
+        assert!(registry.resolve(RpcResponse::ok(
+            r2["id"].clone(),
+            json!({ "content": "v2-external\n" }),
+        )));
+        let drift_err = drift_task
+            .await
+            .expect("join")
+            .expect_err("stale drift must fail");
+        assert!(
+            matches!(drift_err, ToolError::PreconditionFailed(msg) if msg.contains("changed since it was last read"))
+        );
+
+        // Partial read records a tracked entry without clobbering an existing full hash.
+        tracker.record_partial(PathBuf::from("/workspace/drift.txt"));
+        assert!(
+            tracker
+                .check_unchanged(Path::new("/workspace/drift.txt"), "v1\n", "drift.txt")
+                .is_ok()
+        );
+        assert!(
+            tracker
+                .check_unchanged(Path::new("/workspace/drift.txt"), "v2\n", "drift.txt")
+                .is_err()
+        );
+
+        // When can_read == false, write skips fs/read_text_file and writes directly.
+        let direct_task = tokio::spawn(async move {
+            write_only
+                .execute(&ctx, json!({ "path": "direct.txt", "content": "ok\n" }))
+                .await
+        });
+        let w_req =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("w_req")).expect("json");
+        assert_eq!(w_req["method"], "fs/write_text_file");
+        assert!(registry.resolve(RpcResponse::ok(w_req["id"].clone(), json!({}))));
+        let direct_out = direct_task.await.expect("join").expect("direct write ok");
+        assert!(direct_out.content.contains("Wrote 3 bytes to direct.txt"));
     }
 }

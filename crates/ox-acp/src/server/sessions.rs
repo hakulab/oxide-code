@@ -603,6 +603,7 @@ where
         mpsc::UnboundedReceiver<PendingAcpPermission>,
         Option<Arc<ProxiedTerminalRegistry>>,
     ) {
+        self.client_rpc.reopen_session(&session_id);
         let (permission_handler, permission_rx) = permission_channel();
         let subagent_permission_handler = permission_handler.for_subagent();
         let effective = self
@@ -637,18 +638,9 @@ where
 
         let terminal_registry = if effective.terminal {
             let registry = Arc::new(ProxiedTerminalRegistry::new(rpc.clone()));
-            tool_overrides.push(Arc::new(AcpBashTool::new(
-                rpc.clone(),
-                Arc::clone(&registry),
-            )));
-            tool_overrides.push(Arc::new(AcpBashOutputTool::new(
-                rpc.clone(),
-                Arc::clone(&registry),
-            )));
-            tool_overrides.push(Arc::new(AcpBashStopTool::new(
-                rpc.clone(),
-                Arc::clone(&registry),
-            )));
+            tool_overrides.push(Arc::new(AcpBashTool::new(Arc::clone(&registry))));
+            tool_overrides.push(Arc::new(AcpBashOutputTool::new(Arc::clone(&registry))));
+            tool_overrides.push(Arc::new(AcpBashStopTool::new(Arc::clone(&registry))));
             Some(registry)
         } else {
             None
@@ -687,6 +679,7 @@ where
 
     async fn shutdown_and_await_session(&mut self, session_id: &str) {
         if let Some(old) = self.sessions.remove(session_id) {
+            self.client_rpc.close_session(session_id);
             _ = old.cmd_tx.send(SessionCommand::Shutdown);
             _ = old.join.await;
         }
@@ -695,6 +688,7 @@ where
 
     async fn await_closing_session(&mut self, session_id: &str) {
         if let Some(handles) = self.closing_tasks.remove(session_id) {
+            self.client_rpc.close_session(session_id);
             _ = join_all(handles).await;
         }
     }

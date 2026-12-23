@@ -29,10 +29,9 @@ use self::protocol::{AcpClientCapabilities, InitializeParams};
 use crate::client_rpc::{CLIENT_RPC_ID_PREFIX, PendingClientRpcRegistry};
 use crate::session_worker::{PendingPermissionRegistry, SessionCommand, SessionHandle};
 use crate::writer::{OutboundWriter, run_writer_loop};
-use crate::{AcpServerConfig, AcpSession, AcpSessionRequest};
+use crate::{ACP_CANCEL_REQUEST_METHOD, AcpServerConfig, AcpSession, AcpSessionRequest};
 
 const ACP_PROTOCOL_VERSION: u32 = 1;
-const CANCEL_REQUEST_UNDERSCORE_METHOD: &str = "$/cancel_request";
 
 pub(crate) async fn serve_stdio<R, W, F, Fut>(
     reader: R,
@@ -144,6 +143,7 @@ where
     }
 
     async fn shutdown_all(&mut self, shutdown_id: Option<Value>) -> Result<()> {
+        self.client_rpc.cancel_all();
         let mut handles: Vec<JoinHandle<()>> = Vec::new();
         for (_, handle) in self.sessions.drain() {
             _ = handle.cmd_tx.send(SessionCommand::Shutdown);
@@ -153,7 +153,6 @@ where
             handles.append(&mut closing);
         }
         _ = join_all(handles).await;
-        self.client_rpc.cancel_all();
 
         if let Some(id) = shutdown_id {
             _ = self.writer.send_result(id, json!({})).await?;
@@ -221,7 +220,7 @@ where
                 self.handle_session_cancel(req.id, req.params).await?;
             }
 
-            CANCEL_REQUEST_UNDERSCORE_METHOD | CANCEL_REQUEST_METHOD => {
+            ACP_CANCEL_REQUEST_METHOD | CANCEL_REQUEST_METHOD => {
                 self.handle_cancel_request(&req.method, req.id, req.params)
                     .await?;
             }

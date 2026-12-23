@@ -19,31 +19,6 @@ use tempfile::TempDir;
 
 use super::support::{StubBashTool, StubReadTool, TestHarness};
 
-fn build_session_from_request<W: Wire + 'static>(
-    req: AcpSessionRequest,
-    wire: Arc<W>,
-    default_cwd: PathBuf,
-) -> AcpSession {
-    let mut registry = ToolRegistry::new();
-    registry.register(Arc::new(StubReadTool));
-    registry.register(Arc::new(StubBashTool));
-    for tool in req.tool_overrides {
-        registry.register(tool);
-    }
-    if let Some(handler) = req.elicitation_handler
-        && handler.supports_form()
-    {
-        registry.register(Arc::new(AskUserTool::new(handler)));
-    }
-    let agent = AgentTestBuilder::new(req.cwd.unwrap_or(default_cwd))
-        .wire(wire)
-        .tools(registry)
-        .session_mode(SessionMode::Yolo)
-        .build()
-        .with_permission_handler(req.permission_handler);
-    AcpSession::new(agent)
-}
-
 #[tokio::test]
 async fn initialize_advertises_mcp_capabilities_and_parses_client_capabilities() -> Result<()> {
     let dir = TempDir::new()?;
@@ -90,7 +65,7 @@ async fn initialize_advertises_mcp_capabilities_and_parses_client_capabilities()
         json!({ "http": true, "sse": false })
     );
 
-    let _session_id = harness.new_session(2).await?;
+    _ = harness.new_session(2).await?;
     let mut names = seen_overrides.lock().expect("lock").clone();
     names.sort();
     assert_eq!(
@@ -142,7 +117,7 @@ async fn fs_proxying_routes_read_write_edit_and_emits_diff_updates() -> Result<(
             })),
         )
         .await?;
-    let _init = harness.read().await?;
+    _ = harness.read().await?;
     let session_id = harness.new_session(2).await?;
 
     let files = Arc::new(Mutex::new(BTreeMap::from([(
@@ -653,7 +628,7 @@ async fn mcp_servers_validation_and_session_teardown_hook() -> Result<()> {
         .as_str()
         .expect("sessionId")
         .to_owned();
-    let _avail_cmds = harness.read().await?;
+    _ = harness.read().await?;
 
     let servers = captured_servers.lock().expect("lock").clone();
     assert_eq!(servers.len(), 2);
@@ -675,4 +650,29 @@ async fn mcp_servers_validation_and_session_teardown_hook() -> Result<()> {
     assert!(shutdown_fired.load(Ordering::SeqCst));
 
     harness.shutdown(22).await
+}
+
+fn build_session_from_request<W: Wire + 'static>(
+    req: AcpSessionRequest,
+    wire: Arc<W>,
+    default_cwd: PathBuf,
+) -> AcpSession {
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(StubReadTool));
+    registry.register(Arc::new(StubBashTool));
+    for tool in req.tool_overrides {
+        registry.register(tool);
+    }
+    if let Some(handler) = req.elicitation_handler
+        && handler.supports_form()
+    {
+        registry.register(Arc::new(AskUserTool::new(handler)));
+    }
+    let agent = AgentTestBuilder::new(req.cwd.unwrap_or(default_cwd))
+        .wire(wire)
+        .tools(registry)
+        .session_mode(SessionMode::Yolo)
+        .build()
+        .with_permission_handler(req.permission_handler);
+    AcpSession::new(agent)
 }

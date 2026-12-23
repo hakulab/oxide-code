@@ -32,12 +32,22 @@ use ox_core::plugin::PluginLifecycleEvent;
 use ox_core::prompt::PromptSection;
 use ox_core::session::SessionStore;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle};
-use ox_core::tools::Tool;
+use ox_core::tools::{Tool, ToolOutput};
 use ox_jsonrpc::RpcError;
+use ox_protocol::display::ToolDisplay;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
 pub use config::AcpConfig;
+
+pub(crate) const ACP_CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
+
+pub(crate) fn attach_display(output: ToolOutput, display: &ToolDisplay) -> ToolOutput {
+    match serde_json::to_value(display) {
+        Ok(value) => output.with_display(value),
+        Err(_) => output,
+    }
+}
 
 /// Configuration for the ACP JSON-RPC 2.0 stdio server.
 pub struct AcpServerConfig {
@@ -93,8 +103,8 @@ impl AcpServerConfig {
     }
 }
 
-/// Validated session-scoped MCP server entry supplied by an ACP client in `session/new` or
-/// `session/load`.
+/// Validated session-scoped MCP server entry supplied by an ACP client in `session/new`,
+/// `session/load`, `session/resume`, or `session/fork`.
 #[derive(Clone, PartialEq, Eq)]
 pub enum AcpMcpServer {
     /// Local stdio MCP server spawned as a child process.
@@ -171,8 +181,7 @@ pub struct AcpSessionRequest {
     /// Permission handler bridging background subagent tool approval requests back over ACP stdio
     /// with session-scoped lifetime.
     pub subagent_permission_handler: Arc<dyn PermissionHandler>,
-    /// Session-scoped tool overrides (for example client-proxied `read`, `write`, `edit`, `bash`,
-    /// `bash_output`, and `bash_stop`) layered ahead of workspace plugins.
+    /// Session-scoped tool overrides layered ahead of workspace plugins.
     pub tool_overrides: Vec<Arc<dyn Tool>>,
     /// Optional frontend elicitation handler bridging `elicitation/create` to the ACP client.
     pub elicitation_handler: Option<Arc<dyn ElicitationHandler>>,

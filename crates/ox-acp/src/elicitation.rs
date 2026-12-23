@@ -86,6 +86,16 @@ impl ElicitationHandler for AcpElicitationHandler {
     }
 }
 
+fn map_rpc_error(err: ClientRpcError) -> ElicitationError {
+    match err {
+        ClientRpcError::Cancelled => ElicitationError::Cancelled,
+        ClientRpcError::Rpc(rpc) => ElicitationError::Rejected(rpc.message),
+        ClientRpcError::Closed | ClientRpcError::Timeout(_) => {
+            ElicitationError::Transport(err.to_string())
+        }
+    }
+}
+
 fn parse_elicitation_outcome(value: &Value) -> Result<ElicitationOutcome, ElicitationError> {
     let Some(obj) = value.as_object() else {
         return Err(ElicitationError::Transport(
@@ -126,18 +136,9 @@ fn parse_elicitation_outcome(value: &Value) -> Result<ElicitationOutcome, Elicit
     }
 }
 
-fn map_rpc_error(err: ClientRpcError) -> ElicitationError {
-    match err {
-        ClientRpcError::Cancelled => ElicitationError::Cancelled,
-        ClientRpcError::Rpc(rpc) => ElicitationError::Rejected(rpc.message),
-        ClientRpcError::Closed | ClientRpcError::Timeout(_) => {
-            ElicitationError::Transport(err.to_string())
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use ox_core::agent::CancellationToken;
@@ -148,9 +149,90 @@ mod tests {
     use ox_jsonrpc::Response as RpcResponse;
     use serde_json::{Value, json};
 
-    use super::AcpElicitationHandler;
+    use super::{AcpElicitationHandler, parse_elicitation_outcome};
     use crate::client_rpc::{ClientRpcHandle, PendingClientRpcRegistry};
     use crate::writer::OutboundWriter;
+
+    #[test]
+    fn parse_elicitation_outcome_handles_all_actions_and_malformed_payloads() {
+        let mut expected_content = BTreeMap::new();
+        expected_content.insert("k".to_owned(), json!("v"));
+        assert_eq!(
+            parse_elicitation_outcome(&json!({ "action": "accept", "content": { "k": "v" } })),
+            Ok(ElicitationOutcome::Accept {
+                content: Some(expected_content),
+            })
+        );
+        assert_eq!(
+            parse_elicitation_outcome(&json!({ "action": "accept" })),
+            Ok(ElicitationOutcome::Accept { content: None })
+        );
+        assert_eq!(
+            parse_elicitation_outcome(&json!({ "action": "decline" })),
+            Ok(ElicitationOutcome::Decline)
+        );
+        assert_eq!(
+            parse_elicitation_outcome(&json!({ "action": "cancel" })),
+            Ok(ElicitationOutcome::Cancel)
+        );
+
+        for invalid in [
+            json!("not-an-object"),
+            json!({}),
+            json!({ "action": "accept", "content": ["bad"] }),
+            json!({ "action": "unknown" }),
+        ] {
+            assert!(
+                matches!(
+                    parse_elicitation_outcome(&invalid),
+                    Err(ElicitationError::Transport(_))
+                ),
+                "expected transport error for {invalid}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn acp_elicitation_handler_roundtrips_url_mode() {
+        let (writer, mut out_rx, _closed) = OutboundWriter::channel();
+        let registry = Arc::new(PendingClientRpcRegistry::new());
+        let rpc = ClientRpcHandle::new("session-url".to_owned(), writer, Arc::clone(&registry));
+        let handler = AcpElicitationHandler::new(rpc, false, true);
+
+        assert!(!handler.supports_form());
+        assert!(handler.supports_url());
+
+        let url_task = tokio::spawn(async move {
+            handler
+                .elicit(
+                    ElicitationRequest {
+                        message: "Authorize in browser".to_owned(),
+                        mode: ElicitationMode::Url {
+                            url: "https://example.com/auth".to_owned(),
+                            elicitation_id: "elicit-42".to_owned(),
+                        },
+                    },
+                    CancellationToken::new(),
+                )
+                .await
+        });
+
+        let raw = out_rx.recv().await.expect("outbound request");
+        let parsed: Value = serde_json::from_str(&raw).expect("json");
+        assert_eq!(parsed["method"], "elicitation/create");
+        assert_eq!(parsed["params"]["mode"], "url");
+        assert_eq!(parsed["params"]["url"], "https://example.com/auth");
+        assert_eq!(parsed["params"]["elicitationId"], "elicit-42");
+
+        assert!(registry.resolve(RpcResponse::ok(
+            parsed["id"].clone(),
+            json!({ "action": "accept" }),
+        )));
+        assert_eq!(
+            url_task.await.expect("join"),
+            Ok(ElicitationOutcome::Accept { content: None })
+        );
+    }
 
     #[tokio::test]
     async fn acp_elicitation_handler_roundtrips_form_and_checks_mode_support() {

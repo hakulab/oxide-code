@@ -179,9 +179,10 @@ impl AcpSessionFactory {
         let prompt_sections =
             flatten_plugin_prompt_sections(&self.plugins.clients, &prompt_sections_by_plugin);
         let (mailbox, team, team_event_rx) = self.build_session_team();
-        let (session_overlay, session_mcp_client) = self
+        let session_overlay = self
             .build_session_overlay(req.mcp_servers, req.tool_overrides, req.elicitation_handler)
             .await?;
+        let session_mcp_client = session_overlay.session_mcp_client.clone();
         let assembly = SessionAssembly {
             workdir,
             trust,
@@ -239,48 +240,6 @@ impl AcpSessionFactory {
             is_trusted,
             session_id: req.session_id,
         }))
-    }
-
-    async fn build_session_overlay(
-        &self,
-        mcp_servers: Vec<AcpMcpServer>,
-        tool_overrides: Vec<Arc<dyn ox_core::tools::Tool>>,
-        elicitation_handler: Option<Arc<dyn ox_core::elicitation::ElicitationHandler>>,
-    ) -> Result<(SessionToolOverlay, Option<Arc<PluginClient>>)> {
-        let overridden_mcp_servers: Vec<String> = mcp_servers
-            .iter()
-            .map(|server| server.name().to_owned())
-            .collect();
-        let session_mcp_client = if mcp_servers.is_empty() {
-            None
-        } else {
-            Some(self.spawn_session_mcp(&mcp_servers).await?)
-        };
-        let overlay = SessionToolOverlay {
-            overridden_mcp_servers,
-            session_mcp_client: session_mcp_client.clone(),
-            tool_overrides,
-            elicitation_handler,
-        };
-        Ok((overlay, session_mcp_client))
-    }
-
-    async fn spawn_session_mcp(&self, servers: &[AcpMcpServer]) -> Result<Arc<PluginClient>> {
-        let Some(binary_path) = resolve_official_plugin_binary("mcp") else {
-            bail!("ox-plugin-mcp binary not found; cannot start session-scoped MCP servers");
-        };
-        let plugin_cfg = PluginConfig {
-            name: "acp-session-mcp".to_owned(),
-            command: vec![binary_path.to_string_lossy().into_owned()],
-            enabled: Some(true),
-            timeout_ms: Some(0),
-            startup_timeout_ms: Some(0),
-            env: BTreeMap::new(),
-            config: build_session_mcp_plugin_config(servers),
-        };
-        spawn_single_plugin(&plugin_cfg, &self.plugins.host_callback, None)
-            .await
-            .context("failed to start session-scoped ox-plugin-mcp")
     }
 
     fn resolve_session_reasoning_effort(&self, catalog: &ModelCatalog) -> Option<ReasoningEffort> {
@@ -402,6 +361,47 @@ impl AcpSessionFactory {
                 .with_event_sender(team_event_tx),
         );
         (mailbox, team, team_event_rx)
+    }
+
+    async fn build_session_overlay(
+        &self,
+        mcp_servers: Vec<AcpMcpServer>,
+        tool_overrides: Vec<Arc<dyn ox_core::tools::Tool>>,
+        elicitation_handler: Option<Arc<dyn ox_core::elicitation::ElicitationHandler>>,
+    ) -> Result<SessionToolOverlay> {
+        let overridden_mcp_servers: Vec<String> = mcp_servers
+            .iter()
+            .map(|server| server.name().to_owned())
+            .collect();
+        let session_mcp_client = if mcp_servers.is_empty() {
+            None
+        } else {
+            Some(self.spawn_session_mcp(&mcp_servers).await?)
+        };
+        Ok(SessionToolOverlay {
+            overridden_mcp_servers,
+            session_mcp_client,
+            tool_overrides,
+            elicitation_handler,
+        })
+    }
+
+    async fn spawn_session_mcp(&self, servers: &[AcpMcpServer]) -> Result<Arc<PluginClient>> {
+        let Some(binary_path) = resolve_official_plugin_binary("mcp") else {
+            bail!("ox-plugin-mcp binary not found; cannot start session-scoped MCP servers");
+        };
+        let plugin_cfg = PluginConfig {
+            name: "acp-session-mcp".to_owned(),
+            command: vec![binary_path.to_string_lossy().into_owned()],
+            enabled: Some(true),
+            timeout_ms: Some(0),
+            startup_timeout_ms: Some(0),
+            env: BTreeMap::new(),
+            config: build_session_mcp_plugin_config(servers),
+        };
+        spawn_single_plugin(&plugin_cfg, &self.plugins.host_callback, None)
+            .await
+            .context("failed to start session-scoped ox-plugin-mcp")
     }
 
     fn build_session_tools(
