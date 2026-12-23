@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use anstyle::{Ansi256Color, AnsiColor, Color, Effects, Reset, RgbColor};
-use anstyle_parse::{Params, Parser, Perform};
+use anstyle_parse::{Params, Parser, Perform, Utf8Parser};
 
 use super::{Style, StyledSpan};
 
@@ -13,9 +13,8 @@ use super::{Style, StyledSpan};
 /// Supports 16-color, 256-color, and 24-bit RGB foreground / background codes plus standard SGR
 /// effects and resets. Non-SGR escape sequences are stripped cleanly.
 pub fn parse_ansi_spans(input: &str) -> Vec<StyledSpan> {
-    let mut parser: Parser = Parser::default();
     let mut collector = SpanCollector::default();
-    advance_ansi(&mut parser, &mut collector, input);
+    advance_ansi(&mut collector, input);
     collector.finish()
 }
 
@@ -70,40 +69,11 @@ pub fn sanitize_plain_text(input: &str) -> Cow<'_, str> {
         return Cow::Borrowed(input);
     }
 
-    let mut parser: Parser = Parser::default();
     let mut sanitizer = PlainTextSanitizer {
         out: String::with_capacity(input.len()),
     };
-    advance_ansi(&mut parser, &mut sanitizer, input);
+    advance_ansi(&mut sanitizer, input);
     Cow::Owned(sanitizer.out)
-}
-
-fn advance_ansi<P: Perform>(parser: &mut Parser, perform: &mut P, input: &str) {
-    let mut utf8 = [0u8; 4];
-
-    for ch in input.chars() {
-        match u32::from(ch) {
-            code @ 0x00..=0x7f => {
-                if let Ok(byte) = u8::try_from(code) {
-                    parser.advance(perform, byte);
-                }
-            }
-            // Translate 8-bit C1 controls (`U+0080..=U+009F`) to their 7-bit ECMA-48 `ESC`
-            // equivalents so `anstyle_parse`'s UTF-8 parser processes C1 control sequences.
-            // Without translation, it prints them as two-byte UTF-8 characters.
-            code @ 0x80..=0x9f => {
-                if let Ok(byte) = u8::try_from(code - 0x40) {
-                    parser.advance(perform, b'\x1b');
-                    parser.advance(perform, byte);
-                }
-            }
-            _ => {
-                for &byte in ch.encode_utf8(&mut utf8).as_bytes() {
-                    parser.advance(perform, byte);
-                }
-            }
-        }
-    }
 }
 
 struct PlainTextSanitizer {
@@ -151,6 +121,25 @@ pub fn render_ansi_line(spans: &[StyledSpan]) -> String {
     }
 
     out
+}
+
+fn advance_ansi(perform: &mut impl Perform, input: &str) {
+    let mut parser = Parser::<Utf8Parser>::new();
+    let mut utf8 = [0u8; 4];
+
+    for ch in input.chars() {
+        // Translate 8-bit C1 controls (`U+0080..=U+009F`) to their 7-bit ECMA-48 `ESC`
+        // equivalents so `anstyle_parse`'s UTF-8 parser processes C1 control sequences.
+        // Without translation, it prints them as two-byte UTF-8 characters.
+        if let Ok(byte @ 0x80..=0x9f) = u8::try_from(ch) {
+            parser.advance(perform, b'\x1b');
+            parser.advance(perform, byte - 0x40);
+        } else {
+            for &byte in ch.encode_utf8(&mut utf8).as_bytes() {
+                parser.advance(perform, byte);
+            }
+        }
+    }
 }
 
 fn apply_sgr_params(style: &mut Style, params: &[u16]) {

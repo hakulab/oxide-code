@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use anstyle_parse::{Parser, Perform};
+use anstyle_parse::{Parser, Perform, Utf8Parser};
 use anyhow::{Error, anyhow};
 use ox_protocol::display::sanitize_single_line_checked;
 use regex::Regex;
@@ -127,32 +127,22 @@ fn redact_diagnostic_preview(input: &str) -> Option<String> {
 }
 
 fn strip_ansi_escapes(input: &str) -> String {
-    let mut parser: Parser = Parser::default();
+    let mut parser = Parser::<Utf8Parser>::new();
     let mut collector = PlainTextCollector {
         out: String::with_capacity(input.len()),
     };
     let mut utf8 = [0u8; 4];
 
     for ch in input.chars() {
-        match u32::from(ch) {
-            code @ 0x00..=0x7f => {
-                if let Ok(byte) = u8::try_from(code) {
-                    parser.advance(&mut collector, byte);
-                }
-            }
-            // Translate 8-bit C1 controls (`U+0080..=U+009F`) to their 7-bit ECMA-48 `ESC`
-            // equivalents so `anstyle_parse`'s UTF-8 parser strips C1 control sequences
-            // (it otherwise prints them as two-byte UTF-8 characters).
-            code @ 0x80..=0x9f => {
-                if let Ok(byte) = u8::try_from(code - 0x40) {
-                    parser.advance(&mut collector, b'\x1b');
-                    parser.advance(&mut collector, byte);
-                }
-            }
-            _ => {
-                for &byte in ch.encode_utf8(&mut utf8).as_bytes() {
-                    parser.advance(&mut collector, byte);
-                }
+        // Translate 8-bit C1 controls (`U+0080..=U+009F`) to their 7-bit ECMA-48 `ESC`
+        // equivalents so `anstyle_parse`'s UTF-8 parser strips C1 control sequences.
+        // Without translation, it prints them as two-byte UTF-8 characters.
+        if let Ok(byte @ 0x80..=0x9f) = u8::try_from(ch) {
+            parser.advance(&mut collector, b'\x1b');
+            parser.advance(&mut collector, byte - 0x40);
+        } else {
+            for &byte in ch.encode_utf8(&mut utf8).as_bytes() {
+                parser.advance(&mut collector, byte);
             }
         }
     }
@@ -259,6 +249,11 @@ mod tests {
                 "prefix Bearer [REDACTED] suffix",
             ),
             (
+                "standalone Bearer with prior redaction and suffix",
+                "prefix Bearer [REDACTED]/secret_tail suffix",
+                "prefix Bearer [REDACTED] suffix",
+            ),
+            (
                 "standalone Basic",
                 "Basic dXNlcjpzdXBlcnNlY3JldA==",
                 "Basic [REDACTED]",
@@ -273,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn redacts_known_prefixes_and_kv_secrets_while_preserving_benign_text() {
+    fn redacts_known_secret_prefixes_and_jwt_tokens() {
         // cspell:ignore AKIAFAKEAWSKEY glpat xoxb
         assert_redacted_cases(&[
             (
