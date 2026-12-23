@@ -26,6 +26,12 @@ export default defineConfig({
       description: 'Minimal Rust core AI coding agent harness with external extension protocols.',
       favicon: '/assets/icon.svg',
 
+      logo: {
+        light: './src/assets/logo-light.svg',
+        dark: './src/assets/logo-dark.svg',
+        alt: 'oxide-code',
+      },
+
       editLink: {
         baseUrl: `${REPO_URL}/edit/main/website/`,
       },

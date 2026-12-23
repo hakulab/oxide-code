@@ -13,6 +13,15 @@
   --sl-content-width: 50rem;
 }
 
+.site-title {
+  gap: 0.625rem;
+}
+
+.site-title img {
+  height: 1.75rem;
+  width: 1.75rem;
+}
+
 @media screen and (min-width: 72rem) {
   .right-sidebar-container {
     width: max(
