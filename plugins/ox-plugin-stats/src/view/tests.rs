@@ -390,8 +390,8 @@ fn context_tab_renders_session_prompt_cache_hit_ratio_only_when_nonzero() {
     );
     let plain_without_cache = tab_plain(&view_without_cache, 3);
     assert!(
-        !plain_without_cache.contains("Prompt cache"),
-        "expected Prompt cache line to be omitted when cache tokens are 0:\n{plain_without_cache}"
+        !plain_without_cache.contains("Session prompt cache"),
+        "expected Session prompt cache line to be omitted when cache tokens are 0:\n{plain_without_cache}"
     );
 
     let mut with_cache = sample_session_context(40_000, 200_000);
@@ -406,8 +406,8 @@ fn context_tab_renders_session_prompt_cache_hit_ratio_only_when_nonzero() {
     );
     let plain_with_cache = tab_plain(&view_with_cache, 3);
     assert!(
-        plain_with_cache.contains("Prompt cache"),
-        "expected Prompt cache line:\n{plain_with_cache}"
+        plain_with_cache.contains("Session prompt cache"),
+        "expected Session prompt cache line:\n{plain_with_cache}"
     );
     assert!(
         plain_with_cache.contains("70.0% hit (70.0K read · 10.0K write)"),
@@ -558,4 +558,196 @@ fn tools_footer_weights_averages_by_non_null_sample_counts() {
 
     assert!(footer.contains("250ms"), "expected 250ms in `{footer}`");
     assert!(footer.contains("400 B"), "expected 400 B in `{footer}`");
+}
+
+fn render_context_tab(snapshot: &SessionContextSnapshot) -> String {
+    tab_plain(
+        &build_stats_view(
+            StatsRange::Month,
+            &StatsReport::default(),
+            Some(snapshot),
+            &RenderContext::default(),
+        ),
+        3,
+    )
+}
+
+#[test]
+fn context_tab_reconciles_positive_and_negative_deltas_and_attachments() {
+    let base = SessionContextSnapshot {
+        model: "test-model".to_owned(),
+        provider: Some("test-provider".to_owned()),
+        context_window: Some(100_000),
+        ..SessionContextSnapshot::default()
+    };
+
+    let positive = SessionContextSnapshot {
+        latest_context_tokens: 40_000,
+        instructions_tokens: 4_000,
+        skills_tokens: 1_000,
+        tool_schema_tokens: 5_000,
+        user_tokens: 6_000,
+        assistant_tokens: 9_000,
+        attachment_tokens: 3_000,
+        ..base.clone()
+    };
+    let positive_plain = render_context_tab(&positive);
+    assert!(positive_plain.contains("% of window"), "{positive_plain}");
+    assert!(
+        positive_plain
+            .lines()
+            .any(|l| l.contains("Conversation messages") && l.contains("15.0K")),
+        "attachments must not be folded into Conversation messages:\n{positive_plain}"
+    );
+    assert!(
+        positive_plain
+            .lines()
+            .any(|l| l.contains("Attachments") && l.contains("3.0K") && l.contains("3.0%")),
+        "expected Attachments row:\n{positive_plain}"
+    );
+    assert!(
+        positive_plain
+            .lines()
+            .any(|l| l.contains("Estimate reconciliation")
+                && l.contains("+12.0K")
+                && l.contains("+12.0%")),
+        "expected positive Estimate reconciliation row:\n{positive_plain}"
+    );
+    let total_idx = positive_plain
+        .lines()
+        .position(|l| l.contains("Total Used"))
+        .expect("Total Used row");
+    let free_idx = positive_plain
+        .lines()
+        .position(|l| l.contains("Free space"))
+        .expect("Free space row");
+    assert!(
+        free_idx > total_idx,
+        "Free space must render below Total Used:\n{positive_plain}"
+    );
+
+    let negative = SessionContextSnapshot {
+        latest_context_tokens: 30_000,
+        instructions_tokens: 5_000,
+        tool_schema_tokens: 10_000,
+        user_tokens: 12_000,
+        assistant_tokens: 13_000,
+        ..base
+    };
+    let negative_plain = render_context_tab(&negative);
+    assert!(
+        !negative_plain.contains("Attachments"),
+        "Attachments row should be omitted when 0:\n{negative_plain}"
+    );
+    assert!(
+        negative_plain
+            .lines()
+            .any(|l| l.contains("Estimate reconciliation")
+                && l.contains("-10.0K")
+                && l.contains("-10.0%")),
+        "expected negative Estimate reconciliation row:\n{negative_plain}"
+    );
+}
+
+#[test]
+fn context_tab_omits_reconciliation_on_exact_or_local_and_surfaces_overage() {
+    let base = SessionContextSnapshot {
+        model: "test-model".to_owned(),
+        provider: Some("test-provider".to_owned()),
+        context_window: Some(100_000),
+        ..SessionContextSnapshot::default()
+    };
+
+    for (label, snapshot) in [
+        (
+            "exact match",
+            SessionContextSnapshot {
+                latest_context_tokens: 25_000,
+                instructions_tokens: 5_000,
+                tool_schema_tokens: 5_000,
+                user_tokens: 6_000,
+                assistant_tokens: 9_000,
+                ..base.clone()
+            },
+        ),
+        (
+            "local-only fallback",
+            SessionContextSnapshot {
+                latest_context_tokens: 0,
+                instructions_tokens: 5_000,
+                user_tokens: 15_000,
+                ..base.clone()
+            },
+        ),
+    ] {
+        let plain = render_context_tab(&snapshot);
+        assert!(
+            !plain.contains("Estimate reconciliation"),
+            "case `{label}` should omit Estimate reconciliation:\n{plain}"
+        );
+    }
+
+    let over_window = SessionContextSnapshot {
+        latest_context_tokens: 125_000,
+        instructions_tokens: 25_000,
+        user_tokens: 100_000,
+        ..base
+    };
+    let over_plain = render_context_tab(&over_window);
+    assert!(
+        over_plain
+            .lines()
+            .any(|l| l.contains("Free space") && l.contains("25.0K over window")),
+        "expected over-window note on Free space row:\n{over_plain}"
+    );
+}
+
+#[test]
+fn context_tab_unknown_window_uses_used_share_header_and_total_share_cell() {
+    let used_unknown = SessionContextSnapshot {
+        model: "test-model".to_owned(),
+        context_window: None,
+        latest_context_tokens: 10_000,
+        instructions_tokens: 2_000,
+        user_tokens: 8_000,
+        ..SessionContextSnapshot::default()
+    };
+    let used_plain = tab_plain(
+        &build_stats_view(
+            StatsRange::Month,
+            &StatsReport::default(),
+            Some(&used_unknown),
+            &RenderContext::default(),
+        ),
+        3,
+    );
+    assert!(used_plain.contains("% of used"), "{used_plain}");
+    assert!(
+        used_plain
+            .lines()
+            .any(|l| l.contains("Total Used") && l.contains("10.0K") && l.contains("100.0%")),
+        "expected Total Used share cell to show 100.0% when window is unknown:\n{used_plain}"
+    );
+
+    let zero_unknown = SessionContextSnapshot {
+        model: "test-model".to_owned(),
+        context_window: None,
+        ..SessionContextSnapshot::default()
+    };
+    let zero_plain = tab_plain(
+        &build_stats_view(
+            StatsRange::Month,
+            &StatsReport::default(),
+            Some(&zero_unknown),
+            &RenderContext::default(),
+        ),
+        3,
+    );
+    assert!(zero_plain.contains("% of used"), "{zero_plain}");
+    assert!(
+        zero_plain
+            .lines()
+            .any(|l| l.contains("Total Used") && l.contains("--")),
+        "expected Total Used share cell to show `--` when used == 0 and window unknown:\n{zero_plain}"
+    );
 }

@@ -16,13 +16,16 @@ const TABLE_MIN_COL_WIDTH: u16 = 4;
 
 pub(super) type TableCol = (&'static str, Alignment, u8);
 
+pub(super) type TableSwatch = Option<(&'static str, Style)>;
+
 pub(super) struct TableSpec {
     pub(super) title: Option<&'static str>,
     pub(super) show_header: bool,
     pub(super) columns: &'static [TableCol],
     pub(super) rows: Vec<Vec<String>>,
-    pub(super) row_swatches: Vec<Option<(&'static str, Style)>>,
+    pub(super) row_swatches: Vec<TableSwatch>,
     pub(super) footer: Option<Vec<String>>,
+    pub(super) post_footer_rows: Vec<(Vec<String>, TableSwatch)>,
 }
 
 pub(super) fn table_height(spec: &TableSpec) -> u16 {
@@ -35,6 +38,7 @@ pub(super) fn table_height(spec: &TableSpec) -> u16 {
         .saturating_add(1)
         .saturating_add(u16::try_from(spec.rows.len().max(1)).unwrap_or(1))
         .saturating_add(if spec.footer.is_some() { 2 } else { 0 })
+        .saturating_add(u16::try_from(spec.post_footer_rows.len()).unwrap_or(0))
 }
 
 pub(super) fn render_table_lines(spec: &TableSpec, width: u16, ctx: DrawCtx) -> Vec<String> {
@@ -77,7 +81,12 @@ pub(super) fn render_table_widget(
         .filter(|(_, col)| col.2 <= max_priority)
         .map(|(idx, _)| idx)
         .collect();
-    let swatch_pad = if spec.row_swatches.is_empty() { 0 } else { 2 };
+    let has_swatches = !spec.row_swatches.is_empty()
+        || spec
+            .post_footer_rows
+            .iter()
+            .any(|(_, swatch)| swatch.is_some());
+    let swatch_pad = if has_swatches { 2 } else { 0 };
     let col_widths = compute_table_widths(&visible, spec, swatch_pad, area.width);
     let gap_total = TABLE_COL_GAP
         .saturating_mul(u16::try_from(col_widths.len().saturating_sub(1)).unwrap_or(0));
@@ -91,34 +100,7 @@ pub(super) fn render_table_widget(
 
     let constraints: Vec<Constraint> = col_widths.iter().map(|&w| Constraint::Length(w)).collect();
     let body_count = spec.rows.len();
-    let mut rows: Vec<Row<'_>> = if spec.rows.is_empty() {
-        vec![Row::new(vec![Cell::from(Line::styled(
-            "No rows.",
-            ctx.theme.muted,
-        ))])]
-    } else {
-        spec.rows
-            .iter()
-            .enumerate()
-            .map(|(i, vals)| {
-                let swatch = spec.row_swatches.get(i).copied().flatten();
-                let mut row = build_table_row(&visible, spec.columns, vals, swatch, ctx.theme.fg);
-                if spec.footer.is_some() && i + 1 == body_count {
-                    row = row.bottom_margin(1);
-                }
-                row
-            })
-            .collect()
-    };
-    if let Some(footer_vals) = spec.footer.as_deref() {
-        rows.push(build_table_row(
-            &visible,
-            spec.columns,
-            footer_vals,
-            None,
-            ctx.theme.fg.add_modifier(Modifier::BOLD),
-        ));
-    }
+    let rows = build_table_rows(&visible, spec, ctx);
 
     let mut table = Table::new(rows, &constraints).column_spacing(TABLE_COL_GAP);
     let top_rule_y = if spec.show_header {
@@ -152,6 +134,48 @@ pub(super) fn render_table_widget(
         &rule,
         ctx,
     );
+}
+
+fn build_table_rows<'a>(visible: &[usize], spec: &'a TableSpec, ctx: DrawCtx) -> Vec<Row<'a>> {
+    let body_count = spec.rows.len();
+    let mut rows: Vec<Row<'a>> = if spec.rows.is_empty() {
+        vec![Row::new(vec![Cell::from(Line::styled(
+            "No rows.",
+            ctx.theme.muted,
+        ))])]
+    } else {
+        spec.rows
+            .iter()
+            .enumerate()
+            .map(|(i, vals)| {
+                let swatch = spec.row_swatches.get(i).copied().flatten();
+                let mut row = build_table_row(visible, spec.columns, vals, swatch, ctx.theme.fg);
+                if spec.footer.is_some() && i + 1 == body_count {
+                    row = row.bottom_margin(1);
+                }
+                row
+            })
+            .collect()
+    };
+    if let Some(footer_vals) = spec.footer.as_deref() {
+        rows.push(build_table_row(
+            visible,
+            spec.columns,
+            footer_vals,
+            None,
+            ctx.theme.fg.add_modifier(Modifier::BOLD),
+        ));
+    }
+    for (vals, swatch) in &spec.post_footer_rows {
+        rows.push(build_table_row(
+            visible,
+            spec.columns,
+            vals,
+            *swatch,
+            ctx.theme.fg,
+        ));
+    }
+    rows
 }
 
 fn draw_table_rules(
@@ -224,6 +248,12 @@ fn compute_table_widths(
             }
             if let Some(cell) = spec.footer.as_deref().and_then(|f| f.get(idx)) {
                 w = w.max(cell.width());
+            }
+            for (row, swatch) in &spec.post_footer_rows {
+                if let Some(cell) = row.get(idx) {
+                    let row_extra = if pos == 0 && swatch.is_some() { 2 } else { 0 };
+                    w = w.max(cell.width() + row_extra);
+                }
             }
             w.max(1)
         })

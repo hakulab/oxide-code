@@ -18,8 +18,9 @@ use serde_json::Value;
 pub use ox_jsonrpc::{CANCEL_REQUEST_METHOD, CancelRequestParams, REQUEST_CANCELLED};
 
 pub use self::commands::{
-    CommandInvokeParams, CommandListResult, PluginCommand, PluginCommandArg, PluginCommandContext,
-    PluginCommandOutput, PluginCommandOutputMode, SessionContextSnapshot,
+    CommandInvokeParams, CommandListResult, ContextUsageDelta, PluginCommand, PluginCommandArg,
+    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, ReconciledSessionContext,
+    SessionContextSnapshot,
 };
 pub use self::hooks::{
     HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, HookUsage, PluginHookResult,

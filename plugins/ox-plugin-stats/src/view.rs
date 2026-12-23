@@ -257,6 +257,7 @@ fn build_tools_tab(
                 format_opt(totals.avg_duration_ms, format_duration_ms),
                 format_opt(totals.avg_output_bytes, format_bytes),
             ]),
+            post_footer_rows: Vec::new(),
         };
         lines.extend(render_table_lines(&table, width, ctx));
     }
@@ -583,6 +584,7 @@ fn build_highlights_spec(report: &StatsReport) -> TableSpec {
         rows,
         row_swatches: Vec::new(),
         footer: None,
+        post_footer_rows: Vec::new(),
     }
 }
 
@@ -624,6 +626,7 @@ fn build_models_table_spec(usage: &UsageSummary) -> TableSpec {
             format_opt(usage.output_tps, format_tps_value),
             format_opt(usage.cost_micros, format_cost_usd),
         ]),
+        post_footer_rows: Vec::new(),
     }
 }
 
