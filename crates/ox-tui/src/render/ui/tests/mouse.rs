@@ -7,10 +7,12 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::compaction::{SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG};
 use ox_core::message::Message;
+use ox_core::plugin::{PluginTaskEvent, TaskStartedParams};
 use ox_core::session::{ForkPoint, SessionStore};
 use ox_core::subagent::TeamEvent;
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use serde_json::json;
 
 use super::{ctrl, key, render_buffer, rounded_box_bounds, row_text, test_app, type_text};
@@ -21,12 +23,15 @@ use crate::app::{
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
 use crate::notices::{Notice, NoticeSeverity};
+use crate::render::hit_map::HitTarget;
 use crate::render::statusline::{
     HitRegionAction, RenderedStatusline, StatusLineOutput, SurfaceHitRegion, parse_ansi_lines,
 };
 use crate::render::ui::{WIDE_SPLIT_MIN_WIDTH, statusline_slot_width};
 use crate::style::config::LayoutSlot;
-use crate::test_support::{buffer_text, find_text, spawn_subagent_event, try_find_text};
+use crate::test_support::{
+    buffer_text, enqueue_bash_permission, find_text, spawn_subagent_event, try_find_text,
+};
 
 #[test]
 fn confirm_overlay_clicks_buttons_ignores_wheel_and_dismisses_without_click_through() {
@@ -798,28 +803,33 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
         .position(|e| matches!(e, TranscriptEntry::Thinking(t) if t.contains("thought line 1")))
         .expect("thinking entry");
 
-    assert!(!app.expanded());
-    assert!(!app.is_entry_expanded(tool_idx));
-    assert!(!app.is_entry_expanded(think_idx));
+    let rewind_expand = |app: &App| match app.fullscreen() {
+        Some(FullscreenMode::Rewind(state)) => state.expand.clone(),
+        _ => panic!("expected rewind fullscreen"),
+    };
+
+    assert!(!app.expanded() && !rewind_expand(&app).is_expanded(tool_idx));
+    assert!(!rewind_expand(&app).is_expanded(think_idx));
     assert_eq!(app.handle_mouse(left_click(tool_col, tool_row)), None);
-    assert!(!app.expanded());
-    assert!(app.is_entry_expanded(tool_idx));
-    assert!(!app.is_entry_expanded(think_idx));
+    let expand = rewind_expand(&app);
+    assert!(!app.expanded() && !app.is_entry_expanded(tool_idx));
+    assert!(expand.is_expanded(tool_idx) && !expand.is_expanded(think_idx));
 
     let buf = render_buffer(&app, 108, 14);
     let (think_col, think_row) =
         try_find_text(&buf, "thought line 1").unwrap_or((think_col, think_row));
     assert_eq!(app.handle_mouse(left_click(think_col, think_row)), None);
-    assert!(app.is_entry_expanded(tool_idx));
-    assert!(app.is_entry_expanded(think_idx));
+    let expand = rewind_expand(&app);
+    assert!(expand.is_expanded(tool_idx) && expand.is_expanded(think_idx));
 
     let (expand_col, expand_row) = find_text(&buf, "Ctrl+O expand");
     assert_eq!(app.handle_mouse(left_click(expand_col, expand_row)), None);
-    assert!(app.expanded());
+    assert!(rewind_expand(&app).default_expanded() && !app.expanded());
+    assert!(buffer_text(&render_buffer(&app, 108, 14)).contains("thought line 2"));
     assert_eq!(app.handle_mouse(left_click(expand_col, expand_row)), None);
-    assert!(!app.expanded());
-    assert!(!app.is_entry_expanded(tool_idx));
-    assert!(!app.is_entry_expanded(think_idx));
+    let expand = rewind_expand(&app);
+    assert!(!expand.default_expanded() && expand.overrides().is_empty());
+    assert!(!buffer_text(&render_buffer(&app, 108, 14)).contains("thought line 2"));
 
     for _ in 0..8 {
         assert_eq!(
@@ -2206,7 +2216,18 @@ fn per_entry_toggle_works_in_side_chat_and_rewind() {
     let rewind_buf = render_buffer(&app, 100, 18);
     let (sec_col, sec_row) = find_text(&rewind_buf, "second_tool");
     assert_eq!(app.handle_mouse(left_click(sec_col, sec_row)), None);
-    assert!(app.is_entry_expanded(main_tool_idx) && app.is_entry_expanded(second_tool_idx));
+    let Some(FullscreenMode::Rewind(rewind_state)) = app.fullscreen() else {
+        panic!("expected rewind fullscreen mode");
+    };
+    assert!(
+        rewind_state.expand.is_expanded(main_tool_idx)
+            && rewind_state.expand.is_expanded(second_tool_idx)
+    );
+    assert!(
+        app.is_entry_expanded(main_tool_idx) && !app.is_entry_expanded(second_tool_idx),
+        "rewind clicks must not mutate main transcript expand state"
+    );
+    assert!(buffer_text(&render_buffer(&app, 100, 18)).contains("second_output"));
 
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(!app.expanded());
@@ -2420,6 +2441,301 @@ fn per_entry_toggle_preserves_index_invariants_across_clear_screen_rewind_and_pr
     assert!(app.apply_rewind(1, false).is_some());
     assert!(!app.is_entry_expanded(tool_three_idx));
     assert!(!app.is_entry_expanded(shell_idx_after));
+}
+
+#[test]
+fn rewind_expand_stays_isolated_across_ctrl_o_and_preemption() {
+    let mut app = test_app();
+    push_completed_tool_turn(&mut app, "turn 1", "main_tool", "main_output");
+    let main_tool_idx = tool_entry_idx(app.entries(), "main_tool");
+    app.toggle_entry_expanded(main_tool_idx);
+
+    app.open_side_chat(None, "Side".into(), Vec::new(), 0);
+    app.apply_side_chat_event(AgentEvent::ToolCallStart {
+        id: "s1".into(),
+        name: "side_tool".into(),
+        arguments: json!({}),
+        summary: None,
+    });
+    app.apply_side_chat_event(AgentEvent::ToolResult {
+        call_id: "s1".into(),
+        name: "side_tool".into(),
+        content: "side_output".into(),
+        is_error: false,
+        display: None,
+    });
+    let side_tool_idx = tool_entry_idx(&app.side_chat().expect("side chat").entries, "side_tool");
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+
+    let side_buf = render_buffer(&app, 120, 18);
+    let (side_col, side_row) = find_text(&side_buf, "side_tool");
+    assert_eq!(app.handle_mouse(left_click(side_col, side_row)), None);
+    assert!(
+        app.side_chat()
+            .expect("side chat")
+            .is_entry_expanded(side_tool_idx, app.expanded())
+    );
+    app.focus_composer();
+
+    type_text(&mut app, "/rewind");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.handle_key(ctrl('o')), None);
+    let Some(FullscreenMode::Rewind(rewind_state)) = app.fullscreen() else {
+        panic!("expected rewind fullscreen mode");
+    };
+    assert!(rewind_state.expand.default_expanded());
+    assert!(!app.expanded());
+    assert!(app.is_entry_expanded(main_tool_idx));
+    assert!(
+        app.side_chat()
+            .expect("side chat")
+            .is_entry_expanded(side_tool_idx, app.expanded()),
+        "Ctrl+O in rewind mode must not clear side chat overrides"
+    );
+
+    let _rx = enqueue_bash_permission(&mut app, "echo preempt");
+    assert!(app.fullscreen().is_none());
+    assert!(!app.expanded());
+    assert!(app.is_entry_expanded(main_tool_idx));
+    assert!(
+        app.side_chat()
+            .expect("side chat")
+            .is_entry_expanded(side_tool_idx, app.expanded())
+    );
+}
+
+#[test]
+fn task_preview_resets_on_in_place_replacement_and_prunes_evicted_overrides() {
+    let mut app = test_app();
+    app.apply_team_event(spawn_subagent_event(
+        "worker",
+        "initial",
+        ox_core::subagent::TeammateState::Running,
+    ));
+    for (id, name, content) in [
+        ("t0", "first_tool", "first_output"),
+        ("t1", "second_tool", "second_output"),
+    ] {
+        app.apply_team_event(TeamEvent::AgentEvent {
+            name: "worker".into(),
+            event: AgentEvent::ToolCallStart {
+                id: id.into(),
+                name: name.into(),
+                arguments: json!({}),
+                summary: None,
+            },
+        });
+        app.apply_team_event(TeamEvent::AgentEvent {
+            name: "worker".into(),
+            event: AgentEvent::ToolResult {
+                call_id: id.into(),
+                name: name.into(),
+                content: content.into(),
+                is_error: false,
+                display: None,
+            },
+        });
+    }
+    assert!(app.open_task_preview(0));
+
+    let buf = render_buffer(&app, 100, 18);
+    let (col0, row0) = find_text(&buf, "first_tool");
+    let (col1, row1) = find_text(&buf, "second_tool");
+    assert_eq!(app.handle_mouse(left_click(col0, row0)), None);
+    assert_eq!(app.handle_mouse(left_click(col1, row1)), None);
+    let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() else {
+        panic!("expected task preview");
+    };
+    assert!(state.expand.is_expanded(0) && state.expand.is_expanded(1));
+
+    for i in 2..=MAX_TASK_PREVIEW_ENTRIES {
+        app.apply_team_event(TeamEvent::AgentEvent {
+            name: "worker".into(),
+            event: AgentEvent::Error(format!("entry-{i}")),
+        });
+    }
+    assert_eq!(app.background_tasks()[0].evicted_entries(), 1);
+    let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() else {
+        panic!("expected task preview after eviction");
+    };
+    assert!(
+        !state.expand.is_expanded(0) && state.expand.is_expanded(1),
+        "eviction must prune override 0 while retaining surviving override 1"
+    );
+
+    assert_eq!(app.handle_key(ctrl('o')), None);
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "worker".into(),
+        event: AgentEvent::ToolCallStart {
+            id: "t-live".into(),
+            name: "live_tool".into(),
+            arguments: json!({}),
+            summary: None,
+        },
+    });
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "worker".into(),
+        event: AgentEvent::ToolResult {
+            call_id: "t-live".into(),
+            name: "live_tool".into(),
+            content: "live_output".into(),
+            is_error: false,
+            display: None,
+        },
+    });
+    let live_buf = render_buffer(&app, 100, 18);
+    let (live_col, live_row) = find_text(&live_buf, "live_tool");
+    assert_eq!(app.handle_mouse(left_click(live_col, live_row)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    assert_eq!(app.handle_key(key('m')), None);
+    assert_eq!(app.handle_key(key('h')), None);
+    app.set_task_preview_notice("transient notice");
+    let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() else {
+        panic!("expected task preview before replacement");
+    };
+    assert!(
+        !state.expand.overrides().is_empty() && state.scroll.offset() > 0 && state.notice.is_some()
+    );
+
+    app.apply_team_event(spawn_subagent_event(
+        "worker",
+        "restarted",
+        ox_core::subagent::TeammateState::Running,
+    ));
+    let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() else {
+        panic!("expected task preview after subagent replacement");
+    };
+    assert!(!state.expand.default_expanded() && state.expand.overrides().is_empty());
+    assert_eq!(state.message_draft, None);
+    assert_eq!(state.notice, None);
+    assert_eq!(state.scroll.offset(), 0);
+}
+
+#[test]
+fn task_preview_resets_on_plugin_task_in_place_replacement() {
+    let mut app = test_app();
+    app.apply_plugin_task_event(PluginTaskEvent::Started {
+        plugin_name: "ox-bg".into(),
+        params: TaskStartedParams {
+            task_id: "job-1".into(),
+            kind: "shell".into(),
+            label: "build".into(),
+            description: Some("first run".into()),
+            agent_id: None,
+            output_path: None,
+        },
+    });
+    assert!(app.open_task_preview(0));
+    assert_eq!(app.handle_key(ctrl('o')), None);
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    app.set_task_preview_notice("plugin notice");
+
+    app.apply_plugin_task_event(PluginTaskEvent::Started {
+        plugin_name: "ox-bg".into(),
+        params: TaskStartedParams {
+            task_id: "job-1".into(),
+            kind: "shell".into(),
+            label: "build".into(),
+            description: Some("second run".into()),
+            agent_id: None,
+            output_path: None,
+        },
+    });
+    let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() else {
+        panic!("expected task preview after plugin task replacement");
+    };
+    assert!(state.expand.default_expanded() && state.expand.overrides().is_empty());
+    assert_eq!(state.notice, None);
+    assert_eq!(state.scroll.offset(), 0);
+}
+
+#[test]
+fn stale_transcript_toggle_clicks_ignore_out_of_range_indices_on_all_surfaces() {
+    let mut app = test_app();
+    push_completed_tool_turn(&mut app, "turn 1", "hidden_tool", "hidden_output");
+    push_completed_tool_turn(&mut app, "turn 2", "only_tool", "only_output");
+    let hidden_tool_idx = tool_entry_idx(app.entries(), "hidden_tool");
+    app.clear_screen(Some(1));
+    assert!(app.visible_entries().len() < app.entries().len());
+    let out_of_bounds = app.entries().len();
+
+    for stale_idx in [hidden_tool_idx, out_of_bounds] {
+        let mut hits = app.hit_map().borrow_mut();
+        hits.clear();
+        hits.push(
+            Rect::new(0, 0, 10, 1),
+            HitTarget::TranscriptToggleEntry(stale_idx),
+        );
+        drop(hits);
+        assert_eq!(app.handle_mouse(left_click(2, 0)), None);
+    }
+    assert!(app.expand_overrides().is_empty());
+
+    app.open_side_chat(None, "Side".into(), Vec::new(), 0);
+    let side_oob = app.side_chat().expect("side chat").entries.len();
+    {
+        let mut hits = app.hit_map().borrow_mut();
+        hits.clear();
+        hits.push(Rect::new(0, 0, 10, 1), HitTarget::SideChatPane);
+        hits.push(
+            Rect::new(0, 0, 10, 1),
+            HitTarget::TranscriptToggleEntry(side_oob),
+        );
+    }
+    assert_eq!(app.handle_mouse(left_click(2, 0)), None);
+    assert!(
+        app.side_chat()
+            .expect("side chat")
+            .expand_overrides()
+            .is_empty()
+    );
+    app.close_side_chat();
+
+    type_text(&mut app, "/rewind");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    {
+        let mut hits = app.hit_map().borrow_mut();
+        hits.clear();
+        hits.push(
+            Rect::new(0, 0, 10, 1),
+            HitTarget::TranscriptToggleEntry(out_of_bounds),
+        );
+    }
+    assert_eq!(app.handle_mouse(left_click(2, 0)), None);
+    let Some(FullscreenMode::Rewind(rewind_state)) = app.fullscreen() else {
+        panic!("expected rewind fullscreen mode");
+    };
+    assert!(rewind_state.expand.overrides().is_empty());
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+
+    app.apply_team_event(spawn_subagent_event(
+        "worker",
+        "work",
+        ox_core::subagent::TeammateState::Running,
+    ));
+    for i in 0..=MAX_TASK_PREVIEW_ENTRIES {
+        app.apply_team_event(TeamEvent::AgentEvent {
+            name: "worker".into(),
+            event: AgentEvent::Error(format!("e-{i}")),
+        });
+    }
+    assert!(app.open_task_preview(0));
+    let evicted = app.background_tasks()[0].evicted_entries();
+    let beyond = evicted + app.background_tasks()[0].entries.len();
+    for stale_idx in [evicted - 1, beyond] {
+        let mut hits = app.hit_map().borrow_mut();
+        hits.clear();
+        hits.push(
+            Rect::new(0, 0, 10, 1),
+            HitTarget::TranscriptToggleEntry(stale_idx),
+        );
+        drop(hits);
+        assert_eq!(app.handle_mouse(left_click(2, 0)), None);
+    }
+    let Some(FullscreenMode::TaskPreview(preview_state)) = app.fullscreen() else {
+        panic!("expected task preview");
+    };
+    assert!(preview_state.expand.overrides().is_empty());
 }
 
 fn copy_block_action(

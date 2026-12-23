@@ -638,7 +638,7 @@ fn handle_confirm_key(
             Some(OverlayOutcome::Confirmed(confirmed))
         }
 
-        (KeyCode::Enter, _) => Some(OverlayOutcome::Confirmed(*selected)),
+        (KeyCode::Enter, KeyModifiers::NONE) => Some(OverlayOutcome::Confirmed(*selected)),
 
         _ => None,
     }
@@ -686,7 +686,7 @@ fn handle_permission_key(
             Some(OverlayOutcome::Permission(choice))
         }
 
-        (KeyCode::Enter, _) => Some(OverlayOutcome::Permission(*selected)),
+        (KeyCode::Enter, KeyModifiers::NONE) => Some(OverlayOutcome::Permission(*selected)),
 
         _ => None,
     }
@@ -759,6 +759,20 @@ fn handle_info_key(body: &str, scroll: &TopScrollState, key: KeyEvent) -> Option
 
         _ => None,
     }
+}
+
+pub(crate) const fn is_text_cursor_edit_key(key: KeyEvent) -> bool {
+    matches!(
+        (key.code, key.modifiers),
+        (
+            KeyCode::Backspace | KeyCode::Delete,
+            KeyModifiers::NONE | KeyModifiers::CONTROL
+        ) | (KeyCode::Backspace | KeyCode::Char('d'), KeyModifiers::ALT)
+            | (
+                KeyCode::Char('h' | 'd' | 'u' | 'k' | 'w'),
+                KeyModifiers::CONTROL
+            )
+    )
 }
 
 pub(crate) fn handle_text_cursor_key(

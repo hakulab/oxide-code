@@ -290,6 +290,10 @@ impl ExpandOverrides {
         self.entries.retain(|&idx| idx < len);
     }
 
+    pub fn prune_before(&mut self, min_idx: usize) {
+        self.entries.retain(|&idx| idx >= min_idx);
+    }
+
     pub fn remove_at(&mut self, pos: usize) {
         self.entries = self
             .entries
@@ -356,6 +360,10 @@ impl ExpandState {
         self.overrides.truncate(len);
     }
 
+    pub fn prune_before(&mut self, min_idx: usize) {
+        self.overrides.prune_before(min_idx);
+    }
+
     pub fn remove_at(&mut self, pos: usize) {
         self.overrides.remove_at(pos);
     }
@@ -391,8 +399,12 @@ impl Default for TranscriptState {
 }
 
 impl TranscriptState {
+    pub(super) fn visible_start(&self) -> usize {
+        self.visible_start.min(self.entries.len())
+    }
+
     pub(super) fn visible_entries(&self) -> &[TranscriptEntry] {
-        &self.entries[self.visible_start.min(self.entries.len())..]
+        &self.entries[self.visible_start()..]
     }
 
     pub(super) const fn hidden_turns(&self) -> usize {

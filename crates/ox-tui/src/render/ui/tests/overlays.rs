@@ -7,10 +7,14 @@ use indoc::{formatdoc, indoc};
 use insta::assert_snapshot;
 use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, RunOptions};
 use ox_core::client::StopReason;
+use ox_core::context::format_context_breakdown_markdown;
 use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use ox_core::message::Message;
+use ox_core::plugin::SessionContextSnapshot;
 use ox_core::subagent::TeammateState;
-use ox_core::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, text_turn, tool_call_turn};
+use ox_core::test_support::{
+    ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER, text_turn, tool_call_turn,
+};
 use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, ToolContext, ToolRegistry};
 use ratatui::layout::Position;
 use serde_json::{Value, json};
@@ -27,10 +31,12 @@ use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget, PermissionChoi
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::permissions::{PendingPermissionRequest, permission_channel};
 use crate::render::hit_map::HitTarget;
+use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::statusline::parse_ansi_lines;
 use crate::style::config::{LayoutSlot, TuiConfig, load_builtin_tui_preset, resolve_tui_config};
+use crate::style::theme::Theme;
 use crate::test_support::{
-    enqueue_permission, find_text, is_blank_boxed_row, spawn_subagent_event,
+    enqueue_permission, find_text, is_blank_boxed_row, line_text, spawn_subagent_event,
 };
 
 #[test]
@@ -1261,6 +1267,82 @@ fn tall_overlays_preserve_multi_task_strip_and_top_margin_on_tall_viewport() {
             );
         }
     }
+}
+
+#[test]
+fn rendered_context_breakdown_places_total_used_inside_table_and_free_space_below_border() {
+    let snapshot = SessionContextSnapshot {
+        model: TEST_MODEL.to_owned(),
+        provider: Some(TEST_PROVIDER.to_owned()),
+        context_window: Some(100_000),
+        latest_context_tokens: 40_000,
+        auto_compact_threshold_pct: Some(80),
+        compaction_threshold_tokens: Some(80_000),
+        instructions_tokens: 4_000,
+        skills_tokens: 1_000,
+        tool_schema_tokens: 5_000,
+        user_tokens: 6_000,
+        assistant_tokens: 9_000,
+        attachment_tokens: 3_000,
+        ..SessionContextSnapshot::default()
+    };
+    let theme = Theme::default();
+    let opts = MarkdownOptions::new(&theme).width(Some(80));
+
+    let markdown = format_context_breakdown_markdown(&snapshot);
+    let lines: Vec<String> = render_markdown(&markdown, &opts)
+        .iter()
+        .map(line_text)
+        .collect();
+
+    let rendered = lines.join("\n");
+    let top_border_idx = lines
+        .iter()
+        .position(|line| line.starts_with('┌') && line.ends_with('┐'))
+        .expect("table top border should render");
+    let bottom_border_idx = lines
+        .iter()
+        .position(|line| line.starts_with('└') && line.ends_with('┘'))
+        .expect("table bottom border should render");
+    let total_used_idx = lines
+        .iter()
+        .position(|line| line.contains("Total used"))
+        .expect("Total used row should render");
+    let free_space_idx = lines
+        .iter()
+        .position(|line| line.contains("Free space:"))
+        .expect("Free space summary should render");
+    let total_used_line = &lines[total_used_idx];
+    let separator_line = lines.get(bottom_border_idx + 1).map(String::as_str);
+    let free_space_line = &lines[free_space_idx];
+
+    assert!(
+        top_border_idx < total_used_idx,
+        "expected Total used below table top border ({top_border_idx}), got {total_used_idx}:\n{rendered}"
+    );
+    assert_eq!(
+        total_used_idx + 1,
+        bottom_border_idx,
+        "expected Total used immediately above table bottom border ({bottom_border_idx}), got {total_used_idx}:\n{rendered}"
+    );
+    assert!(
+        total_used_line.starts_with('│') && total_used_line.ends_with('│'),
+        "expected Total used row enclosed by table borders, got: {total_used_line:?}"
+    );
+    assert_eq!(
+        free_space_idx,
+        bottom_border_idx + 2,
+        "expected Free space two lines below table bottom border ({bottom_border_idx}), got {free_space_idx}:\n{rendered}"
+    );
+    assert_eq!(
+        separator_line,
+        Some(""),
+        "expected blank separator line after table bottom border, got: {separator_line:?}"
+    );
+    assert!(
+        !free_space_line.contains('│'),
+        "expected Free space outside table borders, got: {free_space_line:?}"
+    );
 }
 
 fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool, u16)> {

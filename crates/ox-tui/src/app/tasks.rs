@@ -2,6 +2,7 @@
 //! buffers, and strip focus.
 
 use std::cell::RefCell;
+use std::mem;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -460,19 +461,16 @@ impl BackgroundTaskStripState {
         true
     }
 
-    pub(super) fn apply_team_event_at(&mut self, event: TeamEvent, now: Instant) {
+    pub(super) fn apply_team_event_at(&mut self, event: TeamEvent, now: Instant) -> Option<TaskId> {
         match event {
             TeamEvent::Spawned(snapshot) => {
                 let mut record = BackgroundTaskRecord::from_snapshot_at(snapshot, now);
                 if record.is_finished() {
                     record.finished_seq = Some(self.take_finished_seq());
                 }
-                if let Some(existing) = self.records.iter_mut().find(|r| r.id == record.id) {
-                    *existing = record;
-                } else {
-                    self.records.push(record);
-                }
+                let replaced = self.upsert_record(record);
                 self.enforce_finished_retention();
+                replaced
             }
 
             TeamEvent::StateChanged {
@@ -482,9 +480,7 @@ impl BackgroundTaskStripState {
                 session_id,
             } => {
                 let target_id = TaskId::Subagent(name);
-                let Some(idx) = self.records.iter().position(|r| r.id == target_id) else {
-                    return;
-                };
+                let idx = self.records.iter().position(|r| r.id == target_id)?;
                 self.records[idx].apply_state_change(state, turns, session_id, now);
                 if self.records[idx].is_finished() {
                     if self.records[idx].finished_seq.is_none() {
@@ -494,6 +490,7 @@ impl BackgroundTaskStripState {
                 } else {
                     self.records[idx].finished_seq = None;
                 }
+                None
             }
 
             TeamEvent::AgentEvent { name, event } => {
@@ -501,23 +498,25 @@ impl BackgroundTaskStripState {
                 if let Some(record) = self.records.iter_mut().find(|r| r.id == target_id) {
                     record.apply_agent_event(event, now);
                 }
+                None
             }
         }
     }
 
-    pub(super) fn apply_plugin_task_event_at(&mut self, event: PluginTaskEvent, now: Instant) {
+    pub(super) fn apply_plugin_task_event_at(
+        &mut self,
+        event: PluginTaskEvent,
+        now: Instant,
+    ) -> Option<TaskId> {
         match event {
             PluginTaskEvent::Started {
                 plugin_name,
                 params,
             } => {
                 let record = BackgroundTaskRecord::from_plugin_started_at(plugin_name, params, now);
-                if let Some(existing) = self.records.iter_mut().find(|r| r.id == record.id) {
-                    *existing = record;
-                } else {
-                    self.records.push(record);
-                }
+                let replaced = self.upsert_record(record);
                 self.enforce_finished_retention();
+                replaced
             }
 
             PluginTaskEvent::Output {
@@ -531,6 +530,7 @@ impl BackgroundTaskStripState {
                 if let Some(record) = self.records.iter_mut().find(|r| r.id == target_id) {
                     record.apply_plugin_output(&params.chunk);
                 }
+                None
             }
 
             PluginTaskEvent::Finished {
@@ -541,14 +541,13 @@ impl BackgroundTaskStripState {
                     plugin_name,
                     task_id: params.task_id.clone(),
                 };
-                let Some(idx) = self.records.iter().position(|r| r.id == target_id) else {
-                    return;
-                };
+                let idx = self.records.iter().position(|r| r.id == target_id)?;
                 self.records[idx].apply_plugin_finished(params, now);
                 if self.records[idx].finished_seq.is_none() {
                     self.records[idx].finished_seq = Some(self.take_finished_seq());
                 }
                 self.enforce_finished_retention();
+                None
             }
         }
     }
@@ -556,6 +555,15 @@ impl BackgroundTaskStripState {
     const fn take_finished_seq(&mut self) -> u64 {
         self.next_finished_seq = self.next_finished_seq.saturating_add(1);
         self.next_finished_seq
+    }
+
+    fn upsert_record(&mut self, record: BackgroundTaskRecord) -> Option<TaskId> {
+        if let Some(existing) = self.records.iter_mut().find(|r| r.id == record.id) {
+            Some(mem::replace(existing, record).id)
+        } else {
+            self.records.push(record);
+            None
+        }
     }
 
     fn enforce_finished_retention(&mut self) {
@@ -600,6 +608,15 @@ impl TaskPreviewState {
             message_cursor: 0,
             notice: None,
         }
+    }
+
+    fn reset_for(&mut self, task_id: &TaskId, expanded: bool) {
+        self.task_id.clone_from(task_id);
+        self.expand.set_default(expanded);
+        self.scroll.reset();
+        self.message_draft = None;
+        self.message_cursor = 0;
+        self.notice = None;
     }
 
     pub fn scroll_by(&self, lines: u16, up: bool) {
@@ -670,11 +687,11 @@ impl App {
     }
 
     pub fn apply_team_event_at(&mut self, event: TeamEvent, now: Instant) {
-        self.tasks.apply_team_event_at(event, now);
+        let replaced = self.tasks.apply_team_event_at(event, now);
         if self.tasks.records().is_empty() {
             self.unfocus_task_strip();
         }
-        self.sync_task_preview_target();
+        self.sync_task_preview_target(replaced.as_ref());
     }
 
     pub fn apply_plugin_task_event(&mut self, event: PluginTaskEvent) {
@@ -682,11 +699,11 @@ impl App {
     }
 
     pub fn apply_plugin_task_event_at(&mut self, event: PluginTaskEvent, now: Instant) {
-        self.tasks.apply_plugin_task_event_at(event, now);
+        let replaced = self.tasks.apply_plugin_task_event_at(event, now);
         if self.tasks.records().is_empty() {
             self.unfocus_task_strip();
         }
-        self.sync_task_preview_target();
+        self.sync_task_preview_target(replaced.as_ref());
     }
 
     pub fn open_task_preview(&mut self, index: usize) -> bool {
@@ -766,46 +783,53 @@ impl App {
             (current + 1) % len
         };
         if next != current {
-            state.task_id.clone_from(&records[next].id);
-            state.expand.set_default(
-                self.transcript.expand.default_expanded() || !records[next].is_subagent(),
-            );
-            state.scroll.reset();
-            state.message_draft = None;
-            state.message_cursor = 0;
-            state.notice = None;
+            self.reset_task_preview_to_index(next);
             _ = self.tasks.select_at(next);
             self.unfocus_task_strip();
-            self.tasks.clear_preview_markdown_caches();
-            self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
         }
     }
 
-    fn sync_task_preview_target(&mut self) {
+    fn sync_task_preview_target(&mut self, replaced_task_id: Option<&TaskId>) {
         let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() else {
             return;
         };
-        if self.tasks.records().iter().any(|r| r.id == state.task_id) {
+        if let Some((idx, record)) = self
+            .tasks
+            .records()
+            .iter()
+            .enumerate()
+            .find(|(_, r)| r.id == state.task_id)
+        {
+            if replaced_task_id == Some(&state.task_id) {
+                self.reset_task_preview_to_index(idx);
+            } else {
+                state.expand.prune_before(record.evicted_entries());
+            }
             return;
         }
-        if let Some(fallback) = self
-            .tasks
-            .selected()
-            .or_else(|| self.tasks.records().first())
-        {
-            state.task_id.clone_from(&fallback.id);
-            state
-                .expand
-                .set_default(self.transcript.expand.default_expanded() || !fallback.is_subagent());
-            state.scroll.reset();
-            state.message_draft = None;
-            state.message_cursor = 0;
-            state.notice = None;
-            self.tasks.clear_preview_markdown_caches();
-            self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
+        if let Some(fallback_idx) = self.tasks.selected_index() {
+            self.reset_task_preview_to_index(fallback_idx);
         } else {
             self.close_task_preview();
         }
+    }
+
+    fn reset_task_preview_to_index(&mut self, index: usize) {
+        let Some((id, is_subagent)) = self
+            .tasks
+            .records()
+            .get(index)
+            .map(|record| (record.id.clone(), record.is_subagent()))
+        else {
+            self.close_task_preview();
+            return;
+        };
+        let expanded = self.transcript.expand.default_expanded() || !is_subagent;
+        if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
+            state.reset_for(&id, expanded);
+        }
+        self.tasks.clear_preview_markdown_caches();
+        self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
     }
 
     pub(super) fn handle_task_strip_key(&mut self, key: KeyEvent) -> Option<AppAction> {

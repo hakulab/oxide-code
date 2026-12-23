@@ -4,6 +4,7 @@ use std::mem;
 use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ox_core::context::format_context_breakdown_markdown;
 use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::{PermissionDecisionScope, SessionMode};
 use ox_core::session::SessionSummary;
@@ -16,10 +17,10 @@ use super::types::{
     PERMISSION_TYPING_RECENCY,
 };
 use crate::input::inspector::{InspectorItem, InspectorStatus};
-use crate::input::keymap::CommandId;
+use crate::input::keymap::{CommandId, Keymap};
 #[cfg(test)]
 use crate::input::overlay::OverlayOutcome;
-use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget};
+use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget, is_text_cursor_edit_key};
 use crate::input::plain_char;
 use crate::notices::NoticeSeverity;
 use crate::permissions::PendingPermissionRequest;
@@ -240,7 +241,7 @@ impl App {
             *guard_until = None;
             return false;
         }
-        if is_continued_typing_key(key, overlay) {
+        if is_continued_typing_key(key, overlay, &self.keymap) {
             *guard_until = Some(now + PERMISSION_GUARD_WINDOW);
         }
         true
@@ -428,9 +429,12 @@ impl App {
 
     fn close_fullscreen(&mut self) {
         match self.fullscreen {
-            Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
             Some(FullscreenMode::TaskPreview(_)) => self.close_task_preview(),
-            Some(FullscreenMode::Resume(_) | FullscreenMode::PluginView(_)) => {
+            Some(
+                FullscreenMode::Rewind(_)
+                | FullscreenMode::Resume(_)
+                | FullscreenMode::PluginView(_),
+            ) => {
                 _ = self.take_fullscreen();
                 self.last_click = None;
             }
@@ -444,9 +448,7 @@ impl App {
             return;
         };
         if matches!(active.kind, OverlayKind::ContextBreakdown) {
-            let updated_body = crate::render::context::format_context_breakdown_markdown(
-                &self.session_context_snapshot(),
-            );
+            let updated_body = format_context_breakdown_markdown(&self.session_context_snapshot());
             if let Some(ActiveOverlay {
                 overlay: Overlay::Info { body, .. },
                 ..
@@ -476,20 +478,16 @@ fn format_mode_policy_details(policy: &ModePolicySummary) -> Vec<String> {
     vec![hooks_line, guard_line]
 }
 
-fn is_continued_typing_key(key: KeyEvent, overlay: &Overlay) -> bool {
+fn is_continued_typing_key(key: KeyEvent, overlay: &Overlay, keymap: &Keymap) -> bool {
     if let Some(ch) = plain_char(key) {
         return !overlay.is_decision_char(ch);
     }
-    matches!(
-        (key.code, key.modifiers),
-        (
-            KeyCode::Backspace | KeyCode::Delete,
-            KeyModifiers::NONE | KeyModifiers::SHIFT
-        ) | (
-            KeyCode::Backspace,
-            KeyModifiers::ALT | KeyModifiers::CONTROL
-        ) | (KeyCode::Char('w' | 'u' | 'k' | 'j'), KeyModifiers::CONTROL)
-    )
+    keymap.resolve(&key).is_some_and(CommandId::is_text_edit)
+        || is_text_cursor_edit_key(key)
+        || matches!(
+            (key.code, key.modifiers),
+            (KeyCode::Backspace | KeyCode::Delete, KeyModifiers::SHIFT)
+        )
 }
 
 fn format_exit_plan_mode_prompt(request: &PendingPermissionRequest) -> String {

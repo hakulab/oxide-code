@@ -351,7 +351,7 @@ pub struct RewindState {
     pub selected_turn: usize,
     pub turn_count: usize,
     pub prefill: bool,
-    pub saved_expand: ExpandState,
+    pub expand: ExpandState,
     /// Distinct modified file counts for each active user turn.
     pub per_turn_file_counts: Vec<usize>,
     /// Cumulative distinct modified file counts from each active user turn to session head.

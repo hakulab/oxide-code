@@ -19,7 +19,7 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 | `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`          | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                                                           |
 | `Esc Esc`                     | `open-rewind`          | Open fullscreen transcript rewind mode                                                                                                          |
 | `Ctrl+L`                      | `clear-screen`         | Redraw the terminal and hide earlier turns while keeping recent turns and history                                                               |
-| `Ctrl+O`                      | `toggle-expand`        | Toggle expanded thinking blocks, tool call details, shell output, and compaction summary cards                                                  |
+| `Ctrl+O`                      | `toggle-expand`        | Expand or collapse all thinking blocks, tool call details, shell output, and compaction summary cards, and reset per-entry click overrides      |
 | `Alt+S`                       | `toggle-side-chat`     | Open the concurrent side-chat pane or switch focus between it and main                                                                          |
 | `Ctrl+X Ctrl+D`               | `toggle-diff-pane`     | Toggle the right-hand Git diff side pane                                                                                                        |
 | _(unbound)_                   | `toggle-mouse-capture` | Toggle terminal mouse capture for native text selection (also available via `/mouse`, command palette, or custom `[keybindings]`)               |
@@ -189,7 +189,7 @@ Opened with `/diff` or `Ctrl+X Ctrl+D` (or automatically on wide terminals when 
 
 ### Rewind Mode
 
-Opened with `/rewind [--no-prefill]` or `Esc Esc`. Both rewind and fork prefill the composer unless `--no-prefill` is passed. Transcript scrolling and expand toggling follow your configured global bindings.
+Opened with `/rewind [--no-prefill]` or `Esc Esc`. Both rewind and fork prefill the composer unless `--no-prefill` is passed. Transcript scrolling and expand toggling follow your configured single-chord global bindings.
 
 | Key                    | Description                   |
 | ---------------------- | ----------------------------- |
@@ -228,20 +228,20 @@ Open this overlay by clicking a background task row or pressing `Enter` on a foc
 
 Incoming permission confirmation prompts close the preview automatically so approval dialogs stay visible.
 
-| Key        | Description                                                                                           |
-| ---------- | ----------------------------------------------------------------------------------------------------- |
-| `Left`     | Switch to the previous background task                                                                |
-| `Right`    | Switch to the next background task                                                                    |
-| `Up`       | Scroll the preview output up by 1 line                                                                |
-| `Down`     | Scroll the preview output down by 1 line                                                              |
-| `PageUp`   | Scroll the preview output up by one page                                                              |
-| `PageDown` | Scroll the preview output down by one page                                                            |
-| `Home`     | Jump to the top of the preview output                                                                 |
-| `End`      | Jump to the bottom (live tail) of the preview output                                                  |
-| `Ctrl+O`   | Toggle expanded thinking blocks, tool call details, shell output, and compaction summary cards        |
-| `m`        | Open inline follow-up message input for an active subagent (`Enter` sends via mailbox, `Esc` cancels) |
-| `k`        | Cancel the viewed active background task                                                              |
-| `Esc`, `q` | Close the fullscreen preview                                                                          |
+| Key        | Description                                                                                                      |
+| ---------- | ---------------------------------------------------------------------------------------------------------------- |
+| `Left`     | Switch to the previous background task                                                                           |
+| `Right`    | Switch to the next background task                                                                               |
+| `Up`       | Scroll the preview output up by 1 line                                                                           |
+| `Down`     | Scroll the preview output down by 1 line                                                                         |
+| `PageUp`   | Scroll the preview output up by one page                                                                         |
+| `PageDown` | Scroll the preview output down by one page                                                                       |
+| `Home`     | Jump to the top of the preview output                                                                            |
+| `End`      | Jump to the bottom (live tail) of the preview output                                                             |
+| `Ctrl+O`   | Expand or collapse all thinking blocks, tool call details, and shell output, and reset per-entry click overrides |
+| `m`        | Open inline follow-up message input for an active subagent (`Enter` sends via mailbox, `Esc` cancels)            |
+| `k`        | Cancel the viewed active background task                                                                         |
+| `Esc`, `q` | Close the fullscreen preview                                                                                     |
 
 ### Plugin View
 
@@ -270,7 +270,7 @@ When mouse capture is enabled (the default), scrolling, clicking controls (butto
 
 | Surface                                        | Action                                                                   | Behavior                                                                                                    |
 | ---------------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| Transcript, Side Chat, `/rewind`, Task preview | Click tool call, shell output, compaction summary, or multi-line thought | Toggle expand / collapse on the clicked entry                                                               |
+| Transcript, Side Chat, `/rewind`, Task preview | Click tool call, shell output, compaction summary, or multi-line thought | Toggle expand or collapse on the clicked entry                                                              |
 | Transcript, Side Chat, Task preview            | Click code block header `copy` button                                    | Copy the fenced code block's raw text to the clipboard                                                      |
 | Composer                                       | Click staged attachment chip                                             | Remove the attachment while idle                                                                            |
 | `/rewind`, `/resume`                           | Double-click turn, session, or epoch                                     | Rewind to the turn, switch to the session, or fork from the archived epoch (single click selects)           |
@@ -281,7 +281,7 @@ When mouse capture is enabled (the default), scrolling, clicking controls (butto
 | Background task strip                          | Click task row                                                           | Open the fullscreen live preview for that background task                                                   |
 | Notice bar                                     | Click notice pill                                                        | Open the inline `/plugin` inspector for plugin or MCP notices, or dismiss other notices                     |
 | Statusline                                     | Click `context` segment                                                  | Open the Context Breakdown overlay (`/context`)                                                             |
-| Task preview                                   | Scroll wheel or click controls                                           | Scroll the preview output, toggle entry or global expand, or trigger footer actions                         |
+| Task preview                                   | Scroll wheel or click controls                                           | Scroll the preview output, expand or collapse all entries, or trigger footer actions                        |
 | Plugin view                                    | Click tabs, filters, footer, or wheel                                    | Switch tabs, cycle filters, scroll the view body, or copy, refresh, and close via footer actions            |
 
 For one-off native terminal text selection while capture is enabled, hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app). To toggle or set capture for the current session without modifying `config.toml`, run `/mouse [on | off | toggle]` (see [Commands]), select `toggle-mouse-capture` from `/palette`, or bind it under [`[keybindings]`][keybindings-config]. Single-chord bindings work globally across overlays, completion popups, side panes, and fullscreen modes without closing them, while multi-chord bindings trigger from the main composer.
@@ -300,7 +300,7 @@ open-editor = "Ctrl+X Ctrl+E"
 toggle-expand = []
 ```
 
-Separate multi-chord sequences with spaces. Modifier names are case-insensitive: `Ctrl` (`Control`), `Alt` (`Opt`, `Option`, `Meta`), `Shift`, and `Cmd` (`Super`, `Command`, `Win`). Overlay, popup, and fullscreen bindings are built in. Configured global bindings still apply to single-chord `quit`, `interrupt`, `suspend`, and `toggle-mouse-capture` actions across those surfaces, as well as to rewind-mode transcript scrolling and expand actions.
+Separate multi-chord sequences with spaces. Modifier names are case-insensitive: `Ctrl` (`Control`), `Alt` (`Opt`, `Option`, `Meta`), `Shift`, and `Cmd` (`Super`, `Command`, `Win`). Overlay, popup, and fullscreen bindings are built in. Configured single-chord global bindings still apply to `quit`, `interrupt`, `suspend`, and `toggle-mouse-capture` across those surfaces, as well as to rewind-mode transcript scrolling and `toggle-expand` in both rewind mode and task preview.
 
 [Commands]: commands.md
 [keybindings-config]: ../core/configuration.md#keybindings

@@ -69,18 +69,21 @@ impl SideChatState {
     }
 
     #[must_use]
-    pub const fn expand_overrides(&self) -> &ExpandOverrides {
+    pub(crate) const fn expand_overrides(&self) -> &ExpandOverrides {
         &self.expand_overrides
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub fn is_entry_expanded(&self, entry_idx: usize, default_expanded: bool) -> bool {
+    pub(crate) fn is_entry_expanded(&self, entry_idx: usize, default_expanded: bool) -> bool {
         self.expand_overrides
             .is_expanded(default_expanded, entry_idx)
     }
 
     pub(crate) fn toggle_entry_expanded(&mut self, entry_idx: usize) {
-        self.expand_overrides.toggle(entry_idx);
+        if entry_idx < self.entries.len() {
+            self.expand_overrides.toggle(entry_idx);
+        }
     }
 
     pub(crate) fn clear_expand_overrides(&mut self) {

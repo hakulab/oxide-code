@@ -31,7 +31,7 @@ impl RewindState {
     const fn new(
         turn_count: usize,
         prefill: bool,
-        saved_expand: ExpandState,
+        expand: ExpandState,
         per_turn_file_counts: Vec<usize>,
         cumulative_file_counts: Vec<usize>,
     ) -> Self {
@@ -39,7 +39,7 @@ impl RewindState {
             selected_turn: turn_count.saturating_sub(1),
             turn_count,
             prefill,
-            saved_expand,
+            expand,
             per_turn_file_counts,
             cumulative_file_counts,
             scroll: Cell::new(0),
@@ -290,7 +290,6 @@ impl App {
             return None;
         };
         self.last_click = None;
-        self.transcript.expand = state.saved_expand;
         Some(AppAction::Rewind {
             turn_index: state.selected_turn,
             prefill: state.prefill,
@@ -302,7 +301,6 @@ impl App {
             return None;
         };
         self.last_click = None;
-        self.transcript.expand = state.saved_expand;
         let has_summary = self.transcript.has_leading_compaction_summary;
         let prefill = if state.prefill {
             self.transcript
@@ -322,9 +320,9 @@ impl App {
     }
 
     pub(super) fn cancel_rewind(&mut self) {
-        if let Some(FullscreenMode::Rewind(state)) = self.take_fullscreen() {
+        if matches!(self.fullscreen, Some(FullscreenMode::Rewind(_))) {
+            _ = self.take_fullscreen();
             self.last_click = None;
-            self.transcript.expand = state.saved_expand;
         }
     }
 }
