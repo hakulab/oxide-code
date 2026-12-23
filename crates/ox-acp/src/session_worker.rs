@@ -18,9 +18,9 @@ use ox_core::client::{StopReason, Usage};
 use ox_core::commands::HeadlessCommandCatalog;
 use ox_core::hooks::PermissionDecision;
 use ox_core::mailbox::ROOT_PEER_ID;
-use ox_core::message::{ContentBlock, Message};
+use ox_core::message::Message;
 use ox_core::prompt::PromptSection;
-use ox_core::session::{SessionLease, SessionStore, derive_session_title};
+use ox_core::session::{SessionLease, SessionStore, derive_session_title_from_message};
 use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::RpcError;
@@ -1032,7 +1032,7 @@ impl SessionWorker {
         if !self.needs_title_update {
             return;
         }
-        let Some(title) = derive_prompt_title(user_message) else {
+        let Some(title) = derive_session_title_from_message(user_message) else {
             return;
         };
         if let Some(store) = &self.session_store
@@ -1145,23 +1145,6 @@ fn is_assistant_output(event: &AgentEvent) -> bool {
         event,
         AgentEvent::TextDelta(text) | AgentEvent::ThinkingDelta(text) if !text.is_empty()
     ) || matches!(event, AgentEvent::ToolCallStart { .. })
-}
-
-fn derive_prompt_title(message: &Message) -> Option<String> {
-    let mut text = String::new();
-    for block in &message.content {
-        if let ContentBlock::Text { text: chunk } = block {
-            if !text.is_empty() {
-                text.push(' ');
-            }
-            text.push_str(chunk);
-        }
-    }
-    if text.trim().is_empty() {
-        return None;
-    }
-
-    Some(derive_session_title(&text))
 }
 
 fn map_stop_reason(reason: &AgentStopReason) -> &'static str {

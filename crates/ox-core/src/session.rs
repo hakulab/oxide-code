@@ -38,6 +38,12 @@ pub use self::snapshots::{
 pub use self::tree::{SessionTreeNode, build_session_tree};
 pub use crate::sqlite::SqliteInspection;
 
+/// Default fallback title for sessions without derived prompt text.
+pub const DEFAULT_SESSION_TITLE: &str = "Untitled";
+
+/// Legacy placeholder title written for interactive sessions before auto-titling.
+pub const INTERACTIVE_PLACEHOLDER_TITLE: &str = "Interactive session";
+
 const MAX_SESSION_TITLE_CHARS: usize = 60;
 
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1033,13 +1039,22 @@ pub fn is_user_turn(message: &Message) -> bool {
             .any(|block| !matches!(block, ContentBlock::ToolResult { .. }))
 }
 
+/// Returns `true` when `title` is blank or matches a default placeholder session title.
+#[must_use]
+pub fn is_placeholder_session_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.is_empty()
+        || trimmed == DEFAULT_SESSION_TITLE
+        || trimmed == INTERACTIVE_PLACEHOLDER_TITLE
+}
+
 /// Derives a compact single-line session title by collapsing whitespace and truncating past 60
 /// Unicode scalar values with `"..."`, falling back to `"Untitled"` for blank input.
 #[must_use]
 pub fn derive_session_title(input: &str) -> String {
     let normalized = input.split_whitespace().collect::<Vec<_>>().join(" ");
     if normalized.is_empty() {
-        return "Untitled".to_owned();
+        return DEFAULT_SESSION_TITLE.to_owned();
     }
 
     let mut chars = normalized.chars();
@@ -1049,6 +1064,26 @@ pub fn derive_session_title(input: &str) -> String {
     } else {
         prefix
     }
+}
+
+/// Derives a single-line session title from the text blocks in `message`, returning `None` when
+/// `message` contains no non-whitespace text (for example, attachments only).
+#[must_use]
+pub fn derive_session_title_from_message(message: &Message) -> Option<String> {
+    let mut text = String::new();
+    for block in &message.content {
+        if let ContentBlock::Text { text: chunk } = block {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(chunk);
+        }
+    }
+    if text.trim().is_empty() {
+        return None;
+    }
+
+    Some(derive_session_title(&text))
 }
 
 fn trim_trailing_slashes(path: &str) -> &str {

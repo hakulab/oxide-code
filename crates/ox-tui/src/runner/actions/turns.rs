@@ -4,7 +4,10 @@ use ox_core::agent::{
 };
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::{ContentBlock, Message};
-use ox_core::session::{ForkPoint, SessionError};
+use ox_core::session::{
+    DEFAULT_SESSION_TITLE, ForkPoint, SessionError, derive_session_title_from_message,
+    is_placeholder_session_title, is_user_turn,
+};
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
@@ -45,7 +48,7 @@ pub(super) fn start_agent_turn<B: Backend, H: RunnerHost<B>>(
     if let Some(mailbox) = app.mailbox() {
         mailbox.rebind_and_replay(ROOT_PEER_ID, tx.clone());
     }
-    start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host);
+    start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host, true);
 }
 
 pub(in crate::runner) fn start_mailbox_turn<B: Backend, H: RunnerHost<B>>(
@@ -60,7 +63,7 @@ pub(in crate::runner) fn start_mailbox_turn<B: Backend, H: RunnerHost<B>>(
     }
     let prompt = PeerMessage::format_messages_for_agent(pending);
     let messages = app.submit_user_message(prompt, Vec::new());
-    start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host);
+    start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host, false);
 }
 
 fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
@@ -70,16 +73,54 @@ fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
     rx: SteeringReceiver,
     active_turn: &mut ActiveTurn,
     host: &mut H,
+    allow_auto_title: bool,
 ) {
+    let derived_title = allow_auto_title
+        .then(|| {
+            messages
+                .last()
+                .filter(|message| is_user_turn(message))
+                .and_then(derive_session_title_from_message)
+        })
+        .flatten();
+
     if app.session_id().is_none() && app.session_store().is_some() {
-        match host.ensure_session("Untitled", app.model(), app.cwd().unwrap_or(".")) {
+        let initial_title = derived_title.as_deref().unwrap_or(DEFAULT_SESSION_TITLE);
+        match host.ensure_session(initial_title, app.model(), app.cwd().unwrap_or(".")) {
             Ok(Some(new_id)) => {
                 app.set_session_id(new_id.clone());
-                sync_peer_session_metadata(app, &new_id, Some("Untitled".to_owned()));
+                sync_peer_session_metadata(app, &new_id, Some(initial_title.to_owned()));
             }
             Ok(None) => {}
             Err(err) => {
                 app.push_system_message(format!("failed to create session: {err}"));
+            }
+        }
+    } else if let (Some(session_id), Some(title), Some(store)) = (
+        app.session_id().map(str::to_owned),
+        derived_title,
+        app.session_store().cloned(),
+    ) {
+        let updated = with_session_store(&store, |s| -> Result<bool, SessionError> {
+            let Some(record) = s.get_session(&session_id)? else {
+                return Ok(false);
+            };
+            if is_placeholder_session_title(&record.title) {
+                s.update_title(&session_id, &title)?;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        });
+        match updated {
+            Ok(true) => sync_peer_session_metadata(app, &session_id, Some(title)),
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    error = %err,
+                    "failed to update interactive session title"
+                );
             }
         }
     }

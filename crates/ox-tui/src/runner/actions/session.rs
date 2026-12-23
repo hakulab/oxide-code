@@ -6,8 +6,9 @@ use anyhow::Result;
 use ox_core::agent::Agent;
 use ox_core::message::{ContentBlock, Message};
 use ox_core::session::{
-    ConflictPolicy, FileRestoreOutcome, FileRestorePlan, FileRestoreReport, ForkPoint,
-    RewindTarget, SessionError, SessionStore, generate_session_id,
+    ConflictPolicy, DEFAULT_SESSION_TITLE, FileRestoreOutcome, FileRestorePlan, FileRestoreReport,
+    ForkPoint, RewindTarget, SessionError, SessionStore, derive_session_title_from_message,
+    generate_session_id, is_user_turn,
 };
 use ox_sys::sync::lock_unpoisoned;
 use ratatui::backend::Backend;
@@ -683,13 +684,21 @@ fn retry_unsaved_turn_before_transition<B: Backend, H: RunnerHost<B>>(
         return true;
     }
     if ctx.app.session_id().is_none() && ctx.app.session_store().is_some() {
-        match ctx
-            .host
-            .ensure_session("Untitled", ctx.app.model(), ctx.app.cwd().unwrap_or("."))
-        {
+        let initial_title = ctx
+            .app
+            .messages()
+            .iter()
+            .filter(|message| is_user_turn(message))
+            .find_map(derive_session_title_from_message)
+            .unwrap_or_else(|| DEFAULT_SESSION_TITLE.to_owned());
+        match ctx.host.ensure_session(
+            &initial_title,
+            ctx.app.model(),
+            ctx.app.cwd().unwrap_or("."),
+        ) {
             Ok(Some(new_id)) => {
                 ctx.app.set_session_id(new_id.clone());
-                sync_peer_session_metadata(ctx.app, &new_id, Some("Untitled".to_owned()));
+                sync_peer_session_metadata(ctx.app, &new_id, Some(initial_title));
             }
             Ok(None) => return true,
             Err(err) => {
