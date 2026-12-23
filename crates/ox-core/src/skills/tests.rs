@@ -100,6 +100,23 @@ fn matches_tool_call_respects_on_match_combinator_and_single_matchers() {
     .expect("parse default on-match");
     assert_eq!(default_all.on_match, SkillMatchMode::All);
 
+    let (explicit_all, _) = parse_skill_content(
+        path,
+        indoc! {"
+            ---
+            name: rust-all
+            description: Explicitly require both Rust files and edit tools
+            on-files: ['*.rs']
+            on-tools: ['edit']
+            on-match: all
+            ---
+
+            Rust all guidance.
+        "},
+    )
+    .expect("parse explicit on-match all");
+    assert_eq!(explicit_all.on_match, SkillMatchMode::All);
+
     let (explicit_any, _) = parse_skill_content(
         path,
         indoc! {"
@@ -185,6 +202,20 @@ fn matches_tool_call_respects_on_match_combinator_and_single_matchers() {
             &default_all,
             "edit",
             None,
+            false,
+        ),
+        (
+            "explicit all: both match",
+            &explicit_all,
+            "edit",
+            Some("src/lib.rs"),
+            true,
+        ),
+        (
+            "explicit all: only file matches",
+            &explicit_all,
+            "read",
+            Some("src/lib.rs"),
             false,
         ),
         (

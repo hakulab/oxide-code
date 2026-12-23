@@ -1,7 +1,7 @@
 //! Tool execution, permission gating, hooks, and skill injection for [`Agent`](super::Agent).
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -637,22 +637,12 @@ fn extract_file_path<'a>(arguments: &'a Value, cwd: &Path) -> Option<&'a str> {
 }
 
 fn is_directory_path(raw: &str, cwd: &Path) -> bool {
-    if raw.ends_with('/') || raw.ends_with('\\') {
-        return true;
-    }
     let path = Path::new(raw);
-    if matches!(
-        path.components().next_back(),
-        Some(Component::CurDir | Component::ParentDir | Component::RootDir | Component::Prefix(_))
-    ) {
-        return true;
-    }
-    let resolved = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        cwd.join(path)
-    };
-    std::fs::metadata(&resolved).is_ok_and(|meta| meta.is_dir())
+    raw.ends_with(['/', '\\'])
+        || raw.ends_with("/.")
+        || raw.ends_with("\\.")
+        || path.file_name().is_none()
+        || cwd.join(path).is_dir()
 }
 
 fn format_loaded_skill(name: &str, body: &str) -> String {
