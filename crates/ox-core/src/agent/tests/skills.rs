@@ -1100,10 +1100,10 @@ async fn dual_matcher_skill_defaults_to_intersection_and_ignores_directories() {
 
     assert_eq!(results.len(), 6);
     for (idx, result) in results[..5].iter().enumerate() {
+        let call = idx + 1;
         assert!(
             !result.contains(r#"<skill name="code-layout">"#),
-            "call {} should not inject code-layout: {result}",
-            idx + 1
+            "call {call} should not inject code-layout: {result}"
         );
     }
     assert!(results[5].contains(r#"<skill name="code-layout">"#));
