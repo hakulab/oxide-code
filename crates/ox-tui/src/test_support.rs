@@ -202,21 +202,6 @@ pub(crate) fn line_text(line: &Line<'_>) -> String {
     line.spans.iter().map(|s| s.content.as_ref()).collect()
 }
 
-fn row_cells(buf: &Buffer, row: u16) -> impl Iterator<Item = (u16, &str)> {
-    let mut x = 0;
-    let width = buf.area.width;
-    std::iter::from_fn(move || {
-        if x >= width {
-            return None;
-        }
-        let col = x;
-        let sym = buf[(col, row)].symbol();
-        let advance = u16::try_from(sym.width()).unwrap_or(1).max(1);
-        x = x.saturating_add(advance);
-        Some((col, sym))
-    })
-}
-
 pub(crate) fn row_text(buf: &Buffer, row: u16) -> String {
     row_cells(buf, row).map(|(_, sym)| sym).collect()
 }
@@ -282,4 +267,20 @@ pub(crate) fn try_find_text_in_row(buf: &Buffer, row: u16, needle: &str) -> Opti
         .rev()
         .find(|&&(start, _)| start <= byte_idx)
         .map(|&(_, x)| x)
+}
+
+fn row_cells(buf: &Buffer, row: u16) -> impl Iterator<Item = (u16, &str)> {
+    let mut x = 0;
+    let width = buf.area.width;
+    std::iter::from_fn(move || {
+        if x >= width {
+            return None;
+        }
+        let col = x;
+        let sym = buf[(col, row)].symbol();
+        // Advancing by `sym.width()` skips Ratatui's placeholder cells after wide glyphs.
+        let advance = u16::try_from(sym.width()).unwrap_or(1).max(1);
+        x = x.saturating_add(advance);
+        Some((col, sym))
+    })
 }

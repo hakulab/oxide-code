@@ -198,7 +198,24 @@ fn narrow_contextual_tip_preserves_pill_padding_and_wraps_cjk_body() {
         }
     }
 
-    for width in [0_u16, 1, 3, 6] {
+    for (width, expected_row0, expected_row1) in [(6_u16, " ✦ Tip", "你 好…"), (3, " ✦", "Ti…")]
+    {
+        let rendered = render_snapshot(&app, width, 16);
+        let rows: Vec<&str> = rendered.lines().collect();
+        let tip_start = rows
+            .iter()
+            .position(|row| row.contains('✦'))
+            .unwrap_or_else(|| panic!("width={width}: missing tip row:\n{rendered}"));
+        assert_eq!(
+            rows.len() - tip_start,
+            2,
+            "width={width}: expected 2-row clamped tip:\n{rendered}"
+        );
+        assert_eq!(rows[tip_start], expected_row0, "width={width}: row 0");
+        assert_eq!(rows[tip_start + 1], expected_row1, "width={width}: row 1");
+    }
+
+    for width in [0_u16, 1] {
         let rendered = render_snapshot(&app, width, 16);
         for row in rendered.lines() {
             assert!(
@@ -207,6 +224,29 @@ fn narrow_contextual_tip_preserves_pill_padding_and_wraps_cjk_body() {
             );
         }
     }
+
+    // A 55-col token after an 8-col badge indent overflows width 60 if OptimalFit's overflow_penalty
+    // is smaller than the raggedness cost of leaving 52 columns empty on row 0.
+    let long_token = "a".repeat(55);
+    let mut wide_app = test_app().with_tui_config(TuiConfig::default());
+    wide_app
+        .hint_engine_mut()
+        .push_dynamic("test.long_token", &long_token, 100);
+    wide_app.evaluate_hints();
+    let rendered = render_snapshot(&wide_app, 60, 14);
+    for row in rendered.lines() {
+        assert!(row.width() <= 60, "width=60: row overflowed: {row:?}");
+    }
+    let rows: Vec<&str> = rendered.lines().collect();
+    let tip_y = rows
+        .iter()
+        .position(|row| row.contains("✦ Tip"))
+        .unwrap_or_else(|| panic!("missing tip row:\n{rendered}"));
+    assert_eq!(rows[tip_y], " ✦ Tip");
+    assert!(
+        rows[tip_y + 1].starts_with(&long_token),
+        "long token should wrap intact onto row 1:\n{rendered}"
+    );
 }
 
 #[test]

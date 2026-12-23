@@ -212,7 +212,7 @@ pub(crate) fn wrap_raw_line_ranges(raw_line: &str, max_width: usize) -> Vec<(usi
     let options = Options::new(max_width)
         .word_splitter(WordSplitter::NoHyphenation)
         .break_words(true)
-        .wrap_algorithm(WrapAlgorithm::OptimalFit(Penalties::new()));
+        .wrap_algorithm(WrapAlgorithm::OptimalFit(wrap_penalties(max_width)));
 
     let wrapped = textwrap::wrap(raw_line, options);
     recover_ranges(raw_line, &wrapped, "", "")
@@ -415,7 +415,7 @@ fn wrap_line_slow(
         .subsequent_indent(&subsequent_pad)
         .word_splitter(WordSplitter::NoHyphenation)
         .break_words(true)
-        .wrap_algorithm(WrapAlgorithm::OptimalFit(Penalties::new()));
+        .wrap_algorithm(WrapAlgorithm::OptimalFit(wrap_penalties(options.width)));
 
     let wrapped = textwrap::wrap(&full_text, tw_options);
     let ranges = recover_ranges(&full_text, &wrapped, &initial_pad, &subsequent_pad);
@@ -439,6 +439,18 @@ fn wrap_line_slow(
             build_line(row_spans, line)
         })
         .collect()
+}
+
+// cspell:ignore nline
+fn wrap_penalties(width: usize) -> Penalties {
+    let mut penalties = Penalties::new();
+    penalties.overflow_penalty = penalties.overflow_penalty.max(
+        width
+            .saturating_mul(width)
+            .saturating_add(penalties.nline_penalty)
+            .saturating_add(1),
+    );
+    penalties
 }
 
 fn recover_ranges(

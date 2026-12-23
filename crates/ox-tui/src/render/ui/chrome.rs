@@ -14,7 +14,9 @@ use super::primitives::format_session_mode_badge;
 use crate::app::{App, AppStatus, YOLO_MODE_NOTICE_KEY, format_attachment_label};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::wrapping::{WrapOptions, clamp_wrapped_lines, truncate_to_width, wrap_line};
+use crate::render::wrapping::{
+    WrapOptions, clamp_wrapped_lines, truncate_to_width, wrap_owned_line,
+};
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 
@@ -167,21 +169,25 @@ pub(super) fn prepare_contextual_hint(
         Span::styled("Esc to dismiss", ctx.theme.chrome.muted),
     ];
 
+    // Reserve 1 separator column plus 2 columns so wide CJK glyphs fit beside the badge.
     let mut wrapped = if width >= badge_w + 3 {
-        wrap_line(
-            &Line::from(body_spans),
+        wrap_owned_line(
+            Line::from(body_spans),
             &WrapOptions::new(width).initial_indent(vec![badge, Span::raw(" ")]),
         )
     } else if width >= badge_w {
         let mut lines = vec![Line::from(badge)];
-        lines.extend(wrap_line(&Line::from(body_spans), &WrapOptions::new(width)));
+        lines.extend(wrap_owned_line(
+            Line::from(body_spans),
+            &WrapOptions::new(width),
+        ));
         lines
     } else {
         let mut spans = Vec::with_capacity(body_spans.len() + 2);
         spans.push(badge);
         spans.push(Span::raw(" "));
         spans.extend(body_spans);
-        wrap_line(&Line::from(spans), &WrapOptions::new(width))
+        wrap_owned_line(Line::from(spans), &WrapOptions::new(width))
     };
 
     clamp_wrapped_lines(
@@ -250,7 +256,7 @@ fn contextual_hint_badge(ctx: RenderCtx<'_>, tip_glyph: &str, ascii: bool) -> Sp
             Style::default().bg(bg).patch(ctx.theme.overlay.title),
         )
     } else {
-        Span::styled(label.into_owned(), ctx.theme.overlay.title)
+        Span::styled(label, ctx.theme.overlay.title)
     }
 }
 
