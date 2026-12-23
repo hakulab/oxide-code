@@ -4,6 +4,7 @@ use std::mem;
 use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ox_core::context::format_context_breakdown_markdown;
 use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::{PermissionDecisionScope, SessionMode};
 use ox_core::session::SessionSummary;
@@ -16,7 +17,7 @@ use super::types::{
     PERMISSION_TYPING_RECENCY,
 };
 use crate::input::inspector::{InspectorItem, InspectorStatus};
-use crate::input::keymap::CommandId;
+use crate::input::keymap::{CommandId, Keymap};
 #[cfg(test)]
 use crate::input::overlay::OverlayOutcome;
 use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget};
@@ -240,7 +241,7 @@ impl App {
             *guard_until = None;
             return false;
         }
-        if is_continued_typing_key(key, overlay) {
+        if is_continued_typing_key(key, overlay, &self.keymap) {
             *guard_until = Some(now + PERMISSION_GUARD_WINDOW);
         }
         true
@@ -444,9 +445,7 @@ impl App {
             return;
         };
         if matches!(active.kind, OverlayKind::ContextBreakdown) {
-            let updated_body = crate::render::context::format_context_breakdown_markdown(
-                &self.session_context_snapshot(),
-            );
+            let updated_body = format_context_breakdown_markdown(&self.session_context_snapshot());
             if let Some(ActiveOverlay {
                 overlay: Overlay::Info { body, .. },
                 ..
@@ -476,19 +475,18 @@ fn format_mode_policy_details(policy: &ModePolicySummary) -> Vec<String> {
     vec![hooks_line, guard_line]
 }
 
-fn is_continued_typing_key(key: KeyEvent, overlay: &Overlay) -> bool {
+fn is_continued_typing_key(key: KeyEvent, overlay: &Overlay, keymap: &Keymap) -> bool {
     if let Some(ch) = plain_char(key) {
         return !overlay.is_decision_char(ch);
     }
+    if keymap.resolve(&key).is_some_and(CommandId::is_text_edit) {
+        return true;
+    }
     matches!(
         (key.code, key.modifiers),
-        (
-            KeyCode::Backspace | KeyCode::Delete,
-            KeyModifiers::NONE | KeyModifiers::SHIFT
-        ) | (
-            KeyCode::Backspace,
-            KeyModifiers::ALT | KeyModifiers::CONTROL
-        ) | (KeyCode::Char('w' | 'u' | 'k' | 'j'), KeyModifiers::CONTROL)
+        (KeyCode::Backspace | KeyCode::Delete, KeyModifiers::SHIFT)
+            | (KeyCode::Char('h'), KeyModifiers::CONTROL)
+            | (KeyCode::Char('d'), KeyModifiers::ALT)
     )
 }
 

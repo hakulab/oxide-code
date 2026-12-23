@@ -1118,7 +1118,11 @@ fn ctrl_c_dismisses_fullscreen_overlays_and_triggers_in_priority_order() {
     app.handle_key_at(key(KeyCode::Enter), t0);
     assert!(matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))));
     app.handle_key_at(ctrl('o'), t0);
-    assert!(app.expanded());
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::Rewind(state)) if state.expand.default_expanded()
+    ));
+    assert!(!app.expanded());
     assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
     assert!(app.fullscreen().is_none());
     assert!(!app.expanded());

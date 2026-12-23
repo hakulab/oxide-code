@@ -638,7 +638,7 @@ fn handle_confirm_key(
             Some(OverlayOutcome::Confirmed(confirmed))
         }
 
-        (KeyCode::Enter, _) => Some(OverlayOutcome::Confirmed(*selected)),
+        (KeyCode::Enter, KeyModifiers::NONE) => Some(OverlayOutcome::Confirmed(*selected)),
 
         _ => None,
     }
@@ -686,7 +686,7 @@ fn handle_permission_key(
             Some(OverlayOutcome::Permission(choice))
         }
 
-        (KeyCode::Enter, _) => Some(OverlayOutcome::Permission(*selected)),
+        (KeyCode::Enter, KeyModifiers::NONE) => Some(OverlayOutcome::Permission(*selected)),
 
         _ => None,
     }

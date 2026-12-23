@@ -242,7 +242,11 @@ fn fullscreen_rewind_ctrl_o_toggles_expand_and_esc_restores_saved_state() {
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(app.handle_key(ctrl('o')), None);
-    assert!(app.expanded());
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::Rewind(state)) if state.expand.default_expanded()
+    ));
+    assert!(!app.expanded());
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.fullscreen().is_none());
     assert!(!app.expanded());
@@ -297,7 +301,11 @@ fn fullscreen_rewind_honors_custom_viewport_keybindings() {
     assert_eq!(rewind_viewport_state(&app), (1, 0, false));
 
     app.handle_key(ctrl('t'));
-    assert!(app.expanded());
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::Rewind(state)) if state.expand.default_expanded()
+    ));
+    assert!(!app.expanded());
 
     app.handle_key(key(KeyCode::Up));
     assert_eq!(rewind_viewport_state(&app), (0, 0, true));

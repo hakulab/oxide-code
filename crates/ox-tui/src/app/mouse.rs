@@ -96,13 +96,19 @@ impl App {
 
                     Some(HitTarget::TranscriptToggleEntry(idx)) => {
                         self.last_click = None;
-                        self.toggle_entry_expanded(idx);
+                        if idx < self.transcript.entries.len()
+                            && let Some(FullscreenMode::Rewind(state)) = self.fullscreen.as_mut()
+                        {
+                            state.expand.toggle_entry(idx);
+                        }
                         None
                     }
 
                     Some(HitTarget::RewindAction(RewindFooterAction::ToggleExpand)) => {
                         self.last_click = None;
-                        self.transcript.expand.toggle_all();
+                        if let Some(FullscreenMode::Rewind(state)) = self.fullscreen.as_mut() {
+                            state.expand.toggle_all();
+                        }
                         None
                     }
 
@@ -363,7 +369,20 @@ impl App {
                 let hit = self.hit_map().borrow().hit_test(mouse.column, mouse.row);
                 match hit {
                     Some(HitTarget::TranscriptToggleEntry(idx)) => {
-                        if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
+                        let valid = match self.fullscreen.as_ref() {
+                            Some(FullscreenMode::TaskPreview(state)) => {
+                                self.task_preview_record(state).is_some_and(|(_, record)| {
+                                    let start = record.evicted_entries();
+                                    let end = start.saturating_add(record.entries.len());
+                                    (start..end).contains(&idx)
+                                })
+                            }
+                            _ => false,
+                        };
+                        if valid
+                            && let Some(FullscreenMode::TaskPreview(state)) =
+                                self.fullscreen.as_mut()
+                        {
                             state.expand.toggle_entry(idx);
                         }
                         None
@@ -594,6 +613,7 @@ impl App {
             }
             if let Some(HitTarget::TranscriptToggleEntry(idx)) = hit
                 && let Some(side) = self.side_chat.as_mut()
+                && idx < side.entries.len()
             {
                 side.toggle_entry_expanded(idx);
             }
@@ -625,7 +645,7 @@ impl App {
             Some(HitTarget::NoticeBar) if !cleared_pending_quit => {
                 self.handle_notice_bar_click(now);
             }
-            Some(HitTarget::TranscriptToggleEntry(idx)) => {
+            Some(HitTarget::TranscriptToggleEntry(idx)) if idx < self.transcript.entries.len() => {
                 self.toggle_entry_expanded(idx);
             }
             Some(HitTarget::AttachmentChip(idx))

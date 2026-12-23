@@ -1716,6 +1716,38 @@ async fn prepare_and_render_expires_elapsed_permission_guard_and_redraws() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn run_loop_expires_permission_guard_and_redraws_on_timer() {
+    let mut app = test_app();
+    let now = Instant::now();
+    _ = app.handle_key_at(key('t'), now);
+    let _rx = enqueue_bash_permission(&mut app, "cargo test");
+    assert!(app.permission_guard_expiry().is_some());
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let saw_guarded = std::sync::atomic::AtomicBool::new(false);
+    let backend = QuitOnRenderBackend::new(90, 16, tx, move |text| {
+        if text.contains("Permission Required (keys guarded)") {
+            saw_guarded.store(true, std::sync::atomic::Ordering::SeqCst);
+            return false;
+        }
+        saw_guarded.load(std::sync::atomic::Ordering::SeqCst)
+            && text.contains("Permission Required (y/a/n/d, Esc cancel)")
+    });
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
+    )
+    .await
+    .expect("run_loop should expire permission guard and redraw")
+    .expect("run_loop should succeed");
+
+    assert_eq!(app.permission_guard_expiry(), None);
+}
+
 fn guarded_permission_app() -> (App, Instant, oneshot::Receiver<PermissionDecision>) {
     let t0 = Instant::now();
     let mut app = test_app();

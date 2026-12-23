@@ -92,7 +92,7 @@ pub(super) struct EntriesView<'a> {
     pub(super) entry_offset: usize,
     pub(super) hidden_turns: usize,
     pub(super) scroll: &'a ScrollState,
-    pub(super) expand_overrides: Option<&'a ExpandOverrides>,
+    pub(super) expand_overrides: &'a ExpandOverrides,
     pub(super) markdown_caches: &'a RefCell<Vec<MarkdownCache>>,
     pub(super) spinner_tick: usize,
     pub(super) surface: CodeBlockSurface,
@@ -123,7 +123,7 @@ pub(super) fn render_entries(
                 width: area.width,
                 ..ctx
             },
-            expand_overrides: view.expand_overrides,
+            expand_overrides: Some(view.expand_overrides),
             config,
             running_glyph: config.glyphs.tool_running_frame(view.spinner_tick),
             inner_width: area.width,
@@ -183,7 +183,7 @@ pub(super) fn render_transcript(
             entry_offset,
             hidden_turns: app.hidden_turns(),
             scroll: app.scroll_state(),
-            expand_overrides: Some(app.expand_overrides()),
+            expand_overrides: app.expand_overrides(),
             markdown_caches: app.markdown_caches(),
             spinner_tick: app.spinner_tick(),
             surface: CodeBlockSurface::Transcript,
@@ -208,7 +208,7 @@ pub(super) fn render_rewind_transcript(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let prepared = prepare_transcript_frame(app, ctx, config, area);
+    let prepared = prepare_transcript_frame(app, state, ctx, config, area);
     let mut caches = app.markdown_caches().borrow_mut();
     let built = build_transcript_lines(app.entries(), 0, 0, Some(state), prepared.ctx, &mut caches);
     let (lines, raw_to_wrapped) =
@@ -283,6 +283,7 @@ pub(super) fn render_preview_entries(
 
 fn prepare_transcript_frame<'a>(
     app: &'a App,
+    state: &'a RewindState,
     ctx: RenderCtx<'a>,
     config: &'a TuiConfig,
     area: Rect,
@@ -296,8 +297,11 @@ fn prepare_transcript_frame<'a>(
         area,
         inner_height: usize::from(viewport_height),
         ctx: TranscriptCtx {
-            render: ctx,
-            expand_overrides: Some(app.expand_overrides()),
+            render: RenderCtx {
+                expanded: state.expand.default_expanded(),
+                ..ctx
+            },
+            expand_overrides: Some(state.expand.overrides()),
             config,
             running_glyph: config.glyphs.tool_running_frame(app.spinner_tick()),
             inner_width,

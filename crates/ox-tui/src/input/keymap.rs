@@ -505,6 +505,25 @@ impl CommandId {
             Self::Quit => "Quit",
         }
     }
+
+    #[must_use]
+    pub const fn is_text_edit(self) -> bool {
+        matches!(
+            self,
+            Self::Backspace
+                | Self::Delete
+                | Self::KillWordLeft
+                | Self::KillWordRight
+                | Self::KillToLineStart
+                | Self::KillToLineEnd
+                | Self::Yank
+                | Self::Undo
+                | Self::Redo
+                | Self::PasteClipboard
+                | Self::InsertNewline
+                | Self::DeleteOrEof
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -24,7 +24,7 @@ use super::{alt, ctrl, key, shift, test_app, test_app_with_sessions, type_text};
 use crate::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport};
 use crate::input::command::CommandEffect;
 use crate::input::inspector::InspectorStatus;
-use crate::input::keymap::{CommandId, KeyChord};
+use crate::input::keymap::{CommandId, KeyChord, Keymap};
 use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
 use crate::input::trigger::ActiveTrigger;
 use crate::notices::NoticeSeverity;
@@ -1368,6 +1368,134 @@ fn permission_guard_expire_transitions_once_at_deadline() {
 
     assert!(!app.expire_permission_guard(expected_expiry + Duration::from_millis(10)));
     assert_eq!(app.permission_guard_expiry(), None);
+}
+
+#[test]
+fn permission_typing_guard_paste_after_expiry_clears_without_extending() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(t0));
+    _ = app.handle_key_at(key('a'), t0);
+
+    let t_open = t0 + Duration::from_millis(100);
+    app.set_task_clock_override(Some(t_open));
+    let _rx = enqueue_bash_permission(&mut app, "echo paste-expired");
+    assert_eq!(
+        app.permission_guard_expiry(),
+        Some(t_open + PERMISSION_GUARD_WINDOW)
+    );
+
+    let t_after_expiry = t_open + PERMISSION_GUARD_WINDOW + Duration::from_millis(10);
+    app.handle_paste_at("late".into(), t_after_expiry);
+    assert_eq!(app.permission_guard_expiry(), None);
+    assert!(!app.is_permission_guard_active(t_after_expiry));
+}
+
+#[test]
+fn permission_typing_guard_side_chat_mutating_and_non_mutating_keys() {
+    let t0 = Instant::now();
+    let mut mutating_app = test_app();
+    mutating_app.set_task_clock_override(Some(t0));
+    mutating_app.open_side_chat(None, "Side".into(), Vec::new(), 0);
+    _ = mutating_app.handle_key_at(key('a'), t0);
+
+    let t_edit = t0 + PERMISSION_TYPING_RECENCY + Duration::from_millis(50);
+    mutating_app.set_task_clock_override(Some(t_edit));
+    _ = mutating_app.handle_key_at(key(KeyCode::Backspace), t_edit);
+
+    let t_open = t_edit + Duration::from_millis(100);
+    mutating_app.set_task_clock_override(Some(t_open));
+    let _rx = enqueue_bash_permission(&mut mutating_app, "echo side-mut");
+    assert!(
+        mutating_app.is_permission_guard_active(t_open),
+        "mutating key in Side Chat must arm permission guard"
+    );
+
+    let mut non_mutating_app = test_app();
+    non_mutating_app.set_task_clock_override(Some(t0));
+    non_mutating_app.open_side_chat(None, "Side".into(), Vec::new(), 0);
+    non_mutating_app.handle_paste_at("hello".into(), t0);
+
+    non_mutating_app.set_task_clock_override(Some(t_edit));
+    _ = non_mutating_app.handle_key_at(key(KeyCode::Left), t_edit);
+
+    non_mutating_app.set_task_clock_override(Some(t_open));
+    let _rx2 = enqueue_bash_permission(&mut non_mutating_app, "echo side-noop");
+    assert!(
+        !non_mutating_app.is_permission_guard_active(t_open),
+        "non-mutating navigation key in Side Chat must not arm permission guard"
+    );
+}
+
+#[test]
+fn permission_typing_guard_non_empty_shell_submit_clears_recency() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(t0));
+    for ch in "!echo hi".chars() {
+        _ = app.handle_key_at(key(ch), t0);
+    }
+
+    let t_submit = t0 + Duration::from_millis(20);
+    assert!(matches!(
+        app.handle_key_at(key(KeyCode::Enter), t_submit),
+        Some(AppAction::RunShell { command, .. }) if command == "echo hi"
+    ));
+
+    let t_open = t_submit + Duration::from_millis(50);
+    app.set_task_clock_override(Some(t_open));
+    let _rx = enqueue_bash_permission(&mut app, "echo after-shell");
+    assert!(
+        !app.is_permission_guard_active(t_open),
+        "submitted `!echo hi` shell command must clear typing recency"
+    );
+}
+
+#[test]
+fn permission_guard_consults_keymap_and_shift_enter_does_not_confirm_modals() {
+    let mut keymap = Keymap::default();
+    keymap.bind(KeyChord::alt('x'), CommandId::KillWordLeft);
+
+    let t0 = Instant::now();
+    let mut app = test_app().with_keymap(keymap);
+    app.set_task_clock_override(Some(t0));
+    _ = app.handle_key_at(key('t'), t0);
+
+    let t_open = t0 + Duration::from_millis(50);
+    app.set_task_clock_override(Some(t_open));
+    let mut rx = enqueue_bash_permission(&mut app, "echo keymap");
+
+    for (step, edit_key) in [
+        (100, alt('x')),
+        (200, ctrl('h')),
+        (300, alt('d')),
+        (400, shift(KeyCode::Backspace)),
+        (500, shift(KeyCode::Enter)),
+    ] {
+        let t = t_open + Duration::from_millis(step);
+        assert_eq!(app.handle_key_at(edit_key, t), None);
+        assert_eq!(
+            app.permission_guard_expiry(),
+            Some(t + PERMISSION_GUARD_WINDOW),
+            "edit key {edit_key:?} must extend active permission guard"
+        );
+    }
+
+    let t_unlocked = t_open + Duration::from_millis(500) + PERMISSION_GUARD_WINDOW;
+    assert_eq!(app.handle_key_at(shift(KeyCode::Enter), t_unlocked), None);
+    assert!(
+        rx.try_recv().is_err(),
+        "Shift+Enter must not confirm unlocked Permission overlay"
+    );
+    assert_eq!(app.handle_key_at(key(KeyCode::Enter), t_unlocked), None);
+    assert_eq!(rx.try_recv().ok(), Some(PermissionDecision::Allow));
+
+    let mut confirm = Overlay::confirm("Confirm", "Proceed?");
+    assert_eq!(confirm.handle_key(shift(KeyCode::Enter)), None);
+    assert_eq!(
+        confirm.handle_key(key(KeyCode::Enter)),
+        Some(OverlayOutcome::Confirmed(true))
+    );
 }
 
 #[test]

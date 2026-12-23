@@ -932,7 +932,8 @@ impl App {
         }
     }
 
-    pub fn is_entry_expanded(&self, entry_idx: usize) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_entry_expanded(&self, entry_idx: usize) -> bool {
         self.transcript.expand.is_expanded(entry_idx)
     }
 

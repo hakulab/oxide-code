@@ -8,6 +8,7 @@ use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
 use ox_core::client::format_reasoning_effort_unsupported;
 use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
+use ox_core::context::format_context_breakdown_markdown;
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::ContentBlock;
 use ox_core::permissions::{PermissionDecisionScope, SessionMode};
@@ -411,11 +412,13 @@ impl App {
     pub(super) fn execute_transcript_viewport_command(&mut self, command: CommandId) -> bool {
         match command {
             CommandId::ToggleExpand => {
-                self.transcript.expand.toggle_all();
-                if !matches!(self.fullscreen, Some(FullscreenMode::Rewind(_)))
-                    && let Some(side) = self.side_chat.as_mut()
-                {
-                    side.clear_expand_overrides();
+                if let Some(FullscreenMode::Rewind(state)) = self.fullscreen.as_mut() {
+                    state.expand.toggle_all();
+                } else {
+                    self.transcript.expand.toggle_all();
+                    if let Some(side) = self.side_chat.as_mut() {
+                        side.clear_expand_overrides();
+                    }
                 }
             }
             CommandId::ScrollUp => self.adjust_active_transcript_scroll(1, true),
@@ -1463,9 +1466,7 @@ impl App {
     }
 
     pub(super) fn open_context_overlay(&mut self) {
-        let body = crate::render::context::format_context_breakdown_markdown(
-            &self.session_context_snapshot(),
-        );
+        let body = format_context_breakdown_markdown(&self.session_context_snapshot());
         self.open_overlay_with_kind(
             Overlay::info("Context Breakdown", body, false),
             OverlayKind::ContextBreakdown,

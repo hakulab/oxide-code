@@ -290,6 +290,10 @@ impl ExpandOverrides {
         self.entries.retain(|&idx| idx < len);
     }
 
+    pub fn prune_before(&mut self, min_idx: usize) {
+        self.entries.retain(|&idx| idx >= min_idx);
+    }
+
     pub fn remove_at(&mut self, pos: usize) {
         self.entries = self
             .entries
@@ -354,6 +358,10 @@ impl ExpandState {
 
     pub fn truncate(&mut self, len: usize) {
         self.overrides.truncate(len);
+    }
+
+    pub fn prune_before(&mut self, min_idx: usize) {
+        self.overrides.prune_before(min_idx);
     }
 
     pub fn remove_at(&mut self, pos: usize) {
