@@ -816,6 +816,7 @@ async fn agent_workspace_trust_propagates_to_plugin_tools_and_hooks() {
             deferred: false,
             read_only: true,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         });
         manifest.hooks.extend([
@@ -1046,6 +1047,7 @@ impl crate::tools::Tool for CountingWriteTool {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: Some("path".into()),
         }
     }
@@ -1271,6 +1273,7 @@ async fn plan_mode_rechecks_live_read_only_spec_after_pre_tool_use() {
                 deferred: false,
                 read_only: self.read_only.load(Ordering::SeqCst),
                 backgroundable: false,
+                subagent_only: false,
                 display_arg: None,
             }
         }

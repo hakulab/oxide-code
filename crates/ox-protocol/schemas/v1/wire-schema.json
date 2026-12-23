@@ -2603,6 +2603,11 @@
             "type": "string"
           },
           {
+            "const": "auth_required",
+            "description": "Service requires interactive user authentication before it can connect.",
+            "type": "string"
+          },
+          {
             "const": "degraded",
             "description": "Service is partially available or operating with warnings.",
             "type": "string"
@@ -2680,6 +2685,10 @@
           },
           "read_only": {
             "description": "When `true`, the tool does not modify state and stays available under `read_only` filtering.",
+            "type": "boolean"
+          },
+          "subagent_only": {
+            "description": "When `true`, the tool is excluded from the root agent and exposed only to spawned subagents.",
             "type": "boolean"
           }
         },
@@ -3207,6 +3216,11 @@
             "type": "string"
           },
           {
+            "const": "auth_required",
+            "description": "Service requires interactive user authentication before it can connect.",
+            "type": "string"
+          },
+          {
             "const": "degraded",
             "description": "Service is partially available or operating with warnings.",
             "type": "string"
@@ -3284,6 +3298,10 @@
           },
           "read_only": {
             "description": "When `true`, the tool does not modify state and stays available under `read_only` filtering.",
+            "type": "boolean"
+          },
+          "subagent_only": {
+            "description": "When `true`, the tool is excluded from the root agent and exposed only to spawned subagents.",
             "type": "boolean"
           }
         },
@@ -3391,6 +3409,11 @@
         "type": "string"
       },
       {
+        "const": "auth_required",
+        "description": "Service requires interactive user authentication before it can connect.",
+        "type": "string"
+      },
+      {
         "const": "degraded",
         "description": "Service is partially available or operating with warnings.",
         "type": "string"
@@ -3411,6 +3434,11 @@
           {
             "const": "ready",
             "description": "Service initialized and is serving requests normally.",
+            "type": "string"
+          },
+          {
+            "const": "auth_required",
+            "description": "Service requires interactive user authentication before it can connect.",
             "type": "string"
           },
           {
@@ -4434,6 +4462,11 @@
             "type": "string"
           },
           {
+            "const": "auth_required",
+            "description": "Service requires interactive user authentication before it can connect.",
+            "type": "string"
+          },
+          {
             "const": "degraded",
             "description": "Service is partially available or operating with warnings.",
             "type": "string"
@@ -4511,6 +4544,10 @@
           },
           "read_only": {
             "description": "When `true`, the tool does not modify state and stays available under `read_only` filtering.",
+            "type": "boolean"
+          },
+          "subagent_only": {
+            "description": "When `true`, the tool is excluded from the root agent and exposed only to spawned subagents.",
             "type": "boolean"
           }
         },
@@ -5732,6 +5769,10 @@
       },
       "read_only": {
         "description": "When `true`, the tool does not modify state and stays available under `read_only` filtering.",
+        "type": "boolean"
+      },
+      "subagent_only": {
+        "description": "When `true`, the tool is excluded from the root agent and exposed only to spawned subagents.",
         "type": "boolean"
       }
     },

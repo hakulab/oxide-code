@@ -66,9 +66,10 @@ pub fn filter_tool_registry(
         ToolRegistry::new_read_only()
     } else {
         ToolRegistry::new()
-    };
+    }
+    .with_subagent_only(true);
 
-    for tool_spec in tools.specs() {
+    for (tool, tool_spec) in tools.iter_available_for_subagent() {
         if read_only && !tool_spec.read_only {
             continue;
         }
@@ -77,9 +78,7 @@ pub fn filter_tool_registry(
         {
             continue;
         }
-        if let Some(tool) = tools.get(&tool_spec.name) {
-            filtered.register(tool);
-        }
+        filtered.register(tool);
     }
 
     filtered

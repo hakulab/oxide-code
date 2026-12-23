@@ -232,6 +232,7 @@ async fn serve_isolates_stdio_server_stderr_and_emits_host_log_warn_on_startup_f
             startup_timeout_ms: Some(2_000),
             max_list_pages: None,
             defer_tools: None,
+            subagent_only: false,
         }),
     );
     let config = McpConfig {
@@ -300,6 +301,7 @@ async fn serve_with_socket_omits_host_log_notifications_on_socket_stream() {
             startup_timeout_ms: Some(2_000),
             max_list_pages: None,
             defer_tools: None,
+            subagent_only: false,
         }),
     );
     let config = McpConfig {

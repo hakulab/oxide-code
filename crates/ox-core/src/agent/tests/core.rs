@@ -693,6 +693,7 @@ impl crate::tools::Tool for DeferredEchoTool {
             deferred: true,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }
@@ -1485,6 +1486,7 @@ impl crate::tools::Tool for SnapshotTestTool {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }
@@ -1567,6 +1569,7 @@ impl Tool for ProgressReportingTool {
             deferred: false,
             read_only: true,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }
@@ -1596,6 +1599,7 @@ impl Tool for CancellableProgressTool {
             deferred: false,
             read_only: true,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }
@@ -1625,6 +1629,7 @@ async fn detach_handle_arms_backgroundable_tool_and_disarms_after_detach() {
                 deferred: false,
                 read_only: true,
                 backgroundable: true,
+                subagent_only: false,
                 display_arg: None,
             }
         }

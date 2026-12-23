@@ -2116,9 +2116,12 @@ name = "ox-plugin-mcp"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "clap",
  "futures-util",
+ "getrandom 0.4.4",
  "indoc",
+ "jiff",
  "ox-core",
  "ox-jsonrpc",
  "ox-protocol",
@@ -2127,6 +2130,8 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
+ "sse-stream 0.2.6",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

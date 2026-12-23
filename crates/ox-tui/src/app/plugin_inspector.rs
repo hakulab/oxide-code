@@ -178,6 +178,10 @@ impl App {
                         .and_then(first_line_compact)
                         .unwrap_or_else(|| "ready".to_owned()),
                 ),
+                PluginServiceState::AuthRequired => (
+                    InspectorStatus::Warn,
+                    format_service_detail(service, "auth required"),
+                ),
                 PluginServiceState::Degraded => (
                     InspectorStatus::Warn,
                     format_service_detail(service, "degraded"),
@@ -351,15 +355,23 @@ fn build_plugin_capability_details(manifest: &PluginManifest) -> Vec<String> {
         .iter()
         .filter(|s| s.state == PluginServiceState::Failed)
         .count();
+    let auth_required = manifest
+        .services
+        .iter()
+        .filter(|s| s.state == PluginServiceState::AuthRequired)
+        .count();
     let degraded = manifest
         .services
         .iter()
         .filter(|s| s.state == PluginServiceState::Degraded)
         .count();
-    if failed > 0 || degraded > 0 {
+    if failed > 0 || auth_required > 0 || degraded > 0 {
         let mut issue_parts = Vec::new();
         if failed > 0 {
             issue_parts.push(format!("{failed} failed"));
+        }
+        if auth_required > 0 {
+            issue_parts.push(format!("{auth_required} auth required"));
         }
         if degraded > 0 {
             issue_parts.push(format!("{degraded} degraded"));
@@ -409,6 +421,7 @@ mod tests {
                 deferred: false,
                 read_only: true,
                 backgroundable: false,
+                subagent_only: false,
                 display_arg: None,
             }],
             commands: vec![PluginCommand {
@@ -443,6 +456,12 @@ mod tests {
                     state: PluginServiceState::Failed,
                     summary: None,
                     error: None,
+                },
+                PluginServiceStatus {
+                    name: "oauth_srv".into(),
+                    state: PluginServiceState::AuthRequired,
+                    summary: None,
+                    error: Some("Authentication required. Run /mcp auth oauth_srv.".into()),
                 },
             ],
             ..PluginManifest::new("suite", "v2.0.0")
@@ -494,7 +513,17 @@ mod tests {
             suite
                 .details
                 .iter()
-                .any(|l| l == "Service issues: 1 failed, 1 degraded")
+                .any(|l| l == "Service issues: 1 failed, 1 auth required, 1 degraded")
+        );
+
+        let oauth_srv = items
+            .iter()
+            .find(|i| i.id == "service:suite:oauth_srv")
+            .expect("oauth_srv");
+        assert_eq!(oauth_srv.status, InspectorStatus::Warn);
+        assert_eq!(
+            oauth_srv.summary,
+            "Authentication required. Run /mcp auth oauth_srv."
         );
 
         let primary = items

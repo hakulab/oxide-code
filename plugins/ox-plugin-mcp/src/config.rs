@@ -102,6 +102,14 @@ impl McpServerConfig {
         }
     }
 
+    /// Returns whether tools discovered from this server are scoped to subagents only.
+    pub const fn subagent_only(&self) -> bool {
+        match self {
+            Self::Stdio(stdio) => stdio.subagent_only,
+            Self::Http(http) => http.subagent_only,
+        }
+    }
+
     /// Returns the effective startup timeout duration for this server.
     pub fn startup_timeout(&self) -> Duration {
         match self {
@@ -145,6 +153,10 @@ pub struct StdioServerConfig {
     pub max_list_pages: Option<usize>,
     /// Optional per-server override for `defer_tools`.
     pub defer_tools: Option<bool>,
+    /// When `true`, tools from this server are excluded from the root agent and exposed only to
+    /// spawned subagents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subagent_only: bool,
 }
 
 impl fmt::Debug for StdioServerConfig {
@@ -165,6 +177,7 @@ impl fmt::Debug for StdioServerConfig {
             .field("startup_timeout_ms", &self.startup_timeout_ms)
             .field("max_list_pages", &self.max_list_pages)
             .field("defer_tools", &self.defer_tools)
+            .field("subagent_only", &self.subagent_only)
             .finish()
     }
 }
@@ -206,6 +219,39 @@ impl StdioServerConfig {
     }
 }
 
+/// OAuth 2.1 + PKCE configuration for a Streamable HTTP MCP server.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthConfig {
+    /// Pre-registered OAuth client identifier. When omitted, Dynamic Client Registration (RFC
+    /// 7591) is attempted against the authorization server.
+    pub client_id: Option<String>,
+    /// Optional inline OAuth client secret (redacted in [`fmt::Debug`]).
+    pub client_secret: Option<String>,
+    /// Optional path to a secret file whose trimmed UTF-8 contents provide the OAuth client secret.
+    pub client_secret_file: Option<PathBuf>,
+    /// Optional OAuth scopes requested during authorization.
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// Optional authorization server issuer URL override (skips RFC 9728 protected resource
+    /// discovery when set).
+    pub authorization_server: Option<String>,
+}
+
+impl fmt::Debug for OAuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuthConfig")
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("client_secret_file", &self.client_secret_file)
+            .field("scopes", &self.scopes)
+            .field("authorization_server", &self.authorization_server)
+            .finish()
+    }
+}
+
 /// Configuration for a Streamable HTTP MCP server.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpServerConfig {
@@ -219,8 +265,14 @@ pub struct HttpServerConfig {
     pub header_files: BTreeMap<String, PathBuf>,
     /// Path to a secret file whose trimmed UTF-8 contents set `Authorization: Bearer <token>`.
     pub bearer_token_file: Option<PathBuf>,
-    /// Command printing a bearer token to stdout (args redacted in [`fmt::Debug`]).
+    /// Command printing a bearer token (or JSON token object) to stdout (args redacted in
+    /// [`fmt::Debug`]).
     pub auth_command: Option<Vec<String>>,
+    /// Cache TTL in seconds for tokens returned by `auth_command` when the command does not emit
+    /// an explicit expiry.
+    pub auth_command_ttl_secs: Option<u64>,
+    /// OAuth 2.1 + PKCE authentication configuration for this server.
+    pub oauth: Option<OAuthConfig>,
     /// PEM CA certificate bundles. When non-empty, TLS verifies directly against these roots via
     /// rustls / webpki.
     #[serde(default)]
@@ -236,6 +288,10 @@ pub struct HttpServerConfig {
     pub max_list_pages: Option<usize>,
     /// Optional per-server override for `defer_tools`.
     pub defer_tools: Option<bool>,
+    /// When `true`, tools from this server are excluded from the root agent and exposed only to
+    /// spawned subagents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subagent_only: bool,
 }
 
 impl fmt::Debug for HttpServerConfig {
@@ -263,12 +319,15 @@ impl fmt::Debug for HttpServerConfig {
             .field("header_files", &self.header_files)
             .field("bearer_token_file", &self.bearer_token_file)
             .field("auth_command", &redacted_auth_command)
+            .field("auth_command_ttl_secs", &self.auth_command_ttl_secs)
+            .field("oauth", &self.oauth)
             .field("extra_ca_certs", &self.extra_ca_certs)
             .field("no_proxy", &self.no_proxy)
             .field("timeout_ms", &self.timeout_ms)
             .field("startup_timeout_ms", &self.startup_timeout_ms)
             .field("max_list_pages", &self.max_list_pages)
             .field("defer_tools", &self.defer_tools)
+            .field("subagent_only", &self.subagent_only)
             .finish()
     }
 }
@@ -310,6 +369,30 @@ const fn resolve_max_list_pages(max_list_pages: Option<usize>) -> usize {
 }
 
 impl McpConfig {
+    /// Loads configuration from a JSON string and validates all server entries.
+    pub fn from_json_str(raw: &str) -> Result<Self, ConfigError> {
+        let config: Self = serde_json::from_str(raw).map_err(|err| {
+            ConfigError::ParseJson(redact_serde_string_literals(&err.to_string()))
+        })?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Overlays settings and server definitions from `other` onto `self`.
+    pub fn merge_from(&mut self, other: Self) {
+        self.defer_tools = other.defer_tools;
+        if other.timeout_ms.is_some() {
+            self.timeout_ms = other.timeout_ms;
+        }
+        if other.startup_timeout_ms.is_some() {
+            self.startup_timeout_ms = other.startup_timeout_ms;
+        }
+        if other.max_list_pages.is_some() {
+            self.max_list_pages = other.max_list_pages;
+        }
+        self.servers.extend(other.servers);
+    }
+
     /// Loads configuration from a JSON or TOML file based on extension, falling back to content.
     pub fn from_file(path: &Path) -> Result<Self, ConfigError> {
         let raw = std::fs::read_to_string(path).map_err(|source| ConfigError::ReadFile {
@@ -348,6 +431,7 @@ impl McpConfig {
             startup_timeout_ms: None,
             max_list_pages: None,
             defer_tools: None,
+            subagent_only: false,
         });
         validate_server(name, &server)?;
         self.servers.insert(name.to_owned(), server);
@@ -363,12 +447,15 @@ impl McpConfig {
             header_files: BTreeMap::new(),
             bearer_token_file: None,
             auth_command: None,
+            auth_command_ttl_secs: None,
+            oauth: None,
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: None,
             startup_timeout_ms: None,
             max_list_pages: None,
             defer_tools: None,
+            subagent_only: false,
         });
         validate_server(name, &server)?;
         self.servers.insert(name.to_owned(), server);
@@ -517,6 +604,48 @@ fn validate_http_server(name: &str, http: &HttpServerConfig) -> Result<(), Confi
             name,
             "auth_command must contain a non-empty executable",
         ));
+    }
+
+    if http.auth_command_ttl_secs == Some(0) {
+        return Err(invalid_server(name, "auth_command_ttl_secs must be >= 1"));
+    }
+
+    if let Some(oauth) = &http.oauth {
+        if let Some(client_id) = &oauth.client_id
+            && client_id.trim().is_empty()
+        {
+            return Err(invalid_server(name, "oauth.client_id must be non-empty"));
+        }
+        if let Some(client_secret) = &oauth.client_secret
+            && client_secret.trim().is_empty()
+        {
+            return Err(invalid_server(
+                name,
+                "oauth.client_secret must be non-empty",
+            ));
+        }
+        if let Some(path) = &oauth.client_secret_file
+            && is_empty_path(path)
+        {
+            return Err(invalid_server(
+                name,
+                "oauth.client_secret_file path must be non-empty",
+            ));
+        }
+        if let Some(issuer) = &oauth.authorization_server
+            && !(issuer.starts_with("http://") || issuer.starts_with("https://"))
+        {
+            return Err(invalid_server(
+                name,
+                "oauth.authorization_server must start with http:// or https://",
+            ));
+        }
+        if oauth.scopes.iter().any(|scope| scope.trim().is_empty()) {
+            return Err(invalid_server(
+                name,
+                "oauth.scopes entries must be non-empty",
+            ));
+        }
     }
 
     for cert_path in &http.extra_ca_certs {

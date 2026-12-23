@@ -493,6 +493,7 @@ impl App {
             for service in &manifest.services {
                 let (severity, state_label) = match service.state {
                     PluginServiceState::Ready => continue,
+                    PluginServiceState::AuthRequired => (NoticeSeverity::Warn, "auth required"),
                     PluginServiceState::Degraded => (NoticeSeverity::Warn, "degraded"),
                     PluginServiceState::Failed => (NoticeSeverity::Error, "failed"),
                 };

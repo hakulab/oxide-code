@@ -309,6 +309,10 @@ impl PromptSection {
 /// Wire-neutral declaration of a tool advertised by a plugin or exposed to the model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "wire DTO mirrors independent JSON boolean tool metadata flags"
+)]
 pub struct ToolDefinition {
     /// Unique tool name.
     pub name: String,
@@ -326,6 +330,9 @@ pub struct ToolDefinition {
     /// via `task/detach`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backgroundable: bool,
+    /// When `true`, the tool is excluded from the root agent and exposed only to spawned subagents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subagent_only: bool,
     /// Optional argument key whose value summarizes a tool invocation in UI headers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_arg: Option<String>,

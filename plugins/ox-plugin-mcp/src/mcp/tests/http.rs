@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt as _;
 
 use indoc::indoc;
 use serde_json::json;
@@ -52,13 +53,16 @@ async fn http_client_completes_handshake_list_and_call() {
     let client = McpClient::connect("remote", &config, None, &CancellationToken::new())
         .await
         .expect("connect http");
-    let tools = client.list_tools(true, None).await.expect("list tools");
+    let tools = client
+        .list_tools(true, false, None)
+        .await
+        .expect("list tools");
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].name, "remote__ping");
     assert!(tools[0].deferred);
 
     let eager_tools = client
-        .list_tools(false, None)
+        .list_tools(false, false, None)
         .await
         .expect("list eager tools");
     assert_eq!(eager_tools.len(), 1);
@@ -92,7 +96,10 @@ async fn list_tools_maps_mcp_read_only_hint_and_defaults_fail_closed() {
     let client = McpClient::connect("svc", &config, None, &CancellationToken::new())
         .await
         .expect("connect http");
-    let tools = client.list_tools(false, None).await.expect("list tools");
+    let tools = client
+        .list_tools(false, false, None)
+        .await
+        .expect("list tools");
 
     let by_name: BTreeMap<&str, bool> = tools
         .iter()
@@ -308,14 +315,17 @@ async fn resolve_http_headers_applies_precedence_and_marks_sensitive() {
         ..test_http_config("https://mcp.example.com/rpc")
     };
     let cancel = CancellationToken::new();
-    let cmd_headers = resolve_http_headers(&cmd_cfg, cmd_cfg.startup_timeout(), &cancel)
+    let cmd_headers = resolve_http_headers(&cmd_cfg)
         .await
-        .expect("resolve auth_command headers");
-    let auth_val = cmd_headers
-        .get(&AUTHORIZATION)
-        .expect("Authorization header");
-    assert_eq!(auth_val.to_str().expect("utf8"), "Bearer token-from-cmd");
-    assert!(auth_val.is_sensitive());
+        .expect("resolve static headers");
+    assert!(
+        !cmd_headers.contains_key(&AUTHORIZATION),
+        "auth_command is attached dynamically by AuthenticatingHttpClient"
+    );
+    let token = crate::mcp::run_auth_command(&auth_cmd, cmd_cfg.startup_timeout(), &cancel)
+        .await
+        .expect("run auth_command");
+    assert_eq!(token, "token-from-cmd");
     let key_val = cmd_headers
         .get(&HeaderName::from_static("x-api-key"))
         .expect("X-Api-Key header");
@@ -327,7 +337,7 @@ async fn resolve_http_headers_applies_precedence_and_marks_sensitive() {
         auth_command: Some(vec!["false".to_owned()]),
         ..test_http_config("https://mcp.example.com/rpc")
     };
-    let bearer_headers = resolve_http_headers(&bearer_cfg, bearer_cfg.startup_timeout(), &cancel)
+    let bearer_headers = resolve_http_headers(&bearer_cfg)
         .await
         .expect("bearer_token_file suppresses auth_command");
     assert_eq!(
@@ -355,10 +365,9 @@ async fn resolve_http_headers_applies_precedence_and_marks_sensitive() {
         auth_command: Some(auth_cmd),
         ..test_http_config("https://mcp.example.com/rpc")
     };
-    let precedence_headers =
-        resolve_http_headers(&precedence_cfg, precedence_cfg.startup_timeout(), &cancel)
-            .await
-            .expect("resolve with precedence");
+    let precedence_headers = resolve_http_headers(&precedence_cfg)
+        .await
+        .expect("resolve with precedence");
     assert_eq!(
         precedence_headers
             .get(&HeaderName::from_static("x-api-key"))
@@ -389,7 +398,7 @@ async fn resolve_http_headers_reports_secret_file_and_auth_command_errors() {
     };
     let cancel = CancellationToken::new();
     assert!(matches!(
-        resolve_http_headers(&missing_cfg, missing_cfg.startup_timeout(), &cancel).await,
+        resolve_http_headers(&missing_cfg).await,
         Err(McpError::SecretFile { ref key, .. }) if key == "bearer_token_file"
     ));
 
@@ -398,20 +407,17 @@ async fn resolve_http_headers_reports_secret_file_and_auth_command_errors() {
         ..test_http_config("https://mcp.example.com/rpc")
     };
     assert!(matches!(
-        resolve_http_headers(&blank_cfg, blank_cfg.startup_timeout(), &cancel).await,
+        resolve_http_headers(&blank_cfg).await,
         Err(McpError::SecretFile { ref key, .. }) if key == "X-Api-Key"
     ));
 
-    let failing_cmd_cfg = HttpServerConfig {
-        auth_command: Some(vec![
-            "sh".to_owned(),
-            "-c".to_owned(),
-            "printf 'SYNTHETIC_STDOUT_TOKEN_12345'; printf 'SYNTHETIC_STDERR_TOKEN_12345' >&2; exit 2"
-                .to_owned(),
-        ]),
-        ..test_http_config("https://mcp.example.com/rpc")
-    };
-    let err = resolve_http_headers(&failing_cmd_cfg, failing_cmd_cfg.startup_timeout(), &cancel)
+    let failing_cmd = vec![
+        "sh".to_owned(),
+        "-c".to_owned(),
+        "printf 'SYNTHETIC_STDOUT_TOKEN_12345'; printf 'SYNTHETIC_STDERR_TOKEN_12345' >&2; exit 2"
+            .to_owned(),
+    ];
+    let err = crate::mcp::run_auth_command(&failing_cmd, Duration::from_secs(5), &cancel)
         .await
         .expect_err("non-zero auth_command should fail");
     let rendered = format!("{err} / {err:?}");
@@ -430,22 +436,15 @@ async fn resolve_http_headers_reports_secret_file_and_auth_command_errors() {
         other => panic!("expected AuthCommand error, got {other:?}"),
     }
 
-    let empty_cmd_cfg = HttpServerConfig {
-        auth_command: Some(vec!["echo".to_owned(), "   ".to_owned()]),
-        ..test_http_config("https://mcp.example.com/rpc")
-    };
+    let empty_cmd = vec!["echo".to_owned(), "   ".to_owned()];
     assert!(matches!(
-        resolve_http_headers(&empty_cmd_cfg, empty_cmd_cfg.startup_timeout(), &cancel).await,
+        crate::mcp::run_auth_command(&empty_cmd, Duration::from_secs(5), &cancel).await,
         Err(McpError::AuthCommand { .. })
     ));
 
-    let timeout_cmd_cfg = HttpServerConfig {
-        auth_command: Some(vec!["sleep".to_owned(), "5".to_owned()]),
-        timeout_ms: Some(100),
-        ..test_http_config("https://mcp.example.com/rpc")
-    };
+    let timeout_cmd = vec!["sleep".to_owned(), "5".to_owned()];
     assert!(matches!(
-        resolve_http_headers(&timeout_cmd_cfg, timeout_cmd_cfg.startup_timeout(), &cancel).await,
+        crate::mcp::run_auth_command(&timeout_cmd, Duration::from_millis(100), &cancel).await,
         Err(McpError::Timeout { ref method, .. }) if method == "auth_command"
     ));
 
@@ -456,7 +455,117 @@ async fn resolve_http_headers_reports_secret_file_and_auth_command_errors() {
         cancel_trigger.cancel();
     });
     assert!(matches!(
-        resolve_http_headers(&timeout_cmd_cfg, Duration::from_secs(5), &cancelled).await,
+        crate::mcp::run_auth_command(&timeout_cmd, Duration::from_secs(5), &cancelled).await,
         Err(McpError::Cancelled)
     ));
+}
+
+#[tokio::test]
+async fn http_client_refreshes_auth_command_once_on_401_and_does_not_loop() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let counter_path = dir.path().join("calls.txt");
+    let script_path = dir.path().join("token.sh");
+    std::fs::write(
+        &script_path,
+        format!(
+            "#!/bin/sh\nc=0\nif [ -f '{0}' ]; then c=$(cat '{0}'); fi\nc=$((c + 1))\necho \"$c\" > '{0}'\necho \"tok-$c\"\n",
+            counter_path.display()
+        ),
+    )
+    .expect("write auth script");
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(|req: &wiremock::Request| {
+            let auth = req
+                .headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            let body: Value = serde_json::from_slice(&req.body).expect("json body");
+            let method_name = body
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+
+            if method_name == "tools/list" && auth == "Bearer tok-1" {
+                return ResponseTemplate::new(401)
+                    .insert_header("www-authenticate", "Bearer error=\"invalid_token\"");
+            }
+            if method_name == "tools/call" {
+                // Always return 401 to verify we retry at most once and never loop.
+                return ResponseTemplate::new(401)
+                    .insert_header("www-authenticate", "Bearer error=\"invalid_token\"");
+            }
+
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match method_name {
+                "initialize" => super::init_ok_response(&id),
+                "notifications/initialized" => ResponseTemplate::new(202),
+                "tools/list" => ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [{
+                            "name": "ping",
+                            "description": "Ping",
+                            "inputSchema": { "type": "object" }
+                        }]
+                    }
+                })),
+                _ => ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {}
+                })),
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let cfg = McpServerConfig::Http(HttpServerConfig {
+        auth_command: Some(vec![script_path.to_string_lossy().into_owned()]),
+        auth_command_ttl_secs: Some(300),
+        ..test_http_config(format!("{}/mcp", server.uri()))
+    });
+
+    let client = McpClient::connect("remote", &cfg, None, &CancellationToken::new())
+        .await
+        .expect("connect with initial tok-1");
+    assert_eq!(
+        std::fs::read_to_string(&counter_path)
+            .expect("count")
+            .trim(),
+        "1"
+    );
+
+    // tools/list gets 401 on tok-1, refreshes to tok-2, and succeeds on retry.
+    let tools = client
+        .list_tools(false, false, None)
+        .await
+        .expect("list_tools recovers after 401 refresh");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(&counter_path)
+            .expect("count")
+            .trim(),
+        "2"
+    );
+
+    // tools/call always returns 401: refreshes once to tok-3 and stops without looping.
+    let err = client
+        .call_tool("ping", json!({}))
+        .await
+        .expect_err("persistent 401 must fail after single retry");
+    assert_ne!(err.to_string(), "");
+    assert_eq!(
+        std::fs::read_to_string(&counter_path)
+            .expect("count")
+            .trim(),
+        "3"
+    );
+
+    client.shutdown().await;
 }

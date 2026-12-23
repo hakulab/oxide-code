@@ -40,12 +40,15 @@ fn http_server_config(url: String) -> McpServerConfig {
         header_files: BTreeMap::new(),
         bearer_token_file: None,
         auth_command: None,
+        auth_command_ttl_secs: None,
+        oauth: None,
         extra_ca_certs: Vec::new(),
         no_proxy: false,
         timeout_ms: Some(5_000),
         startup_timeout_ms: Some(2_000),
         max_list_pages: None,
         defer_tools: None,
+        subagent_only: false,
     })
 }
 

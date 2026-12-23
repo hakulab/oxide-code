@@ -966,6 +966,7 @@ mod tests {
                 deferred: false,
                 read_only: true,
                 backgroundable: false,
+                subagent_only: false,
                 display_arg: None,
             }],
             prompt_sections: vec![PromptSection::new("dyn", "stale manifest fallback")],

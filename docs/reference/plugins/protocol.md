@@ -120,6 +120,7 @@ Response:
         "deferred": false, // defaults to false
         "read_only": false, // defaults to false
         "backgroundable": false, // defaults to false
+        "subagent_only": false, // defaults to false
         "display_arg": "path"
       }
     ],
@@ -158,7 +159,7 @@ Response:
     "services": [
       {
         "name": "remote",
-        "state": "ready", // "ready", "degraded", or "failed"
+        "state": "ready", // "ready", "auth_required", "degraded", or "failed"
         // Optional
         "summary": "3 tools"
       },
@@ -178,6 +179,7 @@ Each entry in `tools` accepts these optional fields:
 - `deferred` (`boolean`, default `false`): When `true`, the host omits the tool's full schema from model requests until the model loads it via `load_tool_schemas`.
 - `read_only` (`boolean`, default `false`): When `true`, the tool declares that it does not modify state and stays available when [`read_only` filtering][Subagents] is active. Tools that omit `read_only` or set it to `false` are excluded under `read_only` filtering.
 - `backgroundable` (`boolean`, default `false`): When `true` and the plugin advertises `capabilities.task_detach`, the host can promote an active foreground `tool/call` for this tool to a background task via `task/detach`.
+- `subagent_only` (`boolean`, default `false`): When `true`, the host excludes the tool from the root agent's tool registry and exposes it only to spawned subagents (still subject to `read_only` and `allowed_tools` filtering).
 - `display_arg` (`string`, optional): Argument property name whose value summarizes the call in UI headers while running. The host extracts strings, string arrays (joined with `", "`), numbers, or booleans, normalizes to one line (max 120 chars), and omits `display_arg` from model provider requests.
 
 `command/invoke` always receives the raw `name` declared in the manifest, whether the user invoked `/<plugin>:<name>` or a unique bare `/<name>` suffix. See [Commands] for TUI slash-command namespacing and resolution rules.
@@ -185,9 +187,9 @@ Each entry in `tools` accepts these optional fields:
 Each entry in `services` (omitted when empty) reports the health of a sub-service managed by the plugin:
 
 - `name` (`string`): Stable sub-service identifier within the plugin.
-- `state` (`"ready" | "degraded" | "failed"`): Current sub-service health state.
+- `state` (`"ready" | "auth_required" | "degraded" | "failed"`): Current sub-service health state.
 - `summary` (`string`, optional): Concise readiness detail.
-- `error` (`string`, optional): Failure or degradation detail when `state` is `"degraded"` or `"failed"`.
+- `error` (`string`, optional): Actionable detail when `state` is `"auth_required"`, `"degraded"`, or `"failed"`.
 
 #### Protocol Version and Capability Negotiation
 

@@ -574,7 +574,7 @@ pub(crate) fn build_tool_registry(
     active_profile: Option<&AgentProfile>,
     subagent: SubagentWiring<'_>,
 ) -> (Arc<ToolRegistry>, AgentSpawner) {
-    let mut raw_registry = ToolRegistry::new();
+    let mut raw_registry = ToolRegistry::new().with_subagent_only(true);
     for client in plugins {
         register_plugin_tools(&mut raw_registry, client);
     }
@@ -620,6 +620,7 @@ pub(crate) fn build_tool_registry(
     }
 
     let mut root_registry = (*base_tools).clone();
+    root_registry.set_include_subagent_only(false);
     let read_only = active_profile.is_some_and(|profile| profile.read_only);
     let allowed_tools = active_profile.and_then(|profile| profile.tools.as_deref());
     let mut register_if_allowed = |tool: Arc<dyn Tool>| {

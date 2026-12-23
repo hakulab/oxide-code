@@ -611,6 +611,7 @@ impl ox_core::tools::Tool for EchoBashTool {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: Some("command".into()),
         }
     }

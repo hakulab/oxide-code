@@ -62,6 +62,7 @@ pub(crate) fn output_spec() -> ToolDefinition {
         deferred: true,
         read_only: true,
         backgroundable: false,
+        subagent_only: false,
         display_arg: Some("task_id".to_owned()),
     }
 }
@@ -86,6 +87,7 @@ pub(crate) fn stop_spec() -> ToolDefinition {
         deferred: true,
         read_only: false,
         backgroundable: false,
+        subagent_only: false,
         display_arg: Some("task_id".to_owned()),
     }
 }

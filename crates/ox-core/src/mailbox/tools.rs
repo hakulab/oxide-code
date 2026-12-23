@@ -66,6 +66,7 @@ impl Tool for SendMessageTool {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: Some("to".to_owned()),
         }
     }
@@ -148,6 +149,7 @@ impl Tool for ListPeersTool {
             deferred: false,
             read_only: true,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }

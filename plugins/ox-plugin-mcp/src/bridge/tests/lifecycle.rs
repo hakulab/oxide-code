@@ -31,12 +31,15 @@ async fn initialize_defers_tools_and_builds_prompt_section_for_deferred_servers(
             header_files: BTreeMap::new(),
             bearer_token_file: None,
             auth_command: None,
+            auth_command_ttl_secs: None,
+            oauth: None,
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: None,
             max_list_pages: None,
             defer_tools,
+            subagent_only: false,
         })
     };
 
@@ -96,12 +99,15 @@ async fn initialize_omits_prompt_section_when_all_servers_are_eager() {
             header_files: BTreeMap::new(),
             bearer_token_file: None,
             auth_command: None,
+            auth_command_ttl_secs: None,
+            oauth: None,
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: None,
             max_list_pages: None,
             defer_tools: None,
+            subagent_only: false,
         }),
     );
 
@@ -153,12 +159,15 @@ async fn initialize_merges_inline_params_config_servers() {
             header_files: BTreeMap::new(),
             bearer_token_file: None,
             auth_command: None,
+            auth_command_ttl_secs: None,
+            oauth: None,
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: None,
             max_list_pages: None,
             defer_tools: None,
+            subagent_only: false,
         }),
     );
 
@@ -374,6 +383,7 @@ async fn initialize_isolates_failed_server_and_serves_healthy_server_tools() {
             startup_timeout_ms: None,
             max_list_pages: None,
             defer_tools: None,
+            subagent_only: false,
         }),
     );
     servers.insert(
@@ -388,6 +398,7 @@ async fn initialize_isolates_failed_server_and_serves_healthy_server_tools() {
             startup_timeout_ms: None,
             max_list_pages: None,
             defer_tools: None,
+            subagent_only: false,
         }),
     );
 
@@ -471,6 +482,7 @@ async fn initialize_connects_in_parallel_and_bounds_stalled_server_by_startup_ti
                 startup_timeout_ms: Some(250),
                 max_list_pages: None,
                 defer_tools: None,
+                subagent_only: false,
             }),
         );
     }
@@ -486,6 +498,7 @@ async fn initialize_connects_in_parallel_and_bounds_stalled_server_by_startup_ti
             startup_timeout_ms: None,
             max_list_pages: None,
             defer_tools: None,
+            subagent_only: false,
         }),
     );
 
@@ -667,12 +680,15 @@ async fn shutdown_closes_unresponsive_servers_concurrently_within_bounded_timeou
                 header_files: BTreeMap::new(),
                 bearer_token_file: None,
                 auth_command: None,
+                auth_command_ttl_secs: None,
+                oauth: None,
                 extra_ca_certs: Vec::new(),
                 no_proxy: false,
                 timeout_ms: Some(400),
                 startup_timeout_ms: Some(2_000),
                 max_list_pages: None,
                 defer_tools: None,
+                subagent_only: false,
             }),
         );
     }
@@ -763,4 +779,103 @@ async fn handle_request_covers_notifications_invalid_params_and_unknown_command_
             err.message
         );
     }
+}
+
+#[tokio::test]
+async fn initialize_reports_auth_required_without_blocking_and_scopes_subagent_only_tools() {
+    let healthy_http = MockServer::start().await;
+    MockMcpServerBuilder::new()
+        .path("/mcp")
+        .tool("scoped_ping", "Scoped ping tool")
+        .mount(&healthy_http)
+        .await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "oauth_srv".to_owned(),
+        McpServerConfig::Http(HttpServerConfig {
+            url: "https://unauthenticated.example.invalid/mcp".to_owned(),
+            headers: BTreeMap::new(),
+            header_files: BTreeMap::new(),
+            bearer_token_file: None,
+            auth_command: None,
+            auth_command_ttl_secs: None,
+            oauth: Some(crate::config::OAuthConfig {
+                client_id: Some("missing-token-client".to_owned()),
+                ..crate::config::OAuthConfig::default()
+            }),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: Some(5_000),
+            max_list_pages: None,
+            defer_tools: None,
+            subagent_only: false,
+        }),
+    );
+    servers.insert(
+        "subagent_srv".to_owned(),
+        McpServerConfig::Http(HttpServerConfig {
+            url: format!("{}/mcp", healthy_http.uri()),
+            headers: BTreeMap::new(),
+            header_files: BTreeMap::new(),
+            bearer_token_file: None,
+            auth_command: None,
+            auth_command_ttl_secs: None,
+            oauth: None,
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: Some(5_000),
+            max_list_pages: None,
+            defer_tools: Some(true),
+            subagent_only: true,
+        }),
+    );
+
+    let bridge = TestBridge::new(McpConfig {
+        defer_tools: true,
+        servers,
+        ..McpConfig::default()
+    });
+    let started = Instant::now();
+    let (resp, _) = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "unauthenticated OAuth server must fail fast without blocking"
+    );
+
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+
+    let oauth_status = manifest
+        .services
+        .iter()
+        .find(|s| s.name == "oauth_srv")
+        .expect("oauth_srv status");
+    assert_eq!(oauth_status.state, PluginServiceState::AuthRequired);
+    assert_eq!(
+        oauth_status.error.as_deref(),
+        Some("Authentication required. Run /mcp auth oauth_srv (or ox mcp auth oauth_srv).")
+    );
+
+    let subagent_status = manifest
+        .services
+        .iter()
+        .find(|s| s.name == "subagent_srv")
+        .expect("subagent_srv status");
+    assert_eq!(subagent_status.state, PluginServiceState::Ready);
+
+    assert_eq!(manifest.tools.len(), 1);
+    assert_eq!(manifest.tools[0].name, "subagent_srv__scoped_ping");
+    assert!(manifest.tools[0].subagent_only);
+    assert!(
+        manifest.prompt_sections.is_empty(),
+        "subagent_only tools must be excluded from the root mcp_tools prompt section"
+    );
+
+    bridge.shutdown().await;
 }

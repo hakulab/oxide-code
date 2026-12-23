@@ -8,6 +8,7 @@ use std::iter::Peekable;
 use std::str::Chars;
 use std::sync::Arc;
 
+use anyhow::{anyhow, bail};
 use futures_util::future::join_all;
 use indoc::indoc;
 use ox_jsonrpc::{parse_optional_params, parse_params};
@@ -18,8 +19,12 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 pub use self::server::serve;
+use crate::auth::oauth::run_interactive_auth;
+use crate::auth::token_store::TokenStore;
 use crate::config::{McpConfig, McpServerConfig, redact_serde_string_literals};
-use crate::mcp::{McpClient, format_stderr_suffix, is_transient_mcp_error};
+use crate::mcp::{
+    McpClient, McpError, build_http_client, format_stderr_suffix, is_transient_mcp_error,
+};
 use crate::protocol::{
     CommandInvokeParams, HostLogLevel, HostLogParams, InitializeParams, METHOD_SERVICE_RESTART,
     PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandOutput,
@@ -81,12 +86,18 @@ struct InlineMcpConfig {
     servers: BTreeMap<String, McpServerConfig>,
 }
 
+#[derive(Debug, Clone)]
+struct ServerFailure {
+    state: PluginServiceState,
+    message: String,
+}
+
 /// Stateful bridge holding connected MCP servers for a plugin session.
 struct McpBridge {
     lifecycle: Arc<Mutex<()>>,
     config: McpConfig,
     clients: BTreeMap<String, Arc<McpClient>>,
-    failed_servers: BTreeMap<String, String>,
+    failed_servers: BTreeMap<String, ServerFailure>,
     tools_by_server: BTreeMap<String, Vec<ToolDefinition>>,
     commands_by_server: BTreeMap<String, Vec<PluginCommand>>,
     tools: Vec<ToolDefinition>,
@@ -563,8 +574,87 @@ impl McpBridge {
                 })
             }
 
-            _ => Err(RpcError::invalid_params("usage: /mcp reconnect [server]")),
+            ["auth", server] => Self::handle_mcp_auth_command(bridge, server, logs).await,
+
+            _ => Err(RpcError::invalid_params(
+                "usage: /mcp reconnect [server] | /mcp auth <server>",
+            )),
         }
+    }
+
+    async fn handle_mcp_auth_command(
+        bridge: &Mutex<Self>,
+        server: &str,
+        logs: &mut Vec<HostLogParams>,
+    ) -> Result<PluginCommandOutput, RpcError> {
+        let (http_config, shutdown_token) = {
+            let guard = bridge.lock().await;
+            if guard.shutting_down {
+                return Err(RpcError::invalid_request("bridge is shutting down"));
+            }
+            let Some(raw) = guard.config.servers.get(server) else {
+                let configured: Vec<&str> =
+                    guard.config.servers.keys().map(String::as_str).collect();
+                let detail = if configured.is_empty() {
+                    "no MCP servers are configured".to_owned()
+                } else {
+                    format!("configured servers: {}", configured.join(", "))
+                };
+                return Err(RpcError::invalid_params(format!(
+                    "unknown MCP server `{server}` ({detail})"
+                )));
+            };
+            let resolved = guard.config.resolve_server(raw);
+            let McpServerConfig::Http(http) = resolved else {
+                return Err(RpcError::invalid_params(format!(
+                    "MCP server `{server}` is a stdio server and does not support OAuth"
+                )));
+            };
+            if http.oauth.is_none() {
+                return Err(RpcError::invalid_params(format!(
+                    "MCP server `{server}` does not have `[oauth]` configured"
+                )));
+            }
+            (http, guard.shutdown_token.clone())
+        };
+
+        let oauth_config = http_config
+            .oauth
+            .as_ref()
+            .expect("validated oauth config is present");
+        let http_client = build_http_client(&http_config)
+            .await
+            .map_err(|err| RpcError::internal_error(err.to_string()))?;
+        let token_store =
+            TokenStore::default_store().map_err(|err| RpcError::internal_error(err.to_string()))?;
+
+        _ = run_interactive_auth(
+            &http_config.url,
+            oauth_config,
+            &http_client,
+            &token_store,
+            &shutdown_token,
+        )
+        .await
+        .map_err(|err| RpcError::internal_error(err.to_string()))?;
+
+        let (status, manifest) = Self::reconnect_server(bridge, server, None, logs).await?;
+        let content = match status.state {
+            PluginServiceState::Ready => match status.summary.as_deref() {
+                Some(summary) => {
+                    format!("Authenticated and connected MCP server `{server}`: ready ({summary}).")
+                }
+                None => format!("Authenticated and connected MCP server `{server}`: ready."),
+            },
+            _ => format_single_reconnect_summary(&status),
+        };
+        Ok(PluginCommandOutput {
+            content,
+            description: Some(format!("Authenticate MCP server `{server}`")),
+            mode: PluginCommandOutputMode::Markdown,
+            view: None,
+            manifest: Some(manifest),
+        })
     }
 
     async fn handle_prompt_sections(
@@ -702,7 +792,7 @@ impl McpBridge {
     fn apply_restart_outcome(
         &mut self,
         name: String,
-        outcome: Result<ServerInitOutput, String>,
+        outcome: Result<ServerInitOutput, ServerFailure>,
         logs: &mut Vec<HostLogParams>,
     ) -> PluginServiceStatus {
         let service = match outcome {
@@ -720,21 +810,27 @@ impl McpBridge {
                 }
             }
 
-            Err(err) => {
+            Err(failure) => {
                 tracing::debug!(
                     server = %name,
-                    error = %err,
+                    state = ?failure.state,
+                    error = %failure.message,
                     "MCP server failed to restart"
                 );
-                logs.push(warn_host_log(format!(
-                    "MCP server `{name}` failed to restart: {err}"
-                )));
-                self.failed_servers.insert(name.clone(), err.clone());
+                if failure.state != PluginServiceState::AuthRequired {
+                    logs.push(warn_host_log(format!(
+                        "MCP server `{name}` failed to restart: {}",
+                        failure.message
+                    )));
+                }
+                let state = failure.state;
+                let message = failure.message.clone();
+                self.failed_servers.insert(name.clone(), failure);
                 PluginServiceStatus {
                     name,
-                    state: PluginServiceState::Failed,
+                    state,
                     summary: None,
-                    error: Some(err),
+                    error: Some(message),
                 }
             }
         };
@@ -785,7 +881,7 @@ impl McpBridge {
 
         shutdown_clients(old_clients).await;
 
-        let results: Vec<(String, Result<ServerInitOutput, String>)> = join_all(
+        let results: Vec<(String, Result<ServerInitOutput, ServerFailure>)> = join_all(
             server_entries
                 .into_iter()
                 .map(|(name, server_config, deferred)| {
@@ -812,16 +908,20 @@ impl McpBridge {
                     clients.insert(name, Arc::new(output.client));
                 }
 
-                Err(err) => {
+                Err(failure) => {
                     tracing::debug!(
                         server = %name,
-                        error = %err,
+                        state = ?failure.state,
+                        error = %failure.message,
                         "MCP server failed to initialize, continuing without it"
                     );
-                    logs.push(warn_host_log(format!(
-                        "MCP server `{name}` failed to initialize: {err}"
-                    )));
-                    failed_servers.insert(name, err);
+                    if failure.state != PluginServiceState::AuthRequired {
+                        logs.push(warn_host_log(format!(
+                            "MCP server `{name}` failed to initialize: {}",
+                            failure.message
+                        )));
+                    }
+                    failed_servers.insert(name, failure);
                 }
             }
         }
@@ -927,12 +1027,12 @@ impl McpBridge {
                     summary: Some(format_tool_count(tool_count)),
                     error: None,
                 });
-            } else if let Some(err) = self.failed_servers.get(name) {
+            } else if let Some(failure) = self.failed_servers.get(name) {
                 services.push(PluginServiceStatus {
                     name: name.clone(),
-                    state: PluginServiceState::Failed,
+                    state: failure.state,
                     summary: None,
-                    error: Some(err.clone()),
+                    error: Some(failure.message.clone()),
                 });
             }
         }
@@ -956,9 +1056,10 @@ impl McpBridge {
         if let Some(client) = self.clients.get(server_name) {
             return Ok(Arc::clone(client));
         }
-        if let Some(reason) = self.failed_servers.get(server_name) {
+        if let Some(failure) = self.failed_servers.get(server_name) {
             return Err(RpcError::internal_error(format!(
-                "MCP server `{server_name}` is unavailable: {reason}"
+                "MCP server `{server_name}` is unavailable: {}",
+                failure.message
             )));
         }
         Err(RpcError::invalid_params(format!(
@@ -1097,17 +1198,19 @@ fn read_unquoted(chars: &mut Peekable<Chars<'_>>) -> String {
 fn mcp_management_command() -> PluginCommand {
     PluginCommand {
         name: MCP_COMMAND_NAME.to_owned(),
-        description: "Manage MCP server connections (`/mcp reconnect [server]`)".to_owned(),
+        description:
+            "Manage MCP server connections (`/mcp reconnect [server]`, `/mcp auth <server>`)"
+                .to_owned(),
         default_keybinding: None,
         arguments: vec![
             PluginCommandArg {
                 name: "action".to_owned(),
-                description: Some("Management action (`reconnect`)".to_owned()),
+                description: Some("Management action (`reconnect` or `auth`)".to_owned()),
                 required: true,
             },
             PluginCommandArg {
                 name: "server".to_owned(),
-                description: Some("Optional MCP server name to reconnect".to_owned()),
+                description: Some("MCP server name".to_owned()),
                 required: false,
             },
         ],
@@ -1119,6 +1222,10 @@ fn format_service_status_bullet(status: &PluginServiceStatus) -> String {
         PluginServiceState::Ready => match status.summary.as_deref() {
             Some(summary) => format!("`{}`: ready ({summary})", status.name),
             None => format!("`{}`: ready", status.name),
+        },
+        PluginServiceState::AuthRequired => match status.error.as_deref() {
+            Some(error) => format!("`{}`: auth required ({error})", status.name),
+            None => format!("`{}`: auth required", status.name),
         },
         PluginServiceState::Failed => match status.error.as_deref() {
             Some(error) => format!("`{}`: failed ({error})", status.name),
@@ -1137,6 +1244,13 @@ fn format_single_reconnect_summary(status: &PluginServiceStatus) -> String {
             ),
             None => format!("Reconnected MCP server `{}`: ready.", status.name),
         },
+        PluginServiceState::AuthRequired => match status.error.as_deref() {
+            Some(error) => format!(
+                "MCP server `{}` requires authentication: {error}",
+                status.name
+            ),
+            None => format!("MCP server `{}` requires authentication.", status.name),
+        },
         PluginServiceState::Failed => match status.error.as_deref() {
             Some(error) => format!("Failed to reconnect MCP server `{}`: {error}", status.name),
             None => format!("Failed to reconnect MCP server `{}`.", status.name),
@@ -1145,6 +1259,38 @@ fn format_single_reconnect_summary(status: &PluginServiceStatus) -> String {
             format!("Reconnected MCP server `{}`: degraded.", status.name)
         }
     }
+}
+
+/// Runs standalone interactive OAuth 2.1 authentication for `server` from `config` and persists
+/// the resulting token in the XDG state token store.
+pub async fn authenticate_server_cli(config: &McpConfig, server: &str) -> anyhow::Result<String> {
+    config.validate()?;
+    let raw = config.servers.get(server).ok_or_else(|| {
+        let configured: Vec<&str> = config.servers.keys().map(String::as_str).collect();
+        if configured.is_empty() {
+            anyhow!("unknown MCP server `{server}` (no MCP servers are configured)")
+        } else {
+            anyhow!(
+                "unknown MCP server `{server}` (configured servers: {})",
+                configured.join(", ")
+            )
+        }
+    })?;
+    let resolved = config.resolve_server(raw);
+    let McpServerConfig::Http(http) = resolved else {
+        bail!("MCP server `{server}` is a stdio server and does not support OAuth");
+    };
+    let oauth_config = http
+        .oauth
+        .as_ref()
+        .ok_or_else(|| anyhow!("MCP server `{server}` does not have `[oauth]` configured"))?;
+
+    let http_client = build_http_client(&http).await?;
+    let token_store = TokenStore::default_store()?;
+    let cancel = CancellationToken::new();
+
+    _ = run_interactive_auth(&http.url, oauth_config, &http_client, &token_store, &cancel).await?;
+    Ok(format!("Authenticated MCP server `{server}`."))
 }
 
 fn format_tool_count(tool_count: usize) -> String {
@@ -1166,22 +1312,38 @@ async fn initialize_server(
     server_config: &McpServerConfig,
     deferred: bool,
     cancel: &CancellationToken,
-) -> Result<ServerInitOutput, String> {
+) -> Result<ServerInitOutput, ServerFailure> {
     let startup_timeout = server_config.startup_timeout();
+    let subagent_only = server_config.subagent_only();
     let deadline = tokio::time::Instant::now() + startup_timeout;
 
     let client = McpClient::connect(name, server_config, Some(startup_timeout), cancel)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| match err {
+            McpError::AuthRequired { message, .. } => ServerFailure {
+                state: PluginServiceState::AuthRequired,
+                message,
+            },
+            other => ServerFailure {
+                state: PluginServiceState::Failed,
+                message: other.to_string(),
+            },
+        })?;
 
     let tools_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
-    let tools = match client.list_tools(deferred, Some(tools_timeout)).await {
+    let tools = match client
+        .list_tools(deferred, subagent_only, Some(tools_timeout))
+        .await
+    {
         Ok(tools) => tools,
 
         Err(err) => {
             let stderr_suffix = format_stderr_suffix(client.stderr_tail().as_deref());
             client.shutdown().await;
-            return Err(format!("failed to list tools: {err}{stderr_suffix}"));
+            return Err(ServerFailure {
+                state: PluginServiceState::Failed,
+                message: format!("failed to list tools: {err}{stderr_suffix}"),
+            });
         }
     };
 
@@ -1192,7 +1354,10 @@ async fn initialize_server(
         Err(err) => {
             let stderr_suffix = format_stderr_suffix(client.stderr_tail().as_deref());
             client.shutdown().await;
-            return Err(format!("failed to list prompts: {err}{stderr_suffix}"));
+            return Err(ServerFailure {
+                state: PluginServiceState::Failed,
+                message: format!("failed to list prompts: {err}{stderr_suffix}"),
+            });
         }
     };
 
@@ -1205,7 +1370,10 @@ async fn initialize_server(
 
 fn build_mcp_tools_prompt_section(tools: &[ToolDefinition]) -> Option<PromptSection> {
     let mut by_server: BTreeMap<&str, Vec<&ToolDefinition>> = BTreeMap::new();
-    for tool in tools.iter().filter(|tool| tool.deferred) {
+    for tool in tools
+        .iter()
+        .filter(|tool| tool.deferred && !tool.subagent_only)
+    {
         let server = split_tool_name(&tool.name).map_or("mcp", |(s, _)| s);
         by_server.entry(server).or_default().push(tool);
     }
