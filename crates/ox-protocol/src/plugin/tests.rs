@@ -7,12 +7,13 @@ use ox_jsonrpc::INVALID_PARAMS;
 use serde_json::{Value, json};
 
 use super::{
-    DEFAULT_PLUGIN_TIMEOUT_MS, FileChangeSnapshot, HOST_METHOD_ASK_PERMISSION,
+    ContextUsageDelta, DEFAULT_PLUGIN_TIMEOUT_MS, FileChangeSnapshot, HOST_METHOD_ASK_PERMISSION,
     HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS,
     HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams, HostCompleteParams,
     HostCompleteResult, HostInvokeToolParams, HostListPeersParams, HostLogLevel, HostLogParams,
     HostRequest, HostSendMessageParams, InitializeParams, PROTOCOL_VERSION, PluginCapabilities,
-    PluginConfig, PluginHint, ReasoningEffort, SessionMode, ToolCallParams, ToolCallResult,
+    PluginConfig, PluginHint, ReasoningEffort, ReconciledSessionContext, SessionContextSnapshot,
+    SessionMode, ToolCallParams, ToolCallResult,
 };
 
 #[test]
@@ -420,4 +421,283 @@ fn tool_call_result_and_file_change_snapshot_round_trip_and_omit_defaults() {
     let encoded = serde_json::to_string(&full_result).expect("serialize full result");
     let decoded: ToolCallResult = serde_json::from_str(&encoded).expect("deserialize full result");
     assert_eq!(decoded, full_result);
+}
+
+#[test]
+fn context_usage_delta_computes_sign_and_magnitude() {
+    let positive = ContextUsageDelta::between(40_000, 28_000).expect("positive delta");
+    let negative = ContextUsageDelta::between(30_000, 40_000).expect("negative delta");
+    let exact = ContextUsageDelta::between(25_000, 25_000);
+
+    assert_eq!(positive, ContextUsageDelta::Positive(12_000));
+    assert_eq!(positive.sign(), '+');
+    assert_eq!(positive.magnitude(), 12_000);
+
+    assert_eq!(negative, ContextUsageDelta::Negative(10_000));
+    assert_eq!(negative.sign(), '-');
+    assert_eq!(negative.magnitude(), 10_000);
+
+    assert_eq!(exact, None);
+}
+
+#[test]
+fn session_context_reconcile_handles_deltas_and_exact_match() {
+    let base = SessionContextSnapshot {
+        context_window: Some(100_000),
+        ..SessionContextSnapshot::default()
+    };
+    let cases = [
+        (
+            "positive delta with attachments",
+            SessionContextSnapshot {
+                latest_context_tokens: 40_000,
+                instructions_tokens: 4_000,
+                skills_tokens: 1_000,
+                tool_schema_tokens: 5_000,
+                user_tokens: 6_000,
+                assistant_tokens: 9_000,
+                attachment_tokens: 3_000,
+                ..base.clone()
+            },
+            ReconciledSessionContext {
+                instructions_tokens: 4_000,
+                system_tokens: 5_000,
+                estimated_used: 28_000,
+                used: 40_000,
+                is_provider_reported: true,
+                provider_delta: Some(ContextUsageDelta::Positive(12_000)),
+                window: Some(100_000),
+                share_denom: 100_000,
+                free: Some(60_000),
+                window_overage: 0,
+            },
+        ),
+        (
+            "negative delta",
+            SessionContextSnapshot {
+                latest_context_tokens: 30_000,
+                instructions_tokens: 5_000,
+                tool_schema_tokens: 10_000,
+                user_tokens: 12_000,
+                assistant_tokens: 13_000,
+                ..base.clone()
+            },
+            ReconciledSessionContext {
+                instructions_tokens: 5_000,
+                system_tokens: 5_000,
+                estimated_used: 40_000,
+                used: 30_000,
+                is_provider_reported: true,
+                provider_delta: Some(ContextUsageDelta::Negative(10_000)),
+                window: Some(100_000),
+                share_denom: 100_000,
+                free: Some(70_000),
+                window_overage: 0,
+            },
+        ),
+        (
+            "exact provider match",
+            SessionContextSnapshot {
+                latest_context_tokens: 25_000,
+                instructions_tokens: 5_000,
+                tool_schema_tokens: 5_000,
+                user_tokens: 6_000,
+                assistant_tokens: 9_000,
+                ..base
+            },
+            ReconciledSessionContext {
+                instructions_tokens: 5_000,
+                system_tokens: 5_000,
+                estimated_used: 25_000,
+                used: 25_000,
+                is_provider_reported: true,
+                provider_delta: None,
+                window: Some(100_000),
+                share_denom: 100_000,
+                free: Some(75_000),
+                window_overage: 0,
+            },
+        ),
+    ];
+
+    for (label, snapshot, expected) in cases {
+        assert_eq!(snapshot.reconcile(), expected, "case `{label}`");
+    }
+}
+
+#[test]
+fn session_context_reconcile_handles_local_fallback_and_granular_system() {
+    let base = SessionContextSnapshot {
+        context_window: Some(100_000),
+        ..SessionContextSnapshot::default()
+    };
+    let cases = [
+        (
+            "local-only fallback",
+            SessionContextSnapshot {
+                instructions_tokens: 2_000,
+                skills_tokens: 1_000,
+                mcp_index_tokens: 500,
+                tool_schema_tokens: 3_000,
+                compaction_summary_tokens: 1_500,
+                user_tokens: 4_000,
+                assistant_tokens: 6_000,
+                tool_output_tokens: 1_500,
+                reasoning_tokens: 500,
+                attachment_tokens: 1_000,
+                ..base.clone()
+            },
+            ReconciledSessionContext {
+                instructions_tokens: 2_000,
+                system_tokens: 3_500,
+                estimated_used: 21_000,
+                used: 21_000,
+                is_provider_reported: false,
+                provider_delta: None,
+                window: Some(100_000),
+                share_denom: 100_000,
+                free: Some(79_000),
+                window_overage: 0,
+            },
+        ),
+        (
+            "legacy system_tokens fallback when granular fields are zero",
+            SessionContextSnapshot {
+                system_tokens: 4_000,
+                user_tokens: 6_000,
+                ..base.clone()
+            },
+            ReconciledSessionContext {
+                instructions_tokens: 4_000,
+                system_tokens: 4_000,
+                estimated_used: 10_000,
+                used: 10_000,
+                is_provider_reported: false,
+                provider_delta: None,
+                window: Some(100_000),
+                share_denom: 100_000,
+                free: Some(90_000),
+                window_overage: 0,
+            },
+        ),
+        (
+            "granular system fields override stale system_tokens",
+            SessionContextSnapshot {
+                system_tokens: 9_000,
+                instructions_tokens: 2_000,
+                skills_tokens: 1_000,
+                mcp_index_tokens: 500,
+                ..base.clone()
+            },
+            ReconciledSessionContext {
+                instructions_tokens: 2_000,
+                system_tokens: 3_500,
+                estimated_used: 3_500,
+                used: 3_500,
+                is_provider_reported: false,
+                provider_delta: None,
+                window: Some(100_000),
+                share_denom: 100_000,
+                free: Some(96_500),
+                window_overage: 0,
+            },
+        ),
+        (
+            "skills-only granular breakdown overrides legacy system_tokens",
+            SessionContextSnapshot {
+                system_tokens: 5_000,
+                skills_tokens: 1_500,
+                ..base
+            },
+            ReconciledSessionContext {
+                instructions_tokens: 0,
+                system_tokens: 1_500,
+                estimated_used: 1_500,
+                used: 1_500,
+                is_provider_reported: false,
+                provider_delta: None,
+                window: Some(100_000),
+                share_denom: 100_000,
+                free: Some(98_500),
+                window_overage: 0,
+            },
+        ),
+    ];
+
+    for (label, snapshot, expected) in cases {
+        assert_eq!(snapshot.reconcile(), expected, "case `{label}`");
+    }
+}
+
+#[test]
+fn session_context_reconcile_handles_unknown_window_and_overage() {
+    let cases = [
+        (
+            "unknown window uses used as share_denom",
+            SessionContextSnapshot {
+                context_window: None,
+                latest_context_tokens: 12_000,
+                user_tokens: 10_000,
+                ..SessionContextSnapshot::default()
+            },
+            ReconciledSessionContext {
+                instructions_tokens: 0,
+                system_tokens: 0,
+                estimated_used: 10_000,
+                used: 12_000,
+                is_provider_reported: true,
+                provider_delta: Some(ContextUsageDelta::Positive(2_000)),
+                window: None,
+                share_denom: 12_000,
+                free: None,
+                window_overage: 0,
+            },
+        ),
+        (
+            "zero window normalizes to None",
+            SessionContextSnapshot {
+                context_window: Some(0),
+                user_tokens: 5_000,
+                ..SessionContextSnapshot::default()
+            },
+            ReconciledSessionContext {
+                instructions_tokens: 0,
+                system_tokens: 0,
+                estimated_used: 5_000,
+                used: 5_000,
+                is_provider_reported: false,
+                provider_delta: None,
+                window: None,
+                share_denom: 5_000,
+                free: None,
+                window_overage: 0,
+            },
+        ),
+        (
+            "over-window usage reports zero free space and positive overage",
+            SessionContextSnapshot {
+                context_window: Some(100_000),
+                latest_context_tokens: 125_000,
+                instructions_tokens: 25_000,
+                user_tokens: 100_000,
+                ..SessionContextSnapshot::default()
+            },
+            ReconciledSessionContext {
+                instructions_tokens: 25_000,
+                system_tokens: 25_000,
+                estimated_used: 125_000,
+                used: 125_000,
+                is_provider_reported: true,
+                provider_delta: None,
+                window: Some(100_000),
+                share_denom: 100_000,
+                free: Some(0),
+                window_overage: 25_000,
+            },
+        ),
+    ];
+
+    for (label, snapshot, expected) in cases {
+        assert_eq!(snapshot.reconcile(), expected, "case `{label}`");
+    }
 }

@@ -1978,7 +1978,10 @@ fn context_overlay_refreshes_live_on_turn_usage() {
         panic!("expected context breakdown info overlay");
     };
     assert_eq!(title, "Context Breakdown");
-    assert!(body.contains("0 / 100.0K (0.0%)"), "initial body: {body}");
+    assert!(
+        body.contains("0 / 100.0K (0.0%, estimated)"),
+        "initial body: {body}"
+    );
 
     app.apply_agent_event(ox_core::agent::AgentEvent::TurnUsage(
         ox_core::client::Usage {

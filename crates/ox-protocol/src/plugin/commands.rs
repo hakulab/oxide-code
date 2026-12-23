@@ -164,6 +164,133 @@ pub struct SessionContextSnapshot {
     pub session_cache_write_tokens: u64,
 }
 
+/// Signed difference between provider-reported context usage and summed local token estimates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextUsageDelta {
+    /// Provider reported more tokens than the summed local estimates.
+    Positive(u64),
+    /// Provider reported fewer tokens than the summed local estimates.
+    Negative(u64),
+}
+
+impl ContextUsageDelta {
+    /// Computes the signed delta between `reported` and `estimated` token counts, or `None` when
+    /// they match exactly.
+    #[must_use]
+    pub const fn between(reported: u64, estimated: u64) -> Option<Self> {
+        if reported > estimated {
+            Some(Self::Positive(reported - estimated))
+        } else if reported < estimated {
+            Some(Self::Negative(estimated - reported))
+        } else {
+            None
+        }
+    }
+
+    /// Returns `'+'` for a positive delta or `'-'` for a negative delta.
+    #[must_use]
+    pub const fn sign(self) -> char {
+        match self {
+            Self::Positive(_) => '+',
+            Self::Negative(_) => '-',
+        }
+    }
+
+    /// Returns the absolute token difference.
+    #[must_use]
+    pub const fn magnitude(self) -> u64 {
+        match self {
+            Self::Positive(tokens) | Self::Negative(tokens) => tokens,
+        }
+    }
+}
+
+/// Pure derived totals and reconciliation metrics computed from a [`SessionContextSnapshot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReconciledSessionContext {
+    /// Effective instruction tokens (granular `instructions_tokens` when any granular system
+    /// breakdown field is populated, otherwise legacy `system_tokens`).
+    pub instructions_tokens: u64,
+    /// Effective total system prompt tokens (sum of granular system breakdown fields when any is
+    /// populated, otherwise legacy `system_tokens`).
+    pub system_tokens: u64,
+    /// Sum of all local category token estimates, including attachments.
+    pub estimated_used: u64,
+    /// Effective total context tokens (`latest_context_tokens` when reported, otherwise
+    /// `estimated_used`).
+    pub used: u64,
+    /// Whether `used` comes from a provider-reported `latest_context_tokens` value.
+    pub is_provider_reported: bool,
+    /// Signed difference between `used` and `estimated_used` when provider usage is reported and
+    /// differs from the local estimate.
+    pub provider_delta: Option<ContextUsageDelta>,
+    /// Positive context window size in tokens, or `None` when unknown or zero.
+    pub window: Option<u64>,
+    /// Denominator used to compute category percentage shares (`window` when known, otherwise
+    /// `used`).
+    pub share_denom: u64,
+    /// Remaining free tokens in the context window, or `None` when the window is unknown.
+    pub free: Option<u64>,
+    /// Tokens by which `used` exceeds `window`, or `0` when within the window or unknown.
+    pub window_overage: u64,
+}
+
+impl SessionContextSnapshot {
+    /// Reconciles local category token estimates against provider-reported context usage and
+    /// window size.
+    #[must_use]
+    pub fn reconcile(&self) -> ReconciledSessionContext {
+        let has_granular_system =
+            self.instructions_tokens > 0 || self.skills_tokens > 0 || self.mcp_index_tokens > 0;
+        let instructions_tokens = if has_granular_system {
+            self.instructions_tokens
+        } else {
+            self.system_tokens
+        };
+        let system_tokens = if has_granular_system {
+            self.instructions_tokens
+                .saturating_add(self.skills_tokens)
+                .saturating_add(self.mcp_index_tokens)
+        } else {
+            self.system_tokens
+        };
+        let estimated_used = system_tokens
+            .saturating_add(self.tool_schema_tokens)
+            .saturating_add(self.compaction_summary_tokens)
+            .saturating_add(self.user_tokens)
+            .saturating_add(self.assistant_tokens)
+            .saturating_add(self.tool_output_tokens)
+            .saturating_add(self.reasoning_tokens)
+            .saturating_add(self.attachment_tokens);
+        let is_provider_reported = self.latest_context_tokens > 0;
+        let (used, provider_delta) = if is_provider_reported {
+            (
+                self.latest_context_tokens,
+                ContextUsageDelta::between(self.latest_context_tokens, estimated_used),
+            )
+        } else {
+            (estimated_used, None)
+        };
+        let window = self.context_window.filter(|&w| w > 0);
+        let share_denom = window.unwrap_or(used);
+        let free = window.map(|w| w.saturating_sub(used));
+        let window_overage = window.map_or(0, |w| used.saturating_sub(w));
+
+        ReconciledSessionContext {
+            instructions_tokens,
+            system_tokens,
+            estimated_used,
+            used,
+            is_provider_reported,
+            provider_delta,
+            window,
+            share_denom,
+            free,
+            window_overage,
+        }
+    }
+}
+
 /// Runtime context passed to a plugin when invoking a slash command via `command/invoke`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
