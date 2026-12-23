@@ -145,6 +145,7 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 | `attachment`       | `string`             | Icon prefix rendered before pending attachment chips                                                                           |
 | `search`           | `string`             | Search input icon shown in the command palette                                                                                 |
 | `copy`             | `string`             | Icon prefix rendered before the `copy` label on fenced code block headers                                                      |
+| `tip`              | `string`             | Icon prefix rendered inside the active contextual tip badge                                                                    |
 
 ### `[tui.hints]`
 

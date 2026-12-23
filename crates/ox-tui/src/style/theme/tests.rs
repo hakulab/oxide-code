@@ -1,7 +1,7 @@
 use indoc::indoc;
-use ratatui::style::{Color, Modifier};
+use ratatui::style::{Color, Modifier, Style};
 
-use super::{Theme, ThemeSource, discover_themes, parse_color, resolve_theme_spec};
+use super::{Theme, ThemeSource, discover_themes, fg_only, parse_color, resolve_theme_spec};
 use crate::style::config::{
     Density, InputBorderStyle, LayoutSlot, MessagePrefix, resolve_tui_config,
 };
@@ -462,5 +462,20 @@ fn resolve_theme_spec_handles_builtin_custom_stem_path_and_unknown() {
     assert_eq!(
         solar_entry.config_value(false),
         custom_path.display().to_string()
+    );
+}
+
+#[test]
+fn fg_only_keeps_foreground_and_strips_background_and_modifiers() {
+    let rich = Style::default()
+        .fg(Color::Cyan)
+        .bg(Color::Black)
+        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        .remove_modifier(Modifier::ITALIC);
+
+    assert_eq!(fg_only(rich), Style::default().fg(Color::Cyan));
+    assert_eq!(
+        fg_only(Style::default().bg(Color::Red).add_modifier(Modifier::DIM)),
+        Style::default()
     );
 }

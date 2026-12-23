@@ -399,6 +399,7 @@ pub struct TuiGlyphsConfig {
     pub attachment: String,
     pub search: String,
     pub copy: String,
+    pub tip: String,
 }
 
 impl Default for TuiGlyphsConfig {
@@ -420,6 +421,7 @@ impl TuiGlyphsConfig {
             && self.attachment.is_ascii()
             && self.search.is_ascii()
             && self.copy.is_ascii()
+            && self.tip.is_ascii()
     }
 
     /// True when any glyph uses a Private Use Area (Nerd Font) codepoint.
@@ -448,6 +450,7 @@ impl TuiGlyphsConfig {
             || has_pua(&self.attachment)
             || has_pua(&self.search)
             || has_pua(&self.copy)
+            || has_pua(&self.tip)
     }
 
     /// Falls back to `"..."` when `spinner` is empty.

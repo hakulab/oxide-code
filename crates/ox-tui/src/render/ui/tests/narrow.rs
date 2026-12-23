@@ -6,16 +6,17 @@ use ox_core::agent::AgentEvent;
 use ox_core::message::Message;
 use ox_core::subagent::TeammateState;
 use ox_core::test_support::SessionSeed;
+use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    key, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
+    key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
     test_app_with_sessions, type_text,
 };
 use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::style::config::{LayoutSlot, TuiConfig};
-use crate::test_support::spawn_subagent_event;
+use crate::test_support::{row_text, spawn_subagent_event};
 
 const NARROW_OVERLAY_WIDTHS: [u16; 3] = [20, 40, 80];
 
@@ -143,6 +144,69 @@ fn narrow_contextual_tip_wraps_dynamically_up_to_two_rows() {
        ✦ Tip  Press Ctrl+O
       to expand collapsed…
     ");
+}
+
+#[test]
+fn narrow_contextual_tip_preserves_pill_padding_and_wraps_cjk_body() {
+    let mut cfg = TuiConfig::default();
+    cfg.layout.slots = vec![
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+        LayoutSlot::Statusline,
+        LayoutSlot::Hints,
+    ];
+    let mut app = test_app().with_tui_config(cfg);
+    app.hint_engine_mut()
+        .push_dynamic("test.cjk_pill", "你 好世界测试", 100);
+    app.evaluate_hints();
+
+    let pill_bg = app
+        .theme()
+        .chrome
+        .status_bar
+        .bg
+        .expect("default theme status_bar bg");
+
+    // `badge_w == 7` (" ✦ Tip "): widths 7..=9 stack the pill intact on row 0 above the CJK body.
+    // Width 10 (`badge_w + 3`) places the first 2-column CJK glyph beside the intact pill.
+    for (width, expected_row0, expected_row1) in [
+        (10_u16, " ✦ Tip  你", "好世界测…"),
+        (9, " ✦ Tip", "你 好世…"),
+        (7, " ✦ Tip", "你 好…"),
+    ] {
+        let buf = render_buffer(&app, width, 16);
+        let tip_y = (0..16_u16)
+            .find(|&y| row_text(&buf, y).contains("✦ Tip"))
+            .unwrap_or_else(|| panic!("width={width}: missing tip row"));
+
+        assert_eq!(
+            row_text(&buf, tip_y).trim_end_matches(' '),
+            expected_row0,
+            "width={width}: row 0"
+        );
+        assert_eq!(
+            row_text(&buf, tip_y + 1).trim_end_matches(' '),
+            expected_row1,
+            "width={width}: row 1"
+        );
+        for col in 0..7_u16 {
+            assert_eq!(
+                buf[(col, tip_y)].bg,
+                pill_bg,
+                "width={width}: pill cell col {col} must keep pill background"
+            );
+        }
+    }
+
+    for width in [0_u16, 1, 3, 6] {
+        let rendered = render_snapshot(&app, width, 16);
+        for row in rendered.lines() {
+            assert!(
+                row.width() <= usize::from(width),
+                "width={width}: row overflowed: {row:?}"
+            );
+        }
+    }
 }
 
 #[test]

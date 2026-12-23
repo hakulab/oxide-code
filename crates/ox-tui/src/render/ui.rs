@@ -21,9 +21,9 @@ use ratatui::layout::{Constraint, Layout, Rect};
 
 use self::chrome::{
     ActivityNoticeLayout, HintPadding, build_activity_parts, build_notice_bar_parts,
-    compute_hint_height, pending_steering_height, render_activity_and_notice_row,
-    render_activity_indicator, render_header, render_hints, render_notice_bar,
-    render_pending_steering, resolve_activity_notice_layout,
+    pending_steering_height, prepare_contextual_hint, prepared_hint_height,
+    render_activity_and_notice_row, render_activity_indicator, render_header, render_hints,
+    render_notice_bar, render_pending_steering, resolve_activity_notice_layout,
 };
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, render_interactive_hint_bar};
@@ -268,13 +268,14 @@ fn render_main_layout(
         root_area.width,
     );
 
+    let hint = prepare_contextual_hint(app, ctx, config);
     let mut layout_inputs = LayoutPlanInputs {
         config,
         overlay_height: None,
         completion,
         task_strip_height: 0,
-        has_active_hint: app.active_hint().is_some(),
-        hint_height: compute_hint_height(app, ctx, config),
+        has_active_hint: hint.is_some(),
+        hint_height: prepared_hint_height(hint.as_deref()),
         activity_notice,
         pending_steering_rows: pending_steering_height(&pending_steering),
         input_height: input::compute_input_height(
@@ -313,7 +314,7 @@ fn render_main_layout(
             }
 
             ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
-                render_hints(app, ctx, config, hint_padding, frame, area);
+                render_hints(hint.as_deref(), ctx, ascii, hint_padding, frame, area);
             }
 
             ResolvedSlot::Overlay => {

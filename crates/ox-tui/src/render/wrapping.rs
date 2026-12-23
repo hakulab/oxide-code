@@ -133,6 +133,11 @@ pub(crate) fn truncate_spans_with_ellipsis(
         return spans;
     }
 
+    let ellipsis = if ellipsis.width() <= max_width {
+        Cow::Borrowed(ellipsis)
+    } else {
+        Cow::Owned(fit_grapheme_prefix(ellipsis, max_width))
+    };
     let visible_limit = max_width.saturating_sub(ellipsis.width());
     let mut out = Vec::new();
     let mut used = 0usize;
@@ -153,7 +158,7 @@ pub(crate) fn truncate_spans_with_ellipsis(
         break;
     }
     if !ellipsis.is_empty() {
-        out.push(Span::styled(ellipsis.to_owned(), ellipsis_style));
+        out.push(Span::styled(ellipsis.into_owned(), ellipsis_style));
     }
     out
 }
@@ -526,8 +531,8 @@ mod tests {
 
     use super::{
         WrapOptions, clamp_wrapped_lines, list_hanging_indent_width, spans_width,
-        truncate_spans_to_width, truncate_to_width, wrap_line, wrap_lines, wrap_markdown_lines,
-        wrap_owned_line, wrap_raw_line_ranges,
+        truncate_spans_to_width, truncate_spans_with_ellipsis, truncate_to_width, wrap_line,
+        wrap_lines, wrap_markdown_lines, wrap_owned_line, wrap_raw_line_ranges,
     };
     use crate::test_support::line_text;
 
@@ -788,6 +793,58 @@ mod tests {
 
         for (label, spans, max_width, ascii, expected) in exact_cases {
             let actual = truncate_spans_to_width(spans, max_width, ascii, ellipsis_style);
+            assert_eq!(actual, expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn truncate_spans_with_ellipsis_clamps_oversized_ellipsis_to_max_width() {
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let ellipsis_style = Style::default().fg(Color::DarkGray);
+        let cases = [
+            (
+                "ascii ellipsis clamped to max_width",
+                vec![Span::styled("hello", bold)],
+                2,
+                "...",
+                vec![Span::styled("..", ellipsis_style)],
+            ),
+            (
+                "cjk ellipsis drops whole wide glyph when narrower than 2 cols",
+                vec![Span::styled("hello", bold)],
+                1,
+                "你好",
+                vec![Span::styled("h", bold)],
+            ),
+            (
+                "cjk ellipsis clamps to fitting prefix and leaves room for content",
+                vec![Span::styled("hello", bold)],
+                3,
+                "你好",
+                vec![Span::styled("h", bold), Span::styled("你", ellipsis_style)],
+            ),
+            (
+                "vs16 emoji ellipsis clamps on grapheme boundary",
+                vec![Span::styled("hello", bold)],
+                3,
+                "⚠️...",
+                vec![Span::styled("⚠️.", ellipsis_style)],
+            ),
+            (
+                "vs16 emoji ellipsis drops whole emoji at width 1",
+                vec![Span::styled("hello", bold)],
+                1,
+                "⚠️...",
+                vec![Span::styled("h", bold)],
+            ),
+        ];
+
+        for (label, spans, max_width, ellipsis, expected) in cases {
+            let actual = truncate_spans_with_ellipsis(spans, max_width, ellipsis, ellipsis_style);
+            assert!(
+                spans_width(&actual) <= max_width,
+                "{label}: width overflow ({actual:?})"
+            );
             assert_eq!(actual, expected, "{label}");
         }
     }

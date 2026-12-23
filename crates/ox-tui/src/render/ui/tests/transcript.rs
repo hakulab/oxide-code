@@ -5,9 +5,7 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::message::Message;
 use ox_core::subagent::TeammateState;
-use ratatui::buffer::Buffer;
-use ratatui::style::Modifier;
-use unicode_width::UnicodeWidthStr as _;
+use ratatui::style::{Color, Modifier};
 
 use super::{
     ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, row_text,
@@ -620,12 +618,21 @@ fn render_collapsed_thinking_styles_inline_markdown_and_truncated_ellipsis() {
     );
     assert_eq!(buf[(8, y)].symbol(), "c");
     assert_eq!(buf[(8, y)].style().fg, theme.markdown.inline_code.fg);
+    assert_eq!(buf[(8, y)].bg, Color::Reset);
     assert!(
         !buf[(8, y)].style().add_modifier.contains(Modifier::ITALIC),
         "inline code in thinking summary should not be italic"
     );
     assert_eq!(buf[(13, y)].symbol(), "l");
     assert_eq!(buf[(13, y)].style().fg, theme.markdown.link.fg);
+    assert_eq!(buf[(13, y)].bg, Color::Reset);
+    assert!(
+        !buf[(13, y)]
+            .style()
+            .add_modifier
+            .contains(Modifier::UNDERLINED),
+        "link in thinking summary should not be underlined"
+    );
 
     let seventy = "a".repeat(70);
     let truncated_thinking = format!("**{seventy}**\nsecond");
@@ -1222,18 +1229,16 @@ fn assert_collapsed_thinking_cases(cases: &[CollapsedThinkingCase]) {
         });
         let app = collapsed_thinking_app(&case.thinking, cfg);
 
-        let buf = render_buffer(&app, 100, 12);
-        let rows: Vec<String> = (0..12).map(|y| logical_row_text(&buf, y)).collect();
-        let screen = rows.join("\n");
+        let screen = render_snapshot(&app, 100, 12);
 
         if let Some(hidden) = case.hidden_line {
             assert!(!screen.contains(hidden), "{name}:\n{screen}");
         }
-        let thinking_row = rows
-            .iter()
+        let thinking_row = screen
+            .lines()
             .find(|row| row.starts_with(case.prefix))
             .unwrap_or_else(|| panic!("{name}: missing collapsed thinking row:\n{screen}"));
-        assert_eq!(thinking_row, &case.expected_row, "{name}");
+        assert_eq!(thinking_row, case.expected_row, "{name}");
     }
 }
 
@@ -1246,17 +1251,4 @@ fn collapsed_thinking_app(thinking: &str, cfg: Option<TuiConfig>) -> App {
     app.set_turn_started_at(None);
     app.apply_agent_event(AgentEvent::ThinkingDelta(thinking.to_owned()));
     app
-}
-
-/// Reads a rendered buffer row while skipping Ratatui's placeholder cells after wide glyphs.
-fn logical_row_text(buf: &Buffer, row: u16) -> String {
-    let mut out = String::new();
-    let mut x = 0;
-    while x < buf.area.width {
-        let sym = buf[(x, row)].symbol();
-        out.push_str(sym);
-        let advance = u16::try_from(sym.width()).unwrap_or(1);
-        x += advance.max(1);
-    }
-    out.trim_end_matches(' ').to_owned()
 }
