@@ -461,9 +461,9 @@ fn build_task_strip_preview() -> AnimatedPreview {
     recorder.capture_spinner_ticks(&mut app, 6, SPINNER_FRAME_MS);
 
     assert_eq!(
-        recorder.frames.len() % 6,
+        app.spinner_tick() % 6,
         0,
-        "task-strip tick count must be a multiple of the 6-frame spinner cycle"
+        "task-strip spinner tick must land on a multiple of the 6-frame spinner cycle"
     );
 
     recorder.finish("tui/task-strip", FEATURE_ANIMATED_ZOOM)
