@@ -382,12 +382,20 @@ async fn run_loop_dispatches_app_actions_from_mouse_clicks() {
     ));
     let (clear_col, clear_row) = find_rendered_text(&clear_app, 80, 14, "clear-screen");
     let mut terminal = Terminal::new(TestBackend::new(80, 14)).expect("create test terminal");
-    let mut clear_events = Box::pin(stream::iter(vec![Ok(Event::Mouse(MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: clear_col,
-        row: clear_row,
-        modifiers: KeyModifiers::NONE,
-    }))]));
+    let mut clear_events = Box::pin(stream::iter(vec![
+        Ok(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: clear_col,
+            row: clear_row,
+            modifiers: KeyModifiers::NONE,
+        })),
+        Ok(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: clear_col,
+            row: clear_row,
+            modifiers: KeyModifiers::NONE,
+        })),
+    ]));
 
     run_loop_with_noop_handlers(&mut terminal, &mut clear_app, &mut clear_events)
         .await
@@ -411,6 +419,12 @@ async fn run_loop_dispatches_app_actions_from_mouse_clicks() {
     let mut quit_events = Box::pin(stream::iter(vec![
         Ok(Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
+            column: quit_col,
+            row: quit_row,
+            modifiers: KeyModifiers::NONE,
+        })),
+        Ok(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
             column: quit_col,
             row: quit_row,
             modifiers: KeyModifiers::NONE,

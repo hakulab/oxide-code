@@ -81,6 +81,7 @@ pub(super) fn render_side_pane_frame<'a>(
     if inner.width == 0 || inner.height == 0 {
         return None;
     }
+    hits.push_selectable(inner);
 
     Some(SidePaneFrame {
         inner,

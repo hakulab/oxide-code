@@ -7,9 +7,10 @@ use base64::engine::general_purpose::STANDARD;
 use super::run_cli_capture;
 use super::{
     ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,
-    copy_to_clipboard, decode_clipboard_image, detect_multiplexer_from, format_osc52_for,
-    is_remote_session_from, is_ssh_session_from, pick_preferred_image_mime, read_clipboard_with,
-    read_powershell_clipboard_with, read_unix_clipboard_with,
+    UnixClipboardEnv, copy_to_clipboard, decode_clipboard_image, detect_multiplexer_from,
+    format_osc52_for, is_remote_session_from, is_ssh_session_from, pick_preferred_image_mime,
+    read_clipboard_with, read_powershell_clipboard_with, read_unix_clipboard_with, run_cli_stdin,
+    write_unix_clipboard_with,
 };
 
 #[test]
@@ -138,6 +139,99 @@ fn copy_to_clipboard_handles_empty_input() {
     );
     let written = String::from_utf8(buf).expect("valid utf8");
     assert!(written.contains("]52;c;\x07"));
+}
+
+#[test]
+fn run_cli_stdin_handles_success_failure_and_missing_binary() {
+    assert!(run_cli_stdin("cat", &[], b"hello clipboard"));
+    assert!(!run_cli_stdin("false", &[], b"hello clipboard"));
+    assert!(!run_cli_stdin(
+        "ox-nonexistent-clipboard-helper-binary",
+        &[],
+        b"hello clipboard",
+    ));
+}
+
+#[test]
+fn write_unix_clipboard_with_dispatches_wayland_x11_and_wsl_and_falls_back() {
+    // Short-circuits on Wayland success without falling back to X11.
+    let mut wayland_calls = Vec::new();
+    let wayland_env = UnixClipboardEnv::from_parts(Some("wayland-0"), Some(":0"), None, None);
+    assert!(write_unix_clipboard_with(
+        &wayland_env,
+        "wayland text",
+        &mut |prog, args, input| {
+            wayland_calls.push((
+                prog.to_owned(),
+                args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+                String::from_utf8_lossy(input).into_owned(),
+            ));
+            true
+        },
+    ));
+    assert_eq!(
+        wayland_calls,
+        vec![("wl-copy".into(), vec![], "wayland text".into())]
+    );
+
+    // Falls back from failing wl-copy to xclip when DISPLAY is set.
+    let mut fallback_calls = Vec::new();
+    assert!(write_unix_clipboard_with(
+        &wayland_env,
+        "copied",
+        &mut |prog, args, input| {
+            fallback_calls.push((
+                prog.to_owned(),
+                args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+                String::from_utf8_lossy(input).into_owned(),
+            ));
+            prog != "wl-copy"
+        },
+    ));
+    assert_eq!(
+        fallback_calls,
+        vec![
+            ("wl-copy".into(), vec![], "copied".into()),
+            (
+                "xclip".into(),
+                vec!["-selection".into(), "clipboard".into()],
+                "copied".into(),
+            ),
+        ]
+    );
+
+    // WSL_INTEROP alone triggers clip.exe; whitespace-only env vars are ignored.
+    let mut wsl_calls = Vec::new();
+    let wsl_env = UnixClipboardEnv::from_parts(Some("  "), Some(""), None, Some("/run/WSL/1"));
+    assert!(write_unix_clipboard_with(
+        &wsl_env,
+        "wsl text",
+        &mut |prog, args, input| {
+            wsl_calls.push((
+                prog.to_owned(),
+                args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+                String::from_utf8_lossy(input).into_owned(),
+            ));
+            true
+        },
+    ));
+    assert_eq!(
+        wsl_calls,
+        vec![("clip.exe".into(), vec![], "wsl text".into())]
+    );
+
+    // Unset / whitespace-only env vars or all-failing helpers return false.
+    let empty_env = UnixClipboardEnv::from_parts(Some(" "), None, Some(""), None);
+    assert!(!write_unix_clipboard_with(
+        &empty_env,
+        "ignored",
+        &mut |_, _, _| true,
+    ));
+    assert!(!write_unix_clipboard_with(
+        &wayland_env,
+        "fail",
+        &mut |_, _, _| false,
+    ));
 }
 
 #[test]

@@ -57,23 +57,31 @@ fn render_plugin_view_draws_chrome_ansi_lines_and_registers_hits() {
     let (close_col, close_row) =
         find_target(HitTarget::PluginViewAction(PluginViewFooterAction::Close)).expect("close hit");
 
-    assert!(matches!(
+    let click = |app: &mut App, column: u16, row: u16| {
+        assert_eq!(
+            app.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }),
+            None
+        );
         app.handle_mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: copy_col,
-            row: copy_row,
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column,
+            row,
             modifiers: KeyModifiers::NONE,
-        }),
+        })
+    };
+
+    assert!(matches!(
+        click(&mut app, copy_col, copy_row),
         Some(AppAction::CopyToClipboard(text)) if text.contains("Overview Header")
     ));
 
     assert_eq!(
-        app.handle_mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: filter_col,
-            row: filter_row,
-            modifiers: KeyModifiers::NONE,
-        }),
+        click(&mut app, filter_col, filter_row),
         Some(AppAction::InvokePluginCommand {
             plugin: "ox-stats".into(),
             command: "stats".into(),
@@ -81,29 +89,13 @@ fn render_plugin_view_draws_chrome_ansi_lines_and_registers_hits() {
         })
     );
 
-    assert_eq!(
-        app.handle_mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: tab_col,
-            row: tab_row,
-            modifiers: KeyModifiers::NONE,
-        }),
-        None
-    );
+    assert_eq!(click(&mut app, tab_col, tab_row), None);
     match app.fullscreen() {
         Some(FullscreenMode::PluginView(state)) => assert_eq!(state.active_tab, 1),
         other => panic!("expected PluginView, got {other:?}"),
     }
 
-    assert_eq!(
-        app.handle_mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: close_col,
-            row: close_row,
-            modifiers: KeyModifiers::NONE,
-        }),
-        None
-    );
+    assert_eq!(click(&mut app, close_col, close_row), None);
     assert!(app.fullscreen().is_none());
 }
 

@@ -1454,29 +1454,48 @@ fn set_mouse_capture_false_clears_last_click_and_ignores_mouse_events() {
     app.set_hit_map(hit_map);
 
     let t0 = Instant::now();
-    let click = MouseEvent {
+    let click_down = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 2,
         row: 0,
         modifiers: KeyModifiers::NONE,
     };
+    let click_up = MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: 2,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    };
 
-    assert_eq!(app.handle_mouse_at(click, t0), None);
+    assert_eq!(app.handle_mouse_at(click_down, t0), None);
+    assert_eq!(app.handle_mouse_at(click_up, t0), None);
 
     app.set_mouse_capture(false);
     assert_eq!(
-        app.handle_mouse_at(click, t0 + Duration::from_millis(50)),
+        app.handle_mouse_at(click_down, t0 + Duration::from_millis(50)),
+        None
+    );
+    assert_eq!(
+        app.handle_mouse_at(click_up, t0 + Duration::from_millis(50)),
         None
     );
 
     app.set_mouse_capture(true);
     assert_eq!(
-        app.handle_mouse_at(click, t0 + Duration::from_millis(100)),
+        app.handle_mouse_at(click_down, t0 + Duration::from_millis(100)),
+        None,
+    );
+    assert_eq!(
+        app.handle_mouse_at(click_up, t0 + Duration::from_millis(100)),
         None,
         "disabling mouse capture must clear last_click so re-enabling does not trigger a stale double-click"
     );
     assert_eq!(
-        app.handle_mouse_at(click, t0 + Duration::from_millis(150)),
+        app.handle_mouse_at(click_down, t0 + Duration::from_millis(150)),
+        None
+    );
+    assert_eq!(
+        app.handle_mouse_at(click_up, t0 + Duration::from_millis(150)),
         Some(AppAction::Rewind {
             turn_index: 0,
             prefill: true,

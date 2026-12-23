@@ -1,8 +1,8 @@
-//! Clipboard copy (OSC 52) and SSH-aware local OS clipboard read.
+//! Clipboard copy (OSC 52 + best-effort local OS write) and SSH-aware local OS clipboard read.
 
 use std::env;
 use std::io::{self, Write};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
@@ -134,6 +134,115 @@ pub(crate) fn copy_to_clipboard<W: Write>(writer: &mut W, text: &str) -> io::Res
     })
 }
 
+pub(crate) fn write_local_clipboard(text: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        _ = run_cli_stdin("pbcopy", &[], text.as_bytes());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let env_cfg = UnixClipboardEnv::from_env();
+        _ = write_unix_clipboard_with(&env_cfg, text, &mut run_cli_stdin);
+    }
+}
+
+// Redirect stdout and stderr to null so `xclip` and `wl-copy` background clipboard holders exit
+// their parent process immediately without hanging on inherited pipes.
+fn run_cli_stdin(program: &str, args: &[&str], input: &[u8]) -> bool {
+    let Ok(mut child) = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let write_ok = child
+        .stdin
+        .take()
+        .is_none_or(|mut stdin| stdin.write_all(input).is_ok());
+    child.wait().is_ok_and(|status| status.success()) && write_ok
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+struct UnixClipboardEnv {
+    wayland: Option<String>,
+    display: Option<String>,
+    wsl_distro: Option<String>,
+    wsl_interop: Option<String>,
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+impl UnixClipboardEnv {
+    #[cfg(not(target_os = "macos"))]
+    fn from_env() -> Self {
+        Self {
+            wayland: env::var("WAYLAND_DISPLAY").ok(),
+            display: env::var("DISPLAY").ok(),
+            wsl_distro: env::var("WSL_DISTRO_NAME").ok(),
+            wsl_interop: env::var("WSL_INTEROP").ok(),
+        }
+    }
+
+    #[cfg(test)]
+    fn from_parts(
+        wayland: Option<&str>,
+        display: Option<&str>,
+        wsl_distro: Option<&str>,
+        wsl_interop: Option<&str>,
+    ) -> Self {
+        Self {
+            wayland: wayland.map(str::to_owned),
+            display: display.map(str::to_owned),
+            wsl_distro: wsl_distro.map(str::to_owned),
+            wsl_interop: wsl_interop.map(str::to_owned),
+        }
+    }
+
+    fn has_wayland(&self) -> bool {
+        self.wayland
+            .as_deref()
+            .is_some_and(|val| !val.trim().is_empty())
+    }
+
+    fn has_x11(&self) -> bool {
+        self.display
+            .as_deref()
+            .is_some_and(|val| !val.trim().is_empty())
+    }
+
+    fn has_wsl(&self) -> bool {
+        self.wsl_distro
+            .as_deref()
+            .is_some_and(|val| !val.trim().is_empty())
+            || self
+                .wsl_interop
+                .as_deref()
+                .is_some_and(|val| !val.trim().is_empty())
+    }
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+fn write_unix_clipboard_with(
+    env_cfg: &UnixClipboardEnv,
+    text: &str,
+    run: &mut impl FnMut(&str, &[&str], &[u8]) -> bool,
+) -> bool {
+    let bytes = text.as_bytes();
+    if env_cfg.has_wayland() && run("wl-copy", &[], bytes) {
+        return true;
+    }
+    if env_cfg.has_x11() && run("xclip", &["-selection", "clipboard"], bytes) {
+        return true;
+    }
+    if env_cfg.has_wsl() && run("clip.exe", &[], bytes) {
+        return true;
+    }
+    false
+}
+
 /// Errors in SSH sessions. Otherwise delegates to [`read_local_clipboard`].
 pub(crate) fn read_clipboard() -> Result<ClipboardContent> {
     read_clipboard_with(is_ssh_session(), read_local_clipboard)
@@ -234,20 +343,11 @@ fn run_cli_capture(program: &str, args: &[&str]) -> io::Result<(bool, Vec<u8>)> 
 
 #[cfg(not(target_os = "macos"))]
 fn read_unix_clipboard() -> Result<ClipboardContent> {
-    let wayland = env::var("WAYLAND_DISPLAY").ok();
-    let display = env::var("DISPLAY").ok();
-    let wsl_distro = env::var("WSL_DISTRO_NAME").ok();
-    let wsl_interop = env::var("WSL_INTEROP").ok();
-    read_unix_clipboard_with(
-        wayland.as_deref(),
-        display.as_deref(),
-        wsl_distro.as_deref(),
-        wsl_interop.as_deref(),
-        &mut run_cli_capture,
-    )
+    let env_cfg = UnixClipboardEnv::from_env();
+    read_unix_clipboard_env(&env_cfg, &mut run_cli_capture)
 }
 
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(test)]
 fn read_unix_clipboard_with(
     wayland: Option<&str>,
     display: Option<&str>,
@@ -255,7 +355,16 @@ fn read_unix_clipboard_with(
     wsl_interop: Option<&str>,
     run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
 ) -> Result<ClipboardContent> {
-    if wayland.is_some_and(|val| !val.trim().is_empty())
+    let env_cfg = UnixClipboardEnv::from_parts(wayland, display, wsl_distro, wsl_interop);
+    read_unix_clipboard_env(&env_cfg, run)
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+fn read_unix_clipboard_env(
+    env_cfg: &UnixClipboardEnv,
+    run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
+) -> Result<ClipboardContent> {
+    if env_cfg.has_wayland()
         && let Some(content) = read_cli_clipboard(
             "wl-paste",
             "Wayland",
@@ -269,7 +378,7 @@ fn read_unix_clipboard_with(
         return Ok(content);
     }
 
-    if display.is_some_and(|val| !val.trim().is_empty())
+    if env_cfg.has_x11()
         && let Some(content) = read_cli_clipboard(
             "xclip",
             "X11",
@@ -283,8 +392,7 @@ fn read_unix_clipboard_with(
         return Ok(content);
     }
 
-    if (wsl_distro.is_some_and(|val| !val.trim().is_empty())
-        || wsl_interop.is_some_and(|val| !val.trim().is_empty()))
+    if env_cfg.has_wsl()
         && let Some(content) = read_powershell_clipboard_with(run)?
     {
         return Ok(content);

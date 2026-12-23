@@ -45,6 +45,7 @@ const DEFAULT_TOP_PAGE_SCROLL_STEP: u16 = 10;
 pub struct ScrollState {
     scroll: Cell<u16>,
     viewport_height: Cell<u16>,
+    last_max_scroll: Cell<Option<u16>>,
 }
 
 impl ScrollState {
@@ -53,6 +54,7 @@ impl ScrollState {
         Self {
             scroll: Cell::new(0),
             viewport_height: Cell::new(0),
+            last_max_scroll: Cell::new(None),
         }
     }
 
@@ -91,8 +93,23 @@ impl ScrollState {
         clamped
     }
 
+    /// Clamps scroll against `max_scroll`, freezing the visible viewport top while
+    /// `pause_auto_follow` is active so streaming tokens do not shift text under a drag selection.
+    pub fn resolve_offset(&self, max_scroll: u16, pause_auto_follow: bool) -> u16 {
+        if pause_auto_follow
+            && let Some(prev_max) = self.last_max_scroll.get()
+            && max_scroll > prev_max
+        {
+            let delta = max_scroll - prev_max;
+            self.scroll.set(self.scroll.get().saturating_add(delta));
+        }
+        self.last_max_scroll.set(Some(max_scroll));
+        self.clamp(max_scroll)
+    }
+
     pub fn reset(&self) {
         self.scroll.set(0);
+        self.last_max_scroll.set(None);
     }
 
     #[must_use]

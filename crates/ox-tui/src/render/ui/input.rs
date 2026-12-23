@@ -10,6 +10,7 @@ use unicode_width::UnicodeWidthStr as _;
 use super::primitives::{bordered_block, format_session_mode_badge};
 use crate::app::{App, FocusTarget, NormalFocus};
 use crate::input::tokens::{InlineTokenKind, InlineTokenSpan};
+use crate::render::hit_map::HitMap;
 use crate::render::wrapping::{wrap_lines, wrap_raw_line_ranges};
 use crate::style::config::{InputBorderStyle, TuiConfig, TuiInputConfig};
 use crate::style::theme::RenderCtx;
@@ -162,6 +163,7 @@ pub(super) fn render_input(
     config: &TuiConfig,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
     let cfg = &config.input;
     let ascii = config.glyphs.is_ascii();
@@ -178,6 +180,7 @@ pub(super) fn render_input(
         .and_then(|mode| format_session_mode_badge(mode, ctx, ascii));
     let content_area =
         render_input_border(cfg.border, border_style, mode_badge, ascii, frame, area);
+    hits.push_selectable(content_area);
     let prompt_style = if active_chrome {
         ctx.theme.message.user_prefix
     } else {

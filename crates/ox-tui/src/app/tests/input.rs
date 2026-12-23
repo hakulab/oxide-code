@@ -1268,6 +1268,15 @@ fn quit_confirm_clears_on_input_paste_or_mouse_and_ignores_busy_ctrl_d() {
         },
         t0 + Duration::from_millis(160),
     );
+    app.handle_mouse_at(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        },
+        t0 + Duration::from_millis(160),
+    );
     assert_eq!(app.quit_confirm_hint(), None);
 
     app.submit_user_message("working".into(), Vec::new());

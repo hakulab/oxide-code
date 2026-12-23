@@ -283,10 +283,12 @@ Opened by clicking `[Show all N lines]` on a large expanded tool call, shell out
 
 ## Mouse
 
-When mouse capture is enabled (the default), scrolling, clicking controls (buttons, rows, and footer actions), and clicking outside popups or overlays to dismiss them work across interactive surfaces. Additional interactions:
+When mouse capture is enabled (the default), scrolling, left-button drag-to-select copy, clicking controls (buttons, rows, and footer actions), and clicking outside popups or overlays to dismiss them work across interactive surfaces. Additional interactions:
 
 | Surface                                        | Action                                                                   | Behavior                                                                                                    |
 | ---------------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| Any content pane, overlay, input, or popup     | Left-button drag and release                                             | Highlight selected cells within the originating pane, pause transcript auto-follow, and copy on release     |
+| Any active drag selection                      | `Esc`, right-click, scroll, resize, or focus loss                        | Cancel the active selection without copying (`Esc` leaves open overlays and fullscreen modes open)          |
 | Transcript, Side Chat, `/rewind`, Task preview | Click tool call, shell output, compaction summary, or multi-line thought | Toggle expand or collapse on the clicked entry                                                              |
 | Transcript, Side Chat, `/rewind`, Task preview | Click `[Show all N lines]` action                                        | Open the fullscreen entry viewer for that entry                                                             |
 | Transcript, Side Chat, Task preview            | Click code block header `copy` button                                    | Copy the fenced code block's raw text to the clipboard                                                      |

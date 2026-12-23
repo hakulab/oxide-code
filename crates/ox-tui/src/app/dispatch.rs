@@ -80,6 +80,7 @@ impl App {
 
     fn handle_paste_with_remote_at(&mut self, text: String, is_remote: bool, now: Instant) {
         self.pending_chord = None;
+        self.cancel_mouse_gesture();
         _ = self.clear_pending_quit_at(now);
         match self.focus_target() {
             FocusTarget::Fullscreen => {
@@ -202,6 +203,11 @@ impl App {
             return None;
         }
         self.last_click = None;
+        let was_selecting = self.is_selecting_text();
+        self.cancel_mouse_gesture();
+        if was_selecting && key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
+            return None;
+        }
 
         if let Some(action) = self.expire_pending_chord(now) {
             return Some(action);

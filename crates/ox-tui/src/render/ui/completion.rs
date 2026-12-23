@@ -37,6 +37,7 @@ pub(super) fn render_completion_popup(
     let ascii = config.glyphs.is_ascii();
     let block = bordered_block(Borders::TOP, false, ctx.theme.chrome.border, ascii, 0);
     let inner = block.inner(area);
+    hits.push_selectable(inner);
     frame.render_widget(block, area);
     let range = visible_window(
         trigger.candidates.len(),

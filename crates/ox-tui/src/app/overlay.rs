@@ -267,6 +267,7 @@ impl App {
             self.notify_permission_pending();
             return;
         }
+        self.cancel_mouse_gesture();
         if let Some(ActiveOverlay {
             kind: OverlayKind::ThemePicker { previous, .. },
             ..
@@ -356,6 +357,7 @@ impl App {
                 ..
             })
         ) {
+            self.cancel_mouse_gesture();
             self.overlay = None;
         }
     }

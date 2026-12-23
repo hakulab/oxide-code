@@ -1,16 +1,19 @@
 //! Mouse hit-testing, scroll, and click handlers for [`App`].
 
+use std::mem;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Position;
 
 use super::resume::ResumeOutcome;
-use super::{App, AppAction, EntryViewerSource, FullscreenMode, LastClick};
+use super::{App, AppAction, EntryViewerSource, FullscreenMode, LastClick, MouseGesture};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::hit_map::{
     EntryViewerFooterAction, HitTarget, PluginViewFooterAction, ResumeFooterAction,
     RewindFooterAction, TaskPreviewFooterAction,
 };
+use crate::render::selection::{SelectionRange, clamp_to_rect, extract_selected_text};
 
 const DOUBLE_CLICK_THRESHOLD: Duration = Duration::from_millis(400);
 
@@ -24,25 +27,110 @@ impl App {
 
     pub fn handle_mouse_at(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
         if !self.mouse_capture() || mouse.modifiers.contains(KeyModifiers::SHIFT) {
+            self.mouse_gesture = MouseGesture::Idle;
             return None;
-        }
-        if !matches!(
-            mouse.kind,
-            MouseEventKind::Down(MouseButton::Left)
-                | MouseEventKind::ScrollUp
-                | MouseEventKind::ScrollDown
-        ) {
-            return None;
-        }
-        self.pending_chord = None;
-        let cleared_pending_quit = self.clear_pending_quit_at(now);
-        if matches!(
-            mouse.kind,
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-        ) {
-            self.last_click = None;
         }
 
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.pending_chord = None;
+                let region = self
+                    .hit_map()
+                    .borrow()
+                    .selectable_region_at(mouse.column, mouse.row)
+                    .unwrap_or_else(|| self.screen_snapshot.borrow().area);
+                self.mouse_gesture = MouseGesture::PendingClick {
+                    anchor: Position::new(mouse.column, mouse.row),
+                    region,
+                    modifiers: mouse.modifiers,
+                };
+                None
+            }
+
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let pos = Position::new(mouse.column, mouse.row);
+                match self.mouse_gesture {
+                    MouseGesture::PendingClick { anchor, region, .. } if pos != anchor => {
+                        if region.width > 0 && region.height > 0 {
+                            self.mouse_gesture = MouseGesture::Selecting {
+                                anchor: clamp_to_rect(anchor, region),
+                                focus: clamp_to_rect(pos, region),
+                                region,
+                            };
+                            self.pending_chord = None;
+                            self.last_click = None;
+                        }
+                    }
+                    MouseGesture::Selecting { anchor, region, .. } => {
+                        self.mouse_gesture = MouseGesture::Selecting {
+                            anchor,
+                            focus: clamp_to_rect(pos, region),
+                            region,
+                        };
+                    }
+                    MouseGesture::Idle | MouseGesture::PendingClick { .. } => {}
+                }
+                None
+            }
+
+            MouseEventKind::Up(MouseButton::Left) => {
+                let release = Position::new(mouse.column, mouse.row);
+                match mem::replace(&mut self.mouse_gesture, MouseGesture::Idle) {
+                    MouseGesture::PendingClick {
+                        anchor, modifiers, ..
+                    } if release == anchor => {
+                        self.pending_chord = None;
+                        let cleared_pending_quit = self.clear_pending_quit_at(now);
+                        let click = MouseEvent {
+                            kind: MouseEventKind::Down(MouseButton::Left),
+                            column: anchor.x,
+                            row: anchor.y,
+                            modifiers,
+                        };
+                        self.dispatch_mouse_event(click, now, cleared_pending_quit)
+                    }
+
+                    MouseGesture::PendingClick { anchor, region, .. }
+                    | MouseGesture::Selecting { anchor, region, .. } => {
+                        self.pending_chord = None;
+                        _ = self.clear_pending_quit_at(now);
+                        self.last_click = None;
+                        let range =
+                            SelectionRange::new(anchor, clamp_to_rect(release, region), region)?;
+                        let text = extract_selected_text(&self.screen_snapshot.borrow(), range);
+                        text.bytes()
+                            .any(|b| b != b'\n')
+                            .then_some(AppAction::CopyToClipboard(text))
+                    }
+
+                    MouseGesture::Idle => None,
+                }
+            }
+
+            MouseEventKind::Down(MouseButton::Right) => {
+                self.mouse_gesture = MouseGesture::Idle;
+                self.last_click = None;
+                None
+            }
+
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                self.mouse_gesture = MouseGesture::Idle;
+                self.pending_chord = None;
+                let cleared_pending_quit = self.clear_pending_quit_at(now);
+                self.last_click = None;
+                self.dispatch_mouse_event(mouse, now, cleared_pending_quit)
+            }
+
+            _ => None,
+        }
+    }
+
+    fn dispatch_mouse_event(
+        &mut self,
+        mouse: MouseEvent,
+        now: Instant,
+        cleared_pending_quit: bool,
+    ) -> Option<AppAction> {
         if self.fullscreen.is_some() {
             return self.handle_fullscreen_mouse(mouse, now);
         }

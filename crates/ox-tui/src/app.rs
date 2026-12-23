@@ -40,6 +40,8 @@ use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use ratatui::text::Line;
 use tokio::sync::{Notify, mpsc};
 
@@ -61,8 +63,8 @@ pub(crate) use self::tasks::MAX_TASK_PREVIEW_ENTRIES;
 pub use self::tasks::{BackgroundTaskRecord, TaskKind, format_elapsed_compact};
 use self::theme_picker::TuiOverrideLayers;
 use self::types::{
-    ActiveOverlay, CopiedCodeBlock, LastClick, OverlayKind, PendingChord, PendingQuit,
-    QuitConfirmKey, ThemeRestore,
+    ActiveOverlay, CopiedCodeBlock, LastClick, MouseGesture, OverlayKind, PendingChord,
+    PendingQuit, QuitConfirmKey, ThemeRestore,
 };
 pub use self::types::{
     AppAction, AppStatus, CodeBlockId, CodeBlockSurface, DEFAULT_CLEAR_KEEP_TURNS,
@@ -92,6 +94,7 @@ use crate::notices::{Notice, NoticeCenter, NoticeSeverity};
 use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
 use crate::render::hit_map::HitMap;
 use crate::render::markdown::MarkdownCache;
+use crate::render::selection::SelectionRange;
 use crate::render::statusline::{
     RenderedStatusline, StatusLineConfig, StatusLineInput, StatuslineHitRegion,
 };
@@ -206,6 +209,8 @@ pub struct App {
     queued_permissions: VecDeque<PendingPermissionRequest>,
     next_permission_id: u64,
     hit_map: RefCell<HitMap>,
+    screen_snapshot: RefCell<Buffer>,
+    mouse_gesture: MouseGesture,
     last_click: Option<LastClick>,
     should_quit: bool,
 }
@@ -271,6 +276,8 @@ impl App {
             queued_permissions: VecDeque::new(),
             next_permission_id: 1,
             hit_map: RefCell::new(HitMap::default()),
+            screen_snapshot: RefCell::new(Buffer::empty(Rect::ZERO)),
+            mouse_gesture: MouseGesture::Idle,
             last_click: None,
             should_quit: false,
         }
@@ -981,6 +988,31 @@ impl App {
         &self.hit_map
     }
 
+    pub(crate) fn update_screen_snapshot(&self, buf: &Buffer) {
+        self.screen_snapshot.borrow_mut().clone_from(buf);
+    }
+
+    #[must_use]
+    pub(crate) fn active_selection(&self) -> Option<SelectionRange> {
+        match self.mouse_gesture {
+            MouseGesture::Selecting {
+                anchor,
+                focus,
+                region,
+            } => SelectionRange::new(anchor, focus, region),
+            MouseGesture::Idle | MouseGesture::PendingClick { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn is_selecting_text(&self) -> bool {
+        matches!(self.mouse_gesture, MouseGesture::Selecting { .. })
+    }
+
+    pub const fn cancel_mouse_gesture(&mut self) {
+        self.mouse_gesture = MouseGesture::Idle;
+    }
+
     pub const fn usage(&self) -> Usage {
         self.usage.usage
     }
@@ -1077,6 +1109,7 @@ impl App {
         self.tui_config.input.mouse.capture = enabled;
         if !enabled {
             self.last_click = None;
+            self.mouse_gesture = MouseGesture::Idle;
         }
     }
 
@@ -1090,11 +1123,13 @@ impl App {
 
     pub(super) fn set_fullscreen(&mut self, mode: FullscreenMode) {
         self.fullscreen_notice = None;
+        self.mouse_gesture = MouseGesture::Idle;
         self.fullscreen = Some(mode);
     }
 
     pub(super) fn take_fullscreen(&mut self) -> Option<FullscreenMode> {
         self.fullscreen_notice = None;
+        self.mouse_gesture = MouseGesture::Idle;
         let previous = self.fullscreen.take();
         if previous.is_some() && self.overlay.is_none() && self.active_permission.is_none() {
             self.promote_next_permission();

@@ -65,6 +65,7 @@ pub(super) fn render_entry_viewer(
     if let Some(area) = top_divider {
         render_divider(view.render.theme.chrome.border, ascii, None, frame, area);
     }
+    hits.push_selectable(body_area);
     let scroll_summary = render_body(view.state, frame, body_area);
     if let Some(area) = bottom_divider {
         render_divider(view.render.theme.chrome.border, ascii, None, frame, area);

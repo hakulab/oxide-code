@@ -94,25 +94,32 @@ pub(super) fn render_select_overlay(
     );
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct InputOverlayView<'a> {
+    pub(super) title: &'a str,
+    pub(super) value: &'a str,
+    pub(super) cursor: usize,
+}
+
 pub(super) fn render_input_overlay(
-    title: &str,
-    value: &str,
-    cursor: usize,
+    view: InputOverlayView<'_>,
     ctx: RenderCtx<'_>,
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
     let block_title = format_overlay_title(
-        title,
+        view.title,
         "Enter confirm, Esc cancel",
         usize::from(area.width.saturating_sub(2)),
         ascii,
     );
     let block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
     let inner = block.inner(area);
+    hits.push_selectable(inner);
     let max_width = usize::from(inner.width);
-    let (visible, cursor_col) = slice_horizontal_input_window(value, cursor, max_width);
+    let (visible, cursor_col) = slice_horizontal_input_window(view.value, view.cursor, max_width);
     let widget = Paragraph::new(visible).block(block);
     frame.render_widget(widget, area);
 
@@ -261,6 +268,7 @@ fn render_searchable_list_overlay<T>(
     );
     let block = overlay_block(title, ctx.theme.chrome.border_focused, spec.ascii);
     let inner = block.inner(area);
+    hits.push_selectable(inner);
     let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
     let (mut lines, cursor_col) = search_bar_lines(
         spec.query,

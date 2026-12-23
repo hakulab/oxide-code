@@ -140,6 +140,7 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
     let block_title = format_overlay_title(view.title, hint, border_budget, ascii);
     let mut block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
     let inner = block.inner(area);
+    hits.push_selectable(inner);
 
     let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
     let rule_rows = if view.session_rule.is_some() { 2 } else { 0 };

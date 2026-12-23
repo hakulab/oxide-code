@@ -394,11 +394,11 @@ fn mouse_clicks_and_wheel_dispatch_tabs_filters_footer_and_scroll() {
     assert_eq!(app.handle_mouse(mouse_scroll(true)), None);
     assert_eq!(plugin_state(&app).scroll.offset(), 0);
 
-    assert_eq!(app.handle_mouse(mouse_click(12, 0)), None);
+    assert_eq!(mouse_click(&mut app, 12, 0), None);
     assert_eq!(plugin_state(&app).active_tab, 1);
 
     assert_eq!(
-        app.handle_mouse(mouse_click(51, 0)),
+        mouse_click(&mut app, 51, 0),
         Some(AppAction::InvokePluginCommand {
             plugin: "ox-stats".into(),
             command: "stats".into(),
@@ -407,7 +407,7 @@ fn mouse_clicks_and_wheel_dispatch_tabs_filters_footer_and_scroll() {
     );
 
     assert_eq!(
-        app.handle_mouse(mouse_click(2, 20)),
+        mouse_click(&mut app, 2, 20),
         Some(AppAction::InvokePluginCommand {
             plugin: "ox-stats".into(),
             command: "stats".into(),
@@ -415,20 +415,20 @@ fn mouse_clicks_and_wheel_dispatch_tabs_filters_footer_and_scroll() {
         })
     );
     assert_eq!(
-        app.handle_mouse(mouse_click(12, 20)),
+        mouse_click(&mut app, 12, 20),
         Some(AppAction::CopyToClipboard(
             plugin_state(&app).copy_text().expect("copyable tab text")
         ))
     );
     assert_eq!(
-        app.handle_mouse(mouse_click(20, 20)),
+        mouse_click(&mut app, 20, 20),
         Some(AppAction::InvokePluginCommand {
             plugin: "ox-stats".into(),
             command: "stats".into(),
             args: "week".into(),
         })
     );
-    assert_eq!(app.handle_mouse(mouse_click(30, 20)), None);
+    assert_eq!(mouse_click(&mut app, 30, 20), None);
     assert!(app.fullscreen().is_none());
 }
 
@@ -721,13 +721,22 @@ fn plugin_state(app: &App) -> &PluginViewState {
     }
 }
 
-fn mouse_click(col: u16, row: u16) -> MouseEvent {
-    MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
+fn mouse_click(app: &mut App, col: u16, row: u16) -> Option<AppAction> {
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }),
+        None
+    );
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
         column: col,
         row,
         modifiers: KeyModifiers::NONE,
-    }
+    })
 }
 
 fn mouse_scroll(up: bool) -> MouseEvent {

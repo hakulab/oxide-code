@@ -11,8 +11,8 @@ use ratatui::widgets::{Block, Borders, Padding};
 use unicode_width::UnicodeWidthStr as _;
 
 use self::lists::{
-    ListView, render_input_overlay, render_palette_overlay, render_select_overlay,
-    searchable_list_height,
+    InputOverlayView, ListView, render_input_overlay, render_palette_overlay,
+    render_select_overlay, searchable_list_height,
 };
 use self::prompts::{
     ConfirmView, PermissionView, confirm_button_rows, confirm_message_lines,
@@ -167,48 +167,8 @@ pub(super) fn render_overlay(
             render_select_overlay(view, ctx, chrome, frame, area, hits);
         }
 
-        Overlay::Confirm {
-            title,
-            message,
-            selected,
-            confirm_label,
-            cancel_label,
-            scroll,
-        } => {
-            let guarded = app.is_permission_guard_active(app.task_clock_now());
-            let view = ConfirmView {
-                title,
-                message,
-                selected: *selected,
-                confirm_label,
-                cancel_label,
-                scroll,
-                guarded,
-            };
-            render_confirm_overlay(view, ctx, chrome.ascii, frame, area, hits);
-        }
-
-        Overlay::Permission {
-            title,
-            message,
-            arguments,
-            session_rule,
-            allow_session,
-            selected,
-            scroll,
-        } => {
-            let guarded = app.is_permission_guard_active(app.task_clock_now());
-            let view = PermissionView {
-                title,
-                message,
-                arguments: arguments.as_deref(),
-                session_rule: session_rule.as_deref(),
-                allow_session: *allow_session,
-                selected: *selected,
-                scroll,
-                guarded,
-            };
-            render_permission_overlay(view, ctx, chrome.ascii, frame, area, hits);
+        Overlay::Confirm { .. } | Overlay::Permission { .. } => {
+            render_prompt_overlay(app, overlay, ctx, chrome.ascii, frame, area, hits);
         }
 
         Overlay::Input {
@@ -216,7 +176,12 @@ pub(super) fn render_overlay(
             value,
             cursor,
         } => {
-            render_input_overlay(title, value, *cursor, ctx, chrome.ascii, frame, area);
+            let view = InputOverlayView {
+                title,
+                value,
+                cursor: *cursor,
+            };
+            render_input_overlay(view, ctx, chrome.ascii, frame, area, hits);
         }
 
         Overlay::Palette { title, list } => {
@@ -245,12 +210,69 @@ pub(super) fn render_overlay(
                 scroll,
                 spinner: chrome.spinner,
             };
-            render_info_overlay(view, ctx, chrome.ascii, frame, area);
+            render_info_overlay(view, ctx, chrome.ascii, frame, area, hits);
         }
 
         Overlay::Inspector(state) => {
             render_inspector_overlay(app, state, ctx, chrome, frame, area, hits);
         }
+    }
+}
+
+fn render_prompt_overlay(
+    app: &App,
+    overlay: &Overlay,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let guarded = app.is_permission_guard_active(app.task_clock_now());
+    match overlay {
+        Overlay::Confirm {
+            title,
+            message,
+            selected,
+            confirm_label,
+            cancel_label,
+            scroll,
+        } => {
+            let view = ConfirmView {
+                title,
+                message,
+                selected: *selected,
+                confirm_label,
+                cancel_label,
+                scroll,
+                guarded,
+            };
+            render_confirm_overlay(view, ctx, ascii, frame, area, hits);
+        }
+
+        Overlay::Permission {
+            title,
+            message,
+            arguments,
+            session_rule,
+            allow_session,
+            selected,
+            scroll,
+        } => {
+            let view = PermissionView {
+                title,
+                message,
+                arguments: arguments.as_deref(),
+                session_rule: session_rule.as_deref(),
+                allow_session: *allow_session,
+                selected: *selected,
+                scroll,
+                guarded,
+            };
+            render_permission_overlay(view, ctx, ascii, frame, area, hits);
+        }
+
+        _ => {}
     }
 }
 

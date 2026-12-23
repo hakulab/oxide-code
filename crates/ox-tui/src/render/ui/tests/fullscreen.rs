@@ -1038,6 +1038,15 @@ fn entry_viewer_task_preview_eviction_opens_and_resyncs_on_close() {
         }),
         None
     );
+    assert_eq!(
+        tp_app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }),
+        None
+    );
     assert!(matches!(
         tp_app.fullscreen(),
         Some(FullscreenMode::EntryViewer(state)) if state.source == EntryViewerSource::TaskPreview

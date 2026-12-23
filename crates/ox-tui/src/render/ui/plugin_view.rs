@@ -61,7 +61,7 @@ pub(super) fn render_plugin_view(
             area,
         );
     }
-    let scroll_summary = render_body(view.state, shell_ctx, frame, body_area);
+    let scroll_summary = render_body(view.state, shell_ctx, frame, body_area, hits);
     if let Some(area) = bottom_divider {
         render_divider(
             shell_ctx.theme.chrome.border,
@@ -380,6 +380,7 @@ fn render_body(
     ctx: ShellRenderCtx<'_>,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) -> Option<ScrollSummary> {
     if area.width == 0 || area.height == 0 {
         _ = state.scroll.record_viewport(0, 0);
@@ -391,6 +392,7 @@ fn render_body(
         _ = state.scroll.record_viewport(area.height, 0);
         return None;
     }
+    hits.push_selectable(inner);
 
     let lines: &[Line<'static>] = state.active_tab().map_or(&[], |tab| tab.lines.as_slice());
 
