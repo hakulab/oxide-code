@@ -360,7 +360,7 @@ fn resolve_git_worktree_dirs(workdir: &Path) -> Option<GitWorktreePaths> {
             });
             if gitdir_valid
                 && commondir != gitdir
-                && is_valid_worktree_commondir(&commondir, workdir)
+                && is_valid_worktree_commondir(&commondir, &gitdir, workdir)
             {
                 writable.push(commondir.clone());
             }
@@ -395,12 +395,13 @@ fn is_valid_worktree_gitdir(gitdir: &Path, canonical_dot_git: &Path) -> bool {
     resolved_back == canonical_dot_git
 }
 
-fn is_valid_worktree_commondir(commondir: &Path, workdir: &Path) -> bool {
+fn is_valid_worktree_commondir(commondir: &Path, gitdir: &Path, workdir: &Path) -> bool {
     commondir.is_dir()
         && commondir != Path::new("/")
         && !workdir.starts_with(commondir)
         && commondir.join("HEAD").is_file()
         && commondir.join("objects").is_dir()
+        && gitdir.starts_with(commondir.join("worktrees"))
 }
 
 #[cfg(test)]
@@ -743,6 +744,50 @@ mod tests {
             ext_spec
                 .read_only_subpaths
                 .contains(&canonical_external.join("config"))
+        );
+
+        // Local fake_gitdir with valid HEAD + back-pointer pointing commondir at an external repo
+        // must not add that external repo to writable_roots because gitdir is not under
+        // <commondir>/worktrees/.
+        let victim_repo_git = dir.path().join("victim/.git");
+        let fake_gitdir = workdir.join("fake_gitdir");
+        fs::create_dir_all(victim_repo_git.join("objects")).expect("create victim objects");
+        fs::write(victim_repo_git.join("HEAD"), "ref: refs/heads/main\n")
+            .expect("write victim HEAD");
+        fs::create_dir_all(&fake_gitdir).expect("create fake_gitdir");
+        fs::write(fake_gitdir.join("HEAD"), "ref: refs/heads/main\n").expect("write fake HEAD");
+        fs::write(
+            fake_gitdir.join("gitdir"),
+            format!("{}\n", workdir.join(".git").display()),
+        )
+        .expect("write fake back-pointer");
+        fs::write(
+            fake_gitdir.join("commondir"),
+            format!("{}\n", victim_repo_git.display()),
+        )
+        .expect("write forged commondir");
+        fs::write(
+            workdir.join(".git"),
+            format!("gitdir: {}\n", fake_gitdir.display()),
+        )
+        .expect("write .git pointing to fake_gitdir");
+
+        let forged_common_spec = SandboxConfig::default().resolve_with_env(&workdir, |_| None);
+        let canonical_victim = fs::canonicalize(&victim_repo_git).expect("canonical victim");
+        assert!(
+            !forged_common_spec
+                .writable_roots
+                .contains(&canonical_victim)
+        );
+        assert!(
+            forged_common_spec
+                .read_only_subpaths
+                .contains(&canonical_victim.join("hooks"))
+        );
+        assert!(
+            forged_common_spec
+                .read_only_subpaths
+                .contains(&canonical_victim.join("config"))
         );
     }
 

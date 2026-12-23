@@ -37,7 +37,6 @@ This guide covers switching from [OpenCode] and [Oh-My-OpenAgent] (OMO) to `oxid
 
 - **Explicit trust**: Project-local instructions, skills, profiles, guards, and MCP configs require trust in `$XDG_STATE_HOME/ox/trusted.toml` or `--trust` (see [Project Trust]).
 - **Bounded delegation**: Cap subagents with `read_only`, `tools` allowlists, `max_turns`, and `max_depth`.
-
 - **OS-level sandboxing**: Isolates `bash` subprocesses and built-in file tools under `[sandbox]` in [Configuration] and [Permissions].
 
 Model catalog sync[^model-catalog] and remote MCP OAuth 2.1[^mcp-oauth] are planned per [Architectural Principles].
