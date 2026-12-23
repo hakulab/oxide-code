@@ -168,7 +168,7 @@ fn parse_payload<T: DeserializeOwned>(
 
     let max_tokens = is_max_tokens(stop_reason);
     if thinking.stripped
-        && !(max_tokens && thinking.had_unclosed)
+        && (!max_tokens || (thinking.only_leading && !thinking.had_unclosed))
         && let Some(value) = try_parse_candidate::<T>(cleaned)
     {
         return Ok(value);
@@ -267,6 +267,7 @@ fn normalize_json_candidate(input: &str) -> Option<String> {
 struct StrippedThinking<'a> {
     text: Cow<'a, str>,
     stripped: bool,
+    only_leading: bool,
     had_unclosed: bool,
 }
 
@@ -278,6 +279,7 @@ fn strip_thinking_blocks(input: &str) -> StrippedThinking<'_> {
     let mut brace_depth = 0usize;
     let mut in_string = false;
     let mut escaped = false;
+    let mut only_leading = true;
     let mut had_unclosed = false;
 
     while i < bytes.len() {
@@ -299,6 +301,9 @@ fn strip_thinking_blocks(input: &str) -> StrippedThinking<'_> {
         {
             let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
             buf.push_str(&input[copy_from..i]);
+            if !buf.trim().is_empty() {
+                only_leading = false;
+            }
             let after_open = i + open_len;
 
             if let Some(rel_end) = find_ascii_case_insensitive(&input[after_open..], close_tag) {
@@ -325,6 +330,7 @@ fn strip_thinking_blocks(input: &str) -> StrippedThinking<'_> {
         return StrippedThinking {
             text: Cow::Borrowed(input),
             stripped: false,
+            only_leading: false,
             had_unclosed: false,
         };
     };
@@ -332,6 +338,7 @@ fn strip_thinking_blocks(input: &str) -> StrippedThinking<'_> {
     StrippedThinking {
         text: Cow::Owned(stripped),
         stripped: true,
+        only_leading,
         had_unclosed,
     }
 }
@@ -1006,6 +1013,10 @@ mod tests {
                 r#"{"decision": "allow", "reason": "early"} <think>wait, reconsidering"#,
             ),
             (
+                "closed think after decoy JSON",
+                r#"{"decision": "allow", "reason": "early"} <think>reconsidering</think>"#,
+            ),
+            (
                 "closed think followed by fenced decoy",
                 indoc! {r#"
                     <think>reasoning</think>
@@ -1033,6 +1044,10 @@ mod tests {
             let err = parse_permission_verdict(raw, Some("max_tokens"))
                 .expect_err(label)
                 .to_string();
+            assert!(
+                err.contains("did not contain a valid JSON verdict object"),
+                "case `{label}`"
+            );
             assert!(err.contains("stop_reason=max_tokens"), "case `{label}`");
         }
 
@@ -1056,6 +1071,10 @@ mod tests {
             let err = parse_verdict(raw, Some("  MAX_TOKENS  "))
                 .expect_err(label)
                 .to_string();
+            assert!(
+                err.contains("did not contain a valid JSON verdict object"),
+                "case `{label}`"
+            );
             assert!(err.contains("stop_reason=MAX_TOKENS"), "case `{label}`");
         }
     }

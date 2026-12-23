@@ -14,8 +14,11 @@ const STOP_REASON_MAX_CHARS: usize = 64;
 
 // Matches double-quoted, single-quoted, and JSON-escaped secret values, including values truncated
 // before their closing quote or on an unpaired trailing backslash.
-const QUOTED_SECRET_VALUE: &str =
-    r#"\\"(?:[^"\\]|\\[^"])*(?:\\"|"|\\?$)|"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:\\.|[^'\\])*(?:'|\\?$)"#;
+const QUOTED_SECRET_VALUE: &str = r#"\\"(?:[^"\\]|\\[^"])*(?:\\"|"|\\?$)|"(?:(?s:\\.)|[^"\\])*(?:"|\\?$)|'(?:(?s:\\.)|[^'\\])*(?:'|\\?$)"#;
+
+// Matches a prior `[REDACTED]` placeholder case-sensitively so unquoted value classes consume it
+// whole without leaving a stray `]` or stopping before a trailing secret suffix.
+const REDACTED_TOKEN: &str = r"(?-i:\[REDACTED\])";
 
 // Matches PEM private key blocks, including truncated blocks extending to end of input.
 static PEM_PRIVATE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -28,7 +31,7 @@ static PEM_PRIVATE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
 // Matches Authorization headers (quoted, unquoted, or JSON-escaped) and Bearer / Basic credentials.
 static AUTH_CREDENTIAL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r#"(?i)(\bauthorization\\?["']?\s*[:=]\s*)(?:{QUOTED_SECRET_VALUE}|[^\r\n}}\]]+)|(?i)(\bbearer\s+)[^\s"'\\,;}}\]]+|(?i)(\bbasic\s+)[A-Za-z0-9+/=_-]{{12,}}"#,
+        r#"(?i)(\bauthorization\\?["']?\s*[:=]\s*)(?:{QUOTED_SECRET_VALUE}|(?:{REDACTED_TOKEN}|[^\r\n}}\]])+)|(?i)(\bbearer\s+)(?:{REDACTED_TOKEN}|[^\s"'\\,;}}\]])+|(?i)(\bbasic\s+)[A-Za-z0-9+/=_-]{{12,}}"#,
     ))
     .expect("valid auth credential regex")
 });
@@ -51,7 +54,7 @@ static KNOWN_SECRET_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
 // Matches key-value secret assignments, including JSON-escaped and truncated quoted values.
 static KV_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r#"(?i)((?:\\?["'])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|credential|x-api-key|(?:[A-Za-z0-9_-]*[_-])?token)\b(?:\\?["'])?\s*[:=]\s*)(?:{QUOTED_SECRET_VALUE}|(?-i:\[REDACTED\])|[^\s,;}}\]]+)"#,
+        r#"(?i)((?:\\?["'])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|credential|x-api-key|(?:[A-Za-z0-9_-]*[_-])?token)\b(?:\\?["'])?\s*[:=]\s*)(?:{QUOTED_SECRET_VALUE}|(?:{REDACTED_TOKEN}|[^\s,;}}\]])+)"#,
     ))
     .expect("valid key-value secret regex")
 });
@@ -242,6 +245,15 @@ mod tests {
                 r#"{"Authorization": [REDACTED]"#,
             ),
             (
+                "Authorization with PEM private key avoids trailing bracket",
+                indoc! {"
+                    Authorization: -----BEGIN PRIVATE KEY-----
+                    FAKE_PEM_BODY_123456
+                    -----END PRIVATE KEY-----"
+                },
+                "Authorization: [REDACTED]",
+            ),
+            (
                 "standalone Bearer",
                 "prefix Bearer bearer_secret_xyz987 suffix",
                 "prefix Bearer [REDACTED] suffix",
@@ -300,6 +312,12 @@ mod tests {
                 "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.FAKESIG",
                 "jwt [REDACTED]",
             ),
+        ]);
+    }
+
+    #[test]
+    fn redacts_kv_secrets_and_truncated_quoted_values() {
+        assert_redacted_cases(&[
             (
                 "JSON api_key preserves max_tokens",
                 r#"{"api_key": "kv_secret_value_abc", "max_tokens": 4096}"#,
@@ -339,6 +357,24 @@ mod tests {
                 "kv assignment with known prefix avoids double redaction",
                 "api_key=sk-liveFAKEKEY1234567890 other=1",
                 "api_key=[REDACTED] other=1",
+            ),
+            (
+                "kv assignment with known prefix and trailing suffix redacts whole value",
+                "api_key=sk-liveFAKEKEY1234567890/secret_tail other=1",
+                "api_key=[REDACTED] other=1",
+            ),
+            (
+                "kv assignment with prefix before known token redacts whole value",
+                "api_key=prefix/sk-liveFAKEKEY1234567890 other=1",
+                "api_key=[REDACTED] other=1",
+            ),
+            (
+                "multiline quoted secret with backslash newline",
+                indoc! {r#"
+                    {"api_key": "line1\
+                    line2", "ok": true}"#
+                },
+                r#"{"api_key": [REDACTED], "ok": true}"#,
             ),
             (
                 "AWS_SECRET_ACCESS_KEY",

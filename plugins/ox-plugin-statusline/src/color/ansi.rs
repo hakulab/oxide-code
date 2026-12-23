@@ -15,9 +15,7 @@ use super::{Style, StyledSpan};
 pub fn parse_ansi_spans(input: &str) -> Vec<StyledSpan> {
     let mut parser: Parser = Parser::default();
     let mut collector = SpanCollector::default();
-    for byte in input.bytes() {
-        parser.advance(&mut collector, byte);
-    }
+    advance_ansi(&mut parser, &mut collector, input);
     collector.finish()
 }
 
@@ -76,10 +74,36 @@ pub fn sanitize_plain_text(input: &str) -> Cow<'_, str> {
     let mut sanitizer = PlainTextSanitizer {
         out: String::with_capacity(input.len()),
     };
-    for byte in input.bytes() {
-        parser.advance(&mut sanitizer, byte);
-    }
+    advance_ansi(&mut parser, &mut sanitizer, input);
     Cow::Owned(sanitizer.out)
+}
+
+fn advance_ansi<P: Perform>(parser: &mut Parser, perform: &mut P, input: &str) {
+    let mut utf8 = [0u8; 4];
+
+    for ch in input.chars() {
+        match u32::from(ch) {
+            code @ 0x00..=0x7f => {
+                if let Ok(byte) = u8::try_from(code) {
+                    parser.advance(perform, byte);
+                }
+            }
+            // Translate 8-bit C1 controls (`U+0080..=U+009F`) to their 7-bit ECMA-48 `ESC`
+            // equivalents so `anstyle_parse`'s UTF-8 parser processes C1 control sequences.
+            // Without translation, it prints them as two-byte UTF-8 characters.
+            code @ 0x80..=0x9f => {
+                if let Ok(byte) = u8::try_from(code - 0x40) {
+                    parser.advance(perform, b'\x1b');
+                    parser.advance(perform, byte);
+                }
+            }
+            _ => {
+                for &byte in ch.encode_utf8(&mut utf8).as_bytes() {
+                    parser.advance(perform, byte);
+                }
+            }
+        }
+    }
 }
 
 struct PlainTextSanitizer {
@@ -324,11 +348,16 @@ mod tests {
             ("non-sgr ESC", "a\x1bMb", "ab"),
             ("SOS string", concat!("a\x1bX", "ignored", "\x1b\\b"), "ab"),
             ("tab becomes space", "a\tb", "a b"),
-            ("C1 controls dropped", "a\u{0085}b\u{009b}c", "abc"),
             (
-                "styled C1 controls dropped",
-                "\x1b[31ma\u{0085}b\u{009b}c\x1b[0m",
+                "bare C1 controls dropped",
+                "a\u{0085}b\u{0088}c\u{009b}",
                 "abc",
+            ),
+            ("8-bit CSI erase stripped", "a\u{009b}2Kb", "ab"),
+            (
+                "8-bit OSC and ST stripped",
+                "a \u{009d}0;title\u{009c} b",
+                "a  b",
             ),
         ];
 
@@ -339,6 +368,16 @@ mod tests {
                 .collect();
             assert_eq!(text, expected, "{label}");
         }
+
+        let red = Style::default().fg(Color::Ansi(AnsiColor::Red));
+        assert_eq!(
+            parse_ansi_spans("\x1b[31ma\u{0085}b\u{009b}2Kc\x1b[0m"),
+            vec![StyledSpan::styled("abc", red)]
+        );
+        assert_eq!(
+            parse_ansi_spans(concat!("\u{009b}31m", "red", "\u{009b}0m")),
+            vec![StyledSpan::styled("red", red)]
+        );
     }
 
     #[test]
@@ -357,7 +396,22 @@ mod tests {
                 "red",
             ),
             ("OSC title stripped", "a\x1b]0;title\x07b", "ab"),
-            ("C1 control dropped", "a\u{0085}b\u{009b}c", "abc"),
+            (
+                "bare C1 controls dropped",
+                "a\u{0085}b\u{0088}c\u{009b}",
+                "abc",
+            ),
+            (
+                "8-bit CSI SGR stripped",
+                concat!("\u{009b}31m", "red", "\u{009b}0m"),
+                "red",
+            ),
+            ("8-bit CSI erase stripped", "a\u{009b}2Kb", "ab"),
+            (
+                "8-bit OSC and ST stripped",
+                "a\u{009d}0;title\u{009c}b",
+                "ab",
+            ),
             (
                 "CJK with escapes and tab",
                 "\x1b[32mモデル\t名\n\x1b[0m",
