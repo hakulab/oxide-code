@@ -83,6 +83,7 @@ pub(crate) use self::types::{
 use crate::doctor::DoctorRunner;
 use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::CommandRegistry;
+use crate::input::history::HistoryStore;
 use crate::input::inspector::InspectorStatus;
 use crate::input::keymap::Keymap;
 use crate::input::overlay::Overlay;
@@ -163,7 +164,7 @@ pub struct App {
     active_theme_name: String,
     themes_dir: Option<PathBuf>,
     themes_dir_is_config_local: bool,
-    tui_config: TuiConfig,
+    tui_config: Box<TuiConfig>,
     tui_layers: Option<TuiOverrideLayers>,
     keymap: Keymap,
     pending_chord: Option<PendingChord>,
@@ -217,7 +218,7 @@ pub struct App {
 
 impl App {
     pub fn new(model: impl Into<String>) -> Self {
-        let tui_config = TuiConfig::default();
+        let tui_config = Box::new(TuiConfig::default());
         let hint_engine = HintEngine::new(tui_config.hints);
         Self {
             session: SessionMeta::new(model.into()),
@@ -316,6 +317,7 @@ impl App {
     #[must_use]
     pub fn with_cwd(mut self, cwd: impl Into<String>) -> Self {
         self.session.cwd = Some(cwd.into());
+        self.reload_prompt_history();
         self
     }
 
@@ -474,6 +476,13 @@ impl App {
     pub fn with_hint_store(mut self, store: HintStore) -> Self {
         self.hint_engine.load_from_store(&store);
         self.session.hint_store = Some(store);
+        self
+    }
+
+    #[must_use]
+    pub fn with_history_store(mut self, store: HistoryStore) -> Self {
+        self.session.history_store = Some(store);
+        self.reload_prompt_history();
         self
     }
 
@@ -665,7 +674,8 @@ impl App {
     #[must_use]
     pub fn with_tui_config(mut self, tui_config: TuiConfig) -> Self {
         self.hint_engine.set_config(tui_config.hints);
-        self.tui_config = tui_config;
+        *self.tui_config = tui_config;
+        self.reload_prompt_history();
         self
     }
 
@@ -1063,12 +1073,30 @@ impl App {
     }
 
     pub fn history(&self) -> &[String] {
-        &self.composer.history
+        self.composer.history.entries()
     }
 
-    #[must_use]
-    pub fn expanded_input(&self) -> String {
-        self.composer.expanded_input()
+    pub(super) fn normalized_cwd(&self) -> Option<String> {
+        self.session
+            .cwd
+            .as_deref()
+            .map(SessionStore::normalize_working_dir)
+    }
+
+    pub(super) fn reload_prompt_history(&mut self) {
+        let Some(store) = self.session.history_store.as_ref() else {
+            return;
+        };
+        let cfg = self.tui_config.input.history;
+        if !cfg.enabled || cfg.max_entries == 0 {
+            self.composer.history.clear();
+            return;
+        }
+        let Some(cwd) = self.normalized_cwd() else {
+            return;
+        };
+        let loaded = store.load_project(&cwd, cfg.max_entries);
+        self.composer.history.replace_entries(loaded);
     }
 
     /// Replaces the input buffer, moves the cursor to the end, clears history browsing and
@@ -1078,7 +1106,7 @@ impl App {
     }
 
     pub(crate) fn load_composer_blocks(&mut self, blocks: Vec<ContentBlock>) {
-        self.composer.load_blocks(blocks);
+        self.composer.load_blocks(blocks, &self.tui_config.glyphs);
     }
 
     pub(crate) fn inline_token_spans(&self) -> Vec<InlineTokenSpan> {

@@ -20,12 +20,14 @@ use super::{
 };
 use crate::clipboard::is_remote_session;
 use crate::input::command::{
-    CommandContext, CommandEffect, DiffPaneCmd, MouseCaptureCmd, PluginCmd, SideChatCmd,
+    CommandContext, CommandEffect, DiffPaneCmd, HistoryCmd, MouseCaptureCmd, PluginCmd, SideChatCmd,
 };
+use crate::input::history::format_history_preview;
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
 use crate::input::paste::{
-    PasteResult, parse_missing_local_media_paths, parse_pasted_data_uri, parse_pasted_file_paths,
+    normalize_pasted_text, parse_missing_local_media_paths, parse_pasted_data_uri,
+    parse_pasted_file_paths,
 };
 use crate::input::plain_char;
 use crate::input::text_input::TextInput;
@@ -139,16 +141,36 @@ impl App {
                 return;
             }
         }
+        let normalized = normalize_pasted_text(text);
+        let triggers = self.tui_config.input.triggers;
+        let trimmed_input = self.composer.input.as_str().trim_start();
+        let trimmed_paste = normalized.trim_start();
+        let inline_prefix_mode = trimmed_input.starts_with(triggers.shell)
+            || trimmed_input.starts_with(triggers.command)
+            || (trimmed_input.is_empty()
+                && (trimmed_paste.starts_with(triggers.shell)
+                    || trimmed_paste.starts_with(triggers.command)));
         let max_lines = self.tui_config.input.paste.fold_lines;
         let max_chars = self.tui_config.input.paste.fold_chars;
-        let inserted = match self.composer.paste_store.insert(text, max_lines, max_chars) {
-            PasteResult::Inline(s) | PasteResult::Folded(s) => s,
-        };
-        self.composer.input.insert_str(&inserted);
-        if !inserted.is_empty() {
-            self.activity.record_typing(now);
+        let line_count = normalized.lines().count();
+        let char_count = normalized.chars().count();
+        if inline_prefix_mode || (line_count <= max_lines && char_count <= max_chars) {
+            self.composer.input.insert_str(&normalized);
+            if !normalized.is_empty() {
+                self.activity.record_typing(now);
+            }
+            self.composer.reset_history_browsing();
+        } else {
+            match self
+                .composer
+                .insert_pasted_text(&normalized, &self.tui_config.glyphs)
+            {
+                Ok(()) => self.activity.record_typing(now),
+                Err(err) => {
+                    self.push_system_message(format!("failed to attach pasted text: {err}"));
+                }
+            }
         }
-        self.composer.reset_history_browsing();
         self.refresh_trigger();
         self.evaluate_hints();
     }
@@ -168,7 +190,8 @@ impl App {
             self.composer.attachment_max_bytes,
         ) {
             Ok(block) => {
-                self.composer.insert_attachments([block]);
+                self.composer
+                    .insert_attachments([block], &self.tui_config.glyphs);
                 self.refresh_trigger();
                 self.evaluate_hints();
             }
@@ -187,7 +210,8 @@ impl App {
             }
         }
         if !blocks.is_empty() {
-            self.composer.insert_attachments(blocks);
+            self.composer
+                .insert_attachments(blocks, &self.tui_config.glyphs);
             self.refresh_trigger();
             self.evaluate_hints();
         }
@@ -467,6 +491,13 @@ impl App {
         if self.consume_guarded_permission_key(key, now) {
             return None;
         }
+        if matches!(
+            (key.code, key.modifiers),
+            (KeyCode::Tab, KeyModifiers::NONE)
+        ) && self.toggle_reverse_search_scope()
+        {
+            return None;
+        }
         let Some(outcome) = self.overlay.as_mut()?.overlay.handle_key(key) else {
             self.sync_theme_preview();
             return None;
@@ -574,8 +605,13 @@ impl App {
             _ => None,
         };
         let action = match (kind, outcome) {
-            (OverlayKind::ReverseSearch, OverlayOutcome::Selected { value, .. }) => {
-                self.set_input(value.clone());
+            (
+                OverlayKind::ReverseSearch { raw_entries, .. },
+                OverlayOutcome::Selected { index, .. },
+            ) => {
+                if let Some(raw) = raw_entries.get(*index) {
+                    self.set_input(raw.clone());
+                }
                 None
             }
             (OverlayKind::CopyCodeBlock { blocks }, OverlayOutcome::Selected { index, .. }) => {
@@ -638,14 +674,7 @@ impl App {
                 OverlayOutcome::Selected { index, .. },
             ) => Self::complete_rewind_conflict_overlay(turn_index, prefill, mode, *index),
             (OverlayKind::PermissionConfirm { .. }, outcome) => {
-                let (decision, scope) = match outcome {
-                    OverlayOutcome::Permission(choice) => (choice.decision(), choice.scope()),
-                    OverlayOutcome::Confirmed(true) => {
-                        (PermissionDecision::Allow, PermissionDecisionScope::Once)
-                    }
-                    _ => (PermissionDecision::Deny, PermissionDecisionScope::Once),
-                };
-                self.resolve_active_permission_at(decision, scope, now);
+                self.complete_permission_overlay(outcome, now);
                 None
             }
             _ => None,
@@ -665,6 +694,17 @@ impl App {
             self.promote_next_permission_at(now);
         }
         result
+    }
+
+    fn complete_permission_overlay(&mut self, outcome: &OverlayOutcome, now: Instant) {
+        let (decision, scope) = match outcome {
+            OverlayOutcome::Permission(choice) => (choice.decision(), choice.scope()),
+            OverlayOutcome::Confirmed(true) => {
+                (PermissionDecision::Allow, PermissionDecisionScope::Once)
+            }
+            _ => (PermissionDecision::Deny, PermissionDecisionScope::Once),
+        };
+        self.resolve_active_permission_at(decision, scope, now);
     }
 
     fn execute_palette_target(&mut self, target: PaletteTarget, now: Instant) -> Option<AppAction> {
@@ -1038,8 +1078,8 @@ impl App {
             return None;
         }
         self.activity.clear_typing();
-        let text = self.composer.take_expanded_input();
-        self.composer.record_history(&text);
+        let text = self.composer.take_input();
+        self.record_prompt_history(&text, text.starts_with(' '));
         let trimmed_expanded = text.trim_start();
         let command = trimmed_expanded
             .strip_prefix(shell_prefix)
@@ -1052,10 +1092,12 @@ impl App {
 
     fn handle_command_submit(&mut self, command_prefix: char) -> Option<AppAction> {
         self.activity.clear_typing();
-        let text = self.composer.take_expanded_input();
-        self.composer.record_history(&text);
-        self.dispatch_command(&text, command_prefix)
-            .and_then(|effect| self.apply_command_effect(effect))
+        let text = self.composer.take_input();
+        let effect = self.dispatch_command(&text, command_prefix);
+        if !matches!(effect, Some(CommandEffect::History(_))) {
+            self.record_prompt_history(&text, text.starts_with(' '));
+        }
+        effect.and_then(|effect| self.apply_command_effect(effect))
     }
 
     fn handle_steer_interrupt(&mut self) -> Option<AppAction> {
@@ -1078,9 +1120,7 @@ impl App {
     fn take_composer_submission(&mut self) -> (Vec<ContentBlock>, Vec<String>) {
         self.activity.clear_typing();
         let mut resolved = self.composer.take_submission();
-        if !resolved.history_text.trim().is_empty() {
-            self.composer.record_history(&resolved.history_text);
-        }
+        self.record_prompt_history(&resolved.history_text, resolved.has_leading_space);
         let loaded_skills = match self.session.skills.as_deref() {
             Some(skills) => {
                 let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
@@ -1089,6 +1129,27 @@ impl App {
             None => Vec::new(),
         };
         (resolved.content, loaded_skills)
+    }
+
+    fn record_prompt_history(&mut self, text: &str, has_leading_space: bool) {
+        let cfg = self.tui_config.input.history;
+        if !cfg.enabled || cfg.max_entries == 0 {
+            return;
+        }
+        if cfg.ignore_space && has_leading_space {
+            return;
+        }
+        let trimmed = text.trim();
+        if trimmed.is_empty() || trimmed.len() > cfg.max_entry_bytes {
+            return;
+        }
+        self.composer
+            .history
+            .push(trimmed.to_owned(), cfg.max_entries);
+        let cwd = self.normalized_cwd();
+        if let (Some(store), Some(cwd)) = (self.session.history_store.as_mut(), cwd.as_deref()) {
+            store.append(cwd, trimmed, &cfg);
+        }
     }
 
     #[cfg(test)]
@@ -1153,19 +1214,93 @@ impl App {
         let Some((msg, _mode)) = sender.pop_last() else {
             return false;
         };
-        self.composer.load_blocks(msg.content);
+        self.composer
+            .load_blocks(msg.content, &self.tui_config.glyphs);
         true
     }
 
     fn open_reverse_search(&mut self) {
-        if self.composer.history.is_empty() {
+        self.reload_prompt_history();
+        let project_entries = self.project_history_newest_first();
+        if !project_entries.is_empty() {
+            self.open_reverse_search_overlay(project_entries, false);
             return;
         }
-        let items: Vec<String> = self.composer.history.iter().rev().cloned().collect();
+
+        if let Some(all_entries) = self.load_all_projects_history_newest_first()
+            && !all_entries.is_empty()
+        {
+            self.open_reverse_search_overlay(all_entries, true);
+        }
+    }
+
+    fn open_reverse_search_overlay(&mut self, raw_entries: Vec<String>, all_projects: bool) {
+        let items = history_previews(&raw_entries);
         self.open_overlay_with_kind(
-            Overlay::select("Reverse search", items),
-            OverlayKind::ReverseSearch,
+            Overlay::select(reverse_search_title(all_projects), items),
+            OverlayKind::ReverseSearch {
+                raw_entries,
+                all_projects,
+            },
         );
+    }
+
+    fn toggle_reverse_search_scope(&mut self) -> bool {
+        let Some(current_all) = self.overlay.as_ref().and_then(|active| match active.kind {
+            OverlayKind::ReverseSearch { all_projects, .. } => Some(all_projects),
+            _ => None,
+        }) else {
+            return false;
+        };
+
+        let next_all = !current_all;
+        let next_raw = if next_all {
+            self.load_all_projects_history_newest_first()
+                .unwrap_or_else(|| self.project_history_newest_first())
+        } else {
+            self.reload_prompt_history();
+            self.project_history_newest_first()
+        };
+        let next_items = history_previews(&next_raw);
+        let next_title = reverse_search_title(next_all);
+
+        if let Some(active) = self.overlay.as_mut() {
+            if let Overlay::Select { title, list, .. } = &mut active.overlay {
+                next_title.clone_into(title);
+                list.items = next_items;
+                list.selected = 0;
+            }
+            if let OverlayKind::ReverseSearch {
+                raw_entries,
+                all_projects,
+            } = &mut active.kind
+            {
+                *raw_entries = next_raw;
+                *all_projects = next_all;
+            }
+        }
+        true
+    }
+
+    fn project_history_newest_first(&self) -> Vec<String> {
+        self.composer
+            .history
+            .entries()
+            .iter()
+            .rev()
+            .cloned()
+            .collect()
+    }
+
+    fn load_all_projects_history_newest_first(&self) -> Option<Vec<String>> {
+        let cfg = self.tui_config.input.history;
+        if !cfg.enabled || cfg.max_entries == 0 {
+            return None;
+        }
+        let store = self.session.history_store.as_ref()?;
+        let mut entries = store.load_all(cfg.max_entries);
+        entries.reverse();
+        Some(entries)
     }
 
     fn dispatch_command(&self, input: &str, prefix: char) -> Option<CommandEffect> {
@@ -1213,34 +1348,22 @@ impl App {
                 Some(AppAction::ClearScreen)
             }
 
-            CommandEffect::OpenPalette => {
-                self.open_palette();
+            CommandEffect::OpenPalette
+            | CommandEffect::History(_)
+            | CommandEffect::OpenRewind { .. }
+            | CommandEffect::SystemMessage(_)
+            | CommandEffect::MarkdownMessage(_)
+            | CommandEffect::OpenOverlay(_)
+            | CommandEffect::OpenContext
+            | CommandEffect::OpenModePicker
+            | CommandEffect::OpenCodeBlockPicker(_) => {
+                self.apply_local_command_effect(effect);
                 None
             }
 
             CommandEffect::ListPeers => Some(AppAction::ListPeers),
 
             CommandEffect::OpenResume(session_id) => self.apply_resume_command(session_id),
-
-            CommandEffect::OpenRewind { prefill } => {
-                self.open_rewind_picker(prefill);
-                None
-            }
-
-            CommandEffect::SystemMessage(msg) => {
-                self.push_system_message(msg);
-                None
-            }
-
-            CommandEffect::MarkdownMessage(md) => {
-                self.push_markdown_message(md);
-                None
-            }
-
-            CommandEffect::OpenOverlay(overlay) => {
-                self.open_overlay(overlay);
-                None
-            }
 
             CommandEffect::SubmitPrompt {
                 text,
@@ -1277,11 +1400,6 @@ impl App {
 
             CommandEffect::Recap => self.apply_recap_command(),
 
-            CommandEffect::OpenContext => {
-                self.open_context_overlay();
-                None
-            }
-
             CommandEffect::Model(target) => self.apply_model_command(target),
 
             CommandEffect::Theme(target) => self.apply_theme_command(target),
@@ -1290,17 +1408,7 @@ impl App {
 
             CommandEffect::SetSessionMode(mode) => self.request_session_mode(mode),
 
-            CommandEffect::OpenModePicker => {
-                self.open_mode_picker();
-                None
-            }
-
             CommandEffect::CopyToClipboard(text) => Some(AppAction::CopyToClipboard(text)),
-
-            CommandEffect::OpenCodeBlockPicker(blocks) => {
-                self.open_code_block_picker(blocks);
-                None
-            }
 
             CommandEffect::WriteFile { path, content } => {
                 Some(AppAction::WriteFile { path, content })
@@ -1315,6 +1423,49 @@ impl App {
                 command,
                 args,
             }),
+        }
+    }
+
+    fn apply_local_command_effect(&mut self, effect: CommandEffect) {
+        match effect {
+            CommandEffect::OpenPalette => self.open_palette(),
+            CommandEffect::History(cmd) => self.apply_history_command(cmd),
+            CommandEffect::OpenRewind { prefill } => self.open_rewind_picker(prefill),
+            CommandEffect::SystemMessage(msg) => self.push_system_message(msg),
+            CommandEffect::MarkdownMessage(md) => self.push_markdown_message(md),
+            CommandEffect::OpenOverlay(overlay) => self.open_overlay(overlay),
+            CommandEffect::OpenContext => self.open_context_overlay(),
+            CommandEffect::OpenModePicker => self.open_mode_picker(),
+            CommandEffect::OpenCodeBlockPicker(blocks) => self.open_code_block_picker(blocks),
+            _ => {}
+        }
+    }
+
+    fn apply_history_command(&mut self, cmd: HistoryCmd) {
+        match cmd {
+            HistoryCmd::Search => {
+                self.open_reverse_search();
+                if self.overlay().is_none() {
+                    self.push_system_message("Prompt history is empty.");
+                }
+            }
+            HistoryCmd::ClearProject => {
+                self.composer.history.clear();
+                let cwd = self.normalized_cwd();
+                if let (Some(store), Some(cwd)) =
+                    (self.session.history_store.as_mut(), cwd.as_deref())
+                {
+                    store.clear_project(cwd);
+                }
+                self.push_system_message("Cleared prompt history for this project.");
+            }
+            HistoryCmd::ClearAll => {
+                self.composer.history.clear();
+                if let Some(store) = self.session.history_store.as_mut() {
+                    store.clear_all();
+                }
+                self.push_system_message("Cleared prompt history for all projects.");
+            }
         }
     }
 
@@ -1752,6 +1903,21 @@ fn format_code_block_picker_item(
     let line_count = block.code.lines().count();
     let line_word = crate::pluralize(line_count, "line", "lines");
     format!("#{one_based}: [{lang}] {preview} ({line_count} {line_word})")
+}
+
+fn reverse_search_title(all_projects: bool) -> &'static str {
+    if all_projects {
+        "Reverse search (all projects)"
+    } else {
+        "Reverse search"
+    }
+}
+
+fn history_previews(entries: &[String]) -> Vec<String> {
+    entries
+        .iter()
+        .map(|entry| format_history_preview(entry))
+        .collect()
 }
 
 fn truncate_preview(text: &str, max_width: usize, ascii: bool) -> String {

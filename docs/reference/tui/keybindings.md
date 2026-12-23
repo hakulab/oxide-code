@@ -34,7 +34,7 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 
 ## Composer
 
-Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat inline attachment tokens and folded paste tokens as atomic units (see [Inline Attachments and Folded Pastes][tui-inline-tokens]).
+Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat inline attachment tokens (including large pasted text attachments) as atomic units (see [Inline Attachments and Large Pastes][tui-inline-tokens]).
 
 ### Cursor Movement
 
@@ -66,14 +66,14 @@ Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat in
 
 ### History and Submission
 
-| Key                                  | Action Name       | Description                                                                                                                                                       |
-| ------------------------------------ | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Up`, `Ctrl+P`                       | `history-prev`    | Recall the latest queued steering message when the composer is empty, move up a line in multi-line input, or navigate to the previous prompt in session history   |
-| `Down`, `Ctrl+N`                     | `history-next`    | Move down a line in multi-line input, navigate to the next prompt in session history, or focus the background task strip when on the last line with tasks present |
-| `Ctrl+R`                             | `reverse-search`  | Open interactive reverse search over session prompt history                                                                                                       |
-| `Enter`                              | `submit`          | Submit prompt or slash command (or queue steering when the agent is busy)                                                                                         |
-| `Ctrl+Enter`                         | `steer-interrupt` | Interrupt the active turn and inject the current input as steering                                                                                                |
-| `Shift+Enter`, `Ctrl+J`, `Alt+Enter` | `insert-newline`  | Insert a literal newline in the input buffer                                                                                                                      |
+| Key                                  | Action Name       | Description                                                                                                                                                          |
+| ------------------------------------ | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Up`, `Ctrl+P`                       | `history-prev`    | Recall the latest queued steering message when the composer is empty, move up a line in multi-line input, or navigate to the previous prompt in persistent history   |
+| `Down`, `Ctrl+N`                     | `history-next`    | Move down a line in multi-line input, navigate to the next prompt in persistent history, or focus the background task strip when on the last line with tasks present |
+| `Ctrl+R`                             | `reverse-search`  | Open interactive reverse search over persistent prompt history (`Tab` toggles current project / all projects)                                                        |
+| `Enter`                              | `submit`          | Submit prompt or slash command (or queue steering when the agent is busy)                                                                                            |
+| `Ctrl+Enter`                         | `steer-interrupt` | Interrupt the active turn and inject the current input as steering                                                                                                   |
+| `Shift+Enter`, `Ctrl+J`, `Alt+Enter` | `insert-newline`  | Insert a literal newline in the input buffer                                                                                                                         |
 
 ## Overlays and Completion
 
@@ -105,14 +105,15 @@ Inline overlays and trigger completion popups handle their own navigation keys w
 
 ### Selection List
 
-| Key              | Description                       |
-| ---------------- | --------------------------------- |
-| `Up`, `Ctrl+P`   | Move to the previous match        |
-| `Down`, `Ctrl+N` | Move to the next match            |
-| `Ctrl+R`         | Cycle through matches             |
-| `Enter`          | Confirm the highlighted selection |
-| _(typing)_       | Filter items by substring         |
-| `Esc`            | Dismiss the selection list        |
+| Key              | Description                                                             |
+| ---------------- | ----------------------------------------------------------------------- |
+| `Up`, `Ctrl+P`   | Move to the previous match                                              |
+| `Down`, `Ctrl+N` | Move to the next match                                                  |
+| `Ctrl+R`         | Cycle through matches                                                   |
+| `Tab`            | Toggle current project vs all projects in reverse prompt history search |
+| `Enter`          | Confirm the highlighted selection                                       |
+| _(typing)_       | Filter items by substring                                               |
+| `Esc`            | Dismiss the selection list                                              |
 
 ### Confirmation
 
@@ -324,6 +325,6 @@ Separate multi-chord sequences with spaces. Modifier names are case-insensitive:
 
 [Commands]: commands.md
 [keybindings-config]: ../core/configuration.md#keybindings
-[tui-inline-tokens]: tui.md#inline-attachments-and-folded-pastes
+[tui-inline-tokens]: tui.md#inline-attachments-and-large-pastes
 [tui-input-mouse]: tui.md#tuiinputmouse
 [tui-tasks]: tui.md#tuitasks

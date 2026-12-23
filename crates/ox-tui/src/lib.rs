@@ -24,6 +24,7 @@ use unicode_width::UnicodeWidthStr as _;
 pub use app::{App, ModePolicySummary};
 pub use doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
 pub use hints::{HintStore, sanitize_plugin_hint_text};
+pub use input::history::HistoryStore;
 pub use input::keymap::{Keymap, parse_keybindings_table};
 pub use permissions::{PermissionRequestReceiver, permission_channel};
 pub use render::statusline::StatusLineConfig;

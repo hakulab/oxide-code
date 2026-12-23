@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use ox_core::attachments::media_type_matches;
 use ox_core::config::deep_merge_table;
 use serde::ser::SerializeMap as _;
 use serde::{Deserialize, Serialize};
@@ -288,6 +289,21 @@ impl Default for TuiPasteConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct TuiHistoryConfig {
+    pub enabled: bool,
+    pub max_entries: usize,
+    pub max_entry_bytes: usize,
+    pub ignore_space: bool,
+}
+
+impl Default for TuiHistoryConfig {
+    fn default() -> Self {
+        DEFAULT_TUI_CONFIG.input.history
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TuiTriggerConfig {
     pub command: char,
     pub shell: char,
@@ -315,6 +331,7 @@ pub struct TuiInputConfig {
     pub chord_timeout_ms: u64,
     pub mouse: TuiMouseConfig,
     pub paste: TuiPasteConfig,
+    pub history: TuiHistoryConfig,
     pub triggers: TuiTriggerConfig,
 }
 
@@ -388,6 +405,49 @@ impl Default for TuiChromeConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttachmentKind {
+    Image,
+    Text,
+    Pdf,
+    Audio,
+    Video,
+    Other,
+}
+
+impl AttachmentKind {
+    #[must_use]
+    pub(crate) fn from_media_type(media_type: &str) -> Self {
+        if media_type_matches("image/*", media_type) {
+            Self::Image
+        } else if media_type_matches("text/*", media_type)
+            || media_type_matches("application/json", media_type)
+            || media_type_matches("application/xml", media_type)
+        {
+            Self::Text
+        } else if media_type_matches("application/pdf", media_type) {
+            Self::Pdf
+        } else if media_type_matches("audio/*", media_type) {
+            Self::Audio
+        } else if media_type_matches("video/*", media_type) {
+            Self::Video
+        } else {
+            Self::Other
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Image => "Image",
+            Self::Pdf => "PDF",
+            Self::Audio => "Audio",
+            Self::Video => "Video",
+            Self::Text | Self::Other => "File",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiGlyphsConfig {
@@ -400,8 +460,18 @@ pub struct TuiGlyphsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_running: Option<GlyphFrames>,
     pub status_separator: String,
-    /// Retained for backwards compatibility. Unused by inline attachment tokens.
+    /// Fallback inline attachment chip icon (empty omits the icon prefix).
     pub attachment: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_pdf: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_audio: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_video: Option<String>,
     pub search: String,
     pub copy: String,
     pub tip: String,
@@ -438,7 +508,12 @@ impl TuiGlyphsConfig {
             spinner,
             tool_running,
             status_separator,
-            attachment: _,
+            attachment,
+            attachment_image,
+            attachment_text,
+            attachment_pdf,
+            attachment_audio,
+            attachment_video,
             search,
             copy,
             tip,
@@ -453,9 +528,33 @@ impl TuiGlyphsConfig {
                 .as_ref()
                 .is_some_and(|frames| frames.any_frame(&mut pred))
             || pred(status_separator)
+            || pred(attachment)
+            || attachment_image.as_deref().is_some_and(&mut pred)
+            || attachment_text.as_deref().is_some_and(&mut pred)
+            || attachment_pdf.as_deref().is_some_and(&mut pred)
+            || attachment_audio.as_deref().is_some_and(&mut pred)
+            || attachment_video.as_deref().is_some_and(&mut pred)
             || pred(search)
             || pred(copy)
             || pred(tip)
+    }
+
+    /// Resolves the inline attachment chip icon for `media_type`, falling back to
+    /// [`Self::attachment`] when a media-specific icon is unset or empty.
+    #[must_use]
+    pub fn attachment_icon(&self, media_type: &str) -> &str {
+        let specific = match AttachmentKind::from_media_type(media_type) {
+            AttachmentKind::Image => self.attachment_image.as_deref(),
+            AttachmentKind::Text => self.attachment_text.as_deref(),
+            AttachmentKind::Pdf => self.attachment_pdf.as_deref(),
+            AttachmentKind::Audio => self.attachment_audio.as_deref(),
+            AttachmentKind::Video => self.attachment_video.as_deref(),
+            AttachmentKind::Other => None,
+        };
+        specific
+            .map(str::trim)
+            .filter(|icon| !icon.is_empty())
+            .unwrap_or_else(|| self.attachment.trim())
     }
 
     /// Falls back to `"..."` when `spinner` is empty.

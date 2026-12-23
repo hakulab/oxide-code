@@ -27,7 +27,7 @@ use self::hooks::{
 };
 use self::tools::{execute_tools, inject_pinned_skills, preloaded_skills};
 use self::turn::{TurnResult, run_turn};
-use crate::attachments::AttachmentResolver;
+use crate::attachments::{AttachmentResolver, decode_text_attachments_in_messages};
 use crate::catalog::{CatalogModel, ModelPricing};
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
 use crate::compaction::{CompactionTrigger, collect_loaded_skill_names};
@@ -1077,10 +1077,11 @@ impl LoopState {
 }
 
 async fn resolve_wire_messages(ctx: &RunContext, messages: &[Message]) -> Option<Vec<Message>> {
-    let Some(resolver) = &ctx.runtime.attachment_resolver else {
-        return Some(messages.to_vec());
+    let result = match &ctx.runtime.attachment_resolver {
+        Some(resolver) => resolver.resolve_messages(messages).await,
+        None => decode_text_attachments_in_messages(messages),
     };
-    match resolver.resolve_messages(messages).await {
+    match result {
         Ok(wire_messages) => Some(wire_messages),
         Err(err) => {
             _ = ctx.tx.send(AgentEvent::Error(err.to_string()));

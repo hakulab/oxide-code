@@ -952,7 +952,7 @@ fn pending_submit_merges_text_and_attachment_boundaries_and_cancel_restores_toke
     assert!(att_boundary.cancel_pending_submit());
     assert_eq!(
         att_boundary.input(),
-        "[Image #1: shot.png]\n\n[PDF #2: spec.pdf]"
+        "[◫ Image #1: shot.png]\n\n[◫ PDF #2: spec.pdf]"
     );
 
     let Some(AppAction::Submit { content, .. }) = att_boundary.handle_key(key(KeyCode::Enter))

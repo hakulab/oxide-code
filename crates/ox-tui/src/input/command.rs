@@ -56,6 +56,13 @@ pub enum MouseCaptureCmd {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryCmd {
+    Search,
+    ClearProject,
+    ClearAll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginCmd {
     Status,
     Reload,
@@ -70,6 +77,7 @@ pub enum CommandEffect {
     /// Hides earlier turns without clearing history, keeping an optional number of recent turns.
     ClearScreen(Option<usize>),
     OpenPalette,
+    History(HistoryCmd),
     ListPeers,
     /// `Some(session_id)` switches directly, and `None` opens the session picker.
     OpenResume(Option<String>),

@@ -576,6 +576,32 @@ fn attachment_size_bytes(source: &AttachmentSource) -> usize {
     }
 }
 
+/// Decodes `text/*`, `application/json`, and `application/xml` [`ContentBlock::Attachment`] blocks
+/// across `messages` into [`ContentBlock::Text`] blocks, passing all other blocks through
+/// unchanged.
+pub fn decode_text_attachments_in_messages(
+    messages: &[Message],
+) -> Result<Vec<Message>, AttachmentError> {
+    let mut resolved = Vec::with_capacity(messages.len());
+    for message in messages {
+        let mut content = Vec::with_capacity(message.content.len());
+        for block in &message.content {
+            match block {
+                ContentBlock::Attachment {
+                    media_type, source, ..
+                } => content.extend(decode_text_or_passthrough(block, media_type, source)?),
+                _ => content.push(block.clone()),
+            }
+        }
+        resolved.push(Message {
+            role: message.role,
+            content,
+            loaded_skills: message.loaded_skills.clone(),
+        });
+    }
+    Ok(resolved)
+}
+
 fn decode_text_or_passthrough(
     block: &ContentBlock,
     media_type: &str,

@@ -288,7 +288,8 @@ impl App {
             blocks.extend(msg.content);
         }
         if !blocks.is_empty() {
-            self.composer.prepend_blocks(blocks);
+            self.composer
+                .prepend_blocks(blocks, &self.tui_config.glyphs);
         }
     }
 
@@ -378,7 +379,8 @@ impl App {
         self.reset_usage_context();
         self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
         if prefill {
-            self.composer.load_blocks(removed.content);
+            self.composer
+                .load_blocks(removed.content, &self.tui_config.glyphs);
         }
         self.push_system_message(format!("rewound to before turn #{}", turn_index + 1));
         Some(prompt)

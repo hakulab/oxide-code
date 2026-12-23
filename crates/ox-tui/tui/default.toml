@@ -18,7 +18,13 @@ scroll_lines = 3
 
 [input.paste]
 fold_lines = 8
-fold_chars = 500
+fold_chars = 512
+
+[input.history]
+enabled = true
+max_entries = 1000
+max_entry_bytes = 16384
+ignore_space = true
 
 [input.triggers]
 command = "/"

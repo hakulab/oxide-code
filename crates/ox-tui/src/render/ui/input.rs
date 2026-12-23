@@ -9,7 +9,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::primitives::{bordered_block, format_session_mode_badge};
 use crate::app::{App, FocusTarget, NormalFocus};
-use crate::input::tokens::{InlineTokenKind, InlineTokenSpan};
+use crate::input::tokens::InlineTokenSpan;
 use crate::render::hit_map::HitMap;
 use crate::render::wrapping::{wrap_lines, wrap_raw_line_ranges};
 use crate::style::config::{InputBorderStyle, TuiConfig, TuiInputConfig};
@@ -30,17 +30,19 @@ pub(super) struct PromptInputStyles {
     pub(super) body: Style,
     pub(super) placeholder: Style,
     pub(super) attachment_token: Style,
-    pub(super) paste_token: Style,
 }
 
 impl PromptInputStyles {
-    pub(super) const fn from_theme(ctx: RenderCtx<'_>, prompt: Style) -> Self {
+    pub(super) fn from_theme(ctx: RenderCtx<'_>, prompt: Style) -> Self {
+        let mut attachment_token = ctx.theme.message.user_prefix;
+        if let Some(bg) = ctx.theme.markdown.inline_code.bg {
+            attachment_token = attachment_token.bg(bg);
+        }
         Self {
             prompt,
             body: ctx.theme.message.user_body,
             placeholder: ctx.theme.chrome.muted,
-            attachment_token: ctx.theme.message.user_prefix,
-            paste_token: ctx.theme.markdown.inline_code,
+            attachment_token,
         }
     }
 }
@@ -110,13 +112,9 @@ pub(super) fn build_prompted_input_lines(
                 ));
             }
             if tok_end > tok_start {
-                let token_style = match token.kind {
-                    InlineTokenKind::Attachment => styles.attachment_token,
-                    InlineTokenKind::Paste => styles.paste_token,
-                };
                 spans.push(Span::styled(
                     crate::sanitize_body_line(&input[tok_start..tok_end]).into_owned(),
-                    token_style,
+                    styles.attachment_token,
                 ));
             }
             pos = tok_end;

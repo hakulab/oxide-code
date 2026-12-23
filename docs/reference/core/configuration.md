@@ -27,6 +27,7 @@ Configuration loading is strictly read-only: `ox` follows symlinks and never cre
 | `$XDG_STATE_HOME/ox/stats.db`                        | Read-write | SQLite usage and tool telemetry managed by `ox-plugin-stats` (`OX_STATS_DB`)      |
 | `$XDG_STATE_HOME/ox/reports/`                        | Read-write | Self-contained HTML reports written by `/stats report` (`OX_STATS_REPORT_DIR`)    |
 | `$XDG_STATE_HOME/ox/tui-hints.json`                  | Read-write | TUI contextual hint display counts and permanent dismissals                       |
+| `$XDG_STATE_HOME/ox/history.jsonl`                   | Read-write | Persistent per-project composer prompt history (`0600`, lock-coordinated JSONL)   |
 | `$XDG_STATE_HOME/ox/trusted.toml`                    | Read-write | Canonicalized trusted workspace roots updated atomically (see [Project Trust])    |
 | `$XDG_STATE_HOME/ox/logs/ox.log`                     | Read-write | Rotating scrubbed diagnostic logs (see [Logging])                                 |
 

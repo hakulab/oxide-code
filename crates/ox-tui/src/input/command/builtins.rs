@@ -12,7 +12,7 @@ use ox_core::permissions::SessionMode;
 
 use super::{
     CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, DiffPaneCmd,
-    MouseCaptureCmd, PluginCmd, SideChatCmd,
+    HistoryCmd, MouseCaptureCmd, PluginCmd, SideChatCmd,
 };
 use crate::app::TranscriptEntry;
 use crate::transcript::{
@@ -78,6 +78,14 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         None,
         CommandExecution::Immediate,
         |_, ctx| CommandEffect::MarkdownMessage(ctx.registry.format_help_markdown(ctx.keymap)),
+    );
+    register_spec(
+        registry,
+        "history",
+        "Search or clear prompt history",
+        Some("[clear [--all]]"),
+        CommandExecution::Immediate,
+        handle_history_command,
     );
     register_spec(
         registry,
@@ -387,6 +395,16 @@ fn handle_fork_command(args: &str) -> CommandEffect {
         CommandEffect::Fork(Some(turn))
     } else {
         CommandEffect::SystemMessage(format!("invalid turn index for /fork: {args}"))
+    }
+}
+
+fn handle_history_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    let tokens: Vec<&str> = args.split_whitespace().collect();
+    match tokens.as_slice() {
+        [] => CommandEffect::History(HistoryCmd::Search),
+        ["clear"] => CommandEffect::History(HistoryCmd::ClearProject),
+        ["clear", "--all"] => CommandEffect::History(HistoryCmd::ClearAll),
+        _ => CommandEffect::SystemMessage("usage: /history [clear [--all]]".to_owned()),
     }
 }
 

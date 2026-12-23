@@ -561,7 +561,10 @@ pub(super) struct ThemeRestore {
 #[derive(Debug, Clone)]
 pub(super) enum OverlayKind {
     Generic,
-    ReverseSearch,
+    ReverseSearch {
+        raw_entries: Vec<String>,
+        all_projects: bool,
+    },
     CopyCodeBlock {
         blocks: Vec<CodeBlockSnippet>,
     },

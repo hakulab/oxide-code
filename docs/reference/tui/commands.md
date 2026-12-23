@@ -24,6 +24,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/export [path]`                         | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)[^export]                                |
 | `/fork [turn]`                           | Fork the active session, optionally up to a zero-based user turn index                                                                            |
 | `/help`                                  | Show available slash commands and keybindings                                                                                                     |
+| `/history [clear [--all]]`               | Open reverse history search (`Tab` toggles current project / all projects), or clear history for the current project or all projects              |
 | `/mode [auto \| plan \| manual \| yolo]` | Switch session mode directly or open the interactive mode selector showing active hooks and guard rules                                           |
 | `/model [name]`                          | Switch the active model for the current session (or open the filterable model picker) without modifying `config.toml`                             |
 | `/mouse [on \| off \| toggle]`           | Toggle or set terminal [mouse capture][mouse] for the current session without modifying `config.toml`, restoring native text selection when off   |

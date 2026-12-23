@@ -25,7 +25,7 @@ use super::events::{
 };
 use super::{AppStatus, DEFAULT_CLEAR_KEEP_TURNS, ModePolicySummary, TranscriptEntry};
 use crate::hints::HintStore;
-use crate::input::paste::PasteStore;
+use crate::input::history::{HistoryStore, PromptHistory};
 use crate::input::text_input::TextInput;
 use crate::input::tokens::{
     AttachmentStore, InlineTokenSpan, ResolvedSubmission, find_inline_token_spans,
@@ -35,6 +35,7 @@ use crate::input::trigger::ActiveTrigger;
 use crate::render::markdown::MarkdownCache;
 use crate::render::statusline::{RenderedStatusline, StatusLineConfig};
 use crate::render::transcript_cache::TranscriptRenderCache;
+use crate::style::config::TuiGlyphsConfig;
 
 pub(crate) const DEFAULT_PAGE_SCROLL_STEP: u16 = 5;
 const DEFAULT_TOP_PAGE_SCROLL_STEP: u16 = 10;
@@ -244,6 +245,7 @@ pub(super) struct SessionMeta {
     pub(super) workspace_trusted: Option<bool>,
     pub(super) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(super) hint_store: Option<HintStore>,
+    pub(super) history_store: Option<HistoryStore>,
     pub(super) plugins: Vec<Arc<PluginClient>>,
     pub(super) skills: Option<Arc<SkillRegistry>>,
     pub(super) session_mode: SessionMode,
@@ -265,6 +267,7 @@ impl SessionMeta {
             workspace_trusted: None,
             session_store: None,
             hint_store: None,
+            history_store: None,
             plugins: Vec::new(),
             skills: None,
             session_mode: SessionMode::default(),
@@ -889,12 +892,9 @@ impl TranscriptState {
 #[derive(Debug)]
 pub(super) struct ComposerState {
     pub(super) input: TextInput,
-    pub(super) paste_store: PasteStore,
     pub(super) attachment_store: AttachmentStore,
     pub(super) attachment_max_bytes: usize,
-    pub(super) history: Vec<String>,
-    history_index: Option<usize>,
-    history_draft: Option<String>,
+    pub(super) history: PromptHistory,
     pub(super) active_trigger: Option<ActiveTrigger>,
     pub(super) cached_trigger_files: Option<Vec<String>>,
 }
@@ -903,12 +903,9 @@ impl Default for ComposerState {
     fn default() -> Self {
         Self {
             input: TextInput::default(),
-            paste_store: PasteStore::default(),
             attachment_store: AttachmentStore::default(),
             attachment_max_bytes: AttachmentsConfig::default().max_bytes,
-            history: Vec::new(),
-            history_index: None,
-            history_draft: None,
+            history: PromptHistory::default(),
             active_trigger: None,
             cached_trigger_files: None,
         }
@@ -922,21 +919,16 @@ impl ComposerState {
 
     fn prune_unreferenced_tokens(&mut self) {
         let input = &self.input;
-        let history_draft = self.history_draft.as_deref();
+        let history_draft = self.history.draft();
         let is_referenced = |placeholder: &str| {
             input.references_substring(placeholder)
                 || history_draft.is_some_and(|draft| draft.contains(placeholder))
         };
-        self.paste_store.retain_referenced(is_referenced);
         self.attachment_store.retain_referenced(is_referenced);
     }
 
     pub(super) fn inline_token_spans(&self) -> Vec<InlineTokenSpan> {
-        find_inline_token_spans(
-            self.input.as_str(),
-            &self.paste_store,
-            &self.attachment_store,
-        )
+        find_inline_token_spans(self.input.as_str(), &self.attachment_store)
     }
 
     pub(super) fn clear_all(&mut self) {
@@ -951,10 +943,6 @@ impl ComposerState {
         self.cached_trigger_files = None;
     }
 
-    pub(super) fn expanded_input(&self) -> String {
-        self.paste_store.expand_all(self.input.as_str())
-    }
-
     pub(super) fn set_input(&mut self, text: String) {
         self.input.set_text(text);
         self.reset_history_browsing();
@@ -964,24 +952,41 @@ impl ComposerState {
 
     pub(super) fn take_submission(&mut self) -> ResolvedSubmission {
         let raw = self.input.take_text();
-        let resolved = resolve_composer_blocks(&raw, &self.paste_store, &self.attachment_store);
+        let resolved = resolve_composer_blocks(&raw, &self.attachment_store);
         self.reset_history_browsing();
         self.prune_unreferenced_tokens();
         resolved
     }
 
-    pub(super) fn take_expanded_input(&mut self) -> String {
+    pub(super) fn take_input(&mut self) -> String {
         let raw = self.input.take_text();
-        let expanded = self.paste_store.expand_all(&raw);
         self.reset_history_browsing();
         self.prune_unreferenced_tokens();
-        expanded
+        raw
     }
 
-    pub(super) fn insert_attachments(&mut self, blocks: impl IntoIterator<Item = ContentBlock>) {
+    pub(super) fn insert_pasted_text(
+        &mut self,
+        text: &str,
+        glyphs: &TuiGlyphsConfig,
+    ) -> Result<(), ox_core::attachments::AttachmentLoadError> {
+        let placeholder =
+            self.attachment_store
+                .insert_pasted_text(text, self.attachment_max_bytes, glyphs)?;
+        self.snap_cursor_past_interior_token();
+        self.input.insert_str(&placeholder);
+        self.reset_history_browsing();
+        Ok(())
+    }
+
+    pub(super) fn insert_attachments(
+        &mut self,
+        blocks: impl IntoIterator<Item = ContentBlock>,
+        glyphs: &TuiGlyphsConfig,
+    ) {
         let placeholders: Vec<String> = blocks
             .into_iter()
-            .map(|block| self.attachment_store.insert(block))
+            .map(|block| self.attachment_store.insert(block, glyphs))
             .collect();
         if placeholders.is_empty() {
             return;
@@ -992,16 +997,16 @@ impl ComposerState {
         self.reset_history_browsing();
     }
 
-    pub(super) fn load_blocks(&mut self, blocks: Vec<ContentBlock>) {
+    pub(super) fn load_blocks(&mut self, blocks: Vec<ContentBlock>, glyphs: &TuiGlyphsConfig) {
         self.input.set_text(String::new());
         self.reset_history_browsing();
         self.prune_unreferenced_tokens();
-        let rendered = self.render_blocks_to_inline_text(blocks);
+        let rendered = self.render_blocks_to_inline_text(blocks, glyphs);
         self.set_input(rendered);
     }
 
-    pub(super) fn prepend_blocks(&mut self, blocks: Vec<ContentBlock>) {
-        let prefix = self.render_blocks_to_inline_text(blocks);
+    pub(super) fn prepend_blocks(&mut self, blocks: Vec<ContentBlock>, glyphs: &TuiGlyphsConfig) {
+        let prefix = self.render_blocks_to_inline_text(blocks, glyphs);
         if prefix.is_empty() {
             return;
         }
@@ -1014,8 +1019,14 @@ impl ComposerState {
         }
     }
 
-    fn render_blocks_to_inline_text(&mut self, blocks: Vec<ContentBlock>) -> String {
-        format_blocks_inline(blocks, |block| Some(self.attachment_store.insert(block)))
+    fn render_blocks_to_inline_text(
+        &mut self,
+        blocks: Vec<ContentBlock>,
+        glyphs: &TuiGlyphsConfig,
+    ) -> String {
+        format_blocks_inline(blocks, |block| {
+            Some(self.attachment_store.insert(block, glyphs))
+        })
     }
 
     fn snap_cursor_past_interior_token(&mut self) {
@@ -1028,7 +1039,6 @@ impl ComposerState {
         if let Some(span) = span_for_backspace(
             self.input.as_str(),
             self.input.cursor(),
-            &self.paste_store,
             &self.attachment_store,
         ) {
             self.input.replace_range(span.start, span.end, "");
@@ -1041,7 +1051,6 @@ impl ComposerState {
         if let Some(span) = span_for_delete(
             self.input.as_str(),
             self.input.cursor(),
-            &self.paste_store,
             &self.attachment_store,
         ) {
             self.input.replace_range(span.start, span.end, "");
@@ -1127,62 +1136,25 @@ impl ComposerState {
     }
 
     fn token_span_containing(&self, offset: usize) -> Option<InlineTokenSpan> {
-        span_containing(
-            self.input.as_str(),
-            offset,
-            &self.paste_store,
-            &self.attachment_store,
-        )
+        span_containing(self.input.as_str(), offset, &self.attachment_store)
     }
 
     pub(super) fn history_prev(&mut self) {
-        if self.history.is_empty() {
-            return;
-        }
-        match self.history_index {
-            None => {
-                self.history_draft = Some(self.input.as_str().to_owned());
-                let idx = self.history.len() - 1;
-                self.history_index = Some(idx);
-                self.input.set_text(self.history[idx].clone());
-            }
-
-            Some(0) => {}
-
-            Some(idx) => {
-                let prev = idx - 1;
-                self.history_index = Some(prev);
-                self.input.set_text(self.history[prev].clone());
-            }
+        if let Some(entry) = self.history.prev(self.input.as_str()) {
+            self.input.set_text(entry);
         }
     }
 
     pub(super) fn history_next(&mut self) -> bool {
-        let Some(idx) = self.history_index else {
+        let Some(entry) = self.history.next() else {
             return false;
         };
-        if idx + 1 < self.history.len() {
-            let next = idx + 1;
-            self.history_index = Some(next);
-            self.input.set_text(self.history[next].clone());
-        } else {
-            self.history_index = None;
-            let draft = self.history_draft.take().unwrap_or_default();
-            self.input.set_text(draft);
-        }
+        self.input.set_text(entry);
         true
     }
 
-    pub(super) fn record_history(&mut self, text: &str) {
-        if self.history.last().map(String::as_str) != Some(text) {
-            self.history.push(text.to_owned());
-        }
-        self.reset_history_browsing();
-    }
-
     pub(super) fn reset_history_browsing(&mut self) {
-        self.history_index = None;
-        self.history_draft = None;
+        self.history.reset_browsing();
     }
 }
 

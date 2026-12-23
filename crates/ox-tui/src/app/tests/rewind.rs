@@ -309,7 +309,7 @@ fn apply_rewind_and_fork_rewind_restore_interleaved_inline_attachments() {
     fork_app.load_composer_blocks(prefill_blocks);
     assert_eq!(
         fork_app.input(),
-        "Compare [Image #1: diagram.png] with logs"
+        "Compare [◫ Image #1: diagram.png] with logs"
     );
     let Some(AppAction::Submit { content, .. }) = fork_app.handle_key(key(KeyCode::Enter)) else {
         panic!("expected Submit action after fork prefill");
@@ -320,7 +320,7 @@ fn apply_rewind_and_fork_rewind_restore_interleaved_inline_attachments() {
     assert!(rewind_app.apply_rewind(0, true).is_some());
     assert_eq!(
         rewind_app.input(),
-        "Compare [Image #1: diagram.png] with logs"
+        "Compare [◫ Image #1: diagram.png] with logs"
     );
     let Some(AppAction::Submit { content, .. }) = rewind_app.handle_key(key(KeyCode::Enter)) else {
         panic!("expected Submit action after rewind prefill");

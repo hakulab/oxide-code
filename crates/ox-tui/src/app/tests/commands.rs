@@ -549,7 +549,7 @@ fn unconsumed_pending_steering_restores_into_composer_on_turn_end() {
         assert!(app.pending_steering().is_empty(), "{label}");
         assert_eq!(
             app.input(),
-            "first queued [Image #1: shot.png]\n[Message from user]: keep literal prefix\ndraft in composer",
+            "first queued [◫ Image #1: shot.png]\n[Message from user]: keep literal prefix\ndraft in composer",
             "{label}"
         );
         let Some(AppAction::Submit { content, .. }) = app.handle_key(key(KeyCode::Enter)) else {
