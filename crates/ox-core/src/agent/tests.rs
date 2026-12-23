@@ -10,13 +10,13 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::{AgentEvent, PermissionHandler};
+use super::{AgentConfig, AgentEvent, PermissionHandler};
 use crate::client::{ClientError, ResponseEvent, StopReason, Usage, Wire};
 use crate::hooks::PermissionDecision;
 use crate::message::ToolSpec;
 use crate::plugin::{PluginManager, PluginManifest};
 use crate::test_support::{
-    ScriptedPlugin, ScriptedReply, ScriptedTurn, events_turn, test_manifest,
+    ScriptedPlugin, ScriptedReply, ScriptedTurn, TEST_MODEL, events_turn, test_manifest,
 };
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
@@ -46,6 +46,16 @@ fn tool_results_from_events(events: &[AgentEvent]) -> Vec<(&str, bool)> {
             _ => None,
         })
         .collect()
+}
+
+fn auto_compact_config(enabled: bool, auto_compact_pct: u8) -> AgentConfig {
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.context_window = Some(10_000);
+    cfg.compaction.enabled = enabled;
+    cfg.compaction.auto_compact_pct = auto_compact_pct;
+    cfg.compaction.reserve_tokens = 1_000;
+    cfg.compaction.keep_recent_tokens = 0;
+    cfg
 }
 
 fn high_usage_write_turn(path: &str) -> ScriptedTurn {

@@ -713,7 +713,7 @@ impl Agent {
                 turns: 0,
                 stop_block_count: 0,
                 loaded_skills: HashSet::new(),
-                injected_pinned_skills: HashSet::new(),
+                injected_pinned_skills: Vec::new(),
                 session_start_context: None,
             }
             .run(),
@@ -781,7 +781,7 @@ struct LoopState {
     turns: usize,
     stop_block_count: usize,
     loaded_skills: HashSet<String>,
-    injected_pinned_skills: HashSet<String>,
+    injected_pinned_skills: Vec<String>,
     session_start_context: Option<String>,
 }
 
@@ -827,15 +827,14 @@ impl LoopState {
                 &self.ctx.runtime.skills,
                 &self.config.pinned_skills,
                 &mut self.config.system,
-                &mut self.loaded_skills,
+                &self.loaded_skills,
             );
             if let Some(session_ctx) = self.session_start_context.as_deref() {
                 append_system_context(&mut self.config.system, session_ctx);
             }
-        } else {
-            self.loaded_skills
-                .extend(self.injected_pinned_skills.iter().cloned());
         }
+        self.loaded_skills
+            .extend(self.injected_pinned_skills.iter().cloned());
         // Seed after pinned injection so a skill already tracked in history still pins into the
         // system prompt.
         self.loaded_skills

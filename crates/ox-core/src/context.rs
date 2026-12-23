@@ -32,17 +32,17 @@ pub struct AgentContextMetadata {
 #[must_use]
 pub fn compute_agent_context_metadata(agent: &Agent) -> AgentContextMetadata {
     let config = agent.config();
-    let prompt_breakdown = if config.system.is_none() {
-        PromptTokenBreakdown::default()
-    } else if let Some(breakdown) = config.system_breakdown {
-        breakdown
-    } else {
-        let tokens = config.system.as_deref().map_or(0, estimate_text_tokens);
-        PromptTokenBreakdown {
-            instructions_tokens: tokens,
-            skills_tokens: 0,
-            mcp_index_tokens: 0,
-            total_tokens: tokens,
+    let prompt_breakdown = match (config.system.as_deref(), config.system_breakdown) {
+        (None, _) => PromptTokenBreakdown::default(),
+        (Some(_), Some(breakdown)) => breakdown,
+        (Some(system), None) => {
+            let tokens = estimate_text_tokens(system);
+            PromptTokenBreakdown {
+                instructions_tokens: tokens,
+                skills_tokens: 0,
+                mcp_index_tokens: 0,
+                total_tokens: tokens,
+            }
         }
     };
 
@@ -1023,95 +1023,75 @@ mod tests {
         let cases = [
             (
                 "known window with headroom",
-                SessionContextSnapshot {
-                    context_window: Some(100_000),
-                    compaction_threshold_tokens: Some(80_000),
-                    auto_compact_threshold_pct: Some(85),
-                    latest_context_tokens: 60_000,
-                    ..base_snapshot()
-                },
+                (Some(100_000), 60_000, Some(85), Some(80_000)),
                 "**Auto-compact**: 80.0K (80%, 20.0K headroom)",
             ),
             (
                 "exact used equals threshold",
-                SessionContextSnapshot {
-                    context_window: Some(100_000),
-                    compaction_threshold_tokens: Some(80_000),
-                    auto_compact_threshold_pct: Some(80),
-                    latest_context_tokens: 80_000,
-                    ..base_snapshot()
-                },
+                (Some(100_000), 80_000, Some(80), Some(80_000)),
                 "**Auto-compact**: 80.0K (80%, at threshold)",
             ),
             (
                 "above threshold",
-                SessionContextSnapshot {
-                    context_window: Some(100_000),
-                    compaction_threshold_tokens: Some(80_000),
-                    auto_compact_threshold_pct: Some(80),
-                    latest_context_tokens: 90_000,
-                    ..base_snapshot()
-                },
+                (Some(100_000), 90_000, Some(80), Some(80_000)),
                 "**Auto-compact**: 80.0K (80%, at threshold)",
             ),
             (
+                "threshold above window clamps percentage to 100%",
+                (Some(100_000), 60_000, Some(80), Some(120_000)),
+                "**Auto-compact**: 120.0K (100%, 60.0K headroom)",
+            ),
+            (
+                "threshold with percentage and unknown window",
+                (None, 60_000, Some(80), Some(80_000)),
+                "**Auto-compact**: 80.0K (80%, 20.0K headroom)",
+            ),
+            (
+                "zero window falls back to configured percentage",
+                (Some(0), 60_000, Some(80), Some(80_000)),
+                "**Auto-compact**: 80.0K (80%, 20.0K headroom)",
+            ),
+            (
                 "threshold without percentage with headroom",
-                SessionContextSnapshot {
-                    context_window: None,
-                    compaction_threshold_tokens: Some(80_000),
-                    auto_compact_threshold_pct: None,
-                    latest_context_tokens: 50_000,
-                    ..base_snapshot()
-                },
+                (None, 50_000, None, Some(80_000)),
                 "**Auto-compact**: 80.0K (30.0K headroom)",
             ),
             (
                 "threshold without percentage at threshold",
-                SessionContextSnapshot {
-                    context_window: None,
-                    compaction_threshold_tokens: Some(80_000),
-                    auto_compact_threshold_pct: None,
-                    latest_context_tokens: 80_000,
-                    ..base_snapshot()
-                },
+                (None, 80_000, None, Some(80_000)),
                 "**Auto-compact**: 80.0K (at threshold)",
             ),
             (
-                "threshold with percentage and unknown window",
-                SessionContextSnapshot {
-                    context_window: None,
-                    compaction_threshold_tokens: Some(80_000),
-                    auto_compact_threshold_pct: Some(80),
-                    latest_context_tokens: 60_000,
-                    ..base_snapshot()
-                },
-                "**Auto-compact**: 80.0K (80%, 20.0K headroom)",
-            ),
-            (
                 "percentage-only without token threshold",
-                SessionContextSnapshot {
-                    context_window: None,
-                    compaction_threshold_tokens: None,
-                    auto_compact_threshold_pct: Some(80),
-                    latest_context_tokens: 60_000,
-                    ..base_snapshot()
-                },
+                (None, 60_000, Some(80), None),
                 "**Auto-compact**: 80% of context window",
             ),
             (
                 "disabled",
-                SessionContextSnapshot {
-                    context_window: Some(100_000),
-                    compaction_threshold_tokens: None,
-                    auto_compact_threshold_pct: None,
-                    latest_context_tokens: 20_000,
-                    ..base_snapshot()
-                },
+                (Some(100_000), 20_000, None, None),
                 "**Auto-compact**: disabled",
             ),
         ];
 
-        for (label, snapshot, expected_line) in cases {
+        for (
+            label,
+            (
+                context_window,
+                latest_context_tokens,
+                auto_compact_threshold_pct,
+                compaction_threshold_tokens,
+            ),
+            expected_line,
+        ) in cases
+        {
+            let snapshot = SessionContextSnapshot {
+                context_window,
+                latest_context_tokens,
+                auto_compact_threshold_pct,
+                compaction_threshold_tokens,
+                ..base_snapshot()
+            };
+
             let out = format_context_breakdown_markdown(&snapshot);
             let actual_line = out
                 .lines()

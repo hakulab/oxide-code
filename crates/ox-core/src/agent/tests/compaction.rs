@@ -13,7 +13,8 @@ use super::super::{
     SteeringSender, steering_channel,
 };
 use super::{
-    compactor_plugin, high_usage_write_turn, stub_file_tools_registry, tool_results_from_events,
+    auto_compact_config, compactor_plugin, high_usage_write_turn, stub_file_tools_registry,
+    tool_results_from_events,
 };
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{
@@ -1158,16 +1159,6 @@ async fn mid_run_auto_compaction_flushes_turns_and_steering_across_multiple_epoc
     );
     assert!(epochs[0].end_seq < epochs[1].end_seq);
     assert!(epochs[2].is_current);
-}
-
-fn auto_compact_config(enabled: bool, auto_compact_pct: u8) -> AgentConfig {
-    let mut cfg = AgentConfig::new(TEST_MODEL);
-    cfg.context_window = Some(10_000);
-    cfg.compaction.enabled = enabled;
-    cfg.compaction.auto_compact_pct = auto_compact_pct;
-    cfg.compaction.reserve_tokens = 1_000;
-    cfg.compaction.keep_recent_tokens = 0;
-    cfg
 }
 
 async fn multi_epoch_compactor_plugin(steer_tx: SteeringSender) -> Arc<PluginManager> {
