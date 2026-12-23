@@ -894,6 +894,11 @@ impl LoopState {
             run_session_start_hooks(&self.ctx, &mut self.messages, self.external_cancel.as_ref())
                 .await;
         if !start.proceed {
+            if is_cancelled(self.external_cancel.as_ref())
+                && let Some(sink) = &self.cancelled_messages
+            {
+                *lock_unpoisoned(sink) = Some(std::mem::take(&mut self.messages));
+            }
             return;
         }
         self.session_start_context = start.session_start_context;

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use futures_util::StreamExt as _;
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -1123,6 +1124,7 @@ async fn drive_turn_stream(
 
             AgentEvent::PromptRejected { reason } => {
                 let outcome = if cancel.is_cancelled() {
+                    while run.stream.next().await.is_some() {}
                     TurnOutcome::Cancelled {
                         messages: take_cancelled_messages(cancelled_messages, partial_turn_text),
                         compacted,
@@ -1135,6 +1137,7 @@ async fn drive_turn_stream(
 
             AgentEvent::Error(err) => {
                 let outcome = if cancel.is_cancelled() {
+                    while run.stream.next().await.is_some() {}
                     TurnOutcome::Cancelled {
                         messages: take_cancelled_messages(cancelled_messages, partial_turn_text),
                         compacted,
