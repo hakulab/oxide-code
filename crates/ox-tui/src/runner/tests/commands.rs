@@ -12,7 +12,9 @@ use ox_core::agent::{
 };
 use ox_core::catalog::{ModelCatalog, ModelPricing};
 use ox_core::client::{ReasoningEffort, Usage, Wire};
-use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
+use ox_core::compaction::{
+    CompactionError, CompactionMetadata, CompactionOutcome, CompactionTrigger,
+};
 use ox_core::config::ProviderWire;
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
@@ -68,11 +70,19 @@ fn apply_compact_result_replaces_messages_and_resets_context_tokens() {
         Summary body
         </compaction-summary>"
     };
-    let compacted_messages = vec![Message::user(summary), Message::user("second")];
+    let metadata = CompactionMetadata {
+        summary: "Summary body".into(),
+        ..CompactionMetadata::default()
+    };
+    let compacted_messages = vec![
+        Message::user(summary).with_compaction(metadata.clone()),
+        Message::user("second"),
+    ];
     let outcome = CompactionOutcome {
         before_messages: 3,
         after_messages: 2,
         summary: summary.into(),
+        metadata,
         trigger: CompactionTrigger::Manual,
         compacted_prefix_len: 2,
         active_skills: Vec::new(),

@@ -13,7 +13,7 @@ use crate::protocol::{
     CompactionParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
     HostCompleteResult, InitializeParams, PluginManifest,
 };
-use crate::transcript::{extract_files, format_summary, format_transcript, sanitize_model_summary};
+use crate::transcript::{extract_files, format_transcript, sanitize_model_summary};
 
 const PLUGIN_NAME: &str = "ox-plugin-compaction";
 
@@ -143,13 +143,22 @@ where
     if body.is_empty() {
         return Ok(CompactionRpcResult {
             summary: String::new(),
+            modified_files: Vec::new(),
+            read_files: Vec::new(),
         });
     }
 
-    let files = extract_files(&compact.messages, previous_summary);
-    let summary = format_summary(&body, &files);
+    let files = extract_files(
+        &compact.messages,
+        &compact.previous_modified_files,
+        &compact.previous_read_files,
+    );
 
-    Ok(CompactionRpcResult { summary })
+    Ok(CompactionRpcResult {
+        summary: body,
+        modified_files: files.modified.into_iter().collect(),
+        read_files: files.read.into_iter().collect(),
+    })
 }
 
 #[cfg(test)]

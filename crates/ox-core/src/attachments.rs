@@ -239,6 +239,7 @@ impl AttachmentResolver {
             role: message.role,
             content,
             loaded_skills: message.loaded_skills.clone(),
+            compaction: message.compaction.clone(),
         })
     }
 

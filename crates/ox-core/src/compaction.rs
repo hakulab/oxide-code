@@ -1,10 +1,10 @@
 //! Conversation history compaction boundaries, skill preservation, and plugin dispatch.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ops::Range;
 use std::path::Path;
 
 use indoc::formatdoc;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -38,9 +38,12 @@ pub const MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS: usize = 8_000;
 
 const ACTIVE_SKILLS_OPEN_TAG: &str = "<active-skills>";
 const ACTIVE_SKILLS_CLOSE_TAG: &str = "</active-skills>";
+const MODIFIED_FILES_OPEN_TAG: &str = "<modified-files>";
+const MODIFIED_FILES_CLOSE_TAG: &str = "</modified-files>";
+const READ_FILES_OPEN_TAG: &str = "<read-files>";
+const READ_FILES_CLOSE_TAG: &str = "</read-files>";
 const SUBAGENT_OUTPUTS_OPEN_TAG: &str = "<subagent-outputs>";
 const SUBAGENT_OUTPUTS_CLOSE_TAG: &str = "</subagent-outputs>";
-const ARCHIVED_TRANSCRIPT_PREFIX: &str = "<archived-transcript";
 
 const MIN_PRESERVED_SKILL_CHARS: usize = 64;
 const MIN_PRESERVED_SUBAGENT_CHARS: usize = 64;
@@ -101,6 +104,35 @@ pub fn format_nothing_to_compact(keep_recent_tokens: u64) -> String {
     }
 }
 
+/// Preserved non-error subagent output carried across conversation compaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactedSubagentOutput {
+    /// Optional subagent profile name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Sanitized single-line task description.
+    pub task: String,
+    /// Preserved subagent output text.
+    pub output: String,
+}
+
+/// Host-tracked structured metadata for a compaction summary [`Message`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompactionMetadata {
+    /// Plain Markdown summary body without XML wrapper or metadata blocks.
+    pub summary: String,
+    /// Owning session identifier for the archived transcript pointer, when persisted.
+    pub archived_session_id: Option<String>,
+    /// Inclusive `(start_seq, end_seq)` range covered by the archived transcript, when persisted.
+    pub archived_seq_range: Option<(i64, i64)>,
+    /// Preserved non-error subagent outputs carried across compaction.
+    pub subagent_outputs: Vec<CompactedSubagentOutput>,
+    /// Sorted file paths modified during compacted turns.
+    pub modified_files: Vec<String>,
+    /// Sorted file paths read (and not modified) during compacted turns.
+    pub read_files: Vec<String>,
+}
+
 /// Result of a successful compaction run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactionOutcome {
@@ -108,26 +140,16 @@ pub struct CompactionOutcome {
     pub before_messages: usize,
     /// Number of messages after compaction (including the summary message).
     pub after_messages: usize,
-    /// Final wrapped compaction summary inserted at the start of the active history.
+    /// Final rendered compaction summary inserted at the start of the active history.
     pub summary: String,
+    /// Structured compaction metadata persisted and attached to the leading summary message.
+    pub metadata: CompactionMetadata,
     /// Trigger that initiated compaction.
     pub trigger: CompactionTrigger,
     /// Number of leading messages replaced by the summary.
     pub compacted_prefix_len: usize,
     /// Host-tracked on-demand skill names carried forward in the compaction summary.
     pub active_skills: Vec<String>,
-}
-
-/// Parsed representation of a `<compaction-summary>` message.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompactionSummaryView {
-    /// Inner summary body with any `<archived-transcript ... />` pointer stripped.
-    pub summary: String,
-    /// Session identifier referenced by an `<archived-transcript>` pointer, if present.
-    pub archived_session_id: Option<String>,
-    /// Inclusive `(start_seq, end_seq)` sequence range referenced by an `<archived-transcript>`
-    /// pointer, if present.
-    pub archived_seq_range: Option<(i64, i64)>,
 }
 
 /// Estimates the approximate token count of `text`.
@@ -259,38 +281,10 @@ pub fn find_cut_point(messages: &[Message], keep_recent_tokens: u64) -> Option<u
     None
 }
 
-/// Extracts the inner summary text when `messages[0]` is a prior `<compaction-summary>` message.
-pub fn extract_prior_summary(messages: &[Message]) -> Option<&str> {
-    let first = messages.first()?;
-    if first.role != Role::User || first.content.len() != 1 {
-        return None;
-    }
-    let ContentBlock::Text { text } = &first.content[0] else {
-        return None;
-    };
-    extract_summary_envelope(text)
-}
-
-/// Parses a `<compaction-summary>` message into its summary body and optional archival pointer.
-///
-/// Returns `None` when `text` is not a `<compaction-summary>...</compaction-summary>` envelope.
-pub fn parse_compaction_summary(text: &str) -> Option<CompactionSummaryView> {
-    let inner = extract_summary_envelope(text)?;
-    let Some(pointer) = extract_archived_transcript_pointer(inner) else {
-        return Some(CompactionSummaryView {
-            summary: inner.to_owned(),
-            archived_session_id: None,
-            archived_seq_range: None,
-        });
-    };
-
-    let summary = inner[..pointer.start].trim_end().to_owned();
-
-    Some(CompactionSummaryView {
-        summary,
-        archived_session_id: pointer.session_id,
-        archived_seq_range: pointer.seq_range,
-    })
+/// Returns `true` when `messages[0]` is a host-tracked compaction summary message.
+#[must_use]
+pub fn has_leading_compaction_summary(messages: &[Message]) -> bool {
+    messages.first().is_some_and(|msg| msg.compaction.is_some())
 }
 
 /// Collects host-tracked on-demand skill names active in `prefix`, loads their bodies from
@@ -314,10 +308,10 @@ pub(crate) fn extract_active_skills_excluding(
 
 /// Collects host-tracked skill names already loaded in the active conversation history.
 ///
-/// Skips a leading `<compaction-summary>` message so skills preserved across compaction can
-/// re-fire on matching tool calls in the post-compaction epoch.
+/// Skips a leading compaction summary message so skills preserved across compaction can re-fire on
+/// matching tool calls in the post-compaction epoch.
 pub(crate) fn collect_loaded_skill_names(messages: &[Message]) -> BTreeSet<String> {
-    let active_messages = if extract_prior_summary(messages).is_some() {
+    let active_messages = if has_leading_compaction_summary(messages) {
         &messages[1..]
     } else {
         messages
@@ -397,24 +391,14 @@ fn format_active_skills_block_with_budget(
     )
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SubagentOutputEntry {
-    profile: Option<String>,
-    task: String,
-    output: String,
-}
-
-/// Collects recent non-error subagent outputs from `prior_summary` and `prefix`, retaining at most
-/// [`MAX_PRESERVED_SUBAGENT_OUTPUTS`] entries budgeted fairly within
-/// [`MAX_PRESERVED_SUBAGENT_CHARS`], and formats a `<subagent-outputs>` block.
-pub fn extract_subagent_outputs_block(
+/// Collects recent non-error subagent outputs from `prior_outputs` and `prefix`, retaining at most
+/// [`MAX_PRESERVED_SUBAGENT_OUTPUTS`] entries.
+#[must_use]
+pub fn collect_subagent_outputs(
     prefix: &[Message],
-    prior_summary: Option<&str>,
-) -> Option<String> {
-    let mut entries = Vec::new();
-    if let Some(prior) = prior_summary {
-        collect_prior_subagent_outputs(prior, &mut entries);
-    }
+    prior_outputs: &[CompactedSubagentOutput],
+) -> Vec<CompactedSubagentOutput> {
+    let mut entries = prior_outputs.to_vec();
     collect_prefix_subagent_outputs(prefix, &mut entries);
 
     if entries.len() > MAX_PRESERVED_SUBAGENT_OUTPUTS {
@@ -422,42 +406,17 @@ pub fn extract_subagent_outputs_block(
         entries.drain(..drop_count);
     }
 
-    format_subagent_outputs_block_with_budget(&entries, MAX_PRESERVED_SUBAGENT_CHARS)
+    entries
 }
 
-fn collect_prior_subagent_outputs(prior_summary: &str, out: &mut Vec<SubagentOutputEntry>) {
-    let Some(section) = extract_tag_inner(
-        prior_summary,
-        SUBAGENT_OUTPUTS_OPEN_TAG,
-        SUBAGENT_OUTPUTS_CLOSE_TAG,
-    ) else {
-        return;
-    };
-
-    let mut rest = section;
-    while let Some(open_start) = rest.find("<subagent") {
-        let after_open = &rest[open_start..];
-        let Some(open_end) = after_open.find('>') else {
-            break;
-        };
-        let open_tag = &after_open[..=open_end];
-        let after_tag = &after_open[open_end + 1..];
-        let Some(close_pos) = after_tag.find("</subagent>") else {
-            break;
-        };
-        let body = after_tag[..close_pos].trim();
-        if !body.is_empty() {
-            out.push(SubagentOutputEntry {
-                profile: extract_xml_attr(open_tag, "profile"),
-                task: extract_xml_attr(open_tag, "task").unwrap_or_default(),
-                output: body.to_owned(),
-            });
-        }
-        rest = &after_tag[close_pos + "</subagent>".len()..];
-    }
+/// Formats `entries` into a `<subagent-outputs>` block budgeted fairly within
+/// [`MAX_PRESERVED_SUBAGENT_CHARS`].
+#[must_use]
+pub fn format_subagent_outputs_block(entries: &[CompactedSubagentOutput]) -> Option<String> {
+    format_subagent_outputs_block_with_budget(entries, MAX_PRESERVED_SUBAGENT_CHARS)
 }
 
-fn collect_prefix_subagent_outputs(prefix: &[Message], out: &mut Vec<SubagentOutputEntry>) {
+fn collect_prefix_subagent_outputs(prefix: &[Message], out: &mut Vec<CompactedSubagentOutput>) {
     let mut pending: HashMap<&str, (Option<String>, String)> = HashMap::new();
 
     for msg in prefix {
@@ -506,7 +465,7 @@ fn collect_prefix_subagent_outputs(prefix: &[Message], out: &mut Vec<SubagentOut
                     if trimmed.is_empty() {
                         continue;
                     }
-                    out.push(SubagentOutputEntry {
+                    out.push(CompactedSubagentOutput {
                         profile,
                         task,
                         output: trimmed.to_owned(),
@@ -526,7 +485,7 @@ fn normalize_subagent_task(prompt: &str) -> String {
 }
 
 fn format_subagent_outputs_block_with_budget(
-    entries: &[SubagentOutputEntry],
+    entries: &[CompactedSubagentOutput],
     max_chars: usize,
 ) -> Option<String> {
     if entries.is_empty() {
@@ -656,12 +615,20 @@ pub(crate) struct CompactRequest<'a> {
     pub(crate) hook_guidance: Option<&'a str>,
 }
 
+/// Output of [`compact_messages`], carrying the replacement history, outcome metadata, and
+/// pre-rendered `<active-skills>` block for re-rendering after persistence attaches archive info.
+pub(crate) struct CompactOutput {
+    pub(crate) next_messages: Vec<Message>,
+    pub(crate) outcome: CompactionOutcome,
+    pub(crate) active_skills_block: Option<String>,
+}
+
 /// Runs compaction on `messages`, returning the replacement message vector and outcome metadata.
 pub(crate) async fn compact_messages(
     req: &CompactRequest<'_>,
     messages: &[Message],
-    prior_summary: Option<&str>,
-) -> Result<(Vec<Message>, CompactionOutcome), CompactionError> {
+    prior: Option<&CompactionMetadata>,
+) -> Result<CompactOutput, CompactionError> {
     let cut = find_cut_point(messages, req.config.keep_recent_tokens)
         .ok_or(CompactionError::NothingToCompact)?;
     let compactor = req
@@ -672,13 +639,17 @@ pub(crate) async fn compact_messages(
     let prefix = &messages[..cut];
     let kept = &messages[cut..];
 
-    let (active_skills, preserved_skills) =
+    let (active_skills_block, preserved_skills) =
         extract_active_skills_excluding(prefix, req.skills, req.pinned_skills);
-    let subagent_outputs = extract_subagent_outputs_block(prefix, prior_summary);
-    let previous_summary = prior_summary
-        .map(strip_envelope_blocks)
-        .filter(|summary| !summary.is_empty());
-    let messages_to_summarize = if prior_summary.is_some() {
+    let prior_subagent_outputs = prior.map_or(&[][..], |meta| meta.subagent_outputs.as_slice());
+    let subagent_outputs = collect_subagent_outputs(prefix, prior_subagent_outputs);
+    let previous_summary = prior
+        .map(|meta| meta.summary.trim())
+        .filter(|summary| !summary.is_empty())
+        .map(ToOwned::to_owned);
+    let previous_modified_files = prior.map_or_else(Vec::new, |meta| meta.modified_files.clone());
+    let previous_read_files = prior.map_or_else(Vec::new, |meta| meta.read_files.clone());
+    let messages_to_summarize = if prior.is_some() {
         &prefix[1..]
     } else {
         prefix
@@ -698,6 +669,8 @@ pub(crate) async fn compact_messages(
     let params = CompactionRpcParams {
         messages: messages_to_summarize.to_vec(),
         previous_summary,
+        previous_modified_files,
+        previous_read_files,
         focus: req.focus.map(ToOwned::to_owned),
         hook_guidance: req.hook_guidance.map(ToOwned::to_owned),
         trigger: req.trigger.as_str().to_owned(),
@@ -715,102 +688,82 @@ pub(crate) async fn compact_messages(
         return Err(CompactionError::EmptySummary);
     }
 
-    let wrapped = wrap_compaction_summary(
-        trimmed,
-        active_skills.as_deref(),
-        subagent_outputs.as_deref(),
-    );
+    let metadata = CompactionMetadata {
+        summary: trimmed.to_owned(),
+        archived_session_id: None,
+        archived_seq_range: None,
+        subagent_outputs,
+        modified_files: result.modified_files,
+        read_files: result.read_files,
+    };
+    let rendered = render_compaction_summary(&metadata, active_skills_block.as_deref());
 
     let mut next_messages = Vec::with_capacity(kept.len() + 1);
-    next_messages.push(Message::user(wrapped.clone()).with_loaded_skills(preserved_skills.clone()));
+    next_messages.push(
+        Message::user(rendered.clone())
+            .with_loaded_skills(preserved_skills.clone())
+            .with_compaction(metadata.clone()),
+    );
     next_messages.extend_from_slice(kept);
 
     let outcome = CompactionOutcome {
         before_messages: messages.len(),
         after_messages: next_messages.len(),
-        summary: wrapped,
+        summary: rendered,
+        metadata,
         trigger: req.trigger,
         compacted_prefix_len: cut,
         active_skills: preserved_skills,
     };
 
-    Ok((next_messages, outcome))
+    Ok(CompactOutput {
+        next_messages,
+        outcome,
+        active_skills_block,
+    })
 }
 
-fn strip_envelope_blocks(text: &str) -> String {
-    let mut cleaned = text.to_owned();
-    for (open, close) in [
-        (ACTIVE_SKILLS_OPEN_TAG, ACTIVE_SKILLS_CLOSE_TAG),
-        (SUBAGENT_OUTPUTS_OPEN_TAG, SUBAGENT_OUTPUTS_CLOSE_TAG),
-    ] {
-        cleaned = strip_blocks(&cleaned, |rest| {
-            let start = rest.find(open)?;
-            let after_open = start + open.len();
-            let end = after_open + rest[after_open..].find(close)? + close.len();
-            Some(start..end)
-        });
-    }
-    strip_blocks(&cleaned, |rest| archive_pointer_ranges(rest).next())
-}
-
-fn strip_blocks(text: &str, find_block: impl Fn(&str) -> Option<Range<usize>>) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-
-    while let Some(range) = find_block(rest) {
-        let before = rest[..range.start].trim_end();
-        let after = rest[range.end..].trim_start();
-        if !before.is_empty() {
-            if !out.is_empty() {
-                out.push_str("\n\n");
-            }
-            out.push_str(before);
-        }
-        rest = after;
-    }
-
-    let tail = rest.trim();
-    if !tail.is_empty() {
-        if !out.is_empty() {
-            out.push_str("\n\n");
-        }
-        out.push_str(tail);
-    }
-
-    out
-}
-
-fn archive_pointer_ranges(text: &str) -> impl Iterator<Item = Range<usize>> {
-    text.match_indices(ARCHIVED_TRANSCRIPT_PREFIX)
-        .filter_map(|(start, prefix)| {
-            let attrs = &text[start + prefix.len()..];
-            if !attrs.as_bytes().first()?.is_ascii_whitespace() {
-                return None;
-            }
-            let end = attrs.find(['<', '>'])? + 1;
-            attrs[..end]
-                .ends_with("/>")
-                .then_some(start..start + prefix.len() + end)
-        })
-}
-
-fn wrap_compaction_summary(
-    body: &str,
-    active_skills: Option<&str>,
-    subagent_outputs: Option<&str>,
+/// Renders a `<compaction-summary>` XML envelope one-way from structured [`CompactionMetadata`]
+/// and an optional pre-formatted `<active-skills>` block.
+#[must_use]
+pub fn render_compaction_summary(
+    metadata: &CompactionMetadata,
+    active_skills_block: Option<&str>,
 ) -> String {
-    let mut sections = vec![body];
-    if let Some(skills) = active_skills
+    let mut sections = Vec::new();
+
+    let body = metadata.summary.trim();
+    if !body.is_empty() {
+        sections.push(body.to_owned());
+    }
+    if let Some(modified) = format_file_list_block(
+        MODIFIED_FILES_OPEN_TAG,
+        MODIFIED_FILES_CLOSE_TAG,
+        &metadata.modified_files,
+    ) {
+        sections.push(modified);
+    }
+    if let Some(read) = format_file_list_block(
+        READ_FILES_OPEN_TAG,
+        READ_FILES_CLOSE_TAG,
+        &metadata.read_files,
+    ) {
+        sections.push(read);
+    }
+    if let Some(skills) = active_skills_block
         .map(str::trim)
         .filter(|skills| !skills.is_empty())
     {
-        sections.push(skills);
+        sections.push(skills.to_owned());
     }
-    if let Some(outputs) = subagent_outputs
-        .map(str::trim)
-        .filter(|outputs| !outputs.is_empty())
-    {
+    if let Some(outputs) = format_subagent_outputs_block(&metadata.subagent_outputs) {
         sections.push(outputs);
+    }
+    if let (Some(session_id), Some((start_seq, end_seq))) = (
+        metadata.archived_session_id.as_deref(),
+        metadata.archived_seq_range,
+    ) {
+        sections.push(format_archive_pointer(session_id, start_seq, end_seq));
     }
 
     let content = sections.join("\n\n");
@@ -821,89 +774,17 @@ fn wrap_compaction_summary(
     }
 }
 
-/// Inserts an `<archived-transcript ... />` pointer inside a wrapped `<compaction-summary>` block.
-pub(crate) fn attach_archive_pointer(
-    summary: &str,
-    session_id: &str,
-    start_seq: i64,
-    end_seq: i64,
-) -> String {
-    let pointer = format_archive_pointer(session_id, start_seq, end_seq);
-    let Some(prefix) = summary.trim_end().strip_suffix(SUMMARY_CLOSE_TAG) else {
-        return formatdoc! {"
-            {summary}
-
-            {pointer}"
-        };
-    };
-    let prefix = prefix.trim_end();
-    formatdoc! {"
-        {prefix}
-
-        {pointer}
-        {SUMMARY_CLOSE_TAG}"
-    }
-}
-
-/// Rewrites the trailing host-generated `<archived-transcript ... />` pointer targeting
-/// `from_session_id` to point at `to_session_id`, preserving sequence ranges and surrounding
-/// summary text.
-pub fn rewrite_archive_pointer_session(
-    summary: &str,
-    from_session_id: &str,
-    to_session_id: &str,
-) -> String {
-    if from_session_id == to_session_id || !summary.contains(ARCHIVED_TRANSCRIPT_PREFIX) {
-        return summary.to_owned();
+fn format_file_list_block(open: &str, close: &str, files: &[String]) -> Option<String> {
+    if files.is_empty() {
+        return None;
     }
 
-    let Some(range) = archive_pointer_ranges(summary).last() else {
-        return summary.to_owned();
-    };
-    let trailing = summary[range.end..].trim();
-    if !trailing.is_empty() && trailing != SUMMARY_CLOSE_TAG {
-        return summary.to_owned();
-    }
-
-    let tag = &summary[range.clone()];
-    let Some(session_range) = find_xml_attr_value_range(tag, "session") else {
-        return summary.to_owned();
-    };
-    if unescape_xml_attr(&tag[session_range.clone()]) != from_session_id {
-        return summary.to_owned();
-    }
-
-    let rewritten = if let Some((start_seq, end_seq)) =
-        extract_xml_attr(tag, "seq").and_then(|raw| parse_seq_range(&raw))
-    {
-        format_archive_pointer(to_session_id, start_seq, end_seq)
-    } else {
-        let escaped_from = escape_xml_attr(from_session_id);
-        let escaped_to = escape_xml_attr(to_session_id);
-        let mut updated = String::with_capacity(tag.len());
-        updated.push_str(&tag[..session_range.start]);
-        updated.push_str(&escaped_to);
-        updated.push_str(&tag[session_range.end..]);
-        if let Some(command_range) = find_xml_attr_value_range(&updated, "command") {
-            let expected = format!("ox sessions show {escaped_from} --full");
-            if updated[command_range.clone()] == expected {
-                let mut with_command = String::with_capacity(updated.len());
-                with_command.push_str(&updated[..command_range.start]);
-                with_command.push_str("ox sessions show ");
-                with_command.push_str(&escaped_to);
-                with_command.push_str(" --full");
-                with_command.push_str(&updated[command_range.end..]);
-                updated = with_command;
-            }
-        }
-        updated
-    };
-
-    let mut out = String::with_capacity(summary.len());
-    out.push_str(&summary[..range.start]);
-    out.push_str(&rewritten);
-    out.push_str(&summary[range.end..]);
-    out
+    let lines = files.join("\n");
+    Some(formatdoc! {"
+        {open}
+        {lines}
+        {close}"
+    })
 }
 
 fn format_archive_pointer(session_id: &str, start_seq: i64, end_seq: i64) -> String {
@@ -911,106 +792,6 @@ fn format_archive_pointer(session_id: &str, start_seq: i64, end_seq: i64) -> Str
     format!(
         r#"<archived-transcript session="{escaped_id}" seq="{start_seq}..={end_seq}" command="ox sessions show {escaped_id} --full" />"#
     )
-}
-
-fn extract_summary_envelope(text: &str) -> Option<&str> {
-    let trimmed = text.trim();
-    let inner = trimmed
-        .strip_prefix(SUMMARY_OPEN_TAG)?
-        .strip_suffix(SUMMARY_CLOSE_TAG)?;
-    Some(inner.trim())
-}
-
-fn extract_tag_inner<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
-    let start = text.find(open)? + open.len();
-    let end = text[start..].rfind(close)? + start;
-    Some(text[start..end].trim())
-}
-
-struct ArchivedTranscriptPointer {
-    start: usize,
-    session_id: Option<String>,
-    seq_range: Option<(i64, i64)>,
-}
-
-fn extract_archived_transcript_pointer(text: &str) -> Option<ArchivedTranscriptPointer> {
-    let Range { start, end } = archive_pointer_ranges(text).last()?;
-    if !text[end..].trim().is_empty() {
-        return None;
-    }
-    let tag = &text[start..end];
-
-    let session_id = extract_xml_attr(tag, "session");
-    let seq_range = extract_xml_attr(tag, "seq").and_then(|raw| parse_seq_range(&raw));
-    Some(ArchivedTranscriptPointer {
-        start,
-        session_id,
-        seq_range,
-    })
-}
-
-fn find_xml_attr_value_range(tag: &str, name: &str) -> Option<Range<usize>> {
-    let marker = format!(r#"{name}=""#);
-    let mut search_from = 0;
-    while let Some(offset) = tag[search_from..].find(&marker) {
-        let pos = search_from + offset;
-        let boundary_ok = pos > 0 && tag.as_bytes()[pos - 1].is_ascii_whitespace();
-        let value_start = pos + marker.len();
-        if boundary_ok {
-            let value_end = tag[value_start..].find('"')? + value_start;
-            return Some(value_start..value_end);
-        }
-        search_from = value_start;
-    }
-    None
-}
-
-fn extract_xml_attr(tag: &str, name: &str) -> Option<String> {
-    let range = find_xml_attr_value_range(tag, name)?;
-    let value = &tag[range];
-    if value.is_empty() {
-        None
-    } else {
-        Some(unescape_xml_attr(value))
-    }
-}
-
-fn unescape_xml_attr(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some(pos) = rest.find('&') {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos..];
-        if let Some(tail) = after.strip_prefix("&amp;") {
-            out.push('&');
-            rest = tail;
-        } else if let Some(tail) = after.strip_prefix("&quot;") {
-            out.push('"');
-            rest = tail;
-        } else if let Some(tail) = after.strip_prefix("&lt;") {
-            out.push('<');
-            rest = tail;
-        } else if let Some(tail) = after.strip_prefix("&gt;") {
-            out.push('>');
-            rest = tail;
-        } else {
-            out.push('&');
-            rest = &after[1..];
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn parse_seq_range(raw: &str) -> Option<(i64, i64)> {
-    let (start, end) = raw.split_once("..=")?;
-    let start = start.trim().parse::<i64>().ok()?;
-    let end = end.trim().parse::<i64>().ok()?;
-    if start <= end {
-        Some((start, end))
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]

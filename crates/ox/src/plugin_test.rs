@@ -642,6 +642,8 @@ async fn check_compaction(client: &PluginClient) -> CheckResult {
     let params = CompactionRpcParams {
         messages: vec![Message::user("conformance compaction probe")],
         previous_summary: None,
+        previous_modified_files: Vec::new(),
+        previous_read_files: Vec::new(),
         focus: None,
         hook_guidance: None,
         trigger: "manual".into(),

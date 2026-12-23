@@ -1823,16 +1823,8 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
     );
 
     // Expanded Compaction Summary: copy button wins painter's order over TranscriptToggleEntry.
-    let summary_md = indoc! {"
-        Earlier context summary:
-
-        ```rust
-        compacted();
-        ```
-    "};
-    let mut compact_app = test_app().with_messages(vec![Message::user(format!(
-        "{SUMMARY_OPEN_TAG}\n{summary_md}\n{SUMMARY_CLOSE_TAG}"
-    ))]);
+    let summary_md = "Earlier context summary:\n\n```rust\ncompacted();\n```\n";
+    let mut compact_app = test_app().with_messages(vec![compaction_summary_message(summary_md)]);
     compact_app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
     assert!(compact_app.expanded() && compact_app.is_entry_expanded(0));
 
@@ -1855,6 +1847,16 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
     let (header_col, header_row) = find_text(&compact_buf, "Compaction summary");
     assert_eq!(compact_app.click(left_click(header_col, header_row)), None);
     assert!(compact_app.expanded() && !compact_app.is_entry_expanded(0));
+}
+
+fn compaction_summary_message(summary_md: &str) -> Message {
+    Message::user(format!(
+        "{SUMMARY_OPEN_TAG}\n{summary_md}\n{SUMMARY_CLOSE_TAG}"
+    ))
+    .with_compaction(ox_core::compaction::CompactionMetadata {
+        summary: summary_md.to_owned(),
+        ..ox_core::compaction::CompactionMetadata::default()
+    })
 }
 
 #[test]

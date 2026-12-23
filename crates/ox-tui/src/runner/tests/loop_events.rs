@@ -2469,11 +2469,19 @@ async fn run_loop_dispatches_queued_compact_when_turn_finishes() {
             Some(Box::pin(async move {
                 Some(Ok(super::super::CompactPrepared::Mock {
                     original_messages: messages,
-                    next_messages: vec![Message::user(
-                        "<compaction-summary>brief</compaction-summary>",
-                    )],
+                    next_messages: vec![
+                        Message::user("<compaction-summary>brief</compaction-summary>")
+                            .with_compaction(ox_core::compaction::CompactionMetadata {
+                                summary: "brief".into(),
+                                ..ox_core::compaction::CompactionMetadata::default()
+                            }),
+                    ],
                     outcome: ox_core::compaction::CompactionOutcome {
                         summary: "brief".into(),
+                        metadata: ox_core::compaction::CompactionMetadata {
+                            summary: "brief".into(),
+                            ..ox_core::compaction::CompactionMetadata::default()
+                        },
                         before_messages: before,
                         after_messages: 1,
                         compacted_prefix_len: before,
@@ -2660,11 +2668,19 @@ async fn run_loop_manual_compact_queues_prompt_and_ignores_duplicate_compact() {
                 _ = rx.await;
                 Some(Ok(super::super::CompactPrepared::Mock {
                     original_messages: messages,
-                    next_messages: vec![Message::user(
-                        "<compaction-summary>compacted</compaction-summary>",
-                    )],
+                    next_messages: vec![
+                        Message::user("<compaction-summary>compacted</compaction-summary>")
+                            .with_compaction(ox_core::compaction::CompactionMetadata {
+                                summary: "compacted".into(),
+                                ..ox_core::compaction::CompactionMetadata::default()
+                            }),
+                    ],
                     outcome: ox_core::compaction::CompactionOutcome {
                         summary: "compacted".into(),
+                        metadata: ox_core::compaction::CompactionMetadata {
+                            summary: "compacted".into(),
+                            ..ox_core::compaction::CompactionMetadata::default()
+                        },
                         before_messages: before,
                         after_messages: 1,
                         compacted_prefix_len: before,

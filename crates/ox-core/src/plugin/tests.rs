@@ -661,6 +661,8 @@ async fn compaction_rpc_and_find_compactor() {
         .compact(&CompactionRpcParams {
             messages: vec![Message::user("hello")],
             previous_summary: None,
+            previous_modified_files: Vec::new(),
+            previous_read_files: Vec::new(),
             focus: Some("keep errors".into()),
             hook_guidance: None,
             trigger: "manual".into(),

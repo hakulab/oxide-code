@@ -43,6 +43,8 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
                 ## Goal
                 Updated summary."
             },
+            expected_modified_files: &[],
+            expected_read_files: &[],
         },
         CompactionServeCase {
             name: "incremental_echoed_wrapper",
@@ -52,14 +54,11 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
                 previous_summary: Some(
                     indoc! {"
                         ## Goal
-                        Implement stats plugin.
-
-                        <modified-files>
-                        src/lib.rs
-                        </modified-files>"
+                        Implement stats plugin."
                     }
                     .to_owned(),
                 ),
+                previous_modified_files: vec!["src/lib.rs".to_owned()],
                 ..sample_compaction_params(vec![Message::user("Refine docs")], "auto")
             },
             sys_needle: "updating an existing compaction summary",
@@ -76,12 +75,10 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
             },
             expected_summary: indoc! {"
                 ## Goal
-                Updated summary.
-
-                <modified-files>
-                src/lib.rs
-                </modified-files>"
+                Updated summary."
             },
+            expected_modified_files: &["src/lib.rs"],
+            expected_read_files: &[],
         },
         CompactionServeCase {
             name: "empty_reply",
@@ -95,6 +92,8 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
             prompt_needles: &["Compact this"],
             model_reply: "   \n  ",
             expected_summary: "",
+            expected_modified_files: &[],
+            expected_read_files: &[],
         },
     ];
 
@@ -212,6 +211,8 @@ struct CompactionServeCase {
     prompt_needles: &'static [&'static str],
     model_reply: &'static str,
     expected_summary: &'static str,
+    expected_modified_files: &'static [&'static str],
+    expected_read_files: &'static [&'static str],
 }
 
 fn initial_compaction_case() -> CompactionServeCase {
@@ -253,12 +254,10 @@ fn initial_compaction_case() -> CompactionServeCase {
         },
         expected_summary: indoc! {"
             ## Goal
-            Implement stats plugin.
-
-            <modified-files>
-            plugins/ox-plugin-stats/src/lib.rs
-            </modified-files>"
+            Implement stats plugin."
         },
+        expected_modified_files: &["plugins/ox-plugin-stats/src/lib.rs"],
+        expected_read_files: &[],
     }
 }
 
@@ -266,6 +265,8 @@ fn sample_compaction_params(messages: Vec<Message>, trigger: &str) -> Compaction
     CompactionRpcParams {
         messages,
         previous_summary: None,
+        previous_modified_files: Vec::new(),
+        previous_read_files: Vec::new(),
         focus: None,
         hook_guidance: None,
         trigger: trigger.to_owned(),
@@ -336,6 +337,14 @@ async fn run_compaction_serve_case(case: CompactionServeCase) {
             .expect("compaction result should deserialize");
     assert_eq!(
         compact_result.summary, case.expected_summary,
+        "case `{case_name}`"
+    );
+    assert_eq!(
+        compact_result.modified_files, case.expected_modified_files,
+        "case `{case_name}`"
+    );
+    assert_eq!(
+        compact_result.read_files, case.expected_read_files,
         "case `{case_name}`"
     );
 

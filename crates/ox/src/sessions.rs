@@ -834,7 +834,6 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use indoc::indoc;
     use ox_core::agent::steering_channel;
     use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
     use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
@@ -1030,18 +1029,13 @@ mod tests {
         )
         .expect("persist messages");
 
-        let summary = indoc! {"
-            <compaction-summary>
-            Compacted turn 1
-            </compaction-summary>"
-        };
         let stored = store.load_messages(&created.id).expect("load messages");
-        store
-            .record_compaction(&created.id, stored[1].seq, summary, "manual")
+        let compaction = store
+            .record_compaction(&created.id, stored[1].seq, "Compacted turn 1", "manual")
             .expect("record compaction");
 
         let expected = vec![
-            Message::user(summary),
+            compaction.to_summary_message(),
             Message::user("turn 2"),
             Message::assistant("reply 2"),
         ];
@@ -1255,16 +1249,7 @@ mod tests {
         )
         .expect("persist messages");
         store
-            .record_compaction(
-                "session-show",
-                1,
-                indoc! {"
-                    <compaction-summary>
-                    Summary of Alpha
-                    </compaction-summary>"
-                },
-                "manual",
-            )
+            .record_compaction("session-show", 1, "Summary of Alpha", "manual")
             .expect("record compaction");
 
         let show = |full: bool, epoch: Option<usize>, grep: Option<&str>| {
@@ -1490,12 +1475,7 @@ mod tests {
         )
         .expect("persist messages");
         store
-            .record_compaction(
-                "session-show",
-                0,
-                "<compaction-summary>S</compaction-summary>",
-                "manual",
-            )
+            .record_compaction("session-show", 0, "S", "manual")
             .expect("record compaction");
 
         let cases = [

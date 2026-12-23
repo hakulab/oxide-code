@@ -11,7 +11,7 @@ use crate::agent::Agent;
 use crate::client::Usage;
 use crate::compaction::{
     ATTACHMENT_TOKEN_ESTIMATE, estimate_message_tokens, estimate_text_tokens,
-    estimate_tool_spec_tokens, extract_prior_summary,
+    estimate_tool_spec_tokens, has_leading_compaction_summary,
 };
 use crate::message::{ContentBlock, Message, Role};
 use crate::prompt::PromptTokenBreakdown;
@@ -109,7 +109,7 @@ pub fn build_session_context_snapshot(
         session_cache_write_tokens: cumulative_usage.cache_write_tokens,
         ..SessionContextSnapshot::default()
     };
-    let has_compaction_summary = extract_prior_summary(messages).is_some();
+    let has_compaction_summary = has_leading_compaction_summary(messages);
     accumulate_messages_into_snapshot(messages, has_compaction_summary, &mut snapshot);
     snapshot
 }

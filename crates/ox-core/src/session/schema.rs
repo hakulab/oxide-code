@@ -1,5 +1,6 @@
 //! SQLite schema migrations and content-addressed blob storage for sessions.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use base64::Engine as _;
@@ -116,7 +117,35 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
         "})?;
     }
 
+    ensure_compaction_columns(&tx)?;
+
     tx.commit()?;
+    Ok(())
+}
+
+const COMPACTION_V2_COLUMNS: &[(&str, &str)] = &[
+    ("archived_start_seq", "INTEGER"),
+    ("archived_end_seq", "INTEGER"),
+    ("subagent_outputs", "TEXT NOT NULL DEFAULT '[]'"),
+    ("modified_files", "TEXT NOT NULL DEFAULT '[]'"),
+    ("read_files", "TEXT NOT NULL DEFAULT '[]'"),
+];
+
+fn ensure_compaction_columns(tx: &Transaction<'_>) -> Result<(), SessionError> {
+    let mut stmt = tx.prepare("PRAGMA table_info(compactions)")?;
+    let existing: HashSet<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<_, _>>()?;
+    drop(stmt);
+
+    for (name, definition) in COMPACTION_V2_COLUMNS {
+        if !existing.contains(*name) {
+            tx.execute_batch(&format!(
+                "ALTER TABLE compactions ADD COLUMN {name} {definition};"
+            ))?;
+        }
+    }
+
     Ok(())
 }
 
@@ -274,14 +303,107 @@ mod tests {
             .expect("read migrated messages.loaded_skills");
         assert_eq!(loaded_skills, "[]");
 
-        let active_skills: String = conn
+        let (
+            active_skills,
+            archived_start_seq,
+            archived_end_seq,
+            subagent_outputs,
+            modified_files,
+            read_files,
+        ): (String, Option<i64>, Option<i64>, String, String, String) = conn
             .query_row(
-                "SELECT active_skills FROM compactions WHERE session_id = 's1'",
+                "SELECT active_skills, archived_start_seq, archived_end_seq, subagent_outputs, modified_files, read_files FROM compactions WHERE session_id = 's1'",
                 [],
-                |row| row.get(0),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
             )
-            .expect("read migrated compactions.active_skills");
+            .expect("read migrated compactions metadata columns");
         assert_eq!(active_skills, "[]");
+        assert_eq!(archived_start_seq, None);
+        assert_eq!(archived_end_seq, None);
+        assert_eq!(subagent_outputs, "[]");
+        assert_eq!(modified_files, "[]");
+        assert_eq!(read_files, "[]");
+    }
+
+    #[test]
+    fn upgrades_existing_v2_database_missing_structured_compaction_columns() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory connection");
+        conn.execute_batch(&formatdoc! {r#"
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                model TEXT NOT NULL,
+                working_dir TEXT NOT NULL,
+                parent_session_id TEXT,
+                forked_from_seq INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                archived_at INTEGER
+            );
+            CREATE TABLE messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                loaded_skills TEXT NOT NULL DEFAULT '[]',
+                created_at INTEGER NOT NULL,
+                UNIQUE (session_id, seq)
+            );
+            CREATE TABLE blobs (
+                sha256 TEXT PRIMARY KEY,
+                media_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE compactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                up_to_seq INTEGER NOT NULL,
+                summary TEXT NOT NULL,
+                trigger TEXT NOT NULL,
+                active_skills TEXT NOT NULL DEFAULT '[]',
+                created_at INTEGER NOT NULL
+            );
+            INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
+            VALUES ('s2', 'Early v2', '{TEST_MODEL}', '/tmp', 1, 1);
+            INSERT INTO compactions (session_id, up_to_seq, summary, trigger, active_skills, created_at)
+            VALUES ('s2', 0, 'Summary body', 'manual', '["rust"]', 1);
+            PRAGMA user_version = 2;
+        "#})
+            .expect("seed early v2 schema");
+
+        migrate(&mut conn).expect("add structured compaction columns to existing v2 db");
+        migrate(&mut conn).expect("re-running v2 migration is idempotent");
+
+        let (archived_start_seq, archived_end_seq, subagent_outputs, modified_files, read_files): (
+            Option<i64>,
+            Option<i64>,
+            String,
+            String,
+            String,
+        ) = conn
+            .query_row(
+                "SELECT archived_start_seq, archived_end_seq, subagent_outputs, modified_files, read_files FROM compactions WHERE session_id = 's2'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .expect("read upgraded compaction columns");
+        assert_eq!(archived_start_seq, None);
+        assert_eq!(archived_end_seq, None);
+        assert_eq!(subagent_outputs, "[]");
+        assert_eq!(modified_files, "[]");
+        assert_eq!(read_files, "[]");
     }
 
     #[test]

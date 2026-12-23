@@ -358,6 +358,8 @@ async fn workspace_host_callback_drives_ox_plugin_compaction_end_to_end() {
                 Message::assistant("Working on it now."),
             ],
             previous_summary: None,
+            previous_modified_files: Vec::new(),
+            previous_read_files: Vec::new(),
             focus: Some("keep file paths".into()),
             hook_guidance: None,
             trigger: "manual".into(),

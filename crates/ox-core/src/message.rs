@@ -5,6 +5,8 @@ use serde_json::Value;
 
 pub use ox_protocol::plugin::ToolDefinition as ToolSpec;
 
+use crate::compaction::CompactionMetadata;
+
 /// Participant role in a conversation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -99,16 +101,21 @@ pub struct Message {
     /// Host-tracked skill names loaded into this message (never serialized onto provider wires).
     #[serde(skip)]
     pub loaded_skills: Vec<String>,
+    /// Host-tracked compaction metadata when this message is a compaction summary (never
+    /// serialized onto provider wires).
+    #[serde(skip)]
+    pub compaction: Option<Box<CompactionMetadata>>,
 }
 
 impl Message {
-    /// Creates a message with the given `role`, `content`, and no loaded skills.
+    /// Creates a message with the given `role`, `content`, and no host-tracked metadata.
     #[must_use]
     pub const fn new(role: Role, content: Vec<ContentBlock>) -> Self {
         Self {
             role,
             content,
             loaded_skills: Vec::new(),
+            compaction: None,
         }
     }
 
@@ -117,6 +124,19 @@ impl Message {
     pub fn with_loaded_skills(mut self, loaded_skills: Vec<String>) -> Self {
         self.loaded_skills = loaded_skills;
         self
+    }
+
+    /// Attaches host-tracked compaction metadata to this message.
+    #[must_use]
+    pub fn with_compaction(mut self, compaction: CompactionMetadata) -> Self {
+        self.compaction = Some(Box::new(compaction));
+        self
+    }
+
+    /// Returns the host-tracked compaction metadata when this message is a compaction summary.
+    #[must_use]
+    pub fn compaction_metadata(&self) -> Option<&CompactionMetadata> {
+        self.compaction.as_deref()
     }
 
     /// Creates a user message containing a single text block.

@@ -524,6 +524,20 @@
         "description": "Active wire model identifier.",
         "type": "string"
       },
+      "previous_modified_files": {
+        "description": "Sorted file paths modified before this compaction (carried from a prior compaction).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "previous_read_files": {
+        "description": "Sorted file paths read before this compaction (carried from a prior compaction).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "previous_summary": {
         "description": "Unwrapped prior compaction summary prose when performing an incremental compaction.",
         "type": ["string", "null"]
@@ -558,6 +572,20 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Result returned by a compaction plugin in response to `compaction/compact`.",
     "properties": {
+      "modified_files": {
+        "description": "Sorted file paths modified during the compacted prefix and any prior compaction.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "read_files": {
+        "description": "Sorted file paths read (and not modified) during the compacted prefix and any prior\ncompaction.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "summary": {
         "description": "Plain summarized conversation prose replacing the compacted prefix.",
         "type": "string"

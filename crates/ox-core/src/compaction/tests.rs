@@ -7,13 +7,14 @@ use serde_json::{Value, json};
 use tempfile::tempdir;
 
 use super::{
-    ATTACHMENT_TOKEN_ESTIMATE, CompactRequest, CompactionError, CompactionSummaryView,
-    CompactionTrigger, MAX_PRESERVED_SKILLS_CHARS, MAX_PRESERVED_SUBAGENT_OUTPUTS,
-    SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG, attach_archive_pointer, collect_loaded_skill_names,
-    compact_messages, estimate_message_tokens, estimate_text_tokens, extract_active_skills_block,
-    extract_active_skills_excluding, extract_prior_summary, extract_subagent_outputs_block,
-    find_cut_point, format_active_skills_block_with_budget, parse_compaction_summary,
-    prune_deferred_tools, rewrite_archive_pointer_session, strip_envelope_blocks,
+    ATTACHMENT_TOKEN_ESTIMATE, CompactRequest, CompactedSubagentOutput, CompactionError,
+    CompactionMetadata, CompactionTrigger, MAX_PRESERVED_SKILLS_CHARS,
+    MAX_PRESERVED_SUBAGENT_OUTPUTS, SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG,
+    collect_loaded_skill_names, collect_subagent_outputs, compact_messages,
+    estimate_message_tokens, estimate_text_tokens, extract_active_skills_block,
+    extract_active_skills_excluding, find_cut_point, format_active_skills_block_with_budget,
+    format_subagent_outputs_block, has_leading_compaction_summary, prune_deferred_tools,
+    render_compaction_summary,
 };
 use crate::config::CompactionConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
@@ -143,71 +144,73 @@ fn find_cut_point_snaps_to_user_turn_and_never_splits_tool_pairs() {
 }
 
 #[test]
-fn parse_compaction_summary_handles_plain_archived_and_non_summary_text() {
-    let plain = indoc! {"
-        <compaction-summary>
-        ## Goal
-        Ship compaction epochs.
-        </compaction-summary>"
+fn render_compaction_summary_formats_structured_metadata_one_way() {
+    let plain = CompactionMetadata {
+        summary: "## Goal\nShip compaction epochs.".to_owned(),
+        ..CompactionMetadata::default()
     };
     assert_eq!(
-        parse_compaction_summary(plain),
-        Some(CompactionSummaryView {
-            summary: "## Goal\nShip compaction epochs.".to_owned(),
-            archived_session_id: None,
-            archived_seq_range: None,
-        })
+        render_compaction_summary(&plain, None),
+        indoc! {"
+            <compaction-summary>
+            ## Goal
+            Ship compaction epochs.
+            </compaction-summary>"
+        }
     );
 
-    let with_pointer = attach_archive_pointer(plain, "session-42", 0, 7);
-    assert!(with_pointer.contains("ox sessions show session-42 --full"));
-    assert_eq!(
-        parse_compaction_summary(&with_pointer),
-        Some(CompactionSummaryView {
-            summary: "## Goal\nShip compaction epochs.".to_owned(),
-            archived_session_id: Some("session-42".to_owned()),
-            archived_seq_range: Some((0, 7)),
-        })
+    let full = CompactionMetadata {
+        summary: "## Goal\nShip compaction epochs.".to_owned(),
+        archived_session_id: Some(r#"s&"1"<2>"#.to_owned()),
+        archived_seq_range: Some((0, 7)),
+        subagent_outputs: vec![CompactedSubagentOutput {
+            profile: Some("reviewer".to_owned()),
+            task: "Audit".to_owned(),
+            output: "Clean.".to_owned(),
+        }],
+        modified_files: vec!["src/lib.rs".to_owned()],
+        read_files: vec!["Cargo.toml".to_owned()],
+    };
+    let rendered = render_compaction_summary(
+        &full,
+        Some(indoc! {r#"
+            <active-skills>
+            <skill name="rust">
+            Use indoc.
+            </skill>
+            </active-skills>"#
+        }),
     );
-
-    let special_id = r#"s&"1"<2>"#;
-    let escaped = attach_archive_pointer(&format!("{plain}\n"), special_id, 0, 3);
-    assert!(escaped.contains(r#"session="s&amp;&quot;1&quot;&lt;2&gt;""#));
     assert_eq!(
-        parse_compaction_summary(&escaped),
-        Some(CompactionSummaryView {
-            summary: "## Goal\nShip compaction epochs.".to_owned(),
-            archived_session_id: Some(special_id.to_owned()),
-            archived_seq_range: Some((0, 3)),
-        })
-    );
+        rendered,
+        indoc! {r#"
+            <compaction-summary>
+            ## Goal
+            Ship compaction epochs.
 
-    let prose = "Use `<archived-transcript>` for history and `<br />` for line breaks.";
-    let wrapped = format!("<compaction-summary>{prose}</compaction-summary>");
-    assert_eq!(
-        parse_compaction_summary(&wrapped),
-        Some(CompactionSummaryView {
-            summary: prose.to_owned(),
-            archived_session_id: None,
-            archived_seq_range: None,
-        })
-    );
+            <modified-files>
+            src/lib.rs
+            </modified-files>
 
-    let non_trailing = r#"Discussed `<archived-transcript session="s1" seq="0..=2" />` in prose."#;
-    let wrapped_non_trailing = format!("<compaction-summary>{non_trailing}</compaction-summary>");
-    assert_eq!(
-        parse_compaction_summary(&wrapped_non_trailing),
-        Some(CompactionSummaryView {
-            summary: non_trailing.to_owned(),
-            archived_session_id: None,
-            archived_seq_range: None,
-        })
-    );
+            <read-files>
+            Cargo.toml
+            </read-files>
 
-    assert_eq!(parse_compaction_summary("ordinary user message"), None);
-    assert_eq!(
-        parse_compaction_summary("<compaction-summary>unclosed"),
-        None
+            <active-skills>
+            <skill name="rust">
+            Use indoc.
+            </skill>
+            </active-skills>
+
+            <subagent-outputs>
+            <subagent profile="reviewer" task="Audit">
+            Clean.
+            </subagent>
+            </subagent-outputs>
+
+            <archived-transcript session="s&amp;&quot;1&quot;&lt;2&gt;" seq="0..=7" command="ox sessions show s&amp;&quot;1&quot;&lt;2&gt; --full" />
+            </compaction-summary>"#
+        }
     );
 }
 
@@ -429,12 +432,12 @@ async fn compact_messages_wraps_bare_plugin_summary() {
     };
 
     let messages = vec![Message::user("first"), Message::user("second")];
-    let (_, outcome) = compact_messages(&req, &messages, None)
+    let output = compact_messages(&req, &messages, None)
         .await
         .expect("compaction with bare summary");
 
     assert_eq!(
-        outcome.summary,
+        output.outcome.summary,
         formatdoc! {"
             {SUMMARY_OPEN_TAG}
             ## Goal
@@ -445,20 +448,17 @@ async fn compact_messages_wraps_bare_plugin_summary() {
 }
 
 #[tokio::test]
-async fn compact_messages_unwraps_prior_envelope_and_rewraps_preserved_blocks() {
+async fn compact_messages_forwards_structured_prior_metadata_and_renders_one_way() {
     let dir = tempdir().expect("create tempdir");
     let skills_dir = dir.path().join("skills");
     write_skill(&skills_dir, "rust-style", "Rust style", "", "Use indoc.");
     let skills = SkillRegistry::discover(&[skills_dir]);
 
-    let (plugins, captured) = capturing_compactor_plugin(indoc! {"
-        ## Goal
-        Merged summary
-
-        <modified-files>
-        src/main.rs
-        </modified-files>"
-    })
+    let (plugins, captured) = capturing_compactor_plugin_with_reply(json!({
+        "summary": "## Goal\nMerged summary",
+        "modified_files": ["src/main.rs"],
+        "read_files": ["Cargo.toml"],
+    }))
     .await;
 
     let cfg = CompactionConfig {
@@ -480,45 +480,40 @@ async fn compact_messages_unwraps_prior_envelope_and_rewraps_preserved_blocks() 
         hook_guidance: Some("preserve paths"),
     };
 
-    let prior_msg = Message::user(indoc! {r#"
-        <compaction-summary>
-        ## Goal
-        Initial summary
-
-        <modified-files>
-        src/lib.rs
-        </modified-files>
-
-        <active-skills>
-        <skill name="rust-style">
-        Use indoc.
-        </skill>
-        </active-skills>
-
-        <subagent-outputs>
-        <subagent profile="reviewer" task="Initial audit">
-        Prior finding.
-        </subagent>
-        </subagent-outputs>
-
-        <archived-transcript session="s1" seq="0..=2" command="ox sessions show s1 --full" />
-        </compaction-summary>"#
-    })
-    .with_loaded_skills(vec!["rust-style".into()]);
+    let prior_meta = CompactionMetadata {
+        summary: "## Goal\nInitial summary".to_owned(),
+        archived_session_id: Some("s1".to_owned()),
+        archived_seq_range: Some((0, 2)),
+        subagent_outputs: vec![CompactedSubagentOutput {
+            profile: Some("reviewer".to_owned()),
+            task: "Initial audit".to_owned(),
+            output: "Prior finding.".to_owned(),
+        }],
+        modified_files: vec!["src/lib.rs".to_owned()],
+        read_files: vec!["README.md".to_owned()],
+    };
+    let prior_msg = Message::user(render_compaction_summary(&prior_meta, None))
+        .with_loaded_skills(vec!["rust-style".into()])
+        .with_compaction(prior_meta.clone());
     let messages = vec![
         prior_msg,
         Message::assistant("checked src/main.rs"),
         Message::user("latest user turn"),
     ];
 
-    let (next, outcome) = compact_messages(&req, &messages, extract_prior_summary(&messages))
+    let output = compact_messages(&req, &messages, Some(&prior_meta))
         .await
         .expect("incremental compaction");
+    let next = output.next_messages;
+    let outcome = output.outcome;
     assert_eq!(next.len(), 2);
     assert_eq!(next[0].loaded_skills, vec!["rust-style"]);
     assert_eq!(outcome.active_skills, vec!["rust-style"]);
     assert_eq!(outcome.before_messages, 3);
     assert_eq!(outcome.after_messages, 2);
+    assert_eq!(outcome.metadata.summary, "## Goal\nMerged summary");
+    assert_eq!(outcome.metadata.modified_files, vec!["src/main.rs"]);
+    assert_eq!(outcome.metadata.read_files, vec!["Cargo.toml"]);
     assert_eq!(
         outcome.summary,
         indoc! {r#"
@@ -529,6 +524,10 @@ async fn compact_messages_unwraps_prior_envelope_and_rewraps_preserved_blocks() 
             <modified-files>
             src/main.rs
             </modified-files>
+
+            <read-files>
+            Cargo.toml
+            </read-files>
 
             <active-skills>
             <skill name="rust-style">
@@ -574,17 +573,9 @@ fn assert_incremental_rpc_params(sent: &Value, cwd: &Path) {
         sent["messages"][0]["content"][0]["text"],
         "checked src/main.rs"
     );
-    assert_eq!(
-        sent["previous_summary"],
-        indoc! {"
-            ## Goal
-            Initial summary
-
-            <modified-files>
-            src/lib.rs
-            </modified-files>"
-        }
-    );
+    assert_eq!(sent["previous_summary"], "## Goal\nInitial summary");
+    assert_eq!(sent["previous_modified_files"], json!(["src/lib.rs"]));
+    assert_eq!(sent["previous_read_files"], json!(["README.md"]));
     assert!(sent.get("active_skills").is_none());
     assert!(sent.get("subagent_outputs").is_none());
 }
@@ -638,24 +629,13 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
     let err = compact_messages(&empty_req, &two_turns, None).await;
     assert!(matches!(err, Err(CompactionError::EmptySummary)));
 
+    let empty_prior = CompactionMetadata::default();
     let envelope_only_prior = vec![
-        Message::user(indoc! {r#"
-            <compaction-summary>
-            <active-skills>
-            <skill name="rust">
-            Use indoc.
-            </skill>
-            </active-skills>
-            </compaction-summary>"#
-        }),
+        Message::user("<compaction-summary></compaction-summary>")
+            .with_compaction(empty_prior.clone()),
         Message::user("next turn"),
     ];
-    let err = compact_messages(
-        &empty_req,
-        &envelope_only_prior,
-        extract_prior_summary(&envelope_only_prior),
-    )
-    .await;
+    let err = compact_messages(&empty_req, &envelope_only_prior, Some(&empty_prior)).await;
     assert!(matches!(err, Err(CompactionError::NothingToCompact)));
 
     let err_plugin = Arc::new(
@@ -677,105 +657,6 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
     };
     let err = compact_messages(&err_req, &two_turns, None).await;
     assert!(matches!(err, Err(CompactionError::Plugin(_))));
-}
-
-#[test]
-fn strip_envelope_blocks_handles_interleaved_prose_file_lists_and_unclosed_tags() {
-    let cases = [
-        (
-            "interleaved_prose",
-            indoc! {r#"
-                ## Goal
-                First section.
-
-                <active-skills>
-                <skill name="rust">
-                Use indoc.
-                </skill>
-                </active-skills>
-
-                ## Progress
-                Discussed the `<archived-transcript>` tag.
-
-                <subagent-outputs>
-                <subagent task="Audit">
-                Clean.
-                </subagent>
-                </subagent-outputs>
-
-                <archived-transcript session="s1" seq="0..=4" command="ox sessions show s1 --full" />
-
-                ## Remaining
-                Final section."#
-            },
-            indoc! {"
-                ## Goal
-                First section.
-
-                ## Progress
-                Discussed the `<archived-transcript>` tag.
-
-                ## Remaining
-                Final section."
-            },
-        ),
-        (
-            "preserves_file_lists",
-            indoc! {r#"
-                ## Goal
-                Ship it.
-
-                <modified-files>
-                src/lib.rs
-                </modified-files>
-
-                <read-files>
-                Cargo.toml
-                </read-files>
-
-                <active-skills>
-                <skill name="rust">
-                Keep it clean.
-                </skill>
-                </active-skills>"#
-            },
-            indoc! {"
-                ## Goal
-                Ship it.
-
-                <modified-files>
-                src/lib.rs
-                </modified-files>
-
-                <read-files>
-                Cargo.toml
-                </read-files>"
-            },
-        ),
-        (
-            "unclosed_tag_left_intact",
-            indoc! {"
-                ## Goal
-                Keep going.
-
-                <active-skills>
-                unclosed body"
-            },
-            indoc! {"
-                ## Goal
-                Keep going.
-
-                <active-skills>
-                unclosed body"
-            },
-        ),
-    ];
-
-    for (name, input, expected) in cases {
-        let actual = strip_envelope_blocks(input);
-
-        assert_eq!(actual, expected, "case `{name}`");
-    }
 }
 
 #[test]
@@ -831,20 +712,19 @@ fn extract_active_skills_excludes_pinned_skills() {
 }
 
 #[test]
-fn extract_subagent_outputs_merges_prior_filters_errors_caps_count_and_escapes_attrs() {
-    let prior = indoc! {r#"
-        ## Goal
-        Prior work.
-
-        <subagent-outputs>
-        <subagent profile="old" task="Initial &quot;scan&quot;">
-        Prior finding 1
-        </subagent>
-        <subagent task="Second check">
-        Prior finding 2
-        </subagent>
-        </subagent-outputs>
-    "#};
+fn collect_subagent_outputs_merges_prior_filters_errors_caps_count_and_escapes_attrs() {
+    let prior = vec![
+        CompactedSubagentOutput {
+            profile: Some("old".to_owned()),
+            task: r#"Initial "scan""#.to_owned(),
+            output: "Prior finding 1".to_owned(),
+        },
+        CompactedSubagentOutput {
+            profile: None,
+            task: "Second check".to_owned(),
+            output: "Prior finding 2".to_owned(),
+        },
+    ];
 
     let prefix = vec![
         Message::new(
@@ -906,7 +786,8 @@ fn extract_subagent_outputs_merges_prior_filters_errors_caps_count_and_escapes_a
         ),
     ];
 
-    let block = extract_subagent_outputs_block(&prefix, Some(prior)).expect("subagent outputs");
+    let collected = collect_subagent_outputs(&prefix, &prior);
+    let block = format_subagent_outputs_block(&collected).expect("subagent outputs");
     assert_eq!(
         block.matches("<subagent ").count(),
         MAX_PRESERVED_SUBAGENT_OUTPUTS
@@ -988,9 +869,11 @@ async fn compact_messages_wraps_active_skills_and_subagent_outputs_in_host_envel
         Message::user("next turn"),
     ];
 
-    let (next, outcome) = compact_messages(&req, &messages, None)
+    let output = compact_messages(&req, &messages, None)
         .await
         .expect("compaction wraps preserved blocks");
+    let next = output.next_messages;
+    let outcome = output.outcome;
     assert_eq!(next[0].loaded_skills, vec!["rust"]);
     assert_eq!(outcome.active_skills, vec!["rust"]);
     assert_eq!(
@@ -1103,7 +986,11 @@ fn collect_loaded_skill_names_reads_host_metadata_and_skips_compaction_summary()
                     Continue after compaction.
                     </compaction-summary>"
                 })
-                .with_loaded_skills(vec!["compacted-only".into()]),
+                .with_loaded_skills(vec!["compacted-only".into()])
+                .with_compaction(CompactionMetadata {
+                    summary: "## Goal\nContinue after compaction.".to_owned(),
+                    ..CompactionMetadata::default()
+                }),
                 Message::user("follow-up").with_loaded_skills(vec!["post-compact".into()]),
             ],
             &["post-compact"],
@@ -1152,137 +1039,15 @@ fn collect_loaded_skill_names_reads_host_metadata_and_skips_compaction_summary()
 }
 
 #[test]
-fn compaction_summary_detection_rejects_inline_prose_mentions() {
-    let leading_prose = "Explain <compaction-summary>x</compaction-summary>";
-    let trailing_prose = "<compaction-summary>x</compaction-summary> in detail";
-    let surrounding_prose = "Please check <compaction-summary>x</compaction-summary> carefully.";
+fn compaction_summary_detection_requires_host_tracked_metadata() {
+    let spoofed = "<compaction-summary>x</compaction-summary>";
+    assert!(!has_leading_compaction_summary(&[Message::user(spoofed)]));
 
-    for text in [leading_prose, trailing_prose, surrounding_prose] {
-        assert_eq!(parse_compaction_summary(text), None);
-        assert_eq!(extract_prior_summary(&[Message::user(text)]), None);
-    }
-
-    let multi_block = Message::new(
-        Role::User,
-        vec![
-            ContentBlock::Text {
-                text: "<compaction-summary>x</compaction-summary>".into(),
-            },
-            ContentBlock::Text {
-                text: "extra user block".into(),
-            },
-        ],
-    );
-    assert_eq!(extract_prior_summary(&[multi_block]), None);
-}
-
-#[test]
-fn rewrite_archive_pointer_session_preserves_prose_mentions_before_real_pointer() {
-    let prose = indoc! {r#"
-        <compaction-summary>
-        ## Progress
-        Discussed `<archived-transcript>` formatting and `<archived-transcript foo>bar` edge cases.
-        Keep `<archived-transcript-example session="parent-1" />` and `<archived-transcript unfinished`.
-        </compaction-summary>"#
-    };
-    let summary = attach_archive_pointer(prose, "parent-1", 0, 5);
-
-    let rewritten = rewrite_archive_pointer_session(&summary, "parent-1", "fork-2");
-
-    assert_eq!(rewritten, attach_archive_pointer(prose, "fork-2", 0, 5));
-}
-
-#[test]
-fn rewrite_archive_pointer_session_only_rewrites_trailing_exact_session_attr() {
-    let with_embedded_example = indoc! {r#"
-        <compaction-summary>
-        ## Progress
-        Example pointer from docs:
-        <archived-transcript session="parent-1" seq="0..=1" command="ox sessions show parent-1 --full" />
-        More summary prose follows.
-        </compaction-summary>"#
-    };
-    let with_trailing = attach_archive_pointer(with_embedded_example, "parent-1", 0, 9);
-    let rewritten = rewrite_archive_pointer_session(&with_trailing, "parent-1", "fork-2");
-    assert_eq!(
-        rewritten,
-        attach_archive_pointer(with_embedded_example, "fork-2", 0, 9),
-        "only the trailing host-generated pointer should be rewritten"
-    );
-
-    assert_eq!(
-        rewrite_archive_pointer_session(with_embedded_example, "parent-1", "fork-2"),
-        with_embedded_example,
-        "an embedded example pointer followed by prose must not be rewritten"
-    );
-
-    let data_session_only = indoc! {r#"
-        <compaction-summary>
-        ## Progress
-        <archived-transcript data-session="parent-1" seq="0..=5" />
-        </compaction-summary>"#
-    };
-    assert_eq!(
-        rewrite_archive_pointer_session(data_session_only, "parent-1", "fork-2"),
-        data_session_only,
-        "data-session must not match session attribute"
-    );
-
-    let data_session_and_exact = indoc! {r#"
-        <compaction-summary>
-        ## Progress
-        <archived-transcript data-session="parent-1" session="parent-1" command="ox sessions show parent-1 --full" />
-        </compaction-summary>"#
-    };
-    let expected_exact = indoc! {r#"
-        <compaction-summary>
-        ## Progress
-        <archived-transcript data-session="parent-1" session="fork-2" command="ox sessions show fork-2 --full" />
-        </compaction-summary>"#
-    };
-    assert_eq!(
-        rewrite_archive_pointer_session(data_session_and_exact, "parent-1", "fork-2"),
-        expected_exact,
-        "only the exact session and command attributes should be rewritten"
-    );
-}
-
-#[test]
-fn parse_compaction_summary_preserves_embedded_closing_tag_and_envelope_metadata() {
-    let wrapped = indoc! {r#"
-        <compaction-summary>
-        ## Goal
-        Fixed parser handling of literal `</compaction-summary>` markers in prose.
-
-        ## Progress
-        Still working on follow-ups.
-
-        <active-skills>
-        <skill name="rust">
-        Follow Rust style.
-        </skill>
-        </active-skills>
-
-        <archived-transcript session="session-42" seq="0..=9" command="ox sessions show session-42 --full" />
-        </compaction-summary>"#
-    };
-
-    let parsed = parse_compaction_summary(wrapped).expect("parse wrapped summary");
-    assert!(
-        parsed
-            .summary
-            .contains("literal `</compaction-summary>` markers")
-    );
-    assert!(parsed.summary.contains("Still working on follow-ups."));
-    assert!(parsed.summary.contains("<active-skills>"));
-    assert_eq!(parsed.archived_session_id.as_deref(), Some("session-42"));
-    assert_eq!(parsed.archived_seq_range, Some((0, 9)));
-
-    let messages = [Message::user(wrapped)];
-    let prior = extract_prior_summary(&messages).expect("extract prior summary");
-    assert!(prior.contains("Still working on follow-ups."));
-    assert!(prior.contains("<active-skills>"));
-    assert!(prior.contains(r#"session="session-42""#));
+    let tracked = Message::user(spoofed).with_compaction(CompactionMetadata {
+        summary: "x".to_owned(),
+        ..CompactionMetadata::default()
+    });
+    assert!(has_leading_compaction_summary(&[tracked]));
 }
 
 fn write_skill(
@@ -1318,6 +1083,12 @@ fn write_skill(
 async fn capturing_compactor_plugin(
     summary: &'static str,
 ) -> (PluginManager, Arc<StdMutex<Option<Value>>>) {
+    capturing_compactor_plugin_with_reply(json!({ "summary": summary })).await
+}
+
+async fn capturing_compactor_plugin_with_reply(
+    reply: Value,
+) -> (PluginManager, Arc<StdMutex<Option<Value>>>) {
     let captured = Arc::new(StdMutex::new(None));
     let captured_ref = Arc::clone(&captured);
     let compactor = Arc::new(
@@ -1327,7 +1098,7 @@ async fn capturing_compactor_plugin(
         })
         .on_request("compaction/compact", move |params| {
             *captured_ref.lock().expect("lock captured params") = Some(params);
-            ScriptedReply::Result(json!({ "summary": summary }))
+            ScriptedReply::Result(reply.clone())
         })
         .connect()
         .await

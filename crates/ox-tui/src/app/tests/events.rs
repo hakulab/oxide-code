@@ -1,7 +1,6 @@
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::compaction::CompactionTrigger;
@@ -1004,13 +1003,17 @@ fn rewind_preserves_plain_compaction_summary_card_before_first_prompt() {
 
 #[test]
 fn replace_transcript_from_messages_projects_compaction_summary_across_reset_paths() {
-    let summary_msg = Message::user(indoc! {r#"
-        <compaction-summary>
-        Earlier turns summarized.
-
-        <archived-transcript session="session-9" seq="1..=6" command="ox sessions show session-9 --full" />
-        </compaction-summary>"#
-    });
+    let summary_meta = ox_core::compaction::CompactionMetadata {
+        summary: "Earlier turns summarized.".into(),
+        archived_session_id: Some("session-9".into()),
+        archived_seq_range: Some((1, 6)),
+        ..ox_core::compaction::CompactionMetadata::default()
+    };
+    let summary_msg = Message::user(ox_core::compaction::render_compaction_summary(
+        &summary_meta,
+        None,
+    ))
+    .with_compaction(summary_meta);
     let expected_entries = vec![
         TranscriptEntry::CompactionSummary {
             summary: "Earlier turns summarized.".into(),

@@ -9,7 +9,7 @@ use crossterm::event::{Event, KeyCode};
 use futures_util::{Stream, stream};
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
-use ox_core::compaction::{CompactionOutcome, CompactionTrigger};
+use ox_core::compaction::{CompactionMetadata, CompactionOutcome, CompactionTrigger};
 use ox_core::message::Message;
 use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode};
 use ox_core::session::SessionStore;
@@ -48,7 +48,7 @@ async fn idle_auto_compaction_runs_once_per_window_and_respects_keep_recent() {
             Some(Box::pin(async move {
                 calls.fetch_add(1, Ordering::SeqCst);
                 let kept = vec![
-                    Message::user("<compaction-summary>\nIdle compacted.\n</compaction-summary>"),
+                    mock_compaction_summary_message(),
                     messages
                         .last()
                         .cloned()
@@ -949,12 +949,25 @@ fn sample_history() -> Vec<Message> {
     ]
 }
 
+fn mock_compaction_summary_message() -> Message {
+    Message::user("<compaction-summary>\nIdle compacted.\n</compaction-summary>").with_compaction(
+        CompactionMetadata {
+            summary: "Idle compacted.".into(),
+            ..CompactionMetadata::default()
+        },
+    )
+}
+
 fn mock_compaction_outcome() -> CompactionOutcome {
     CompactionOutcome {
         before_messages: 4,
         after_messages: 2,
         compacted_prefix_len: 2,
         summary: "<compaction-summary>\nIdle compacted.\n</compaction-summary>".into(),
+        metadata: CompactionMetadata {
+            summary: "Idle compacted.".into(),
+            ..CompactionMetadata::default()
+        },
         trigger: CompactionTrigger::Auto,
         active_skills: Vec::new(),
     }

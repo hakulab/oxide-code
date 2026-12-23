@@ -18,8 +18,7 @@ use super::{
 };
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{
-    CompactionError, CompactionTrigger, SUMMARY_OPEN_TAG, extract_prior_summary,
-    parse_compaction_summary,
+    CompactionError, CompactionTrigger, SUMMARY_OPEN_TAG, has_leading_compaction_summary,
 };
 use crate::context::compute_agent_context_metadata;
 use crate::hooks::{HookEvent, HookRunner};
@@ -84,17 +83,18 @@ async fn manual_compact_persists_refreshes_system_and_dispatches_to_plugin() {
         .expect("persisted compaction");
     assert_eq!(latest.up_to_seq, 1);
     assert_eq!(latest.trigger, "manual");
-    let parsed = parse_compaction_summary(&latest.summary).expect("parse persisted summary");
-    assert_eq!(parsed.summary, "## Goal\nPlugin summary");
+    assert_eq!(latest.summary, "## Goal\nPlugin summary");
+    assert_eq!(latest.archived_start_seq, Some(0));
+    assert_eq!(latest.archived_end_seq, Some(1));
     assert_eq!(
-        parsed.archived_session_id.as_deref(),
+        latest.metadata().archived_session_id.as_deref(),
         Some("session-compact")
     );
-    assert_eq!(parsed.archived_seq_range, Some((0, 1)));
+    assert_eq!(latest.metadata().archived_seq_range, Some((0, 1)));
     assert_eq!(
-        parse_compaction_summary(&outcome.summary),
-        Some(parsed),
-        "in-memory outcome summary should match persisted summary"
+        outcome.metadata,
+        latest.metadata(),
+        "in-memory outcome metadata should match persisted compaction record"
     );
 }
 
@@ -253,14 +253,15 @@ async fn detached_compact_and_commit_compaction_persists_epoch_and_updates_messa
         .expect("persisted compaction");
     assert_eq!(latest.up_to_seq, 1);
     assert_eq!(latest.trigger, "manual");
-    let parsed = parse_compaction_summary(&latest.summary).expect("parse persisted summary");
-    assert_eq!(parsed.summary, "## Goal\nDetached summary");
+    assert_eq!(latest.summary, "## Goal\nDetached summary");
+    assert_eq!(latest.archived_start_seq, Some(0));
+    assert_eq!(latest.archived_end_seq, Some(1));
     assert_eq!(
-        parsed.archived_session_id.as_deref(),
+        latest.metadata().archived_session_id.as_deref(),
         Some("session-detached")
     );
-    assert_eq!(parsed.archived_seq_range, Some((0, 1)));
-    assert_eq!(parse_compaction_summary(&outcome.summary), Some(parsed));
+    assert_eq!(latest.metadata().archived_seq_range, Some((0, 1)));
+    assert_eq!(outcome.metadata, latest.metadata());
 
     let reloaded = guard
         .load_active_messages("session-detached")
@@ -690,8 +691,8 @@ async fn auto_compact_retries_transient_failure_and_succeeds() {
     });
     let compacted_messages = compacted_messages.expect("expected auto-compacted event");
     assert!(
-        extract_prior_summary(compacted_messages).is_some(),
-        "Compacted event messages must start with <compaction-summary>"
+        has_leading_compaction_summary(compacted_messages),
+        "Compacted event messages must start with a compaction summary"
     );
     assert!(
         compacted_messages.len() >= 2,
@@ -1389,7 +1390,9 @@ async fn consecutive_text_only_runs_pause_auto_compaction_until_usage_drops_or_m
 
     assert_eq!(compactions, [2, 5, 7]);
     assert_eq!(warnings, [2, 5]);
-    assert!(extract_prior_summary(&wire.recorded_requests()[1].messages).is_some());
+    assert!(has_leading_compaction_summary(
+        &wire.recorded_requests()[1].messages
+    ));
 }
 
 #[tokio::test]
@@ -1540,7 +1543,9 @@ async fn missing_compactor_plugin_skips_auto_compaction_without_tripping_breaker
         )),
         "auto-compaction should run once a compactor plugin becomes available: {third_events:?}"
     );
-    assert!(extract_prior_summary(&wire.recorded_requests()[2].messages).is_some());
+    assert!(has_leading_compaction_summary(
+        &wire.recorded_requests()[2].messages
+    ));
 }
 
 fn compacted_session_fixture() -> SessionStore {

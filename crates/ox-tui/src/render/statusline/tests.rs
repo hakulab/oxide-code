@@ -348,6 +348,10 @@ fn statusline_input_falls_back_to_estimated_tokens_after_compaction_on_non_empty
                 <compaction-summary>
                 Carried over goal and active tasks.
                 </compaction-summary>"
+            })
+            .with_compaction(ox_core::compaction::CompactionMetadata {
+                summary: "Carried over goal and active tasks.".into(),
+                ..ox_core::compaction::CompactionMetadata::default()
             }),
             Message::user("Continue implementing the fix."),
         ],

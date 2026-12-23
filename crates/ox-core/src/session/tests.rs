@@ -607,14 +607,10 @@ fn active_user_turn_rewind_and_fork_preserve_compaction_boundary() {
     let a1 = store
         .append_message("session-active", &Message::assistant("a1"))
         .expect("append a1");
-    let summary = indoc! {"
-        <compaction-summary>
-        Archived u0..a1
-        </compaction-summary>"
-    };
-    store
-        .record_compaction("session-active", a1.seq, summary, "manual")
+    let compaction = store
+        .record_compaction("session-active", a1.seq, "Archived u0..a1", "manual")
         .expect("record compaction");
+    let expected_summary = compaction.to_summary_message();
     store
         .append_message("session-active", &Message::user("u2"))
         .expect("append u2");
@@ -636,7 +632,7 @@ fn active_user_turn_rewind_and_fork_preserve_compaction_boundary() {
         store
             .load_active_messages(&forked.id)
             .expect("load forked active"),
-        vec![Message::user(summary), Message::user("u2")]
+        vec![expected_summary.clone(), Message::user("u2")]
     );
     assert_eq!(
         store
@@ -656,9 +652,9 @@ fn active_user_turn_rewind_and_fork_preserve_compaction_boundary() {
             .load_active_messages("session-active")
             .expect("load rewound active"),
         vec![
-            Message::user(summary),
+            expected_summary,
             Message::user("u2"),
-            Message::assistant("a2"),
+            Message::assistant("a2")
         ]
     );
     assert_eq!(
@@ -1063,12 +1059,7 @@ fn compaction_persistence_and_fork() {
     store.append_message("s1", &Message::user("u2")).unwrap();
 
     let rec = store
-        .record_compaction(
-            "s1",
-            1,
-            "<compaction-summary>S1</compaction-summary>",
-            "auto",
-        )
+        .record_compaction("s1", 1, "S1", "auto")
         .expect("record compaction");
     assert_eq!(rec.up_to_seq, 1);
     assert_eq!(store.latest_compaction("s1").unwrap(), Some(rec.clone()));
@@ -1076,10 +1067,7 @@ fn compaction_persistence_and_fork() {
     // Active messages replace seq 0..=1 with the summary and keep seq 2, 3, 4.
     let active = store.load_active_messages("s1").expect("load active");
     assert_eq!(active.len(), 4);
-    assert_eq!(
-        active[0],
-        Message::user("<compaction-summary>S1</compaction-summary>")
-    );
+    assert_eq!(active[0], rec.to_summary_message());
     assert_eq!(active[1], Message::user("u1"));
     assert_eq!(active[3], Message::user("u2"));
     // Full history remains non-destructively intact.
@@ -1121,7 +1109,7 @@ fn fork_before_compaction_excludes_boundary_compaction_and_preserves_earlier_epo
     ] {
         store.append_message("s-multi", &msg).unwrap();
     }
-    store
+    let epoch1_compaction = store
         .record_compaction("s-multi", 1, EPOCH_SUMMARY_ONE, "manual")
         .unwrap();
     store
@@ -1164,7 +1152,7 @@ fn fork_before_compaction_excludes_boundary_compaction_and_preserves_earlier_epo
     assert_eq!(
         store.load_active_messages(&epoch2_fork.id).unwrap(),
         vec![
-            Message::user(EPOCH_SUMMARY_ONE),
+            epoch1_compaction.to_summary_message(),
             Message::user("e2 user"),
             Message::assistant("e2 assistant"),
         ]
@@ -1187,16 +1175,17 @@ fn fork_session_rewrites_archived_transcript_session_pointer_to_fork_id() {
         store.append_message("parent-compact", &msg).unwrap();
     }
 
-    let summary_with_pointer = indoc! {r#"
-        <compaction-summary>
-        ## Goal
-        Archived parent transcript.
-
-        <archived-transcript session="parent-compact" seq="0..=1" command="ox sessions show parent-compact --full" />
-        </compaction-summary>"#
-    };
     store
-        .record_compaction("parent-compact", 1, summary_with_pointer, "manual")
+        .record_compaction_structured(
+            "parent-compact",
+            1,
+            &super::CompactionInsert {
+                summary: "## Goal\nArchived parent transcript.",
+                trigger: "manual",
+                archived_seq_range: Some((0, 1)),
+                ..Default::default()
+            },
+        )
         .expect("record parent compaction");
 
     let forked = store
@@ -1207,51 +1196,45 @@ fn fork_session_rewrites_archived_transcript_session_pointer_to_fork_id() {
         .latest_compaction(&forked.id)
         .expect("load forked compaction")
         .expect("forked session should retain compaction record");
-    assert!(!forked_compaction.summary.contains("parent-compact"));
-    assert!(
-        forked_compaction
-            .summary
-            .contains(&format!("ox sessions show {} --full", forked.id))
-    );
-
-    let parsed = crate::compaction::parse_compaction_summary(&forked_compaction.summary)
-        .expect("parse forked compaction summary");
     assert_eq!(
-        parsed.archived_session_id.as_deref(),
+        forked_compaction.summary,
+        "## Goal\nArchived parent transcript."
+    );
+    assert_eq!(forked_compaction.archived_start_seq, Some(0));
+    assert_eq!(forked_compaction.archived_end_seq, Some(1));
+
+    let forked_meta = forked_compaction.metadata();
+    assert_eq!(
+        forked_meta.archived_session_id.as_deref(),
         Some(forked.id.as_str())
     );
-    assert_eq!(parsed.archived_seq_range, Some((0, 1)));
+    assert_eq!(forked_meta.archived_seq_range, Some((0, 1)));
+    let forked_summary_msg = forked_compaction.to_summary_message();
+    let [
+        ContentBlock::Text {
+            text: forked_rendered,
+        },
+    ] = forked_summary_msg.content.as_slice()
+    else {
+        panic!("expected single text block in rendered forked summary");
+    };
+    assert!(!forked_rendered.contains("parent-compact"));
+    assert!(forked_rendered.contains(&format!("ox sessions show {} --full", forked.id)));
 
     // Parent compaction record remains untouched.
     let parent_compaction = store
         .latest_compaction("parent-compact")
         .unwrap()
         .expect("parent compaction");
-    let parent_parsed = crate::compaction::parse_compaction_summary(&parent_compaction.summary)
-        .expect("parse parent compaction summary");
     assert_eq!(
-        parent_parsed.archived_session_id.as_deref(),
+        parent_compaction.metadata().archived_session_id.as_deref(),
         Some("parent-compact")
     );
 }
 
-const EPOCH_SUMMARY_ONE: &str = indoc! {"
-    <compaction-summary>
-    Summary one
-    </compaction-summary>"
-};
-
-const EPOCH_SUMMARY_TWO: &str = indoc! {"
-    <compaction-summary>
-    Summary two
-    </compaction-summary>"
-};
-
-const EPOCH_SUMMARY_TWO_REVISED: &str = indoc! {"
-    <compaction-summary>
-    Summary two revised
-    </compaction-summary>"
-};
+const EPOCH_SUMMARY_ONE: &str = "Summary one";
+const EPOCH_SUMMARY_TWO: &str = "Summary two";
+const EPOCH_SUMMARY_TWO_REVISED: &str = "Summary two revised";
 
 #[test]
 fn list_session_epochs_tracks_initial_single_and_multiple_compactions() {
@@ -1384,7 +1367,7 @@ fn load_hydrated_active_messages_hydrates_blobs_and_errors_on_missing_blob() {
     store
         .append_message("s1", &Message::user("before compaction"))
         .expect("append pre-compaction message");
-    store
+    let compaction = store
         .record_compaction("s1", 0, "summary-0", "manual")
         .expect("record compaction");
     store
@@ -1394,7 +1377,10 @@ fn load_hydrated_active_messages_hydrates_blobs_and_errors_on_missing_blob() {
     let hydrated = store
         .load_hydrated_active_messages("s1")
         .expect("load hydrated active messages");
-    assert_eq!(hydrated, vec![Message::user("summary-0"), attachment_msg]);
+    assert_eq!(
+        hydrated,
+        vec![compaction.to_summary_message(), attachment_msg]
+    );
 
     store
         .conn
@@ -1429,7 +1415,7 @@ fn load_recent_messages_returns_tail_in_chronological_order_and_respects_compact
     let last_two = (vec![Message::user("m2"), Message::assistant("m3")], false);
     assert_eq!(store.load_recent_messages("s1", 2).unwrap(), last_two);
 
-    store
+    let compaction = store
         .record_compaction("s1", 1, "summary-0-1", "manual")
         .unwrap();
     assert_eq!(store.load_recent_messages("s1", 2).unwrap(), last_two);
@@ -1438,7 +1424,7 @@ fn load_recent_messages_returns_tail_in_chronological_order_and_respects_compact
     assert_eq!(
         messages,
         vec![
-            Message::user("summary-0-1"),
+            compaction.to_summary_message(),
             Message::user("m2"),
             Message::assistant("m3"),
         ]
@@ -2547,14 +2533,16 @@ fn loaded_skills_and_compaction_active_skills_round_trip_across_resume_fork_and_
         vec!["rust"]
     );
 
-    let summary_text = "<compaction-summary>Compacted</compaction-summary>";
+    let summary_text = "Compacted";
     let record = store
         .record_compaction_with_skills("s-skills", 1, summary_text, "manual", &["rust".to_owned()])
         .expect("record compaction with skills");
     assert_eq!(record.active_skills, vec!["rust"]);
     assert_eq!(
         record.to_summary_message(),
-        Message::user(summary_text).with_loaded_skills(vec!["rust".into()])
+        Message::user("<compaction-summary>\nCompacted\n</compaction-summary>")
+            .with_loaded_skills(vec!["rust".into()])
+            .with_compaction(record.metadata())
     );
 
     let active = store
