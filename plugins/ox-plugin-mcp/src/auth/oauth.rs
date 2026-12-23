@@ -1590,7 +1590,7 @@ mod tests {
         let uri = server.uri();
         let client = reqwest::Client::new();
 
-        // Mismatched-state error probe is ignored; matching-state error returns AuthorizationDenied.
+        // Ignore mismatched-state error probes and deny only when the state matches.
         let (tx, rx) = tokio::sync::oneshot::channel::<String>();
         let cb_client = client.clone();
         let driver = tokio::spawn(async move {

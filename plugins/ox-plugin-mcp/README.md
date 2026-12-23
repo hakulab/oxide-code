@@ -151,7 +151,7 @@ headers = { Authorization = "Bearer token" }
 | `bearer_token_file`     | `string`              | Unset     | Path to a secret file whose trimmed UTF-8 contents set `Authorization: Bearer <token>` (ignored if already set)                                                                                     |
 | `auth_command`          | `string[]`            | Unset     | Command printing a plain-text bearer token or JSON object (`token` / `access_token` plus optional `expires_at` / `expires_in`) to stdout (ignored if `Authorization` or `bearer_token_file` is set) |
 | `auth_command_ttl_secs` | `integer`             | Unset     | Fallback cache TTL in seconds (`≥ 1`) for `auth_command` tokens when stdout does not include an explicit expiry                                                                                     |
-| `oauth`                 | `table`               | Unset     | [OAuth 2.1 + PKCE](#oauth-21--pkce-serversnameoauth) authentication configuration for this server                                                                                                   |
+| `oauth`                 | `table`               | Unset     | [OAuth 2.1 + PKCE] authentication configuration for this server                                                                                                                                     |
 | `extra_ca_certs`        | `string[]`            | `[]`      | PEM CA certificate bundle paths (when non-empty, replaces the system trust store for this server)                                                                                                   |
 | `no_proxy`              | `boolean`             | `false`   | Disable system and environment HTTP proxies for this server                                                                                                                                         |
 | `timeout_ms`            | `integer`             | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `30000`)                                                                                                         |
@@ -216,5 +216,6 @@ Subcommand: `ox-plugin-mcp auth <server>` runs the interactive OAuth 2.1 + PKCE 
 [^mcp-optional]: MCP servers that return JSON-RPC `-32601` (`method not found`) for `tools/list` or `prompts/list`, or omit `capabilities.prompts`, are treated as having no tools or prompts respectively.
 
 [CLI Reference]: ../../docs/reference/core/cli.md#ox-mcp
+[OAuth 2.1 + PKCE]: #oauth-21--pkce-serversnameoauth
 [Official Plugins]: ../../docs/reference/plugins/index.md
 [Plugin Protocol]: ../../docs/reference/plugins/protocol.md
