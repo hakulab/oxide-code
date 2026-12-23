@@ -17,8 +17,9 @@ use serde_json::json;
 
 use super::{ctrl, key, render_buffer, rounded_box_bounds, row_text, test_app, type_text};
 use crate::app::{
-    App, AppAction, CODE_BLOCK_COPIED_TTL, CodeBlockId, CodeBlockSurface, FullscreenMode,
-    MAX_TASK_PREVIEW_ENTRIES, ResumePreviewTarget, ResumeState, TaskId, TranscriptEntry,
+    App, AppAction, CODE_BLOCK_COPIED_TTL, CodeBlockId, CodeBlockSurface, EntryViewerSource,
+    FullscreenMode, MAX_TASK_PREVIEW_ENTRIES, ResumePreviewTarget, ResumeState, TaskId,
+    TranscriptEntry,
 };
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
@@ -2697,6 +2698,198 @@ fn stale_transcript_toggle_clicks_ignore_out_of_range_indices_on_all_surfaces() 
         panic!("expected task preview");
     };
     assert!(preview_state.expand.overrides().is_empty());
+}
+
+#[test]
+fn entry_viewer_mouse_show_all_scroll_copy_shift_bypass_and_collapse() {
+    let lines_25: String = (1..=25)
+        .map(|i| format!("entry-row-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut app = test_app();
+    push_completed_tool_turn(&mut app, "inspect", "read_big", &lines_25);
+    let tool_idx = app
+        .entries()
+        .iter()
+        .position(|e| matches!(e, crate::app::TranscriptEntry::ToolCall { .. }))
+        .expect("tool entry");
+    app.toggle_entry_expanded(tool_idx);
+
+    let main_buf = render_buffer(&app, 90, 26);
+    let (show_col, show_row) = find_text(&main_buf, "[Show all 25 lines]");
+    assert_eq!(app.handle_mouse(left_click(show_col, show_row)), None);
+    match app.fullscreen() {
+        Some(FullscreenMode::EntryViewer(state)) => {
+            assert_eq!(state.source, EntryViewerSource::Transcript);
+            assert_eq!(state.entry_idx, tool_idx);
+        }
+        other => panic!("expected EntryViewer from main transcript, got {other:?}"),
+    }
+
+    let viewer_buf = render_buffer(&app, 90, 14);
+    assert!(buffer_text(&viewer_buf).contains("entry-row-01"));
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 10,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        }),
+        None
+    );
+    let scrolled_buf = render_buffer(&app, 90, 14);
+    assert!(
+        !buffer_text(&scrolled_buf).contains("entry-row-01")
+            && buffer_text(&scrolled_buf).contains("entry-row-04")
+    );
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 10,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        }),
+        None
+    );
+    let back_buf = render_buffer(&app, 90, 14);
+    assert!(buffer_text(&back_buf).contains("entry-row-01"));
+
+    let (copy_col, copy_row) = find_text(&back_buf, "c copy");
+    assert_eq!(
+        app.handle_mouse(left_click(copy_col, copy_row)),
+        Some(AppAction::CopyToClipboard(lines_25))
+    );
+
+    let (close_col, close_row) = find_text(&back_buf, "q/Esc close");
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: close_col,
+            row: close_row,
+            modifiers: KeyModifiers::SHIFT,
+        }),
+        None
+    );
+    assert!(
+        matches!(app.fullscreen(), Some(FullscreenMode::EntryViewer(_))),
+        "Shift+click must bypass mouse capture"
+    );
+    assert_eq!(app.handle_mouse(left_click(close_col, close_row)), None);
+    assert!(app.fullscreen().is_none());
+
+    let main_buf2 = render_buffer(&app, 90, 26);
+    let (hdr_col, hdr_row) = find_text(&main_buf2, "read_big");
+    assert_eq!(app.handle_mouse(left_click(hdr_col, hdr_row)), None);
+    assert!(
+        !app.is_entry_expanded(tool_idx),
+        "clicking elsewhere on an expanded entry must collapse it"
+    );
+}
+
+#[test]
+fn entry_viewer_opens_via_show_all_from_side_chat_task_preview_and_rewind() {
+    let lines_25: String = (1..=25)
+        .map(|i| format!("entry-row-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let side_lines_26: String = (1..=26)
+        .map(|i| format!("side-row-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut app = test_app();
+    push_completed_tool_turn(&mut app, "inspect", "read_big", &lines_25);
+
+    app.open_side_chat(None, "Side".into(), vec![Message::user("m1")], 1);
+    app.apply_side_chat_event(AgentEvent::ToolCallStart {
+        id: "side_t1".into(),
+        name: "side_read".into(),
+        arguments: json!({"path": "side.txt"}),
+        summary: Some("side.txt".into()),
+    });
+    app.apply_side_chat_event(AgentEvent::ToolResult {
+        call_id: "side_t1".into(),
+        name: "side_read".into(),
+        content: side_lines_26,
+        is_error: false,
+        display: None,
+    });
+    app.set_expanded(true);
+    let side_buf = render_buffer(&app, 120, 28);
+    let (side_show_col, side_show_row) = find_text(&side_buf, "[Show all 26 lines]");
+    assert_eq!(
+        app.handle_mouse(left_click(side_show_col, side_show_row)),
+        None
+    );
+    match app.fullscreen() {
+        Some(FullscreenMode::EntryViewer(state)) => {
+            assert_eq!(state.source, EntryViewerSource::SideChat);
+        }
+        other => panic!("expected EntryViewer from SideChat, got {other:?}"),
+    }
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.fullscreen().is_none());
+    app.close_side_chat();
+
+    app.apply_team_event(spawn_subagent_event(
+        "worker-1",
+        "inspecting task",
+        ox_core::subagent::TeammateState::Running,
+    ));
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "worker-1".into(),
+        event: AgentEvent::ToolCallStart {
+            id: "tp1".into(),
+            name: "task_read".into(),
+            arguments: json!({"path": "task.txt"}),
+            summary: Some("task.txt".into()),
+        },
+    });
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "worker-1".into(),
+        event: AgentEvent::ToolResult {
+            call_id: "tp1".into(),
+            name: "task_read".into(),
+            content: lines_25,
+            is_error: false,
+            display: None,
+        },
+    });
+    assert!(app.open_task_preview(0));
+    let tp_buf = render_buffer(&app, 90, 28);
+    let (tp_show_col, tp_show_row) = find_text(&tp_buf, "[Show all 25 lines]");
+    assert_eq!(app.handle_mouse(left_click(tp_show_col, tp_show_row)), None);
+    match app.fullscreen() {
+        Some(FullscreenMode::EntryViewer(state)) => {
+            assert_eq!(state.source, EntryViewerSource::TaskPreview);
+        }
+        other => panic!("expected EntryViewer from TaskPreview, got {other:?}"),
+    }
+    app.handle_key(key(KeyCode::Esc));
+    assert!(
+        matches!(app.fullscreen(), Some(FullscreenMode::TaskPreview(_))),
+        "Esc must restore wrapped TaskPreview"
+    );
+    app.close_task_preview();
+
+    type_text(&mut app, "/rewind");
+    app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))));
+    let rw_buf = render_buffer(&app, 90, 28);
+    let (rw_show_col, rw_show_row) = find_text(&rw_buf, "[Show all 25 lines]");
+    assert_eq!(app.handle_mouse(left_click(rw_show_col, rw_show_row)), None);
+    match app.fullscreen() {
+        Some(FullscreenMode::EntryViewer(state)) => {
+            assert_eq!(state.source, EntryViewerSource::Rewind);
+        }
+        other => panic!("expected EntryViewer from Rewind, got {other:?}"),
+    }
+    app.handle_key(key(KeyCode::Esc));
+    assert!(
+        matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))),
+        "Esc must restore wrapped Rewind"
+    );
 }
 
 fn copy_block_action(

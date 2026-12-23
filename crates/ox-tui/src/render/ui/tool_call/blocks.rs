@@ -8,6 +8,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr as _;
 
+use super::super::disclosure::{INLINE_HEAD_LINES, INLINE_MAX_BODY_LINES, INLINE_TAIL_LINES};
 use super::{
     DiffStats, GutterCtx, digit_width, push_gutter_line, push_gutter_markdown_line,
     push_truncated_notice, sanitize_body_line,
@@ -41,6 +42,15 @@ struct DiffBlock<'a> {
     omitted_lines: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+struct TextBlock<'a> {
+    title: Option<&'a str>,
+    content: &'a str,
+    is_error: bool,
+    truncated: bool,
+    omitted_lines: Option<usize>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DiffLineKind {
     Added,
@@ -65,16 +75,22 @@ pub(super) fn render_display_blocks(
     blocks: &[Cow<'_, DisplayBlock>],
     tool_target: Option<&str>,
     gutter_ctx: &GutterCtx<'_>,
-) {
+    inline_bounded: bool,
+) -> usize {
     let mut emitted_any = false;
+    let mut pre_omitted = 0usize;
     for block in blocks {
         if is_block_empty(block.as_ref(), tool_target) {
             continue;
         }
         if emitted_any {
-            out.push(Line::from(gutter_ctx.gutter.clone()));
+            if gutter_ctx.gutter.content.is_empty() {
+                out.push(Line::default());
+            } else {
+                out.push(Line::from(gutter_ctx.gutter.clone()));
+            }
         }
-        match block.as_ref() {
+        let omitted = match block.as_ref() {
             DisplayBlock::Code {
                 lang,
                 title,
@@ -93,6 +109,7 @@ pub(super) fn render_display_blocks(
                     omitted_lines: *omitted_lines,
                 },
                 gutter_ctx,
+                inline_bounded,
             ),
             DisplayBlock::Diff {
                 path,
@@ -116,22 +133,26 @@ pub(super) fn render_display_blocks(
                 },
                 tool_target,
                 gutter_ctx,
+                inline_bounded,
             ),
             DisplayBlock::Markdown {
                 title,
                 content,
                 truncated,
                 omitted_lines,
-            } => render_markdown_block(
-                out,
-                title.as_deref(),
-                content,
-                *truncated,
-                *omitted_lines,
-                gutter_ctx,
-            ),
+            } => {
+                render_markdown_block(
+                    out,
+                    title.as_deref(),
+                    content,
+                    *truncated,
+                    *omitted_lines,
+                    gutter_ctx,
+                );
+                0
+            }
             DisplayBlock::Fields { title, fields } => {
-                render_fields_block(out, title.as_deref(), fields, gutter_ctx);
+                render_fields_block(out, title.as_deref(), fields, gutter_ctx, inline_bounded)
             }
             DisplayBlock::Text {
                 title,
@@ -141,16 +162,21 @@ pub(super) fn render_display_blocks(
                 omitted_lines,
             } => render_text_block(
                 out,
-                title.as_deref(),
-                content,
-                *is_error,
-                *truncated,
-                *omitted_lines,
+                TextBlock {
+                    title: title.as_deref(),
+                    content,
+                    is_error: *is_error,
+                    truncated: *truncated,
+                    omitted_lines: *omitted_lines,
+                },
                 gutter_ctx,
+                inline_bounded,
             ),
-        }
+        };
+        pre_omitted = pre_omitted.saturating_add(omitted);
         emitted_any = true;
     }
+    pre_omitted
 }
 
 pub(super) fn is_block_empty(block: &DisplayBlock, tool_target: Option<&str>) -> bool {
@@ -199,7 +225,8 @@ fn render_code_block(
     out: &mut Vec<Line<'static>>,
     block: CodeBlock<'_>,
     gutter_ctx: &GutterCtx<'_>,
-) {
+    inline_bounded: bool,
+) -> usize {
     let title = block.title.and_then(sanitize_single_line_text);
     let lang = block.lang.and_then(sanitize_single_line_text);
 
@@ -218,10 +245,33 @@ fn render_code_block(
     let mut highlighter = lang
         .as_deref()
         .map_or_else(HighlightState::default, HighlightState::for_lang);
-    let raw_lines: Vec<&str> = block.content.lines().collect();
+    let total_raw = block.content.lines().count();
+    let bounded = inline_bounded && total_raw > INLINE_MAX_BODY_LINES;
+
+    let (line_pairs, skipped): (Vec<(usize, &str)>, usize) = if bounded {
+        let head = block.content.lines().take(INLINE_HEAD_LINES).enumerate();
+        let tail_start = total_raw - INLINE_TAIL_LINES;
+        let mut tail: Vec<&str> = block
+            .content
+            .lines()
+            .rev()
+            .take(INLINE_TAIL_LINES)
+            .collect();
+        tail.reverse();
+        let pairs = head
+            .chain(
+                tail.into_iter()
+                    .enumerate()
+                    .map(|(offset, line)| (tail_start + offset, line)),
+            )
+            .collect();
+        (pairs, total_raw - INLINE_HEAD_LINES - INLINE_TAIL_LINES)
+    } else {
+        (block.content.lines().enumerate().collect(), 0)
+    };
 
     if let Some(start) = block.start_line {
-        let max_line_no = start.saturating_add(raw_lines.len().saturating_sub(1));
+        let max_line_no = start.saturating_add(total_raw.saturating_sub(1));
         let num_w = digit_width(max_line_no);
         let sep = if gutter_ctx.ascii { "| " } else { "│ " };
         let prefix_w = num_w + 1 + sep.width();
@@ -231,7 +281,7 @@ fn render_code_block(
         );
         let fits_gutter_and_num = gutter_ctx.body_width > prefix_w;
 
-        for (idx, raw_line) in raw_lines.into_iter().enumerate() {
+        for (idx, raw_line) in line_pairs {
             let line_no = start.saturating_add(idx);
             let num_prefix = Span::styled(
                 format!("{line_no:>num_w$} {sep}"),
@@ -240,8 +290,8 @@ fn render_code_block(
             let code_spans = highlighter.highlight_line(raw_line, gutter_ctx.theme);
             if fits_gutter_and_num {
                 let options = WrapOptions::new(gutter_ctx.width)
-                    .initial_indent(vec![gutter_ctx.gutter.clone(), num_prefix])
-                    .subsequent_indent(vec![gutter_ctx.gutter.clone(), cont_prefix.clone()]);
+                    .initial_indent(gutter_indent(gutter_ctx, num_prefix))
+                    .subsequent_indent(gutter_indent(gutter_ctx, cont_prefix.clone()));
                 out.extend(wrap_owned_line(Line::from(code_spans), &options));
             } else {
                 let mut spans = Vec::with_capacity(code_spans.len() + 1);
@@ -251,15 +301,17 @@ fn render_code_block(
             }
         }
     } else {
-        for raw_line in raw_lines {
+        for (_, raw_line) in line_pairs {
             let code_spans = highlighter.highlight_line(raw_line, gutter_ctx.theme);
             push_gutter_line(out, Line::from(code_spans), gutter_ctx);
         }
     }
 
-    if block.truncated {
+    if !bounded && block.truncated {
         push_truncated_notice(out, block.omitted_lines, gutter_ctx);
     }
+
+    skipped
 }
 
 fn render_diff_block(
@@ -267,7 +319,8 @@ fn render_diff_block(
     block: DiffBlock<'_>,
     tool_target: Option<&str>,
     gutter_ctx: &GutterCtx<'_>,
-) {
+    inline_bounded: bool,
+) -> usize {
     let theme = gutter_ctx.theme;
     let clean_path = block.path.and_then(sanitize_single_line_text);
     let suppress_path =
@@ -290,23 +343,54 @@ fn render_diff_block(
     }
 
     let hunks = parse_unified_hunks(block.content);
-    if hunks.is_empty() {
-        for line in block.content.lines() {
-            let clean = sanitize_body_line(line);
-            let style = diff_fallback_line_style(&clean, theme);
-            push_gutter_line(
-                out,
-                Line::from(Span::styled(clean.into_owned(), style)),
-                gutter_ctx,
-            );
+    let skipped = if hunks.is_empty() {
+        let total_raw = block.content.lines().count();
+        if inline_bounded && total_raw > INLINE_MAX_BODY_LINES {
+            let mut tail: Vec<&str> = block
+                .content
+                .lines()
+                .rev()
+                .take(INLINE_TAIL_LINES)
+                .collect();
+            tail.reverse();
+            for line in block.content.lines().take(INLINE_HEAD_LINES).chain(tail) {
+                let clean = sanitize_body_line(line);
+                let style = diff_fallback_line_style(&clean, theme);
+                push_gutter_line(
+                    out,
+                    Line::from(Span::styled(clean.into_owned(), style)),
+                    gutter_ctx,
+                );
+            }
+            total_raw - INLINE_HEAD_LINES - INLINE_TAIL_LINES
+        } else {
+            for line in block.content.lines() {
+                let clean = sanitize_body_line(line);
+                let style = diff_fallback_line_style(&clean, theme);
+                push_gutter_line(
+                    out,
+                    Line::from(Span::styled(clean.into_owned(), style)),
+                    gutter_ctx,
+                );
+            }
+            0
         }
     } else {
-        render_diff_hunks(out, &hunks, block.lang, gutter_ctx);
-    }
+        let total_diff_lines: usize = hunks.iter().map(|h| h.lines.len()).sum();
+        if inline_bounded && total_diff_lines > INLINE_MAX_BODY_LINES {
+            render_diff_hunks_bounded(out, &hunks, block.lang, gutter_ctx, total_diff_lines);
+            total_diff_lines - INLINE_HEAD_LINES - INLINE_TAIL_LINES
+        } else {
+            render_diff_hunks(out, &hunks, block.lang, gutter_ctx);
+            0
+        }
+    };
 
-    if block.truncated {
+    if skipped == 0 && block.truncated {
         push_truncated_notice(out, block.omitted_lines, gutter_ctx);
     }
+
+    skipped
 }
 
 fn parse_hunk_header(line: &str) -> Option<(usize, usize)> {
@@ -395,7 +479,78 @@ fn render_diff_hunks(
     lang: Option<&str>,
     gutter_ctx: &GutterCtx<'_>,
 ) {
-    let theme = gutter_ctx.theme;
+    let (num_w, prefix_w, fits_line_numbers) = diff_gutter_metrics(hunks, gutter_ctx);
+    let clean_lang = lang.map(str::trim).filter(|s| !s.is_empty());
+
+    for (hunk_idx, hunk) in hunks.iter().enumerate() {
+        if hunk_idx > 0 {
+            push_diff_hunk_separator(out, num_w, fits_line_numbers, gutter_ctx);
+        }
+
+        let mut highlighter =
+            clean_lang.map_or_else(HighlightState::default, HighlightState::for_lang);
+        for diff_line in &hunk.lines {
+            push_diff_line(
+                out,
+                diff_line,
+                &mut highlighter,
+                num_w,
+                prefix_w,
+                fits_line_numbers,
+                gutter_ctx,
+            );
+        }
+    }
+}
+
+fn render_diff_hunks_bounded(
+    out: &mut Vec<Line<'static>>,
+    hunks: &[DiffHunk<'_>],
+    lang: Option<&str>,
+    gutter_ctx: &GutterCtx<'_>,
+    total_diff_lines: usize,
+) {
+    let (num_w, prefix_w, fits_line_numbers) = diff_gutter_metrics(hunks, gutter_ctx);
+    let clean_lang = lang.map(str::trim).filter(|s| !s.is_empty());
+    let tail_start = total_diff_lines - INLINE_TAIL_LINES;
+
+    let mut global_idx = 0usize;
+    let mut last_emitted_hunk: Option<usize> = None;
+    let mut highlighter = clean_lang.map_or_else(HighlightState::default, HighlightState::for_lang);
+    let mut active_hunk: Option<usize> = None;
+
+    for (hunk_idx, hunk) in hunks.iter().enumerate() {
+        for diff_line in &hunk.lines {
+            let in_head = global_idx < INLINE_HEAD_LINES;
+            let in_tail = global_idx >= tail_start;
+            if in_head || in_tail {
+                let crossing_within_region = last_emitted_hunk.is_some_and(|prev| prev != hunk_idx)
+                    && global_idx != tail_start;
+                if crossing_within_region {
+                    push_diff_hunk_separator(out, num_w, fits_line_numbers, gutter_ctx);
+                }
+                if active_hunk != Some(hunk_idx) {
+                    highlighter =
+                        clean_lang.map_or_else(HighlightState::default, HighlightState::for_lang);
+                    active_hunk = Some(hunk_idx);
+                }
+                push_diff_line(
+                    out,
+                    diff_line,
+                    &mut highlighter,
+                    num_w,
+                    prefix_w,
+                    fits_line_numbers,
+                    gutter_ctx,
+                );
+                last_emitted_hunk = Some(hunk_idx);
+            }
+            global_idx += 1;
+        }
+    }
+}
+
+fn diff_gutter_metrics(hunks: &[DiffHunk<'_>], gutter_ctx: &GutterCtx<'_>) -> (usize, usize, bool) {
     let max_line_no = hunks
         .iter()
         .flat_map(|h| h.lines.iter())
@@ -405,77 +560,81 @@ fn render_diff_hunks(
     let num_w = digit_width(max_line_no);
     let prefix_w = num_w + 3;
     let fits_line_numbers = gutter_ctx.body_width > prefix_w;
-    let clean_lang = lang.map(str::trim).filter(|s| !s.is_empty());
+    (num_w, prefix_w, fits_line_numbers)
+}
 
-    for (hunk_idx, hunk) in hunks.iter().enumerate() {
-        if hunk_idx > 0 {
-            let sep = if gutter_ctx.ascii { "..." } else { "⋮" };
-            let sep_text = if fits_line_numbers && !gutter_ctx.ascii {
-                format!("{sep:>num_w$}")
-            } else {
-                sep.to_owned()
-            };
-            push_gutter_line(
-                out,
-                Line::from(Span::styled(sep_text, theme.chrome.muted)),
-                gutter_ctx,
-            );
-        }
+fn push_diff_hunk_separator(
+    out: &mut Vec<Line<'static>>,
+    num_w: usize,
+    fits_line_numbers: bool,
+    gutter_ctx: &GutterCtx<'_>,
+) {
+    let sep = if gutter_ctx.ascii { "..." } else { "⋮" };
+    let sep_text = if fits_line_numbers && !gutter_ctx.ascii {
+        format!("{sep:>num_w$}")
+    } else {
+        sep.to_owned()
+    };
+    push_gutter_line(
+        out,
+        Line::from(Span::styled(sep_text, gutter_ctx.theme.chrome.muted)),
+        gutter_ctx,
+    );
+}
 
-        let mut highlighter =
-            clean_lang.map_or_else(HighlightState::default, HighlightState::for_lang);
+fn push_diff_line(
+    out: &mut Vec<Line<'static>>,
+    diff_line: &DiffLine<'_>,
+    highlighter: &mut HighlightState,
+    num_w: usize,
+    prefix_w: usize,
+    fits_line_numbers: bool,
+    gutter_ctx: &GutterCtx<'_>,
+) {
+    let theme = gutter_ctx.theme;
+    let (line_no, sign, gutter_style, code_spans) = match diff_line.kind {
+        DiffLineKind::Added => (
+            diff_line.new_no,
+            '+',
+            theme.diff.added.add_modifier(Modifier::DIM),
+            highlight_diff_line(highlighter, diff_line.text, theme.diff.added, theme),
+        ),
+        DiffLineKind::Removed => (
+            diff_line.old_no,
+            '-',
+            theme.diff.removed.add_modifier(Modifier::DIM),
+            highlight_diff_line(highlighter, diff_line.text, theme.diff.removed, theme),
+        ),
+        DiffLineKind::Context => (
+            diff_line.new_no,
+            ' ',
+            theme.chrome.muted,
+            highlight_context_line(highlighter, diff_line.text, theme),
+        ),
+        DiffLineKind::Meta => (
+            None,
+            ' ',
+            theme.chrome.muted,
+            vec![Span::styled(
+                sanitize_body_line(diff_line.text).into_owned(),
+                theme.chrome.muted,
+            )],
+        ),
+    };
 
-        for diff_line in &hunk.lines {
-            let (line_no, sign, gutter_style, code_spans) = match diff_line.kind {
-                DiffLineKind::Added => (
-                    diff_line.new_no,
-                    '+',
-                    theme.diff.added.add_modifier(Modifier::DIM),
-                    highlight_diff_line(&mut highlighter, diff_line.text, theme.diff.added, theme),
-                ),
-                DiffLineKind::Removed => (
-                    diff_line.old_no,
-                    '-',
-                    theme.diff.removed.add_modifier(Modifier::DIM),
-                    highlight_diff_line(
-                        &mut highlighter,
-                        diff_line.text,
-                        theme.diff.removed,
-                        theme,
-                    ),
-                ),
-                DiffLineKind::Context => (
-                    diff_line.new_no,
-                    ' ',
-                    theme.chrome.muted,
-                    highlight_context_line(&mut highlighter, diff_line.text, theme),
-                ),
-                DiffLineKind::Meta => (
-                    None,
-                    ' ',
-                    theme.chrome.muted,
-                    vec![Span::styled(
-                        sanitize_body_line(diff_line.text).into_owned(),
-                        theme.chrome.muted,
-                    )],
-                ),
-            };
-
-            if fits_line_numbers {
-                let num_str = line_no.map_or_else(|| " ".repeat(num_w), |n| format!("{n:>num_w$}"));
-                let prefix = Span::styled(format!("{num_str} {sign} "), gutter_style);
-                let cont = Span::styled(" ".repeat(prefix_w), gutter_style);
-                let options = WrapOptions::new(gutter_ctx.width)
-                    .initial_indent(vec![gutter_ctx.gutter.clone(), prefix])
-                    .subsequent_indent(vec![gutter_ctx.gutter.clone(), cont]);
-                out.extend(wrap_owned_line(Line::from(code_spans), &options));
-            } else {
-                let mut spans = Vec::with_capacity(code_spans.len() + 1);
-                spans.push(Span::styled(format!("{sign} "), gutter_style));
-                spans.extend(code_spans);
-                push_gutter_line(out, Line::from(spans), gutter_ctx);
-            }
-        }
+    if fits_line_numbers {
+        let num_str = line_no.map_or_else(|| " ".repeat(num_w), |n| format!("{n:>num_w$}"));
+        let prefix = Span::styled(format!("{num_str} {sign} "), gutter_style);
+        let cont = Span::styled(" ".repeat(prefix_w), gutter_style);
+        let options = WrapOptions::new(gutter_ctx.width)
+            .initial_indent(gutter_indent(gutter_ctx, prefix))
+            .subsequent_indent(gutter_indent(gutter_ctx, cont));
+        out.extend(wrap_owned_line(Line::from(code_spans), &options));
+    } else {
+        let mut spans = Vec::with_capacity(code_spans.len() + 1);
+        spans.push(Span::styled(format!("{sign} "), gutter_style));
+        spans.extend(code_spans);
+        push_gutter_line(out, Line::from(spans), gutter_ctx);
     }
 }
 
@@ -572,7 +731,8 @@ fn render_fields_block(
     title: Option<&str>,
     fields: &[DisplayField],
     gutter_ctx: &GutterCtx<'_>,
-) {
+    inline_bounded: bool,
+) -> usize {
     if let Some(t) = title.and_then(sanitize_single_line_text) {
         push_gutter_line(
             out,
@@ -581,7 +741,7 @@ fn render_fields_block(
         );
     }
     if fields.is_empty() {
-        return;
+        return 0;
     }
 
     let sanitized: Vec<(String, String)> = fields
@@ -599,29 +759,51 @@ fn render_fields_block(
         .min(MAX_FIELD_KEY_COLS)
         .min(gutter_ctx.body_width.saturating_sub(4).max(1));
 
-    for (key, value) in sanitized {
-        let formatted_key = format_aligned_key(&key, key_col_w, gutter_ctx.ascii);
-        let key_prefix = Span::styled(format!("{formatted_key}: "), gutter_ctx.theme.chrome.muted);
-        let prefix_w = key_prefix.width();
-        if gutter_ctx.body_width > prefix_w {
-            let cont_prefix = Span::styled(" ".repeat(prefix_w), gutter_ctx.theme.chrome.muted);
-            let options = WrapOptions::new(gutter_ctx.width)
-                .initial_indent(vec![gutter_ctx.gutter.clone(), key_prefix])
-                .subsequent_indent(vec![gutter_ctx.gutter.clone(), cont_prefix]);
-            out.extend(wrap_line(
-                &Line::from(Span::styled(value.as_str(), gutter_ctx.theme.tool.body)),
-                &options,
-            ));
-        } else {
-            push_gutter_line(
-                out,
-                Line::from(vec![
-                    Span::styled(format!("{key}: "), gutter_ctx.theme.chrome.muted),
-                    Span::styled(value, gutter_ctx.theme.tool.body),
-                ]),
-                gutter_ctx,
-            );
+    let bounded = inline_bounded && sanitized.len() > INLINE_MAX_BODY_LINES;
+    if bounded {
+        for (key, value) in sanitized[..INLINE_HEAD_LINES]
+            .iter()
+            .chain(&sanitized[sanitized.len() - INLINE_TAIL_LINES..])
+        {
+            push_field_row(out, key, value, key_col_w, gutter_ctx);
         }
+        sanitized.len() - INLINE_HEAD_LINES - INLINE_TAIL_LINES
+    } else {
+        for (key, value) in &sanitized {
+            push_field_row(out, key, value, key_col_w, gutter_ctx);
+        }
+        0
+    }
+}
+
+fn push_field_row(
+    out: &mut Vec<Line<'static>>,
+    key: &str,
+    value: &str,
+    key_col_w: usize,
+    gutter_ctx: &GutterCtx<'_>,
+) {
+    let formatted_key = format_aligned_key(key, key_col_w, gutter_ctx.ascii);
+    let key_prefix = Span::styled(format!("{formatted_key}: "), gutter_ctx.theme.chrome.muted);
+    let prefix_w = key_prefix.width();
+    if gutter_ctx.body_width > prefix_w {
+        let cont_prefix = Span::styled(" ".repeat(prefix_w), gutter_ctx.theme.chrome.muted);
+        let options = WrapOptions::new(gutter_ctx.width)
+            .initial_indent(gutter_indent(gutter_ctx, key_prefix))
+            .subsequent_indent(gutter_indent(gutter_ctx, cont_prefix));
+        out.extend(wrap_line(
+            &Line::from(Span::styled(value, gutter_ctx.theme.tool.body)),
+            &options,
+        ));
+    } else {
+        push_gutter_line(
+            out,
+            Line::from(vec![
+                Span::styled(format!("{key}: "), gutter_ctx.theme.chrome.muted),
+                Span::styled(value.to_owned(), gutter_ctx.theme.tool.body),
+            ]),
+            gutter_ctx,
+        );
     }
 }
 
@@ -636,38 +818,67 @@ fn format_aligned_key(key: &str, col_width: usize, ascii: bool) -> String {
 
 fn render_text_block(
     out: &mut Vec<Line<'static>>,
-    title: Option<&str>,
-    content: &str,
-    is_error: bool,
-    truncated: bool,
-    omitted_lines: Option<usize>,
+    block: TextBlock<'_>,
     gutter_ctx: &GutterCtx<'_>,
-) {
-    let title_style = if is_error {
+    inline_bounded: bool,
+) -> usize {
+    let title_style = if block.is_error {
         gutter_ctx.theme.tool.error
     } else {
         gutter_ctx.theme.chrome.muted
     };
-    let body_style = if is_error {
+    let body_style = if block.is_error {
         gutter_ctx.theme.tool.error
     } else {
         gutter_ctx.theme.tool.body
     };
 
-    if let Some(t) = title.and_then(sanitize_single_line_text) {
+    if let Some(t) = block.title.and_then(sanitize_single_line_text) {
         push_gutter_line(out, Line::from(Span::styled(t, title_style)), gutter_ctx);
     }
 
-    for line in content.lines() {
-        let clean = sanitize_body_line(line);
-        push_gutter_line(
-            out,
-            Line::from(Span::styled(clean.into_owned(), body_style)),
-            gutter_ctx,
-        );
+    let total_raw = block.content.lines().count();
+    let bounded = inline_bounded && total_raw > INLINE_MAX_BODY_LINES;
+    let skipped = if bounded {
+        let mut tail: Vec<&str> = block
+            .content
+            .lines()
+            .rev()
+            .take(INLINE_TAIL_LINES)
+            .collect();
+        tail.reverse();
+        for line in block.content.lines().take(INLINE_HEAD_LINES).chain(tail) {
+            let clean = sanitize_body_line(line);
+            push_gutter_line(
+                out,
+                Line::from(Span::styled(clean.into_owned(), body_style)),
+                gutter_ctx,
+            );
+        }
+        total_raw - INLINE_HEAD_LINES - INLINE_TAIL_LINES
+    } else {
+        for line in block.content.lines() {
+            let clean = sanitize_body_line(line);
+            push_gutter_line(
+                out,
+                Line::from(Span::styled(clean.into_owned(), body_style)),
+                gutter_ctx,
+            );
+        }
+        0
+    };
+
+    if !bounded && block.truncated {
+        push_truncated_notice(out, block.omitted_lines, gutter_ctx);
     }
 
-    if truncated {
-        push_truncated_notice(out, omitted_lines, gutter_ctx);
+    skipped
+}
+
+fn gutter_indent(gutter_ctx: &GutterCtx<'_>, extra: Span<'static>) -> Vec<Span<'static>> {
+    if gutter_ctx.gutter.content.is_empty() {
+        vec![extra]
+    } else {
+        vec![gutter_ctx.gutter.clone(), extra]
     }
 }

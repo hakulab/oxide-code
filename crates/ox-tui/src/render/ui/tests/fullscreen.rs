@@ -638,3 +638,146 @@ fn resume_places_cursor_on_search_bar_and_rename_footer() {
         "/resume rename mode should place terminal cursor on the rename footer"
     );
 }
+
+#[test]
+fn entry_viewer_renders_full_shell_and_tool_call_with_scroll_and_copy() {
+    let shell_250: String = (1..=250)
+        .map(|i| format!("shell-line-{i:03}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let tool_250: String = (1..=250)
+        .map(|i| format!("tool-line-{i:03}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut app = test_app();
+    app.record_shell_result("seq 250".into(), shell_250.clone(), Some(0), true);
+    app.apply_agent_event(ox_core::agent::AgentEvent::ToolCallStart {
+        id: "c_big".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({"path": "big.log"}),
+        summary: Some("big.log".into()),
+    });
+    app.apply_agent_event(ox_core::agent::AgentEvent::ToolResult {
+        call_id: "c_big".into(),
+        name: "read".into(),
+        content: tool_250,
+        is_error: false,
+        display: None,
+    });
+
+    assert!(app.open_entry_viewer(crate::app::EntryViewerSource::Transcript, 0));
+    let top_view = render_to_string(&app, 80, 14);
+    assert!(top_view.contains("!seq 250 (exit 0)") && top_view.contains("250 lines"));
+    assert!(top_view.contains("shell-line-001") && top_view.contains("1-10 / 250"));
+
+    app.handle_key(key('j'));
+    app.handle_key(key(KeyCode::Down));
+    assert!(render_to_string(&app, 80, 14).contains("shell-line-003"));
+
+    app.handle_key(key('k'));
+    app.handle_key(key(KeyCode::Up));
+    assert!(render_to_string(&app, 80, 14).contains("shell-line-001"));
+
+    app.handle_key(key(KeyCode::PageDown));
+    assert!(render_to_string(&app, 80, 14).contains("shell-line-009"));
+    app.handle_key(key(KeyCode::PageUp));
+    assert!(render_to_string(&app, 80, 14).contains("shell-line-001"));
+
+    app.handle_key(key('G'));
+    let bottom_view = render_to_string(&app, 80, 14);
+    assert!(bottom_view.contains("shell-line-250") && bottom_view.contains("241-250 / 250"));
+
+    app.handle_key(key('g'));
+    assert!(render_to_string(&app, 80, 14).contains("shell-line-001"));
+
+    assert_eq!(
+        app.handle_key(key('c')),
+        Some(crate::app::AppAction::CopyToClipboard(shell_250.clone()))
+    );
+    assert_eq!(
+        app.handle_key(key('y')),
+        Some(crate::app::AppAction::CopyToClipboard(shell_250))
+    );
+    app.set_fullscreen_notice(
+        crate::notices::NoticeSeverity::Info,
+        "Copied to clipboard",
+        std::time::Duration::from_secs(2),
+    );
+    assert!(render_to_string(&app, 80, 14).contains("Copied to clipboard"));
+
+    app.handle_key(key('q'));
+    assert!(app.fullscreen().is_none());
+
+    assert!(app.open_entry_viewer(crate::app::EntryViewerSource::Transcript, 1));
+    let tool_top = render_to_string(&app, 80, 14);
+    assert!(tool_top.contains("read") && tool_top.contains("big.log"));
+    assert!(tool_top.contains("tool-line-001"));
+    app.handle_key(key(KeyCode::End));
+    assert!(render_to_string(&app, 80, 14).contains("tool-line-250"));
+    app.handle_key(ctrl('c'));
+    assert!(app.fullscreen().is_none());
+}
+
+#[test]
+fn entry_viewer_caps_past_max_lines_and_preemption_restores_rewind_expand() {
+    let over_cap_count = crate::render::ui::disclosure::ENTRY_VIEWER_MAX_LINES + 20;
+    let huge_shell: String = (1..=over_cap_count)
+        .map(|i| format!("cap-row-{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut cap_app = test_app();
+    cap_app.record_shell_result("seq huge".into(), huge_shell.clone(), Some(0), true);
+    assert!(cap_app.open_entry_viewer(crate::app::EntryViewerSource::Transcript, 0));
+    _ = render_to_string(&cap_app, 90, 14);
+    cap_app.handle_key(key('G'));
+    let cap_bottom = render_to_string(&cap_app, 90, 14);
+    assert!(
+        cap_bottom.contains("… +20 more lines (press c to copy full content)"),
+        "expected cap notice at bottom:\n{cap_bottom}"
+    );
+    assert_eq!(
+        cap_app.handle_key(key('c')),
+        Some(crate::app::AppAction::CopyToClipboard(huge_shell))
+    );
+
+    let mut rewind_app = test_app().with_messages(vec![
+        Message::user("turn 1"),
+        Message::assistant("answer 1"),
+    ]);
+    rewind_app.record_shell_result("seq 25".into(), "row\n".repeat(25), Some(0), true);
+    assert!(!rewind_app.expanded());
+    type_text(&mut rewind_app, "/rewind");
+    rewind_app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(
+        rewind_app.fullscreen(),
+        Some(FullscreenMode::Rewind(_))
+    ));
+    rewind_app.handle_key(ctrl('o'));
+    match rewind_app.fullscreen() {
+        Some(FullscreenMode::Rewind(rewind_state)) => {
+            assert!(rewind_state.expand.default_expanded());
+        }
+        other => panic!("expected Rewind fullscreen mode, got {other:?}"),
+    }
+    assert!(!rewind_app.expanded());
+    assert!(rewind_app.open_entry_viewer(crate::app::EntryViewerSource::Rewind, 2));
+    assert!(matches!(
+        rewind_app.fullscreen(),
+        Some(FullscreenMode::EntryViewer(_))
+    ));
+
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    rewind_app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
+        "bash",
+        serde_json::json!({"command": "echo hi"}),
+        None,
+        tx,
+    ));
+    assert!(rewind_app.fullscreen().is_none());
+    assert!(
+        !rewind_app.expanded(),
+        "permission preemption of EntryViewer wrapping Rewind must preserve main expand state"
+    );
+    assert!(rewind_app.active_permission_prompt().is_some());
+}

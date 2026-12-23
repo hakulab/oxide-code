@@ -10,6 +10,7 @@ use ox_core::plugin::PluginHint;
 use ox_core::session::is_user_turn;
 use ox_protocol::display::{ToolDisplay, sanitize_single_line};
 
+use super::state::EntryRevisions;
 use super::{App, AppStatus, FullscreenMode, ToolCallStatus, TranscriptEntry};
 use crate::hints::HintContext;
 
@@ -64,7 +65,12 @@ impl App {
 
     pub fn apply_agent_event(&mut self, event: AgentEvent) {
         let now = self.task_clock_now();
-        match apply_stream_event_to_entries(&mut self.transcript.entries, event, now) {
+        match apply_stream_event_to_entries(
+            &mut self.transcript.entries,
+            &mut self.transcript.entry_revs,
+            event,
+            now,
+        ) {
             Ok(StreamEntryUpdate::Streaming) => self.activity.set_busy(AppStatus::Streaming),
             Ok(StreamEntryUpdate::Thinking) => self.activity.set_busy(AppStatus::Thinking),
             Ok(StreamEntryUpdate::RunningTool(name)) => {
@@ -160,6 +166,7 @@ impl App {
     fn push_user_message(&mut self, message: Message) {
         let display = message_text(&message);
         self.transcript.entries.push(TranscriptEntry::User(display));
+        self.transcript.entry_revs.push();
         self.transcript.messages.push(message);
         self.transcript.scroll.reset();
     }
@@ -209,6 +216,7 @@ impl App {
                 .push(TranscriptEntry::System(format!(
                     "max turns ({turns}) reached"
                 )));
+            self.transcript.entry_revs.push();
         }
         self.evaluate_hints();
         self.sync_live_overlay();
@@ -220,6 +228,7 @@ impl App {
         self.transcript
             .entries
             .push(TranscriptEntry::System(format!("error: {err}")));
+        self.transcript.entry_revs.push();
         self.evaluate_hints();
         self.sync_live_overlay();
     }
@@ -264,7 +273,11 @@ impl App {
         self.activity.clear_busy();
         self.cancel_pending_permissions();
         let now = self.task_clock_now();
-        cancel_running_tool_calls(&mut self.transcript.entries, now);
+        cancel_running_tool_calls(
+            &mut self.transcript.entries,
+            &mut self.transcript.entry_revs,
+            now,
+        );
         self.transcript.push_system_message("Interrupted.");
         self.evaluate_hints();
         self.sync_live_overlay();
@@ -324,8 +337,15 @@ impl App {
         messages: Vec<Message>,
         has_compaction_summary: bool,
     ) {
-        if matches!(self.fullscreen, Some(FullscreenMode::Rewind(_))) {
-            self.cancel_rewind();
+        match self.fullscreen.as_ref() {
+            Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
+            Some(FullscreenMode::EntryViewer(state))
+                if matches!(state.return_to.as_deref(), Some(FullscreenMode::Rewind(_))) =>
+            {
+                self.close_entry_viewer();
+                self.cancel_rewind();
+            }
+            _ => {}
         }
         self.transcript
             .replace_transcript_from_messages_with_compaction(messages, has_compaction_summary);
@@ -435,6 +455,7 @@ impl App {
 
 pub(super) fn apply_stream_event_to_entries(
     entries: &mut Vec<TranscriptEntry>,
+    revs: &mut EntryRevisions,
     event: AgentEvent,
     now: Instant,
 ) -> Result<StreamEntryUpdate, AgentEvent> {
@@ -445,8 +466,10 @@ pub(super) fn apply_stream_event_to_entries(
             }
             if let Some(TranscriptEntry::Assistant(existing)) = entries.last_mut() {
                 existing.push_str(&text);
+                revs.mark_dirty(entries.len() - 1);
             } else {
                 entries.push(TranscriptEntry::Assistant(text));
+                revs.push();
             }
             Ok(StreamEntryUpdate::Streaming)
         }
@@ -457,8 +480,10 @@ pub(super) fn apply_stream_event_to_entries(
             }
             if let Some(TranscriptEntry::Thinking(existing)) = entries.last_mut() {
                 existing.push_str(&text);
+                revs.mark_dirty(entries.len() - 1);
             } else {
                 entries.push(TranscriptEntry::Thinking(text));
+                revs.push();
             }
             Ok(StreamEntryUpdate::Thinking)
         }
@@ -480,13 +505,14 @@ pub(super) fn apply_stream_event_to_entries(
                 started_at: Some(now),
                 duration: None,
             });
+            revs.push();
             Ok(StreamEntryUpdate::RunningTool(status_name))
         }
 
         AgentEvent::ToolProgress {
             call_id, detail, ..
         } => {
-            apply_tool_progress_to_entries(entries, &call_id, &detail);
+            apply_tool_progress_to_entries(entries, revs, &call_id, &detail);
             Ok(StreamEntryUpdate::Unchanged)
         }
 
@@ -499,6 +525,7 @@ pub(super) fn apply_stream_event_to_entries(
         } => {
             apply_tool_result_to_entries(
                 entries,
+                revs,
                 ToolResultUpdate {
                     call_id,
                     name,
@@ -515,22 +542,31 @@ pub(super) fn apply_stream_event_to_entries(
     }
 }
 
-fn apply_tool_progress_to_entries(entries: &mut [TranscriptEntry], call_id: &str, detail: &str) {
+fn apply_tool_progress_to_entries(
+    entries: &mut [TranscriptEntry],
+    revs: &mut EntryRevisions,
+    call_id: &str,
+    detail: &str,
+) {
     if let Some(clean) = sanitize_single_line(detail)
-        && let Some(TranscriptEntry::ToolCall {
-            status: ToolCallStatus::Running(progress),
-            ..
-        }) = entries
-            .iter_mut()
-            .rev()
-            .find(|entry| matches!(entry, TranscriptEntry::ToolCall { id, .. } if id == call_id))
+        && let Some((
+            idx,
+            TranscriptEntry::ToolCall {
+                status: ToolCallStatus::Running(progress),
+                ..
+            },
+        )) = entries.iter_mut().enumerate().rev().find(
+            |(_, entry)| matches!(entry, TranscriptEntry::ToolCall { id, .. } if id == call_id),
+        )
     {
         *progress = Some(clean);
+        revs.mark_dirty(idx);
     }
 }
 
 fn apply_tool_result_to_entries(
     entries: &mut Vec<TranscriptEntry>,
+    revs: &mut EntryRevisions,
     result: ToolResultUpdate,
     now: Instant,
 ) {
@@ -552,18 +588,22 @@ fn apply_tool_result_to_entries(
                 None
             }
         });
-    if let Some(TranscriptEntry::ToolCall {
-        status,
-        display,
-        started_at,
-        duration,
-        ..
-    }) = entries.iter_mut().rev().find(
-        |entry| matches!(entry, TranscriptEntry::ToolCall { id, .. } if id == &result.call_id),
+    if let Some((
+        idx,
+        TranscriptEntry::ToolCall {
+            status,
+            display,
+            started_at,
+            duration,
+            ..
+        },
+    )) = entries.iter_mut().enumerate().rev().find(
+        |(_, entry)| matches!(entry, TranscriptEntry::ToolCall { id, .. } if id == &result.call_id),
     ) {
         *status = next_status;
         *display = next_display;
         *duration = started_at.map(|started| now.saturating_duration_since(started));
+        revs.mark_dirty(idx);
     } else {
         entries.push(TranscriptEntry::ToolCall {
             id: result.call_id,
@@ -575,11 +615,16 @@ fn apply_tool_result_to_entries(
             started_at: None,
             duration: None,
         });
+        revs.push();
     }
 }
 
-pub(super) fn cancel_running_tool_calls(entries: &mut [TranscriptEntry], now: Instant) {
-    for entry in entries {
+pub(super) fn cancel_running_tool_calls(
+    entries: &mut [TranscriptEntry],
+    revs: &mut EntryRevisions,
+    now: Instant,
+) {
+    for (idx, entry) in entries.iter_mut().enumerate() {
         if let TranscriptEntry::ToolCall {
             status,
             started_at,
@@ -590,6 +635,7 @@ pub(super) fn cancel_running_tool_calls(entries: &mut [TranscriptEntry], now: In
         {
             *status = ToolCallStatus::Error(ox_core::CANCELLED_BY_USER_MESSAGE.to_owned());
             *duration = started_at.map(|started| now.saturating_duration_since(started));
+            revs.mark_dirty(idx);
         }
     }
 }

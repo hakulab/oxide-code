@@ -3,6 +3,8 @@
 mod chrome;
 mod completion;
 mod diff_pane;
+mod disclosure;
+mod entry_viewer;
 mod hint_bar;
 mod input;
 mod overlay;
@@ -13,7 +15,7 @@ mod side_chat;
 mod side_pane;
 mod task_preview;
 mod task_strip;
-mod tool_call;
+pub(crate) mod tool_call;
 mod transcript;
 
 use ratatui::Frame;
@@ -176,6 +178,21 @@ fn render_fullscreen(
         FullscreenMode::TaskPreview(state) => {
             task_preview::render_task_preview(
                 task_preview::TaskPreviewRenderCtx {
+                    app,
+                    state,
+                    render: ctx,
+                    config,
+                },
+                frame,
+                content_area,
+                footer_area,
+                hits,
+            );
+        }
+
+        FullscreenMode::EntryViewer(state) => {
+            entry_viewer::render_entry_viewer(
+                entry_viewer::EntryViewerRenderCtx {
                     app,
                     state,
                     render: ctx,

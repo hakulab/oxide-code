@@ -430,6 +430,18 @@ impl App {
     fn close_fullscreen(&mut self) {
         match self.fullscreen {
             Some(FullscreenMode::TaskPreview(_)) => self.close_task_preview(),
+            Some(FullscreenMode::EntryViewer(_)) => {
+                if let Some(FullscreenMode::EntryViewer(state)) = self.take_fullscreen() {
+                    self.last_click = None;
+                    if matches!(
+                        state.return_to.as_deref(),
+                        Some(FullscreenMode::TaskPreview(_))
+                    ) {
+                        self.tasks.clear_preview_caches();
+                        self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
+                    }
+                }
+            }
             Some(
                 FullscreenMode::Rewind(_)
                 | FullscreenMode::Resume(_)

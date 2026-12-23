@@ -1,6 +1,6 @@
 //! Value types, enums, and internal state wrappers for [`super::App`].
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -13,6 +13,7 @@ use ox_core::session::{
     ConflictPolicy, FileRestorePlan, ForkPoint, SessionArchiveFilter, SessionEpoch, SessionSummary,
 };
 use ox_protocol::display::ToolDisplay;
+use ratatui::text::Line;
 
 use super::state::{ExpandState, ScrollState, TopScrollState};
 use crate::diff::DiffScope;
@@ -449,12 +450,57 @@ pub struct FullscreenNotice {
     pub expires_at: Instant,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryViewerSource {
+    Transcript,
+    SideChat,
+    TaskPreview,
+    Rewind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EntryViewerCacheKey {
+    pub(crate) width: u16,
+    pub(crate) theme: Theme,
+    pub(crate) ascii: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CachedEntryViewerLines {
+    pub(crate) key: EntryViewerCacheKey,
+    pub(crate) lines: Vec<Line<'static>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntryViewerState {
+    pub source: EntryViewerSource,
+    pub entry_idx: usize,
+    pub entry: TranscriptEntry,
+    pub scroll: TopScrollState,
+    pub(crate) return_to: Option<Box<FullscreenMode>>,
+    pub(crate) cache: RefCell<Option<Box<CachedEntryViewerLines>>>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum FullscreenMode {
     Rewind(RewindState),
     Resume(ResumeState),
     PluginView(PluginViewState),
     TaskPreview(TaskPreviewState),
+    EntryViewer(EntryViewerState),
+}
+
+impl FullscreenMode {
+    #[must_use]
+    pub(crate) fn is_rewind_active(&self) -> bool {
+        match self {
+            Self::Rewind(_) => true,
+            Self::EntryViewer(state) => {
+                matches!(state.return_to.as_deref(), Some(Self::Rewind(_)))
+            }
+            Self::Resume(_) | Self::PluginView(_) | Self::TaskPreview(_) => false,
+        }
+    }
 }
 
 /// Snapshot of theme state captured when opening `/theme` so `Esc` can revert live previews.

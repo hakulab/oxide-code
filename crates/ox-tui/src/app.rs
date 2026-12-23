@@ -3,6 +3,7 @@
 mod diff_pane;
 mod dispatch;
 mod doctor_inspector;
+mod entry_viewer;
 mod events;
 mod mouse;
 mod notices;
@@ -49,7 +50,8 @@ pub use self::resume::ResumeRow;
 pub(crate) use self::resume::with_session_store;
 pub use self::side_chat::SideChatState;
 use self::state::{
-    ActivityState, ComposerState, SessionMeta, StatuslineState, TranscriptState, UsageState,
+    ActivityState, ComposerState, EntryRevisions, SessionMeta, StatuslineState, TranscriptState,
+    UsageState,
 };
 pub use self::state::{ExpandOverrides, ExpandState, ScrollState, TopScrollState};
 use self::tasks::BackgroundTaskStripState;
@@ -62,16 +64,19 @@ use self::types::{
     QuitConfirmKey, ThemeRestore,
 };
 pub use self::types::{
-    AppAction, AppStatus, CodeBlockId, CodeBlockSurface, DEFAULT_CLEAR_KEEP_TURNS, FocusTarget,
-    FullscreenMode, FullscreenNotice, ModePolicySummary, NormalFocus, PendingSubmit,
-    PluginRestartStatus, PluginViewState, ResumePreviewTarget, ResumeState, RewindMode,
-    RewindState, SidePane, TaskId, TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
+    AppAction, AppStatus, CodeBlockId, CodeBlockSurface, DEFAULT_CLEAR_KEEP_TURNS,
+    EntryViewerSource, EntryViewerState, FocusTarget, FullscreenMode, FullscreenNotice,
+    ModePolicySummary, NormalFocus, PendingSubmit, PluginRestartStatus, PluginViewState,
+    ResumePreviewTarget, ResumeState, RewindMode, RewindState, SidePane, TaskId, TaskPreviewState,
+    TaskState, ToolCallStatus, TranscriptEntry,
 };
 #[cfg(test)]
 pub use self::types::{
     CODE_BLOCK_COPIED_TTL, PERMISSION_GUARD_WINDOW, PERMISSION_TYPING_RECENCY, QUIT_CONFIRM_WINDOW,
 };
-pub(crate) use self::types::{PendingCompact, PluginLoadKind};
+pub(crate) use self::types::{
+    CachedEntryViewerLines, EntryViewerCacheKey, PendingCompact, PluginLoadKind,
+};
 use crate::doctor::DoctorRunner;
 use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::CommandRegistry;
@@ -89,6 +94,7 @@ use crate::render::markdown::MarkdownCache;
 use crate::render::statusline::{
     RenderedStatusline, StatusLineConfig, StatusLineInput, StatuslineHitRegion,
 };
+use crate::render::transcript_cache::TranscriptRenderCache;
 use crate::runner::PluginReloader;
 use crate::style::config::TuiConfig;
 use crate::style::theme::Theme;
@@ -946,8 +952,20 @@ impl App {
         self.transcript.expand.overrides()
     }
 
+    pub(crate) const fn expand_revision(&self) -> u64 {
+        self.transcript.expand.revision()
+    }
+
+    pub(crate) const fn entry_revs(&self) -> &EntryRevisions {
+        &self.transcript.entry_revs
+    }
+
     pub(crate) const fn markdown_caches(&self) -> &RefCell<Vec<MarkdownCache>> {
         &self.transcript.markdown_caches
+    }
+
+    pub(crate) const fn transcript_render_cache(&self) -> &RefCell<TranscriptRenderCache> {
+        &self.transcript.render_cache
     }
 
     pub(crate) fn take_hit_map(&self) -> HitMap {
@@ -1155,7 +1173,10 @@ impl App {
         if self.is_busy()
             || self.is_loading_plugins()
             || self.has_active_permission_overlay()
-            || matches!(self.fullscreen, Some(FullscreenMode::Rewind(_)))
+            || self
+                .fullscreen
+                .as_ref()
+                .is_some_and(FullscreenMode::is_rewind_active)
             || ox_core::compaction::find_cut_point(&self.transcript.messages, keep_recent_tokens)
                 .is_none()
         {

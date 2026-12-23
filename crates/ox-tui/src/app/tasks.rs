@@ -14,6 +14,7 @@ use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateSta
 use super::events::{
     StreamEntryUpdate, apply_stream_event_to_entries, cancel_running_tool_calls, message_text,
 };
+use super::state::EntryRevisions;
 use super::{
     App, AppAction, ExpandState, FocusTarget, FullscreenMode, NormalFocus, ScrollState, TaskId,
     TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
@@ -22,6 +23,7 @@ use crate::input::keymap::CommandId;
 use crate::input::overlay::handle_text_cursor_key;
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::markdown::MarkdownCache;
+use crate::render::transcript_cache::TranscriptRenderCache;
 use crate::sanitize_single_line_text;
 
 const TASK_CANCEL_ERROR_NOTICE_KEY: &str = "task.cancel.error";
@@ -62,6 +64,7 @@ pub struct BackgroundTaskRecord {
     pub finished_at: Option<Instant>,
     pub entries: Vec<TranscriptEntry>,
     evicted_entries: usize,
+    entry_revs: EntryRevisions,
     preview_bytes: usize,
     finished_seq: Option<u64>,
 }
@@ -86,6 +89,7 @@ impl BackgroundTaskRecord {
             finished_at,
             entries: Vec::new(),
             evicted_entries: 0,
+            entry_revs: EntryRevisions::new(),
             preview_bytes: 0,
             finished_seq: None,
         }
@@ -121,9 +125,14 @@ impl BackgroundTaskRecord {
             finished_at: None,
             entries: Vec::new(),
             evicted_entries: 0,
+            entry_revs: EntryRevisions::new(),
             preview_bytes: 0,
             finished_seq: None,
         }
+    }
+
+    pub(crate) const fn entry_revs(&self) -> &EntryRevisions {
+        &self.entry_revs
     }
 
     #[must_use]
@@ -200,7 +209,7 @@ impl BackgroundTaskRecord {
     }
 
     fn apply_agent_event(&mut self, event: AgentEvent, now: Instant) {
-        match apply_stream_event_to_entries(&mut self.entries, event, now) {
+        match apply_stream_event_to_entries(&mut self.entries, &mut self.entry_revs, event, now) {
             Ok(StreamEntryUpdate::RunningTool(tool_name)) => {
                 if matches!(self.state, TaskState::Running(_)) {
                     self.state = TaskState::Running(tool_name);
@@ -223,6 +232,7 @@ impl BackgroundTaskRecord {
                 let text = message_text(&message);
                 if !text.is_empty() {
                     self.entries.push(TranscriptEntry::User(text));
+                    self.entry_revs.push();
                 }
             }
             Err(
@@ -231,9 +241,11 @@ impl BackgroundTaskRecord {
                 self.entries.push(TranscriptEntry::System(format!(
                     "Blocked by hook: {reason}"
                 )));
+                self.entry_revs.push();
             }
             Err(AgentEvent::CompactionWarning(warning)) => {
                 self.entries.push(TranscriptEntry::System(warning));
+                self.entry_revs.push();
             }
             Err(AgentEvent::Done { reason, turns, .. }) => {
                 if let TaskKind::Subagent {
@@ -246,11 +258,13 @@ impl BackgroundTaskRecord {
                     self.entries.push(TranscriptEntry::System(format!(
                         "max turns ({turns}) reached"
                     )));
+                    self.entry_revs.push();
                 }
             }
             Err(AgentEvent::Error(err)) => {
                 self.entries
                     .push(TranscriptEntry::System(format!("error: {err}")));
+                self.entry_revs.push();
             }
             Err(
                 AgentEvent::TextDelta(_)
@@ -286,7 +300,7 @@ impl BackgroundTaskRecord {
             if self.finished_at.is_none() {
                 self.finished_at = Some(now);
             }
-            cancel_running_tool_calls(&mut self.entries, now);
+            cancel_running_tool_calls(&mut self.entries, &mut self.entry_revs, now);
             self.enforce_preview_bounds();
         } else {
             self.finished_at = None;
@@ -299,6 +313,7 @@ impl BackgroundTaskRecord {
         }
         if let Some(TranscriptEntry::Shell { output, .. }) = self.entries.last_mut() {
             output.push_str(chunk);
+            self.entry_revs.mark_dirty(self.entries.len() - 1);
         } else {
             self.entries.push(TranscriptEntry::Shell {
                 command: self.name.clone(),
@@ -306,6 +321,7 @@ impl BackgroundTaskRecord {
                 exit_code: None,
                 injected: true,
             });
+            self.entry_revs.push();
         }
         self.enforce_preview_bounds();
     }
@@ -326,9 +342,10 @@ impl BackgroundTaskRecord {
             *exit_code = params.exit_code;
             summary.clone_from(&params.summary);
         }
-        for entry in &mut self.entries {
+        for (idx, entry) in self.entries.iter_mut().enumerate() {
             if let TranscriptEntry::Shell { exit_code, .. } = entry {
                 *exit_code = params.exit_code;
+                self.entry_revs.mark_dirty(idx);
             }
         }
         if self.entries.is_empty()
@@ -336,6 +353,7 @@ impl BackgroundTaskRecord {
             && !summary.trim().is_empty()
         {
             self.entries.push(TranscriptEntry::System(summary));
+            self.entry_revs.push();
         }
         self.enforce_preview_bounds();
     }
@@ -345,12 +363,14 @@ impl BackgroundTaskRecord {
             let excess = self.entries.len() - MAX_TASK_PREVIEW_ENTRIES;
             self.entries.drain(..excess);
             self.evicted_entries = self.evicted_entries.saturating_add(excess);
+            self.entry_revs.drain_prefix(excess);
         }
 
         let mut total_bytes: usize = self.entries.iter().map(transcript_entry_bytes).sum();
         while self.entries.len() > 1 && total_bytes > MAX_TASK_PREVIEW_BYTES {
             let removed = self.entries.remove(0);
             self.evicted_entries = self.evicted_entries.saturating_add(1);
+            self.entry_revs.remove(0);
             total_bytes = total_bytes.saturating_sub(transcript_entry_bytes(&removed));
         }
 
@@ -358,6 +378,7 @@ impl BackgroundTaskRecord {
             && let Some(only) = self.entries.first_mut()
         {
             truncate_entry_to_bytes(only, MAX_TASK_PREVIEW_BYTES);
+            self.entry_revs.mark_dirty(0);
             total_bytes = transcript_entry_bytes(only);
         }
 
@@ -396,6 +417,7 @@ pub(super) struct BackgroundTaskStripState {
     selected: usize,
     next_finished_seq: u64,
     preview_markdown_caches: RefCell<Vec<MarkdownCache>>,
+    preview_render_cache: RefCell<TranscriptRenderCache>,
 }
 
 impl BackgroundTaskStripState {
@@ -407,8 +429,13 @@ impl BackgroundTaskStripState {
         &self.preview_markdown_caches
     }
 
-    pub(super) fn clear_preview_markdown_caches(&self) {
+    pub(super) const fn preview_render_cache(&self) -> &RefCell<TranscriptRenderCache> {
+        &self.preview_render_cache
+    }
+
+    pub(super) fn clear_preview_caches(&self) {
         self.preview_markdown_caches.borrow_mut().clear();
+        self.preview_render_cache.borrow_mut().clear();
     }
 
     pub(super) fn active_count(&self) -> usize {
@@ -560,7 +587,9 @@ impl BackgroundTaskStripState {
 
     fn upsert_record(&mut self, record: BackgroundTaskRecord) -> Option<TaskId> {
         if let Some(existing) = self.records.iter_mut().find(|r| r.id == record.id) {
-            Some(mem::replace(existing, record).id)
+            let replaced = mem::replace(existing, record).id;
+            self.clear_preview_caches();
+            Some(replaced)
         } else {
             self.records.push(record);
             None
@@ -638,6 +667,10 @@ impl App {
 
     pub(crate) const fn task_preview_markdown_caches(&self) -> &RefCell<Vec<MarkdownCache>> {
         self.tasks.preview_markdown_caches()
+    }
+
+    pub(crate) const fn task_preview_render_cache(&self) -> &RefCell<TranscriptRenderCache> {
+        self.tasks.preview_render_cache()
     }
 
     #[must_use]
@@ -718,7 +751,7 @@ impl App {
         };
         _ = self.tasks.select_at(index);
         self.unfocus_task_strip();
-        self.tasks.clear_preview_markdown_caches();
+        self.tasks.clear_preview_caches();
         self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
         self.set_fullscreen(FullscreenMode::TaskPreview(TaskPreviewState::new(
             id,
@@ -739,7 +772,7 @@ impl App {
         if matches!(self.fullscreen, Some(FullscreenMode::TaskPreview(_))) {
             _ = self.take_fullscreen();
             self.last_click = None;
-            self.tasks.clear_preview_markdown_caches();
+            self.tasks.clear_preview_caches();
             self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
         }
     }
@@ -829,7 +862,7 @@ impl App {
         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
             state.reset_for(&id, expanded);
         }
-        self.tasks.clear_preview_markdown_caches();
+        self.tasks.clear_preview_caches();
         self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
     }
 

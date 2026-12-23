@@ -45,6 +45,12 @@ pub(crate) enum TaskPreviewFooterAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryViewerFooterAction {
+    Copy,
+    Close,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HitTarget {
     OverlaySurface,
     ConfirmButton(bool),
@@ -64,12 +70,14 @@ pub(crate) enum HitTarget {
     PluginViewFilter(usize),
     PluginViewAction(PluginViewFooterAction),
     TaskPreviewAction(TaskPreviewFooterAction),
+    EntryViewerAction(EntryViewerFooterAction),
     TranscriptPane,
     SideChatPane,
     DiffPane,
     DiffFileRow(usize),
     DiffScopeToggle,
     TranscriptToggleEntry(usize),
+    TranscriptShowAll(usize),
     CodeBlockCopy(usize),
     TaskChip(usize),
     NoticeBar,

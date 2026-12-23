@@ -479,6 +479,206 @@ fn render_running_tool_call_live_progress_updates_and_clears_on_result() {
     );
 }
 
+#[test]
+fn tier1_inline_disclosure_preserves_20_line_boundary_and_bounds_raw_and_shell() {
+    let lines_20: String = (1..=20)
+        .map(|i| format!("exact-row-{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut app_20 = test_app();
+    app_20.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "c20".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({"path": "short.txt"}),
+        summary: Some("short.txt".into()),
+    });
+    app_20.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "c20".into(),
+        name: "read".into(),
+        content: lines_20,
+        is_error: false,
+        display: None,
+    });
+    app_20.set_expanded(true);
+    let rendered_20 = render_to_string(&app_20, 80, 30);
+    assert!(rendered_20.contains("exact-row-1"));
+    assert!(rendered_20.contains("exact-row-20"));
+    assert!(
+        !rendered_20.contains("[Show all"),
+        "20-line body must render verbatim:\n{rendered_20}"
+    );
+
+    let lines_25: String = (1..=25)
+        .map(|i| format!("raw-row-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    for ascii in [false, true] {
+        let ellipsis = if ascii { "..." } else { "…" };
+        let mut app = test_app();
+        if ascii {
+            let preset = load_builtin_tui_preset("ascii").expect("ascii preset");
+            app = app.with_tui_config(
+                resolve_tui_config(Some(&preset), None, &toml::Table::new()).expect("ascii cfg"),
+            );
+        }
+        app.set_expanded(true);
+        app.apply_agent_event(AgentEvent::ToolCallStart {
+            id: "c_raw".into(),
+            name: "read".into(),
+            arguments: serde_json::json!({"path": "big.txt"}),
+            summary: Some("big.txt".into()),
+        });
+        app.apply_agent_event(AgentEvent::ToolResult {
+            call_id: "c_raw".into(),
+            name: "read".into(),
+            content: lines_25.clone(),
+            is_error: false,
+            display: None,
+        });
+        let raw_view = render_to_string(&app, 80, 28);
+        assert!(raw_view.contains("raw-row-01") && raw_view.contains("raw-row-08"));
+        assert!(!raw_view.contains("raw-row-09") && !raw_view.contains("raw-row-19"));
+        assert!(raw_view.contains("raw-row-20") && raw_view.contains("raw-row-25"));
+        assert!(raw_view.contains(&format!("{ellipsis} 11 lines omitted")));
+        assert!(raw_view.contains("[Show all 25 lines]"));
+
+        let mut shell_app = test_app();
+        if ascii {
+            let preset = load_builtin_tui_preset("ascii").expect("ascii preset");
+            shell_app = shell_app.with_tui_config(
+                resolve_tui_config(Some(&preset), None, &toml::Table::new()).expect("cfg"),
+            );
+        }
+        shell_app.set_expanded(true);
+        shell_app.record_shell_result("seq 25".into(), lines_25.clone(), Some(0), true);
+        let shell_view = render_to_string(&shell_app, 80, 28);
+        assert!(shell_view.contains("raw-row-01") && shell_view.contains("raw-row-08"));
+        assert!(!shell_view.contains("raw-row-15"));
+        assert!(shell_view.contains("raw-row-20") && shell_view.contains("raw-row-25"));
+        assert!(shell_view.contains(&format!("{ellipsis} 11 lines omitted")));
+        assert!(shell_view.contains("[Show all 25 lines]"));
+    }
+}
+
+#[test]
+fn tier1_inline_disclosure_bounds_json_code_and_diff_blocks() {
+    let json_25 = serde_json::to_string(
+        &(1..=25)
+            .map(|i| format!("json-item-{i:02}"))
+            .collect::<Vec<_>>(),
+    )
+    .expect("json array");
+    let mut json_app = test_app();
+    json_app.set_expanded(true);
+    json_app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "c_json".into(),
+        name: "api".into(),
+        arguments: serde_json::json!({}),
+        summary: Some("payload".into()),
+    });
+    json_app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "c_json".into(),
+        name: "api".into(),
+        content: json_25,
+        is_error: false,
+        display: None,
+    });
+    let json_view = render_to_string(&json_app, 80, 28);
+    assert!(json_view.contains("json-item-01") && json_view.contains("json-item-25"));
+    assert!(!json_view.contains("json-item-12"));
+    assert!(json_view.contains("[Show all 27 lines]"));
+
+    let code_25: String = (1..=25)
+        .map(|i| format!("let v{i} = {i};"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut code_app = test_app();
+    code_app.set_expanded(true);
+    code_app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "c_code".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({}),
+        summary: Some("src/lib.rs".into()),
+    });
+    code_app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "c_code".into(),
+        name: "read".into(),
+        content: code_25.clone(),
+        is_error: false,
+        display: serde_json::to_value(ToolDisplay::default().with_block(DisplayBlock::Code {
+            lang: Some("rs".into()),
+            title: None,
+            start_line: Some(10),
+            content: code_25,
+            truncated: false,
+            omitted_lines: None,
+        }))
+        .ok(),
+    });
+    let code_view = render_to_string(&code_app, 80, 28);
+    assert!(code_view.contains("10 │ let v1 = 1;") && code_view.contains("17 │ let v8 = 8;"));
+    assert!(!code_view.contains("let v15 = 15;"));
+    assert!(code_view.contains("29 │ let v20 = 20;") && code_view.contains("34 │ let v25 = 25;"));
+    assert!(code_view.contains("… 11 lines omitted") && code_view.contains("[Show all 25 lines]"));
+
+    let diff_25 = format!(
+        "@@ -1,25 +1,25 @@\n{}",
+        (1..=25)
+            .map(|i| format!("+diff-line-{i:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let mut diff_app = test_app();
+    diff_app.set_expanded(true);
+    diff_app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "c_diff".into(),
+        name: "patch".into(),
+        arguments: serde_json::json!({}),
+        summary: Some("src/lib.rs".into()),
+    });
+    diff_app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "c_diff".into(),
+        name: "patch".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: serde_json::to_value(ToolDisplay::default().with_block(diff_block(
+            "src/lib.rs",
+            "rs",
+            None,
+            25,
+            0,
+            diff_25,
+            false,
+        )))
+        .ok(),
+    });
+    let diff_view = render_to_string(&diff_app, 80, 28);
+    assert!(diff_view.contains("diff-line-01") && diff_view.contains("diff-line-08"));
+    assert!(!diff_view.contains("diff-line-12"));
+    assert!(diff_view.contains("diff-line-20") && diff_view.contains("diff-line-25"));
+    assert!(diff_view.contains("[Show all 25 lines]"));
+}
+
+#[test]
+fn tier1_inline_disclosure_bounds_single_wrapped_line_and_narrow_widths() {
+    let mut long_line_app = test_app();
+    long_line_app.set_expanded(true);
+    let long_single_line = (1..=80)
+        .map(|i| format!("token{i:02}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    long_line_app.record_shell_result("echo long".into(), long_single_line, Some(0), true);
+    let wrapped_view = render_to_string(&long_line_app, 28, 28);
+    assert!(
+        wrapped_view.contains("lines omitted") && wrapped_view.contains("[Show all"),
+        "single long wrapped line must trigger Stage 2 disclosure:\n{wrapped_view}"
+    );
+    for width in 0..=16_u16 {
+        _ = render_buffer(&long_line_app, width, 24);
+    }
+}
+
 fn finish_turn(app: &mut App) {
     app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),

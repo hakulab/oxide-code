@@ -5,11 +5,11 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use super::resume::ResumeOutcome;
-use super::{App, AppAction, FullscreenMode, LastClick};
+use super::{App, AppAction, EntryViewerSource, FullscreenMode, LastClick};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::hit_map::{
-    HitTarget, PluginViewFooterAction, ResumeFooterAction, RewindFooterAction,
-    TaskPreviewFooterAction,
+    EntryViewerFooterAction, HitTarget, PluginViewFooterAction, ResumeFooterAction,
+    RewindFooterAction, TaskPreviewFooterAction,
 };
 
 const DOUBLE_CLICK_THRESHOLD: Duration = Duration::from_millis(400);
@@ -64,6 +64,7 @@ impl App {
             Some(FullscreenMode::Resume(_)) => self.handle_resume_mouse(mouse, now),
             Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_mouse(mouse),
             Some(FullscreenMode::TaskPreview(_)) => self.handle_task_preview_mouse(mouse),
+            Some(FullscreenMode::EntryViewer(_)) => self.handle_entry_viewer_mouse(mouse),
             None => None,
         }
     }
@@ -101,6 +102,12 @@ impl App {
                         {
                             state.expand.toggle_entry(idx);
                         }
+                        None
+                    }
+
+                    Some(HitTarget::TranscriptShowAll(idx)) => {
+                        self.last_click = None;
+                        _ = self.open_entry_viewer(EntryViewerSource::Rewind, idx);
                         None
                     }
 
@@ -382,6 +389,11 @@ impl App {
                         None
                     }
 
+                    Some(HitTarget::TranscriptShowAll(idx)) => {
+                        _ = self.open_entry_viewer(EntryViewerSource::TaskPreview, idx);
+                        None
+                    }
+
                     Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::ToggleExpand)) => {
                         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
                             state.expand.toggle_all();
@@ -407,6 +419,41 @@ impl App {
 
                     Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Close)) => {
                         self.close_task_preview();
+                        None
+                    }
+
+                    _ => None,
+                }
+            }
+
+            _ => None,
+        }
+    }
+
+    fn handle_entry_viewer_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
+        let step = self.tui_config.input.mouse.scroll_lines;
+        match mouse.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                if let Some(FullscreenMode::EntryViewer(state)) = self.fullscreen.as_ref() {
+                    state.scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
+                }
+                None
+            }
+
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.last_click = None;
+                let hit = self.hit_map().borrow().hit_test(mouse.column, mouse.row);
+                match hit {
+                    Some(HitTarget::EntryViewerAction(EntryViewerFooterAction::Copy)) => {
+                        let Some(FullscreenMode::EntryViewer(state)) = self.fullscreen.as_ref()
+                        else {
+                            return None;
+                        };
+                        state.copy_action()
+                    }
+
+                    Some(HitTarget::EntryViewerAction(EntryViewerFooterAction::Close)) => {
+                        self.close_entry_viewer();
                         None
                     }
 
@@ -605,6 +652,10 @@ impl App {
             if let Some(HitTarget::CodeBlockCopy(idx)) = hit {
                 return self.copy_code_block_hit(idx);
             }
+            if let Some(HitTarget::TranscriptShowAll(idx)) = hit {
+                _ = self.open_entry_viewer(EntryViewerSource::SideChat, idx);
+                return None;
+            }
             if let Some(HitTarget::TranscriptToggleEntry(idx)) = hit
                 && let Some(side) = self.side_chat.as_mut()
             {
@@ -637,6 +688,9 @@ impl App {
             }
             Some(HitTarget::NoticeBar) if !cleared_pending_quit => {
                 self.handle_notice_bar_click(now);
+            }
+            Some(HitTarget::TranscriptShowAll(idx)) if idx >= self.transcript.visible_start() => {
+                _ = self.open_entry_viewer(EntryViewerSource::Transcript, idx);
             }
             Some(HitTarget::TranscriptToggleEntry(idx))
                 if idx >= self.transcript.visible_start() =>

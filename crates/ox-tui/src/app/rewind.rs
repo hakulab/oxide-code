@@ -56,6 +56,11 @@ impl RewindState {
     }
 
     #[must_use]
+    pub(crate) fn per_turn_file_counts(&self) -> &[usize] {
+        &self.per_turn_file_counts
+    }
+
+    #[must_use]
     pub fn cumulative_files_for_selected(&self) -> usize {
         self.cumulative_file_counts
             .get(self.selected_turn)

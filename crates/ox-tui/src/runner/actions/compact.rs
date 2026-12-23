@@ -170,7 +170,9 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
 
     if !active_idle_compact.take_if_matching(outcome.generation)
         || app.is_busy()
-        || matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_)))
+        || app
+            .fullscreen()
+            .is_some_and(FullscreenMode::is_rewind_active)
     {
         return;
     }
